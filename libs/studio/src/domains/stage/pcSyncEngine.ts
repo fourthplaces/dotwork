@@ -88,8 +88,9 @@ export const stageSessionSyncEngine: EngineCreator<
   const syncSelectedEval = (state: DotworkState) => {
     if (disposed) return;
     const entry =
-      state.stage.pcInterface?.entry ??
+      state.session.pcTree?.entry ??
       state.session.activePcPath ??
+      state.stage.pcInterface?.entry ??
       deps.getFallbackPcPath?.() ??
       null;
     const rawSelectedId = state.selection.focusedEntityId ?? state.selection.entityId ?? null;
@@ -165,7 +166,11 @@ export const stageSessionSyncEngine: EngineCreator<
         event.type === 'session/pcPagesLoaded' ||
         event.type === 'session/pcTreeUpdated'
       ) {
-        const entry = state.session.activePcPath ?? deps.getFallbackPcPath?.() ?? undefined;
+        const entry =
+          state.session.activePcPath ??
+          state.session.pcTree?.entry ??
+          deps.getFallbackPcPath?.() ??
+          undefined;
         const rev = state.session.pcTree?.revision ?? 0;
         if (entry !== lastInterfaceEntry || (rev > 0 && rev !== lastInterfaceRev)) {
           if (entry !== lastInterfaceEntry) {

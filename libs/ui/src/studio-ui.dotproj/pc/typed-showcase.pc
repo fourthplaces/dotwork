@@ -1,0 +1,257 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Optional card border specification — compiles to a Framer-style progressive
+ * `+ Border` section in Studio and strict TypeScript/SwiftUI/Compose types.
+ */
+public type Border = {
+  /**
+   * @min(1)
+   * @max(12)
+   * @step(1)
+   * @unit("px")
+   */
+  width: length
+  style: "solid" | "dashed" | "dotted"
+  color: color
+}
+public type FlexLayout = {
+  display: "flex"
+  direction: "row" | "column"
+  /**
+   * @min(0)
+   * @max(64)
+   * @step(2)
+   * @unit("px")
+   */
+  gap: length
+}
+public type GridLayout = {
+  display: "grid"
+  /**
+   * @min(1)
+   * @max(6)
+   * @step(1)
+   */
+  columns: int
+  /**
+   * @min(0)
+   * @max(64)
+   * @step(2)
+   * @unit("px")
+   */
+  gap: length
+}
+/**
+ * Discriminated union — switches Inspector controls atomically between Flex and Grid
+ * while preserving shared fields (`gap`), narrowed in pure `.pc` via `variant ... trigger`.
+ */
+public type Layout = FlexLayout | GridLayout
+public type BadgeStyle = {
+  tone: "neutral" | "accent" | "success" | "danger"
+  /**
+   * @min(0)
+   * @max(999)
+   * @step(1)
+   * @unit("px")
+   */
+  radius: length
+}
+
+/**
+ * Self-hosted dogfood component exercising every Slice 1–4 Paperclip feature:
+ * discriminated unions, optional records, insets, vec2, angle, docco controls,
+ * 2-up rowGroup pairing, and pure `.pc` derived prop-trigger variant narrowing.
+ */
+public component SmartCard {
+  prop title: string = "Typed Paperclip"
+  prop subtitle: string = "Discriminated unions + optional records + Lego blocks"
+  prop layout: Layout = { display: "flex", direction: "column", gap: var(theme.space03) }
+  prop border?: Border
+  prop badge: BadgeStyle = { tone: "accent", radius: var(theme.radiusPill) }
+  prop padding: insets = { top: var(theme.space05), right: var(theme.space05), bottom: var(theme.space05), left: var(theme.space05) }
+  prop offset: vec2 = [0, 0]
+  /**
+   * @group("Motion")
+   * @min(-45)
+   * @max(45)
+   * @step(1)
+   */
+  prop tilt: angle = 0deg
+  /**
+   * @control("slider")
+   * @min(0)
+   * @max(1)
+   * @step(0.05)
+   * @sweet(0.3..1)
+   * @group("Motion")
+   */
+  prop elevation: number = 0.75
+  /**
+   * @row("dims")
+   * @min(200)
+   * @max(640)
+   * @step(4)
+   * @unit("px")
+   */
+  prop cardWidth: length = 340px
+  /**
+   * @row("dims")
+   * @min(140)
+   * @max(480)
+   * @step(4)
+   * @unit("px")
+   */
+  prop cardHeight: length = 210px
+  /**
+   * @hidden
+   */
+  prop debugVersion: string = "v1"
+
+  variant isFlex trigger { layout.display == "flex" }
+  variant isGrid trigger { layout.display == "grid" }
+  variant hasBorder trigger { border }
+  variant toneAccent trigger { badge.tone == "accent" }
+  variant toneSuccess trigger { badge.tone == "success" }
+  variant toneDanger trigger { badge.tone == "danger" }
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: var(theme.space04)
+      width: cardWidth
+      minHeight: cardHeight
+      padding: padding
+      borderRadius: var(theme.radiusMd)
+      background: var(theme.surface)
+      color: var(theme.ink)
+      boxSizing: border-box
+      opacity: elevation
+    }
+    style variant hasBorder {
+      borderWidth: border.width
+      borderStyle: border.style
+      borderColor: border.color
+    }
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: var(theme.space03)
+      }
+      div titleGroup {
+        style {
+          display: flex
+          flexDirection: column
+          gap: var(theme.space01)
+        }
+        div titleEl {
+          style {
+            fontSize: 14px
+            fontWeight: 600
+            color: var(theme.ink)
+          }
+          text title
+        }
+        div subtitleEl {
+          style {
+            fontSize: 11px
+            color: var(theme.muted)
+          }
+          text subtitle
+        }
+      }
+      div badgePill {
+        style {
+          padding: 3px 8px
+          fontSize: 10px
+          fontWeight: 600
+          borderRadius: badge.radius
+          background: var(theme.surfaceHover)
+          color: var(theme.prose)
+          whiteSpace: nowrap
+        }
+        style variant toneAccent {
+          background: rgba(96, 149, 255, 0.18)
+          color: var(theme.slotText)
+        }
+        style variant toneSuccess {
+          background: rgba(110, 231, 183, 0.16)
+          color: var(theme.canvasGreen)
+        }
+        style variant toneDanger {
+          background: rgba(252, 165, 165, 0.16)
+          color: var(theme.dangerInk)
+        }
+        text "TYPED"
+      }
+    }
+    div bodyGrid {
+      style {
+        flex: 1
+      }
+      style variant isFlex {
+        display: flex
+        flexDirection: layout.direction
+        gap: layout.gap
+      }
+      style variant isGrid {
+        display: grid
+        gridTemplateColumns: repeat(2, minmax(0, 1fr))
+        gap: layout.gap
+      }
+      slot content {
+        div tileA {
+          style {
+            flex: 1
+            padding: var(theme.space03)
+            borderRadius: var(theme.radiusSm)
+            background: var(theme.surfaceHover)
+            fontSize: 11px
+            color: var(theme.prose)
+          }
+          text "Block A"
+        }
+        div tileB {
+          style {
+            flex: 1
+            padding: var(theme.space03)
+            borderRadius: var(theme.radiusSm)
+            background: var(theme.surfaceHover)
+            fontSize: 11px
+            color: var(theme.prose)
+          }
+          text "Block B"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Interactive playground artboard displaying 3 live SmartCard instances
+ * (Flex without border, Grid with dashed accent border, Row with danger border).
+ * @frame(x: 40, y: 40, width: 1140, height: 340)
+ */
+public component TypedShowcaseArtboard {
+  render div stage {
+    style {
+      display: flex
+      flexDirection: row
+      alignItems: flex-start
+      gap: var(theme.space06)
+      padding: var(theme.space06)
+      background: var(theme.bg)
+      color: var(theme.ink)
+      minHeight: 300px
+      boxSizing: border-box
+    }
+    SmartCard flexCard(title: "Flex Card (No Border)", subtitle: "Click + Border or switch Flex -> Grid")
+    SmartCard gridCard(title: "Grid Card (Dashed Border)", subtitle: "2-col grid + dashed token border", layout: { display: "grid", columns: 2, gap: var(theme.space04) }, border: { width: 1px, style: "dashed", color: var(theme.slotBlue) }, badge: { tone: "success", radius: var(theme.radiusPill) }, tilt: 2deg)
+    SmartCard rowCard(title: "Row Card (Solid Danger)", subtitle: "Horizontal row + solid border", layout: { display: "flex", direction: "row", gap: var(theme.space03) }, border: { width: 2px, style: "solid", color: var(theme.dangerInk) }, badge: { tone: "danger", radius: var(theme.radiusSm) }, elevation: 0.95)
+  }
+}

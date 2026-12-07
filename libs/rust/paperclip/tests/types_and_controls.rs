@@ -591,3 +591,49 @@ component BadDeep {
         "expected unnarrowed_member_access on optional intermediate field, got: {bad_diags:#?}"
     );
 }
+
+#[test]
+fn insets_and_vec2_accept_token_references_inside_records_and_lists() {
+    let reg = TargetSchemaRegistry::default();
+
+    let tokens_pc = r#"
+target any
+public token {
+  space05: 16px
+  offsetX: 4
+}
+"#;
+    let card_pc = r#"
+target html
+import "./tokens.pc" as theme
+
+public component Box {
+  prop padding: insets = {
+    top: var(theme.space05),
+    right: var(theme.space05),
+    bottom: var(theme.space05),
+    left: var(theme.space05)
+  }
+  prop offset: vec2 = [var(theme.offsetX), 8]
+
+  render div root {
+    style {
+      padding: padding
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens_pc)
+        .with_file("card.pc", card_pc);
+    let graph = PcGraph::load("card.pc", &loader).expect("load graph");
+    let diags = validate_graph(&graph, &reg);
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected zero errors for token refs inside insets/vec2, got: {errors:#?}"
+    );
+}

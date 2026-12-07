@@ -464,7 +464,11 @@ pub fn lower_html_css_with_options(
                 .into_iter()
                 .collect();
         let dynamic_var_formats = std::mem::take(&mut ctx.current_dynamic_var_formats);
-        let dynamic_var_guards = std::mem::take(&mut ctx.current_dynamic_var_guards);
+        let dynamic_var_guards: BTreeMap<String, Vec<Vec<TriggerAtom>>> =
+            std::mem::take(&mut ctx.current_dynamic_var_guards)
+                .into_iter()
+                .filter_map(|(k, v)| v.map(|g| (k, g)))
+                .collect();
         ctx.component_dynamic_vars.insert(
             (graph.entry.clone(), comp.name.clone()),
             dynamic_css_vars.clone(),
@@ -952,7 +956,7 @@ struct CssLowerCtx<'a> {
     keyframes: Vec<String>,
     current_dynamic_vars: BTreeMap<String, String>,
     current_dynamic_var_formats: BTreeMap<String, String>,
-    current_dynamic_var_guards: BTreeMap<String, Vec<Vec<TriggerAtom>>>,
+    current_dynamic_var_guards: BTreeMap<String, Option<Vec<Vec<TriggerAtom>>>>,
     active_components: BTreeSet<(String, String)>,
     emitted_component_css: BTreeSet<(String, String)>,
     component_dynamic_vars: BTreeMap<(String, String), Vec<(String, String)>>,
@@ -2634,10 +2638,25 @@ impl<'a> CssLowerCtx<'a> {
             self.current_dynamic_var_formats
                 .insert(full_key.clone(), fmt_kind.to_string());
         }
-        if let Some(g) = guard_triggers {
-            self.current_dynamic_var_guards
-                .entry(full_key)
-                .or_insert_with(|| g.to_vec());
+        match guard_triggers {
+            None => {
+                // Any unguarded (base style) usage supersedes guarded usages on the same path.
+                self.current_dynamic_var_guards.insert(full_key, None);
+            }
+            Some(g) => match self.current_dynamic_var_guards.entry(full_key) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(Some(g.to_vec()));
+                }
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    if let Some(existing) = e.get_mut() {
+                        for combo in g {
+                            if !existing.contains(combo) {
+                                existing.push(combo.clone());
+                            }
+                        }
+                    }
+                }
+            },
         }
         css_var
     }
@@ -4548,8 +4567,14 @@ pub fn emit_react_tsx_with_options(
                     if let Some(guard_triggers) = comp.dynamic_var_guards.get(prop_path) {
                         let guard_ts =
                             trigger_combos_to_ts_expr(guard_triggers, &non_null_local_props);
+                        let wrapped_guard =
+                            if guard_triggers.len() > 1 && !guard_ts.starts_with('(') {
+                                format!("({guard_ts})")
+                            } else {
+                                guard_ts
+                            };
                         out.push_str(&format!(
-                            "    ...({guard_ts} && {access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
+                            "    ...({wrapped_guard} && {access} !== undefined ? {{ \"{css_var}\": {val_expr} }} : {{}}),\n"
                         ));
                     } else if non_null_local_props.contains(head) {
                         out.push_str(&format!(

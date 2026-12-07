@@ -1312,10 +1312,10 @@ export function buildHtmlStyleResetMutation(
 /** Registered HTML/CSS Paperclip structured style schema mounted on `htmlEnginePlugin.pcStyleSchema`. */
 export const htmlPcStyleSchema: EnginePcStyleSchema = {
   ownsControl: isHtmlStyleControlId,
-  buildSections: ({ node, iface, tokenSwatches }) => {
+  buildSections: ({ node, iface }) => {
     const inspected = node as PcInspectedNode | PcEvaluatedNode;
     if (!('virtId' in inspected)) return [];
-    return buildHtmlStyleSections(inspected, iface, tokenSwatches);
+    return buildHtmlStyleSections(inspected, iface);
   },
   buildMutations: (controlId, value, ctx) =>
     buildHtmlStyleMutation(controlId, value, {

@@ -920,7 +920,9 @@ fn check_expr_matches_type(
             }
             check_expr_matches_type(graph, expr_file, &expr, &owner_file, &inner)
         }
-        TypeExpr::Primitive { primitive } => check_expr_matches_primitive(&expr, primitive),
+        TypeExpr::Primitive { primitive } => {
+            check_expr_matches_primitive(graph, expr_file, &expr, primitive)
+        }
         TypeExpr::Literal { value } => match (&expr, &value) {
             (Expr::Str(s), TypeLiteral::Str(exp)) if s == exp => Ok(()),
             (Expr::Keyword(s), TypeLiteral::Str(exp)) if s == exp => Ok(()),
@@ -1035,7 +1037,21 @@ fn check_expr_matches_type(
     }
 }
 
-fn check_expr_matches_primitive(expr: &Expr, p: PrimitiveType) -> Result<(), String> {
+fn resolve_token_if_var(graph: &PcGraph, expr_file: &str, expr: &Expr) -> Option<Expr> {
+    match expr {
+        Expr::Var(path) | Expr::Reference(path) => graph
+            .resolve_token(expr_file, path)
+            .map(|(tok_file, tok)| graph.resolve_expr(&tok_file, &tok.value)),
+        other => Some(other.clone()),
+    }
+}
+
+fn check_expr_matches_primitive(
+    graph: &PcGraph,
+    expr_file: &str,
+    expr: &Expr,
+    p: PrimitiveType,
+) -> Result<(), String> {
     match p {
         PrimitiveType::String | PrimitiveType::Seed => match expr {
             Expr::Str(_) | Expr::Keyword(_) | Expr::Number(_) if p == PrimitiveType::Seed => Ok(()),
@@ -1091,37 +1107,63 @@ fn check_expr_matches_primitive(expr: &Expr, p: PrimitiveType) -> Result<(), Str
         },
         PrimitiveType::Insets => match expr {
             Expr::Number(_) | Expr::Measurement { .. } => Ok(()),
-            Expr::Spaced(items)
-                if (1..=4).contains(&items.len())
-                    && items
-                        .iter()
-                        .all(|i| matches!(i, Expr::Number(_) | Expr::Measurement { .. })) =>
-            {
+            Expr::Spaced(items) if (1..=4).contains(&items.len()) => {
+                for item in items {
+                    if let Some(resolved) = resolve_token_if_var(graph, expr_file, item) {
+                        check_expr_matches_primitive(
+                            graph,
+                            expr_file,
+                            &resolved,
+                            PrimitiveType::Length,
+                        )?;
+                    }
+                }
                 Ok(())
             }
             Expr::Map(entries) => {
                 for (k, v) in entries {
                     if !matches!(k.as_str(), "top" | "right" | "bottom" | "left") {
-                        return Err(format!("unknown insets side `{k}` (expected top/right/bottom/left)"));
+                        return Err(format!(
+                            "unknown insets side `{k}` (expected top/right/bottom/left)"
+                        ));
                     }
-                    check_expr_matches_primitive(v, PrimitiveType::Length)?;
+                    if let Some(resolved) = resolve_token_if_var(graph, expr_file, v) {
+                        check_expr_matches_primitive(
+                            graph,
+                            expr_file,
+                            &resolved,
+                            PrimitiveType::Length,
+                        )?;
+                    }
                 }
                 Ok(())
             }
-            _ => Err("expected `insets` (e.g. `12px`, `8px 12px`, or `{ top: 8px, ... }`)".to_string()),
+            _ => Err(
+                "expected `insets` (e.g. `12px`, `8px 12px`, or `{ top: 8px, ... }`)".to_string(),
+            ),
         },
         PrimitiveType::Vec2 => match expr {
-            Expr::List(items)
-                if items.len() == 2 && items.iter().all(|i| i.as_f64().is_some()) =>
-            {
+            Expr::List(items) if items.len() == 2 => {
+                for item in items {
+                    if let Some(resolved) = resolve_token_if_var(graph, expr_file, item) {
+                        if resolved.as_f64().is_none() {
+                            return Err("expected `vec2` (`[x, y]`)".to_string());
+                        }
+                    }
+                }
                 Ok(())
             }
             _ => Err("expected `vec2` (`[x, y]`)".to_string()),
         },
         PrimitiveType::Vec3 => match expr {
-            Expr::List(items)
-                if items.len() == 3 && items.iter().all(|i| i.as_f64().is_some()) =>
-            {
+            Expr::List(items) if items.len() == 3 => {
+                for item in items {
+                    if let Some(resolved) = resolve_token_if_var(graph, expr_file, item) {
+                        if resolved.as_f64().is_none() {
+                            return Err("expected `vec3` (`[x, y, z]`)".to_string());
+                        }
+                    }
+                }
                 Ok(())
             }
             _ => Err("expected `vec3` (`[x, y, z]`)".to_string()),
