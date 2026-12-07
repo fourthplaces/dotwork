@@ -29,6 +29,7 @@ pub mod spec;
 pub mod suggest;
 pub mod tokens_export;
 pub mod tree;
+pub mod typecheck;
 
 pub use assets::{
     css_font_format, encode_base64, is_external_or_data_url, mime_for_path, short_asset_hash,
@@ -38,9 +39,10 @@ pub use assets::{
 pub use ast::{
     expr_to_json_value, expr_to_seconds, validate_style_pseudo, BlendDecl, BlendStopDecl, CallArg,
     ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment, DocVariantDecl, Document,
-    ElementNode, Expr, FontDecl, ImportDecl, NamespaceDecl, OverrideNode, PcFileKind, PropDecl,
-    PropNamespaceDecl, RefPath, ScriptDecl, Span, StyleBlock, TokenDecl, TokenVariantBlock,
-    TokenVariantOverride, TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl, VariantKind,
+    ElementNode, Expr, FontDecl, ImportDecl, NamespaceDecl, OverrideNode, PcFileKind,
+    PrimitiveType, PropDecl, PropNamespaceDecl, RefPath, ScriptDecl, Span, StyleBlock, TokenDecl,
+    TokenVariantBlock, TokenVariantOverride, TransitionDecl, TriggerAtom, TriggerDecl, TypeDecl,
+    TypeExpr, TypeField, TypeLiteral, VariantDecl, VariantKind,
 };
 pub use config::{
     AssetPolicy, DotworkProjectConfig, ExportProjectConfig, FontConfig, McpProjectConfig,
@@ -72,9 +74,10 @@ pub use index::{
 pub use infer::{
     infer_component_interface, infer_graph_interface, infer_type_from_expr,
     infer_workspace_graph_interface, infer_workspace_graph_interface_with_mounts,
-    is_target_compatible, ComponentInterface, ComponentUsage,
+    is_target_compatible, type_expr_to_ts_type, ComponentInterface, ComponentUsage,
     GraphInterface, InferredDocVariant, InferredDriver, InferredNamedNode, InferredProp,
-    InferredSlot, InferredToken, InferredTransition, InferredType, InferredVariant,
+    InferredSlot, InferredToken, InferredTransition, InferredType, InferredTypeDecl,
+    InferredTypeField, InferredTypeSchema, InferredUnionBranch, InferredVariant,
     PropConstraints, PropUsage, TokenDependent, TypeOrigin,
 };
 pub use inspect::{
@@ -103,3 +106,7 @@ pub use tokens_export::{
     TokenExportFormat, TokenKind,
 };
 pub use tree::{project_layer_tree, PcLayerKind, PcLayerNode, PcLayerTree};
+pub use typecheck::{
+    extract_discriminated_union, is_identifier_safe_tag, is_literal_union, is_prop_derived_variant,
+    DiscriminatedUnionInfo, REGISTERED_DESIGNER_CONTROLS,
+};

@@ -24,6 +24,14 @@ pub enum MutationOp {
         prop: String,
         value: Expr,
     },
+    /// Patch a nested field inside a structured `prop` default record (e.g. `border.width` or
+    /// `layout.gap`) without clobbering sibling fields or token references.
+    SetPropDefaultSubKey {
+        component: String,
+        prop: String,
+        path: Vec<String>,
+        value: Expr,
+    },
     /// Clear a component's `prop` default value (exact inverse of inserting a new default).
     ClearPropDefault { component: String, prop: String },
     /// Set or insert a declaration inside an element's base or variant `style` block.
@@ -335,6 +343,17 @@ impl MutationOp {
                 segs.extend(prop.split('.').map(str::to_string));
                 segs
             }
+            MutationOp::SetPropDefaultSubKey {
+                component,
+                prop,
+                path,
+                ..
+            } => {
+                let mut segs = vec!["prop".to_string(), component.clone()];
+                segs.extend(prop.split('.').map(str::to_string));
+                segs.extend(path.iter().cloned());
+                segs
+            }
             MutationOp::SetToken { name, .. } => {
                 let mut segs = vec!["token".to_string()];
                 segs.extend(name.split('.').map(str::to_string));
@@ -578,6 +597,36 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
             let p = find_prop_mut(doc, component, prop)?;
             let prev = p.default.replace(value.clone());
             Some(match prev {
+                Some(old) => MutationOp::SetPropDefault {
+                    component: component.clone(),
+                    prop: prop.clone(),
+                    value: old,
+                },
+                None => MutationOp::ClearPropDefault {
+                    component: component.clone(),
+                    prop: prop.clone(),
+                },
+            })
+        }
+        MutationOp::SetPropDefaultSubKey {
+            component,
+            prop,
+            path,
+            value,
+        } => {
+            if path.is_empty() {
+                return None;
+            }
+            let p = find_prop_mut(doc, component, prop)?;
+            let prev_default = p.default.clone();
+            let mut next = prev_default
+                .clone()
+                .unwrap_or_else(|| Expr::Map(Vec::new()));
+            if !set_expr_map_path(&mut next, path, value.clone()) {
+                return None;
+            }
+            p.default = Some(next);
+            Some(match prev_default {
                 Some(old) => MutationOp::SetPropDefault {
                     component: component.clone(),
                     prop: prop.clone(),
@@ -1541,6 +1590,8 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
             comp.props.push(PropDecl {
                 id: format!("prop:{}:{clean}", comp.name),
                 name: clean.clone(),
+                optional: false,
+                type_expr: prop_type.as_deref().map(TypeExpr::from_legacy_type_name),
                 prop_type: prop_type.clone(),
                 default: default.clone(),
                 constraints: Vec::new(),
@@ -1654,6 +1705,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 id: format!("tok:{clean}"),
                 is_public: *is_public,
                 name: clean.clone(),
+                type_expr: None,
                 value: value.clone(),
                 doc: None,
                 span: Span::default(),
@@ -1754,6 +1806,37 @@ fn combos_for(variant_combo: &[String]) -> Vec<Vec<String>> {
         Vec::new()
     } else {
         vec![variant_combo.to_vec()]
+    }
+}
+
+fn set_expr_map_path(target: &mut Expr, path: &[String], value: Expr) -> bool {
+    let Some((head, tail)) = path.split_first() else {
+        return false;
+    };
+    let Expr::Map(entries) = target else {
+        return false;
+    };
+    if tail.is_empty() {
+        if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == head) {
+            *existing = value;
+        } else {
+            entries.push((head.clone(), value));
+        }
+        return true;
+    }
+    if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == head) {
+        if !matches!(existing, Expr::Map(_)) {
+            *existing = Expr::Map(Vec::new());
+        }
+        set_expr_map_path(existing, tail, value)
+    } else {
+        let mut child = Expr::Map(Vec::new());
+        if set_expr_map_path(&mut child, tail, value) {
+            entries.push((head.clone(), child));
+            true
+        } else {
+            false
+        }
     }
 }
 

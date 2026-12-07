@@ -1042,6 +1042,7 @@ public component DualStage {
         supports_child_mounts: false,
         elements: Vec::new(),
         triggers: Vec::new(),
+        reserved_props: Vec::new(),
     });
     let diags = paperclip::validate_graph(&bad_graph, &reg);
     assert!(

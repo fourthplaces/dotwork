@@ -338,6 +338,27 @@ pub enum GraphMutationOp {
         #[serde(default)]
         policy: DeletePolicy,
     },
+    /// Rename a local or `public type` declaration and rewrite all `TypeExpr::Named` references
+    /// across the multi-file graph.
+    RenameType {
+        file: String,
+        #[serde(default, alias = "namespacePath")]
+        namespace_path: Vec<String>,
+        #[serde(alias = "oldName")]
+        old_name: String,
+        #[serde(alias = "newName")]
+        new_name: String,
+    },
+    /// Delete a local or `public type` declaration with policy (`RefuseIfUsed`, `DetachAndInline`,
+    /// `LeaveBrokenRef`).
+    DeleteType {
+        file: String,
+        #[serde(default, alias = "namespacePath")]
+        namespace_path: Vec<String>,
+        name: String,
+        #[serde(default)]
+        policy: DeletePolicy,
+    },
 }
 
 impl GraphMutationOp {
@@ -367,7 +388,9 @@ impl GraphMutationOp {
             | GraphMutationOp::DeleteToken { file, .. }
             | GraphMutationOp::RenameNamespace { file, .. }
             | GraphMutationOp::RenameMixin { file, .. }
-            | GraphMutationOp::DeleteMixin { file, .. } => normalize_path(file),
+            | GraphMutationOp::DeleteMixin { file, .. }
+            | GraphMutationOp::RenameType { file, .. }
+            | GraphMutationOp::DeleteType { file, .. } => normalize_path(file),
         }
     }
 }
@@ -2036,6 +2059,145 @@ fn apply_graph_op_inner(
         } => {
             let f = normalize_path(file);
             delete_mixin_inner(staged, &f, namespace_path, name, *policy, impact)
+        }
+
+        GraphMutationOp::RenameType {
+            file,
+            namespace_path,
+            old_name,
+            new_name,
+        } => {
+            let f = normalize_path(file);
+            if !is_valid_ident(new_name) {
+                return Err(err("pc.invalid_ident", format!("Invalid type name `{new_name}`")));
+            }
+            if old_name == new_name {
+                return Ok(());
+            }
+            let is_public = {
+                let doc = staged
+                    .documents
+                    .get_mut(&f)
+                    .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
+                let types = get_ns_types_mut(doc, namespace_path)
+                    .ok_or_else(|| err("pc.namespace_not_found", "Namespace path not found"))?;
+                if types.iter().any(|t| t.name == *new_name) {
+                    return Err(err(
+                        "pc.name_collision",
+                        format!("Type `{new_name}` already exists"),
+                    ));
+                }
+                let td = types
+                    .iter_mut()
+                    .find(|t| t.name == *old_name)
+                    .ok_or_else(|| err("pc.type_not_found", format!("Type `{old_name}` not found")))?;
+                td.name = new_name.clone();
+                td.is_public
+            };
+            let all_files: Vec<String> = staged.documents.keys().cloned().collect();
+            for cur_file in all_files {
+                let doc = staged.documents.get_mut(&cur_file).expect("exists");
+                rewrite_type_refs_in_doc(
+                    before,
+                    &cur_file,
+                    doc,
+                    &f,
+                    namespace_path,
+                    old_name,
+                    Some(new_name),
+                    None,
+                    impact,
+                );
+            }
+            if is_public {
+                external_api.push(ExternalApiImpact {
+                    file: f,
+                    symbol_kind: "type".to_string(),
+                    old_name: join_ns(namespace_path, old_name),
+                    new_name: Some(join_ns(namespace_path, new_name)),
+                });
+            }
+            Ok(())
+        }
+
+        GraphMutationOp::DeleteType {
+            file,
+            namespace_path,
+            name,
+            policy,
+        } => {
+            let f = normalize_path(file);
+            let (removed_ty, is_public) = {
+                let doc = staged
+                    .documents
+                    .get(&f)
+                    .ok_or_else(|| err("pc.file_not_found", format!("File `{f}` not found")))?;
+                let types = get_ns_types(doc, namespace_path)
+                    .ok_or_else(|| err("pc.namespace_not_found", "Namespace path not found"))?;
+                let td = types
+                    .iter()
+                    .find(|t| t.name == *name)
+                    .ok_or_else(|| err("pc.type_not_found", format!("Type `{name}` not found")))?;
+                (td.ty.clone(), td.is_public)
+            };
+
+            let mut ref_sites = Vec::new();
+            let all_files: Vec<String> = staged.documents.keys().cloned().collect();
+            for cur_file in &all_files {
+                let mut probe_doc = staged.documents.get(cur_file).expect("exists").clone();
+                let mut probe_impact = ImpactReport::default();
+                rewrite_type_refs_in_doc(
+                    before,
+                    cur_file,
+                    &mut probe_doc,
+                    &f,
+                    namespace_path,
+                    name,
+                    None,
+                    None,
+                    &mut probe_impact,
+                );
+                ref_sites.extend(probe_impact.sites);
+            }
+            impact.sites.extend(ref_sites.clone());
+            if !ref_sites.is_empty() && *policy == DeletePolicy::RefuseIfUsed {
+                return Err(err_with_impact(
+                    "pc.type_in_use",
+                    format!("Type `{name}` is referenced {} time(s)", ref_sites.len()),
+                    impact.clone(),
+                ));
+            }
+            if *policy == DeletePolicy::DetachAndInline {
+                for cur_file in &all_files {
+                    let doc = staged.documents.get_mut(cur_file).expect("exists");
+                    let mut dummy_impact = ImpactReport::default();
+                    rewrite_type_refs_in_doc(
+                        before,
+                        cur_file,
+                        doc,
+                        &f,
+                        namespace_path,
+                        name,
+                        None,
+                        Some(&removed_ty),
+                        &mut dummy_impact,
+                    );
+                }
+            }
+            if let Some(doc) = staged.documents.get_mut(&f) {
+                if let Some(types) = get_ns_types_mut(doc, namespace_path) {
+                    types.retain(|t| t.name != *name);
+                }
+            }
+            if is_public {
+                external_api.push(ExternalApiImpact {
+                    file: f,
+                    symbol_kind: "type".to_string(),
+                    old_name: join_ns(namespace_path, name),
+                    new_name: None,
+                });
+            }
+            Ok(())
         }
     }
 }
@@ -4280,6 +4442,20 @@ fn rewrite_doc_leading_alias(
             }
         }
     }
+    visit_all_type_exprs_mut(doc, &mut |te| {
+        if let TypeExpr::Named { path } = te {
+            if path.segments.len() >= 2 && path.segments[0] == old_alias {
+                path.segments[0] = new_alias.to_string();
+                impact.sites.push(ImpactSite {
+                    file: cur_file.to_string(),
+                    component: None,
+                    node_id: path.display(),
+                    kind: "typeRef".to_string(),
+                    detail: format!("Updated type alias `{old_alias}` -> `{new_alias}`"),
+                });
+            }
+        }
+    });
 }
 
 fn collect_used_import_aliases(doc: &Document) -> BTreeSet<String> {
@@ -4290,6 +4466,13 @@ fn collect_used_import_aliases(doc: &Document) -> BTreeSet<String> {
         if let Expr::Var(rp) | Expr::Reference(rp) = expr {
             if rp.segments.len() >= 2 && import_set.contains(&rp.segments[0]) {
                 used.insert(rp.segments[0].clone());
+            }
+        }
+    });
+    visit_all_type_exprs_mut(&mut cloned, &mut |te| {
+        if let TypeExpr::Named { path } = te {
+            if path.segments.len() >= 2 && import_set.contains(&path.segments[0]) {
+                used.insert(path.segments[0].clone());
             }
         }
     });
@@ -4337,6 +4520,18 @@ fn collect_used_import_aliases(doc: &Document) -> BTreeSet<String> {
 
 fn collect_used_aliases_in_component(comp: &ComponentDecl) -> BTreeSet<String> {
     let mut used = BTreeSet::new();
+    for (_, p) in comp.all_props() {
+        if let Some(ref te) = p.type_expr {
+            let mut te_clone = te.clone();
+            walk_type_expr_mut(&mut te_clone, &mut |t| {
+                if let TypeExpr::Named { path } = t {
+                    if path.segments.len() >= 2 {
+                        used.insert(path.segments[0].clone());
+                    }
+                }
+            });
+        }
+    }
     if let Some(ref root) = comp.render {
         collect_used_aliases_in_element(root, &mut used);
     }
@@ -4456,8 +4651,164 @@ fn strip_alias_in_component(comp: &mut ComponentDecl, alias: &str) {
             }
         }
     });
+    visit_all_type_exprs_mut(&mut dummy, &mut |te| {
+        if let TypeExpr::Named { path } = te {
+            if path.segments.len() >= 2 && path.segments[0] == alias {
+                path.segments.remove(0);
+            }
+        }
+    });
     if let Some(ref mut root) = dummy.components[0].render {
         strip_el(root, alias);
     }
     *comp = dummy.components.remove(0);
+}
+
+fn get_ns_types<'a>(doc: &'a Document, ns_path: &[String]) -> Option<&'a Vec<TypeDecl>> {
+    if ns_path.is_empty() {
+        return Some(&doc.types);
+    }
+    let mut cur = doc.namespaces.iter().find(|n| n.name == ns_path[0])?;
+    for seg in &ns_path[1..] {
+        cur = cur.namespaces.iter().find(|n| n.name == *seg)?;
+    }
+    Some(&cur.types)
+}
+
+fn get_ns_types_mut<'a>(doc: &'a mut Document, ns_path: &[String]) -> Option<&'a mut Vec<TypeDecl>> {
+    if ns_path.is_empty() {
+        return Some(&mut doc.types);
+    }
+    let mut cur = doc.namespaces.iter_mut().find(|n| n.name == ns_path[0])?;
+    for seg in &ns_path[1..] {
+        cur = cur.namespaces.iter_mut().find(|n| n.name == *seg)?;
+    }
+    Some(&mut cur.types)
+}
+
+fn walk_type_expr_mut(ty: &mut TypeExpr, f: &mut impl FnMut(&mut TypeExpr)) {
+    f(ty);
+    match ty {
+        TypeExpr::Record { fields } => {
+            for field in fields {
+                walk_type_expr_mut(&mut field.ty, f);
+            }
+        }
+        TypeExpr::Array { element } => walk_type_expr_mut(element, f),
+        TypeExpr::Tuple { elements } => {
+            for el in elements {
+                walk_type_expr_mut(el, f);
+            }
+        }
+        TypeExpr::Union { variants } => {
+            for v in variants {
+                walk_type_expr_mut(v, f);
+            }
+        }
+        TypeExpr::Optional { inner } => walk_type_expr_mut(inner, f),
+        TypeExpr::Primitive { .. } | TypeExpr::Literal { .. } | TypeExpr::Named { .. } => {}
+    }
+}
+
+fn visit_ns_types_mut(ns: &mut NamespaceDecl, f: &mut impl FnMut(&mut TypeExpr)) {
+    for td in &mut ns.types {
+        walk_type_expr_mut(&mut td.ty, f);
+    }
+    for tok in &mut ns.tokens {
+        if let Some(ref mut te) = tok.type_expr {
+            walk_type_expr_mut(te, f);
+        }
+    }
+    for child in &mut ns.namespaces {
+        visit_ns_types_mut(child, f);
+    }
+}
+
+fn visit_all_type_exprs_mut(doc: &mut Document, f: &mut impl FnMut(&mut TypeExpr)) {
+    for td in &mut doc.types {
+        walk_type_expr_mut(&mut td.ty, f);
+    }
+    for tok in &mut doc.tokens {
+        if let Some(ref mut te) = tok.type_expr {
+            walk_type_expr_mut(te, f);
+        }
+    }
+    for ns in &mut doc.namespaces {
+        visit_ns_types_mut(ns, f);
+    }
+    for comp in &mut doc.components {
+        for p in &mut comp.props {
+            if let Some(ref mut te) = p.type_expr {
+                walk_type_expr_mut(te, f);
+                p.prop_type = Some(te.format_inline());
+            }
+        }
+        for pns in &mut comp.namespaces {
+            for p in &mut pns.props {
+                if let Some(ref mut te) = p.type_expr {
+                    walk_type_expr_mut(te, f);
+                    p.prop_type = Some(te.format_inline());
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_type_refs_in_doc(
+    before: &PcGraph,
+    cur_file: &str,
+    doc: &mut Document,
+    target_file: &str,
+    ns_path: &[String],
+    old_name: &str,
+    new_name: Option<&str>,
+    inline_replacement: Option<&TypeExpr>,
+    impact: &mut ImpactReport,
+) {
+    let target_qname = join_ns(ns_path, old_name);
+    visit_all_type_exprs_mut(doc, &mut |te| {
+        let matches_target = if let TypeExpr::Named { path } = te {
+            before
+                .resolve_type_canonical(cur_file, path)
+                .is_some_and(|(owner, qname, _)| owner == target_file && qname == target_qname)
+        } else {
+            false
+        };
+        if !matches_target {
+            return;
+        }
+        let old_disp = te.format_inline();
+        if let Some(nn) = new_name {
+            if let TypeExpr::Named { path } = te {
+                if let Some(last) = path.segments.last_mut() {
+                    *last = nn.to_string();
+                }
+            }
+            impact.sites.push(ImpactSite {
+                file: cur_file.to_string(),
+                component: None,
+                node_id: old_disp.clone(),
+                kind: "typeRef".to_string(),
+                detail: format!("Renamed type ref `{old_disp}` -> `{}`", te.format_inline()),
+            });
+        } else if let Some(repl) = inline_replacement {
+            *te = repl.clone();
+            impact.sites.push(ImpactSite {
+                file: cur_file.to_string(),
+                component: None,
+                node_id: old_disp.clone(),
+                kind: "typeRef".to_string(),
+                detail: format!("Inlined deleted type `{old_disp}`"),
+            });
+        } else {
+            impact.sites.push(ImpactSite {
+                file: cur_file.to_string(),
+                component: None,
+                node_id: old_disp.clone(),
+                kind: "typeRef".to_string(),
+                detail: format!("References type `{old_disp}`"),
+            });
+        }
+    });
 }

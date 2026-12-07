@@ -518,6 +518,9 @@ impl<'a> Parser<'a> {
                     doc.tokens
                         .push(self.parse_token(is_public, doc_comment, start)?);
                 }
+            } else if self.eat_keyword("type") {
+                doc.types
+                    .push(self.parse_type_decl(is_public, doc_comment, start)?);
             } else if self.eat_keyword("font") {
                 doc.fonts
                     .push(self.parse_font_decl(is_public, doc_comment, start)?);
@@ -543,7 +546,7 @@ impl<'a> Parser<'a> {
                 doc.frames.push(el);
             } else {
                 return Err(self.err(
-                    "expected `token`, `font`, `variant`, `namespace`, `style`, `trigger`, `transition`, or `component` after `public`",
+                    "expected `token`, `type`, `font`, `variant`, `namespace`, `style`, `trigger`, `transition`, or `component` after `public`",
                 ));
             }
         }
@@ -592,6 +595,9 @@ impl<'a> Parser<'a> {
                         ns.tokens
                             .push(self.parse_token(item_public, item_doc, item_start)?);
                     }
+                } else if self.eat_keyword("type") {
+                    ns.types
+                        .push(self.parse_type_decl(item_public, item_doc, item_start)?);
                 } else if self.eat_keyword("font") {
                     ns.fonts
                         .push(self.parse_font_decl(item_public, item_doc, item_start)?);
@@ -610,7 +616,7 @@ impl<'a> Parser<'a> {
                         .push(self.parse_namespace(item_public, item_start)?);
                 } else {
                     return Err(self.err(
-                        "expected `token`, `font`, `style`, `trigger`, `transition`, or `namespace` inside `namespace`",
+                        "expected `token`, `type`, `font`, `style`, `trigger`, `transition`, or `namespace` inside `namespace`",
                     ));
                 }
             }
@@ -663,8 +669,29 @@ impl<'a> Parser<'a> {
     ) -> Result<TokenDecl, ParseError> {
         let name = self.parse_decl_key()?;
         self.skip_horizontal_ws();
-        // Allow optional `:` or `=` between token name and value for ergonomics
-        if matches!(self.peek(), Some(':' | '=')) {
+        let mut type_expr = None;
+        if self.peek() == Some(':') {
+            // Disambiguate `token gap: length = 8px` (typed) vs legacy `token ink: #111` (value).
+            let saved = (self.pos, self.line, self.col);
+            self.advance();
+            if let Ok(te) = self.parse_type_expr(0) {
+                self.skip_horizontal_ws();
+                if self.peek() == Some('=') {
+                    self.advance();
+                    type_expr = Some(te);
+                } else {
+                    self.pos = saved.0;
+                    self.line = saved.1;
+                    self.col = saved.2;
+                    self.advance(); // consume `:` as legacy value separator
+                }
+            } else {
+                self.pos = saved.0;
+                self.line = saved.1;
+                self.col = saved.2;
+                self.advance(); // consume `:` as legacy value separator
+            }
+        } else if self.peek() == Some('=') {
             self.advance();
         }
         let value = self.parse_decl_value_until_line_or_semi(false)?;
@@ -672,6 +699,7 @@ impl<'a> Parser<'a> {
             id: self.alloc_id("token"),
             is_public,
             name,
+            type_expr,
             value,
             doc,
             span: self.span_from(start),
@@ -700,7 +728,28 @@ impl<'a> Parser<'a> {
             let entry_pub = self.eat_keyword("public") || is_public;
             let name = self.parse_decl_key()?;
             self.skip_horizontal_ws();
-            if matches!(self.peek(), Some(':' | '=')) {
+            let mut type_expr = None;
+            if self.peek() == Some(':') {
+                let saved = (self.pos, self.line, self.col);
+                self.advance();
+                if let Ok(te) = self.parse_type_expr(0) {
+                    self.skip_horizontal_ws();
+                    if self.peek() == Some('=') {
+                        self.advance();
+                        type_expr = Some(te);
+                    } else {
+                        self.pos = saved.0;
+                        self.line = saved.1;
+                        self.col = saved.2;
+                        self.advance();
+                    }
+                } else {
+                    self.pos = saved.0;
+                    self.line = saved.1;
+                    self.col = saved.2;
+                    self.advance();
+                }
+            } else if self.peek() == Some('=') {
                 self.advance();
             } else {
                 return Err(self.err("expected `:` or `=` inside `token { ... }` block"));
@@ -712,12 +761,296 @@ impl<'a> Parser<'a> {
                 id: self.alloc_id("token"),
                 is_public: entry_pub,
                 name,
+                type_expr,
                 value,
                 doc,
                 span: self.span_from(entry_start),
             });
         }
         Ok(out)
+    }
+
+    fn parse_type_decl(
+        &mut self,
+        is_public: bool,
+        doc: Option<DocComment>,
+        start: Span,
+    ) -> Result<TypeDecl, ParseError> {
+        let name = self.parse_ident()?;
+        self.expect_char('=')?;
+        let ty = self.parse_type_expr(0)?;
+        self.skip_horizontal_ws();
+        if self.peek() == Some(';') {
+            self.advance();
+        }
+        Ok(TypeDecl {
+            id: self.alloc_id("type"),
+            is_public,
+            name,
+            ty,
+            doc,
+            span: self.span_from(start),
+        })
+    }
+
+    fn parse_type_expr(&mut self, depth: usize) -> Result<TypeExpr, ParseError> {
+        if depth > 64 {
+            return Err(self.err("type expression nesting limit exceeded"));
+        }
+        self.skip_ws_and_comments();
+        // Allow optional leading `|` for multi-line union formatting.
+        if self.peek() == Some('|') {
+            self.advance();
+        }
+        let first = self.parse_type_postfix(depth + 1)?;
+        let mut variants = vec![first];
+        loop {
+            let saved = (self.pos, self.line, self.col);
+            self.skip_ws_and_comments();
+            if self.peek() == Some('|') {
+                self.advance();
+                variants.push(self.parse_type_postfix(depth + 1)?);
+            } else {
+                self.pos = saved.0;
+                self.line = saved.1;
+                self.col = saved.2;
+                break;
+            }
+        }
+        if variants.len() == 1 {
+            return Ok(variants.pop().unwrap());
+        }
+        // Normalize `T | null` (or `A | B | null`) into `TypeExpr::Optional`.
+        let mut saw_null = false;
+        let mut non_null = Vec::with_capacity(variants.len());
+        for v in variants {
+            if matches!(&v, TypeExpr::Named { path } if path.segments.len() == 1 && path.segments[0] == "null") {
+                saw_null = true;
+            } else {
+                non_null.push(v);
+            }
+        }
+        if saw_null && !non_null.is_empty() {
+            let inner = if non_null.len() == 1 {
+                non_null.pop().unwrap()
+            } else {
+                TypeExpr::Union { variants: non_null }
+            };
+            return Ok(TypeExpr::Optional {
+                inner: Box::new(inner),
+            });
+        }
+        Ok(TypeExpr::Union { variants: non_null })
+    }
+
+    fn parse_type_postfix(&mut self, depth: usize) -> Result<TypeExpr, ParseError> {
+        let mut ty = self.parse_type_primary(depth)?;
+        loop {
+            if self.peek_str("[]") {
+                self.advance_n(2);
+                ty = TypeExpr::Array {
+                    element: Box::new(ty),
+                };
+            } else if self.peek() == Some('?') {
+                self.advance();
+                ty = TypeExpr::Optional {
+                    inner: Box::new(ty),
+                };
+            } else {
+                break;
+            }
+        }
+        Ok(ty)
+    }
+
+    fn parse_type_primary(&mut self, depth: usize) -> Result<TypeExpr, ParseError> {
+        if depth > 64 {
+            return Err(self.err("type expression nesting limit exceeded"));
+        }
+        self.skip_ws_and_comments();
+        match self.peek() {
+            Some('(') => {
+                self.advance();
+                let inner = self.parse_type_expr(depth + 1)?;
+                self.expect_char(')')?;
+                Ok(inner)
+            }
+            Some('{') => self.parse_type_record(depth + 1),
+            Some('[') => self.parse_type_tuple(depth + 1),
+            Some('"' | '\'') => Ok(TypeExpr::Literal {
+                value: TypeLiteral::Str(self.parse_string()?),
+            }),
+            Some(c) if c.is_ascii_digit() || (c == '-' && self.peek_digit_after_minus()) => {
+                self.parse_type_number_literal()
+            }
+            Some(c) if is_ident_start(c) => {
+                let first = self.parse_ident()?;
+                let mut segments = vec![first];
+                while self.peek() == Some('.') {
+                    self.advance();
+                    segments.push(self.parse_ident()?);
+                }
+                if segments.len() == 1 {
+                    match segments[0].as_str() {
+                        "true" => {
+                            return Ok(TypeExpr::Literal {
+                                value: TypeLiteral::Bool(true),
+                            });
+                        }
+                        "false" => {
+                            return Ok(TypeExpr::Literal {
+                                value: TypeLiteral::Bool(false),
+                            });
+                        }
+                        other => {
+                            if let Some(p) = PrimitiveType::from_name(other) {
+                                return Ok(TypeExpr::Primitive { primitive: p });
+                            }
+                        }
+                    }
+                }
+                Ok(TypeExpr::Named {
+                    path: RefPath { segments },
+                })
+            }
+            Some(c) => Err(self.err(format!("unexpected character `{c}` in type expression"))),
+            None => Err(self.err("unexpected end of file in type expression")),
+        }
+    }
+
+    fn parse_type_record(&mut self, depth: usize) -> Result<TypeExpr, ParseError> {
+        self.expect_char('{')?;
+        let mut fields = Vec::new();
+        loop {
+            let field_doc = self.parse_optional_doc_comment()?;
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            if self.is_eof() {
+                return Err(self.err("unterminated record type `{ ... }`"));
+            }
+            let f_start = self.span_here();
+            let name = self.parse_decl_key()?;
+            self.skip_horizontal_ws();
+            let optional = if self.peek() == Some('?') {
+                self.advance();
+                true
+            } else {
+                false
+            };
+            self.expect_char(':')?;
+            let ty = self.parse_type_expr(depth + 1)?;
+            self.skip_horizontal_ws();
+            let constraints = if self.eat_keyword("where") {
+                self.skip_ws_and_comments();
+                self.parse_constraint_block()?
+            } else {
+                Vec::new()
+            };
+            fields.push(TypeField {
+                name,
+                optional,
+                ty,
+                doc: field_doc,
+                constraints,
+                span: self.span_from(f_start),
+            });
+            self.skip_ws_and_comments();
+            if matches!(self.peek(), Some(',' | ';')) {
+                self.advance();
+            }
+        }
+        Ok(TypeExpr::Record { fields })
+    }
+
+    fn parse_type_tuple(&mut self, depth: usize) -> Result<TypeExpr, ParseError> {
+        self.expect_char('[')?;
+        let mut elements = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some(']') {
+                self.advance();
+                break;
+            }
+            if self.is_eof() {
+                return Err(self.err("unterminated tuple type `[ ... ]`"));
+            }
+            elements.push(self.parse_type_expr(depth + 1)?);
+            self.skip_ws_and_comments();
+            if self.peek() == Some(',') {
+                self.advance();
+            } else if self.peek() == Some(']') {
+                self.advance();
+                break;
+            } else {
+                return Err(self.err("expected `,` or `]` in tuple type"));
+            }
+        }
+        Ok(TypeExpr::Tuple { elements })
+    }
+
+    fn parse_type_number_literal(&mut self) -> Result<TypeExpr, ParseError> {
+        let start = self.pos;
+        if self.peek() == Some('-') {
+            self.advance();
+        }
+        let mut is_float = false;
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() {
+                self.advance();
+            } else if c == '.' && !is_float {
+                is_float = true;
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        let slice = &self.src[start..self.pos];
+        if !is_float {
+            if let Ok(i) = slice.parse::<i64>() {
+                return Ok(TypeExpr::Literal {
+                    value: TypeLiteral::Int(i),
+                });
+            }
+        }
+        let n: f64 = slice
+            .parse()
+            .map_err(|_| self.err(format!("invalid numeric literal `{slice}` in type")))?;
+        Ok(TypeExpr::Literal {
+            value: TypeLiteral::Number(n),
+        })
+    }
+
+    fn parse_constraint_block(&mut self) -> Result<Vec<Decl>, ParseError> {
+        self.expect_char('{')?;
+        let mut constraints = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            if self.is_eof() {
+                return Err(self.err("unterminated constraint block `{ ... }`"));
+            }
+            let c_start = self.span_here();
+            let key = self.parse_decl_key()?;
+            self.expect_char(':')?;
+            let val = self.parse_constraint_value()?;
+            constraints.push(Decl {
+                id: self.alloc_id("constraint"),
+                name: key,
+                value: val,
+                span: self.span_from(c_start),
+            });
+            self.skip_horizontal_ws();
+            if matches!(self.peek(), Some(',' | ';')) {
+                self.advance();
+            }
+        }
+        Ok(constraints)
     }
 
     fn parse_doc_variant(
@@ -1167,51 +1500,62 @@ impl<'a> Parser<'a> {
     fn parse_prop(&mut self, doc: Option<DocComment>, start: Span) -> Result<PropDecl, ParseError> {
         let name = self.parse_ident()?;
         self.skip_horizontal_ws();
-        let prop_type = if self.peek() == Some(':') {
+        let optional = if self.peek() == Some('?') {
             self.advance();
-            Some(self.parse_decl_key()?)
+            self.skip_horizontal_ws();
+            true
         } else {
-            None
+            false
+        };
+        let (prop_type, type_expr) = if self.peek() == Some(':') {
+            self.advance();
+            let te = self.parse_type_expr(0)?;
+            (Some(te.format_inline()), Some(te))
+        } else {
+            (None, None)
         };
         self.skip_horizontal_ws();
         let default = if self.peek() == Some('=') {
             self.advance();
-            Some(self.parse_expr_atom_or_spaced(false)?)
+            let first = self.parse_expr_atom_or_spaced(false)?;
+            // Support multi-measurement shorthands like `prop padding: insets = 8px 12px`
+            if matches!(first, Expr::Measurement { .. }) {
+                let mut parts = vec![first];
+                loop {
+                    self.skip_horizontal_ws();
+                    match self.peek() {
+                        Some(c)
+                            if c.is_ascii_digit()
+                                || (c == '-' && self.peek_digit_after_minus()) =>
+                        {
+                            parts.push(self.parse_single_expr()?);
+                        }
+                        _ => break,
+                    }
+                }
+                Some(collapse_spaced(parts))
+            } else {
+                Some(first)
+            }
         } else {
             None
         };
         self.skip_horizontal_ws();
         let mut constraints = Vec::new();
-        if self.peek() == Some('{') {
-            self.advance();
-            loop {
-                self.skip_ws_and_comments();
-                if self.peek() == Some('}') {
-                    self.advance();
-                    break;
-                }
-                let c_start = self.span_here();
-                let key = self.parse_decl_key()?;
-                self.expect_char(':')?;
-                let val = self.parse_constraint_value()?;
-                constraints.push(Decl {
-                    id: self.alloc_id("constraint"),
-                    name: key,
-                    value: val,
-                    span: self.span_from(c_start),
-                });
-                self.skip_horizontal_ws();
-                if matches!(self.peek(), Some(',' | ';')) {
-                    self.advance();
-                }
-            }
+        if self.eat_keyword("where") {
+            self.skip_ws_and_comments();
+            constraints = self.parse_constraint_block()?;
+        } else if self.peek() == Some('{') {
+            constraints = self.parse_constraint_block()?;
         } else if self.peek() == Some(';') {
             self.advance();
         }
         Ok(PropDecl {
             id: self.alloc_id("prop"),
             name,
+            optional,
             prop_type,
+            type_expr,
             default,
             constraints,
             doc,

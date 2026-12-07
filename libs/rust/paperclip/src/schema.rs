@@ -111,6 +111,10 @@ pub struct TargetSchema {
     pub elements: Vec<ElementSchema>,
     #[serde(default)]
     pub triggers: Vec<TriggerSchema>,
+    /// Target-reserved component prop names (e.g. `className`, `style`, `children` for `html`,
+    /// or `modifier` for `compose`). Checked by `validate_graph` with zero target hardcoding in core.
+    #[serde(default)]
+    pub reserved_props: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -181,6 +185,13 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
             );
             let known_prefixes = collect_token_prefixes(doc);
             let mut used_imports = BTreeSet::new();
+            crate::typecheck::validate_document_types(
+                graph,
+                file,
+                doc,
+                &mut used_imports,
+                &mut diags,
+            );
             validate_token_variant_blocks(
                 graph,
                 file,
@@ -208,6 +219,13 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
 
         let known_prefixes = collect_token_prefixes(doc);
         let mut used_imports = BTreeSet::new();
+        crate::typecheck::validate_document_types(
+            graph,
+            file,
+            doc,
+            &mut used_imports,
+            &mut diags,
+        );
 
         for tok in &doc.tokens {
             validate_expr_refs(
@@ -293,6 +311,14 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
             }
 
             validate_component_triggers(graph, file, target, comp, &mut used_imports, &mut diags);
+            crate::typecheck::validate_component_types(
+                graph,
+                file,
+                comp,
+                schema,
+                &mut used_imports,
+                &mut diags,
+            );
             let declared_variants = collect_declared_variants(comp);
 
             if let Some(ref render) = comp.render {
@@ -550,6 +576,14 @@ fn validate_element(
             }
         }
         validate_component_instance_args(file, el, target_comp, diags);
+        crate::typecheck::validate_instance_arg_types(
+            graph,
+            file,
+            el,
+            &target_file,
+            target_comp,
+            diags,
+        );
         validate_component_instance_inserts(file, el, target_comp, diags);
         validate_component_instance_overrides(
             graph,

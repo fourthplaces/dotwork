@@ -248,6 +248,7 @@ mod tests {
                 ElementSchema::new("span", "Inline", &[], false),
             ],
             triggers: vec![],
+            reserved_props: vec![],
         });
         let diags = validate_graph(&graph, &reg);
         let errors: Vec<_> = diags

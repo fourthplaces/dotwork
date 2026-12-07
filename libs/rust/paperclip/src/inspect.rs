@@ -1232,6 +1232,7 @@ fn build_permissive_registry(graph: &PcGraph) -> TargetSchemaRegistry {
                     supports_child_mounts: true,
                     elements: Vec::new(),
                     triggers: Vec::new(),
+                    reserved_props: Vec::new(),
                 });
             }
         }

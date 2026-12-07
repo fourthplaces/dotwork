@@ -121,6 +121,246 @@ impl DocComment {
                 .unwrap_or(true)
         })
     }
+
+    pub fn number_annotation(&self, name: &str) -> Option<f64> {
+        self.annotation(name)
+            .and_then(|a| a.args.first())
+            .and_then(|arg| arg.value.as_f64())
+    }
+
+    pub fn range_annotation(&self, name: &str) -> Option<[f64; 2]> {
+        let ann = self.annotation(name)?;
+        if let Some(first) = ann.args.first() {
+            match &first.value {
+                Expr::Range { min, max } => {
+                    return match (min.as_f64(), max.as_f64()) {
+                        (Some(a), Some(b)) => Some([a, b]),
+                        _ => None,
+                    };
+                }
+                Expr::List(items) if items.len() == 2 => {
+                    return match (items[0].as_f64(), items[1].as_f64()) {
+                        (Some(a), Some(b)) => Some([a, b]),
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+        }
+        if ann.args.len() >= 2 {
+            if let (Some(a), Some(b)) = (ann.args[0].value.as_f64(), ann.args[1].value.as_f64()) {
+                return Some([a, b]);
+            }
+        }
+        None
+    }
+}
+
+/// Built-in target-agnostic primitive & semantic design types for Paperclip's TypeScript-lite
+/// Portable Core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrimitiveType {
+    String,
+    Int,
+    Number,
+    Bool,
+    Color,
+    Length,
+    Percent,
+    Angle,
+    Insets,
+    Vec2,
+    Vec3,
+    Seed,
+    Asset,
+}
+
+impl PrimitiveType {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "string" => Some(Self::String),
+            "int" => Some(Self::Int),
+            "number" | "float" => Some(Self::Number),
+            "bool" | "boolean" => Some(Self::Bool),
+            "color" => Some(Self::Color),
+            "length" => Some(Self::Length),
+            "percent" => Some(Self::Percent),
+            "angle" => Some(Self::Angle),
+            "insets" => Some(Self::Insets),
+            "vec2" => Some(Self::Vec2),
+            "vec3" => Some(Self::Vec3),
+            "seed" => Some(Self::Seed),
+            "asset" => Some(Self::Asset),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Int => "int",
+            Self::Number => "number",
+            Self::Bool => "bool",
+            Self::Color => "color",
+            Self::Length => "length",
+            Self::Percent => "percent",
+            Self::Angle => "angle",
+            Self::Insets => "insets",
+            Self::Vec2 => "vec2",
+            Self::Vec3 => "vec3",
+            Self::Seed => "seed",
+            Self::Asset => "asset",
+        }
+    }
+}
+
+/// Literal singleton value inside a [`TypeExpr`] (e.g. `"flex"`, `1`, `true`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum TypeLiteral {
+    Str(String),
+    Int(i64),
+    Number(f64),
+    Bool(bool),
+}
+
+impl TypeLiteral {
+    pub fn format_inline(&self) -> String {
+        match self {
+            Self::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
+            Self::Int(i) => i.to_string(),
+            Self::Number(n) => {
+                if n.fract() == 0.0 && n.abs() < 1e12 {
+                    format!("{}", *n as i64)
+                } else {
+                    format!("{n}")
+                }
+            }
+            Self::Bool(b) => b.to_string(),
+        }
+    }
+}
+
+/// Named field inside a [`TypeExpr::Record`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeField {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    pub ty: TypeExpr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<Decl>,
+    pub span: Span,
+}
+
+impl TypeField {
+    pub fn constraint(&self, name: &str) -> Option<&Expr> {
+        self.constraints
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| &c.value)
+    }
+}
+
+/// Target-agnostic TypeScript-lite Portable Core type expression.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TypeExpr {
+    Primitive { primitive: PrimitiveType },
+    Literal { value: TypeLiteral },
+    Named { path: RefPath },
+    Record { fields: Vec<TypeField> },
+    Array { element: Box<TypeExpr> },
+    Tuple { elements: Vec<TypeExpr> },
+    Union { variants: Vec<TypeExpr> },
+    Optional { inner: Box<TypeExpr> },
+}
+
+impl TypeExpr {
+    pub fn format_inline(&self) -> String {
+        match self {
+            Self::Primitive { primitive } => primitive.as_str().to_string(),
+            Self::Literal { value } => value.format_inline(),
+            Self::Named { path } => path.display(),
+            Self::Record { fields } => {
+                if fields.is_empty() {
+                    "{}".to_string()
+                } else {
+                    let parts: Vec<String> = fields
+                        .iter()
+                        .map(|f| {
+                            let opt = if f.optional { "?" } else { "" };
+                            format!("{}{}: {}", f.name, opt, f.ty.format_inline())
+                        })
+                        .collect();
+                    format!("{{ {} }}", parts.join(", "))
+                }
+            }
+            Self::Array { element } => match element.as_ref() {
+                Self::Union { .. } | Self::Optional { .. } => {
+                    format!("({})[]", element.format_inline())
+                }
+                _ => format!("{}[]", element.format_inline()),
+            },
+            Self::Tuple { elements } => {
+                let parts: Vec<String> = elements.iter().map(Self::format_inline).collect();
+                format!("[{}]", parts.join(", "))
+            }
+            Self::Union { variants } => variants
+                .iter()
+                .map(Self::format_inline)
+                .collect::<Vec<_>>()
+                .join(" | "),
+            Self::Optional { inner } => match inner.as_ref() {
+                Self::Union { .. } => format!("({})?", inner.format_inline()),
+                _ => format!("{}?", inner.format_inline()),
+            },
+        }
+    }
+
+    /// Best-effort conversion from a legacy single-identifier `prop_type` string into a [`TypeExpr`].
+    pub fn from_legacy_type_name(name: &str) -> Self {
+        let trimmed = name.trim();
+        if let Some(p) = PrimitiveType::from_name(trimmed) {
+            return Self::Primitive { primitive: p };
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "str" | "text" => Self::Primitive {
+                primitive: PrimitiveType::String,
+            },
+            "f32" | "f64" | "size" => Self::Primitive {
+                primitive: PrimitiveType::Number,
+            },
+            "colour" | "hex" => Self::Primitive {
+                primitive: PrimitiveType::Color,
+            },
+            "deg" | "rad" => Self::Primitive {
+                primitive: PrimitiveType::Angle,
+            },
+            _ => Self::Named {
+                path: RefPath {
+                    segments: trimmed.split('.').map(str::to_string).collect(),
+                },
+            },
+        }
+    }
+}
+
+/// Top-level or namespaced reusable type declaration (`public type Border = { ... }`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeDecl {
+    pub id: String,
+    pub is_public: bool,
+    pub name: String,
+    pub ty: TypeExpr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,6 +387,9 @@ pub struct TokenDecl {
     pub id: String,
     pub is_public: bool,
     pub name: String,
+    /// Optional explicit type annotation (`public token gap: length = 8px`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_expr: Option<TypeExpr>,
     pub value: Expr,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<DocComment>,
@@ -196,10 +439,16 @@ pub struct TokenVariantBlock {
 pub struct PropDecl {
     pub id: String,
     pub name: String,
-    /// Optional explicit type annotation (`number`, `color`, `seed`, `string`, `bool`, etc.).
+    /// True when declared with `?` (`prop border?: Border`) — optional and nullable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    /// Optional explicit type annotation string (backwards-compatible projection of `type_expr`).
     /// When `None`, the type is inferred deterministically from `default` / `constraints`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prop_type: Option<String>,
+    /// Structured TypeScript-lite type annotation (`prop layout: Layout`, `prop size: "sm" | "md"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_expr: Option<TypeExpr>,
     /// Optional default expression (may be omitted for required props with an explicit `: type`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Expr>,
@@ -216,6 +465,13 @@ impl PropDecl {
             .iter()
             .find(|c| c.name == name)
             .map(|c| &c.value)
+    }
+
+    /// Return the explicit [`TypeExpr`] for this prop (falling back to converting legacy `prop_type`).
+    pub fn effective_type_expr(&self) -> Option<TypeExpr> {
+        self.type_expr
+            .clone()
+            .or_else(|| self.prop_type.as_deref().map(TypeExpr::from_legacy_type_name))
     }
 }
 
@@ -594,6 +850,8 @@ pub struct NamespaceDecl {
     pub is_public: bool,
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<TypeDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<TokenDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<FontDecl>,
@@ -625,6 +883,8 @@ pub struct Document {
     pub imports: Vec<ImportDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub namespaces: Vec<NamespaceDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<TypeDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<TokenDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

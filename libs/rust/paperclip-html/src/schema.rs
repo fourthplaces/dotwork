@@ -31,5 +31,13 @@ pub fn html_target_schema() -> TargetSchema {
             TriggerSchema::new("css-ancestor", "\".dark &\"", "Ancestor context selector"),
             TriggerSchema::new("default-on", "true", "Variant active by default"),
         ],
+        reserved_props: vec![
+            "className".to_string(),
+            "style".to_string(),
+            "children".to_string(),
+            "ref".to_string(),
+            "key".to_string(),
+            "$$scopeClassName".to_string(),
+        ],
     }
 }

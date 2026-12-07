@@ -54,6 +54,7 @@ pub fn skin_target_schema() -> TargetSchema {
             TriggerSchema::new("driver-threshold", "scroll > 0.5", "Continuous driver threshold"),
             TriggerSchema::new("default-on", "true", "Variant active by default"),
         ],
+        reserved_props: Vec::new(),
     }
 }
 
@@ -143,5 +144,6 @@ pub fn brushwork_target_schema() -> TargetSchema {
             TriggerSchema::new("scene", "scene(\"act2\")", "Scene activation trigger"),
             TriggerSchema::new("default-on", "true", "Variant active by default"),
         ],
+        reserved_props: Vec::new(),
     }
 }

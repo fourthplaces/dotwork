@@ -25,6 +25,7 @@ fn html_test_registry() -> TargetSchemaRegistry {
             ElementSchema::new("button", "Button", &["type", "disabled"], false),
         ],
         triggers: vec![TriggerSchema::new("css-pseudo", "\":hover\"", "Pseudo-class")],
+        reserved_props: vec![],
     });
     reg.register(TargetSchema {
         id: "acme/stage".to_string(),
@@ -37,6 +38,7 @@ fn html_test_registry() -> TargetSchemaRegistry {
             ElementSchema::new("Scene", "Beat scene", &["name"], true),
         ],
         triggers: vec![],
+        reserved_props: vec![],
     });
     reg
 }

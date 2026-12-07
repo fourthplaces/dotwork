@@ -97,7 +97,7 @@ pub enum TypeOrigin {
     Fallback,
 }
 
-/// Constraints and UI metadata declared on or inferred for a component prop.
+/// Constraints and UI metadata declared on or inferred for a component prop or type field.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PropConstraints {
@@ -119,6 +119,87 @@ pub struct PropConstraints {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// Explicit Designer control kind override from `/** @control("slider") */` or `where { control: "..." }`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
+    /// Display unit hint from `/** @unit("px") */` or `where { unit: "px" }`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Paired horizontal row group key from `/** @row("size") */` (e.g. Width + Height 2-up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<String>,
+}
+
+/// Resolved, cycle-guarded field descriptor inside a structured [`InferredTypeSchema`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredTypeField {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    pub type_expr: TypeExpr,
+    pub schema: InferredTypeSchema,
+    #[serde(default)]
+    pub constraints: PropConstraints,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_text: Option<String>,
+}
+
+/// One branch of a resolved discriminated union inside [`InferredTypeSchema`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredUnionBranch {
+    pub tag: String,
+    pub fields: Vec<InferredTypeField>,
+}
+
+/// Cycle-guarded resolved type schema feeding Studio's Lego Inspector and AI/MCP introspection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InferredTypeSchema {
+    Primitive {
+        primitive: PrimitiveType,
+    },
+    Enum {
+        options: Vec<String>,
+    },
+    Record {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        fields: Vec<InferredTypeField>,
+    },
+    DiscriminatedUnion {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        discriminator: String,
+        branches: Vec<InferredUnionBranch>,
+    },
+    Array {
+        element: Box<InferredTypeSchema>,
+    },
+    Tuple {
+        elements: Vec<InferredTypeSchema>,
+    },
+    Optional {
+        inner: Box<InferredTypeSchema>,
+    },
+    Ref {
+        name: String,
+    },
+}
+
+/// Visible reusable `type` declaration in a [`GraphInterface`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferredTypeDecl {
+    pub name: String,
+    pub qualified_name: String,
+    pub file: String,
+    pub is_public: bool,
+    pub type_expr: TypeExpr,
+    pub schema: InferredTypeSchema,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_text: Option<String>,
 }
 
 /// Where in a component's render AST a prop is consumed.
@@ -140,9 +221,15 @@ pub struct InferredProp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     pub source_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
     pub inferred_type: InferredType,
     pub type_name: String,
     pub ts_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_expr: Option<TypeExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_schema: Option<InferredTypeSchema>,
     pub type_origin: TypeOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<Value>,
@@ -163,6 +250,10 @@ pub enum InferredVariant {
         name: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         triggers: Vec<String>,
+        /// True when triggered by component props (e.g. `trigger { layout.display == "flex" }`),
+        /// meaning it is computed automatically from props rather than an independent manual flag.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        derived: bool,
     },
     Exclusive {
         id: String,
@@ -307,6 +398,8 @@ pub struct GraphInterface {
     pub target: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<InferredToken>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<InferredTypeDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub doc_variants: Vec<InferredDocVariant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -636,10 +729,13 @@ fn infer_graph_interface_inner(
         });
     }
 
+    let types = collect_visible_inferred_types(active_graph, &active_graph.entry);
+
     Ok(GraphInterface {
         entry: active_graph.entry.clone(),
         target,
         tokens,
+        types,
         doc_variants,
         components,
         mountable_components,
@@ -779,20 +875,38 @@ pub fn infer_component_interface(
             constraints.max = Some(1.0);
         }
 
+        let type_schema = p.type_expr.as_ref().map(|te| {
+            let mut visited = BTreeSet::new();
+            let base = resolve_type_schema(graph, file, te, &mut visited);
+            if p.optional && !matches!(base, InferredTypeSchema::Optional { .. }) {
+                InferredTypeSchema::Optional {
+                    inner: Box::new(base),
+                }
+            } else {
+                base
+            }
+        });
         let type_name = inferred_type.as_type_name().to_string();
-        let ts_type = inferred_type.to_ts_type();
+        let ts_type = p
+            .type_expr
+            .as_ref()
+            .map(type_expr_to_ts_type)
+            .unwrap_or_else(|| inferred_type.to_ts_type());
         props.push(InferredProp {
             id: qid,
             name: p.name.clone(),
             namespace: ns.map(str::to_string),
             source_id: p.id.clone(),
+            optional: p.optional,
             inferred_type,
             type_name,
             ts_type,
+            type_expr: p.type_expr.clone(),
+            type_schema,
             type_origin,
             default_value,
             default_token,
-            required: p.default.is_none(),
+            required: p.default.is_none() && !p.optional,
             constraints,
             used_in,
         });
@@ -804,10 +918,12 @@ pub fn infer_component_interface(
         match &v.kind {
             VariantKind::Boolean { name, triggers } => {
                 collect_drivers_from_triggers(triggers, &mut drivers_map);
+                let derived = crate::typecheck::is_prop_derived_variant(comp, v);
                 variants.push(InferredVariant::Boolean {
                     id: v.id.clone(),
                     name: name.clone(),
                     triggers: format_trigger_combos(triggers),
+                    derived,
                 });
             }
             VariantKind::Exclusive {
@@ -1280,23 +1396,36 @@ fn collect_prop_refs_rec(expr: &Expr, alias_to_id: &BTreeMap<String, String>, ou
     }
 }
 
-fn extract_prop_constraints(
+fn extract_constraints_from_decls_and_doc(
     graph: &PcGraph,
     file: &str,
-    prop: &PropDecl,
+    constraints: &[Decl],
+    doc: Option<&DocComment>,
     ns: Option<&str>,
 ) -> PropConstraints {
+    let find_c = |name: &str| {
+        constraints
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| graph.resolve_expr(file, &c.value))
+    };
     let mut c = PropConstraints::default();
-    if let Some(v) = prop.constraint("min").map(|e| graph.resolve_expr(file, e)) {
+    if let Some(v) = find_c("range") {
+        if let Expr::Range { min, max } = v {
+            c.min = min.as_f64();
+            c.max = max.as_f64();
+        }
+    }
+    if let Some(v) = find_c("min") {
         c.min = v.as_f64();
     }
-    if let Some(v) = prop.constraint("max").map(|e| graph.resolve_expr(file, e)) {
+    if let Some(v) = find_c("max") {
         c.max = v.as_f64();
     }
-    if let Some(v) = prop.constraint("step").map(|e| graph.resolve_expr(file, e)) {
+    if let Some(v) = find_c("step") {
         c.step = v.as_f64();
     }
-    if let Some(v) = prop.constraint("sweet").map(|e| graph.resolve_expr(file, e)) {
+    if let Some(v) = find_c("sweet") {
         c.sweet = match v {
             Expr::Range { min, max } => match (min.as_f64(), max.as_f64()) {
                 (Some(a), Some(b)) => Some([a, b]),
@@ -1309,26 +1438,66 @@ fn extract_prop_constraints(
             _ => None,
         };
     }
-    if let Some(Expr::List(items)) = prop.constraint("options").map(|e| graph.resolve_expr(file, e)) {
+    if let Some(Expr::List(items)) = find_c("options") {
         for item in items {
             if let Some(s) = item.as_str_like() {
                 c.options.push(s.to_string());
             }
         }
     }
-    if let Some(v) = prop.constraint("label").map(|e| graph.resolve_expr(file, e)) {
+    if let Some(v) = find_c("label") {
         c.label = v.as_str_like().map(str::to_string);
     }
-    if let Some(v) = prop.constraint("group").map(|e| graph.resolve_expr(file, e)) {
+    if let Some(v) = find_c("group") {
         c.group = v.as_str_like().map(str::to_string);
     }
-    if let Some(v) = prop.constraint("role").map(|e| graph.resolve_expr(file, e)) {
+    if let Some(v) = find_c("role") {
         c.role = v.as_str_like().map(str::to_string);
     }
-    if let Some(Expr::Bool(b)) = prop.constraint("hidden").map(|e| graph.resolve_expr(file, e)) {
+    if let Some(v) = find_c("control") {
+        c.control = v.as_str_like().map(str::to_string);
+    }
+    if let Some(v) = find_c("unit") {
+        c.unit = v.as_str_like().map(str::to_string);
+    }
+    if let Some(v) = find_c("row") {
+        c.row = v.as_str_like().map(str::to_string);
+    }
+    if let Some(Expr::Bool(b)) = find_c("hidden") {
         c.hidden = b;
     }
-    if let Some(ref doc) = prop.doc {
+    if let Some(doc) = doc {
+        if c.min.is_none() || c.max.is_none() {
+            if let Some([a, b]) = doc.range_annotation("range") {
+                if c.min.is_none() {
+                    c.min = Some(a);
+                }
+                if c.max.is_none() {
+                    c.max = Some(b);
+                }
+            }
+        }
+        if c.min.is_none() {
+            c.min = doc.number_annotation("min");
+        }
+        if c.max.is_none() {
+            c.max = doc.number_annotation("max");
+        }
+        if c.step.is_none() {
+            c.step = doc.number_annotation("step");
+        }
+        if c.sweet.is_none() {
+            c.sweet = doc.range_annotation("sweet");
+        }
+        if c.control.is_none() {
+            c.control = doc.string_annotation("control");
+        }
+        if c.unit.is_none() {
+            c.unit = doc.string_annotation("unit");
+        }
+        if c.row.is_none() {
+            c.row = doc.string_annotation("row");
+        }
         if c.label.is_none() {
             c.label = doc.string_annotation("label");
         }
@@ -1346,6 +1515,382 @@ fn extract_prop_constraints(
         c.group = ns.map(str::to_string);
     }
     c
+}
+
+fn extract_prop_constraints(
+    graph: &PcGraph,
+    file: &str,
+    prop: &PropDecl,
+    ns: Option<&str>,
+) -> PropConstraints {
+    extract_constraints_from_decls_and_doc(graph, file, &prop.constraints, prop.doc.as_ref(), ns)
+}
+
+fn resolve_type_schema(
+    graph: &PcGraph,
+    file: &str,
+    ty: &TypeExpr,
+    visited: &mut BTreeSet<(String, String)>,
+) -> InferredTypeSchema {
+    match ty {
+        TypeExpr::Primitive { primitive } => InferredTypeSchema::Primitive {
+            primitive: *primitive,
+        },
+        TypeExpr::Literal { value } => InferredTypeSchema::Enum {
+            options: vec![match value {
+                TypeLiteral::Str(s) => s.clone(),
+                other => other.format_inline(),
+            }],
+        },
+        TypeExpr::Named { path } => {
+            let Some((owner, qname, decl)) = graph.resolve_type_canonical(file, path) else {
+                return InferredTypeSchema::Ref {
+                    name: path.display(),
+                };
+            };
+            let key = (owner.clone(), qname.clone());
+            if !visited.insert(key.clone()) {
+                return InferredTypeSchema::Ref {
+                    name: path.display(),
+                };
+            }
+            let mut inner = resolve_type_schema(graph, &owner, &decl.ty, visited);
+            visited.remove(&key);
+            match &mut inner {
+                InferredTypeSchema::Record { name, .. }
+                | InferredTypeSchema::DiscriminatedUnion { name, .. } => {
+                    if name.is_none() {
+                        *name = Some(decl.name.clone());
+                    }
+                }
+                _ => {}
+            }
+            inner
+        }
+        TypeExpr::Record { fields } => InferredTypeSchema::Record {
+            name: None,
+            fields: fields
+                .iter()
+                .map(|f| resolve_type_field(graph, file, f, visited))
+                .collect(),
+        },
+        TypeExpr::Array { element } => InferredTypeSchema::Array {
+            element: Box::new(resolve_type_schema(graph, file, element, visited)),
+        },
+        TypeExpr::Tuple { elements } => InferredTypeSchema::Tuple {
+            elements: elements
+                .iter()
+                .map(|e| resolve_type_schema(graph, file, e, visited))
+                .collect(),
+        },
+        TypeExpr::Optional { inner } => InferredTypeSchema::Optional {
+            inner: Box::new(resolve_type_schema(graph, file, inner, visited)),
+        },
+        TypeExpr::Union { variants } => {
+            if crate::typecheck::is_literal_union(variants) {
+                let options = variants
+                    .iter()
+                    .filter_map(|v| match v {
+                        TypeExpr::Literal {
+                            value: TypeLiteral::Str(s),
+                        } => Some(s.clone()),
+                        TypeExpr::Literal { value } => Some(value.format_inline()),
+                        _ => None,
+                    })
+                    .collect();
+                return InferredTypeSchema::Enum { options };
+            }
+            if let Some(du) = crate::typecheck::extract_discriminated_union(graph, file, variants) {
+                let branches = du
+                    .branches
+                    .into_iter()
+                    .map(|(tag, branch_owner, fields)| InferredUnionBranch {
+                        tag,
+                        fields: fields
+                            .iter()
+                            .map(|f| resolve_type_field(graph, &branch_owner, f, visited))
+                            .collect(),
+                    })
+                    .collect();
+                return InferredTypeSchema::DiscriminatedUnion {
+                    name: None,
+                    discriminator: du.discriminator,
+                    branches,
+                };
+            }
+            InferredTypeSchema::Ref {
+                name: ty.format_inline(),
+            }
+        }
+    }
+}
+
+fn resolve_type_field(
+    graph: &PcGraph,
+    file: &str,
+    field: &TypeField,
+    visited: &mut BTreeSet<(String, String)>,
+) -> InferredTypeField {
+    let schema = resolve_type_schema(graph, file, &field.ty, visited);
+    let constraints = extract_constraints_from_decls_and_doc(
+        graph,
+        file,
+        &field.constraints,
+        field.doc.as_ref(),
+        None,
+    );
+    let doc_text = field
+        .doc
+        .as_ref()
+        .map(|d| d.text.trim().to_string())
+        .filter(|s| !s.is_empty());
+    InferredTypeField {
+        name: field.name.clone(),
+        optional: field.optional,
+        type_expr: field.ty.clone(),
+        schema,
+        constraints,
+        doc_text,
+    }
+}
+
+fn collect_visible_inferred_types(graph: &PcGraph, entry_file: &str) -> Vec<InferredTypeDecl> {
+    let mut out = Vec::new();
+    let Some(doc) = graph.documents.get(entry_file) else {
+        return out;
+    };
+    push_doc_types(graph, entry_file, doc, "", false, &mut out);
+    for imp in &doc.imports {
+        if let Some((target_file, target_doc)) = graph.resolve_import_doc(entry_file, &imp.namespace)
+        {
+            push_doc_types(
+                graph,
+                &target_file,
+                target_doc,
+                &imp.namespace,
+                true,
+                &mut out,
+            );
+        }
+    }
+    out
+}
+
+fn push_doc_types(
+    graph: &PcGraph,
+    file: &str,
+    doc: &Document,
+    prefix: &str,
+    require_public: bool,
+    out: &mut Vec<InferredTypeDecl>,
+) {
+    for td in &doc.types {
+        if !require_public || td.is_public {
+            let qualified_name = if prefix.is_empty() {
+                td.name.clone()
+            } else {
+                format!("{prefix}.{}", td.name)
+            };
+            let mut visited = BTreeSet::new();
+            visited.insert((file.to_string(), td.name.clone()));
+            let mut schema = resolve_type_schema(graph, file, &td.ty, &mut visited);
+            match &mut schema {
+                InferredTypeSchema::Record { name, .. }
+                | InferredTypeSchema::DiscriminatedUnion { name, .. } => {
+                    if name.is_none() {
+                        *name = Some(td.name.clone());
+                    }
+                }
+                _ => {}
+            }
+            out.push(InferredTypeDecl {
+                name: td.name.clone(),
+                qualified_name,
+                file: file.to_string(),
+                is_public: td.is_public,
+                type_expr: td.ty.clone(),
+                schema,
+                doc_text: td
+                    .doc
+                    .as_ref()
+                    .map(|d| d.text.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            });
+        }
+    }
+    for ns in &doc.namespaces {
+        if !require_public || ns.is_public {
+            let next = if prefix.is_empty() {
+                ns.name.clone()
+            } else {
+                format!("{prefix}.{}", ns.name)
+            };
+            push_ns_types(graph, file, ns, &next, require_public, out);
+        }
+    }
+}
+
+fn push_ns_types(
+    graph: &PcGraph,
+    file: &str,
+    ns: &NamespaceDecl,
+    prefix: &str,
+    require_public: bool,
+    out: &mut Vec<InferredTypeDecl>,
+) {
+    for td in &ns.types {
+        if !require_public || td.is_public {
+            let qualified_name = format!("{prefix}.{}", td.name);
+            let mut visited = BTreeSet::new();
+            visited.insert((file.to_string(), qualified_name.clone()));
+            let mut schema = resolve_type_schema(graph, file, &td.ty, &mut visited);
+            match &mut schema {
+                InferredTypeSchema::Record { name, .. }
+                | InferredTypeSchema::DiscriminatedUnion { name, .. } => {
+                    if name.is_none() {
+                        *name = Some(td.name.clone());
+                    }
+                }
+                _ => {}
+            }
+            out.push(InferredTypeDecl {
+                name: td.name.clone(),
+                qualified_name,
+                file: file.to_string(),
+                is_public: td.is_public,
+                type_expr: td.ty.clone(),
+                schema,
+                doc_text: td
+                    .doc
+                    .as_ref()
+                    .map(|d| d.text.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            });
+        }
+    }
+    for child in &ns.namespaces {
+        if !require_public || child.is_public {
+            let next = format!("{prefix}.{}", child.name);
+            push_ns_types(graph, file, child, &next, require_public, out);
+        }
+    }
+}
+
+/// Convert a Paperclip [`TypeExpr`] to its canonical TypeScript representation.
+pub fn type_expr_to_ts_type(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Primitive { primitive } => match primitive {
+            PrimitiveType::String | PrimitiveType::Color | PrimitiveType::Asset => {
+                "string".to_string()
+            }
+            PrimitiveType::Seed => "string | number".to_string(),
+            PrimitiveType::Int | PrimitiveType::Number => "number".to_string(),
+            PrimitiveType::Bool => "boolean".to_string(),
+            PrimitiveType::Length | PrimitiveType::Percent | PrimitiveType::Angle => {
+                "number | string".to_string()
+            }
+            PrimitiveType::Insets => {
+                "number | string | { top: number | string; right: number | string; bottom: number | string; left: number | string }"
+                    .to_string()
+            }
+            PrimitiveType::Vec2 => "[number, number]".to_string(),
+            PrimitiveType::Vec3 => "[number, number, number]".to_string(),
+        },
+        TypeExpr::Literal { value } => value.format_inline(),
+        TypeExpr::Named { path } => path.display(),
+        TypeExpr::Record { fields } => {
+            if fields.is_empty() {
+                "Record<string, never>".to_string()
+            } else {
+                let parts: Vec<String> = fields
+                    .iter()
+                    .map(|f| {
+                        let opt = if f.optional { "?" } else { "" };
+                        format!("{}{}: {}", f.name, opt, type_expr_to_ts_type(&f.ty))
+                    })
+                    .collect();
+                format!("{{ {} }}", parts.join("; "))
+            }
+        }
+        TypeExpr::Array { element } => match element.as_ref() {
+            TypeExpr::Union { .. } | TypeExpr::Optional { .. } => {
+                format!("({})[]", type_expr_to_ts_type(element))
+            }
+            _ => format!("{}[]", type_expr_to_ts_type(element)),
+        },
+        TypeExpr::Tuple { elements } => format!(
+            "[{}]",
+            elements
+                .iter()
+                .map(type_expr_to_ts_type)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        TypeExpr::Union { variants } => variants
+            .iter()
+            .map(type_expr_to_ts_type)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        TypeExpr::Optional { inner } => format!("{} | undefined", type_expr_to_ts_type(inner)),
+    }
+}
+
+fn inferred_type_from_type_expr(graph: &PcGraph, file: &str, ty: &TypeExpr) -> InferredType {
+    let Some((_, resolved)) = graph.resolve_type_expr(file, ty) else {
+        return InferredType::Unknown;
+    };
+    match resolved {
+        TypeExpr::Primitive { primitive } => match primitive {
+            PrimitiveType::String | PrimitiveType::Seed | PrimitiveType::Asset => {
+                InferredType::String
+            }
+            PrimitiveType::Int | PrimitiveType::Number | PrimitiveType::Length => {
+                InferredType::Number { unit: None }
+            }
+            PrimitiveType::Percent => InferredType::Number {
+                unit: Some("%".to_string()),
+            },
+            PrimitiveType::Angle => InferredType::Angle {
+                unit: Some("deg".to_string()),
+            },
+            PrimitiveType::Bool => InferredType::Bool,
+            PrimitiveType::Color => InferredType::Color,
+            PrimitiveType::Vec2 => InferredType::Vec2,
+            PrimitiveType::Vec3 => InferredType::Vec3,
+            PrimitiveType::Insets => InferredType::Object,
+        },
+        TypeExpr::Literal { value } => match value {
+            TypeLiteral::Str(s) => InferredType::Enum { options: vec![s] },
+            TypeLiteral::Int(_) | TypeLiteral::Number(_) => InferredType::Number { unit: None },
+            TypeLiteral::Bool(_) => InferredType::Bool,
+        },
+        TypeExpr::Record { .. } => InferredType::Object,
+        TypeExpr::Array { .. } => InferredType::List,
+        TypeExpr::Tuple { elements } => match elements.len() {
+            2 => InferredType::Vec2,
+            3 => InferredType::Vec3,
+            _ => InferredType::List,
+        },
+        TypeExpr::Union { variants } => {
+            if crate::typecheck::is_literal_union(&variants) {
+                let options = variants
+                    .iter()
+                    .filter_map(|v| match v {
+                        TypeExpr::Literal {
+                            value: TypeLiteral::Str(s),
+                        } => Some(s.clone()),
+                        TypeExpr::Literal { value } => Some(value.format_inline()),
+                        _ => None,
+                    })
+                    .collect();
+                InferredType::Enum { options }
+            } else {
+                InferredType::Object
+            }
+        }
+        TypeExpr::Optional { inner } => inferred_type_from_type_expr(graph, file, &inner),
+        TypeExpr::Named { .. } => InferredType::Unknown,
+    }
 }
 
 fn parse_explicit_type(explicit: &str, options: &[String]) -> InferredType {
@@ -1416,6 +1961,12 @@ fn resolve_prop_inferred_type(
     used_in: &[PropUsage],
     depth: usize,
 ) -> (InferredType, TypeOrigin) {
+    if let Some(ref te) = prop.type_expr {
+        let inferred = inferred_type_from_type_expr(graph, file, te);
+        if inferred != InferredType::Unknown {
+            return (inferred, TypeOrigin::Explicit);
+        }
+    }
     if let Some(ref explicit) = prop.prop_type {
         return (
             parse_explicit_type(explicit, &constraints.options),

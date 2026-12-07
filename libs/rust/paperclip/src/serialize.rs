@@ -10,6 +10,7 @@ pub fn serialize_document(doc: &Document) -> String {
     if let Some(ref target) = doc.target {
         out.push_str(&format!("target {target}\n"));
         if !doc.imports.is_empty()
+            || !doc.types.is_empty()
             || !doc.variants.is_empty()
             || !doc.tokens.is_empty()
             || !doc.fonts.is_empty()
@@ -18,6 +19,7 @@ pub fn serialize_document(doc: &Document) -> String {
             || !doc.triggers.is_empty()
             || !doc.components.is_empty()
             || !doc.frames.is_empty()
+            || !doc.namespaces.is_empty()
         {
             out.push('\n');
         }
@@ -34,6 +36,13 @@ pub fn serialize_document(doc: &Document) -> String {
         out.push('\n');
     }
 
+    for td in &doc.types {
+        write_type_decl(&mut out, td, 0);
+    }
+    if !doc.types.is_empty() {
+        out.push('\n');
+    }
+
     for dv in &doc.variants {
         write_doc_variant(&mut out, dv, 0);
     }
@@ -46,7 +55,16 @@ pub fn serialize_document(doc: &Document) -> String {
         if tok.is_public {
             out.push_str("public ");
         }
-        out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
+        if let Some(ref ty) = tok.type_expr {
+            out.push_str(&format!(
+                "token {}: {} = {}\n",
+                tok.name,
+                ty.format_inline(),
+                format_expr(&tok.value)
+            ));
+        } else {
+            out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
+        }
     }
     if !doc.tokens.is_empty() {
         out.push('\n');
@@ -380,19 +398,83 @@ fn write_token_variant_block(out: &mut String, tv: &TokenVariantBlock, level: us
     out.push_str("}\n");
 }
 
+fn write_type_decl(out: &mut String, td: &TypeDecl, level: usize) {
+    write_doc(out, td.doc.as_ref(), level);
+    indent(out, level);
+    if td.is_public {
+        out.push_str("public ");
+    }
+    out.push_str(&format!("type {} = ", td.name));
+    match &td.ty {
+        TypeExpr::Record { fields } if !fields.is_empty() => {
+            out.push_str("{\n");
+            for field in fields {
+                write_doc(out, field.doc.as_ref(), level + 1);
+                indent(out, level + 1);
+                let opt = if field.optional { "?" } else { "" };
+                out.push_str(&format!("{}{}: {}", field.name, opt, field.ty.format_inline()));
+                if !field.constraints.is_empty() {
+                    out.push_str(" where { ");
+                    out.push_str(
+                        &field
+                            .constraints
+                            .iter()
+                            .map(|d| format!("{}: {}", d.name, format_expr(&d.value)))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                    out.push_str(" }");
+                }
+                out.push('\n');
+            }
+            indent(out, level);
+            out.push_str("}\n");
+        }
+        TypeExpr::Union { variants }
+            if variants
+                .iter()
+                .any(|v| matches!(v, TypeExpr::Record { .. })) =>
+        {
+            out.push('\n');
+            for variant in variants {
+                indent(out, level + 1);
+                out.push_str("| ");
+                out.push_str(&variant.format_inline());
+                out.push('\n');
+            }
+        }
+        other => {
+            out.push_str(&other.format_inline());
+            out.push('\n');
+        }
+    }
+}
+
 fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
     indent(out, level);
     if ns.is_public {
         out.push_str("public ");
     }
     out.push_str(&format!("namespace {} {{\n", ns.name));
+    for td in &ns.types {
+        write_type_decl(out, td, level + 1);
+    }
     for dv in &ns.variants {
         write_doc_variant(out, dv, level + 1);
     }
     for tok in &ns.tokens {
         write_doc(out, tok.doc.as_ref(), level + 1);
         indent(out, level + 1);
-        out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
+        if let Some(ref ty) = tok.type_expr {
+            out.push_str(&format!(
+                "token {}: {} = {}\n",
+                tok.name,
+                ty.format_inline(),
+                format_expr(&tok.value)
+            ));
+        } else {
+            out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
+        }
     }
     for font in &ns.fonts {
         write_font(out, font, level + 1);
@@ -419,15 +501,18 @@ fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
 fn write_prop(out: &mut String, prop: &PropDecl, level: usize) {
     write_doc(out, prop.doc.as_ref(), level);
     indent(out, level);
-    out.push_str(&format!("prop {}", prop.name));
-    if let Some(ref ty) = prop.prop_type {
+    let opt = if prop.optional { "?" } else { "" };
+    out.push_str(&format!("prop {}{}", prop.name, opt));
+    if let Some(ref te) = prop.type_expr {
+        out.push_str(&format!(": {}", te.format_inline()));
+    } else if let Some(ref ty) = prop.prop_type {
         out.push_str(&format!(": {ty}"));
     }
     if let Some(ref def) = prop.default {
         out.push_str(&format!(" = {}", format_expr(def)));
     }
     if !prop.constraints.is_empty() {
-        out.push_str(" { ");
+        out.push_str(" where { ");
         out.push_str(
             &prop
                 .constraints

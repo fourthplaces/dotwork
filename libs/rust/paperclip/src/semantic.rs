@@ -305,6 +305,74 @@ impl PcGraph {
             .map(|(file, _, tok)| (file, tok))
     }
 
+    /// Resolve a reusable `type` declaration (`Border`, `ui.Border`, `t.Border`, `t.ui.Border`).
+    pub fn resolve_type(&self, from_file: &str, path: &RefPath) -> Option<(String, &TypeDecl)> {
+        self.resolve_type_canonical(from_file, path)
+            .map(|(file, _, td)| (file, td))
+    }
+
+    /// Resolve a `type` declaration along with its canonical qualified name inside the owning file.
+    pub fn resolve_type_canonical(
+        &self,
+        from_file: &str,
+        path: &RefPath,
+    ) -> Option<(String, String, &TypeDecl)> {
+        let segs = path.segments.as_slice();
+        if segs.is_empty() {
+            return None;
+        }
+        if segs.len() >= 2 {
+            if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
+                if let Some(td) = find_type_in_doc(target_doc, &segs[1..], true) {
+                    return Some((target_file, segs[1..].join("."), td));
+                }
+            }
+        }
+        let doc = self.documents.get(from_file)?;
+        find_type_in_doc(doc, segs, false).map(|td| (from_file.to_string(), segs.join("."), td))
+    }
+
+    /// Dereference top-level `TypeExpr::Named` aliases (and `Optional(Named)` unwrapping stays intact)
+    /// with cycle protection, returning `(owner_file, resolved_type)`. Returns `None` on cycle or
+    /// unresolved named reference.
+    pub fn resolve_type_expr(&self, from_file: &str, ty: &TypeExpr) -> Option<(String, TypeExpr)> {
+        let mut cur_file = from_file.to_string();
+        let mut cur_ty = ty.clone();
+        let mut visited: BTreeSet<(String, String)> = BTreeSet::new();
+        for _ in 0..32 {
+            match cur_ty {
+                TypeExpr::Named { ref path } => {
+                    let (owner, qname, decl) = self.resolve_type_canonical(&cur_file, path)?;
+                    if !visited.insert((owner.clone(), qname)) {
+                        return None;
+                    }
+                    cur_file = owner;
+                    cur_ty = decl.ty.clone();
+                }
+                other => return Some((cur_file, other)),
+            }
+        }
+        None
+    }
+
+    /// List all type paths visible from `from_file` (local, namespaced, and public imported)
+    /// for "Did you mean...?" diagnostics.
+    pub fn list_visible_types(&self, from_file: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(doc) = self.documents.get(from_file) else {
+            return out;
+        };
+        collect_types_in_doc(doc, "", false, &mut out);
+        for imp in &doc.imports {
+            if let Some((_, target_doc)) = self.resolve_import_doc(from_file, &imp.namespace) {
+                collect_types_in_doc(target_doc, &imp.namespace, true, &mut out);
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Resolve a token `RefPath` and also return its canonical file-owned CSS custom property name
     /// (independent of the consumer's local import alias, e.g. `surface` or `cyan-ink`).
     pub fn resolve_token_canonical(
@@ -725,6 +793,11 @@ impl PcGraph {
 
     /// Deterministically infer a [`PropDecl`]'s type when `: type` is omitted.
     pub fn infer_prop_type(&self, from_file: &str, prop: &PropDecl) -> String {
+        if let Some(ref te) = prop.type_expr {
+            if let Some((_, resolved)) = self.resolve_type_expr(from_file, te) {
+                return legacy_name_for_resolved_type(&resolved);
+            }
+        }
         if let Some(ref explicit) = prop.prop_type {
             return explicit.clone();
         }
@@ -1541,6 +1614,114 @@ fn collect_ns_token_variants<'a>(
             out.push((file.to_string(), tv));
         }
         collect_ns_token_variants(file, &ns.namespaces, out);
+    }
+}
+
+fn find_type_in_doc<'a>(
+    doc: &'a Document,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a TypeDecl> {
+    if segs.len() == 1 {
+        return doc
+            .types
+            .iter()
+            .find(|t| (!require_public || t.is_public) && t.name == segs[0]);
+    }
+    let ns = doc
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_type_in_ns(ns, &segs[1..], require_public)
+}
+
+fn find_type_in_ns<'a>(
+    ns: &'a NamespaceDecl,
+    segs: &[String],
+    require_public: bool,
+) -> Option<&'a TypeDecl> {
+    if segs.len() == 1 {
+        return ns
+            .types
+            .iter()
+            .find(|t| (!require_public || t.is_public) && t.name == segs[0]);
+    }
+    let child = ns
+        .namespaces
+        .iter()
+        .find(|n| (!require_public || n.is_public) && n.name == segs[0])?;
+    find_type_in_ns(child, &segs[1..], require_public)
+}
+
+fn collect_types_in_doc(doc: &Document, prefix: &str, require_public: bool, out: &mut Vec<String>) {
+    for td in &doc.types {
+        if !require_public || td.is_public {
+            if prefix.is_empty() {
+                out.push(td.name.clone());
+            } else {
+                out.push(format!("{prefix}.{}", td.name));
+            }
+        }
+    }
+    for ns in &doc.namespaces {
+        if !require_public || ns.is_public {
+            let next_prefix = if prefix.is_empty() {
+                ns.name.clone()
+            } else {
+                format!("{prefix}.{}", ns.name)
+            };
+            collect_types_in_ns(ns, &next_prefix, require_public, out);
+        }
+    }
+}
+
+fn collect_types_in_ns(
+    ns: &NamespaceDecl,
+    prefix: &str,
+    require_public: bool,
+    out: &mut Vec<String>,
+) {
+    for td in &ns.types {
+        if !require_public || td.is_public {
+            out.push(format!("{prefix}.{}", td.name));
+        }
+    }
+    for child in &ns.namespaces {
+        if !require_public || child.is_public {
+            let next = format!("{prefix}.{}", child.name);
+            collect_types_in_ns(child, &next, require_public, out);
+        }
+    }
+}
+
+fn legacy_name_for_resolved_type(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Primitive { primitive } => primitive.as_str().to_string(),
+        TypeExpr::Literal { value } => match value {
+            TypeLiteral::Str(_) => "string".to_string(),
+            TypeLiteral::Int(_) => "int".to_string(),
+            TypeLiteral::Number(_) => "number".to_string(),
+            TypeLiteral::Bool(_) => "bool".to_string(),
+        },
+        TypeExpr::Record { .. } => "object".to_string(),
+        TypeExpr::Array { .. } => "list".to_string(),
+        TypeExpr::Tuple { elements } => match elements.len() {
+            2 => "vec2".to_string(),
+            3 => "vec3".to_string(),
+            _ => "list".to_string(),
+        },
+        TypeExpr::Union { variants } => {
+            if variants
+                .iter()
+                .all(|v| matches!(v, TypeExpr::Literal { value: TypeLiteral::Str(_) }))
+            {
+                "enum".to_string()
+            } else {
+                "object".to_string()
+            }
+        }
+        TypeExpr::Optional { inner } => legacy_name_for_resolved_type(inner),
+        TypeExpr::Named { path } => path.display(),
     }
 }
 
