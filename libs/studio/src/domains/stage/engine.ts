@@ -2,7 +2,7 @@
 // Dispatches ONLY stage/* facts. Never loads books, never imports particle-shapes directly.
 
 import type { EngineCreator } from '@fourthplaces/machine';
-import type { StageHost } from '@dotwork/stage-protocol';
+import type { InspectorControlValue, StageHost } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import {
@@ -27,7 +27,7 @@ export type StageEngineDeps = {
   sessionRedo?: () => void | Promise<void>;
   sessionRestoreHistory?: (cursor: number) => void | Promise<void>;
   /** Optional Paperclip AST mutation hooks for `pc.prop:*`, `pc.arg:*`, provenance reset, and Component Palette insertion. */
-  onPcControlChange?: (targetId: string | null, controlId: string, value: number | string | boolean) => void | Promise<void>;
+  onPcControlChange?: (targetId: string | null, controlId: string, value: InspectorControlValue) => void | Promise<void>;
   onPcControlReset?: (targetId: string | null, controlId: string) => void | Promise<void>;
   onPcComponentInsert?: (componentName: string) => void | Promise<void>;
 };

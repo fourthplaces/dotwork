@@ -1202,3 +1202,172 @@ public component InspectorDeclRow {
     }
   }
 }
+
+/**
+ * Framer-style progressive optional section row (`+ Border`, `+ Effects`) collapsed to a single
+ * quiet row until activated by the designer.
+ * @frame(x: 640, y: 840, width: 260, height: 52)
+ */
+public component InspectorOptionalAddRow {
+  render button root(type: "button") {
+    style {
+      width: 100%
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      padding: { top: theme.space03, right: theme.space04, bottom: theme.space03, left: theme.space04 }
+      border: none
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.faint
+      textAlign: left
+      cursor: pointer
+      transition: background 110ms ease, color 110ms ease
+    }
+    style ":hover" {
+      background: rgba(255, 255, 255, 0.028)
+      color: theme.ink
+    }
+    style variant theme.light ":hover" {
+      background: rgba(15, 23, 42, 0.035)
+      color: theme.ink
+    }
+    span label {
+      style {
+        font: { size: theme.text2xs, weight: 650, letterSpacing: 0.07em }
+        textTransform: uppercase
+        color: inherit
+      }
+      slot label {
+        text "Border"
+      }
+    }
+    span plus {
+      style {
+        width: 18px
+        height: 18px
+        radius: theme.radiusSm
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        font: { size: 13px, weight: 500 }
+        lineHeight: 1
+        color: theme.muted
+        background: rgba(255, 255, 255, 0.04)
+        border: { width: 1px, style: solid, color: theme.border }
+      }
+      style variant theme.light {
+        background: rgba(15, 23, 42, 0.04)
+      }
+      text "+"
+    }
+  }
+}
+
+/**
+ * Horizontal wrapping bar for 1-click spacing, radius, and length design-token chips.
+ * @frame(x: 40, y: 940, width: 260, height: 56)
+ */
+public component InspectorTokenChipBar {
+  render div root {
+    style {
+      display: flex
+      flexWrap: wrap
+      gap: 4px
+      width: 100%
+    }
+    slot children {
+      InspectorTokenChip(active: true) {
+        text "space03"
+      }
+      InspectorTokenChip {
+        text "space04"
+      }
+    }
+  }
+}
+
+/**
+ * Clickable design-token chip showing a token label/value and green active binding ring.
+ * @frame(x: 340, y: 940, width: 120, height: 48)
+ */
+public component InspectorTokenChip {
+  variant active
+
+  render button root(type: "button") {
+    style {
+      height: 20px
+      padding: { x: 6px, y: 0 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.03)
+      color: theme.muted
+      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 9.5px, weight: 500 }
+      display: inline-flex
+      alignItems: center
+      gap: 4px
+      cursor: pointer
+      transition: background 100ms ease, border-color 100ms ease, color 100ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.03)
+    }
+    style ":hover" {
+      borderColor: theme.borderStrong
+      color: theme.ink
+      background: theme.surfaceHover
+    }
+    style variant active {
+      borderColor: theme.componentInk
+      background: rgba(16, 185, 129, 0.14)
+      color: theme.componentInk
+      font: { weight: 600 }
+    }
+    slot children {
+      text "space03"
+    }
+  }
+}
+
+/**
+ * Compact square icon toggle for linked vs independent `vec2` / `quad` editing.
+ * @frame(x: 500, y: 940, width: 64, height: 48)
+ */
+public component InspectorLinkToggle {
+  variant active
+
+  render button root(type: "button") {
+    style {
+      width: 24px
+      height: 24px
+      padding: 0
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.03)
+      color: theme.muted
+      font: { size: 11px }
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      flexShrink: 0
+      cursor: pointer
+      transition: background 100ms ease, border-color 100ms ease, color 100ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.03)
+    }
+    style ":hover" {
+      borderColor: theme.borderStrong
+      color: theme.ink
+    }
+    style variant active {
+      borderColor: theme.slotBlue
+      background: rgba(96, 149, 255, 0.14)
+      color: theme.slotText
+    }
+    slot children {
+      text "⊞"
+    }
+  }
+}

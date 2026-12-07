@@ -7,6 +7,7 @@
 import type {
   InspectorControlSpec,
   InspectorControlValue,
+  InspectorQuadValue,
   InspectorSection,
   InspectorSectionRole,
 } from './protocol.ts';
@@ -23,6 +24,7 @@ type BasePropertyControl = {
   title: string;
   description?: string;
   group?: string;
+  rowGroup?: string;
   /** Framer-style conditional visibility predicate evaluated against the current sibling values. */
   hidden?: (values: PropertyValues) => boolean;
   lockable?: boolean;
@@ -36,6 +38,8 @@ export type NumberPropertyControl = BasePropertyControl & {
   max: number;
   step: number;
   unit?: string;
+  prefix?: string;
+  display?: 'slider' | 'box';
   sweetRange?: [number, number];
 };
 
@@ -43,7 +47,33 @@ export type EnumPropertyControl = BasePropertyControl & {
   type: 'enum';
   defaultValue: string;
   options: PropertyControlOption[];
-  display?: 'select' | 'pills';
+  display?: 'select' | 'pills' | 'segmented';
+};
+
+export type Vec2PropertyControl = BasePropertyControl & {
+  type: 'vec2';
+  defaultValue: [number, number];
+  labels?: [string, string];
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  linkable?: boolean;
+};
+
+export type QuadPropertyControl = BasePropertyControl & {
+  type: 'quad';
+  defaultValue: InspectorQuadValue;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+};
+
+export type AnglePropertyControl = BasePropertyControl & {
+  type: 'angle';
+  defaultValue: number;
+  step?: number;
 };
 
 export type BooleanPropertyControl = BasePropertyControl & {
@@ -72,6 +102,9 @@ export type ActionPropertyControl = BasePropertyControl & {
 export type PropertyControlDef =
   | NumberPropertyControl
   | EnumPropertyControl
+  | Vec2PropertyControl
+  | QuadPropertyControl
+  | AnglePropertyControl
   | BooleanPropertyControl
   | ColorPropertyControl
   | StringPropertyControl
@@ -83,6 +116,9 @@ export type PropertySchema = Record<string, PropertyControlDef>;
 export const ControlType = {
   Number: 'number',
   Enum: 'enum',
+  Vec2: 'vec2',
+  Quad: 'quad',
+  Angle: 'angle',
   Boolean: 'boolean',
   Color: 'color',
   String: 'string',
@@ -128,6 +164,36 @@ export function coerceSchemaValue(
       const s = String(value);
       return def.options.some((o) => o.value === s) ? s : undefined;
     }
+    case 'vec2': {
+      if (!Array.isArray(value) || value.length !== 2) return undefined;
+      const x = Number(value[0]);
+      const y = Number(value[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+      const step = def.step ?? 1;
+      const lo = def.min ?? -Infinity;
+      const hi = def.max ?? Infinity;
+      return [roundToStep(clamp(x, lo, hi), step), roundToStep(clamp(y, lo, hi), step)];
+    }
+    case 'quad': {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+      const q = value as InspectorQuadValue;
+      const step = def.step ?? 1;
+      const lo = def.min ?? -Infinity;
+      const hi = def.max ?? Infinity;
+      const coerceSide = (s: number | string): number | string =>
+        typeof s === 'number' && Number.isFinite(s) ? roundToStep(clamp(s, lo, hi), step) : s;
+      return {
+        top: coerceSide(q.top),
+        right: coerceSide(q.right),
+        bottom: coerceSide(q.bottom),
+        left: coerceSide(q.left),
+      };
+    }
+    case 'angle': {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return undefined;
+      return roundToStep(n, def.step ?? 1);
+    }
     case 'boolean':
       return Boolean(value);
     case 'color':
@@ -163,33 +229,65 @@ export function compileSchemaToControls(
       case 'number': {
         const rawNum = typeof resolved[key] === 'number' ? Number(resolved[key]) : def.defaultValue;
         const val = roundToStep(clamp(Number.isFinite(rawNum) ? rawNum : def.defaultValue, def.min, def.max), def.step);
-        controls.push({
-          kind: 'slider',
-          id,
-          label: def.title,
-          value: val,
-          defaultValue: def.defaultValue,
-          min: def.min,
-          max: def.max,
-          step: def.step,
-          unit: def.unit,
-          sweetRange: def.sweetRange,
-          lockable: def.lockable,
-          locked: isLocked,
-          livePreview: def.livePreview ?? true,
-        });
+        if (def.display === 'box') {
+          controls.push({
+            kind: 'number',
+            id,
+            label: def.title,
+            prefix: def.prefix,
+            value: val,
+            defaultValue: def.defaultValue,
+            min: def.min,
+            max: def.max,
+            step: def.step,
+            unit: def.unit,
+            rowGroup: def.rowGroup,
+            lockable: def.lockable,
+            locked: isLocked,
+            livePreview: def.livePreview ?? true,
+          });
+        } else {
+          controls.push({
+            kind: 'slider',
+            id,
+            label: def.title,
+            value: val,
+            defaultValue: def.defaultValue,
+            min: def.min,
+            max: def.max,
+            step: def.step,
+            unit: def.unit,
+            sweetRange: def.sweetRange,
+            rowGroup: def.rowGroup,
+            lockable: def.lockable,
+            locked: isLocked,
+            livePreview: def.livePreview ?? true,
+          });
+        }
         break;
       }
       case 'enum': {
         const rawStr = typeof resolved[key] === 'string' ? String(resolved[key]) : def.defaultValue;
         const val = def.options.some((o) => o.value === rawStr) ? rawStr : def.defaultValue;
-        if (def.display === 'pills') {
+        if (def.display === 'segmented') {
+          controls.push({
+            kind: 'segmented',
+            id,
+            label: def.title,
+            value: val,
+            options: def.options.map((o) => ({ value: o.value, label: o.label })),
+            rowGroup: def.rowGroup,
+            lockable: def.lockable,
+            locked: isLocked,
+          });
+        } else if (def.display === 'pills') {
           controls.push({
             kind: 'pills',
             id,
             label: def.title,
             value: val,
             options: def.options.map((o) => ({ value: o.value, label: o.label })),
+            rowGroup: def.rowGroup,
           });
         } else {
           controls.push({
@@ -198,10 +296,71 @@ export function compileSchemaToControls(
             label: def.title,
             value: val,
             options: def.options.map((o) => ({ value: o.value, label: o.label })),
+            rowGroup: def.rowGroup,
             lockable: def.lockable,
             locked: isLocked,
           });
         }
+        break;
+      }
+      case 'vec2': {
+        const coerced = coerceSchemaValue(schema, key, resolved[key]);
+        const val: [number, number] =
+          Array.isArray(coerced) && coerced.length === 2 ? coerced : def.defaultValue;
+        controls.push({
+          kind: 'vec2',
+          id,
+          label: def.title,
+          value: val,
+          labels: def.labels,
+          min: def.min,
+          max: def.max,
+          step: def.step,
+          unit: def.unit,
+          linkable: def.linkable,
+          rowGroup: def.rowGroup,
+          lockable: def.lockable,
+          locked: isLocked,
+          livePreview: def.livePreview ?? true,
+        });
+        break;
+      }
+      case 'quad': {
+        const coerced = coerceSchemaValue(schema, key, resolved[key]);
+        const val: InspectorQuadValue =
+          typeof coerced === 'object' && coerced !== null && !Array.isArray(coerced)
+            ? coerced
+            : def.defaultValue;
+        controls.push({
+          kind: 'quad',
+          id,
+          label: def.title,
+          value: val,
+          min: def.min,
+          max: def.max,
+          step: def.step,
+          unit: def.unit,
+          rowGroup: def.rowGroup,
+          lockable: def.lockable,
+          locked: isLocked,
+          livePreview: def.livePreview ?? true,
+        });
+        break;
+      }
+      case 'angle': {
+        const coerced = coerceSchemaValue(schema, key, resolved[key]);
+        const val = typeof coerced === 'number' ? coerced : def.defaultValue;
+        controls.push({
+          kind: 'angle',
+          id,
+          label: def.title,
+          value: val,
+          step: def.step,
+          rowGroup: def.rowGroup,
+          lockable: def.lockable,
+          locked: isLocked,
+          livePreview: def.livePreview ?? true,
+        });
         break;
       }
       case 'boolean': {

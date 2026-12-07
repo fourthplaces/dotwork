@@ -678,3 +678,97 @@ const _InspectorDeclRow = React.forwardRef<HTMLElement, BaseInspectorDeclRowProp
 export type InspectorDeclRowProps = BaseInspectorDeclRowProps;
 export const InspectorDeclRow = React.memo(_InspectorDeclRow);
 
+export type BaseInspectorOptionalAddRowProps = {
+  label?: React.ReactNode;
+  plus?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorOptionalAddRow = React.forwardRef<HTMLElement, BaseInspectorOptionalAddRowProps>(function _InspectorOptionalAddRow(props, ref) {
+  const _plusTag = (props.plus?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_InspectorOptionalAddRow_button_aa5a02eb_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <span className="_pc_InspectorOptionalAddRow_span_d94d4864_0">
+        {props.label}
+      </span>
+      <_plusTag {..._omit(props.plus as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_InspectorOptionalAddRow_span_3bdbff92_0", props.plus?.className].filter(Boolean).join(" ")}>
+        +
+      </_plusTag>
+    </_rootTag>
+  );
+});
+
+export type InspectorOptionalAddRowProps = BaseInspectorOptionalAddRowProps;
+export const InspectorOptionalAddRow = React.memo(_InspectorOptionalAddRow);
+
+export type BaseInspectorTokenChipBarProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorTokenChipBar = React.forwardRef<HTMLElement, BaseInspectorTokenChipBarProps>(function _InspectorTokenChipBar(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_InspectorTokenChipBar_div_8093b4cb_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type InspectorTokenChipBarProps = BaseInspectorTokenChipBarProps;
+export const InspectorTokenChipBar = React.memo(_InspectorTokenChipBar);
+
+export type BaseInspectorTokenChipProps = {
+  active?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorTokenChip = React.forwardRef<HTMLElement, BaseInspectorTokenChipProps>(function _InspectorTokenChip(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_InspectorTokenChip_button_9f20d1d5_0", props.active ? "v-active" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type InspectorTokenChipProps = BaseInspectorTokenChipProps;
+export const InspectorTokenChip = React.memo(_InspectorTokenChip);
+
+export type BaseInspectorLinkToggleProps = {
+  active?: boolean;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorLinkToggle = React.forwardRef<HTMLElement, BaseInspectorLinkToggleProps>(function _InspectorLinkToggle(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_InspectorLinkToggle_button_1e17816c_0", props.active ? "v-active" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type InspectorLinkToggleProps = BaseInspectorLinkToggleProps;
+export const InspectorLinkToggle = React.memo(_InspectorLinkToggle);
+

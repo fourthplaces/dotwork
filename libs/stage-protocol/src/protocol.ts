@@ -609,7 +609,19 @@ export type StageHost = {
 };
 
 // Engine-agnostic declarative inspector contract.
-export type InspectorControlValue = number | string | boolean;
+export type InspectorQuadValue = {
+  top: number | string;
+  right: number | string;
+  bottom: number | string;
+  left: number | string;
+};
+
+export type InspectorControlValue =
+  | number
+  | string
+  | boolean
+  | [number, number]
+  | InspectorQuadValue;
 
 export type InspectorControlProvenance = {
   label: string;
@@ -618,9 +630,9 @@ export type InspectorControlProvenance = {
 };
 
 export type InspectorTokenSwatch = {
-  /** Human-readable token name (e.g. `theme.coral`). */
+  /** Human-readable token name (e.g. `theme.coral`, `theme.space03`). */
   name: string;
-  /** Resolved hex color string (e.g. `#e8846b`). */
+  /** Resolved CSS/display value (e.g. `#e8846b`, `8px`). */
   value: string;
   /** Symbolic Paperclip reference written when clicked (e.g. `var(theme.coral)`). */
   ref: string;
@@ -638,6 +650,88 @@ export type InspectorControlSpec =
       step: number;
       unit?: string;
       sweetRange?: [number, number];
+      rowGroup?: string;
+      locked?: boolean;
+      lockable?: boolean;
+      livePreview?: boolean;
+      provenance?: InspectorControlProvenance;
+    }
+  | {
+      kind: 'number';
+      id: string;
+      label: string;
+      /** Compact scrubbable prefix badge inside the box (`W`, `H`, `Gap`, `R`). */
+      prefix?: string;
+      value: number | string;
+      defaultValue?: number | string;
+      min?: number;
+      max?: number;
+      step?: number;
+      unit?: string;
+      /** Optional selectable unit options (`['px', '%', 'rem', 'auto']`). */
+      units?: string[];
+      placeholder?: string;
+      /** Consecutive controls sharing a `rowGroup` pair horizontally in an `InspectorPairedGrid`. */
+      rowGroup?: string;
+      /** Matching spacing/radius/length tokens for 1-click `var(...)` binding. */
+      tokenChips?: InspectorTokenSwatch[];
+      locked?: boolean;
+      lockable?: boolean;
+      livePreview?: boolean;
+      provenance?: InspectorControlProvenance;
+    }
+  | {
+      kind: 'segmented';
+      id: string;
+      label: string;
+      value: string;
+      options: Array<{ value: string; label: string; title?: string }>;
+      rowGroup?: string;
+      locked?: boolean;
+      lockable?: boolean;
+      provenance?: InspectorControlProvenance;
+    }
+  | {
+      kind: 'vec2';
+      id: string;
+      label: string;
+      value: [number, number];
+      labels?: [string, string];
+      min?: number;
+      max?: number;
+      step?: number;
+      unit?: string;
+      linkable?: boolean;
+      rowGroup?: string;
+      locked?: boolean;
+      lockable?: boolean;
+      livePreview?: boolean;
+      provenance?: InspectorControlProvenance;
+    }
+  | {
+      kind: 'quad';
+      id: string;
+      label: string;
+      value: InspectorQuadValue;
+      unit?: string;
+      min?: number;
+      max?: number;
+      step?: number;
+      /** Matching spacing/radius tokens for 1-click `var(...)` binding. */
+      tokenChips?: InspectorTokenSwatch[];
+      rowGroup?: string;
+      locked?: boolean;
+      lockable?: boolean;
+      livePreview?: boolean;
+      provenance?: InspectorControlProvenance;
+    }
+  | {
+      kind: 'angle';
+      id: string;
+      label: string;
+      value: number;
+      step?: number;
+      rowGroup?: string;
       locked?: boolean;
       lockable?: boolean;
       livePreview?: boolean;
@@ -651,6 +745,7 @@ export type InspectorControlSpec =
       options: Array<{ value: string; label: string }>;
       /** Optional hint lifting this selector into the top primary slot of the inspector. */
       placement?: 'primary';
+      rowGroup?: string;
       locked?: boolean;
       lockable?: boolean;
       provenance?: InspectorControlProvenance;
@@ -663,6 +758,7 @@ export type InspectorControlSpec =
       swatches?: string[];
       /** Live Paperclip color tokens from `theme.pc` (writing `var(...)` when selected). */
       tokenSwatches?: InspectorTokenSwatch[];
+      rowGroup?: string;
       locked?: boolean;
       lockable?: boolean;
       provenance?: InspectorControlProvenance;
@@ -672,6 +768,7 @@ export type InspectorControlSpec =
       id: string;
       label: string;
       value: boolean;
+      rowGroup?: string;
       locked?: boolean;
       lockable?: boolean;
       provenance?: InspectorControlProvenance;
@@ -681,6 +778,7 @@ export type InspectorControlSpec =
       id: string;
       label: string;
       value: string;
+      rowGroup?: string;
       locked?: boolean;
       lockable?: boolean;
       provenance?: InspectorControlProvenance;
@@ -691,6 +789,7 @@ export type InspectorControlSpec =
       label: string;
       value: string;
       placeholder?: string;
+      rowGroup?: string;
       provenance?: InspectorControlProvenance;
     }
   | {
@@ -699,6 +798,7 @@ export type InspectorControlSpec =
       label: string;
       value: string;
       options: Array<{ value: string; label: string }>;
+      rowGroup?: string;
     }
   | {
       kind: 'image';
@@ -706,6 +806,7 @@ export type InspectorControlSpec =
       label: string;
       value: string;
       samples?: Array<{ id: string; label: string }>;
+      rowGroup?: string;
     }
   | {
       kind: 'action';
@@ -715,9 +816,19 @@ export type InspectorControlSpec =
       disabled?: boolean;
       busy?: boolean;
       accent?: boolean;
+      rowGroup?: string;
     };
 
 export type InspectorSectionRole = 'dials' | 'inputs' | 'state' | 'transition' | 'scenes';
+
+export type InspectorSectionOptional = {
+  /** Whether this optional section is currently active/populated (e.g. `border` present vs absent). */
+  active: boolean;
+  /** Control ID dispatched with `true` on `+ Add` click and `false` on `× Remove` click. */
+  controlId: string;
+  /** Optional custom button text when inactive (defaults to `title`). */
+  addLabel?: string;
+};
 
 export type InspectorSection = {
   id: string;
@@ -727,6 +838,10 @@ export type InspectorSection = {
   /** Optional concise 1-line summary (e.g. "Starry Wind · 4.8s") rendered on compact popover trigger rows. */
   summary?: string;
   targetId?: string | null;
+  /** Starts collapsed on first mount (e.g. raw "All Declarations" escape hatch). */
+  defaultCollapsed?: boolean;
+  /** Framer-style progressive optional section (`+ Border`, `+ Effects`, `prop border?: Border`). */
+  optional?: InspectorSectionOptional;
   controls: InspectorControlSpec[];
 };
 

@@ -13,6 +13,7 @@ import {
   type PcInspectorStyleItem,
   type PcInspectorUsedByItem,
 } from '@dotwork/ui';
+import type { InspectorControlValue } from '@dotwork/stage-protocol';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { MOTION_FEEL_PRESETS, type MotionFeelPreset } from '../session/motionChoreography.ts';
 import type { PcEvaluatedValue, PcExpr, PcMutationOp, PcProjectIndex } from '../session/types.ts';
@@ -168,7 +169,7 @@ export function RightPanel(props: {
   const handleInspectorChange = (
     targetId: string | null,
     controlId: string,
-    value: number | string | boolean,
+    value: InspectorControlValue,
     coalesceKey?: string,
   ) =>
     send({

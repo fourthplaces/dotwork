@@ -37,7 +37,9 @@ function useDialHandlers() {
         send({ type: 'ui/boardDialsRolled', canvasId: targetId, dialIds: [controlId] });
         return;
       }
-      send({ type: 'ui/boardDialChanged', canvasId: targetId, dialId: controlId, value });
+      if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') {
+        send({ type: 'ui/boardDialChanged', canvasId: targetId, dialId: controlId, value });
+      }
     },
     onToggleLock: (targetId: string | null, controlId: string, locked: boolean) => {
       if (targetId) send({ type: 'ui/boardDialLockToggled', canvasId: targetId, dialId: controlId, locked });

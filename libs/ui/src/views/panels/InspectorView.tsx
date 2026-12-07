@@ -3,15 +3,22 @@ import type {
   InspectorControlProvenance,
   InspectorControlSpec,
   InspectorControlValue,
+  InspectorQuadValue,
   InspectorSection as InspectorSectionSpec,
+  InspectorTokenSwatch,
 } from '@dotwork/stage-protocol';
 import {
   InspectorActionBtn,
+  InspectorAngleField,
   InspectorColorChip,
   InspectorEmptyState,
   InspectorLabel,
+  InspectorLinkToggle,
   InspectorLockBtn,
   InspectorMicroBtn,
+  InspectorNumberBox,
+  InspectorOptionalAddRow,
+  InspectorPairedGrid,
   InspectorPanelRoot,
   InspectorPill,
   InspectorPillGroup,
@@ -20,12 +27,16 @@ import {
   InspectorRowHeader,
   InspectorSection,
   InspectorSeedRow,
+  InspectorSegmented,
+  InspectorSegmentedOption,
   InspectorSelect,
   InspectorSlider,
   InspectorSwatchBtn,
   InspectorSwatchGrid,
   InspectorTextInput,
   InspectorToggle,
+  InspectorTokenChip,
+  InspectorTokenChipBar,
   InspectorValue,
 } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 
@@ -882,11 +893,806 @@ function ActionControlRow(props: {
   );
 }
 
+function parseNumericWithUnit(raw: number | string, fallbackUnit?: string): {
+  num: number | null;
+  unit: string;
+  display: string;
+} {
+  if (typeof raw === 'number') {
+    const unit = fallbackUnit ?? '';
+    return {
+      num: Number.isFinite(raw) ? raw : null,
+      unit,
+      display: Number.isFinite(raw) ? String(raw) : '',
+    };
+  }
+  const trimmed = raw.trim();
+  const match = /^(-?\d+(?:\.\d+)?)([a-z%]*)$/i.exec(trimmed);
+  if (match) {
+    const num = Number(match[1]);
+    return {
+      num: Number.isFinite(num) ? num : null,
+      unit: match[2] || fallbackUnit || '',
+      display: match[1],
+    };
+  }
+  return { num: null, unit: '', display: trimmed };
+}
+
+function roundToPrecision(val: number, step: number): number {
+  const digits = step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0;
+  const f = Math.pow(10, digits);
+  return Math.round(val * f) / f;
+}
+
+function clampOptional(val: number, min?: number, max?: number): number {
+  let out = val;
+  if (typeof min === 'number') out = Math.max(min, out);
+  if (typeof max === 'number') out = Math.min(max, out);
+  return out;
+}
+
+function TokenChipBar(props: {
+  tokens?: InspectorTokenSwatch[];
+  currentValue: string;
+  controlId: string;
+  onSelect: (ref: string) => void;
+}) {
+  const { tokens, currentValue, controlId, onSelect } = props;
+  if (!tokens || tokens.length === 0) return null;
+  return (
+    <InspectorTokenChipBar root={{ 'data-testid': `inspector-tokens-${controlId}` }}>
+      {tokens.slice(0, 8).map((tok) => {
+        const shortName = tok.name.includes('.') ? tok.name.split('.').pop() ?? tok.name : tok.name;
+        const isActive = currentValue === tok.ref || currentValue === tok.value;
+        return (
+          <InspectorTokenChip
+            key={tok.ref}
+            active={isActive}
+            root={{
+              title: `${tok.name} (${tok.value})`,
+              'data-testid': `inspector-token-chip-${controlId}-${shortName}`,
+              onClick: () => onSelect(tok.ref),
+            }}
+          >
+            <span>{shortName}</span>
+          </InspectorTokenChip>
+        );
+      })}
+    </InspectorTokenChipBar>
+  );
+}
+
+type ScrubNumberInputProps = {
+  id: string;
+  prefix?: string;
+  value: number | string;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  units?: string[];
+  placeholder?: string;
+  numericOnly?: boolean;
+  coalesceKey?: string;
+  onCommit: (next: number | string, coalesceKey?: string) => void;
+  onDragStateChange?: (dragging: boolean) => void;
+};
+
+function ScrubNumberInput(props: ScrubNumberInputProps) {
+  const {
+    id,
+    prefix,
+    value,
+    min,
+    max,
+    step = 1,
+    unit,
+    units,
+    placeholder,
+    numericOnly = false,
+    coalesceKey,
+    onCommit,
+    onDragStateChange,
+  } = props;
+  const parsed = parseNumericWithUnit(value, unit);
+  const [draft, setDraft] = useReducer(
+    (_prev: string | null, next: string | null) => next,
+    null,
+  );
+  const dragRef = useRef<{ startX: number; startNum: number; activeUnit: string } | null>(null);
+
+  const emitNumeric = (nextNum: number, activeUnit: string, ck?: string) => {
+    const clamped = roundToPrecision(clampOptional(nextNum, min, max), step);
+    if (numericOnly || (!activeUnit && typeof value === 'number')) {
+      onCommit(clamped, ck);
+    } else {
+      onCommit(activeUnit ? `${clamped}${activeUnit}` : clamped, ck);
+    }
+  };
+
+  const commitDraftText = (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      setDraft(null);
+      return;
+    }
+    const asNum = Number(trimmed);
+    if (Number.isFinite(asNum)) {
+      emitNumeric(asNum, parsed.unit);
+      setDraft(null);
+      return;
+    }
+    const withUnit = /^(-?\d+(?:\.\d+)?)([a-z%]+)$/i.exec(trimmed);
+    if (withUnit) {
+      const n = Number(withUnit[1]);
+      if (Number.isFinite(n)) {
+        emitNumeric(n, numericOnly ? '' : withUnit[2]);
+        setDraft(null);
+        return;
+      }
+    }
+    if (!numericOnly) {
+      onCommit(trimmed);
+    }
+    setDraft(null);
+  };
+
+  const cycleUnit = () => {
+    if (!units || units.length < 2) return;
+    const current = parsed.unit || units[0];
+    const idx = units.indexOf(current);
+    const nextUnit = units[(idx + 1) % units.length];
+    if (nextUnit === 'auto') {
+      onCommit('auto');
+    } else {
+      const baseNum = parsed.num ?? 0;
+      emitNumeric(baseNum, nextUnit);
+    }
+  };
+
+  const activeUnitLabel = parsed.unit || (units && units.length > 0 && parsed.num === null ? '' : unit ?? '');
+
+  return (
+    <InspectorNumberBox
+      focused={draft !== null}
+      root={{ 'data-testid': `inspector-numbox-${id}` }}
+      prefix={
+        prefix ? (
+          <span
+            title="Drag horizontally to scrub (Shift 10×, Alt 0.1×)"
+            data-testid={`inspector-scrub-${id}`}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              dragRef.current = {
+                startX: e.clientX,
+                startNum: parsed.num ?? 0,
+                activeUnit: parsed.unit || unit || '',
+              };
+              onDragStateChange?.(true);
+            }}
+            onPointerMove={(e) => {
+              const d = dragRef.current;
+              if (!d) return;
+              const mult = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
+              const dx = e.clientX - d.startX;
+              const nextNum = d.startNum + Math.round(dx / 2) * step * mult;
+              emitNumeric(nextNum, d.activeUnit, coalesceKey ?? `scrub:${id}`);
+            }}
+            onPointerUp={(e) => {
+              if (!dragRef.current) return;
+              dragRef.current = null;
+              try {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              } catch {
+                // ignore if pointer capture already released
+              }
+              onDragStateChange?.(false);
+            }}
+            onPointerCancel={() => {
+              if (!dragRef.current) return;
+              dragRef.current = null;
+              onDragStateChange?.(false);
+            }}
+          >
+            {prefix}
+          </span>
+        ) : null
+      }
+      field={{
+        value: draft ?? parsed.display,
+        placeholder: placeholder ?? '0',
+        'aria-label': prefix ? `${id} ${prefix}` : id,
+        'data-testid': `inspector-number-input-${id}`,
+        onFocus: () => setDraft(parsed.display),
+        onChange: (e) => setDraft(e.currentTarget.value),
+        onBlur: (e) => commitDraftText(e.currentTarget.value),
+        onKeyDown: (e) => {
+          if (e.key === 'Enter') {
+            commitDraftText(e.currentTarget.value);
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            setDraft(null);
+            e.currentTarget.blur();
+          } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            const mult = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
+            const delta = (e.key === 'ArrowUp' ? 1 : -1) * step * mult;
+            const base = parsed.num ?? 0;
+            emitNumeric(base + delta, parsed.unit);
+            setDraft(null);
+          }
+        },
+      }}
+      unit={
+        units && units.length > 1 ? (
+          <button
+            type="button"
+            title="Cycle unit"
+            data-testid={`inspector-unit-${id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              cycleUnit();
+            }}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: 'inherit',
+              font: 'inherit',
+              padding: 0,
+              cursor: 'pointer',
+            }}
+          >
+            {activeUnitLabel || units[0]}
+          </button>
+        ) : activeUnitLabel ? (
+          <span>{activeUnitLabel}</span>
+        ) : null
+      }
+    />
+  );
+}
+
+function NumberControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'number' }>;
+  compact?: boolean;
+  onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+  onControlDragStateChange?: InspectorViewProps['onControlDragStateChange'];
+}) {
+  const { targetId, control, compact = false, onChange, onReset, onToggleLock, onControlDragStateChange } = props;
+  const prov = control.provenance;
+  const currentStr = String(control.value);
+
+  return (
+    <InspectorRow
+      layout="stack"
+      overridden={prov?.kind === 'override'}
+      tokenized={prov?.kind === 'token'}
+      locked={Boolean(control.locked)}
+      root={{ 'data-testid': `inspector-row-${control.id}` }}
+    >
+      {!compact && (
+        <InspectorRowHeader
+          left={
+            <>
+              {control.lockable && onToggleLock && (
+                <LockButton
+                  controlId={control.id}
+                  label={control.label}
+                  locked={Boolean(control.locked)}
+                  onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+                />
+              )}
+              <InspectorLabel>{control.label}</InspectorLabel>
+              <ProvenanceChip
+                provenance={prov}
+                targetId={targetId}
+                controlId={control.id}
+                onReset={onReset}
+              />
+            </>
+          }
+          right={null}
+        />
+      )}
+      <ScrubNumberInput
+        id={control.id}
+        prefix={control.prefix ?? (compact ? control.label.slice(0, 1).toUpperCase() : undefined)}
+        value={control.value}
+        min={control.min}
+        max={control.max}
+        step={control.step}
+        unit={control.unit}
+        units={control.units}
+        placeholder={control.placeholder}
+        coalesceKey={`num:${control.id}`}
+        onCommit={(next, ck) => onChange(targetId, control.id, next, ck)}
+        onDragStateChange={(dragging) => onControlDragStateChange?.(control.id, dragging)}
+      />
+      <TokenChipBar
+        tokens={control.tokenChips}
+        currentValue={currentStr}
+        controlId={control.id}
+        onSelect={(ref) => onChange(targetId, control.id, ref)}
+      />
+    </InspectorRow>
+  );
+}
+
+function SegmentedControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'segmented' }>;
+  onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+}) {
+  const { targetId, control, onChange, onReset, onToggleLock } = props;
+  const prov = control.provenance;
+
+  return (
+    <InspectorRow
+      layout="stack"
+      overridden={prov?.kind === 'override'}
+      tokenized={prov?.kind === 'token'}
+      locked={Boolean(control.locked)}
+      root={{ 'data-testid': `inspector-row-${control.id}` }}
+    >
+      <InspectorRowHeader
+        left={
+          <>
+            {control.lockable && onToggleLock && (
+              <LockButton
+                controlId={control.id}
+                label={control.label}
+                locked={Boolean(control.locked)}
+                onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+              />
+            )}
+            <InspectorLabel>{control.label}</InspectorLabel>
+            <ProvenanceChip
+              provenance={prov}
+              targetId={targetId}
+              controlId={control.id}
+              onReset={onReset}
+            />
+          </>
+        }
+        right={null}
+      />
+      <InspectorSegmented
+        root={{
+          role: 'radiogroup',
+          'aria-label': control.label,
+          'data-testid': `inspector-segmented-${control.id}`,
+        }}
+      >
+        {control.options.map((opt) => {
+          const isActive = opt.value === control.value;
+          return (
+            <InspectorSegmentedOption
+              key={opt.value}
+              active={isActive}
+              root={{
+                role: 'radio',
+                'aria-checked': isActive,
+                title: opt.title ?? opt.label,
+                'data-testid': `inspector-segmented-${control.id}-${opt.value}`,
+                onClick: () => onChange(targetId, control.id, opt.value),
+              }}
+            >
+              {opt.label}
+            </InspectorSegmentedOption>
+          );
+        })}
+      </InspectorSegmented>
+    </InspectorRow>
+  );
+}
+
+function Vec2ControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'vec2' }>;
+  onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+  onControlDragStateChange?: InspectorViewProps['onControlDragStateChange'];
+}) {
+  const { targetId, control, onChange, onReset, onToggleLock, onControlDragStateChange } = props;
+  const prov = control.provenance;
+  const [linked, toggleLinked] = useReducer((v: boolean) => !v, false);
+  const [labelX, labelY] = control.labels ?? ['X', 'Y'];
+  const [vx, vy] = control.value;
+
+  const commitAxis = (axis: 0 | 1, raw: number | string, ck?: string) => {
+    const n = typeof raw === 'number' ? raw : Number(raw);
+    if (!Number.isFinite(n)) return;
+    if (linked) {
+      onChange(targetId, control.id, [n, n], ck);
+    } else if (axis === 0) {
+      onChange(targetId, control.id, [n, vy], ck);
+    } else {
+      onChange(targetId, control.id, [vx, n], ck);
+    }
+  };
+
+  return (
+    <InspectorRow
+      layout="stack"
+      overridden={prov?.kind === 'override'}
+      tokenized={prov?.kind === 'token'}
+      locked={Boolean(control.locked)}
+      root={{ 'data-testid': `inspector-row-${control.id}` }}
+    >
+      <InspectorRowHeader
+        left={
+          <>
+            {control.lockable && onToggleLock && (
+              <LockButton
+                controlId={control.id}
+                label={control.label}
+                locked={Boolean(control.locked)}
+                onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+              />
+            )}
+            <InspectorLabel>{control.label}</InspectorLabel>
+            <ProvenanceChip
+              provenance={prov}
+              targetId={targetId}
+              controlId={control.id}
+              onReset={onReset}
+            />
+          </>
+        }
+        right={
+          control.linkable ? (
+            <InspectorLinkToggle
+              active={linked}
+              root={{
+                title: linked ? 'Unlink axes' : 'Link axes',
+                'aria-pressed': linked,
+                'data-testid': `inspector-vec2-link-${control.id}`,
+                onClick: () => toggleLinked(),
+              }}
+            >
+              {linked ? '⊞' : '◫'}
+            </InspectorLinkToggle>
+          ) : null
+        }
+      />
+      <InspectorPairedGrid columns="two" root={{ 'data-testid': `inspector-vec2-${control.id}` }}>
+        <ScrubNumberInput
+          id={`${control.id}.x`}
+          prefix={labelX}
+          value={vx}
+          min={control.min}
+          max={control.max}
+          step={control.step ?? 1}
+          unit={control.unit}
+          numericOnly
+          coalesceKey={`vec2:${control.id}`}
+          onCommit={(next, ck) => commitAxis(0, next, ck)}
+          onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+        />
+        <ScrubNumberInput
+          id={`${control.id}.y`}
+          prefix={labelY}
+          value={vy}
+          min={control.min}
+          max={control.max}
+          step={control.step ?? 1}
+          unit={control.unit}
+          numericOnly
+          coalesceKey={`vec2:${control.id}`}
+          onCommit={(next, ck) => commitAxis(1, next, ck)}
+          onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+        />
+      </InspectorPairedGrid>
+    </InspectorRow>
+  );
+}
+
+function QuadControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'quad' }>;
+  onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+  onControlDragStateChange?: InspectorViewProps['onControlDragStateChange'];
+}) {
+  const { targetId, control, onChange, onReset, onToggleLock, onControlDragStateChange } = props;
+  const prov = control.provenance;
+  const q = control.value;
+  const allEqual =
+    String(q.top) === String(q.right) &&
+    String(q.right) === String(q.bottom) &&
+    String(q.bottom) === String(q.left);
+  const [splitOverride, setSplitOverride] = useReducer(
+    (_prev: boolean | null, next: boolean) => next,
+    null,
+  );
+  const isSplit = splitOverride ?? !allEqual;
+
+  const commitAll = (next: number | string, ck?: string) => {
+    const quad: InspectorQuadValue = { top: next, right: next, bottom: next, left: next };
+    onChange(targetId, control.id, quad, ck);
+  };
+
+  const commitSide = (side: keyof InspectorQuadValue, next: number | string, ck?: string) => {
+    onChange(targetId, control.id, { ...q, [side]: next }, ck);
+  };
+
+  return (
+    <InspectorRow
+      layout="stack"
+      overridden={prov?.kind === 'override'}
+      tokenized={prov?.kind === 'token'}
+      locked={Boolean(control.locked)}
+      root={{ 'data-testid': `inspector-row-${control.id}` }}
+    >
+      <InspectorRowHeader
+        left={
+          <>
+            {control.lockable && onToggleLock && (
+              <LockButton
+                controlId={control.id}
+                label={control.label}
+                locked={Boolean(control.locked)}
+                onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+              />
+            )}
+            <InspectorLabel>{control.label}</InspectorLabel>
+            <ProvenanceChip
+              provenance={prov}
+              targetId={targetId}
+              controlId={control.id}
+              onReset={onReset}
+            />
+          </>
+        }
+        right={
+          <InspectorLinkToggle
+            active={isSplit}
+            root={{
+              title: isSplit ? 'Link all 4 sides' : 'Edit each side independently',
+              'aria-pressed': isSplit,
+              'data-testid': `inspector-quad-split-${control.id}`,
+              onClick: () => setSplitOverride(!isSplit),
+            }}
+          >
+            {isSplit ? '◫' : '⊞'}
+          </InspectorLinkToggle>
+        }
+      />
+      {!isSplit ? (
+        <ScrubNumberInput
+          id={`${control.id}.all`}
+          prefix="All"
+          value={q.top}
+          min={control.min}
+          max={control.max}
+          step={control.step ?? 1}
+          unit={control.unit ?? 'px'}
+          coalesceKey={`quad:${control.id}`}
+          onCommit={(next, ck) => commitAll(next, ck)}
+          onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+        />
+      ) : (
+        <InspectorPairedGrid columns="two" root={{ 'data-testid': `inspector-quad-${control.id}` }}>
+          <ScrubNumberInput
+            id={`${control.id}.top`}
+            prefix="T"
+            value={q.top}
+            min={control.min}
+            max={control.max}
+            step={control.step ?? 1}
+            unit={control.unit ?? 'px'}
+            coalesceKey={`quad:${control.id}.top`}
+            onCommit={(next, ck) => commitSide('top', next, ck)}
+            onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+          />
+          <ScrubNumberInput
+            id={`${control.id}.right`}
+            prefix="R"
+            value={q.right}
+            min={control.min}
+            max={control.max}
+            step={control.step ?? 1}
+            unit={control.unit ?? 'px'}
+            coalesceKey={`quad:${control.id}.right`}
+            onCommit={(next, ck) => commitSide('right', next, ck)}
+            onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+          />
+          <ScrubNumberInput
+            id={`${control.id}.bottom`}
+            prefix="B"
+            value={q.bottom}
+            min={control.min}
+            max={control.max}
+            step={control.step ?? 1}
+            unit={control.unit ?? 'px'}
+            coalesceKey={`quad:${control.id}.bottom`}
+            onCommit={(next, ck) => commitSide('bottom', next, ck)}
+            onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+          />
+          <ScrubNumberInput
+            id={`${control.id}.left`}
+            prefix="L"
+            value={q.left}
+            min={control.min}
+            max={control.max}
+            step={control.step ?? 1}
+            unit={control.unit ?? 'px'}
+            coalesceKey={`quad:${control.id}.left`}
+            onCommit={(next, ck) => commitSide('left', next, ck)}
+            onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+          />
+        </InspectorPairedGrid>
+      )}
+      <TokenChipBar
+        tokens={control.tokenChips}
+        currentValue={String(q.top)}
+        controlId={control.id}
+        onSelect={(ref) => commitAll(ref)}
+      />
+    </InspectorRow>
+  );
+}
+
+function AngleControlRow(props: {
+  targetId: string | null;
+  control: Extract<InspectorControlSpec, { kind: 'angle' }>;
+  onChange: InspectorViewProps['onChange'];
+  onReset?: InspectorViewProps['onReset'];
+  onToggleLock?: InspectorViewProps['onToggleLock'];
+  onControlDragStateChange?: InspectorViewProps['onControlDragStateChange'];
+}) {
+  const { targetId, control, onChange, onReset, onToggleLock, onControlDragStateChange } = props;
+  const prov = control.provenance;
+  const draggingRef = useRef(false);
+  const step = control.step ?? 1;
+
+  const updateAngleFromPointer = (el: HTMLElement, clientX: number, clientY: number, snap15: boolean) => {
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const rad = Math.atan2(clientY - cy, clientX - cx);
+    let deg = (rad * 180) / Math.PI + 90;
+    if (deg < 0) deg += 360;
+    const snapStep = snap15 ? 15 : step;
+    const snapped = Math.round(deg / snapStep) * snapStep;
+    const normalized = ((snapped % 360) + 360) % 360;
+    onChange(targetId, control.id, normalized, `angle:${control.id}`);
+  };
+
+  return (
+    <InspectorRow
+      layout="stack"
+      overridden={prov?.kind === 'override'}
+      tokenized={prov?.kind === 'token'}
+      locked={Boolean(control.locked)}
+      root={{ 'data-testid': `inspector-row-${control.id}` }}
+    >
+      <InspectorRowHeader
+        left={
+          <>
+            {control.lockable && onToggleLock && (
+              <LockButton
+                controlId={control.id}
+                label={control.label}
+                locked={Boolean(control.locked)}
+                onToggle={() => onToggleLock(targetId, control.id, !control.locked)}
+              />
+            )}
+            <InspectorLabel>{control.label}</InspectorLabel>
+            <ProvenanceChip
+              provenance={prov}
+              targetId={targetId}
+              controlId={control.id}
+              onReset={onReset}
+            />
+          </>
+        }
+        right={null}
+      />
+      <InspectorAngleField
+        root={{ 'data-testid': `inspector-angle-${control.id}` }}
+        dial={{
+          title: 'Drag to rotate (hold Shift for 15° snap)',
+          'data-testid': `inspector-angle-dial-${control.id}`,
+          onPointerDown: (e) => {
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            draggingRef.current = true;
+            onControlDragStateChange?.(control.id, true);
+            updateAngleFromPointer(e.currentTarget, e.clientX, e.clientY, e.shiftKey);
+          },
+          onPointerMove: (e) => {
+            if (!draggingRef.current) return;
+            updateAngleFromPointer(e.currentTarget, e.clientX, e.clientY, e.shiftKey);
+          },
+          onPointerUp: (e) => {
+            if (!draggingRef.current) return;
+            draggingRef.current = false;
+            try {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            onControlDragStateChange?.(control.id, false);
+          },
+          onPointerCancel: () => {
+            if (!draggingRef.current) return;
+            draggingRef.current = false;
+            onControlDragStateChange?.(control.id, false);
+          },
+        }}
+        needle={{
+          style: {
+            transform: `rotate(${control.value}deg) translateY(-4px)`,
+          },
+        }}
+        input={
+          <ScrubNumberInput
+            id={control.id}
+            prefix="°"
+            value={control.value}
+            step={step}
+            unit="deg"
+            numericOnly
+            coalesceKey={`angle:${control.id}`}
+            onCommit={(next, ck) => {
+              const n = typeof next === 'number' ? next : Number(next);
+              if (Number.isFinite(n)) onChange(targetId, control.id, n, ck);
+            }}
+            onDragStateChange={(d) => onControlDragStateChange?.(control.id, d)}
+          />
+        }
+      />
+    </InspectorRow>
+  );
+}
+
+type ControlRenderCluster =
+  | { kind: 'single'; control: InspectorControlSpec }
+  | { kind: 'rowGroup'; groupKey: string; controls: InspectorControlSpec[] };
+
+function clusterControlsByRowGroup(controls: InspectorControlSpec[]): ControlRenderCluster[] {
+  const clusters: ControlRenderCluster[] = [];
+  let i = 0;
+  while (i < controls.length) {
+    const c = controls[i];
+    const rg = c.rowGroup;
+    if (rg) {
+      const grouped: InspectorControlSpec[] = [c];
+      let j = i + 1;
+      while (j < controls.length && controls[j].rowGroup === rg && grouped.length < 4) {
+        grouped.push(controls[j]);
+        j += 1;
+      }
+      if (grouped.length >= 2) {
+        clusters.push({ kind: 'rowGroup', groupKey: `${rg}:${i}`, controls: grouped });
+        i = j;
+        continue;
+      }
+    }
+    clusters.push({ kind: 'single', control: c });
+    i += 1;
+  }
+  return clusters;
+}
+
 export function InspectorView(props: InspectorViewProps) {
-  const [collapsedById, toggleSectionCollapsed] = useReducer(
-    (prev: Record<string, boolean>, sectionId: string) => ({
+  const [collapsedById, setCollapsedAction] = useReducer(
+    (
+      prev: Record<string, boolean>,
+      action: { sectionId: string; current: boolean },
+    ) => ({
       ...prev,
-      [sectionId]: !prev[sectionId],
+      [action.sectionId]: !action.current,
     }),
     {},
   );
@@ -919,6 +1725,168 @@ export function InspectorView(props: InspectorViewProps) {
     );
   }
 
+  const renderControl = (
+    control: InspectorControlSpec,
+    targetId: string | null,
+    compact = false,
+  ) => {
+    const rowKey = `${targetId ?? 'scene'}:${control.id}`;
+    switch (control.kind) {
+      case 'slider':
+        return (
+          <SliderControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+            onToggleLock={props.onToggleLock}
+            onControlDragStateChange={props.onControlDragStateChange}
+          />
+        );
+      case 'number':
+        return (
+          <NumberControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            compact={compact}
+            onChange={props.onChange}
+            onReset={props.onReset}
+            onToggleLock={props.onToggleLock}
+            onControlDragStateChange={props.onControlDragStateChange}
+          />
+        );
+      case 'segmented':
+        return (
+          <SegmentedControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+            onToggleLock={props.onToggleLock}
+          />
+        );
+      case 'vec2':
+        return (
+          <Vec2ControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+            onToggleLock={props.onToggleLock}
+            onControlDragStateChange={props.onControlDragStateChange}
+          />
+        );
+      case 'quad':
+        return (
+          <QuadControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+            onToggleLock={props.onToggleLock}
+            onControlDragStateChange={props.onControlDragStateChange}
+          />
+        );
+      case 'angle':
+        return (
+          <AngleControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+            onToggleLock={props.onToggleLock}
+            onControlDragStateChange={props.onControlDragStateChange}
+          />
+        );
+      case 'select':
+        return (
+          <SelectControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+            onToggleLock={props.onToggleLock}
+          />
+        );
+      case 'color':
+        return (
+          <ColorControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+            onToggleLock={props.onToggleLock}
+          />
+        );
+      case 'toggle':
+        return (
+          <ToggleControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+            onToggleLock={props.onToggleLock}
+          />
+        );
+      case 'seed':
+        return (
+          <SeedControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onToggleLock={props.onToggleLock}
+          />
+        );
+      case 'text':
+        return (
+          <TextControlRow
+            key={rowKey}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+            onReset={props.onReset}
+          />
+        );
+      case 'pills':
+        return (
+          <PillsControlRow
+            key={control.id}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+          />
+        );
+      case 'image':
+        return (
+          <ImageControlRow
+            key={control.id}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+          />
+        );
+      case 'action':
+        return (
+          <ActionControlRow
+            key={control.id}
+            targetId={targetId}
+            control={control}
+            onChange={props.onChange}
+          />
+        );
+    }
+  };
+
   return (
     <InspectorPanelRoot
       root={{
@@ -927,7 +1895,25 @@ export function InspectorView(props: InspectorViewProps) {
       }}
     >
       {props.sections.map((section) => {
-        const isCollapsed = Boolean(collapsedById[section.id]);
+        const targetId = section.targetId ?? null;
+
+        // Framer-style progressive optional section: 1 quiet `+ Section` row until activated
+        if (section.optional && !section.optional.active) {
+          return (
+            <InspectorOptionalAddRow
+              key={section.id}
+              root={{
+                'data-testid': `inspector-optional-add-${section.id}`,
+                onClick: () => props.onChange(targetId, section.optional!.controlId, true),
+              }}
+              label={section.optional.addLabel ?? section.title}
+            />
+          );
+        }
+
+        const isCollapsed = collapsedById[section.id] ?? Boolean(section.defaultCollapsed);
+        const clusters = clusterControlsByRowGroup(section.controls);
+
         return (
           <InspectorSection
             key={section.id}
@@ -935,109 +1921,68 @@ export function InspectorView(props: InspectorViewProps) {
             root={{ 'data-testid': `inspector-section-${section.id}` }}
             head={{
               'aria-expanded': !isCollapsed,
-              onClick: () => toggleSectionCollapsed(section.id),
+              onClick: () => setCollapsedAction({ sectionId: section.id, current: isCollapsed }),
             }}
             chevron={<span>▾</span>}
             title={section.title}
-            meta={section.controls.length > 0 ? <span>{section.controls.length}</span> : null}
+            meta={
+              <>
+                {section.controls.length > 0 ? <span>{section.controls.length}</span> : null}
+                {section.optional?.active ? (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    title={`Remove ${section.title}`}
+                    aria-label={`Remove ${section.title}`}
+                    data-testid={`inspector-optional-remove-${section.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onChange(targetId, section.optional!.controlId, false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        props.onChange(targetId, section.optional!.controlId, false);
+                      }
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: 16,
+                      height: 16,
+                      borderRadius: 4,
+                      fontSize: 12,
+                      lineHeight: 1,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ×
+                  </span>
+                ) : null}
+              </>
+            }
           >
-            {section.controls.map((control) => {
-              const targetId = section.targetId ?? null;
-              const rowKey = `${targetId ?? 'scene'}:${control.id}`;
-              switch (control.kind) {
-                case 'slider':
-                  return (
-                    <SliderControlRow
-                      key={rowKey}
-                      targetId={targetId}
-                      control={control}
-                      onChange={props.onChange}
-                      onReset={props.onReset}
-                      onToggleLock={props.onToggleLock}
-                      onControlDragStateChange={props.onControlDragStateChange}
-                    />
-                  );
-                case 'select':
-                  return (
-                    <SelectControlRow
-                      key={rowKey}
-                      targetId={targetId}
-                      control={control}
-                      onChange={props.onChange}
-                      onReset={props.onReset}
-                      onToggleLock={props.onToggleLock}
-                    />
-                  );
-                case 'color':
-                  return (
-                    <ColorControlRow
-                      key={rowKey}
-                      targetId={targetId}
-                      control={control}
-                      onChange={props.onChange}
-                      onReset={props.onReset}
-                      onToggleLock={props.onToggleLock}
-                    />
-                  );
-                case 'toggle':
-                  return (
-                    <ToggleControlRow
-                      key={rowKey}
-                      targetId={targetId}
-                      control={control}
-                      onChange={props.onChange}
-                      onReset={props.onReset}
-                      onToggleLock={props.onToggleLock}
-                    />
-                  );
-                case 'seed':
-                  return (
-                    <SeedControlRow
-                      key={rowKey}
-                      targetId={targetId}
-                      control={control}
-                      onChange={props.onChange}
-                      onToggleLock={props.onToggleLock}
-                    />
-                  );
-                case 'text':
-                  return (
-                    <TextControlRow
-                      key={rowKey}
-                      targetId={targetId}
-                      control={control}
-                      onChange={props.onChange}
-                      onReset={props.onReset}
-                    />
-                  );
-                case 'pills':
-                  return (
-                    <PillsControlRow
-                      key={control.id}
-                      targetId={targetId}
-                      control={control}
-                      onChange={props.onChange}
-                    />
-                  );
-                case 'image':
-                  return (
-                    <ImageControlRow
-                      key={control.id}
-                      targetId={targetId}
-                      control={control}
-                      onChange={props.onChange}
-                    />
-                  );
-                case 'action':
-                  return (
-                    <ActionControlRow
-                      key={control.id}
-                      targetId={targetId}
-                      control={control}
-                      onChange={props.onChange}
-                    />
-                  );
+            {clusters.map((cluster) => {
+              if (cluster.kind === 'single') {
+                return renderControl(cluster.control, targetId, false);
               }
+              const cols =
+                cluster.controls.length >= 4
+                  ? 'four'
+                  : cluster.controls.length === 3
+                    ? 'three'
+                    : 'two';
+              return (
+                <InspectorPairedGrid
+                  key={`${targetId ?? 'scene'}:rg:${cluster.groupKey}`}
+                  columns={cols}
+                  root={{ 'data-testid': `inspector-rowgroup-${cluster.groupKey}` }}
+                >
+                  {cluster.controls.map((c) => renderControl(c, targetId, c.kind === 'number'))}
+                </InspectorPairedGrid>
+              );
             })}
           </InspectorSection>
         );
