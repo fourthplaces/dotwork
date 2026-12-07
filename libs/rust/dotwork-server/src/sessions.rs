@@ -770,6 +770,54 @@ impl SessionStore {
         );
     }
 
+    /// Normalize a `.pc` path (stripping leading `/`, `./`, or `pc/`) for cross-file Follow Mode.
+    pub fn normalize_pc_focus_path(raw: &str) -> Option<String> {
+        let trimmed = raw
+            .trim()
+            .trim_start_matches('/')
+            .trim_start_matches("./")
+            .trim_start_matches("pc/")
+            .trim_start_matches("./");
+        if trimmed.is_empty() || !trimmed.ends_with(".pc") {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
+    /// Resolve which `.pc` file in the session defines component `target_id` (or matches a `.pc` path).
+    pub fn resolve_pc_file_for_target(&self, session_id: &str, target_id: &str) -> Option<String> {
+        let tid = target_id.trim();
+        if tid.is_empty() {
+            return None;
+        }
+        if let Some(norm) = Self::normalize_pc_focus_path(tid) {
+            return Some(norm);
+        }
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard.get(session_id)?;
+        let files = s.effective_pc_files();
+        let needle_pub = format!("public component {tid}");
+        let needle_priv = format!("component {tid}");
+        for (path, src) in &files {
+            if src.lines().any(|line| {
+                let l = line.trim_start();
+                let matches = |prefix: &str| {
+                    l.strip_prefix(prefix).is_some_and(|rest| {
+                        rest.is_empty()
+                            || rest.starts_with(' ')
+                            || rest.starts_with('{')
+                            || rest.starts_with('(')
+                    })
+                };
+                matches(&needle_pub) || matches(&needle_priv)
+            }) {
+                return Self::normalize_pc_focus_path(path);
+            }
+        }
+        None
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn set_agent_selection_connection(
         &self,
@@ -782,12 +830,67 @@ impl SessionStore {
         activity: ParticipantActivity,
         ttl_ms: Option<u64>,
     ) {
-        let focus = target_id.as_ref().map(|tid| StudioFocus {
-            selected_layer_id: Some(tid.clone()),
-            selected_entity_id: Some(tid.clone()),
-            selected_layer_name: target_label.clone().or_else(|| Some(tid.clone())),
-            ..StudioFocus::default()
-        });
+        self.set_agent_focus_connection(
+            session_id,
+            agent_id,
+            connection_id,
+            name,
+            None,
+            target_id,
+            target_label,
+            activity,
+            ttl_ms,
+        );
+    }
+
+    /// Unified multiplayer focus + file + selection publisher for AI agents — shares the exact
+    /// same `ParticipantPresence` + `StudioFocus` + `presence_changed` plane as human collaborators
+    /// so clicking an agent's avatar follows them across files, artboards, and edits seamlessly.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_agent_focus_connection(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        connection_id: Option<&str>,
+        name: &str,
+        active_pc_path: Option<String>,
+        target_id: Option<String>,
+        target_label: Option<String>,
+        activity: ParticipantActivity,
+        ttl_ms: Option<u64>,
+    ) {
+        let resolved_pc_path = active_pc_path
+            .as_deref()
+            .and_then(Self::normalize_pc_focus_path)
+            .or_else(|| {
+                target_id
+                    .as_deref()
+                    .and_then(|tid| self.resolve_pc_file_for_target(session_id, tid))
+            })
+            .or_else(|| {
+                let now = now_epoch_ms();
+                let guard = self.sessions.read().expect("session lock");
+                guard.get(session_id).and_then(|s| {
+                    s.awareness
+                        .active_list(now)
+                        .into_iter()
+                        .find(|p| p.id == agent_id)
+                        .and_then(|p| p.focus)
+                        .and_then(|f| f.active_pc_path)
+                })
+            });
+
+        let focus = if target_id.is_some() || resolved_pc_path.is_some() {
+            Some(StudioFocus {
+                active_pc_path: resolved_pc_path,
+                selected_layer_id: target_id.clone(),
+                selected_entity_id: target_id.clone(),
+                selected_layer_name: target_label.clone().or(target_id),
+                ..StudioFocus::default()
+            })
+        } else {
+            None
+        };
         let presence = ParticipantPresence {
             id: agent_id.to_string(),
             connection_id: connection_id.map(str::to_string),
@@ -804,10 +907,23 @@ impl SessionStore {
     /// Broadcast a `stage.focus` command so connected Studio viewports select `target_id`
     /// and glide the user's camera directly onto it (used when an agent answers "show me where X is").
     pub fn emit_stage_focus(&self, session_id: &str, target_id: &str, label: Option<&str>) {
+        self.emit_stage_focus_with_path(session_id, target_id, label, None);
+    }
+
+    pub fn emit_stage_focus_with_path(
+        &self,
+        session_id: &str,
+        target_id: &str,
+        label: Option<&str>,
+        active_pc_path: Option<&str>,
+    ) {
         let tid = target_id.trim();
         if tid.is_empty() || tid.len() > 256 {
             return;
         }
+        let pc_path = active_pc_path
+            .and_then(Self::normalize_pc_focus_path)
+            .or_else(|| self.resolve_pc_file_for_target(session_id, tid));
         let rev = {
             let guard = self.sessions.read().expect("session lock");
             guard.get(session_id).map(|s| s.rev).unwrap_or(0)
@@ -822,6 +938,7 @@ impl SessionStore {
                 "params": {
                     "targetId": tid,
                     "label": label,
+                    "activePcPath": pc_path,
                 },
             }),
         );

@@ -103,6 +103,20 @@
       "target": "html",
       "label": "Inspector & Board",
       "active": false
+    },
+    {
+      "id": "inspector-controls",
+      "path": "inspector-controls.pc",
+      "target": "html",
+      "label": "Inspector Lego Controls",
+      "active": false
+    },
+    {
+      "id": "inspector-panes",
+      "path": "inspector-panes.pc",
+      "target": "html",
+      "label": "Property Panes",
+      "active": false
     }
   ],
   "conversations": [

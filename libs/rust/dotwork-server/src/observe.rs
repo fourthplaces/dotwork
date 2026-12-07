@@ -45,6 +45,9 @@ pub struct StudioFocus {
     pub active_canvas_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_canvas_title: Option<String>,
+    /// Active `.pc` file relative to `pc/` (e.g. `"inspector-panes.pc"`), synced for cross-file Follow Mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_pc_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_layer_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +64,9 @@ pub struct StudioFocus {
     pub playback: Option<PlaybackFocus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Value>,
+    /// Live world-space canvas cursor `[x, y]` for multiplayer & agent pointer following.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<[f64; 2]>,
     /// Optional normalized spatial gesture polyline (`[[x, y], ...]`) drawn by the user as prompt context.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gesture_path: Vec<[f64; 2]>,

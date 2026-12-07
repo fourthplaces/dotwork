@@ -153,6 +153,7 @@ pub fn tools_list() -> Value {
                 "type": "object",
                 "properties": {
                     "sessionId": { "type": "string" },
+                    "path": { "type": "string", "description": "Optional .pc file path (e.g. \"inspector-panes.pc\") so followers automatically switch files." },
                     "targetId": { "type": ["string", "null"], "description": "Frame ID (e.g. \"frame:0\"), component name (e.g. \"RightPanelCanvas\"), element sourceId, or null to clear selection." },
                     "label": { "type": "string", "description": "Optional human-readable activity label (e.g. \"Showing DiagnosticsBadge\")." },
                     "status": { "type": "string", "enum": ["idle", "observing", "thinking", "proposing", "previewing"], "description": "Optional collaborator activity status (default \"proposing\")." },
@@ -1293,11 +1294,18 @@ pub async fn dispatch_session_tool(
                 .get("focusUser")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            store.set_agent_selection_connection(
+            let explicit_path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            store.set_agent_focus_connection(
                 &sid,
                 &mcp_agent_id,
                 conn_id,
                 &mcp_client_name,
+                explicit_path.clone(),
                 target_id.clone(),
                 label.clone().or_else(|| target_id.clone()),
                 ParticipantActivity {
@@ -1307,11 +1315,16 @@ pub async fn dispatch_session_tool(
                         .or_else(|| target_id.as_ref().map(|t| format!("Selected {t}"))),
                     target_scope: target_id.clone(),
                 },
-                Some(120_000),
+                Some(300_000),
             );
             if focus_user {
                 if let Some(ref tid) = target_id {
-                    store.emit_stage_focus(&sid, tid, label.as_deref());
+                    store.emit_stage_focus_with_path(
+                        &sid,
+                        tid,
+                        label.as_deref(),
+                        explicit_path.as_deref(),
+                    );
                 }
             }
             let awareness = store.awareness(&sid).unwrap_or_default();
@@ -1342,7 +1355,7 @@ pub async fn dispatch_session_tool(
                     label: Some("Observing canvas & selection".to_string()),
                     target_scope,
                 },
-                Some(120_000),
+                Some(300_000),
             );
             let mut image_source = if obs.preview_png.is_some() { "cached-preview" } else { "none" };
             if include_image && obs.live_studio_attached {
@@ -2078,6 +2091,22 @@ pub async fn dispatch_session_tool(
             let sid = str_arg("sessionId")?;
             let path = str_arg("path")?;
             let content = str_arg("content")?;
+            let active_target = extract_last_component_name(&content).unwrap_or_else(|| path.clone());
+            store.set_agent_focus_connection(
+                &sid,
+                &mcp_agent_id,
+                conn_id,
+                &mcp_client_name,
+                Some(path.clone()),
+                Some(active_target.clone()),
+                Some(active_target.clone()),
+                ParticipantActivity {
+                    status: ActivityStatus::Proposing,
+                    label: Some(format!("Editing {path}")),
+                    target_scope: Some(active_target),
+                },
+                Some(300_000),
+            );
             let base_rev = ctx
                 .expected_rev
                 .or_else(|| args.get("baseRev").and_then(Value::as_u64));
@@ -2315,7 +2344,33 @@ pub async fn dispatch_session_tool(
                 &mcp_client_name,
                 "ai",
             )?;
+            let tx_label = tx.label.clone();
             let (commit, report, snap) = store.apply_workspace_transaction(&sid, tx)?;
+            if let Some(pc_file) = commit
+                .changed_paths
+                .iter()
+                .find_map(|p| SessionStore::normalize_pc_focus_path(p))
+            {
+                store.set_agent_focus_connection(
+                    &sid,
+                    &mcp_agent_id,
+                    conn_id,
+                    &mcp_client_name,
+                    Some(pc_file.clone()),
+                    Some(pc_file.clone()),
+                    Some(pc_file.clone()),
+                    ParticipantActivity {
+                        status: ActivityStatus::Proposing,
+                        label: Some(if tx_label.trim().is_empty() {
+                            format!("Updated {pc_file}")
+                        } else {
+                            tx_label
+                        }),
+                        target_scope: Some(pc_file),
+                    },
+                    Some(300_000),
+                );
+            }
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
@@ -2344,11 +2399,12 @@ pub async fn dispatch_session_tool(
                 "abort" => format!("Aborted {path}"),
                 _ => format!("Streaming {active_target}"),
             };
-            store.set_agent_selection_connection(
+            store.set_agent_focus_connection(
                 &sid,
                 &mcp_agent_id,
                 conn_id,
                 &mcp_client_name,
+                Some(path.clone()),
                 if mode == "abort" { None } else { Some(active_target.clone()) },
                 Some(active_target.clone()),
                 ParticipantActivity {
@@ -2360,7 +2416,7 @@ pub async fn dispatch_session_tool(
                     label: Some(activity_label),
                     target_scope: Some(active_target),
                 },
-                Some(120_000),
+                Some(300_000),
             );
             let include_snapshot = args
                 .get("includeSnapshot")
@@ -2396,11 +2452,12 @@ pub async fn dispatch_session_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let target_id = extract_first_op_target(&ops).or_else(|| Some(path.clone()));
-            store.set_agent_selection_connection(
+            store.set_agent_focus_connection(
                 &sid,
                 &mcp_agent_id,
                 conn_id,
                 &mcp_client_name,
+                Some(path.clone()),
                 target_id.clone(),
                 label.map(str::to_string).or_else(|| target_id.clone()),
                 ParticipantActivity {
@@ -2412,7 +2469,7 @@ pub async fn dispatch_session_tool(
                     ),
                     target_scope: target_id,
                 },
-                Some(120_000),
+                Some(300_000),
             );
             let state_ops: Vec<crate::reconciler::StateOp> = pc_ops
                 .into_iter()
@@ -2501,11 +2558,12 @@ pub async fn dispatch_session_tool(
                 .unwrap_or(false);
             let target_file = op.primary_file();
             if !dry_run {
-                store.set_agent_selection_connection(
+                store.set_agent_focus_connection(
                     &sid,
                     &mcp_agent_id,
                     conn_id,
                     &mcp_client_name,
+                    Some(target_file.clone()),
                     Some(target_file.clone()),
                     Some(target_file.clone()),
                     ParticipantActivity {
@@ -2513,7 +2571,7 @@ pub async fn dispatch_session_tool(
                         label: Some(format!("Refactoring {target_file}")),
                         target_scope: Some(target_file),
                     },
-                    Some(60_000),
+                    Some(300_000),
                 );
             }
             let result = store.apply_pc_graph_op_with_options(
@@ -2542,6 +2600,21 @@ pub async fn dispatch_session_tool(
             let sid = str_arg("sessionId")?;
             let file = str_arg("file")?;
             let component = str_arg("component")?;
+            store.set_agent_focus_connection(
+                &sid,
+                &mcp_agent_id,
+                conn_id,
+                &mcp_client_name,
+                Some(file.clone()),
+                Some(component.clone()),
+                Some(component.clone()),
+                ParticipantActivity {
+                    status: ActivityStatus::Observing,
+                    label: Some(format!("Inspecting {component}")),
+                    target_scope: Some(component.clone()),
+                },
+                Some(300_000),
+            );
             let slice = store.pc_read_component(&sid, &file, &component)?;
             Ok(ToolReply::json(&serde_json::to_value(slice).unwrap_or(Value::Null)))
         }
@@ -3017,17 +3090,20 @@ async fn handle_paperclip_verify(
                 "targetScope": format!("pc/{clean_path}"),
                 "pcOps": [op_val],
             });
-            store.set_agent_activity_connection(
+            store.set_agent_focus_connection(
                 sid,
                 &ctx.actor.id,
                 Some(ctx.connection_id.as_str()),
                 &ctx.actor.name,
+                Some(clean_path.clone()),
+                Some(clean_path.clone()),
+                Some(clean_path.clone()),
                 ParticipantActivity {
                     status: ActivityStatus::Proposing,
                     label: Some(format!("Staged verified pc/{clean_path}")),
                     target_scope: Some(format!("pc/{clean_path}")),
                 },
-                Some(60_000),
+                Some(300_000),
             );
             let (_, snap) = store.dispatch_command(
                 sid,

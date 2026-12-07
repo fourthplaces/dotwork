@@ -1,0 +1,1070 @@
+target html
+
+import "./tokens.pc" as theme
+import "./inspector-controls.pc" as kit
+
+/**
+ * Right-Panel Property Pane Designs for Dotwork Studio.
+ * Four full-height artboards side by side in one clean horizontal row:
+ * 1. Lego Control Kit (`InspectorLegoKitCanvas`)
+ * 2. Brushwork / Particle Properties (`BrushworkPropertiesCanvas`)
+ * 3. Shader / Render-Module Properties (`RenderModulePropertiesCanvas`)
+ * 4. HTML / Paperclip Element Properties (`HtmlPropertiesCanvas`)
+ * Artboard 1: Right-Panel Lego Control Kit — Every Control & Provenance State
+ * @frame(x: 48, y: 48, width: 320, height: 840)
+ */
+public component InspectorLegoKitCanvas {
+  render div card {
+    style {
+      width: 320px
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      overflow: hidden
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
+    }
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: { x: theme.space04, y: theme.space03 }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        background: rgba(255, 255, 255, 0.02)
+      }
+      span heading {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.ink
+        }
+        text "Lego Control Kit"
+      }
+      kit.InspectorProvenanceChip(kind: "token") {
+        insert label {
+          text "inspector-controls.pc"
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Sliders & Provenance"
+      }
+      insert meta {
+        text "scrub + sweet zone"
+      }
+      kit.InspectorRow(overridden: true) {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLockBtn(locked: true) {
+              text "🔒"
+            }
+            kit.InspectorLabel(scrub: true, locked: true) {
+              text "Mark Size"
+            }
+            kit.InspectorProvenanceChip(kind: "override") {
+              insert label {
+                text "override ↺"
+              }
+            }
+          }
+          insert right {
+            kit.InspectorValue(resettable: true) {
+              text "2.40×"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorRow(tokenized: true) {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Border Radius"
+            }
+            kit.InspectorProvenanceChip(kind: "token") {
+              insert label {
+                text "theme.radiusMd"
+              }
+            }
+          }
+          insert right {
+            kit.InspectorValue {
+              text "8px"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Paired Numbers, Quads & Angles"
+      }
+      insert meta {
+        text "vec2 · quad · deg"
+      }
+      kit.InspectorPairedGrid(columns: "two") {
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "X"
+          }
+          insert unit {
+            text "px"
+          }
+        }
+        kit.InspectorNumberBox(focused: true) {
+          insert prefix {
+            text "Y"
+          }
+          insert unit {
+            text "px"
+          }
+        }
+      }
+      kit.InspectorPairedGrid(columns: "four") {
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "T"
+          }
+          insert unit {
+            text ""
+          }
+        }
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "R"
+          }
+          insert unit {
+            text ""
+          }
+        }
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "B"
+          }
+          insert unit {
+            text ""
+          }
+        }
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "L"
+          }
+          insert unit {
+            text ""
+          }
+        }
+      }
+      kit.InspectorRow(layout: "inline") {
+        kit.InspectorLabel {
+          text "Flow Angle"
+        }
+        div angleBox {
+          style {
+            width: 132px
+          }
+          kit.InspectorAngleField {
+            insert input {
+              kit.InspectorNumberBox {
+                insert prefix {
+                  text "°"
+                }
+                insert unit {
+                  text "deg"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Choice, Toggle & Color"
+      }
+      insert meta {
+        text "pills + tokens"
+      }
+      kit.InspectorSegmented {
+        kit.InspectorSegmentedOption(active: true) {
+          text "Row"
+        }
+        kit.InspectorSegmentedOption {
+          text "Column"
+        }
+        kit.InspectorSegmentedOption {
+          text "Grid"
+        }
+      }
+      kit.InspectorRow(layout: "inline") {
+        kit.InspectorLabel {
+          text "Preserve Volume"
+        }
+        kit.InspectorToggle(on: true)
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel {
+              text "Accent Ink"
+            }
+            kit.InspectorProvenanceChip(kind: "token") {
+              insert label {
+                text "slotBlue"
+              }
+            }
+          }
+          insert right {
+            kit.InspectorColorChip {
+              insert hex {
+                text "#6095FF"
+              }
+            }
+          }
+        }
+        kit.InspectorSwatchGrid {
+          kit.InspectorSwatchBtn(active: true) {
+            style {
+              background: theme.slotBlue
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: theme.canvasGreen
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: theme.componentInk
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: #f59e0b
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: theme.dangerInk
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: theme.ink
+            }
+          }
+        }
+      }
+      kit.InspectorSeedRow {
+        insert input {
+          kit.InspectorTextInput(mono: true)
+        }
+        insert reroll {
+          kit.InspectorMicroBtn(square: true) {
+            text "↻"
+          }
+        }
+      }
+      kit.InspectorActionBtn(accent: true) {
+        text "Roll New Variation"
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 2: Brushwork / Particle Engine Properties Pane
+ * Mirrors live Brushwork sections: Look, Oil Paint & Impasto, Brush, Light & Trail.
+ * @frame(x: 416, y: 48, width: 304, height: 840)
+ */
+public component BrushworkPropertiesCanvas {
+  render div card {
+    style {
+      width: 304px
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      overflow: hidden
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
+    }
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: { x: theme.space04, y: theme.space03 }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        background: rgba(255, 255, 255, 0.02)
+      }
+      span heading {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.ink
+        }
+        text "Brushwork · Properties"
+      }
+      kit.InspectorProvenanceChip(kind: "inherited") {
+        insert label {
+          text "particle"
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Look"
+      }
+      insert meta {
+        text "brushed"
+      }
+      kit.InspectorPillGroup {
+        kit.InspectorPill(active: true) {
+          text "Brushed"
+        }
+        kit.InspectorPill {
+          text "Impasto"
+        }
+        kit.InspectorPill {
+          text "Sumi-e"
+        }
+        kit.InspectorPill {
+          text "Oil on Linen"
+        }
+      }
+      kit.InspectorRow(layout: "inline") {
+        kit.InspectorLabel {
+          text "Blend"
+        }
+        div blendSeg {
+          style {
+            width: 156px
+          }
+          kit.InspectorSegmented {
+            kit.InspectorSegmentedOption(active: true) {
+              text "Paint"
+            }
+            kit.InspectorSegmentedOption {
+              text "Light"
+            }
+            kit.InspectorSegmentedOption {
+              text "Ink"
+            }
+          }
+        }
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel {
+              text "Background"
+            }
+          }
+          insert right {
+            kit.InspectorColorChip {
+              insert hex {
+                text "#0B0C0F"
+              }
+            }
+          }
+        }
+        kit.InspectorSwatchGrid {
+          kit.InspectorSwatchBtn(active: true) {
+            style {
+              background: #0b0c0f
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: #161822
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: #1f1b18
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: #e8e2d5
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: #f4f5f7
+            }
+          }
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Oil Paint & Impasto"
+      }
+      insert meta {
+        text "5 dials"
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Matted Paint"
+            }
+          }
+          insert right {
+            kit.InspectorValue(resettable: true) {
+              text "0.65"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorRow(overridden: true) {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLockBtn(locked: true) {
+              text "🔒"
+            }
+            kit.InspectorLabel(scrub: true, locked: true) {
+              text "Impasto Relief"
+            }
+          }
+          insert right {
+            kit.InspectorValue(resettable: true) {
+              text "0.84"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorRow(layout: "inline") {
+        kit.InspectorLabel {
+          text "Deckled Frame"
+        }
+        kit.InspectorToggle(on: true)
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Brush"
+      }
+      insert meta {
+        text "8 dials"
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Stroke Width"
+            }
+          }
+          insert right {
+            kit.InspectorValue(resettable: true) {
+              text "2.4"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorPairedGrid(columns: "two") {
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "Br"
+          }
+          insert unit {
+            text "cnt"
+          }
+        }
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "Dry"
+          }
+          insert unit {
+            text "%"
+          }
+        }
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Stroke Bend"
+            }
+          }
+          insert right {
+            kit.InspectorValue {
+              text "0.28"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Light & Trail"
+      }
+      insert meta {
+        text "5 dials"
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Glow"
+            }
+          }
+          insert right {
+            kit.InspectorValue {
+              text "0.45"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Trail Persistence"
+            }
+          }
+          insert right {
+            kit.InspectorValue {
+              text "0.62"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 3: Shader / Render-Module Properties Pane (`Currents` WGSL + Metal Skin)
+ * @frame(x: 768, y: 48, width: 304, height: 840)
+ */
+public component RenderModulePropertiesCanvas {
+  render div card {
+    style {
+      width: 304px
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      overflow: hidden
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
+    }
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: { x: theme.space04, y: theme.space03 }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        background: rgba(255, 255, 255, 0.02)
+      }
+      span heading {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.ink
+        }
+        text "Currents · Shader Skin"
+      }
+      kit.InspectorProvenanceChip(kind: "token") {
+        insert label {
+          text "WGSL"
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "States & Motion Feel"
+      }
+      insert meta {
+        text "3 cues"
+      }
+      kit.InspectorSegmented {
+        kit.InspectorSegmentedOption(active: true) {
+          text "Idle"
+        }
+        kit.InspectorSegmentedOption {
+          text "Active"
+        }
+        kit.InspectorSegmentedOption {
+          text "Peak"
+        }
+      }
+      kit.InspectorRow(layout: "inline") {
+        kit.InspectorLabel {
+          text "Motion Feel"
+        }
+        div feelSeg {
+          style {
+            width: 132px
+          }
+          kit.InspectorSegmented {
+            kit.InspectorSegmentedOption(active: true) {
+              text "Calm"
+            }
+            kit.InspectorSegmentedOption {
+              text "Crisp"
+            }
+          }
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Source Media"
+      }
+      insert meta {
+        text "slot"
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel {
+              text "Displacement Map"
+            }
+          }
+          insert right {
+            kit.InspectorMicroBtn {
+              text "Upload…"
+            }
+          }
+        }
+        kit.InspectorPillGroup {
+          kit.InspectorPill(active: true) {
+            text "Ocean"
+          }
+          kit.InspectorPill {
+            text "Silk"
+          }
+          kit.InspectorPill {
+            text "Prism"
+          }
+          kit.InspectorPill {
+            text "Dunes"
+          }
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Shader Dials"
+      }
+      insert meta {
+        text "60 fps"
+      }
+      kit.InspectorRow(overridden: true) {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLockBtn(locked: true) {
+              text "🔒"
+            }
+            kit.InspectorLabel(scrub: true, locked: true) {
+              text "Wave Velocity"
+            }
+          }
+          insert right {
+            kit.InspectorValue(resettable: true) {
+              text "1.25"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Chromatic Split"
+            }
+          }
+          insert right {
+            kit.InspectorValue {
+              text "0.18"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Grain Texture"
+            }
+          }
+          insert right {
+            kit.InspectorValue {
+              text "0.09"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorRow(layout: "inline") {
+        kit.InspectorLabel {
+          text "Calm Mode"
+        }
+        kit.InspectorToggle
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Color Roles & Seed"
+      }
+      insert meta {
+        text "tokens"
+      }
+      kit.InspectorRow {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel {
+              text "Surface Field"
+            }
+            kit.InspectorProvenanceChip(kind: "token") {
+              insert label {
+                text "theme.bg"
+              }
+            }
+          }
+          insert right {
+            kit.InspectorColorChip {
+              insert hex {
+                text "#0A0A0D"
+              }
+            }
+          }
+        }
+        kit.InspectorSwatchGrid {
+          kit.InspectorSwatchBtn(active: true) {
+            style {
+              background: theme.bg
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: #14213d
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: #1e293b
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: #2b1d36
+            }
+          }
+          kit.InspectorSwatchBtn {
+            style {
+              background: #f4f5f7
+            }
+          }
+        }
+      }
+      kit.InspectorSeedRow {
+        insert input {
+          kit.InspectorTextInput(mono: true)
+        }
+        insert reroll {
+          kit.InspectorMicroBtn(square: true) {
+            text "↻"
+          }
+        }
+      }
+      kit.InspectorActionBtn {
+        text "Stage 3 Variations"
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 4: HTML / Paperclip Element Properties Pane (Figma / Framer-Grade Lego Layout)
+ * @frame(x: 1120, y: 48, width: 304, height: 840)
+ */
+public component HtmlPropertiesCanvas {
+  render div card {
+    style {
+      width: 304px
+      radius: 12px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
+      overflow: hidden
+      shadow: { x: 0, y: 18px, blur: 48px, color: rgba(0, 0, 0, 0.55) }
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
+    }
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        padding: { x: theme.space04, y: theme.space03 }
+        borderBottom: { width: 1px, style: solid, color: theme.border }
+        background: rgba(255, 255, 255, 0.02)
+      }
+      span heading {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.ink
+        }
+        text "div · heroCard"
+      }
+      kit.InspectorProvenanceChip(kind: "override") {
+        insert label {
+          text "html / .pc"
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Frame"
+      }
+      insert meta {
+        text "px"
+      }
+      kit.InspectorPairedGrid(columns: "two") {
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "X"
+          }
+          insert unit {
+            text "px"
+          }
+        }
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "Y"
+          }
+          insert unit {
+            text "px"
+          }
+        }
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "W"
+          }
+          insert unit {
+            text "px"
+          }
+        }
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "H"
+          }
+          insert unit {
+            text "px"
+          }
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Layout & Spacing"
+      }
+      insert meta {
+        text "flex"
+      }
+      kit.InspectorSegmented {
+        kit.InspectorSegmentedOption(active: true) {
+          text "Flex →"
+        }
+        kit.InspectorSegmentedOption {
+          text "Flex ↓"
+        }
+        kit.InspectorSegmentedOption {
+          text "Grid"
+        }
+        kit.InspectorSegmentedOption {
+          text "Block"
+        }
+      }
+      kit.InspectorRow(tokenized: true) {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Gap"
+            }
+            kit.InspectorProvenanceChip(kind: "token") {
+              insert label {
+                text "space04"
+              }
+            }
+          }
+          insert right {
+            kit.InspectorValue {
+              text "12px"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorRow {
+        kit.InspectorLabel {
+          text "Padding"
+        }
+        kit.InspectorPairedGrid(columns: "four") {
+          kit.InspectorNumberBox {
+            insert prefix {
+              text "T"
+            }
+            insert unit {
+              text ""
+            }
+          }
+          kit.InspectorNumberBox {
+            insert prefix {
+              text "R"
+            }
+            insert unit {
+              text ""
+            }
+          }
+          kit.InspectorNumberBox {
+            insert prefix {
+              text "B"
+            }
+            insert unit {
+              text ""
+            }
+          }
+          kit.InspectorNumberBox {
+            insert prefix {
+              text "L"
+            }
+            insert unit {
+              text ""
+            }
+          }
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Typography"
+      }
+      insert meta {
+        text "Inter"
+      }
+      kit.InspectorPairedGrid(columns: "two") {
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "Sz"
+          }
+          insert unit {
+            text "px"
+          }
+        }
+        kit.InspectorNumberBox {
+          insert prefix {
+            text "Lh"
+          }
+          insert unit {
+            text ""
+          }
+        }
+      }
+      kit.InspectorSegmented {
+        kit.InspectorSegmentedOption(active: true) {
+          text "Left"
+        }
+        kit.InspectorSegmentedOption {
+          text "Center"
+        }
+        kit.InspectorSegmentedOption {
+          text "Right"
+        }
+      }
+    }
+    kit.InspectorSection {
+      insert title {
+        text "Fill, Border & Declarations"
+      }
+      insert meta {
+        text "2 tokens"
+      }
+      kit.InspectorRow(tokenized: true) {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel {
+              text "Background"
+            }
+            kit.InspectorProvenanceChip(kind: "token") {
+              insert label {
+                text "surface"
+              }
+            }
+          }
+          insert right {
+            kit.InspectorColorChip {
+              insert hex {
+                text "#121216"
+              }
+            }
+          }
+        }
+      }
+      kit.InspectorRow(overridden: true) {
+        kit.InspectorRowHeader {
+          insert left {
+            kit.InspectorLabel(scrub: true) {
+              text "Radius"
+            }
+          }
+          insert right {
+            kit.InspectorValue {
+              text "12px"
+            }
+          }
+        }
+        kit.InspectorSlider
+      }
+      kit.InspectorDeclRow {
+        insert name {
+          kit.InspectorProvenanceChip(kind: "token") {
+            insert label {
+              text "border"
+            }
+          }
+        }
+        insert value {
+          kit.InspectorTextInput(mono: true)
+        }
+      }
+      kit.InspectorDeclRow {
+        insert name {
+          kit.InspectorProvenanceChip(kind: "inherited") {
+            insert label {
+              text "shadow"
+            }
+          }
+        }
+        insert value {
+          kit.InspectorTextInput(mono: true)
+        }
+      }
+    }
+  }
+}

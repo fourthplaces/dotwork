@@ -51,6 +51,8 @@ function frameFollowedPeer(
   followId: string | null,
 ): void {
   if (!followId) return;
+  const peer = collaborators.find((p) => p.id === followId);
+  if (!peer) return;
   const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
   const resolved = resolvePeerSelectionBoxes({
     collaborators,
@@ -67,6 +69,33 @@ function frameFollowedPeer(
       draft.workspace.leftPanelOpen,
       draft.workspace.rightPanelOpen,
     );
+    return;
+  }
+  // When following a collaborator who is panning/zooming without a selection box on this page,
+  // mirror their live viewport center + zoom into our canvas transform.
+  const vp = peer.focus?.viewport;
+  if (
+    vp &&
+    typeof vp.x === 'number' &&
+    typeof vp.y === 'number' &&
+    typeof vp.zoom === 'number' &&
+    Number.isFinite(vp.x) &&
+    Number.isFinite(vp.y) &&
+    Number.isFinite(vp.zoom) &&
+    vp.zoom > 0
+  ) {
+    const peerW = Math.max(240, vp.width || 1000);
+    const peerH = Math.max(200, vp.height || 700);
+    const worldCenterX = (peerW / 2 - vp.x) / vp.zoom;
+    const worldCenterY = (peerH / 2 - vp.y) / vp.zoom;
+    const myW = Math.max(240, draft.canvas.size.width || 1000);
+    const myH = Math.max(200, draft.canvas.size.height || 700);
+    const z = clampZoom(vp.zoom);
+    draft.canvas.transform = {
+      x: Math.round(myW / 2 - worldCenterX * z),
+      y: Math.round(myH / 2 - worldCenterY * z),
+      z,
+    };
   }
 }
 

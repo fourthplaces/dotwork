@@ -74,6 +74,13 @@ export type ToolsLayerProps = {
     box: Box;
     accentColor?: SelectableAccentColor;
   }>;
+  peerCursors?: Array<{
+    id: string;
+    name: string;
+    kind: 'human' | 'agent' | 'tool';
+    point: Point;
+    accentColor?: SelectableAccentColor;
+  }>;
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
   onCanvasClick: (point: Point, altKey: boolean) => void;
@@ -503,6 +510,57 @@ export function ToolsLayer(props: ToolsLayerProps) {
           accentColor={peer.accentColor}
         />
       ))}
+
+      {(props.peerCursors ?? []).map((cursor) => {
+        const sx = cursor.point.x * props.transform.z + props.transform.x;
+        const sy = cursor.point.y * props.transform.z + props.transform.y;
+        const fill = cursor.accentColor?.stroke ?? '#6ee7b7';
+        const chipBg = cursor.accentColor?.chipBg ?? fill;
+        const chipInk = cursor.accentColor?.chipInk ?? '#0a0b0e';
+        return (
+          <div
+            key={`cursor-${cursor.id}`}
+            data-testid={`peer-cursor-${cursor.id}`}
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              transform: `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0)`,
+              transition: 'transform 90ms linear',
+              pointerEvents: 'none',
+              zIndex: 18,
+              display: 'inline-flex',
+              alignItems: 'flex-start',
+              gap: 3,
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M2.2 1.8l11 4.6-4.7 1.7-1.7 4.7-4.6-11Z"
+                fill={fill}
+                stroke="#0a0b0e"
+                strokeWidth="1.2"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span
+              style={{
+                marginTop: 10,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: chipBg,
+                color: chipInk,
+                fontSize: 10,
+                fontWeight: 600,
+                whiteSpace: 'nowrap',
+                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.35)',
+              }}
+            >
+              {cursor.kind === 'agent' ? `🤖 ${cursor.name}` : cursor.name}
+            </span>
+          </div>
+        );
+      })}
 
       {props.selected && observedOverlays.length === 0 ? (
         <Selectable

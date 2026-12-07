@@ -30,7 +30,8 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       return;
     }
     case 'ui/canvasPanned':
-    case 'ui/canvasZoomReset': {
+    case 'ui/canvasZoomReset':
+    case 'ui/escapePressed': {
       if (ss.followingPeerId) ss.followingPeerId = null;
       return;
     }

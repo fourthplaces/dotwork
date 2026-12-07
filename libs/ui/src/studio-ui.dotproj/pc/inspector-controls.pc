@@ -1,0 +1,1204 @@
+target html
+
+import "./tokens.pc" as theme
+
+/**
+ * Unified Right-Panel "Lego-Block" Inspector Control Kit for Dotwork Studio.
+ * Self-hosted in Paperclip, compiled via `pc-react` into `inspector-controls.pc.tsx`
+ * and hash-scoped `inspector-controls.pc.css`. Supports Dark, `theme.light`, and `theme.compact`.
+ * Organized into 5 clean horizontal rows on the component sheet:
+ * Row 1 (y: 40)  — Panel Shells & Sections
+ * Row 2 (y: 260) — Row Layout, Labels, Values, Lock & Provenance
+ * Row 3 (y: 460) — Continuous Inputs (Slider, Number Box, Paired Grid, Angle Dial)
+ * Row 4 (y: 660) — Choice & Color (Segmented, Pills, Select, Toggle, Color, Swatches)
+ * Row 5 (y: 880) — Text, Seed, Micro Button, Primary Action & Declaration Row
+ * Scrollable root container for any right-panel inspector surface.
+ * @frame(x: 40, y: 40, width: 280, height: 150)
+ */
+public component InspectorPanelRoot {
+  render div root {
+    style {
+      flex: 1
+      minHeight: 0
+      overflowY: auto
+      display: flex
+      flexDirection: column
+      background: theme.surface
+      color: theme.ink
+      font: { family: "Inter, -apple-system, BlinkMacSystemFont, sans-serif", size: theme.textSm }
+    }
+    slot children {
+      InspectorEmptyState
+    }
+  }
+}
+
+/**
+ * Centered placeholder shown when the current selection exposes no controls.
+ * @frame(x: 368, y: 40, width: 280, height: 150)
+ */
+public component InspectorEmptyState {
+  render div root {
+    style {
+      flex: 1
+      display: flex
+      flexDirection: column
+      alignItems: center
+      justifyContent: center
+      gap: theme.space02
+      padding: { x: theme.space05, y: theme.space06 }
+      font: { size: theme.textSm }
+      color: theme.muted
+      textAlign: center
+    }
+    slot children {
+      text "No controls exposed for this selection."
+    }
+  }
+}
+
+/**
+ * Collapsible property group with uppercase header, chevron, and right-side meta slot.
+ * @frame(x: 696, y: 40, width: 280, height: 150)
+ */
+public component InspectorSection {
+  variant collapsed
+
+  render section root {
+    style {
+      display: flex
+      flexDirection: column
+      borderBottom: { width: 1px, style: solid, color: theme.border }
+      background: theme.surface
+    }
+    button head(type: "button") {
+      style {
+        width: 100%
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space03
+        padding: { top: theme.space04, right: theme.space04, bottom: theme.space03, left: theme.space04 }
+        border: none
+        background: transparent
+        textAlign: left
+        cursor: pointer
+        color: theme.faint
+        transition: background 110ms ease, color 110ms ease
+      }
+      style ":hover" {
+        background: rgba(255, 255, 255, 0.025)
+        color: theme.prose
+      }
+      style variant theme.light ":hover" {
+        background: rgba(15, 23, 42, 0.035)
+        color: theme.ink
+      }
+      style variant collapsed {
+        padding: { top: theme.space03, right: theme.space04, bottom: theme.space03, left: theme.space04 }
+      }
+      span titleGroup {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: 6px
+          minWidth: 0
+        }
+        span chevron {
+          style {
+            display: inline-flex
+            alignItems: center
+            justifyContent: center
+            width: 12px
+            height: 12px
+            color: theme.faint
+            flexShrink: 0
+            transition: transform 140ms ease
+          }
+          style variant collapsed {
+            transform: rotate(-90deg)
+          }
+          slot chevron {
+            text "▾"
+          }
+        }
+        span title {
+          style {
+            font: { size: theme.text2xs, weight: 650, letterSpacing: 0.07em }
+            textTransform: uppercase
+            color: theme.muted
+          }
+          slot title {
+            text "Brush"
+          }
+        }
+      }
+      span meta {
+        style {
+          display: inline-flex
+          alignItems: center
+          gap: theme.space02
+          font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 10px }
+          color: theme.faint
+          flexShrink: 0
+        }
+        slot meta {
+          text "4 dials"
+        }
+      }
+    }
+    div body {
+      style {
+        display: flex
+        flexDirection: column
+        gap: theme.space04
+        padding: { top: theme.space01, right: theme.space04, bottom: theme.space04, left: theme.space04 }
+      }
+      style variant collapsed {
+        display: none
+      }
+      slot children {
+        InspectorRowHeader
+      }
+    }
+  }
+}
+
+/**
+ * Control row container supporting stacked or inline layout plus override/token/lock states.
+ * @frame(x: 40, y: 260, width: 260, height: 110)
+ */
+public component InspectorRow {
+  variant layout = stack | inline
+  variant overridden
+  variant tokenized
+  variant locked
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 6px
+      minWidth: 0
+    }
+    style variant inline {
+      flexDirection: row
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+    }
+    style variant overridden {
+      padding: { left: 7px }
+      borderLeft: { width: 2px, style: solid, color: theme.slotBlue }
+    }
+    style variant tokenized {
+      padding: { left: 7px }
+      borderLeft: { width: 2px, style: solid, color: theme.componentInk }
+    }
+    style variant locked {
+      opacity: 0.9
+    }
+    slot children {
+      InspectorRowHeader
+      InspectorSlider
+    }
+  }
+}
+
+/**
+ * Two-sided control header placing lock + label + provenance on the left and value readout on the right.
+ * @frame(x: 348, y: 260, width: 260, height: 64)
+ */
+public component InspectorRowHeader {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: theme.space03
+      minWidth: 0
+    }
+    div labelWrap {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 5px
+        minWidth: 0
+      }
+      slot left {
+        InspectorLabel(scrub: true) {
+          text "Stroke Width"
+        }
+      }
+    }
+    div valueWrap {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: 5px
+        flexShrink: 0
+      }
+      slot right {
+        InspectorValue(resettable: true) {
+          text "2.40"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Property label supporting pointer-scrubbing (`ew-resize`) and locked emphasis.
+ * @frame(x: 656, y: 260, width: 130, height: 48)
+ */
+public component InspectorLabel {
+  variant scrub
+  variant locked
+
+  render label root {
+    style {
+      font: { size: theme.textXs, weight: 460 }
+      color: theme.prose
+      userSelect: none
+      whiteSpace: nowrap
+      overflow: hidden
+      textOverflow: ellipsis
+      transition: color 100ms ease
+    }
+    style variant scrub {
+      cursor: ew-resize
+    }
+    style variant scrub ":hover" {
+      color: theme.ink
+    }
+    style variant locked {
+      color: theme.ink
+      font: { weight: 520 }
+    }
+    slot children {
+      text "Property"
+    }
+  }
+}
+
+/**
+ * Monospace tabular numeric readout with double-click-to-reset affordance.
+ * @frame(x: 824, y: 260, width: 96, height: 48)
+ */
+public component InspectorValue {
+  variant resettable
+
+  render span root {
+    style {
+      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 10.5px, weight: 500 }
+      fontVariantNumeric: tabular-nums
+      color: theme.muted
+      userSelect: none
+      transition: color 100ms ease
+    }
+    style variant resettable {
+      cursor: pointer
+    }
+    style variant resettable ":hover" {
+      color: theme.ink
+    }
+    slot children {
+      text "0.64"
+    }
+  }
+}
+
+/**
+ * Compact lock toggle button protecting a dial during variation rolls.
+ * @frame(x: 958, y: 260, width: 64, height: 48)
+ */
+public component InspectorLockBtn {
+  variant locked
+
+  render button root(type: "button") {
+    style {
+      width: 18px
+      height: 18px
+      padding: 0
+      radius: theme.radiusSm
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      color: theme.faint
+      border: { width: 1px, style: solid, color: transparent }
+      background: transparent
+      flexShrink: 0
+      cursor: pointer
+      transition: color 110ms ease, background 110ms ease, border-color 110ms ease
+    }
+    style ":hover" {
+      color: theme.ink
+      background: rgba(255, 255, 255, 0.08)
+    }
+    style variant theme.light ":hover" {
+      background: rgba(15, 23, 42, 0.07)
+    }
+    style variant locked {
+      color: theme.ink
+      background: rgba(255, 255, 255, 0.13)
+      borderColor: theme.borderStrong
+    }
+    style variant theme.light + locked {
+      background: rgba(15, 23, 42, 0.1)
+      borderColor: theme.borderStrong
+    }
+    slot children {
+      text "🔒"
+    }
+  }
+}
+
+/**
+ * Webflow/Framer-style provenance badge distinguishing local, inherited, overridden, and tokenized values.
+ * @frame(x: 1060, y: 260, width: 140, height: 48)
+ */
+public component InspectorProvenanceChip {
+  variant kind = local | inherited | override | token
+
+  render span root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: 6px, y: 1px }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.04)
+      color: theme.muted
+      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 9.5px, weight: 550 }
+      lineHeight: 1.4
+      whiteSpace: nowrap
+      flexShrink: 0
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.04)
+    }
+    style variant inherited {
+      borderColor: rgba(192, 132, 252, 0.34)
+      background: rgba(147, 51, 234, 0.16)
+      color: theme.componentInk
+    }
+    style variant override {
+      borderColor: rgba(96, 149, 255, 0.42)
+      background: rgba(37, 99, 235, 0.18)
+      color: theme.slotText
+    }
+    style variant token {
+      borderColor: rgba(110, 231, 183, 0.38)
+      background: rgba(16, 185, 129, 0.16)
+      color: theme.canvasGreen
+    }
+    style variant theme.light + inherited {
+      background: rgba(147, 51, 234, 0.1)
+      color: theme.componentInk
+    }
+    style variant theme.light + override {
+      background: rgba(37, 99, 235, 0.1)
+      color: theme.slotText
+    }
+    style variant theme.light + token {
+      background: rgba(5, 150, 105, 0.1)
+      color: theme.canvasGreen
+    }
+    slot label {
+      text "token"
+    }
+    slot action
+  }
+}
+
+/**
+ * Precision range slider with optional sweet-spot band and native thumb styling.
+ * @frame(x: 40, y: 440, width: 260, height: 64)
+ */
+public component InspectorSlider {
+  render div wrap {
+    style {
+      position: relative
+      display: flex
+      alignItems: center
+      width: 100%
+      height: 18px
+    }
+    div sweetBand {
+      style {
+        position: absolute
+        left: 24%
+        width: 48%
+        top: 3px
+        bottom: 3px
+        radius: 3px
+        background: rgba(243, 242, 237, 0.12)
+        borderLeft: { width: 1.5px, style: solid, color: rgba(243, 242, 237, 0.5) }
+        borderRight: { width: 1.5px, style: solid, color: rgba(243, 242, 237, 0.5) }
+        pointerEvents: none
+        zIndex: 0
+      }
+      style variant theme.light {
+        background: rgba(17, 18, 22, 0.08)
+        borderLeft: { width: 1.5px, style: solid, color: rgba(17, 18, 22, 0.38) }
+        borderRight: { width: 1.5px, style: solid, color: rgba(17, 18, 22, 0.38) }
+      }
+    }
+    input range(type: "range", min: "0", max: "100", value: "62") {
+      style {
+        position: relative
+        zIndex: 1
+        appearance: none
+        width: 100%
+        height: 3px
+        radius: theme.radiusPill
+        background: rgba(255, 255, 255, 0.14)
+        outline: none
+        cursor: pointer
+        margin: 0
+      }
+      style variant theme.light {
+        background: rgba(15, 23, 42, 0.14)
+      }
+      style "::-webkit-slider-thumb" {
+        appearance: none
+        width: 11px
+        height: 11px
+        radius: theme.radiusPill
+        background: theme.ink
+        border: { width: 1.5px, style: solid, color: theme.surface }
+        shadow: { x: 0, y: 1px, blur: 4px, color: rgba(0, 0, 0, 0.45) }
+        cursor: pointer
+        transition: transform 110ms ease, box-shadow 110ms ease
+      }
+      style "::-moz-range-thumb" {
+        width: 11px
+        height: 11px
+        radius: theme.radiusPill
+        background: theme.ink
+        border: { width: 1.5px, style: solid, color: theme.surface }
+        shadow: { x: 0, y: 1px, blur: 4px, color: rgba(0, 0, 0, 0.45) }
+        cursor: pointer
+      }
+      style ":focus-visible" {
+        shadow: { x: 0, y: 0, blur: 0, spread: 2px, color: rgba(96, 149, 255, 0.45) }
+      }
+    }
+  }
+}
+
+/**
+ * Compact Framer-style numeric input box with scrubbable prefix badge (`X`, `Y`, `W`, `H`) and unit suffix.
+ * @frame(x: 348, y: 440, width: 140, height: 64)
+ */
+public component InspectorNumberBox {
+  variant focused
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      height: 26px
+      minWidth: 0
+      padding: { x: 6px, y: 0 }
+      gap: theme.space02
+      radius: 6px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.04)
+      transition: border-color 110ms ease, background 110ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.03)
+    }
+    style ":hover" {
+      borderColor: theme.borderStrong
+      background: rgba(255, 255, 255, 0.06)
+    }
+    style variant theme.light ":hover" {
+      background: rgba(15, 23, 42, 0.05)
+    }
+    style ":focus-within" {
+      borderColor: theme.slotBlue
+      background: rgba(96, 149, 255, 0.06)
+    }
+    style variant focused {
+      borderColor: theme.slotBlue
+    }
+    span prefix {
+      style {
+        font: { size: 10px, weight: 600 }
+        color: theme.faint
+        userSelect: none
+        cursor: ew-resize
+        flexShrink: 0
+      }
+      slot prefix {
+        text "X"
+      }
+    }
+    input field(type: "text", placeholder: "16") {
+      style {
+        flex: 1
+        width: 100%
+        minWidth: 0
+        border: none
+        background: transparent
+        color: theme.ink
+        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 11px, weight: 500 }
+        fontVariantNumeric: tabular-nums
+        outline: none
+        padding: 0
+      }
+      style "::placeholder" {
+        color: theme.faint
+      }
+    }
+    span unit {
+      style {
+        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 9.5px }
+        color: theme.faint
+        userSelect: none
+        flexShrink: 0
+      }
+      slot unit {
+        text "px"
+      }
+    }
+  }
+}
+
+/**
+ * Multi-column grid for paired `X/Y`, `W/H`, RGB triples, and `T/R/B/L` quad spacing rows.
+ * @frame(x: 536, y: 440, width: 260, height: 64)
+ */
+public component InspectorPairedGrid {
+  variant columns = two | three | four
+
+  render div root {
+    style {
+      display: grid
+      gridTemplateColumns: "1fr 1fr"
+      gap: 6px
+      width: 100%
+    }
+    style variant three {
+      gridTemplateColumns: "1fr 1fr 1fr"
+    }
+    style variant four {
+      gridTemplateColumns: "1fr 1fr 1fr 1fr"
+    }
+    slot children {
+      InspectorNumberBox {
+        insert prefix {
+          text "W"
+        }
+      }
+      InspectorNumberBox {
+        insert prefix {
+          text "H"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Rotary angle dial paired with a degree readout input.
+ * @frame(x: 844, y: 440, width: 180, height: 64)
+ */
+public component InspectorAngleField {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: 6px
+      width: 100%
+    }
+    div dial {
+      style {
+        position: relative
+        width: 26px
+        height: 26px
+        radius: theme.radiusPill
+        border: { width: 1px, style: solid, color: theme.borderStrong }
+        background: rgba(255, 255, 255, 0.04)
+        display: flex
+        alignItems: center
+        justifyContent: center
+        flexShrink: 0
+        cursor: grab
+      }
+      style variant theme.light {
+        background: rgba(15, 23, 42, 0.04)
+      }
+      div needle {
+        style {
+          width: 2px
+          height: 9px
+          radius: theme.radiusPill
+          background: theme.ink
+          transform: translateY(-4px)
+        }
+      }
+    }
+    div readout {
+      style {
+        flex: 1
+        minWidth: 0
+      }
+      slot input {
+        InspectorNumberBox {
+          insert prefix {
+            text "°"
+          }
+          insert unit {
+            text "deg"
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Segmented pill bar for mutually exclusive modes (Flex/Grid, alignment, states).
+ * @frame(x: 40, y: 580, width: 240, height: 64)
+ */
+public component InspectorSegmented {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space01
+      padding: theme.space01
+      radius: 7px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.03)
+      width: 100%
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.04)
+    }
+    slot children {
+      InspectorSegmentedOption(active: true) {
+        text "Row"
+      }
+      InspectorSegmentedOption {
+        text "Col"
+      }
+      InspectorSegmentedOption {
+        text "Grid"
+      }
+    }
+  }
+}
+
+/**
+ * Individual button inside `InspectorSegmented`.
+ * @frame(x: 320, y: 580, width: 110, height: 64)
+ */
+public component InspectorSegmentedOption {
+  variant active
+
+  render button root(type: "button") {
+    style {
+      flex: 1
+      minWidth: 0
+      height: 22px
+      padding: { x: 6px, y: 0 }
+      border: none
+      radius: theme.radiusSm
+      background: transparent
+      color: theme.muted
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+      overflow: hidden
+      textOverflow: ellipsis
+      transition: background 110ms ease, color 110ms ease
+    }
+    style ":hover" {
+      color: theme.ink
+      background: rgba(255, 255, 255, 0.05)
+    }
+    style variant theme.light ":hover" {
+      background: rgba(15, 23, 42, 0.05)
+    }
+    style variant active {
+      background: theme.ink
+      color: theme.bg
+      font: { weight: 600 }
+    }
+    style variant active ":hover" {
+      background: theme.ink
+      color: theme.bg
+    }
+    slot children {
+      text "Option"
+    }
+  }
+}
+
+/**
+ * Styled native dropdown select for presets, looks, and blend modes.
+ * @frame(x: 470, y: 580, width: 160, height: 64)
+ */
+public component InspectorSelect {
+  render select root {
+    style {
+      height: 26px
+      minWidth: 112px
+      maxWidth: 152px
+      padding: { x: theme.space03, y: 0 }
+      radius: 6px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: theme.surfaceHover
+      color: theme.ink
+      font: { family: inherit, size: theme.textXs, weight: 460 }
+      cursor: pointer
+      outline: none
+      transition: border-color 110ms ease, background 110ms ease
+    }
+    style ":hover" {
+      borderColor: theme.borderStrong
+    }
+    style ":focus-visible" {
+      borderColor: theme.slotBlue
+    }
+    slot children {
+      option opt1 {
+        text "Brushed"
+      }
+      option opt2 {
+        text "Impasto"
+      }
+    }
+  }
+}
+
+/**
+ * Tactile boolean switch pill with animated sliding thumb.
+ * @frame(x: 670, y: 580, width: 80, height: 64)
+ */
+public component InspectorToggle {
+  variant on
+
+  render button root(type: "button") {
+    style {
+      width: 30px
+      height: 17px
+      padding: theme.space01
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.08)
+      display: inline-flex
+      alignItems: center
+      cursor: pointer
+      flexShrink: 0
+      transition: background 140ms ease, border-color 140ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.1)
+    }
+    style variant on {
+      background: theme.ink
+      borderColor: theme.ink
+    }
+    span thumb {
+      style {
+        width: 11px
+        height: 11px
+        radius: theme.radiusPill
+        background: theme.ink
+        transition: transform 140ms ease, background 140ms ease
+      }
+      style variant on {
+        transform: translateX(13px)
+        background: theme.bg
+      }
+    }
+  }
+}
+
+/**
+ * Clickable color chip displaying swatch dot + uppercase hex readout over a native color picker.
+ * @frame(x: 790, y: 580, width: 130, height: 64)
+ */
+public component InspectorColorChip {
+  render label root {
+    style {
+      position: relative
+      display: inline-flex
+      alignItems: center
+      gap: 6px
+      padding: { top: 3px, right: 7px, bottom: 3px, left: 5px }
+      radius: 6px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.04)
+      cursor: pointer
+      transition: border-color 110ms ease, background 110ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.03)
+    }
+    style ":hover" {
+      borderColor: theme.borderStrong
+    }
+    span dot {
+      style {
+        width: 12px
+        height: 12px
+        radius: 3px
+        border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.24) }
+        background: theme.slotBlue
+        flexShrink: 0
+      }
+      style variant theme.light {
+        borderColor: rgba(15, 23, 42, 0.2)
+      }
+    }
+    span hex {
+      style {
+        font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 10.5px, weight: 500 }
+        fontVariantNumeric: tabular-nums
+        color: theme.prose
+      }
+      slot hex {
+        text "#6095FF"
+      }
+    }
+    slot nativeInput
+  }
+}
+
+/**
+ * Responsive grid of token or palette color swatches.
+ * @frame(x: 960, y: 580, width: 180, height: 64)
+ */
+public component InspectorSwatchGrid {
+  render div root {
+    style {
+      display: grid
+      gridTemplateColumns: "repeat(auto-fill, minmax(16px, 1fr))"
+      gap: 5px
+      width: 100%
+    }
+    slot children {
+      InspectorSwatchBtn(active: true) {
+        style {
+          background: theme.slotBlue
+        }
+      }
+      InspectorSwatchBtn {
+        style {
+          background: theme.canvasGreen
+        }
+      }
+      InspectorSwatchBtn {
+        style {
+          background: theme.componentInk
+        }
+      }
+      InspectorSwatchBtn {
+        style {
+          background: theme.dangerInk
+        }
+      }
+      InspectorSwatchBtn {
+        style {
+          background: theme.ink
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Single square color swatch button with hover scale and active ring.
+ * @frame(x: 1180, y: 580, width: 64, height: 64)
+ */
+public component InspectorSwatchBtn {
+  variant active
+
+  render button root(type: "button") {
+    style {
+      width: 100%
+      aspectRatio: 1
+      maxWidth: 18px
+      padding: 0
+      radius: 4px
+      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.2) }
+      background: theme.slotBlue
+      cursor: pointer
+      transition: transform 110ms ease, border-color 110ms ease, box-shadow 110ms ease
+    }
+    style variant theme.light {
+      borderColor: rgba(15, 23, 42, 0.16)
+    }
+    style ":hover" {
+      transform: scale(1.14)
+      borderColor: theme.ink
+    }
+    style variant active {
+      borderColor: theme.ink
+      shadow: { x: 0, y: 0, blur: 0, spread: 1.5px, color: theme.ink }
+    }
+  }
+}
+
+/**
+ * Text input with native `::placeholder` and `:focus-visible` styling (`mono` for seeds/CSS).
+ * @frame(x: 40, y: 720, width: 220, height: 64)
+ */
+public component InspectorTextInput {
+  variant mono
+
+  render input root(type: "text", placeholder: "theme.border · 1px solid") {
+    style {
+      width: 100%
+      minWidth: 0
+      height: 26px
+      padding: { x: theme.space03, y: 0 }
+      radius: 6px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.04)
+      color: theme.ink
+      font: { family: inherit, size: theme.textXs, weight: 450 }
+      outline: none
+      transition: border-color 110ms ease, background 110ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.03)
+    }
+    style "::placeholder" {
+      color: theme.faint
+    }
+    style ":hover" {
+      borderColor: theme.borderStrong
+    }
+    style ":focus-visible" {
+      borderColor: theme.slotBlue
+      background: rgba(96, 149, 255, 0.06)
+    }
+    style variant mono {
+      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 11px }
+    }
+  }
+}
+
+/**
+ * Seed editor combining a monospace input with a compact reroll button.
+ * @frame(x: 300, y: 720, width: 220, height: 64)
+ */
+public component InspectorSeedRow {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: 5px
+      width: 100%
+    }
+    slot input {
+      InspectorTextInput(mono: true)
+    }
+    slot reroll {
+      InspectorMicroBtn(square: true) {
+        text "↻"
+      }
+    }
+  }
+}
+
+/**
+ * Compact utility button for seed reroll (`square`) or file upload triggers.
+ * @frame(x: 560, y: 720, width: 100, height: 64)
+ */
+public component InspectorMicroBtn {
+  variant square
+
+  render button root(type: "button") {
+    style {
+      height: 24px
+      padding: { x: theme.space03, y: 0 }
+      radius: 6px
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.05)
+      color: theme.prose
+      font: { family: inherit, size: 11px, weight: 500 }
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      flexShrink: 0
+      cursor: pointer
+      transition: background 110ms ease, border-color 110ms ease, color 110ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.04)
+    }
+    style variant square {
+      width: 26px
+      height: 26px
+      padding: 0
+      font: { size: 13px }
+    }
+    style ":hover" {
+      background: theme.surfaceHover
+      borderColor: theme.borderStrong
+      color: theme.ink
+    }
+    slot children {
+      text "Upload…"
+    }
+  }
+}
+
+/**
+ * Wrapping group of selectable pill chips (presets, demo samples, quick tags).
+ * @frame(x: 700, y: 720, width: 220, height: 64)
+ */
+public component InspectorPillGroup {
+  render div root {
+    style {
+      display: flex
+      flexWrap: wrap
+      gap: theme.space02
+      width: 100%
+    }
+    slot children {
+      InspectorPill(active: true) {
+        text "Impasto"
+      }
+      InspectorPill {
+        text "Ink Wash"
+      }
+      InspectorPill {
+        text "Chalk"
+      }
+    }
+  }
+}
+
+/**
+ * Selectable pill button inside `InspectorPillGroup`.
+ * @frame(x: 960, y: 720, width: 96, height: 64)
+ */
+public component InspectorPill {
+  variant active
+
+  render button root(type: "button") {
+    style {
+      height: 24px
+      padding: { x: 9px, y: 0 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.border }
+      background: rgba(255, 255, 255, 0.04)
+      color: theme.prose
+      font: { family: inherit, size: 11px, weight: 500 }
+      cursor: pointer
+      whiteSpace: nowrap
+      transition: background 110ms ease, border-color 110ms ease, color 110ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.04)
+    }
+    style ":hover" {
+      background: theme.surfaceHover
+      borderColor: theme.borderStrong
+      color: theme.ink
+    }
+    style variant active {
+      background: theme.ink
+      color: theme.bg
+      borderColor: theme.ink
+      font: { weight: 600 }
+    }
+    style variant active ":hover" {
+      background: theme.ink
+      color: theme.bg
+      borderColor: theme.ink
+    }
+    slot children {
+      text "Impasto"
+    }
+  }
+}
+
+/**
+ * Full-width inspector action button with neutral, accent, and active states.
+ * @frame(x: 40, y: 840, width: 240, height: 64)
+ */
+public component InspectorActionBtn {
+  variant accent
+  variant active
+
+  render button root(type: "button") {
+    style {
+      width: 100%
+      height: 28px
+      padding: { x: theme.space03, y: 0 }
+      radius: 6px
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.05)
+      color: theme.prose
+      font: { family: inherit, size: theme.textXs, weight: 520 }
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      gap: 6px
+      cursor: pointer
+      transition: background 110ms ease, border-color 110ms ease, color 110ms ease
+    }
+    style variant theme.light {
+      background: rgba(15, 23, 42, 0.04)
+    }
+    style ":hover" {
+      background: theme.surfaceHover
+      color: theme.ink
+    }
+    style variant accent {
+      background: theme.ink
+      color: theme.bg
+      borderColor: theme.ink
+      font: { weight: 600 }
+    }
+    style variant active {
+      borderColor: theme.slotBlue
+      background: rgba(96, 149, 255, 0.14)
+      color: theme.slotText
+    }
+    style ":disabled" {
+      opacity: 0.45
+      cursor: not-allowed
+    }
+    slot children {
+      text "Roll New Variation"
+    }
+  }
+}
+
+/**
+ * Two-column style/prop declaration row pairing a provenance pill with an editable value input.
+ * @frame(x: 320, y: 840, width: 280, height: 64)
+ */
+public component InspectorDeclRow {
+  render div root {
+    style {
+      display: grid
+      gridTemplateColumns: "96px 1fr"
+      alignItems: center
+      gap: 6px
+      width: 100%
+    }
+    slot name {
+      InspectorProvenanceChip(kind: "token") {
+        insert label {
+          text "padding"
+        }
+      }
+    }
+    slot value {
+      InspectorTextInput(mono: true)
+    }
+  }
+}

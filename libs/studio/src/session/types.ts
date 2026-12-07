@@ -287,6 +287,8 @@ export interface LiveUiNode {
 export interface StudioFocus {
   activeCanvasId?: string | null;
   activeCanvasTitle?: string | null;
+  /** Active `.pc` file relative to `pc/` (e.g. `"inspector-panes.pc"`), synced for cross-file Follow Mode. */
+  activePcPath?: string | null;
   selectedLayerId?: string | null;
   selectedLayerName?: string | null;
   selectedEntityId?: string | null;
@@ -295,11 +297,13 @@ export interface StudioFocus {
   activeStateLabel?: string | null;
   playback?: PlaybackFocus | null;
   pin?: { x: number; y: number; note?: string } | null;
+  /** World-space canvas pointer `[x, y]` for live multiplayer cursor following. */
+  cursor?: [number, number] | null;
   gesturePath?: Array<[number, number]>;
   lockedParams: string[];
   layers: Array<Record<string, unknown>>;
   controls: Array<Record<string, unknown>>;
-  viewport?: { width: number; height: number; zoom: number } | null;
+  viewport?: { x?: number; y?: number; width: number; height: number; zoom: number } | null;
   rects?: Record<string, { x: number; y: number; width: number; height: number }>;
   perf?: StudioPerfFocus | null;
   runtimeErrors?: string[];

@@ -10,6 +10,7 @@ import * as gallery from "./board-home.pc.tsx";
 import * as room from "./chat-room.pc.tsx";
 import * as insp from "./inspector-board.pc.tsx";
 import * as desktop from "./desktop-chrome.pc.tsx";
+import * as inspPanes from "./inspector-panes.pc.tsx";
 
 function _omit<T extends Record<string, unknown>>(obj: T | undefined, keys: readonly string[]): Record<string, unknown> {
 if (!obj) return {};
@@ -802,4 +803,88 @@ const _DesktopChromeCanvas = React.forwardRef<HTMLElement, BaseDesktopChromeCanv
 
 export type DesktopChromeCanvasProps = BaseDesktopChromeCanvasProps;
 export const DesktopChromeCanvas = React.memo(_DesktopChromeCanvas);
+
+export type BaseInspectorLegoKitShowcaseProps = {
+  wrap?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorLegoKitShowcase = React.forwardRef<HTMLElement, BaseInspectorLegoKitShowcaseProps>(function _InspectorLegoKitShowcase(props, ref) {
+  const _wrapTag = (props.wrap?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_InspectorLegoKitShowcase_div_316eaf33_0", props.$$scopeClassName, props.className, props.wrap?.className].filter(Boolean).join(" ");
+  return (
+    <_wrapTag ref={ref as React.Ref<never>} {..._omit(props.wrap as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.wrap?.style, ...props.style }}>
+      <inspPanes.InspectorLegoKitCanvas $$scopeClassName="_pc_inst_c3f8ba94_0" />
+    </_wrapTag>
+  );
+});
+
+export type InspectorLegoKitShowcaseProps = BaseInspectorLegoKitShowcaseProps;
+export const InspectorLegoKitShowcase = React.memo(_InspectorLegoKitShowcase);
+
+export type BaseBrushworkPropertiesShowcaseProps = {
+  wrap?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _BrushworkPropertiesShowcase = React.forwardRef<HTMLElement, BaseBrushworkPropertiesShowcaseProps>(function _BrushworkPropertiesShowcase(props, ref) {
+  const _wrapTag = (props.wrap?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_BrushworkPropertiesShowcase_div_517b7679_0", props.$$scopeClassName, props.className, props.wrap?.className].filter(Boolean).join(" ");
+  return (
+    <_wrapTag ref={ref as React.Ref<never>} {..._omit(props.wrap as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.wrap?.style, ...props.style }}>
+      <inspPanes.BrushworkPropertiesCanvas $$scopeClassName="_pc_inst_f3fdd394_0" />
+    </_wrapTag>
+  );
+});
+
+export type BrushworkPropertiesShowcaseProps = BaseBrushworkPropertiesShowcaseProps;
+export const BrushworkPropertiesShowcase = React.memo(_BrushworkPropertiesShowcase);
+
+export type BaseRenderModulePropertiesShowcaseProps = {
+  wrap?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _RenderModulePropertiesShowcase = React.forwardRef<HTMLElement, BaseRenderModulePropertiesShowcaseProps>(function _RenderModulePropertiesShowcase(props, ref) {
+  const _wrapTag = (props.wrap?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_RenderModulePropertiesShowcase_div_7b6e5866_0", props.$$scopeClassName, props.className, props.wrap?.className].filter(Boolean).join(" ");
+  return (
+    <_wrapTag ref={ref as React.Ref<never>} {..._omit(props.wrap as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.wrap?.style, ...props.style }}>
+      <inspPanes.RenderModulePropertiesCanvas $$scopeClassName="_pc_inst_33d5cc3b_0" />
+    </_wrapTag>
+  );
+});
+
+export type RenderModulePropertiesShowcaseProps = BaseRenderModulePropertiesShowcaseProps;
+export const RenderModulePropertiesShowcase = React.memo(_RenderModulePropertiesShowcase);
+
+export type BaseHtmlPropertiesShowcaseProps = {
+  wrap?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _HtmlPropertiesShowcase = React.forwardRef<HTMLElement, BaseHtmlPropertiesShowcaseProps>(function _HtmlPropertiesShowcase(props, ref) {
+  const _wrapTag = (props.wrap?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_HtmlPropertiesShowcase_div_41539357_0", props.$$scopeClassName, props.className, props.wrap?.className].filter(Boolean).join(" ");
+  return (
+    <_wrapTag ref={ref as React.Ref<never>} {..._omit(props.wrap as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.wrap?.style, ...props.style }}>
+      <inspPanes.HtmlPropertiesCanvas $$scopeClassName="_pc_inst_edcdeb4f_0" />
+    </_wrapTag>
+  );
+});
+
+export type HtmlPropertiesShowcaseProps = BaseHtmlPropertiesShowcaseProps;
+export const HtmlPropertiesShowcase = React.memo(_HtmlPropertiesShowcase);
 

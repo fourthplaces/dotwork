@@ -27,7 +27,7 @@ import {
 } from '@dotwork/ui';
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
 import { resolvePcNodeByRuntimeId, splitPcLayerTree } from '../session/pcLayerTree.ts';
-import { isDomSurfaceProject, resolveHtmlFrameTargetId } from '../session/peerSelection.ts';
+import { isDomSurfaceProject, peerAccentColor, resolveHtmlFrameTargetId } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
@@ -83,7 +83,24 @@ export function Stage(props: {
   const previewViewport = useDotwork((s) => s.workspace.previewViewport);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const peerSelections = useDotwork(selectPeerSelectionBoxes);
+  const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeer = useDotwork((s) => Boolean(s.session.followingPeerId));
+  const peerCursors = useMemo(
+    () =>
+      collaborators
+        .filter((peer) => Array.isArray(peer.focus?.cursor) && peer.focus.cursor.length >= 2)
+        .map((peer) => ({
+          id: peer.id,
+          name: peer.name,
+          kind: peer.kind,
+          point: {
+            x: peer.focus!.cursor![0],
+            y: peer.focus!.cursor![1],
+          },
+          accentColor: peerAccentColor(peer.id),
+        })),
+    [collaborators],
+  );
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
   const playing = useDotwork((s) => s.stage.playing);
@@ -410,6 +427,7 @@ export function Stage(props: {
           !draftPin &&
           pinItems.length === 0 &&
           peerSelections.length === 0 &&
+          peerCursors.length === 0 &&
           !selected &&
           !highlighted) ? null : (
           <ToolsLayer
@@ -439,6 +457,7 @@ export function Stage(props: {
                 : null
             }
             peerSelections={peerSelections}
+            peerCursors={peerCursors}
             pins={pinItems}
             draftPin={
               draftPin

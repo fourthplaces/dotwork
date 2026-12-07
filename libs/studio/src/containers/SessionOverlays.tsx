@@ -21,6 +21,30 @@ const DEFAULT_STAGE_MODES: readonly EngineModeSpec[] = [
   { id: 'preview', label: 'Preview', pointer: 'content', clock: 'running' },
 ];
 
+function BotGlyph({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      data-icon="agent-bot"
+      aria-hidden="true"
+    >
+      <path d="M8 2.2v2" />
+      <circle cx="8" cy="1.8" r="0.8" fill="currentColor" stroke="none" />
+      <rect x="2.6" y="4.3" width="10.8" height="8.4" rx="2.6" />
+      <circle cx="6.1" cy="8.4" r="0.95" fill="currentColor" stroke="none" />
+      <circle cx="9.9" cy="8.4" r="0.95" fill="currentColor" stroke="none" />
+      <path d="M6.2 10.9h3.6" />
+    </svg>
+  );
+}
+
 function peerInitials(name: string, kind: string): string {
   const clean = name.trim();
   if (!clean) return kind === 'agent' ? 'AI' : 'ME';
@@ -46,7 +70,12 @@ export function SessionOverlays(props: {
   const docVariants = useDotwork((s) => s.stage.pcInterface?.docVariants ?? []);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [openPeerId, setOpenPeerId] = useState<string | null>(null);
   const { sessionClient, onRecordRecentEdit } = props;
+
+  const followedPeer = followingPeerId
+    ? collaborators.find((p) => p.id === followingPeerId) ?? null
+    : null;
 
   const activeCaps = project?.targetId
     ? props.engineRegistry?.get(project.targetId)?.capabilities ?? null
@@ -196,6 +225,14 @@ export function SessionOverlays(props: {
           ) : null}
         </div>
 
+        {openPeerId ? (
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 35, pointerEvents: 'auto' }}
+            onMouseDown={() => setOpenPeerId(null)}
+            aria-hidden="true"
+          />
+        ) : null}
+        <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', pointerEvents: 'auto', zIndex: 36 }}>
         <PresenceCluster root={{ 'data-testid': 'presence-cluster' }}>
           <PresenceAvatar
             self
@@ -223,36 +260,101 @@ export function SessionOverlays(props: {
           </PresenceAvatar>
           {collaborators.map((peer) => {
             const isFollowing = followingPeerId === peer.id;
+            const isMenuOpen = openPeerId === peer.id;
+            const isAgent = peer.kind === 'agent';
             const statusText = peer.activity?.label || peer.activity?.status || 'Online';
+            const fileText = peer.focus?.activePcPath ?? null;
+            const scopeText =
+              peer.focus?.selectedLayerName ||
+              peer.activity?.targetScope ||
+              peer.focus?.activeStateLabel ||
+              null;
             const initials = peerInitials(peer.name, peer.kind);
+            const accent = peerAccentColor(peer.id);
             return (
-              <PresenceAvatar
-                key={`avatar-${peer.id}`}
-                agent={peer.kind === 'agent'}
-                following={isFollowing}
-                root={{
-                  'data-testid': `presence-avatar-${peer.id}`,
-                  title: isFollowing
-                    ? `Following ${peer.name} · ${statusText} (click to unfollow)`
-                    : `${peer.name} · ${statusText} (click to follow)`,
-                  'aria-pressed': isFollowing,
-                  onClick: () => send({ type: 'session/followPeerToggled', peerId: peer.id }),
-                }}
-              >
-                {initials}
-              </PresenceAvatar>
+              <div key={`avatar-${peer.id}`} style={{ position: 'relative', display: 'inline-flex' }}>
+                <PresenceAvatar
+                  agent={isAgent}
+                  following={isFollowing}
+                  root={{
+                    'data-testid': `presence-avatar-${peer.id}`,
+                    title: isFollowing
+                      ? `Following ${peer.name} · ${statusText} (click for options)`
+                      : `${peer.name}${isAgent ? ' (Agent)' : ''} · ${statusText} (click to follow)`,
+                    'aria-pressed': isFollowing,
+                    'aria-expanded': isMenuOpen,
+                    style: !isAgent
+                      ? {
+                          borderColor: isFollowing ? accent.stroke : undefined,
+                          boxShadow: isFollowing ? `0 0 0 2px ${accent.stroke}` : undefined,
+                        }
+                      : isFollowing
+                        ? { boxShadow: `0 0 0 2px ${accent.stroke}` }
+                        : undefined,
+                    onClick: () => setOpenPeerId((cur) => (cur === peer.id ? null : peer.id)),
+                  }}
+                >
+                  {isAgent ? <BotGlyph size={14} /> : initials}
+                </PresenceAvatar>
+                {isMenuOpen ? (
+                  <div
+                    className="dw-peer-popover"
+                    role="dialog"
+                    aria-label={`${peer.name} presence`}
+                    data-testid={`presence-popover-${peer.id}`}
+                  >
+                    <div className="dw-peer-popover-head">
+                      <span
+                        className={`dw-peer-popover-badge${isAgent ? ' dw-peer-popover-badge--agent' : ''}`}
+                        style={!isAgent ? { borderColor: accent.stroke, color: accent.stroke } : undefined}
+                      >
+                        {isAgent ? <BotGlyph size={13} /> : initials}
+                      </span>
+                      <div className="dw-peer-popover-title-wrap">
+                        <div className="dw-peer-popover-name">
+                          <span>{peer.name}</span>
+                          <span className="dw-peer-popover-kind">{isAgent ? 'Agent' : 'Human'}</span>
+                        </div>
+                        <div className="dw-peer-popover-status">{statusText}</div>
+                      </div>
+                    </div>
+                    {fileText || scopeText ? (
+                      <div className="dw-peer-popover-meta">
+                        {fileText ? <span className="dw-peer-popover-tag">{fileText}</span> : null}
+                        {scopeText && scopeText !== fileText ? (
+                          <span className="dw-peer-popover-tag">{scopeText}</span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    <button
+                      type="button"
+                      className={`dw-peer-popover-btn${isFollowing ? ' dw-peer-popover-btn--active' : ''}`}
+                      data-testid={`presence-follow-btn-${peer.id}`}
+                      onClick={() => {
+                        send({ type: 'session/followPeerToggled', peerId: peer.id });
+                        setOpenPeerId(null);
+                      }}
+                    >
+                      {isFollowing ? `Stop following ${peer.name}` : `Follow ${peer.name}`}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             );
           })}
         </PresenceCluster>
+        </div>
 
         {collaborators.map((peer) => {
           const scopeLabel =
+            peer.focus?.activePcPath ||
             peer.activity?.targetScope ||
             peer.focus?.selectedLayerName ||
             peer.focus?.activeStateLabel ||
             null;
           const statusText = peer.activity?.label || peer.activity?.status || null;
           const isFollowing = followingPeerId === peer.id;
+          const isAgent = peer.kind === 'agent';
           const accent = peerAccentColor(peer.id);
           return (
             <button
@@ -265,14 +367,20 @@ export function SessionOverlays(props: {
               title={
                 isFollowing
                   ? `Following ${peer.name} (click to unfollow)`
-                  : `Click to follow ${peer.name}'s live selection on canvas`
+                  : `Click to follow ${peer.name} across files, selections, and edits`
               }
               onClick={() => send({ type: 'session/followPeerToggled', peerId: peer.id })}
             >
-              <span
-                className={`dw-presence-dot${peer.kind === 'agent' ? ' dw-presence-dot--pulse' : ''}`}
-                style={{ background: accent.stroke }}
-              />
+              {isAgent ? (
+                <span className="dw-presence-bot-ico" style={{ color: accent.stroke }}>
+                  <BotGlyph size={12} />
+                </span>
+              ) : (
+                <span
+                  className="dw-presence-dot"
+                  style={{ background: accent.stroke }}
+                />
+              )}
               <span className="dw-presence-name">{peer.name}</span>
               {statusText ? <span className="dw-presence-meta">{statusText}</span> : null}
               {scopeLabel ? <span className="dw-presence-scope">{scopeLabel}</span> : null}
@@ -286,6 +394,52 @@ export function SessionOverlays(props: {
           );
         })}
       </div>
+      ) : null}
+
+      {!previewMode && followedPeer ? (
+        <>
+          <div
+            className="dw-follow-viewport-ring"
+            style={{ boxShadow: `inset 0 0 0 2px ${peerAccentColor(followedPeer.id).stroke}` }}
+            aria-hidden="true"
+          />
+          <div
+            className="dw-follow-banner"
+            role="status"
+            data-testid="follow-mode-banner"
+            style={{ borderColor: peerAccentColor(followedPeer.id).stroke }}
+          >
+            <span
+              className="dw-follow-banner-ico"
+              style={{ color: peerAccentColor(followedPeer.id).stroke }}
+            >
+              {followedPeer.kind === 'agent' ? (
+                <BotGlyph size={13} />
+              ) : (
+                <span
+                  className="dw-presence-dot"
+                  style={{ background: peerAccentColor(followedPeer.id).stroke }}
+                />
+              )}
+            </span>
+            <span className="dw-follow-banner-text">
+              Following <strong>{followedPeer.name}</strong>
+              {followedPeer.focus?.activePcPath ? (
+                <span className="dw-presence-scope" style={{ marginLeft: 6 }}>
+                  {followedPeer.focus.activePcPath}
+                </span>
+              ) : null}
+            </span>
+            <button
+              type="button"
+              className="dw-follow-banner-stop"
+              data-testid="follow-mode-stop-btn"
+              onClick={() => send({ type: 'session/followPeerToggled', peerId: null })}
+            >
+              Stop
+            </button>
+          </div>
+        </>
       ) : null}
 
       {staging.proposals.length > 0 ? (

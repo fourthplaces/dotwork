@@ -171,6 +171,7 @@ function captureCanvasPngAsync(canvas: HTMLCanvasElement): Promise<string | null
 function buildStudioFocus(
   s: DotworkState,
   recentEdits: StudioRecentEdit[] = [],
+  extras?: { activePcPath?: string | null; cursor?: [number, number] | null },
 ): StudioFocus {
   const activeCanvas =
     s.stage.canvases.find((c) => c.id === s.stage.activeCanvasId) ?? s.stage.canvases[0] ?? null;
@@ -221,6 +222,7 @@ function buildStudioFocus(
   return {
     activeCanvasId: activeCanvas?.id ?? null,
     activeCanvasTitle: activeCanvas?.title ?? null,
+    ...(extras?.activePcPath ? { activePcPath: extras.activePcPath } : {}),
     selectedLayerId,
     selectedLayerName,
     selectedEntityId: s.selection.entityId ?? null,
@@ -233,10 +235,13 @@ function buildStudioFocus(
     pin: s.selection.draftPin
       ? { x: s.selection.draftPin.x, y: s.selection.draftPin.y }
       : null,
+    ...(extras?.cursor ? { cursor: extras.cursor } : {}),
     lockedParams,
     layers,
     controls,
     viewport: {
+      x: s.canvas.transform.x,
+      y: s.canvas.transform.y,
       width: s.canvas.size.width,
       height: s.canvas.size.height,
       zoom: s.canvas.transform.z,
@@ -696,6 +701,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const [activePcPath, setActivePcPath] = useState<string | null>(project.pcPath ?? null);
     const activePcPathRef = useRef<string | null>(project.pcPath ?? null);
     activePcPathRef.current = activePcPath;
+    const localCursorRef = useRef<[number, number] | null>(null);
+    const schedulePresenceSyncRef = useRef<((forcePreview?: boolean) => void) | null>(null);
+    const handleSelectPcPageRef = useRef<
+      ((path: string, focusComponent?: string, focusNodeId?: string, opts?: { preserveFollow?: boolean }) => void) | null
+    >(null);
     const [pcPages, setPcPages] = useState<LeftPcPageEntry[]>([]);
     const [pcProjectIndex, setPcProjectIndex] = useState<PcProjectIndex | null>(null);
     const [focusFilesSearchNonce, setFocusFilesSearchNonce] = useState(0);
@@ -1508,18 +1518,23 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const scheduleSync = (forcePreview = false) => {
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
-          const focus = buildStudioFocus(machine.getState(), recentEditsRef.current);
+          const focus = buildStudioFocus(machine.getState(), recentEditsRef.current, {
+            activePcPath: activePcPathRef.current,
+            cursor: localCursorRef.current,
+          });
           const now = Date.now();
           const wantPreview = forcePreview || now - lastPreviewAt > 2500;
           const png = wantPreview ? captureCanvasDataUrl() : null;
           if (png) lastPreviewAt = now;
           void sessionClient.syncContext(focus, png).catch(() => {});
-        }, 220);
+        }, 160);
       };
+      schedulePresenceSyncRef.current = scheduleSync;
 
       const unsub = machine.subscribe(() => scheduleSync(false));
       const initialTimer = setTimeout(() => scheduleSync(true), 1200);
       return () => {
+        schedulePresenceSyncRef.current = null;
         unsub();
         clearTimeout(initialTimer);
         if (syncTimer) clearTimeout(syncTimer);
@@ -1913,11 +1928,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           } else if (cmd === 'cue.fire' && typeof p.id === 'string') {
             applyPatchToHost(host, { fireCue: p.id }, politeness);
           } else if (cmd === 'stage.focus' && typeof p.targetId === 'string') {
-            machine.dispatch({
-              type: 'canvas/targetFocused',
-              targetId: p.targetId,
-              select: true,
-            });
+            const focusPath =
+              typeof p.activePcPath === 'string' && p.activePcPath.trim()
+                ? p.activePcPath.trim().replace(/^\/+/, '').replace(/^pc\//, '')
+                : null;
+            if (focusPath && focusPath !== activePcPathRef.current && handleSelectPcPageRef.current) {
+              handleSelectPcPageRef.current(focusPath, p.targetId, undefined, {
+                preserveFollow: true,
+              });
+            } else {
+              machine.dispatch({
+                type: 'canvas/targetFocused',
+                targetId: p.targetId,
+                select: true,
+              });
+            }
           } else if (cmd === 'undo') {
             host?.authoring?.undo?.();
           } else if (cmd === 'redo') {
@@ -2521,13 +2546,22 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
 
     const handleSelectPcPage = useCallback(
-      (path: string, focusComponent?: string, focusNodeId?: string) => {
+      (
+        path: string,
+        focusComponent?: string,
+        focusNodeId?: string,
+        opts?: { preserveFollow?: boolean },
+      ) => {
         if (!sessionClient) return;
         const clean = path.replace(/^\/+/, '').replace(/^pc\//, '');
+        if (!opts?.preserveFollow && machine.getState().session.followingPeerId) {
+          machine.dispatch({ type: 'session/followPeerToggled', peerId: null });
+        }
         activePcPathRef.current = clean;
         setActivePcPath(clean);
         setPcPages((prev) => prev.map((e) => ({ ...e, active: e.path === clean })));
         machine.dispatch({ type: 'ui/entitySelected', entityId: focusNodeId ?? null });
+        schedulePresenceSyncRef.current?.(false);
 
         const targetEntry = pcPages.find((e) => e.path === clean);
         const st = machine.getState();
@@ -2625,6 +2659,35 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       },
       [sessionClient, machine, pcPages, activeEngineId, onSelectEngine],
     );
+    handleSelectPcPageRef.current = handleSelectPcPage;
+
+    // Unified cross-file Follow Mode: whenever the followed human or AI agent navigates to a
+    // different `.pc` file, automatically switch pages while preserving Follow Mode.
+    useEffect(() => {
+      if (!sessionClient) return;
+      let lastFollowedKey = '';
+      const syncFollowedFile = () => {
+        const st = machine.getState();
+        const fid = st.session.followingPeerId;
+        if (!fid) {
+          lastFollowedKey = '';
+          return;
+        }
+        const peer = st.session.collaborators.find((p) => p.id === fid);
+        const peerPath = peer?.focus?.activePcPath
+          ? peer.focus.activePcPath.replace(/^\/+/, '').replace(/^pc\//, '')
+          : null;
+        if (!peerPath) return;
+        const target = peer?.focus?.selectedEntityId ?? peer?.focus?.selectedLayerId ?? undefined;
+        const key = `${fid}:${peerPath}`;
+        if (peerPath !== activePcPathRef.current && key !== lastFollowedKey) {
+          lastFollowedKey = key;
+          handleSelectPcPageRef.current?.(peerPath, target, undefined, { preserveFollow: true });
+        }
+      };
+      syncFollowedFile();
+      return machine.subscribe(syncFollowedFile);
+    }, [machine, sessionClient]);
 
     const handleCreatePcPage = useCallback(
       (relPath: string) => {
@@ -2680,6 +2743,26 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     return (
       <div
         className="dw-studio-viewport"
+        onPointerMove={(e) => {
+          if (!sessionClient) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const st = machine.getState();
+          const { x: tx, y: ty, z } = st.canvas.transform;
+          const safeZ = z > 0 ? z : 1;
+          const wx = Math.round((e.clientX - rect.left - tx) / safeZ);
+          const wy = Math.round((e.clientY - rect.top - ty) / safeZ);
+          const prev = localCursorRef.current;
+          if (!prev || Math.abs(wx - prev[0]) > 4 || Math.abs(wy - prev[1]) > 4) {
+            localCursorRef.current = [wx, wy];
+            schedulePresenceSyncRef.current?.(false);
+          }
+        }}
+        onPointerLeave={() => {
+          if (localCursorRef.current) {
+            localCursorRef.current = null;
+            schedulePresenceSyncRef.current?.(false);
+          }
+        }}
         onDragOver={(e) => {
           if (Array.from(e.dataTransfer.types).includes('Files')) {
             e.preventDefault();

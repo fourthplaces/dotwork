@@ -11,6 +11,7 @@ import "./board-home.pc" as gallery
 import "./chat-room.pc" as room
 import "./inspector-board.pc" as insp
 import "./desktop-chrome.pc" as desktop
+import "./inspector-panes.pc" as inspPanes
 
 /**
  * Artboard 1: Left Sidebar — Layers & Components Tree
@@ -31,7 +32,6 @@ public component LeftSidebarCanvas {
     style variant theme.light {
       shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
-
     sidebar.SidebarTabBar {
       insert tabs {
         sidebar.SidebarTab(active: true) {
@@ -47,7 +47,6 @@ public component LeftSidebarCanvas {
         }
       }
     }
-
     sidebar.ComponentDrillBar {
       insert title {
         text "GlowOrb · Component"
@@ -58,7 +57,6 @@ public component LeftSidebarCanvas {
         }
       }
     }
-
     div treeBody {
       style {
         display: flex
@@ -66,7 +64,6 @@ public component LeftSidebarCanvas {
         gap: theme.space01
         padding: { x: theme.space02, y: 6px }
       }
-
       sidebar.LayerRow(kind: "canvas", depth: 0, activeCanvas: true) {
         insert icon {
           text "◰"
@@ -78,7 +75,6 @@ public component LeftSidebarCanvas {
           }
         }
       }
-
       sidebar.LayerRow(kind: "instance", depth: 1, selected: true) {
         insert icon {
           text "◇"
@@ -90,7 +86,6 @@ public component LeftSidebarCanvas {
           }
         }
       }
-
       sidebar.LayerRow(kind: "insert", depth: 2, emptySlot: true) {
         insert icon {
           text "↳"
@@ -102,21 +97,18 @@ public component LeftSidebarCanvas {
           }
         }
       }
-
       sidebar.LayerRow(kind: "instance", depth: 1, drop: "inside") {
         insert icon {
           text "◇"
         }
         text "bindu_core"
       }
-
       sidebar.LayerRow(kind: "canvas", depth: 0) {
         insert icon {
           text "◰"
         }
         text "Resistance · The Figure-8"
       }
-
       sidebar.LayerRow(kind: "canvas", depth: 0) {
         insert icon {
           text "◰"
@@ -146,7 +138,6 @@ public component RightPanelCanvas {
     style variant theme.light {
       shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
-
     rightPanel.PanelTabsHead {
       insert tabs {
         rightPanel.PanelUnderlineTab(active: true) {
@@ -162,7 +153,6 @@ public component RightPanelCanvas {
         }
       }
     }
-
     rightPanel.ScopeSubhead {
       ui.BadgePill(tone: "component") {
         text "GlowOrb"
@@ -175,7 +165,6 @@ public component RightPanelCanvas {
         text "Selected Component"
       }
     }
-
     div formBlock {
       style {
         padding: { x: 14px, y: theme.space04 }
@@ -184,7 +173,6 @@ public component RightPanelCanvas {
         flexDirection: column
         gap: theme.space03
       }
-
       div formHead {
         style {
           display: flex
@@ -203,7 +191,6 @@ public component RightPanelCanvas {
           text "3 states"
         }
       }
-
       rightPanel.SegmentedPillGroup {
         rightPanel.SegmentedPillBtn(active: true) {
           text "Perched"
@@ -216,7 +203,6 @@ public component RightPanelCanvas {
         }
       }
     }
-
     rightPanel.CollapsibleSection(open: true) {
       insert chevron {
         text "▾"
@@ -249,7 +235,6 @@ public component RightPanelCanvas {
         }
       }
     }
-
     rightPanel.CollapsibleSection(inherited: true) {
       insert chevron {
         text "▸"
@@ -287,7 +272,6 @@ public component StageChromeCanvas {
     style variant theme.light {
       shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
-
     div chromeHeader {
       style {
         width: 100%
@@ -326,7 +310,6 @@ public component StageChromeCanvas {
         }
       }
     }
-
     chrome.PipelinePillBar {
       chrome.PipelineStageBtn {
         text "Doodle"
@@ -341,7 +324,6 @@ public component StageChromeCanvas {
         text "Canvas"
       }
     }
-
     chrome.StageToolbarPill {
       chrome.StageToolBtn(active: true) {
         text "▶"
@@ -368,7 +350,6 @@ public component StageChromeCanvas {
         text "Preview"
       }
     }
-
     div previewRow {
       style {
         display: flex
@@ -416,7 +397,6 @@ public component PrimitivesCanvas {
     style variant theme.light {
       shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
-
     div menuBox {
       style {
         width: 212px
@@ -447,7 +427,6 @@ public component PrimitivesCanvas {
         text "Delete Layer"
       }
     }
-
     div tokenColumn {
       style {
         flex: 1
@@ -508,7 +487,6 @@ public component HomeGalleryCanvas {
     style variant theme.light {
       shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
-
     div topBar {
       style {
         display: flex
@@ -518,7 +496,6 @@ public component HomeGalleryCanvas {
         padding: { bottom: theme.space04 }
         borderBottom: { width: 1px, style: solid, color: theme.border }
       }
-
       span brand {
         style {
           font: { size: 16px, weight: 600, letterSpacing: -0.02em }
@@ -526,7 +503,6 @@ public component HomeGalleryCanvas {
         }
         text "Dotwork · Workspace Gallery"
       }
-
       div topActions {
         style {
           display: inline-flex
@@ -552,14 +528,12 @@ public component HomeGalleryCanvas {
         }
       }
     }
-
     div cardsRow {
       style {
         display: grid
         gridTemplateColumns: 1fr 1fr
         gap: 14px
       }
-
       gallery.ProjectCard {
         insert badge {
           ui.BadgePill(tone: "active") {
@@ -581,7 +555,6 @@ public component HomeGalleryCanvas {
           }
         }
       }
-
       gallery.ProjectCard(opening: true) {
         insert badge {
           ui.BadgePill(tone: "component") {
@@ -614,7 +587,6 @@ public component ModalDialogCanvas {
       width: 472px
       font: { family: "Inter, -apple-system, sans-serif", size: theme.textSm }
     }
-
     modals.ModalCard {
       insert title {
         text "Keyboard Shortcuts & Actions"
@@ -624,7 +596,6 @@ public component ModalDialogCanvas {
           text "Close"
         }
       }
-
       modals.ShortcutRow {
         insert label {
           text "Interactive Preview Mode"
@@ -652,7 +623,6 @@ public component ModalDialogCanvas {
           text "⌘0"
         }
       }
-
       div actionBar {
         style {
           display: flex
@@ -662,7 +632,6 @@ public component ModalDialogCanvas {
           padding: { top: theme.space03 }
           borderTop: { width: 1px, style: solid, color: theme.border }
         }
-
         div circleBtns {
           style {
             display: inline-flex
@@ -679,7 +648,6 @@ public component ModalDialogCanvas {
             text "+"
           }
         }
-
         div pillBtns {
           style {
             display: inline-flex
@@ -720,7 +688,6 @@ public component ChatRoomCanvas {
     style variant theme.light {
       shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
-
     div topRow {
       style {
         display: flex
@@ -740,7 +707,6 @@ public component ChatRoomCanvas {
         text "LiveView"
       }
     }
-
     room.RoomThreadBar {
       insert status {
         text "Claimed by mcp:antigravity"
@@ -751,14 +717,12 @@ public component ChatRoomCanvas {
         }
       }
     }
-
     div threadBody {
       style {
         display: flex
         flexDirection: column
         gap: theme.space06
       }
-
       room.ChatUserBubble {
         text "Make the gallery cards pop a bit more when hovered."
         insert meta {
@@ -767,7 +731,6 @@ public component ChatRoomCanvas {
           }
         }
       }
-
       room.ChatAgentBubble {
         insert steps {
           ui.BadgePill(tone: "component") {
@@ -793,7 +756,6 @@ public component ChatRoomCanvas {
         }
       }
     }
-
     div pinRow {
       style {
         display: flex
@@ -830,7 +792,6 @@ public component ChatRoomCanvas {
         text "Open · Claimed · Active · Orphaned"
       }
     }
-
     div composerRow {
       style {
         display: flex
@@ -868,7 +829,6 @@ public component ChatRoomCanvas {
           }
         }
       }
-
       room.CanvasPinComposer(responded: true) {
         insert header {
           text "Pin #2 · Agent responded"
@@ -908,7 +868,6 @@ public component ChatRoomCanvas {
           }
         }
       }
-
       room.QueuedMessageTray {
         insert heading {
           text "Queued (2) · auto-coalesces on finish"
@@ -951,7 +910,6 @@ public component InspectorBoardCanvas {
     style variant theme.light {
       shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
-
     div topRow {
       style {
         display: flex
@@ -971,14 +929,12 @@ public component InspectorBoardCanvas {
         text "IBM 2× Grid"
       }
     }
-
     div twoCol {
       style {
         display: grid
         gridTemplateColumns: "1fr 1fr"
         gap: theme.space05
       }
-
       div dialsCol {
         style {
           display: flex
@@ -1020,7 +976,6 @@ public component InspectorBoardCanvas {
           }
         }
       }
-
       div boardCol {
         style {
           display: flex
@@ -1061,7 +1016,6 @@ public component InspectorBoardCanvas {
         }
       }
     }
-
     div activityList {
       style {
         display: flex
@@ -1118,7 +1072,6 @@ public component DesktopChromeCanvas {
     style variant theme.light {
       shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.1) }
     }
-
     div topRow {
       style {
         display: flex
@@ -1138,7 +1091,6 @@ public component DesktopChromeCanvas {
         text "desktop-chrome.pc"
       }
     }
-
     div tabBarShell {
       style {
         radius: 10px
@@ -1157,7 +1109,6 @@ public component DesktopChromeCanvas {
         }
       }
     }
-
     div chromeControlsRow {
       style {
         display: flex
@@ -1184,7 +1135,6 @@ public component DesktopChromeCanvas {
         }
       }
     }
-
     desktop.ExportPopoverCard {
       div exportChips {
         style {
@@ -1206,5 +1156,45 @@ public component DesktopChromeCanvas {
         }
       }
     }
+  }
+}
+
+/**
+ * Artboard 10: Right-Panel Lego Control Kit (`inspector-panes.pc`)
+ * @frame(x: 32, y: 1480, width: 320, height: 840)
+ */
+public component InspectorLegoKitShowcase {
+  render div wrap {
+    inspPanes.InspectorLegoKitCanvas
+  }
+}
+
+/**
+ * Artboard 11: Brushwork / Particle Properties Pane (`inspector-panes.pc`)
+ * @frame(x: 400, y: 1480, width: 304, height: 840)
+ */
+public component BrushworkPropertiesShowcase {
+  render div wrap {
+    inspPanes.BrushworkPropertiesCanvas
+  }
+}
+
+/**
+ * Artboard 12: Shader / Render-Module Properties Pane (`inspector-panes.pc`)
+ * @frame(x: 752, y: 1480, width: 304, height: 840)
+ */
+public component RenderModulePropertiesShowcase {
+  render div wrap {
+    inspPanes.RenderModulePropertiesCanvas
+  }
+}
+
+/**
+ * Artboard 13: HTML / Paperclip Properties Pane (`inspector-panes.pc`)
+ * @frame(x: 1104, y: 1480, width: 304, height: 840)
+ */
+public component HtmlPropertiesShowcase {
+  render div wrap {
+    inspPanes.HtmlPropertiesCanvas
   }
 }
