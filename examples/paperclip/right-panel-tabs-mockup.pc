@@ -1,0 +1,1366 @@
+target html
+
+/**
+ * Right Panel 3-Tab Architecture Mockup: `Design` | `Properties` | `Chat`
+ * Paired with the simplified Custom-only Color Picker + Option C Variant Bar + Webflow label highlights.
+ * Authored using design tokens (colors + IBM Carbon 2x spacing + radii + type) and Paperclip style mixins.
+ */
+
+public token {
+  // Surfaces & Borders
+  panelBg: #121216
+  popoverBg: #16161c
+  surface: #1a1a22
+  surfaceHover: #23232e
+  border: #252530
+  borderStrong: #343442
+
+  // Ink & Accents
+  ink: #f3f2ed
+  prose: #d4d3ce
+  muted: #8d8c88
+  faint: #5f5e5a
+  accent: #818cf8
+  accentSoft: rgba(129, 140, 248, 0.14)
+  accentBorder: rgba(129, 140, 248, 0.44)
+  labelBlue: #bfdbfe
+  tokenInk: #dfc3ff
+  tokenSoft: rgba(167, 139, 250, 0.14)
+  tokenBorder: rgba(167, 139, 250, 0.36)
+
+  // Demo Theme Swatches
+  swatchBg: #0c0a1d
+  swatchInk: #f8f7ff
+  swatchMuted: #c4b5fd
+  swatchBody: #818cf8
+  swatchAccent: #22d3ee
+  swatchGlow: #f472b6
+  swatchFloor: #4f46e5
+
+  // IBM Carbon 2x Spacing Scale
+  space01: 2px
+  space02: 4px
+  space03: 8px
+  space04: 12px
+  space05: 16px
+
+  // Radii & Typography
+  radiusSm: 5px
+  radiusMd: 8px
+  radiusLg: 14px
+  radiusPill: 999px
+  text2xs: 10px
+  textXs: 11.5px
+  textSm: 12px
+}
+
+// ── Shared Style Mixins ──
+
+style panelShell {
+  width: 304px
+  height: 580px
+  background: var(panelBg)
+  border: 1px solid var(border)
+  border-radius: var(radiusLg)
+  color: var(ink)
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+  display: flex
+  flex-direction: column
+  overflow: hidden
+}
+
+style tabsHead {
+  height: 44px
+  padding: 0 var(space04) 0 var(space05)
+  border-bottom: 1px solid var(border)
+  display: flex
+  align-items: center
+  justify-content: space-between
+  flex-shrink: 0
+}
+
+style tabItem {
+  height: 44px
+  padding: 0 var(space01)
+  border-bottom: 2px solid transparent
+  font-size: var(textSm)
+  font-weight: 500
+  color: var(muted)
+  display: inline-flex
+  align-items: center
+  gap: var(space02)
+}
+
+style tabItemActive {
+  height: 44px
+  padding: 0 var(space01)
+  border-bottom: 2px solid var(ink)
+  font-size: var(textSm)
+  font-weight: 600
+  color: var(ink)
+  display: inline-flex
+  align-items: center
+  gap: var(space02)
+}
+
+style sectionBlock {
+  padding: var(space04) var(space05)
+  border-bottom: 1px solid var(border)
+  display: flex
+  flex-direction: column
+  gap: var(space03)
+}
+
+style uppercaseMeta {
+  font-size: var(text2xs)
+  font-weight: 600
+  letter-spacing: 0.07em
+  text-transform: uppercase
+  color: var(muted)
+}
+
+style controlField {
+  height: 28px
+  padding: 0 var(space03)
+  border-radius: var(radiusSm)
+  border: 1px solid var(border)
+  background: var(surface)
+  color: var(ink)
+  font-size: var(textXs)
+  display: inline-flex
+  align-items: center
+  gap: var(space02)
+}
+
+style labelLocal {
+  padding: var(space01) var(space02)
+  border-radius: var(radiusSm)
+  background: var(accentSoft)
+  color: var(labelBlue)
+  font-size: var(textXs)
+  font-weight: 500
+}
+
+style labelToken {
+  padding: var(space01) var(space02)
+  border-radius: var(radiusSm)
+  background: var(tokenSoft)
+  color: var(tokenInk)
+  font-size: var(textXs)
+  font-weight: 500
+}
+
+style segGroup {
+  display: flex
+  gap: var(space01)
+  padding: var(space01)
+  border-radius: var(radiusMd)
+  background: var(surface)
+  border: 1px solid var(border)
+}
+
+/**
+ * Artboard 1 — `Design` Tab (Pure Visual Styling, Layout & Variant Overrides).
+ * Strictly visual appearance of the selected node: Variant bar, Layout, Spacing, Size,
+ * Fill/Surface, Border, Effects. Zero component props or engine inputs cluttering styles.
+ * @frame(x: 40, y: 40, width: 304, height: 580)
+ */
+public component Tab1_Design {
+  render div panel {
+    style extends panelShell {}
+
+    // 3-Tab Header: Design (active) | Properties | Chat
+    div head {
+      style extends tabsHead {}
+      div tabs {
+        style {
+          display: flex
+          align-items: center
+          gap: var(space05)
+        }
+        div tDesign {
+          style extends tabItemActive {}
+          text "Design" {}
+        }
+        div tProps {
+          style extends tabItem {}
+          text "Properties" {}
+        }
+        div tChat {
+          style extends tabItem {}
+          text "Chat" {}
+        }
+      }
+      text "◫" {
+        style {
+          font-size: 13px
+          color: var(muted)
+        }
+      }
+    }
+
+    // Option C Variant Bar (belongs to Design because variants target style overrides)
+    div varBar {
+      style {
+        padding: var(space03) var(space05)
+        border-bottom: 1px solid var(border)
+        display: flex
+        align-items: center
+        gap: var(space03)
+      }
+      text "Variant" {
+        style {
+          font-size: var(textXs)
+          color: var(muted)
+        }
+      }
+      div varTrig {
+        style extends controlField {
+          flex: 1
+          justify-content: space-between
+          border-color: var(accentBorder)
+          background: var(accentSoft)
+        }
+        div trigL {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space02)
+          }
+          div dot {
+            style {
+              width: 6px
+              height: 6px
+              border-radius: var(radiusPill)
+              background: var(accent)
+            }
+          }
+          text "Compact" {
+            style {
+              font-size: var(textXs)
+              font-weight: 600
+              color: var(ink)
+            }
+          }
+        }
+        text "▾" {
+          style {
+            font-size: 10px
+            color: var(muted)
+          }
+        }
+      }
+    }
+
+    // Layout Section (Webflow label highlights, zero left blue bar!)
+    div layoutSec {
+      style extends sectionBlock {}
+      text "LAYOUT" {
+        style extends uppercaseMeta {}
+      }
+      div dispRow {
+        style {
+          display: flex
+          flex-direction: column
+          gap: var(space02)
+        }
+        div dispHead {
+          style {
+            display: flex
+            align-items: center
+          }
+          text "Display" {
+            style extends labelLocal {}
+          }
+        }
+        div dispSeg {
+          style extends segGroup {}
+          div d1 {
+            style {
+              flex: 1
+              height: 24px
+              border-radius: var(radiusSm)
+              display: flex
+              align-items: center
+              justify-content: center
+            }
+            text "Block" {
+              style {
+                font-size: 11px
+                color: var(muted)
+              }
+            }
+          }
+          div d2 {
+            style {
+              flex: 1
+              height: 24px
+              border-radius: var(radiusSm)
+              background: var(ink)
+              display: flex
+              align-items: center
+              justify-content: center
+            }
+            text "Flex" {
+              style {
+                font-size: 11px
+                font-weight: 600
+                color: #09090c
+              }
+            }
+          }
+          div d3 {
+            style {
+              flex: 1
+              height: 24px
+              border-radius: var(radiusSm)
+              display: flex
+              align-items: center
+              justify-content: center
+            }
+            text "Grid" {
+              style {
+                font-size: 11px
+                color: var(muted)
+              }
+            }
+          }
+          div d4 {
+            style {
+              flex: 1
+              height: 24px
+              border-radius: var(radiusSm)
+              display: flex
+              align-items: center
+              justify-content: center
+            }
+            text "None" {
+              style {
+                font-size: 11px
+                color: var(muted)
+              }
+            }
+          }
+        }
+      }
+
+      div gapRow {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        text "Gap" {
+          style extends labelLocal {}
+        }
+        div gapField {
+          style extends controlField {
+            width: 96px
+            justify-content: space-between
+            font-family: ui-monospace, SFMono-Regular, monospace
+          }
+          text "10" {
+            style {
+              color: var(ink)
+            }
+          }
+          text "px" {
+            style {
+              font-size: 10px
+              color: var(muted)
+            }
+          }
+        }
+      }
+    }
+
+    // Spacing & Size Section
+    div sizeSec {
+      style extends sectionBlock {}
+      text "SPACING & SIZE" {
+        style extends uppercaseMeta {}
+      }
+      div padRow {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        text "Padding" {
+          style extends labelLocal {}
+        }
+        div padField {
+          style extends controlField {
+            width: 120px
+            justify-content: space-between
+            font-family: ui-monospace, SFMono-Regular, monospace
+          }
+          text "14  18" {
+            style {
+              color: var(ink)
+            }
+          }
+          text "px" {
+            style {
+              font-size: 10px
+              color: var(muted)
+            }
+          }
+        }
+      }
+      div whRow {
+        style {
+          display: flex
+          gap: var(space02)
+        }
+        div wBox {
+          style extends controlField {
+            flex: 1
+            justify-content: space-between
+            font-family: ui-monospace, SFMono-Regular, monospace
+          }
+          text "W" {
+            style {
+              font-size: 10px
+              color: var(muted)
+            }
+          }
+          text "232px" {
+            style {
+              color: var(ink)
+            }
+          }
+        }
+        div hBox {
+          style extends controlField {
+            flex: 1
+            justify-content: space-between
+            font-family: ui-monospace, SFMono-Regular, monospace
+          }
+          text "H" {
+            style {
+              font-size: 10px
+              color: var(muted)
+            }
+          }
+          text "Auto" {
+            style {
+              color: var(muted)
+            }
+          }
+        }
+      }
+    }
+
+    // Fill & Surface Section (quiet single-row color controls)
+    div fillSec {
+      style extends sectionBlock {}
+      text "SURFACE" {
+        style extends uppercaseMeta {}
+      }
+      div bgRow {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        text "Fill" {
+          style extends labelToken {}
+        }
+        div bgPill {
+          style {
+            height: 26px
+            padding: 0 var(space03)
+            border-radius: var(radiusPill)
+            border: 1px solid var(tokenBorder)
+            background: var(tokenSoft)
+            display: inline-flex
+            align-items: center
+            gap: var(space02)
+          }
+          div bgSw {
+            style {
+              width: 12px
+              height: 12px
+              border-radius: var(radiusPill)
+              background: var(swatchBg)
+              border: 1px solid rgba(255, 255, 255, 0.25)
+            }
+          }
+          text "theme.surface" {
+            style {
+              font-size: 11px
+              color: var(ink)
+            }
+          }
+        }
+      }
+      div radRow {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        text "Radius" {
+          style extends labelLocal {}
+        }
+        div radBox {
+          style extends controlField {
+            width: 96px
+            justify-content: space-between
+            font-family: ui-monospace, SFMono-Regular, monospace
+          }
+          text "20" {
+            style {
+              color: var(ink)
+            }
+          }
+          text "px" {
+            style {
+              font-size: 10px
+              color: var(muted)
+            }
+          }
+        }
+      }
+    }
+
+    // Progressive optional sections
+    div optSec {
+      style {
+        padding: var(space03) var(space05)
+        display: flex
+        flex-direction: column
+        gap: var(space02)
+      }
+      div addBorder {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        text "BORDER" {
+          style extends uppercaseMeta {}
+        }
+        text "+" {
+          style {
+            font-size: 14px
+            color: var(muted)
+          }
+        }
+      }
+      div addEffects {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        text "EFFECTS" {
+          style extends uppercaseMeta {}
+        }
+        text "+" {
+          style {
+            font-size: 14px
+            color: var(muted)
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 2 — `Properties` Tab + Simple Custom Color Picker Popover.
+ * Houses component `prop`s, mounted engine inputs (`GrooveBot`), triggers/playback,
+ * text content, attributes, and slots — cleanly separated from CSS layout/design.
+ * @frame(x: 384, y: 40, width: 616, height: 580)
+ */
+public component Tab2_Properties_WithColorPicker {
+  render div stage {
+    style {
+      width: 616px
+      height: 580px
+      display: flex
+      align-items: flex-start
+      gap: var(space05)
+      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+    }
+
+    // Simple Custom Color Picker Popover floating cleanly to the left of the panel!
+    div colorPopover {
+      style {
+        width: 276px
+        margin-top: 156px
+        background: var(popoverBg)
+        border: 1px solid var(borderStrong)
+        border-radius: var(radiusLg)
+        color: var(ink)
+        box-shadow: 0 20px 52px rgba(0, 0, 0, 0.62)
+        display: flex
+        flex-direction: column
+        overflow: hidden
+      }
+
+      div cpHead {
+        style {
+          padding: var(space03) var(space04)
+          border-bottom: 1px solid var(border)
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        text "Body Tint" {
+          style {
+            font-size: var(textXs)
+            font-weight: 600
+            color: var(ink)
+          }
+        }
+        text "×" {
+          style {
+            font-size: 14px
+            color: var(muted)
+          }
+        }
+      }
+
+      // 2D Saturation / Brightness Canvas
+      div svBox {
+        style {
+          position: relative
+          height: 144px
+          margin: var(space03) var(space04)
+          border-radius: var(radiusMd)
+          background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, #000000 100%), linear-gradient(90deg, #ffffff 0%, #5b6cf9 100%)
+          border: 1px solid rgba(255, 255, 255, 0.12)
+        }
+        div dot {
+          style {
+            position: absolute
+            left: 112px
+            top: 22px
+            width: 14px
+            height: 14px
+            border-radius: var(radiusPill)
+            border: 2px solid #ffffff
+            background: var(swatchBody)
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65)
+          }
+        }
+      }
+
+      // Eyedropper + Hue & Alpha sliders
+      div sliderRow {
+        style {
+          padding: 0 var(space04) var(space03) var(space04)
+          display: flex
+          align-items: center
+          gap: var(space03)
+        }
+        div dropper {
+          style extends controlField {
+            width: 28px
+            padding: 0
+            justify-content: center
+          }
+          text "◎" {
+            style {
+              font-size: 13px
+              color: var(prose)
+            }
+          }
+        }
+        div tracks {
+          style {
+            flex: 1
+            display: flex
+            flex-direction: column
+            gap: var(space03)
+          }
+          div hue {
+            style {
+              height: 10px
+              border-radius: var(radiusPill)
+              background: linear-gradient(90deg, #ff3b30 0%, #ffcc00 17%, #34c759 33%, #00c7be 50%, #5856d6 67%, #ff2d55 83%, #ff3b30 100%)
+            }
+          }
+          div alpha {
+            style {
+              height: 10px
+              border-radius: var(radiusPill)
+              background: linear-gradient(90deg, rgba(129, 140, 248, 0.08) 0%, #818cf8 100%)
+            }
+          }
+        }
+      }
+
+      // Format switcher (HEX | RGB | HSL | OKLCH) + value + alpha
+      div fmtRow {
+        style {
+          padding: 0 var(space04) var(space03) var(space04)
+          display: flex
+          align-items: center
+          gap: var(space02)
+        }
+        div fmt {
+          style extends controlField {
+            width: 60px
+            justify-content: space-between
+            font-weight: 600
+          }
+          text "HEX" {
+            style {
+              font-size: 10.5px
+              color: var(ink)
+            }
+          }
+          text "▾" {
+            style {
+              font-size: 9px
+              color: var(muted)
+            }
+          }
+        }
+        div val {
+          style extends controlField {
+            flex: 1
+            font-family: ui-monospace, SFMono-Regular, monospace
+          }
+          text "818CF8" {
+            style {
+              font-size: 11px
+              color: var(ink)
+            }
+          }
+        }
+        div pct {
+          style extends controlField {
+            width: 50px
+            justify-content: flex-end
+            font-family: ui-monospace, SFMono-Regular, monospace
+          }
+          text "100%" {
+            style {
+              font-size: 11px
+              color: var(prose)
+            }
+          }
+        }
+      }
+
+      div sep {
+        style {
+          height: 1px
+          background: var(border)
+        }
+      }
+
+      // Simple Project Colors strip + inline `+` to save new token to canonical token file
+      div tokFoot {
+        style {
+          padding: var(space03) var(space04)
+          display: flex
+          flex-direction: column
+          gap: var(space02)
+        }
+        div tokHead {
+          style {
+            display: flex
+            align-items: center
+            justify-content: space-between
+          }
+          text "PROJECT COLORS" {
+            style extends uppercaseMeta {}
+          }
+          text "+ Save token" {
+            style {
+              font-size: 10.5px
+              font-weight: 600
+              color: var(accent)
+            }
+          }
+        }
+        div swRow {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space02)
+          }
+          div s1 {
+            style {
+              width: 22px
+              height: 22px
+              border-radius: var(radiusSm)
+              background: var(swatchBg)
+              border: 1px solid var(borderStrong)
+            }
+          }
+          div s2 {
+            style {
+              width: 22px
+              height: 22px
+              border-radius: var(radiusSm)
+              background: var(swatchInk)
+            }
+          }
+          div s3 {
+            style {
+              width: 22px
+              height: 22px
+              border-radius: var(radiusSm)
+              background: var(swatchMuted)
+            }
+          }
+          div s4 {
+            style {
+              width: 22px
+              height: 22px
+              border-radius: var(radiusSm)
+              background: var(swatchBody)
+              border: 2px solid #ffffff
+            }
+          }
+          div s5 {
+            style {
+              width: 22px
+              height: 22px
+              border-radius: var(radiusSm)
+              background: var(swatchAccent)
+            }
+          }
+          div s6 {
+            style {
+              width: 22px
+              height: 22px
+              border-radius: var(radiusSm)
+              background: var(swatchGlow)
+            }
+          }
+          div s7 {
+            style {
+              width: 22px
+              height: 22px
+              border-radius: var(radiusSm)
+              background: var(swatchFloor)
+            }
+          }
+        }
+      }
+    }
+
+    // Properties Tab Panel
+    div panel {
+      style extends panelShell {}
+
+      div head {
+        style extends tabsHead {}
+        div tabs {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space05)
+          }
+          div tDesign {
+            style extends tabItem {}
+            text "Design" {}
+          }
+          div tProps {
+            style extends tabItemActive {}
+            text "Properties" {}
+          }
+          div tChat {
+            style extends tabItem {}
+            text "Chat" {}
+          }
+        }
+        text "◫" {
+          style {
+            font-size: 13px
+            color: var(muted)
+          }
+        }
+      }
+
+      // Component / Mounted Engine Properties
+      div engineSec {
+        style extends sectionBlock {}
+        div secHead {
+          style {
+            display: flex
+            align-items: center
+            justify-content: space-between
+          }
+          text "GROOVEBOT · BRUSHWORK" {
+            style extends uppercaseMeta {}
+          }
+          text "9" {
+            style {
+              font-family: ui-monospace, SFMono-Regular, monospace
+              font-size: 10px
+              color: var(faint)
+            }
+          }
+        }
+
+        // Dance Move segmented control
+        div moveCol {
+          style {
+            display: flex
+            flex-direction: column
+            gap: var(space02)
+          }
+          div moveLblRow {
+            style {
+              display: flex
+              align-items: center
+            }
+            text "Dance Move" {
+              style extends labelLocal {}
+            }
+          }
+          div moveSeg {
+            style extends segGroup {}
+            div m1 {
+              style {
+                flex: 1
+                height: 24px
+                border-radius: var(radiusSm)
+                background: var(ink)
+                display: flex
+                align-items: center
+                justify-content: center
+              }
+              text "Bounce" {
+                style {
+                  font-size: 11px
+                  font-weight: 600
+                  color: #09090c
+                }
+              }
+            }
+            div m2 {
+              style {
+                flex: 1
+                height: 24px
+                display: flex
+                align-items: center
+                justify-content: center
+              }
+              text "Disco" {
+                style {
+                  font-size: 11px
+                  color: var(muted)
+                }
+              }
+            }
+            div m3 {
+              style {
+                flex: 1
+                height: 24px
+                display: flex
+                align-items: center
+                justify-content: center
+              }
+              text "Spin" {
+                style {
+                  font-size: 11px
+                  color: var(muted)
+                }
+              }
+            }
+            div m4 {
+              style {
+                flex: 1
+                height: 24px
+                display: flex
+                align-items: center
+                justify-content: center
+              }
+              text "Zen" {
+                style {
+                  font-size: 11px
+                  color: var(muted)
+                }
+              }
+            }
+          }
+        }
+
+        // Tempo slider
+        div tempoCol {
+          style {
+            display: flex
+            flex-direction: column
+            gap: var(space02)
+          }
+          div tempoHead {
+            style {
+              display: flex
+              align-items: center
+              justify-content: space-between
+            }
+            text "Dance Tempo" {
+              style extends labelLocal {}
+            }
+            text "1.25" {
+              style {
+                font-family: ui-monospace, SFMono-Regular, monospace
+                font-size: 11px
+                color: var(muted)
+              }
+            }
+          }
+          div tempoTrack {
+            style {
+              height: 4px
+              border-radius: var(radiusPill)
+              background: linear-gradient(90deg, #f3f2ed 0%, #f3f2ed 52%, #343442 52%, #343442 100%)
+            }
+          }
+        }
+
+        // Paint Density slider
+        div densCol {
+          style {
+            display: flex
+            flex-direction: column
+            gap: var(space02)
+          }
+          div densHead {
+            style {
+              display: flex
+              align-items: center
+              justify-content: space-between
+            }
+            text "Paint Density" {
+              style {
+                font-size: var(textXs)
+                color: var(prose)
+              }
+            }
+            text "1.55" {
+              style {
+                font-family: ui-monospace, SFMono-Regular, monospace
+                font-size: 11px
+                color: var(muted)
+              }
+            }
+          }
+          div densTrack {
+            style {
+              height: 4px
+              border-radius: var(radiusPill)
+              background: linear-gradient(90deg, #f3f2ed 0%, #f3f2ed 64%, #343442 64%, #343442 100%)
+            }
+          }
+        }
+
+        // Quiet single-row Color props (NO inline swatch grids!)
+        div c1 {
+          style {
+            display: flex
+            align-items: center
+            justify-content: space-between
+          }
+          text "Body Tint" {
+            style extends labelToken {}
+          }
+          div p1 {
+            style {
+              height: 26px
+              padding: 0 var(space03)
+              border-radius: var(radiusPill)
+              border: 1px solid var(accentBorder)
+              background: var(accentSoft)
+              display: inline-flex
+              align-items: center
+              gap: var(space02)
+            }
+            div d1 {
+              style {
+                width: 12px
+                height: 12px
+                border-radius: var(radiusPill)
+                background: var(swatchBody)
+              }
+            }
+            text "theme.body" {
+              style {
+                font-size: 11px
+                font-weight: 600
+                color: var(ink)
+              }
+            }
+          }
+        }
+
+        div c2 {
+          style {
+            display: flex
+            align-items: center
+            justify-content: space-between
+          }
+          text "Accent Tint" {
+            style extends labelToken {}
+          }
+          div p2 {
+            style {
+              height: 26px
+              padding: 0 var(space03)
+              border-radius: var(radiusPill)
+              border: 1px solid var(tokenBorder)
+              background: var(tokenSoft)
+              display: inline-flex
+              align-items: center
+              gap: var(space02)
+            }
+            div d2 {
+              style {
+                width: 12px
+                height: 12px
+                border-radius: var(radiusPill)
+                background: var(swatchAccent)
+              }
+            }
+            text "theme.accent" {
+              style {
+                font-size: 11px
+                color: var(ink)
+              }
+            }
+          }
+        }
+
+        div c3 {
+          style {
+            display: flex
+            align-items: center
+            justify-content: space-between
+          }
+          text "Halo Tint" {
+            style extends labelLocal {}
+          }
+          div p3 {
+            style extends controlField {
+              padding: 0 var(space02)
+            }
+            div d3 {
+              style {
+                width: 14px
+                height: 14px
+                border-radius: 3px
+                background: var(swatchGlow)
+              }
+            }
+            text "F472B6" {
+              style {
+                font-family: ui-monospace, SFMono-Regular, monospace
+                font-size: 11px
+                color: var(ink)
+              }
+            }
+          }
+        }
+      }
+
+      // Attributes & Slots belong right here in Properties
+      div metaSec {
+        style {
+          padding: var(space04) var(space05)
+          display: flex
+          flex-direction: column
+          gap: var(space03)
+        }
+        div attrsHead {
+          style {
+            display: flex
+            align-items: center
+            justify-content: space-between
+          }
+          text "ATTRIBUTES" {
+            style extends uppercaseMeta {}
+          }
+          text "+" {
+            style {
+              font-size: 14px
+              color: var(muted)
+            }
+          }
+        }
+        div usedByHead {
+          style {
+            display: flex
+            align-items: center
+            justify-content: space-between
+          }
+          text "USED BY · 1" {
+            style extends uppercaseMeta {}
+          }
+          text "dance-stage.pc" {
+            style {
+              font-family: ui-monospace, SFMono-Regular, monospace
+              font-size: 10.5px
+              color: var(muted)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 3 — `Chat` Tab (Conversational Direction & AI Collaboration).
+ * Scoped cleanly to the selected layer, with zero design or property inspector clutter.
+ * @frame(x: 1040, y: 40, width: 304, height: 580)
+ */
+public component Tab3_Chat {
+  render div panel {
+    style extends panelShell {}
+
+    div head {
+      style extends tabsHead {}
+      div tabs {
+        style {
+          display: flex
+          align-items: center
+          gap: var(space05)
+        }
+        div tDesign {
+          style extends tabItem {}
+          text "Design" {}
+        }
+        div tProps {
+          style extends tabItem {}
+          text "Properties" {}
+        }
+        div tChat {
+          style extends tabItemActive {}
+          text "Chat" {}
+        }
+      }
+      text "◫" {
+        style {
+          font-size: 13px
+          color: var(muted)
+        }
+      }
+    }
+
+    div scopeBar {
+      style {
+        padding: var(space02) var(space05)
+        border-bottom: 1px solid var(border)
+        background: rgba(255, 255, 255, 0.02)
+        display: flex
+        align-items: center
+        justify-content: space-between
+      }
+      text "Scoped to: avatar (GrooveBot)" {
+        style {
+          font-size: 11px
+          color: var(muted)
+        }
+      }
+      text "Reset" {
+        style {
+          font-size: 10.5px
+          color: var(accent)
+        }
+      }
+    }
+
+    div messages {
+      style {
+        flex: 1
+        padding: var(space04) var(space05)
+        display: flex
+        flex-direction: column
+        gap: var(space03)
+      }
+
+      div userMsg {
+        style {
+          align-self: flex-end
+          max-width: 220px
+          padding: var(space03) var(space04)
+          border-radius: var(radiusMd)
+          background: var(surfaceHover)
+          border: 1px solid var(borderStrong)
+        }
+        text "Give Bop a warmer sunset glow and faster Disco spin." {
+          style {
+            font-size: var(textXs)
+            line-height: 1.45
+            color: var(ink)
+          }
+        }
+      }
+
+      div aiMsg {
+        style {
+          padding: var(space03) var(space04)
+          border-radius: var(radiusMd)
+          background: var(surface)
+          border: 1px solid var(border)
+          display: flex
+          flex-direction: column
+          gap: var(space02)
+        }
+        text "Updated Disco halo spin to 2.4s and tuned Aura Glow to 1.55." {
+          style {
+            font-size: var(textXs)
+            line-height: 1.45
+            color: var(prose)
+          }
+        }
+        text "✓ Applied to groove-bot.pc" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10px
+            color: var(accent)
+          }
+        }
+      }
+    }
+
+    div composer {
+      style {
+        padding: var(space03) var(space04)
+        border-top: 1px solid var(border)
+      }
+      div inputWrap {
+        style extends controlField {
+          width: 100%
+          height: 36px
+          justify-content: space-between
+          border-radius: var(radiusMd)
+        }
+        text "Ask Dotwork about avatar…" {
+          style {
+            font-size: var(textXs)
+            color: var(faint)
+          }
+        }
+        div sendBtn {
+          style {
+            width: 24px
+            height: 24px
+            border-radius: var(radiusPill)
+            background: var(ink)
+            display: flex
+            align-items: center
+            justify-content: center
+          }
+          text "↑" {
+            style {
+              font-size: 12px
+              font-weight: 700
+              color: #09090c
+            }
+          }
+        }
+      }
+    }
+  }
+}

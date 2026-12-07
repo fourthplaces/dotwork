@@ -1,0 +1,1483 @@
+target html
+
+/**
+ * Figma-Style Universal Color Picker & Project Token System — Paperclip Design Mockups.
+ * Uses design tokens (colors + IBM Carbon 2x spacing + radii + type), reusable style mixins,
+ * and style variants. Open in Dotwork Studio to inspect all 4 artboards side by side.
+ */
+
+public token {
+  // Surfaces & Borders
+  canvasBg: #09090c
+  panelBg: #121216
+  popoverBg: #16161c
+  surface: #1c1c24
+  surfaceHover: #24242f
+  border: #262630
+  borderStrong: #363644
+
+  // Ink & Semantic Accents
+  ink: #f3f2ed
+  prose: #d4d3ce
+  muted: #8d8c88
+  faint: #5f5e5a
+  accent: #818cf8
+  accentSoft: rgba(129, 140, 248, 0.14)
+  accentBorder: rgba(129, 140, 248, 0.44)
+  tokenInk: #dfc3ff
+  tokenSoft: rgba(167, 139, 250, 0.14)
+  tokenBorder: rgba(167, 139, 250, 0.36)
+  labelBlue: #bfdbfe
+
+  // Demo Swatch Colors (matching groove-theme.pc)
+  swatchBg: #0c0a1d
+  swatchInk: #f8f7ff
+  swatchMuted: #c4b5fd
+  swatchBody: #818cf8
+  swatchAccent: #22d3ee
+  swatchGlow: #f472b6
+  swatchFloor: #4f46e5
+
+  // IBM Carbon 2x Spacing Scale
+  space01: 2px
+  space02: 4px
+  space03: 8px
+  space04: 12px
+  space05: 16px
+
+  // Radii & Type
+  radiusSm: 5px
+  radiusMd: 8px
+  radiusLg: 12px
+  radiusPill: 999px
+  text2xs: 10px
+  textXs: 11.5px
+  textSm: 12px
+}
+
+// ── Reusable Paperclip Style Mixins ──
+
+style popoverShell {
+  background: var(popoverBg)
+  border: 1px solid var(borderStrong)
+  border-radius: var(radiusLg)
+  color: var(ink)
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.62)
+  display: flex
+  flex-direction: column
+  overflow: hidden
+}
+
+style controlField {
+  height: 28px
+  padding: 0 var(space03)
+  border-radius: var(radiusSm)
+  border: 1px solid var(border)
+  background: var(surface)
+  color: var(ink)
+  font-size: var(textXs)
+  display: inline-flex
+  align-items: center
+  gap: var(space02)
+}
+
+style uppercaseMeta {
+  font-size: var(text2xs)
+  font-weight: 600
+  letter-spacing: 0.07em
+  text-transform: uppercase
+  color: var(muted)
+}
+
+style labelHighlight {
+  padding: var(space01) var(space02)
+  border-radius: var(radiusSm)
+  background: var(accentSoft)
+  color: var(labelBlue)
+  font-size: var(textXs)
+  font-weight: 500
+}
+
+style tokenPillSurface {
+  height: 26px
+  padding: 0 var(space03)
+  border-radius: var(radiusPill)
+  border: 1px solid var(tokenBorder)
+  background: var(tokenSoft)
+  color: var(tokenInk)
+  font-size: var(textXs)
+  font-weight: 500
+  display: inline-flex
+  align-items: center
+  gap: var(space02)
+}
+
+/**
+ * Artboard 1 — Quiet, De-noised Design Panel.
+ * No inline 7-swatch grids cluttering every property! Each color is 1 crisp single row:
+ * bound tokens show a compact token pill (`● theme.body`), raw values show swatch + hex + opacity.
+ * @frame(x: 40, y: 40, width: 304, height: 520)
+ */
+public component QuietPanel_ColorRows {
+  render div panel {
+    style extends popoverShell {
+      width: 304px
+      height: 520px
+      background: var(panelBg)
+      border-color: var(border)
+    }
+
+    div topHead {
+      style {
+        height: 44px
+        padding: 0 var(space05)
+        border-bottom: 1px solid var(border)
+        display: flex
+        align-items: center
+        justify-content: space-between
+      }
+      text "Design" {
+        style {
+          font-size: var(textSm)
+          font-weight: 600
+          color: var(ink)
+        }
+      }
+      text "1 · Quiet Panel Rows" {
+        style extends uppercaseMeta {
+          color: var(accent)
+        }
+      }
+    }
+
+    // Option C Variant Bar
+    div variantBar {
+      style {
+        padding: var(space03) var(space05)
+        border-bottom: 1px solid var(border)
+        display: flex
+        align-items: center
+        gap: var(space03)
+      }
+      text "Variant" {
+        style {
+          font-size: var(textXs)
+          color: var(muted)
+        }
+      }
+      div varTrigger {
+        style extends controlField {
+          flex: 1
+          justify-content: space-between
+        }
+        text "Base" {
+          style {
+            font-size: var(textXs)
+            color: var(ink)
+          }
+        }
+        text "▾" {
+          style {
+            font-size: var(text2xs)
+            color: var(muted)
+          }
+        }
+      }
+    }
+
+    // Color Properties Section — 1 compact row per color!
+    div colorsSection {
+      style {
+        padding: var(space04) var(space05)
+        border-bottom: 1px solid var(border)
+        display: flex
+        flex-direction: column
+        gap: var(space04)
+      }
+
+      text "COLORS" {
+        style extends uppercaseMeta {}
+      }
+
+      // Row 1: Bound to project token (highlighted label + token pill)
+      div rowBody {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+          gap: var(space03)
+        }
+        text "Body Tint" {
+          style extends labelHighlight {
+            color: var(tokenInk)
+            background: var(tokenSoft)
+          }
+        }
+        div tokenChipBody {
+          style extends tokenPillSurface {}
+          div sw1 {
+            style {
+              width: 12px
+              height: 12px
+              border-radius: var(radiusPill)
+              background: var(swatchBody)
+              border: 1px solid rgba(255, 255, 255, 0.25)
+            }
+          }
+          text "theme.body" {
+            style {
+              font-size: var(textXs)
+              color: var(ink)
+            }
+          }
+        }
+      }
+
+      // Row 2: Bound to token
+      div rowAccent {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+          gap: var(space03)
+        }
+        text "Accent Tint" {
+          style extends labelHighlight {
+            color: var(tokenInk)
+            background: var(tokenSoft)
+          }
+        }
+        div tokenChipAccent {
+          style extends tokenPillSurface {}
+          div sw2 {
+            style {
+              width: 12px
+              height: 12px
+              border-radius: var(radiusPill)
+              background: var(swatchAccent)
+              border: 1px solid rgba(255, 255, 255, 0.25)
+            }
+          }
+          text "theme.accent" {
+            style {
+              font-size: var(textXs)
+              color: var(ink)
+            }
+          }
+        }
+      }
+
+      // Row 3: Custom local hex + opacity (Figma split input)
+      div rowHalo {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+          gap: var(space03)
+        }
+        text "Halo Tint" {
+          style extends labelHighlight {}
+        }
+        div rawColorField {
+          style extends controlField {
+            padding: 0 var(space02)
+            gap: var(space02)
+          }
+          div sw3 {
+            style {
+              width: 14px
+              height: 14px
+              border-radius: 3px
+              background: var(swatchGlow)
+              border: 1px solid rgba(255, 255, 255, 0.2)
+            }
+          }
+          text "F472B6" {
+            style {
+              font-family: ui-monospace, SFMono-Regular, monospace
+              font-size: 11px
+              color: var(ink)
+            }
+          }
+          div sep1 {
+            style {
+              width: 1px
+              height: 14px
+              background: var(border)
+            }
+          }
+          text "100%" {
+            style {
+              font-family: ui-monospace, SFMono-Regular, monospace
+              font-size: 11px
+              color: var(muted)
+            }
+          }
+        }
+      }
+
+      // Row 4: Unset / inherited default color
+      div rowFill {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+          gap: var(space03)
+        }
+        text "Background" {
+          style {
+            font-size: var(textXs)
+            color: var(prose)
+          }
+        }
+        div rawFillField {
+          style extends controlField {
+            padding: 0 var(space02)
+            gap: var(space02)
+          }
+          div sw4 {
+            style {
+              width: 14px
+              height: 14px
+              border-radius: 3px
+              background: var(swatchBg)
+              border: 1px solid var(borderStrong)
+            }
+          }
+          text "0C0A1D" {
+            style {
+              font-family: ui-monospace, SFMono-Regular, monospace
+              font-size: 11px
+              color: var(prose)
+            }
+          }
+          div sep2 {
+            style {
+              width: 1px
+              height: 14px
+              background: var(border)
+            }
+          }
+          text "62%" {
+            style {
+              font-family: ui-monospace, SFMono-Regular, monospace
+              font-size: 11px
+              color: var(muted)
+            }
+          }
+        }
+      }
+    }
+
+    div noteBox {
+      style {
+        padding: var(space04) var(space05)
+        display: flex
+        flex-direction: column
+        gap: var(space02)
+      }
+      text "Clicking any swatch or token pill opens the floating Figma-style Color Picker popover right beside the panel." {
+        style {
+          font-size: 11px
+          line-height: 1.5
+          color: var(muted)
+        }
+      }
+      text "Zero inline swatch grids · ~70% less vertical noise." {
+        style {
+          font-size: 11px
+          font-weight: 500
+          color: var(prose)
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 2 — Figma-Style Color Picker Popover (Custom Tab).
+ * Full 2D S/V canvas, Hue & Alpha sliders, Eyedropper, universal format switcher
+ * (`HEX | RGB | HSL | OKLCH`), quick project token swatches, and `+ Save as token`.
+ * @frame(x: 384, y: 40, width: 276, height: 520)
+ */
+public component ColorPicker_CustomTab {
+  render div popover {
+    style extends popoverShell {
+      width: 276px
+      height: 520px
+    }
+
+    // Popover Tab Header: Custom | Tokens + Close
+    div popHead {
+      style {
+        padding: var(space03) var(space04)
+        border-bottom: 1px solid var(border)
+        display: flex
+        align-items: center
+        justify-content: space-between
+        gap: var(space03)
+      }
+      div tabGroup {
+        style {
+          display: inline-flex
+          padding: var(space01)
+          border-radius: var(radiusMd)
+          background: var(surface)
+          border: 1px solid var(border)
+          gap: var(space01)
+        }
+        div tabCustom {
+          style {
+            height: 22px
+            padding: 0 var(space03)
+            border-radius: var(radiusSm)
+            background: var(surfaceHover)
+            display: inline-flex
+            align-items: center
+          }
+          text "Custom" {
+            style {
+              font-size: 11px
+              font-weight: 600
+              color: var(ink)
+            }
+          }
+        }
+        div tabTokens {
+          style {
+            height: 22px
+            padding: 0 var(space03)
+            border-radius: var(radiusSm)
+            display: inline-flex
+            align-items: center
+          }
+          text "Tokens (7)" {
+            style {
+              font-size: 11px
+              font-weight: 500
+              color: var(muted)
+            }
+          }
+        }
+      }
+      text "×" {
+        style {
+          font-size: 14px
+          color: var(muted)
+        }
+      }
+    }
+
+    // 2D Saturation / Brightness Canvas
+    div svArea {
+      style {
+        position: relative
+        height: 164px
+        margin: var(space04) var(space04) var(space03) var(space04)
+        border-radius: var(radiusMd)
+        background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, #000000 100%), linear-gradient(90deg, #ffffff 0%, #5b6cf9 100%)
+        border: 1px solid rgba(255, 255, 255, 0.12)
+      }
+      div reticle {
+        style {
+          position: absolute
+          left: 116px
+          top: 22px
+          width: 14px
+          height: 14px
+          border-radius: var(radiusPill)
+          border: 2px solid #ffffff
+          background: var(swatchBody)
+          box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65)
+        }
+      }
+    }
+
+    // Eyedropper + Hue & Alpha Sliders
+    div slidersRow {
+      style {
+        padding: 0 var(space04) var(space03) var(space04)
+        display: flex
+        align-items: center
+        gap: var(space03)
+      }
+
+      // Eyedropper + active preview
+      div dropperBtn {
+        style extends controlField {
+          width: 30px
+          height: 30px
+          padding: 0
+          justify-content: center
+          border-radius: var(radiusMd)
+        }
+        text "◎" {
+          style {
+            font-size: 13px
+            color: var(prose)
+          }
+        }
+      }
+
+      div sliderCol {
+        style {
+          flex: 1
+          display: flex
+          flex-direction: column
+          gap: var(space03)
+        }
+
+        // Hue Rainbow Track
+        div hueTrack {
+          style {
+            position: relative
+            height: 10px
+            border-radius: var(radiusPill)
+            background: linear-gradient(90deg, #ff3b30 0%, #ffcc00 17%, #34c759 33%, #00c7be 50%, #5856d6 67%, #ff2d55 83%, #ff3b30 100%)
+            border: 1px solid rgba(255, 255, 255, 0.12)
+          }
+          div hueThumb {
+            style {
+              position: absolute
+              left: 132px
+              top: -2px
+              width: 12px
+              height: 12px
+              border-radius: var(radiusPill)
+              background: #ffffff
+              border: 2px solid #5856d6
+              box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6)
+            }
+          }
+        }
+
+        // Alpha Gradient Track
+        div alphaTrack {
+          style {
+            position: relative
+            height: 10px
+            border-radius: var(radiusPill)
+            background: linear-gradient(90deg, rgba(129, 140, 248, 0.08) 0%, #818cf8 100%)
+            border: 1px solid rgba(255, 255, 255, 0.12)
+          }
+          div alphaThumb {
+            style {
+              position: absolute
+              left: 186px
+              top: -2px
+              width: 12px
+              height: 12px
+              border-radius: var(radiusPill)
+              background: #ffffff
+              border: 2px solid var(swatchBody)
+              box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6)
+            }
+          }
+        }
+      }
+    }
+
+    // Format Switcher (`HEX | RGB | HSL | OKLCH`) + Channel Inputs
+    div formatSection {
+      style {
+        padding: 0 var(space04) var(space03) var(space04)
+        display: flex
+        flex-direction: column
+        gap: var(space02)
+      }
+
+      div formatRow {
+        style {
+          display: flex
+          align-items: center
+          gap: var(space02)
+        }
+        div fmtSelect {
+          style extends controlField {
+            width: 62px
+            justify-content: space-between
+            font-weight: 600
+          }
+          text "HEX" {
+            style {
+              font-size: 10.5px
+              color: var(ink)
+            }
+          }
+          text "▾" {
+            style {
+              font-size: 9px
+              color: var(muted)
+            }
+          }
+        }
+        div hexBox {
+          style extends controlField {
+            flex: 1
+            font-family: ui-monospace, SFMono-Regular, monospace
+          }
+          text "818CF8" {
+            style {
+              font-size: 11px
+              color: var(ink)
+            }
+          }
+        }
+        div alphaBox {
+          style extends controlField {
+            width: 52px
+            justify-content: flex-end
+            font-family: ui-monospace, SFMono-Regular, monospace
+          }
+          text "100%" {
+            style {
+              font-size: 11px
+              color: var(prose)
+            }
+          }
+        }
+      }
+
+      // Secondary readout showing universal RGB / HSL / OKLCH compatibility
+      div universalStrip {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+          padding: var(space01) var(space02)
+          border-radius: var(radiusSm)
+          background: rgba(255, 255, 255, 0.025)
+        }
+        text "HSL 234° 89% 74%" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10px
+            color: var(muted)
+          }
+        }
+        text "RGB 129 140 248" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10px
+            color: var(faint)
+          }
+        }
+      }
+    }
+
+    // Divider
+    div div1 {
+      style {
+        height: 1px
+        background: var(border)
+      }
+    }
+
+    // Quick Project Tokens Footer + Save as Token CTA
+    div quickTokens {
+      style {
+        padding: var(space03) var(space04)
+        display: flex
+        flex-direction: column
+        gap: var(space03)
+      }
+
+      div qtHead {
+        style {
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        text "PROJECT TOKENS" {
+          style extends uppercaseMeta {}
+        }
+        text "groove-theme.pc" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10px
+            color: var(faint)
+          }
+        }
+      }
+
+      div swatchRow {
+        style {
+          display: flex
+          align-items: center
+          gap: var(space02)
+        }
+        div q1 {
+          style {
+            width: 22px
+            height: 22px
+            border-radius: var(radiusSm)
+            background: var(swatchBg)
+            border: 1px solid var(borderStrong)
+          }
+        }
+        div q2 {
+          style {
+            width: 22px
+            height: 22px
+            border-radius: var(radiusSm)
+            background: var(swatchInk)
+            border: 1px solid var(borderStrong)
+          }
+        }
+        div q3 {
+          style {
+            width: 22px
+            height: 22px
+            border-radius: var(radiusSm)
+            background: var(swatchMuted)
+          }
+        }
+        div q4 {
+          style {
+            width: 22px
+            height: 22px
+            border-radius: var(radiusSm)
+            background: var(swatchBody)
+            border: 2px solid #ffffff
+          }
+        }
+        div q5 {
+          style {
+            width: 22px
+            height: 22px
+            border-radius: var(radiusSm)
+            background: var(swatchAccent)
+          }
+        }
+        div q6 {
+          style {
+            width: 22px
+            height: 22px
+            border-radius: var(radiusSm)
+            background: var(swatchGlow)
+          }
+        }
+        div q7 {
+          style {
+            width: 22px
+            height: 22px
+            border-radius: var(radiusSm)
+            background: var(swatchFloor)
+          }
+        }
+      }
+
+      // Save current color directly into the project's canonical token file
+      div saveTokenBtn {
+        style extends controlField {
+          width: 100%
+          justify-content: center
+          border-color: var(accentBorder)
+          background: var(accentSoft)
+          color: var(ink)
+          font-weight: 500
+        }
+        text "+ Save as project color token…" {
+          style {
+            font-size: 11px
+            color: var(ink)
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 3 — Figma-Style Color Picker Popover (Tokens Tab).
+ * Pulls in EVERY color token across the project, supports instant search, 1-click bind,
+ * detach to raw value, and `+` to create a new token in the canonical token file.
+ * @frame(x: 700, y: 40, width: 276, height: 520)
+ */
+public component ColorPicker_TokensTab {
+  render div popover {
+    style extends popoverShell {
+      width: 276px
+      height: 520px
+    }
+
+    // Popover Tab Header: Tokens Active
+    div popHead {
+      style {
+        padding: var(space03) var(space04)
+        border-bottom: 1px solid var(border)
+        display: flex
+        align-items: center
+        justify-content: space-between
+        gap: var(space03)
+      }
+      div tabGroup {
+        style {
+          display: inline-flex
+          padding: var(space01)
+          border-radius: var(radiusMd)
+          background: var(surface)
+          border: 1px solid var(border)
+          gap: var(space01)
+        }
+        div tabCustom {
+          style {
+            height: 22px
+            padding: 0 var(space03)
+            border-radius: var(radiusSm)
+            display: inline-flex
+            align-items: center
+          }
+          text "Custom" {
+            style {
+              font-size: 11px
+              font-weight: 500
+              color: var(muted)
+            }
+          }
+        }
+        div tabTokens {
+          style {
+            height: 22px
+            padding: 0 var(space03)
+            border-radius: var(radiusSm)
+            background: var(surfaceHover)
+            display: inline-flex
+            align-items: center
+          }
+          text "Tokens (7)" {
+            style {
+              font-size: 11px
+              font-weight: 600
+              color: var(ink)
+            }
+          }
+        }
+      }
+      text "×" {
+        style {
+          font-size: 14px
+          color: var(muted)
+        }
+      }
+    }
+
+    // Search + Add New Token Row
+    div searchRow {
+      style {
+        padding: var(space03) var(space04)
+        display: flex
+        align-items: center
+        gap: var(space02)
+      }
+      div searchInput {
+        style extends controlField {
+          flex: 1
+          color: var(muted)
+        }
+        text "Search project colors…" {
+          style {
+            font-size: 11px
+            color: var(faint)
+          }
+        }
+      }
+      div addBtn {
+        style extends controlField {
+          width: 28px
+          padding: 0
+          justify-content: center
+          border-color: var(accentBorder)
+          background: var(accentSoft)
+        }
+        text "+" {
+          style {
+            font-size: 14px
+            font-weight: 600
+            color: var(accent)
+          }
+        }
+      }
+    }
+
+    // Currently Bound Banner with Detach
+    div boundStrip {
+      style {
+        margin: 0 var(space04) var(space02) var(space04)
+        padding: var(space02) var(space03)
+        border-radius: var(radiusSm)
+        background: var(tokenSoft)
+        border: 1px solid var(tokenBorder)
+        display: flex
+        align-items: center
+        justify-content: space-between
+      }
+      text "Bound: var(theme.body)" {
+        style {
+          font-family: ui-monospace, SFMono-Regular, monospace
+          font-size: 10.5px
+          color: var(tokenInk)
+        }
+      }
+      text "Detach" {
+        style {
+          font-size: 10.5px
+          font-weight: 600
+          color: var(ink)
+        }
+      }
+    }
+
+    // Token Group Header
+    div groupHead {
+      style {
+        padding: var(space02) var(space04)
+        display: flex
+        align-items: center
+        justify-content: space-between
+      }
+      text "THEME · GROOVE-THEME.PC" {
+        style extends uppercaseMeta {}
+      }
+      text "7 colors" {
+        style {
+          font-size: 10px
+          color: var(faint)
+        }
+      }
+    }
+
+    // Token List Rows
+    div tokenList {
+      style {
+        padding: 0 var(space03) var(space03) var(space03)
+        display: flex
+        flex-direction: column
+        gap: var(space01)
+      }
+
+      div tRow1 {
+        style {
+          height: 30px
+          padding: 0 var(space03)
+          border-radius: var(radiusSm)
+          background: var(accentSoft)
+          border: 1px solid var(accentBorder)
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        div tLeft1 {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space03)
+          }
+          div tDot1 {
+            style {
+              width: 14px
+              height: 14px
+              border-radius: var(radiusPill)
+              background: var(swatchBody)
+              border: 1px solid rgba(255, 255, 255, 0.28)
+            }
+          }
+          text "body" {
+            style {
+              font-size: var(textXs)
+              font-weight: 600
+              color: var(ink)
+            }
+          }
+        }
+        div tRight1 {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space02)
+          }
+          text "#818CF8" {
+            style {
+              font-family: ui-monospace, SFMono-Regular, monospace
+              font-size: 10.5px
+              color: var(prose)
+            }
+          }
+          text "✓" {
+            style {
+              font-size: 11px
+              color: var(accent)
+            }
+          }
+        }
+      }
+
+      div tRow2 {
+        style {
+          height: 30px
+          padding: 0 var(space03)
+          border-radius: var(radiusSm)
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        div tLeft2 {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space03)
+          }
+          div tDot2 {
+            style {
+              width: 14px
+              height: 14px
+              border-radius: var(radiusPill)
+              background: var(swatchAccent)
+            }
+          }
+          text "accent" {
+            style {
+              font-size: var(textXs)
+              color: var(prose)
+            }
+          }
+        }
+        text "#22D3EE" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10.5px
+            color: var(muted)
+          }
+        }
+      }
+
+      div tRow3 {
+        style {
+          height: 30px
+          padding: 0 var(space03)
+          border-radius: var(radiusSm)
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        div tLeft3 {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space03)
+          }
+          div tDot3 {
+            style {
+              width: 14px
+              height: 14px
+              border-radius: var(radiusPill)
+              background: var(swatchGlow)
+            }
+          }
+          text "glow" {
+            style {
+              font-size: var(textXs)
+              color: var(prose)
+            }
+          }
+        }
+        text "#F472B6" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10.5px
+            color: var(muted)
+          }
+        }
+      }
+
+      div tRow4 {
+        style {
+          height: 30px
+          padding: 0 var(space03)
+          border-radius: var(radiusSm)
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        div tLeft4 {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space03)
+          }
+          div tDot4 {
+            style {
+              width: 14px
+              height: 14px
+              border-radius: var(radiusPill)
+              background: var(swatchFloor)
+            }
+          }
+          text "floor" {
+            style {
+              font-size: var(textXs)
+              color: var(prose)
+            }
+          }
+        }
+        text "#4F46E5" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10.5px
+            color: var(muted)
+          }
+        }
+      }
+
+      div tRow5 {
+        style {
+          height: 30px
+          padding: 0 var(space03)
+          border-radius: var(radiusSm)
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        div tLeft5 {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space03)
+          }
+          div tDot5 {
+            style {
+              width: 14px
+              height: 14px
+              border-radius: var(radiusPill)
+              background: var(swatchMuted)
+            }
+          }
+          text "muted" {
+            style {
+              font-size: var(textXs)
+              color: var(prose)
+            }
+          }
+        }
+        text "#C4B5FD" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10.5px
+            color: var(muted)
+          }
+        }
+      }
+
+      div tRow6 {
+        style {
+          height: 30px
+          padding: 0 var(space03)
+          border-radius: var(radiusSm)
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        div tLeft6 {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space03)
+          }
+          div tDot6 {
+            style {
+              width: 14px
+              height: 14px
+              border-radius: var(radiusPill)
+              background: var(swatchInk)
+            }
+          }
+          text "ink" {
+            style {
+              font-size: var(textXs)
+              color: var(prose)
+            }
+          }
+        }
+        text "#F8F7FF" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10.5px
+            color: var(muted)
+          }
+        }
+      }
+
+      div tRow7 {
+        style {
+          height: 30px
+          padding: 0 var(space03)
+          border-radius: var(radiusSm)
+          display: flex
+          align-items: center
+          justify-content: space-between
+        }
+        div tLeft7 {
+          style {
+            display: flex
+            align-items: center
+            gap: var(space03)
+          }
+          div tDot7 {
+            style {
+              width: 14px
+              height: 14px
+              border-radius: var(radiusPill)
+              background: var(swatchBg)
+              border: 1px solid var(borderStrong)
+            }
+          }
+          text "bg" {
+            style {
+              font-size: var(textXs)
+              color: var(prose)
+            }
+          }
+        }
+        text "#0C0A1D" {
+          style {
+            font-family: ui-monospace, SFMono-Regular, monospace
+            font-size: 10.5px
+            color: var(muted)
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Artboard 4 — Creating a New Color Token (Single Canonical Token File).
+ * Shows how saving a color writes into the project's single token source (`groove-theme.pc`
+ * or `tokens.pc` via `dotwork.toml`), auto-imports it, and immediately binds `var(theme.<name>)`.
+ * @frame(x: 1016, y: 40, width: 276, height: 520)
+ */
+public component ColorPicker_CreateToken {
+  render div popover {
+    style extends popoverShell {
+      width: 276px
+      height: 520px
+    }
+
+    div head {
+      style {
+        padding: var(space03) var(space04)
+        border-bottom: 1px solid var(border)
+        display: flex
+        align-items: center
+        justify-content: space-between
+      }
+      text "← New Color Token" {
+        style {
+          font-size: var(textSm)
+          font-weight: 600
+          color: var(ink)
+        }
+      }
+      text "×" {
+        style {
+          font-size: 14px
+          color: var(muted)
+        }
+      }
+    }
+
+    // Large live color preview swatch
+    div previewCard {
+      style {
+        margin: var(space04) var(space04) var(space03) var(space04)
+        height: 84px
+        border-radius: var(radiusMd)
+        background: linear-gradient(135deg, #818cf8 0%, #6366f1 100%)
+        border: 1px solid rgba(255, 255, 255, 0.16)
+        padding: var(space03)
+        display: flex
+        align-items: flex-end
+        justify-content: space-between
+      }
+      text "var(theme.electric)" {
+        style {
+          padding: var(space01) var(space02)
+          border-radius: var(radiusSm)
+          background: rgba(9, 9, 12, 0.58)
+          font-family: ui-monospace, SFMono-Regular, monospace
+          font-size: 10.5px
+          color: var(ink)
+        }
+      }
+      text "#818CF8" {
+        style {
+          padding: var(space01) var(space02)
+          border-radius: var(radiusSm)
+          background: rgba(9, 9, 12, 0.58)
+          font-family: ui-monospace, SFMono-Regular, monospace
+          font-size: 10.5px
+          color: var(ink)
+        }
+      }
+    }
+
+    // Form fields
+    div formBody {
+      style {
+        padding: 0 var(space04) var(space04) var(space04)
+        display: flex
+        flex-direction: column
+        gap: var(space04)
+      }
+
+      div nameField {
+        style {
+          display: flex
+          flex-direction: column
+          gap: var(space02)
+        }
+        text "TOKEN NAME" {
+          style extends uppercaseMeta {}
+        }
+        div nameInput {
+          style extends controlField {
+            width: 100%
+            border-color: var(accentBorder)
+          }
+          text "electric" {
+            style {
+              font-size: var(textSm)
+              color: var(ink)
+            }
+          }
+        }
+      }
+
+      div destField {
+        style {
+          display: flex
+          flex-direction: column
+          gap: var(space02)
+        }
+        text "SAVES TO (SINGLE SOURCE)" {
+          style extends uppercaseMeta {}
+        }
+        div destPill {
+          style extends controlField {
+            width: 100%
+            justify-content: space-between
+          }
+          text "groove-theme.pc · public token" {
+            style {
+              font-family: ui-monospace, SFMono-Regular, monospace
+              font-size: 10.5px
+              color: var(prose)
+            }
+          }
+          text "target any" {
+            style {
+              font-size: 9.5px
+              color: var(accent)
+            }
+          }
+        }
+      }
+
+      div valueField {
+        style {
+          display: flex
+          flex-direction: column
+          gap: var(space02)
+        }
+        text "UNIVERSAL VALUE" {
+          style extends uppercaseMeta {}
+        }
+        div valRow {
+          style {
+            display: flex
+            gap: var(space02)
+          }
+          div valHex {
+            style extends controlField {
+              flex: 1
+              font-family: ui-monospace, SFMono-Regular, monospace
+            }
+            text "#818CF8" {
+              style {
+                font-size: 11px
+                color: var(ink)
+              }
+            }
+          }
+          div valAlpha {
+            style extends controlField {
+              width: 56px
+              justify-content: flex-end
+              font-family: ui-monospace, SFMono-Regular, monospace
+            }
+            text "100%" {
+              style {
+                font-size: 11px
+                color: var(prose)
+              }
+            }
+          }
+        }
+      }
+
+      div compatNote {
+        style {
+          padding: var(space03)
+          border-radius: var(radiusSm)
+          background: rgba(255, 255, 255, 0.025)
+          border: 1px solid var(border)
+        }
+        text "Works universally across HTML, Brushwork, WGSL Skins, SwiftUI & Compose. Auto-imports into active file." {
+          style {
+            font-size: 10.5px
+            line-height: 1.45
+            color: var(muted)
+          }
+        }
+      }
+
+      // Action buttons
+      div actions {
+        style {
+          display: flex
+          align-items: center
+          gap: var(space02)
+          margin-top: var(space02)
+        }
+        div cancelBtn {
+          style extends controlField {
+            flex: 1
+            justify-content: center
+          }
+          text "Cancel" {
+            style {
+              font-size: var(textXs)
+              color: var(muted)
+            }
+          }
+        }
+        div createBtn {
+          style extends controlField {
+            flex: 2
+            justify-content: center
+            background: var(ink)
+            border-color: var(ink)
+          }
+          text "Create & Bind" {
+            style {
+              font-size: var(textXs)
+              font-weight: 600
+              color: #09090c
+            }
+          }
+        }
+      }
+    }
+  }
+}
