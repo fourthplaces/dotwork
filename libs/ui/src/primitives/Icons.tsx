@@ -109,7 +109,7 @@ export function IconMinus() {
 
 export function IconPlus() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
       <path d="M8 3.5v9M3.5 8h9" />
     </svg>
   );
@@ -134,8 +134,8 @@ export function IconClose() {
 export function IconChevron({ open }: { open: boolean }) {
   return (
     <svg
-      width="10"
-      height="10"
+      width="11"
+      height="11"
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
@@ -203,7 +203,7 @@ export function IconRedo() {
 
 export function IconSearch() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="7.2" cy="7.2" r="4.5" />
       <path d="M10.8 10.8L14 14" />
     </svg>

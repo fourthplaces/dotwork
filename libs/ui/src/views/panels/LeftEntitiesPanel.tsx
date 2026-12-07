@@ -278,7 +278,7 @@ function LayerKindIcon(props: {
   if (props.isFrame) {
     return (
       <span className="dw-layer-icon dw-layer-icon--frame" aria-hidden="true">
-        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
           <rect x="2.5" y="2.5" width="11" height="11" rx="2.5" />
           <path d="M5.5 2.5v11M2.5 6h11" opacity="0.45" />
         </svg>
@@ -289,7 +289,7 @@ function LayerKindIcon(props: {
     case 'component':
       return (
         <span className="dw-layer-icon dw-layer-icon--component" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="currentColor">
             <path d="M8 1.4 10.6 4 8 6.6 5.4 4 8 1.4ZM12 5.4 14.6 8 12 10.6 9.4 8 12 5.4ZM8 9.4 10.6 12 8 14.6 5.4 12 8 9.4ZM4 5.4 6.6 8 4 10.6 1.4 8 4 5.4Z" />
           </svg>
         </span>
@@ -297,7 +297,7 @@ function LayerKindIcon(props: {
     case 'instance':
       return (
         <span className="dw-layer-icon dw-layer-icon--instance" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
             <path d="M8 2.2 13.8 8 8 13.8 2.2 8 8 2.2Z" />
           </svg>
         </span>
@@ -305,7 +305,7 @@ function LayerKindIcon(props: {
     case 'slot':
       return (
         <span className="dw-layer-icon dw-layer-icon--slot" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
             <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" strokeDasharray="2.6 2.2" />
             <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
           </svg>
@@ -314,7 +314,7 @@ function LayerKindIcon(props: {
     case 'insert':
       return (
         <span className="dw-layer-icon dw-layer-icon--insert" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
             <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" strokeDasharray="2.4 2" />
             <path d="M8 5.4v5.2M5.4 8h5.2" />
           </svg>
@@ -327,7 +327,7 @@ function LayerKindIcon(props: {
           className={`dw-layer-icon dw-layer-icon--scene${props.isActiveScene ? ' dw-layer-icon--scene-active' : ''}`}
           aria-hidden="true"
         >
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
             <path d="M5 2v12M11 2v12M2 5h12M2 11h12" />
           </svg>
         </span>
@@ -342,15 +342,15 @@ function LayerKindIcon(props: {
       }
       return (
         <span className="dw-layer-icon dw-layer-icon--element" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="3" width="10" height="10" rx="2" />
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2.75" y="2.75" width="10.5" height="10.5" rx="2.2" />
           </svg>
         </span>
       );
     case 'text':
       return (
         <span className="dw-layer-icon dw-layer-icon--text" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
             <path d="M3.5 4h9M8 4v8.5M6 12.5h4" />
           </svg>
         </span>
@@ -358,7 +358,7 @@ function LayerKindIcon(props: {
     case 'plane':
       return (
         <span className="dw-layer-icon dw-layer-icon--plane" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
             <rect x="2.2" y="3" width="11.6" height="10" rx="2" />
             <circle cx="6" cy="6.6" r="1.1" fill="currentColor" stroke="none" />
             <path d="M3.2 11.4 6.8 8.2l2.4 2.1 1.6-1.4 2.1 2.5" />
@@ -368,7 +368,7 @@ function LayerKindIcon(props: {
     case 'state':
       return (
         <span className="dw-layer-icon dw-layer-icon--state" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
             <path d="M8 2.2 13.5 8 8 13.8 2.5 8 8 2.2Z" />
           </svg>
         </span>
@@ -376,7 +376,7 @@ function LayerKindIcon(props: {
     case 'pass':
       return (
         <span className="dw-layer-icon dw-layer-icon--pass" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
             <path d="M2.5 6 8 3l5.5 3L8 9 2.5 6Z" />
             <path d="M2.5 9.8 8 12.8l5.5-3" opacity="0.65" />
           </svg>
@@ -386,7 +386,7 @@ function LayerKindIcon(props: {
     case 'mask':
       return (
         <span className="dw-layer-icon dw-layer-icon--mask" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
             <circle cx="8" cy="8" r="5.2" />
             <path d="M8 2.8A5.2 5.2 0 0 1 8 13.2Z" fill="currentColor" opacity="0.35" stroke="none" />
           </svg>
@@ -1778,7 +1778,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                     ...(isFallbackPreview
                                       ? { opacity: 0.62, fontStyle: 'italic' as const }
                                       : {}),
-                                    ...(nestedLevel === 0 && layerIdx > 0 ? { marginTop: 4 } : {}),
+                                    ...(nestedLevel === 0 && layerIdx > 0 ? { marginTop: 6 } : {}),
                                   }
                                 : undefined,
                             title: isFallbackPreview
@@ -1852,7 +1852,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                   <span
                                     key={lvl}
                                     className="dw-tree-guide"
-                                    style={{ left: `${12 + lvl * 11}px` }}
+                                    style={{ left: `${15 + lvl * 14}px` }}
                                     aria-hidden="true"
                                   />
                                 ))

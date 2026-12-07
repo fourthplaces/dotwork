@@ -109,25 +109,26 @@ function NodeGlyph(props: { kind: 'folder' | 'file' | 'component' | 'token' | 'm
   switch (props.kind) {
     case 'folder':
       return (
-        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.6h4.5A1.5 1.5 0 0 1 14 6.1v5.4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
         </svg>
       );
     case 'component':
       return (
-        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M8 1.8 14.2 8 8 14.2 1.8 8 8 1.8Z" />
         </svg>
       );
     case 'token':
       return (
-        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-          <circle cx="8" cy="8" r="4.2" />
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+          <circle cx="8" cy="8" r="5" />
+          <circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none" />
         </svg>
       );
     case 'mixin':
       return (
-        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
           <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
           <path d="M9 4.75h4.5M2.5 11.25H7" />
@@ -135,9 +136,9 @@ function NodeGlyph(props: { kind: 'folder' | 'file' | 'component' | 'token' | 'm
       );
     default:
       return (
-        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M4 2.2h5.2L12.8 5.8v8H4v-11.6Z" />
-          <path d="M9.2 2.2v3.6h3.6" />
+        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.75" y="2.25" width="10.5" height="11.5" rx="2.2" />
+          <path d="M2.75 5.75h10.5" opacity="0.55" />
         </svg>
       );
   }
@@ -573,7 +574,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
     <SidebarSectionPanel
       collapsed={ui.collapsed}
       root={{ 'data-testid': 'left-files-navigator' }}
-      body={{ style: { maxHeight: '216px', padding: '2px 4px 6px' } }}
+      body={{ style: { maxHeight: '240px' } }}
       toggleBtn={{
         'aria-expanded': !ui.collapsed,
         'data-testid': 'files-nav-collapse-btn',

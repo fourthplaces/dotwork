@@ -124,27 +124,30 @@ public component LayerRow {
       position: relative
       display: flex
       alignItems: center
-      gap: 5px
-      minHeight: 26px
-      padding: { top: 2px, right: 6px, bottom: 2px, left: calc(6px + depth * 11px) }
-      radius: 6px
+      gap: 6px
+      minHeight: 30px
+      padding: { top: 3px, right: 8px, bottom: 3px, left: calc(8px + depth * 14px) }
+      radius: 7px
       border: { width: 1px, style: solid, color: transparent }
       color: theme.prose
-      font: { size: 11.5px, weight: 430 }
+      font: { size: 13px, weight: 440, letterSpacing: -0.01em }
       cursor: pointer
       userSelect: none
-      transition: background 90ms ease, color 90ms ease, border-color 90ms ease
+      transition: background 100ms ease, color 100ms ease, border-color 100ms ease
     }
     style variant canvas {
-      font: { weight: 530 }
+      font: { weight: 540 }
     }
     style variant component {
       color: theme.componentInk
-      font: { weight: 530 }
+      font: { weight: 560 }
     }
     style variant instance {
       color: theme.instanceInk
-      font: { weight: 460 }
+      font: { weight: 480 }
+    }
+    style variant text {
+      color: theme.muted
     }
     style variant slot {
       color: theme.slotText
@@ -163,26 +166,28 @@ public component LayerRow {
     }
     style variant activeCanvas {
       color: theme.ink
-      font: { weight: 540 }
+      font: { weight: 550 }
     }
     style variant hovered {
-      background: rgba(236, 235, 230, 0.06)
+      background: rgba(255, 255, 255, 0.05)
       color: theme.ink
     }
     style variant selected {
-      background: rgba(236, 235, 230, 0.11)
+      background: rgba(255, 255, 255, 0.095)
+      borderColor: rgba(255, 255, 255, 0.08)
       color: theme.ink
-      font: { weight: 530 }
+      font: { weight: 540 }
     }
     style variant selected + hovered {
-      background: rgba(236, 235, 230, 0.15)
+      background: rgba(255, 255, 255, 0.125)
     }
     style variant theme.light + hovered {
-      background: rgba(15, 23, 42, 0.05)
+      background: rgba(15, 23, 42, 0.045)
       color: theme.ink
     }
     style variant theme.light + selected {
-      background: rgba(15, 23, 42, 0.09)
+      background: rgba(15, 23, 42, 0.085)
+      borderColor: rgba(15, 23, 42, 0.09)
       color: theme.ink
     }
     style variant dim {
@@ -331,17 +336,21 @@ public component RowIconAction {
       display: inline-flex
       alignItems: center
       justifyContent: center
-      width: 20px
-      height: 20px
+      width: 24px
+      height: 24px
       border: none
-      radius: 4px
+      radius: 6px
       background: transparent
       color: theme.muted
       cursor: pointer
-      transition: color 90ms ease, background 90ms ease
+      transition: color 100ms ease, background 100ms ease
     }
     style variant hovered {
-      background: rgba(236, 235, 230, 0.1)
+      background: rgba(255, 255, 255, 0.09)
+      color: theme.ink
+    }
+    style variant theme.light + hovered {
+      background: rgba(15, 23, 42, 0.08)
       color: theme.ink
     }
     style variant slot {
@@ -374,10 +383,9 @@ public component ComponentGroupHeading {
       alignItems: center
       justifyContent: space-between
       gap: theme.space02
-      padding: { top: theme.space03, right: theme.space02, bottom: theme.space01, left: theme.space02 }
-      font: { size: 10px, weight: 650, letterSpacing: 0.06em }
-      textTransform: uppercase
-      color: theme.faint
+      padding: { top: theme.space03, right: theme.space02, bottom: theme.space02, left: theme.space02 }
+      font: { size: 11px, weight: 560, letterSpacing: -0.005em }
+      color: theme.muted
       userSelect: none
     }
 
@@ -514,19 +522,19 @@ public component FileNavSearch {
     style {
       flex: 1
       minWidth: 0
-      height: 26px
-      padding: { top: 0, right: 8px, bottom: 0, left: 8px }
+      height: 30px
+      padding: { top: 0, right: 10px, bottom: 0, left: 10px }
       border: { width: 1px, style: solid, color: theme.border }
-      radius: 6px
-      background: rgba(255, 255, 255, 0.035)
+      radius: 7px
+      background: rgba(255, 255, 255, 0.04)
       color: theme.ink
-      font: { family: "inherit", size: 11px, weight: 450 }
+      font: { family: "inherit", size: 12.5px, weight: 430 }
       outline: none
       transition: border-color 110ms ease, background 110ms ease
     }
     style variant focused {
       borderColor: theme.borderStrong
-      background: rgba(255, 255, 255, 0.06)
+      background: rgba(255, 255, 255, 0.065)
     }
     style variant theme.light {
       background: rgba(15, 23, 42, 0.035)
@@ -551,31 +559,33 @@ public component FileNavRow {
       position: relative
       display: flex
       alignItems: center
-      gap: 6px
-      minHeight: 26px
-      padding: { top: 2px, right: 6px, bottom: 2px, left: calc(10px + depth * 12px) }
-      radius: 6px
+      gap: 7px
+      minHeight: 30px
+      padding: { top: 3px, right: 8px, bottom: 3px, left: calc(8px + depth * 14px) }
+      radius: 7px
+      border: { width: 1px, style: solid, color: transparent }
       color: theme.prose
-      font: { size: 11.5px, weight: 440 }
+      font: { size: 13px, weight: 440, letterSpacing: -0.01em }
       cursor: pointer
       userSelect: none
-      transition: background 90ms ease, color 90ms ease
+      transition: background 100ms ease, color 100ms ease, border-color 100ms ease
     }
     style variant hovered {
-      background: rgba(236, 235, 230, 0.06)
+      background: rgba(255, 255, 255, 0.05)
       color: theme.ink
     }
     style variant preselected {
-      background: rgba(236, 235, 230, 0.09)
+      background: rgba(255, 255, 255, 0.08)
       color: theme.ink
     }
     style variant active {
-      background: rgba(236, 235, 230, 0.11)
+      background: rgba(255, 255, 255, 0.095)
+      borderColor: rgba(255, 255, 255, 0.08)
       color: theme.ink
-      fontWeight: 540
+      font: { weight: 540 }
     }
     style variant active + hovered {
-      background: rgba(236, 235, 230, 0.14)
+      background: rgba(255, 255, 255, 0.125)
     }
     style variant component {
       color: theme.componentInk
@@ -590,32 +600,16 @@ public component FileNavRow {
       color: #93c5fd
     }
     style variant theme.light + hovered {
-      background: rgba(15, 23, 42, 0.05)
+      background: rgba(15, 23, 42, 0.045)
       color: theme.ink
     }
     style variant theme.light + active {
-      background: rgba(15, 23, 42, 0.09)
+      background: rgba(15, 23, 42, 0.085)
+      borderColor: rgba(15, 23, 42, 0.09)
       color: theme.ink
     }
     style variant theme.light + mixin {
       color: #1d4ed8
-    }
-
-    div activePip {
-      style {
-        display: none
-        position: absolute
-        left: 2px
-        top: 6px
-        bottom: 6px
-        width: 2px
-        radius: 1px
-        background: theme.ink
-        opacity: 0.72
-      }
-      style variant active {
-        display: block
-      }
     }
 
     slot chevron
@@ -624,19 +618,21 @@ public component FileNavRow {
         display: inline-flex
         alignItems: center
         justifyContent: center
+        width: 18px
+        height: 18px
         flexShrink: 0
         opacity: 0.58
-        transition: opacity 90ms ease
+        transition: opacity 100ms ease, color 100ms ease
       }
       style variant active {
-        opacity: 0.95
+        opacity: 0.96
       }
       style variant hovered {
-        opacity: 0.85
+        opacity: 0.88
       }
       style variant token {
-        color: #86efac
-        opacity: 0.85
+        color: #6ee7b7
+        opacity: 0.9
       }
       style variant theme.light + token {
         color: #15803d
@@ -650,7 +646,7 @@ public component FileNavRow {
         overflow: hidden
         textOverflow: ellipsis
         whiteSpace: nowrap
-        lineHeight: 1.3
+        lineHeight: 1.35
       }
       slot children {
         text "studio-workspace"
@@ -663,7 +659,7 @@ public component FileNavRow {
         overflow: hidden
         textOverflow: ellipsis
         whiteSpace: nowrap
-        font: { size: 10px, weight: 450 }
+        font: { size: 11px, weight: 450 }
         color: theme.muted
       }
       slot meta
@@ -672,7 +668,7 @@ public component FileNavRow {
       style {
         display: none
         alignItems: center
-        gap: 1px
+        gap: 2px
         flexShrink: 0
       }
       style variant hovered {

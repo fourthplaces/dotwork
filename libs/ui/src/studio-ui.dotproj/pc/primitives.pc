@@ -182,7 +182,7 @@ public component Panel {
       border: { width: 1px, style: solid, color: theme.borderStrong }
       radius: 12px
       color: theme.ink
-      font: { family: "Inter, -apple-system, BlinkMacSystemFont, sans-serif", size: theme.textSm }
+      font: { family: "'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif", size: theme.textSm }
       overflow: hidden
     }
     style variant left {
@@ -190,7 +190,7 @@ public component Panel {
       top: theme.space04
       bottom: theme.space04
       left: theme.space04
-      width: 248px
+      width: 264px
       zIndex: 20
       radius: 14px
       background: theme.panelGlass
@@ -258,8 +258,8 @@ public component SidebarSectionPanel {
         display: flex
         alignItems: center
         gap: theme.space02
-        minHeight: 32px
-        padding: { top: theme.space02, right: theme.space03, bottom: theme.space02, left: theme.space03 }
+        minHeight: 38px
+        padding: { top: 8px, right: 10px, bottom: 4px, left: 12px }
         userSelect: none
         flexShrink: 0
       }
@@ -268,16 +268,15 @@ public component SidebarSectionPanel {
         style {
           display: inline-flex
           alignItems: center
-          gap: 5px
+          gap: 6px
           minWidth: 0
           padding: 0
           border: none
           background: transparent
           color: theme.muted
-          font: { family: inherit, size: theme.text2xs, weight: 600, letterSpacing: 0.05em }
-          textTransform: uppercase
+          font: { family: inherit, size: 12px, weight: 600, letterSpacing: -0.01em }
           cursor: pointer
-          transition: color 100ms ease
+          transition: color 110ms ease
         }
         style variant headHovered {
           color: theme.ink
@@ -301,14 +300,14 @@ public component SidebarSectionPanel {
         style {
           display: inline-flex
           alignItems: center
-          gap: theme.space02
+          gap: 2px
           marginLeft: auto
           minWidth: 0
           flexShrink: 0
         }
         span summaryText {
           style {
-            font: { size: 10.5px }
+            font: { size: 11px }
             color: theme.muted
             overflow: hidden
             textOverflow: ellipsis
@@ -332,7 +331,7 @@ public component SidebarSectionPanel {
         minHeight: 0
         overflowY: auto
         overflowX: hidden
-        padding: { top: 2px, right: theme.space02, bottom: theme.space03, left: theme.space02 }
+        padding: { top: 2px, right: 8px, bottom: 10px, left: 8px }
       }
       style variant fill {
         flex: "1 1 0"

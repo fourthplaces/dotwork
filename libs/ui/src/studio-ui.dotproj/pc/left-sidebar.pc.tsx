@@ -313,7 +313,6 @@ export type BaseFileNavRowProps = {
   chevron?: React.ReactNode;
   icon?: React.ReactNode;
   meta?: React.ReactNode;
-  activePip?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   glyph?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   label?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
@@ -324,7 +323,6 @@ export type BaseFileNavRowProps = {
 };
 
 const _FileNavRow = React.forwardRef<HTMLElement, BaseFileNavRowProps>(function _FileNavRow(props, ref) {
-  const _activePipTag = (props.activePip?.as ?? "div") as React.ElementType;
   const _glyphTag = (props.glyph?.as ?? "span") as React.ElementType;
   const _labelTag = (props.label?.as ?? "span") as React.ElementType;
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
@@ -336,7 +334,6 @@ const _FileNavRow = React.forwardRef<HTMLElement, BaseFileNavRowProps>(function 
   } as React.CSSProperties;
   return (
     <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={rootStyle}>
-      <_activePipTag {..._omit(props.activePip as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_FileNavRow_div_f31a6c6e_0", props.activePip?.className].filter(Boolean).join(" ")} />
       {props.chevron}
       <_glyphTag {..._omit(props.glyph as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_FileNavRow_span_f94f64ee_0", props.glyph?.className].filter(Boolean).join(" ")}>
         {props.icon}

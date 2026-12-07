@@ -1,11 +1,11 @@
 /* Left Entities Panel */
 .dw-panel-head {
-  height: 40px;
-  padding: 0 10px 0 12px;
+  height: 44px;
+  padding: 0 10px 0 14px;
   border-bottom: 1px solid var(--dw-border);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -13,9 +13,9 @@
   flex: 1;
   min-width: 0;
   font-family: var(--dw-font-display);
-  font-size: 12.5px;
-  font-weight: 500;
-  letter-spacing: -0.015em;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--dw-ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -131,16 +131,16 @@
 .dw-entity-list {
   flex: 1;
   overflow-y: auto;
-  padding: 2px 4px 14px;
+  padding: 0 0 8px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .dw-canvas-group {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   position: relative;
 }
 
@@ -195,20 +195,31 @@
 }
 
 .dw-layer-icon {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--dw-faint);
-  transition: color 90ms ease;
+  color: currentColor;
+  opacity: 0.58;
+  transition: color 100ms ease, opacity 100ms ease;
+}
+
+.dw-layer-icon--component,
+.dw-layer-icon--instance,
+.dw-layer-icon--slot,
+.dw-layer-icon--insert,
+.dw-layer-icon--scene-active {
+  opacity: 0.92;
 }
 
 .dw-entity-row:hover .dw-layer-icon,
-.dw-entity-row--selected .dw-layer-icon {
-  color: var(--dw-ink);
+.dw-entity-row--selected .dw-layer-icon,
+[data-layer-kind]:hover .dw-layer-icon,
+[data-layer-kind][aria-selected="true"] .dw-layer-icon {
+  opacity: 0.96;
 }
 
 .dw-layer-icon--frame {
@@ -367,8 +378,8 @@
 }
 
 .dw-entity-chevron {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   padding: 0;
   border: none;
   background: transparent;
@@ -377,10 +388,10 @@
   align-items: center;
   justify-content: center;
   color: var(--dw-muted);
-  opacity: 0.65;
-  border-radius: 3px;
+  opacity: 0.62;
+  border-radius: 4px;
   cursor: pointer;
-  transition: color 90ms ease, opacity 90ms ease, background 90ms ease;
+  transition: color 100ms ease, opacity 100ms ease, background 100ms ease;
 }
 
 .dw-entity-chevron:hover {
@@ -390,23 +401,31 @@
 }
 
 .dw-entity-chevron-spacer {
-  width: 12px;
+  width: 14px;
   flex-shrink: 0;
 }
 
-/* Framer-style subtle vertical indent guide rails */
+/* Subtle vertical indent guide rails aligned to chevron centers */
 .dw-tree-guide {
   position: absolute;
   top: 0;
   bottom: 0;
   width: 1px;
-  background: rgba(236, 235, 230, 0.05);
+  background: rgba(255, 255, 255, 0.055);
   pointer-events: none;
   transition: background 120ms ease;
 }
 
 .dw-entity-list:hover .dw-tree-guide {
-  background: rgba(236, 235, 230, 0.11);
+  background: rgba(255, 255, 255, 0.13);
+}
+
+[data-pc-variant~="light"] .dw-tree-guide {
+  background: rgba(15, 23, 42, 0.07);
+}
+
+[data-pc-variant~="light"] .dw-entity-list:hover .dw-tree-guide {
+  background: rgba(15, 23, 42, 0.16);
 }
 
 /* SidebarTabBar, ComponentDrillBar, ComponentDefRow, BadgePill & empty-slot styles are compiled from
