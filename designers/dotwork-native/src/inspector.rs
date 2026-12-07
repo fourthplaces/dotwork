@@ -689,7 +689,7 @@ fn scrub_field(
         .id(SharedString::from(format!("scrub-{key}")))
         .relative()
         .w_full()
-        .h(px(22.))
+        .h(px(24.))
         .px(px(6.))
         .flex()
         .items_center()
@@ -712,7 +712,7 @@ fn scrub_field(
                 .flex()
                 .justify_end()
                 .items_center()
-                .child(div().flex_none().w(px(2.)).h(px(14.)).mr(px(-1.)).rounded(px(1.)).bg(gpui::white()).shadow_sm()),
+                .child(div().flex_none().w(px(2.)).h(px(16.)).mr(px(-1.)).rounded(px(1.)).bg(gpui::white()).shadow_sm()),
         );
     }
 
@@ -721,7 +721,7 @@ fn scrub_field(
             .flex_shrink(1.)
             .min_w_0()
             .truncate()
-            .text_size(px(12.))
+            .text_size(px(13.))
             .text_color(system_color(SystemColor::SecondaryLabel))
             .child(label.to_owned()),
     );
@@ -735,7 +735,7 @@ fn scrub_field(
                 div().flex_1().min_w(px(40.)).relative().top(px(4.)).mr(px(-2.)).ml(px(-3.)).child(
                     native_text_field(SharedString::from(format!("edit-{edit_key}")), shown)
                         .borderless()
-                        .font_size(12.)
+                        .font_size(13.)
                         .stretch()
                         .editing(0..shown.encode_utf16().count())
                         .on_submit(move |t, _, cx| {
@@ -768,7 +768,7 @@ fn scrub_field(
                 .flex_1()
                 .min_w(px(40.))
                 .text_right()
-                .text_size(px(12.))
+                .text_size(px(13.))
                 .text_color(system_color(SystemColor::Label))
                 .child(shown.to_owned()),
         )
