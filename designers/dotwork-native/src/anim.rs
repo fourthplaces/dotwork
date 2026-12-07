@@ -73,6 +73,10 @@ pub fn settle(k: f64, c: f64, m: f64) -> f64 {
     (200f64.ln() / decay.max(1e-6)).clamp(0.05, 10.)
 }
 
+/// How fast every control's motion runs against the timings written at each call site, which
+/// follow DialKit's. Timmy: "Double the speed of any animations in the UI" (chat, 2026-12-07).
+const SPEED: f64 = 2.;
+
 struct Anim {
     from: f32,
     to: f32,
@@ -100,7 +104,7 @@ fn current(a: &Anim, now: Instant) -> (f32, bool) {
     if a.done {
         return (a.to, true);
     }
-    let (p, settled) = a.motion.at((now - a.start).as_secs_f64());
+    let (p, settled) = a.motion.at((now - a.start).as_secs_f64() * SPEED);
     if settled { (a.to, true) } else { (a.from + (a.to - a.from) * p as f32, false) }
 }
 
