@@ -67,8 +67,6 @@ const FRAMES: &[(&str, &str, f32, f32)] = &[
     ("Square 1:1", "square", 540., 540.),
     ("Portrait 4:5", "rectangle.portrait", 432., 540.),
 ];
-/// Zoom levels for the zoom buttons and ⌘= / ⌘−. Pinch zooms freely between them.
-const LADDER: &[f32] = &[0.02, 0.05, 0.1, 0.25, 0.33, 0.5, 0.67, 1., 1.5, 2., 3., 4.];
 /// Space between canvases placed side by side.
 const GAP: f32 = 60.;
 
@@ -749,13 +747,7 @@ impl Project {
 
     /// The next rung of the zoom ladder strictly above (`up`) or below the current zoom.
     fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
-        let z = self.view.zoom;
-        let next = if up {
-            LADDER.iter().copied().find(|&r| r > z + 1e-4)
-        } else {
-            LADDER.iter().rev().copied().find(|&r| r < z - 1e-4)
-        };
-        if let Some(next) = next {
+        if let Some(next) = plane::ladder_step(self.view.zoom, up) {
             self.zoom_to(next, cx);
         }
     }
@@ -1389,7 +1381,20 @@ fn ensure_window(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::Row;
+    use super::{Row, file_path};
+    use std::path::PathBuf;
+
+    #[test]
+    fn file_urls_become_paths() {
+        assert_eq!(file_path("file:///tmp/a.json"), Some(PathBuf::from("/tmp/a.json")));
+        assert_eq!(file_path("file:///tmp/my%20look.json"), Some(PathBuf::from("/tmp/my look.json")));
+        // Multibyte characters arrive as several escapes.
+        assert_eq!(file_path("file:///tmp/caf%C3%A9.json"), Some(PathBuf::from("/tmp/café.json")));
+        // A stray percent sign is kept as written.
+        assert_eq!(file_path("file:///tmp/100%.json"), Some(PathBuf::from("/tmp/100%.json")));
+        assert_eq!(file_path("file:///tmp/end%2"), Some(PathBuf::from("/tmp/end%2")));
+        assert_eq!(file_path("https://example.com/a.json"), None);
+    }
 
     #[test]
     fn sidebar_rows_round_trip() {

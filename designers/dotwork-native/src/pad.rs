@@ -255,3 +255,25 @@ fn paint(b: Bounds<Pixels>, x: Axis, y: Axis, dragging: bool, ring: f32, window:
     window.paint_drop_shadows(circle(c, POINT), gpui::Corners::all(px(POINT / 2.)), &[shadow]);
     window.paint_quad(gpui::fill(circle(c, POINT), ink).corner_radii(px(POINT / 2.)));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Axis;
+
+    #[test]
+    fn an_axis_lands_on_steps_and_reaches_both_ends() {
+        let axis = Axis { value: 0., min: 0., max: 1., step: 0.3 };
+        assert_eq!(axis.at(0.), 0.);
+        assert_eq!(axis.at(0.5), 0.6);
+        // The far end isn't on a step, but the pad's edge still reaches it.
+        assert_eq!(axis.at(1.), 1.);
+        assert_eq!(axis.at(7.), 1.);
+    }
+
+    #[test]
+    fn an_axis_with_no_room_sits_at_its_start() {
+        let axis = Axis { value: 2., min: 2., max: 2., step: 0.1 };
+        assert_eq!(axis.frac(), 0.);
+        assert_eq!(axis.at(0.5), 2.);
+    }
+}

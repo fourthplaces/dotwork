@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
-use crate::model::{Dial, DialKind, format_number, hex, normalize_hex, parse_number};
+use crate::model::{Dial, DialKind, display_step, format_number, hex, normalize_hex, parse_number};
 use crate::assist::Sender;
 use crate::{anim, color_picker, pad};
 use crate::transition::{DURATION, Kind, MAX_BOUNCE, Transition, parse_ease};
@@ -482,7 +482,7 @@ impl Project {
                 v,
                 (min, max),
                 None,
-                &format_number(v, (max - min) / 100., None),
+                &format_number(v, display_step((min, max)), None),
                 move |v, cx| {
                     slide.update(cx, |p, cx| p.set_driver(d, v, cx)).ok();
                 },
@@ -1452,4 +1452,57 @@ pub fn saved_width() -> f32 {
 fn save_width(width: f32) {
     use objc2_foundation::{NSString, NSUserDefaults};
     NSUserDefaults::standardUserDefaults().setDouble_forKey(width as f64, &NSString::from_str(WIDTH_KEY));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn number(id: &str) -> Dial {
+        let kind = DialKind::Number { min: 0., max: 1., step: 0.01, unit: None };
+        Dial { id: id.into(), node: "n".into(), param: id.into(), label: id.into(), kind }
+    }
+
+    #[test]
+    fn a_value_snaps_to_its_step_and_stays_in_range() {
+        assert_eq!(snap(0.26, (0., 1.), Some(0.25)), 0.25);
+        assert_eq!(snap(0.9, (0., 1.), Some(0.25)), 1.);
+        assert_eq!(snap(7., (0., 1.), Some(0.25)), 1.);
+        assert_eq!(snap(-7., (0., 1.), None), 0.);
+        // Steps count from the low end, not from zero.
+        assert_eq!(snap(1.4, (1., 3.), Some(1.)), 1.);
+        // A range with no room is its one value.
+        assert_eq!(snap(5., (2., 2.), Some(0.5)), 2.);
+    }
+
+    #[test]
+    fn a_click_lands_on_a_step_or_a_nearby_tenth() {
+        // Few steps: the nearest one.
+        assert_eq!(click_value(0.4, (0., 1.), Some(0.25)), 0.5);
+        // Many steps: a click near a tenth lands on it, one further off stays put.
+        assert_eq!(click_value(0.51, (0., 100.), Some(1.)), 50.);
+        assert_eq!(click_value(0.56, (0., 100.), Some(1.)), 56.);
+        assert!((click_value(0.56, (0., 100.), None) - 56.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn two_numbers_on_one_stem_make_a_pair() {
+        assert!(pair(&number("ballX"), &number("ballY")));
+        assert!(!pair(&number("ballY"), &number("ballX")));
+        assert!(!pair(&number("ballX"), &number("moonY")));
+        assert!(!pair(&number("X"), &number("Y")));
+        let colour = Dial { kind: DialKind::Color, ..number("ballY") };
+        assert!(!pair(&number("ballX"), &colour));
+    }
+
+    #[test]
+    fn a_pair_is_named_by_what_its_labels_share() {
+        let (title, axes) = pair_names("Ball across", "Ball down");
+        assert_eq!((title.as_str(), axes), ("Ball", ["Across".to_owned(), "Down".to_owned()]));
+        let (title, axes) = pair_names("Across", "Down");
+        assert_eq!((title.as_str(), axes), ("Across and Down", ["Across".to_owned(), "Down".to_owned()]));
+        // Labels that are the same keep their whole text rather than an empty name.
+        let (_, axes) = pair_names("Ball", "Ball");
+        assert_eq!(axes, ["Ball".to_owned(), "Ball".to_owned()]);
+    }
 }
