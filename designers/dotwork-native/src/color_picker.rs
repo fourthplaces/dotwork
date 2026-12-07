@@ -259,18 +259,45 @@ fn paint_field(b: Bounds<Pixels>, p: Pick, window: &mut gpui::Window) {
     // OKLab, so one gradient per row is exact.
     let rows = h.round() as usize;
     let r = 6f32;
+    // How far in from the side the rounded corner's edge is at height `y`.
+    let inset = |y: f32| {
+        let d = y.min(rows as f32 - y);
+        if d < r { r - (r * r - (r - d).powi(2)).max(0.).sqrt() } else { 0. }
+    };
     for i in 0..rows {
         let l = 1. - (i as f32 + 0.5) / rows as f32;
-        // GPUI clips to rectangles, so the rows in the corners stop short to round them.
-        let dy = (i as f32 + 0.5).min(rows as f32 - i as f32 - 0.5);
-        let inset = if dy < r { r - (r * r - (r - dy).powi(2)).sqrt() } else { 0. };
+        let (y0, y1) = (i as f32, i as f32 + 1.);
+        // GPUI clips to rectangles, so the corner rows round themselves. A square quad has hard
+        // edges, so they're paths instead, whose ends follow the arc and get multisampled edges.
+        let corner = y0 < r || y1 > rows as f32 - r;
+        let left = if corner { inset(y0).min(inset(y1)) } else { 0. };
+        // The row's gradient spans its own width, so its stops are the colors at its ends.
         let bg = gpui::linear_gradient(
             90.,
-            gpui::linear_color_stop(color(srgb(l, 0., p.h)), 0.),
-            gpui::linear_color_stop(color(srgb(l, 1., p.h)), 1.),
+            gpui::linear_color_stop(color(srgb(l, left / w, p.h)), 0.),
+            gpui::linear_color_stop(color(srgb(l, 1. - left / w, p.h)), 1.),
         )
         .color_space(gpui::ColorSpace::Oklab);
-        window.paint_quad(gpui::fill(Bounds { origin: b.origin + point(px(inset), px(i as f32)), size: size(px(w - 2. * inset), px(1.)) }, bg));
+        if !corner {
+            window.paint_quad(gpui::fill(Bounds { origin: b.origin + point(px(0.), px(y0)), size: size(px(w), px(1.)) }, bg));
+            continue;
+        }
+        const STEPS: usize = 4;
+        let at = |x: f32, y: f32| b.origin + point(px(x), px(y));
+        let mut path = gpui::PathBuilder::fill();
+        path.move_to(at(inset(y0), y0));
+        for k in 1..=STEPS {
+            let y = y0 + k as f32 / STEPS as f32;
+            path.line_to(at(inset(y), y));
+        }
+        for k in (0..=STEPS).rev() {
+            let y = y0 + k as f32 / STEPS as f32;
+            path.line_to(at(w - inset(y), y));
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, bg);
+        }
     }
     let c = b.origin + point(px(p.s * w), px((1. - p.l) * h));
     ring(window, c, MARKER, MARKER, color(srgb(p.l, p.s, p.h)));
