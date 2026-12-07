@@ -155,6 +155,32 @@ export function parseToml(text) {
     const cleaned = stripComment(lines[i]).trim();
     if (!cleaned) continue;
 
+    if (cleaned.startsWith('[[') && cleaned.endsWith(']]')) {
+      const sectionPath = cleaned
+        .slice(2, -2)
+        .split('.')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (sectionPath.length > 0) {
+        let cursor = root;
+        for (let s = 0; s < sectionPath.length - 1; s += 1) {
+          const seg = sectionPath[s];
+          if (!cursor[seg] || typeof cursor[seg] !== 'object') {
+            cursor[seg] = {};
+          }
+          cursor = cursor[seg];
+        }
+        const leaf = sectionPath[sectionPath.length - 1];
+        if (!Array.isArray(cursor[leaf])) {
+          cursor[leaf] = [];
+        }
+        const item = {};
+        cursor[leaf].push(item);
+        current = item;
+      }
+      continue;
+    }
+
     if (cleaned.startsWith('[') && cleaned.endsWith(']') && !cleaned.startsWith('[[')) {
       const sectionPath = cleaned
         .slice(1, -1)

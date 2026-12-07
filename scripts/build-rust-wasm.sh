@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Build libs/rust/dotwork-wasm into the two `runtime_wasm` packages libs/render-host loads:
+# Build libs/rust/dotwork-wasm into the three wasm-pack packages libs/render-host & @dotwork/player load:
 #
 #   libs/render-host/wasm/pkg-studio  default features: WasmRenderStudio, WasmStudioProject,
-#                                     WasmRenderPlayer and the free functions
-#   libs/render-host/wasm/pkg-reader  --no-default-features: WasmRenderPlayer and the free
-#                                     functions only (no shader compiler, no studio)
+#                                     WasmRenderPlayer, WasmDotworkPlayer and the free functions
+#   libs/render-host/wasm/pkg-reader  --no-default-features --features reader: WasmRenderPlayer,
+#                                     WasmDotworkPlayer and the free functions (no studio)
+#   libs/render-host/wasm/pkg-player  --no-default-features: WasmDotworkPlayer only (lean player)
 #
 # Each is a standard wasm-pack `--target web` package: runtime_wasm.js (ES module with `initSync`
 # and a default async init), runtime_wasm_bg.wasm, runtime_wasm.d.ts and runtime_wasm_bg.wasm.d.ts.
@@ -191,6 +192,9 @@ check() {
   fi
   if [ "$mode" = player ] && grep -qE 'class WasmRenderPlayer' "$dts"; then
     die "$package: exports legacy WasmRenderPlayer; it must be built with --no-default-features."
+  fi
+  if grep -qE '\bdotwork_player_[a-z_]+\b' "$dts" "$STAGE/$1/${2}_bg.wasm.d.ts"; then
+    die "$package: leaks C-ABI dotwork_player_* symbols into WASM exports (cabi must be gated off wasm32)."
   fi
   # A web-target module: it fetches or is handed its .wasm, never inlines it.
   grep -qF "export function initSync" "$js" \

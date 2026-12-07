@@ -211,6 +211,10 @@ impl ParsedDocCache {
 pub struct PcGraph {
     pub entry: String,
     pub documents: BTreeMap<String, Document>,
+    /// Loader-resolved import map: `(from_file_norm, import_namespace) -> target_file_norm`.
+    /// Populated by `load_recursive_cached` so custom `FileLoader::resolve_import` implementations
+    /// are honored by `resolve_import_doc` instead of falling back solely to relative paths.
+    pub resolved_imports: BTreeMap<(String, String), String>,
 }
 
 impl PcGraph {
@@ -246,6 +250,7 @@ impl PcGraph {
         let mut graph = PcGraph {
             entry: entry_norm.clone(),
             documents: BTreeMap::new(),
+            resolved_imports: BTreeMap::new(),
         };
         let mut visiting = BTreeSet::new();
         graph.load_recursive_cached(&entry_norm, loader, cache, overlays, &mut visiting)?;
@@ -273,13 +278,20 @@ impl PcGraph {
             let source = loader.load_source(&key)?;
             cache.parse_cached(&key, &source, loader)?.clone()
         };
-        let imports: Vec<String> = doc
+        let imports: Vec<(String, String)> = doc
             .imports
             .iter()
-            .map(|imp| loader.resolve_import(&key, &imp.path))
+            .map(|imp| {
+                let target = normalize_path(&loader.resolve_import(&key, &imp.path));
+                (imp.namespace.clone(), target)
+            })
             .collect();
+        for (ns, target) in &imports {
+            self.resolved_imports
+                .insert((key.clone(), ns.clone()), target.clone());
+        }
         self.documents.insert(key.clone(), doc);
-        for target in imports {
+        for (_, target) in imports {
             self.load_recursive_cached(&target, loader, cache, overlays, visiting)?;
         }
         visiting.remove(&key);
@@ -293,7 +305,16 @@ impl PcGraph {
     }
 
     pub fn resolve_import_doc(&self, from_file: &str, namespace: &str) -> Option<(String, &Document)> {
-        let doc = self.documents.get(from_file)?;
+        let from_norm = normalize_path(from_file);
+        if let Some(resolved) = self
+            .resolved_imports
+            .get(&(from_norm.clone(), namespace.to_string()))
+        {
+            if let Some(d) = self.documents.get(resolved) {
+                return Some((resolved.clone(), d));
+            }
+        }
+        let doc = self.documents.get(from_file).or_else(|| self.documents.get(&from_norm))?;
         let imp = doc.imports.iter().find(|i| i.namespace == namespace)?;
         let resolved = normalize_path(&resolve_relative_path(from_file, &imp.path));
         self.documents.get(&resolved).map(|d| (resolved, d))
@@ -2106,5 +2127,37 @@ mod tests {
         let misses_before_edit = cache.parse_misses();
         let _ = PcGraph::load_cached("showcase.pc", &loader2, &mut cache).expect("reload");
         assert_eq!(cache.parse_misses(), misses_before_edit + 1);
+    }
+
+    #[test]
+    fn resolve_import_doc_honors_custom_file_loader_aliases() {
+        struct AliasLoader(MemoryFileLoader);
+        impl FileLoader for AliasLoader {
+            fn load_source(&self, path: &str) -> Result<String, String> {
+                self.0.load_source(path)
+            }
+            fn resolve_import(&self, from_file: &str, import_path: &str) -> String {
+                if let Some(rest) = import_path.strip_prefix("@design/") {
+                    format!("shared/{rest}")
+                } else {
+                    self.0.resolve_import(from_file, import_path)
+                }
+            }
+        }
+
+        let loader = AliasLoader(
+            MemoryFileLoader::default()
+                .with_file("shared/tokens.pc", "target any\npublic token accent = #6366f1\n")
+                .with_file(
+                    "app/page.pc",
+                    "target html\nimport \"@design/tokens.pc\" as t\npublic component Page { render div { style { color: var(t.accent) } } }\n",
+                ),
+        );
+        let graph = PcGraph::load("app/page.pc", &loader).expect("load with alias");
+        let (path, doc) = graph
+            .resolve_import_doc("app/page.pc", "t")
+            .expect("resolve custom loader alias");
+        assert_eq!(path, "shared/tokens.pc");
+        assert_eq!(doc.tokens.len(), 1);
     }
 }

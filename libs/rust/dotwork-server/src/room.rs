@@ -61,14 +61,21 @@ impl ToolPolicy {
             ),
             ToolPolicy::Commenter => matches!(
                 tool_name,
-                "sessions_list"
+                "dotwork_capabilities"
+                    | "dotwork_commands"
+                    | "dotwork_project_config"
+                    | "sessions_list"
+                    | "feedback_list"
                     | "session_snapshot"
                     | "session_observe"
                     | "session_brief"
                     | "session_select"
                     | "session_watch_motion"
+                    | "session_pc_outline"
+                    | "session_pc_interface"
                     | "dotwork_pc_outline"
                     | "dotwork_pc_interface"
+                    | "dotwork_pc_inspect"
                     | "dotwork_pc_find"
                     | "dotwork_pc_read_component"
                     | "dotwork_target_schemas"
@@ -85,7 +92,14 @@ impl ToolPolicy {
             ),
             ToolPolicy::ScopedAgent => !matches!(
                 tool_name,
-                "dotwork_write_code" | "write_code" | "session_delete" | "export_media" | "designer_turn" | "session_designer_turn"
+                "dotwork_write_code"
+                    | "write_code"
+                    | "session_delete"
+                    | "session_export"
+                    | "session_export_dotwork"
+                    | "export_media"
+                    | "designer_turn"
+                    | "session_designer_turn"
             ),
         }
     }

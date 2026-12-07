@@ -1008,7 +1008,7 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
     let ws_num = NEXT_WS_PARTICIPANT.fetch_add(1, Ordering::Relaxed);
     let participant_id = format!("ws:human-{ws_num}");
     let mut rx = store.subscribe();
-    let mut cap_rx = store.live_bridge().attach(&session_id);
+    let mut cap_rx = store.live_bridge().attach_client(&session_id, &participant_id);
     let initial_awareness = store.awareness(&session_id).unwrap_or_default();
     let _ = socket
         .send(Message::Text(
@@ -1038,7 +1038,17 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
                             break;
                         }
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(skipped)) => {
+                        let lag = json!({
+                            "type": "lagged",
+                            "sessionId": session_id,
+                            "skipped": skipped,
+                        });
+                        if socket.send(Message::Text(lag.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }
@@ -1146,7 +1156,7 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
         }
     }
 
-    store.live_bridge().detach(&session_id);
+    store.live_bridge().detach_client(&session_id, &participant_id);
     store.remove_presence(&session_id, &participant_id);
 }
 

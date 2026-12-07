@@ -224,6 +224,7 @@ impl Workspace {
         let mut graph = PcGraph {
             entry: key.clone(),
             documents: BTreeMap::new(),
+            ..Default::default()
         };
         let mut queue: Vec<String> = entry_doc
             .imports

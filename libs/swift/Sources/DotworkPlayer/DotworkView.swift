@@ -170,15 +170,16 @@ struct DotworkViewConfig {
     let onCue: (@MainActor (DotworkEvent) -> Void)?
 }
 
-/// Inspects the bundle's declared capability class (`skin` vs `brushwork`) and routes
-/// transparently to `DotworkMetalRenderer` or `DotworkBrushworkRepresentable` behind the
-/// exact same `DotworkView` SwiftUI API.
-private struct DotworkRoutedView: View {
-    let config: DotworkViewConfig
+private final class BundleRouteCache: ObservableObject {
+    private var cachedSource: DotworkView.Source?
+    private var cachedBrushworkBundle: DotworkBundle?
 
-    private var resolvedBrushworkBundle: DotworkBundle? {
+    func brushworkBundle(for source: DotworkView.Source) -> DotworkBundle? {
+        if cachedSource == source {
+            return cachedBrushworkBundle
+        }
         let loaded: DotworkBundle?
-        switch config.source {
+        switch source {
         case let .named(name, bundle):
             loaded = try? DotworkBundle.named(name, in: bundle)
         case let .url(url):
@@ -186,14 +187,22 @@ private struct DotworkRoutedView: View {
         case let .data(data):
             loaded = try? DotworkBundle(data: data)
         }
-        if let loaded, loaded.kind == .brushwork {
-            return loaded
-        }
-        return nil
+        let result = (loaded?.kind == .brushwork) ? loaded : nil
+        cachedSource = source
+        cachedBrushworkBundle = result
+        return result
     }
+}
+
+/// Inspects the bundle's declared capability class (`skin` vs `brushwork`) and routes
+/// transparently to `DotworkMetalRenderer` or `DotworkBrushworkRepresentable` behind the
+/// exact same `DotworkView` SwiftUI API.
+private struct DotworkRoutedView: View {
+    let config: DotworkViewConfig
+    @StateObject private var routeCache = BundleRouteCache()
 
     var body: some View {
-        if let bwBundle = resolvedBrushworkBundle {
+        if let bwBundle = routeCache.brushworkBundle(for: config.source) {
             DotworkBrushworkRepresentable(bundle: bwBundle, config: config)
         } else {
             DotworkMetalRepresentable(config: config)
@@ -253,6 +262,22 @@ private final class DotworkHostUIView: UIView {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            loadTask?.cancel()
+            loadTask = nil
+            displayLink?.invalidate()
+            displayLink = nil
+            lastTimestamp = nil
+            renderer?.session.setPlaying(false)
+            lastCommandBuffer?.waitUntilCompleted()
+            lastCommandBuffer = nil
+        } else if renderer != nil {
+            ensureDisplayLink()
+        }
     }
 
     private func observeLifecycle() {

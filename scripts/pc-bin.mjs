@@ -5,7 +5,7 @@
 // from `dotwork.toml` when no explicit paths are passed.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadDotworkConfig } from './dotwork-config.mjs';
@@ -14,6 +14,9 @@ const BIN_EXT = process.platform === 'win32' ? '.exe' : '';
 
 /**
  * Locate a prebuilt Rust binary in `libs/rust/target/{release,debug}` (or `DOTWORK_BIN_DIR`).
+ * When both `release` and `debug` exist, prefers whichever binary is newer (breaking ties in
+ * favor of `release`) so freshly compiled `debug` binaries aren't silently shadowed by stale
+ * `release` builds.
  * @param {string} repoRoot
  * @param {string} binName
  * @returns {string | null}
@@ -21,17 +24,21 @@ const BIN_EXT = process.platform === 'win32' ? '.exe' : '';
 export function resolvePrebuiltBin(repoRoot, binName) {
   if (process.env.DOTWORK_FORCE_CARGO === '1') return null;
   const fileName = `${binName}${BIN_EXT}`;
-  const candidates = [];
   if (process.env.DOTWORK_BIN_DIR) {
-    candidates.push(resolve(process.env.DOTWORK_BIN_DIR, fileName));
+    const explicit = resolve(process.env.DOTWORK_BIN_DIR, fileName);
+    if (existsSync(explicit)) return explicit;
   }
-  candidates.push(
-    resolve(repoRoot, 'libs/rust/target/release', fileName),
-    resolve(repoRoot, 'libs/rust/target/debug', fileName),
-  );
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+  const releaseBin = resolve(repoRoot, 'libs/rust/target/release', fileName);
+  const debugBin = resolve(repoRoot, 'libs/rust/target/debug', fileName);
+  const hasRelease = existsSync(releaseBin);
+  const hasDebug = existsSync(debugBin);
+  if (hasRelease && hasDebug) {
+    const relMtime = statSync(releaseBin).mtimeMs;
+    const dbgMtime = statSync(debugBin).mtimeMs;
+    return dbgMtime > relMtime ? debugBin : releaseBin;
   }
+  if (hasRelease) return releaseBin;
+  if (hasDebug) return debugBin;
   return null;
 }
 

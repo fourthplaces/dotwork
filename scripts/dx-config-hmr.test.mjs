@@ -53,6 +53,27 @@ url = "http://127.0.0.1:8651/mcp"
   assert.equal(parsed.mcp.url, 'http://127.0.0.1:8651/mcp');
 });
 
+test('parseToml parses [[array.of.tables]] without bleeding keys into preceding sections', () => {
+  const parsed = parseToml(`
+[paperclip]
+dirs = ["src/pc"]
+target = "react"
+
+[[paperclip.fonts]]
+family = "Inter"
+weight = "400 700"
+
+[[paperclip.targets]]
+target = "swiftui"
+out = "ios/Generated"
+`);
+  assert.equal(parsed.paperclip.target, 'react');
+  assert.equal(parsed.paperclip.family, undefined);
+  assert.equal(parsed.paperclip.out, undefined);
+  assert.deepEqual(parsed.paperclip.fonts, [{ family: 'Inter', weight: '400 700' }]);
+  assert.deepEqual(parsed.paperclip.targets, [{ target: 'swiftui', out: 'ios/Generated' }]);
+});
+
 test('loadDotworkConfig discovers root dotwork.toml from nested directories', () => {
   const nested = join(REPO_ROOT, 'designers/dotwork-web/app');
   const found = findDotworkConfig(nested);
@@ -113,12 +134,17 @@ test('pc-bin prefers prebuilt release > debug > cargo fallback', () => {
     writeFileSync(debugBin, '#!/bin/sh\n');
     assert.equal(resolvePrebuiltBin(root, 'pc-react'), debugBin);
 
-    // Release exists -> prefers release over debug
+    // Release exists (same/newer mtime) -> prefers release over debug
     const releaseDir = join(root, 'libs/rust/target/release');
     mkdirSync(releaseDir, { recursive: true });
     const releaseBin = join(releaseDir, 'pc-react');
     writeFileSync(releaseBin, '#!/bin/sh\n');
     assert.equal(resolvePrebuiltBin(root, 'pc-react'), releaseBin);
+
+    // Newer debug binary -> prefers fresh debug over stale release
+    const future = new Date(Date.now() + 5_000);
+    utimesSync(debugBin, future, future);
+    assert.equal(resolvePrebuiltBin(root, 'pc-react'), debugBin);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

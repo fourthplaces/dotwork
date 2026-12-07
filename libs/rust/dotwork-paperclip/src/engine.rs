@@ -416,6 +416,7 @@ pub fn dotwork_mount_codegen_for_graph(graph: &PcGraph) -> MountCodegen {
         let sub_graph = PcGraph {
             entry: file.clone(),
             documents: graph.documents.clone(),
+            resolved_imports: graph.resolved_imports.clone(),
         };
         for comp in &doc.components {
             if !comp.is_public {

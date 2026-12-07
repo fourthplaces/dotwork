@@ -25,7 +25,7 @@ use crate::config::ServerConfig;
 use crate::designer::LlmDesignerProvider;
 use crate::events::Hub;
 use crate::host::{CallError, CallRequest, StudioHost, ADAPTER_COMMANDS};
-use crate::session_routes::{attach_cors, is_loopback_origin, session_routes_inner};
+use crate::session_routes::{attach_cors, session_routes_inner};
 use crate::sessions::SessionStore;
 use crate::vision::AutoVisionProvider;
 
@@ -191,7 +191,7 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let allowed_origin = origin.as_deref().filter(|o| is_loopback_origin(o));
+    let allowed_origin = origin.as_deref().filter(|o| app.config.admits_origin(o));
 
     if request.method() == Method::OPTIONS {
         let mut resp = StatusCode::NO_CONTENT.into_response();

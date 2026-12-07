@@ -712,7 +712,6 @@ name = "dotwork-export"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "dotwork-eval",
  "dotwork-schema",
  "dotwork-shader",
  "image",
@@ -820,7 +819,6 @@ dependencies = [
  "dotwork-eval",
  "dotwork-player-ffi",
  "dotwork-schema",
- "dotwork-shader",
  "dotwork-studio",
  "serde",
  "serde_json",

@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 # - `--no-default-features` (`pkg-player`): WasmDotworkPlayer only (lean consumer web player)
 default = ["reader", "studio"]
 reader = []
-studio = ["reader", "dep:dotwork-shader", "dep:dotwork-studio"]
+studio = ["reader", "dep:dotwork-studio"]
 
 [dependencies]
 dotwork-schema.workspace = true
@@ -29,7 +29,6 @@ serde_json.workspace = true
 wasm-bindgen = "=0.2.130"
 
 # Studio only (pkg-studio).
-dotwork-shader = { workspace = true, optional = true }
 dotwork-studio = { workspace = true, optional = true }
 
 [lints.rust]

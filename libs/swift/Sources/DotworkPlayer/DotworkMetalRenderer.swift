@@ -14,7 +14,10 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
     public let session: DotworkSession
     public let planInfo: DotworkFramePlanInfo
 
-    private let arenaBuffer: MTLBuffer
+    private static let maxFramesInFlight = 3
+    private let arenaBuffers: [MTLBuffer]
+    private let inFlightSemaphore: DispatchSemaphore
+    private var arenaSlotIndex: Int = 0
     private let sampler: MTLSamplerState
     private let clearTexture: MTLTexture
     private let whiteTexture: MTLTexture
@@ -66,10 +69,16 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         self.planInfo = plan
 
         let bufferLen = max(plan.arenaLength, 256)
-        guard let arena = dev.makeBuffer(length: bufferLen, options: .storageModeShared) else {
-            throw DotworkError.render("Failed to allocate shared Metal uniform arena (\(bufferLen) bytes).")
+        var buffers: [MTLBuffer] = []
+        buffers.reserveCapacity(Self.maxFramesInFlight)
+        for _ in 0..<Self.maxFramesInFlight {
+            guard let arena = dev.makeBuffer(length: bufferLen, options: .storageModeShared) else {
+                throw DotworkError.render("Failed to allocate shared Metal uniform arena (\(bufferLen) bytes).")
+            }
+            buffers.append(arena)
         }
-        self.arenaBuffer = arena
+        self.arenaBuffers = buffers
+        self.inFlightSemaphore = DispatchSemaphore(value: Self.maxFramesInFlight)
         self.flagsStorage = Array(repeating: DotworkPassFrameFlags(), count: max(plan.passCount, 1))
 
         let sampDesc = MTLSamplerDescriptor()
@@ -279,6 +288,17 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         target: MTLTexture,
         stopAtPass: String? = nil
     ) throws -> UInt32 {
+        inFlightSemaphore.wait()
+        var handoffToGPU = false
+        defer {
+            if !handoffToGPU {
+                inFlightSemaphore.signal()
+            }
+        }
+
+        let arenaBuffer = arenaBuffers[arenaSlotIndex]
+        arenaSlotIndex = (arenaSlotIndex + 1) % arenaBuffers.count
+
         let arenaPtr = UnsafeMutableRawBufferPointer(start: arenaBuffer.contents(), count: arenaBuffer.length)
         let hz: UInt32 = try flagsStorage.withUnsafeMutableBufferPointer { flagsBuf in
             try session.evalFrame(into: arenaPtr, flags: flagsBuf)
@@ -362,6 +382,11 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
             }
         }
 
+        let semaphore = inFlightSemaphore
+        commandBuffer.addCompletedHandler { _ in
+            semaphore.signal()
+        }
+        handoffToGPU = true
         return hz
     }
 

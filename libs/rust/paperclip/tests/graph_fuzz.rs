@@ -16,6 +16,7 @@ fn build_graph(files: &[(&str, &str)], entry: &str) -> PcGraph {
     PcGraph {
         entry: paperclip::semantic::normalize_path(entry),
         documents,
+        ..Default::default()
     }
 }
 

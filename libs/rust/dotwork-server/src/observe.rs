@@ -465,7 +465,7 @@ type CaptureWaiter = oneshot::Sender<Result<Vec<CapturedFrame>, String>>;
 /// captures directly on an attached `<DotworkStudio />` WebGL2 canvas.
 pub struct LiveStudioBridge {
     next_req: AtomicU64,
-    clients: Mutex<HashMap<String, mpsc::UnboundedSender<OutboundCaptureRequest>>>,
+    clients: Mutex<HashMap<String, Vec<(String, mpsc::UnboundedSender<OutboundCaptureRequest>)>>>,
     pending: Mutex<HashMap<String, CaptureWaiter>>,
     timeout: Duration,
 }
@@ -486,28 +486,51 @@ impl LiveStudioBridge {
         }
     }
 
-    /// Registers a live Studio WebSocket for `session_id`, returning the receiver it should forward.
-    pub fn attach(&self, session_id: &str) -> mpsc::UnboundedReceiver<OutboundCaptureRequest> {
+    /// Registers a live Studio WebSocket for `(session_id, client_id)`, returning its capture receiver.
+    pub fn attach_client(
+        &self,
+        session_id: &str,
+        client_id: &str,
+    ) -> mpsc::UnboundedReceiver<OutboundCaptureRequest> {
         let (tx, rx) = mpsc::unbounded_channel();
-        self.clients
-            .lock()
-            .expect("bridge clients lock")
-            .insert(session_id.to_string(), tx);
+        let mut guard = self.clients.lock().expect("bridge clients lock");
+        let list = guard.entry(session_id.to_string()).or_default();
+        list.retain(|(id, sender)| id != client_id && !sender.is_closed());
+        list.push((client_id.to_string(), tx));
         rx
     }
 
+    /// Detaches only `client_id` from `session_id`, keeping other open tabs intact.
+    pub fn detach_client(&self, session_id: &str, client_id: &str) {
+        let mut guard = self.clients.lock().expect("bridge clients lock");
+        if let Some(list) = guard.get_mut(session_id) {
+            list.retain(|(id, sender)| id != client_id && !sender.is_closed());
+            if list.is_empty() {
+                guard.remove(session_id);
+            }
+        }
+    }
+
+    /// Registers a live Studio WebSocket for `session_id` under a default client id.
+    pub fn attach(&self, session_id: &str) -> mpsc::UnboundedReceiver<OutboundCaptureRequest> {
+        self.attach_client(session_id, "default")
+    }
+
     pub fn detach(&self, session_id: &str) {
-        self.clients
-            .lock()
-            .expect("bridge clients lock")
-            .remove(session_id);
+        self.detach_client(session_id, "default");
     }
 
     pub fn has_live_client(&self, session_id: &str) -> bool {
-        self.clients
-            .lock()
-            .expect("bridge clients lock")
-            .contains_key(session_id)
+        let mut guard = self.clients.lock().expect("bridge clients lock");
+        if let Some(list) = guard.get_mut(session_id) {
+            list.retain(|(_, sender)| !sender.is_closed());
+            if list.is_empty() {
+                guard.remove(session_id);
+                return false;
+            }
+            return true;
+        }
+        false
     }
 
     /// Resolves a pending capture request when `<DotworkStudio />` replies over WebSocket.
@@ -522,20 +545,30 @@ impl LiveStudioBridge {
         }
     }
 
-    /// Requests raw captured frames from the attached `<DotworkStudio />` for `session_id`.
+    /// Requests raw captured frames from an attached `<DotworkStudio />` for `session_id`.
     pub async fn request_frames(
         &self,
         session_id: &str,
         plan: &CapturePlan,
     ) -> Result<Vec<CapturedFrame>, String> {
-        let sender = {
-            self.clients
-                .lock()
-                .expect("bridge clients lock")
-                .get(session_id)
-                .cloned()
+        let senders: Vec<mpsc::UnboundedSender<OutboundCaptureRequest>> = {
+            let mut guard = self.clients.lock().expect("bridge clients lock");
+            if let Some(list) = guard.get_mut(session_id) {
+                list.retain(|(_, sender)| !sender.is_closed());
+                let active: Vec<_> = list.iter().rev().map(|(_, s)| s.clone()).collect();
+                if list.is_empty() {
+                    guard.remove(session_id);
+                }
+                active
+            } else {
+                Vec::new()
+            }
+        };
+        if senders.is_empty() {
+            return Err(format!(
+                "No live Studio client attached to session \"{session_id}\"."
+            ));
         }
-        .ok_or_else(|| format!("No live Studio client attached to session \"{session_id}\"."))?;
 
         let req_id = format!("cap-{}", self.next_req.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
@@ -549,13 +582,18 @@ impl LiveStudioBridge {
             "requestId": req_id,
             "plan": plan,
         });
-        if sender
-            .send(OutboundCaptureRequest {
-                request_id: req_id.clone(),
-                payload_json: payload.to_string(),
-            })
-            .is_err()
-        {
+        let outbound = OutboundCaptureRequest {
+            request_id: req_id.clone(),
+            payload_json: payload.to_string(),
+        };
+        let mut dispatched = false;
+        for sender in senders {
+            if sender.send(outbound.clone()).is_ok() {
+                dispatched = true;
+                break;
+            }
+        }
+        if !dispatched {
             self.pending.lock().expect("bridge pending lock").remove(&req_id);
             return Err("Live Studio WebSocket disconnected before capture.".to_string());
         }
@@ -635,4 +673,51 @@ pub fn enforce_locks(patch: &DesignerPatch, locked: &[String]) -> (DesignerPatch
 /// Helper to create a shared [`LiveStudioBridge`].
 pub fn shared_live_bridge() -> Arc<LiveStudioBridge> {
     Arc::new(LiveStudioBridge::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn live_studio_bridge_preserves_other_tab_when_first_detaches() {
+        let bridge = LiveStudioBridge::new();
+        let _rx1 = bridge.attach_client("s1", "tab-1");
+        let mut rx2 = bridge.attach_client("s1", "tab-2");
+        assert!(bridge.has_live_client("s1"));
+
+        // Detaching tab-1 must NOT sever live captures for tab-2.
+        bridge.detach_client("s1", "tab-1");
+        assert!(bridge.has_live_client("s1"));
+
+        let bridge_arc = Arc::new(bridge);
+        let b2 = bridge_arc.clone();
+        let handle = tokio::spawn(async move {
+            let req = rx2.recv().await.expect("tab-2 receives capture request");
+            b2.resolve(
+                &req.request_id,
+                Ok(vec![CapturedFrame {
+                    label: "ok".to_string(),
+                    png_bytes: vec![1, 2, 3],
+                }]),
+            );
+        });
+
+        let frames = bridge_arc
+            .request_frames(
+                "s1",
+                &CapturePlan::Single {
+                    at_secs: None,
+                    preview_patch: None,
+                },
+            )
+            .await
+            .expect("capture succeeds via tab-2");
+        handle.await.expect("task joins");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].label, "ok");
+
+        bridge_arc.detach_client("s1", "tab-2");
+        assert!(!bridge_arc.has_live_client("s1"));
+    }
 }

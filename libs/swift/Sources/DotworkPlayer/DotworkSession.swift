@@ -82,15 +82,24 @@ public final class DotworkSession: @unchecked Sendable {
         guard let created else {
             throw DotworkError.invalidBundle(Self.lastErrorMessage())
         }
-        self.handle = created
+        var ownsHandle = true
+        defer {
+            if ownsHandle {
+                dotwork_player_destroy(created)
+            }
+        }
 
         let ifaceStr = try Self.takeString(dotwork_player_interface_json(created))
-        self.interface = try JSONDecoder().decode(DotworkInterface.self, from: Data(ifaceStr.utf8))
+        let decodedInterface = try JSONDecoder().decode(DotworkInterface.self, from: Data(ifaceStr.utf8))
 
         struct MediaEnvelope: Codable { let assets: [DotworkMediaAsset] }
         let mediaStr = try Self.takeString(dotwork_player_media_json(created))
         let envelope = try JSONDecoder().decode(MediaEnvelope.self, from: Data(mediaStr.utf8))
+
+        self.handle = created
+        self.interface = decodedInterface
         self.media = envelope.assets
+        ownsHandle = false
     }
 
     /// Convenience initializer from a loaded JSON or ZIP `DotworkBundle`.
