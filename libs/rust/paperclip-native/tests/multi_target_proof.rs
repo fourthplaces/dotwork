@@ -182,3 +182,101 @@ public component Card {
         "expected pc.reserved_target_prop for `modifier` on target compose, got: {compose_diags:#?}"
     );
 }
+
+#[test]
+fn pc_swift_and_pc_compose_cli_binaries_work_end_to_end() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let pc_file = manifest_dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("libs/ui/src/studio-ui.dotproj/pc/typed-showcase.pc");
+
+    let tmp_dir = std::env::temp_dir().join("paperclip_native_cli_test");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1. pc-swift: --out + --check
+    let swift_out = tmp_dir.join("TypedShowcase.swift");
+    let run_swift = Command::new(env!("CARGO_BIN_EXE_pc-swift"))
+        .args(["--out", swift_out.to_str().unwrap(), pc_file.to_str().unwrap()])
+        .output()
+        .expect("run pc-swift");
+    assert!(
+        run_swift.status.success(),
+        "pc-swift failed: {}",
+        String::from_utf8_lossy(&run_swift.stderr)
+    );
+    let swift_src = std::fs::read_to_string(&swift_out).unwrap();
+    assert!(swift_src.contains("public enum Layout: Equatable, Sendable"));
+    assert!(swift_src.contains("public struct SmartCard<Content: View>: View"));
+
+    let check_swift_ok = Command::new(env!("CARGO_BIN_EXE_pc-swift"))
+        .args([
+            "--check",
+            swift_out.to_str().unwrap(),
+            pc_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run pc-swift --check");
+    assert!(
+        check_swift_ok.status.success(),
+        "pc-swift --check should succeed on freshly generated file: {}",
+        String::from_utf8_lossy(&check_swift_ok.stderr)
+    );
+
+    // 2. pc-compose: --package + --out + --check + stale detection
+    let kt_out = tmp_dir.join("TypedShowcase.kt");
+    let run_compose = Command::new(env!("CARGO_BIN_EXE_pc-compose"))
+        .args([
+            "--package",
+            "com.dotwork.showcase",
+            "--out",
+            kt_out.to_str().unwrap(),
+            pc_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run pc-compose");
+    assert!(
+        run_compose.status.success(),
+        "pc-compose failed: {}",
+        String::from_utf8_lossy(&run_compose.stderr)
+    );
+    let kt_src = std::fs::read_to_string(&kt_out).unwrap();
+    assert!(kt_src.contains("package com.dotwork.showcase\n"));
+    assert!(kt_src.contains("sealed interface Layout"));
+
+    // Mutate file and verify --check catches drift cleanly
+    std::fs::write(&kt_out, "// stale\n").unwrap();
+    let check_compose_stale = Command::new(env!("CARGO_BIN_EXE_pc-compose"))
+        .args([
+            "--package",
+            "com.dotwork.showcase",
+            "--check",
+            kt_out.to_str().unwrap(),
+            pc_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run pc-compose --check on stale file");
+    assert!(!check_compose_stale.status.success());
+    assert!(String::from_utf8_lossy(&check_compose_stale.stderr).contains("out of date"));
+
+    // 3. Validation gate catches reserved target prop errors cleanly
+    let bad_pc = tmp_dir.join("bad_swift.pc");
+    std::fs::write(
+        &bad_pc,
+        "target swiftui\npublic component BadCard {\n  prop body: string = \"oops\"\n  render VStack root { Text { text body } }\n}\n",
+    )
+    .unwrap();
+    let run_bad = Command::new(env!("CARGO_BIN_EXE_pc-swift"))
+        .arg(bad_pc.to_str().unwrap())
+        .output()
+        .expect("run pc-swift on invalid file");
+    assert!(!run_bad.status.success());
+    assert!(String::from_utf8_lossy(&run_bad.stderr).contains("pc.reserved_target_prop"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

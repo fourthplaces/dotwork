@@ -50,6 +50,15 @@ pub fn compile_swiftui(graph: &PcGraph) -> Result<SwiftUiOutput, String> {
     ctx.compile()
 }
 
+struct StyleModifierTarget<'a> {
+    file: &'a str,
+    comp: &'a ComponentDecl,
+    el: &'a ElementNode,
+    base_decls: &'a BTreeMap<String, Expr>,
+    indent: usize,
+    prop_types: &'a BTreeMap<String, (Option<TypeExpr>, String)>,
+}
+
 struct SwiftCtx<'a> {
     graph: &'a PcGraph,
     /// Map `(file, token_name)` -> Swift qualified reference (e.g. `ThemeTokens.space04`).
@@ -266,7 +275,7 @@ impl<'a> SwiftCtx<'a> {
                             en.clone()
                         }
                     } else {
-                        let base = self.swift_type_for_expr(file, &f.ty);
+                        let base = self.swift_type_for_expr(&f.ty);
                         if f.optional && !base.ends_with('?') {
                             format!("{base}?")
                         } else {
@@ -322,17 +331,17 @@ impl<'a> SwiftCtx<'a> {
                     out.push_str("        }\n    }\n");
 
                     // Computed accessors for shared fields present with the same type on ALL arms (e.g. `gap: CGFloat`)!
-                    if let Some((_, _, first_file, first_fields)) = arm_payloads.first() {
+                    if let Some((_, _, _, first_fields)) = arm_payloads.first() {
                         for f in first_fields {
                             if f.name == du.discriminator {
                                 continue;
                             }
-                            let fty = self.swift_type_for_expr(first_file, &f.ty);
-                            let all_have = arm_payloads.iter().all(|(_, _, af, afields)| {
+                            let fty = self.swift_type_for_expr(&f.ty);
+                            let all_have = arm_payloads.iter().all(|(_, _, _, afields)| {
                                 afields.iter().any(|cand| {
                                     cand.name == f.name
                                         && cand.optional == f.optional
-                                        && self.swift_type_for_expr(af, &cand.ty) == fty
+                                        && self.swift_type_for_expr(&cand.ty) == fty
                                 })
                             });
                             if all_have {
@@ -375,7 +384,7 @@ impl<'a> SwiftCtx<'a> {
                 } else {
                     out.push_str(&format!(
                         "{vis}typealias {name} = {}\n\n",
-                        self.swift_type_for_expr(file, &td.ty)
+                        self.swift_type_for_expr(&td.ty)
                     ));
                 }
             }
@@ -383,7 +392,7 @@ impl<'a> SwiftCtx<'a> {
             _ => {
                 out.push_str(&format!(
                     "{vis}typealias {name} = {}\n\n",
-                    self.swift_type_for_expr(file, &td.ty)
+                    self.swift_type_for_expr(&td.ty)
                 ));
             }
         }
@@ -412,7 +421,7 @@ impl<'a> SwiftCtx<'a> {
         for (_, p) in comp.all_props() {
             let pname = escape_swift_ident(&p.name);
             let base_ty = match &p.type_expr {
-                Some(te) => self.swift_type_for_expr(file, te),
+                Some(te) => self.swift_type_for_expr(te),
                 None => infer_swift_type_from_default(p.default.as_ref()),
             };
             let full_ty = if p.optional && !base_ty.ends_with('?') {
@@ -687,20 +696,29 @@ impl<'a> SwiftCtx<'a> {
         out.push_str(&format!("{pad}}}"));
 
         // Emit core SwiftUI modifiers from base styles + optional border variant
-        self.emit_style_modifiers(file, comp, el, &base_decls, indent, prop_types, out);
+        self.emit_style_modifiers(
+            StyleModifierTarget {
+                file,
+                comp,
+                el,
+                base_decls: &base_decls,
+                indent,
+                prop_types,
+            },
+            out,
+        );
         out.push('\n');
     }
 
-    fn emit_style_modifiers(
-        &self,
-        file: &str,
-        comp: &ComponentDecl,
-        el: &ElementNode,
-        base_decls: &BTreeMap<String, Expr>,
-        indent: usize,
-        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
-        out: &mut String,
-    ) {
+    fn emit_style_modifiers(&self, target: StyleModifierTarget<'_>, out: &mut String) {
+        let StyleModifierTarget {
+            file,
+            comp,
+            el,
+            base_decls,
+            indent,
+            prop_types,
+        } = target;
         let pad = "    ".repeat(indent);
 
         if let Some(p) = base_decls.get("padding") {
@@ -934,26 +952,26 @@ impl<'a> SwiftCtx<'a> {
         false
     }
 
-    fn swift_type_for_expr(&self, file: &str, ty: &TypeExpr) -> String {
+    fn swift_type_for_expr(&self, ty: &TypeExpr) -> String {
         match ty {
             TypeExpr::Primitive { primitive } => swift_primitive_type(*primitive).to_string(),
             TypeExpr::Named { path } => {
                 sanitize_swift_type_name(path.segments.last().map(String::as_str).unwrap_or("Any"))
             }
             TypeExpr::Optional { inner } => {
-                let inner_s = self.swift_type_for_expr(file, inner);
+                let inner_s = self.swift_type_for_expr(inner);
                 if inner_s.ends_with('?') {
                     inner_s
                 } else {
                     format!("{inner_s}?")
                 }
             }
-            TypeExpr::Array { element } => format!("[{}]", self.swift_type_for_expr(file, element)),
+            TypeExpr::Array { element } => format!("[{}]", self.swift_type_for_expr(element)),
             TypeExpr::Tuple { elements } => format!(
                 "({})",
                 elements
                     .iter()
-                    .map(|e| self.swift_type_for_expr(file, e))
+                    .map(|e| self.swift_type_for_expr(e))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
