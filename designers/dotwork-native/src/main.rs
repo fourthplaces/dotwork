@@ -188,6 +188,8 @@ fn file_path(url: &str) -> Option<std::path::PathBuf> {
 }
 
 thread_local! {
+    /// Each canvas in the sidebar and whether it had stations, as of the last sync.
+    static SIDEBAR_SHAPE: RefCell<Vec<(u64, bool)>> = const { RefCell::new(Vec::new()) };
     static PROJECT: RefCell<Option<WeakEntity<Project>>> = const { RefCell::new(None) };
 }
 
@@ -328,8 +330,31 @@ impl Project {
                 }),
             )
         });
-        // The project's name heads the sidebar; the window has no other title.
-        sidebar.update(&[sidebar_group("canvases", self.name.clone()).children(boards)]);
+        let items = [sidebar_group("canvases", self.name.clone()).children(boards)];
+        // Workaround, NativeGPUI 63a384c: when a row gains its first children (or loses its last),
+        // the sidebar inserts them without reloading the row itself, so AppKit keeps its old
+        // layout and the disclosure arrow lands on the icon. Only an update from empty reloads
+        // everything, so a canvas gaining or losing stations empties the sidebar first, keeping
+        // which canvases were open. Remove once the sidebar reloads a row whose children change.
+        let shape: Vec<(u64, bool)> = self.boards.iter().enumerate().map(|(i, b)| {
+            let look = if Some(i) == self.selected { &self.look } else { &b.look };
+            (b.id, !look.stations.is_empty())
+        }).collect();
+        let changed = SIDEBAR_SHAPE.with_borrow(|old| {
+            shape.iter().any(|(id, has)| old.iter().any(|(o, had)| o == id && had != has))
+        });
+        if changed {
+            let open: Vec<u64> = self.boards.iter().map(|b| b.id).filter(|&id| sidebar.is_expanded(&Row::Canvas(id).id())).collect();
+            sidebar.update(&[]);
+            // The project's name heads the sidebar; the window has no other title.
+            sidebar.update(&items);
+            for id in open {
+                sidebar.set_expanded(&Row::Canvas(id).id(), true);
+            }
+        } else {
+            sidebar.update(&items);
+        }
+        SIDEBAR_SHAPE.set(shape);
         match self.selected.map(|i| self.boards[i].id) {
             Some(id) => {
                 // The canvas being worked on shows its stations; others stay as they were left.
