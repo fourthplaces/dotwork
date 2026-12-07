@@ -14,6 +14,7 @@ mod new_canvas;
 mod pad;
 mod plane;
 mod recent;
+mod settings;
 mod stage;
 mod timeline;
 mod transition;
@@ -28,7 +29,7 @@ use gpui::{
     App, AnyElement, Bounds, Context, KeyBinding, Render, SharedString, WeakEntity, Window, WindowBounds,
     WindowOptions, actions, div, point, prelude::*, px, size,
 };
-use native_gpui::sidebar::{NativeSidebar, SidebarMetrics, SidebarOptions, sidebar_group, sidebar_item};
+use native_gpui::sidebar::{NativeSidebar, SidebarOptions, sidebar_group, sidebar_item};
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{
     ButtonBezel, ControlSize, MenuCommand, MenuEntry, MenuSection, ToolbarItem, ToolbarSegment, ToolbarStyle,
@@ -47,7 +48,7 @@ actions!(
     [
         ToggleInspector, ToggleTimeline, TogglePlayback, ShowStyle, ShowMotion, ShowAssist, NextStation, ZoomIn, ZoomOut, ActualSize,
         ZoomToFit, NewCanvas, Open, ClearRecent, DuplicateCanvas, DeleteCanvas, LoadProject, AddComment,
-        ExploreVariations, ExportMovie, ExportGif, ExportImage, ExportWebPage, ExportBundle
+        ExploreVariations, ExportMovie, ExportGif, ExportImage, ExportWebPage, ExportBundle, ShowSettings
     ]
 );
 
@@ -884,7 +885,8 @@ impl Render for Project {
         self.sync_toolbar(window, cx);
         let canvases = !self.boards.is_empty();
         MENU.set(MenuState { inspector: self.inspector, timeline: self.shelf, selection: self.selected.is_some(), playing: self.playing, canvases });
-        let metrics = cx.try_global::<SidebarMetrics>().copied().unwrap_or_default();
+        // This window's own sidebar: the global holds whichever sidebar laid out last, Settings' included.
+        let metrics = self.sidebar.as_ref().map(|s| s.metrics()).unwrap_or_default();
         let this = cx.entity().downgrade();
 
         let right = px(self.inspector_px());
@@ -1018,15 +1020,20 @@ fn main() {
             KeyBinding::new("cmd-o", Open, None),
             KeyBinding::new("cmd-d", DuplicateCanvas, None),
             KeyBinding::new("backspace", DeleteCanvas, None),
+            KeyBinding::new("cmd-,", ShowSettings, None),
         ]);
         cx.on_action(|_: &NewCanvas, cx| {
             // With no window, a new one is the place to make a canvas.
-            if cx.windows().is_empty() {
-                open_window(cx);
-            } else if let Some(window) = cx.active_window() {
-                window.update(cx, |_, window, cx| with_project_in(window, cx, |p, window, cx| p.new_canvas_sheet(window, cx))).ok();
+            // The sheet goes on the project window, even when Settings is in front.
+            match cx.windows().into_iter().find_map(|w| w.downcast::<Project>()) {
+                Some(window) => {
+                    window.update(cx, |_, window, cx| with_project_in(window, cx, |p, window, cx| p.new_canvas_sheet(window, cx))).ok();
+                }
+                None => open_window(cx),
             }
         });
+        cx.on_action(|_: &ShowSettings, cx| settings::open(cx));
+        extend_menu(MenuSection::App, [MenuCommand::new("Settings…", ShowSettings).key("cmd-,")]);
         cx.on_action(|_: &Open, cx| {
             ensure_window(cx);
             with_project(cx, |p, cx| p.open_dialog(cx))
@@ -1196,7 +1203,7 @@ fn open_window(cx: &mut App) {
                 tab: 0,
                 inspector: true,
                 playing: true,
-                cap: 0,
+                cap: settings::frame_rate(),
                 station: 0,
                 transition: Default::default(),
                 drivers: Vec::new(),

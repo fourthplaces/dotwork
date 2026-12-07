@@ -90,9 +90,11 @@ impl Project {
                     popup.addItemWithTitle(&NSString::from_str(frame.0));
                 }
                 popup.addItemWithTitle(&NSString::from_str("Custom"));
+                let start = crate::settings::new_canvas_frame();
+                popup.selectItemAtIndex(start as isize);
                 content.addSubview(&popup);
 
-                let (_, _, w, h) = FRAMES[0];
+                let (_, _, w, h) = FRAMES[start];
                 content.addSubview(&label(mtm, "Width:", rect(20., HEIGHT - 112., 64., 18.), NSTextAlignment::Right));
                 let width = number_field(mtm, w, rect(90., HEIGHT - 114., 64., 22.));
                 content.addSubview(&width);
