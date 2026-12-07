@@ -636,7 +636,7 @@ impl Project {
                             .text_size(px(10.))
                             .font_weight(gpui::FontWeight::BOLD)
                             .bg(system_color(if showing { SystemColor::ControlAccent } else { SystemColor::TertiarySystemFill }))
-                            .text_color(if showing { gpui::white().into() } else { system_color(SystemColor::SecondaryLabel) })
+                            .text_color(if showing { gpui::white() } else { system_color(SystemColor::SecondaryLabel) })
                             .child(letter),
                     )
                     .child(
