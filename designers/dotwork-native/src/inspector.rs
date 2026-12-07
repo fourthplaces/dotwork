@@ -51,7 +51,6 @@ impl Project {
             .right_0()
             .bottom_0()
             .w(px(width))
-            .pt(top)
             .flex()
             .flex_col()
             .border_l_1()
@@ -88,7 +87,9 @@ impl Project {
                 body
             }
         };
-        column = column.child(div().id("inspector-scroll").flex_1().overflow_y_scroll().pb(px(24.)).children(body));
+        // The scroll area runs the full height and pads its content instead, so rows scroll up under
+        // the toolbar the way the canvas sits under it, rather than stopping at its edge.
+        column = column.child(div().id("inspector-scroll").flex_1().overflow_y_scroll().pt(top).pb(px(24.)).children(body));
         if self.tab == 2 && self.stage.is_some() {
             column = column.child(self.ask_field(cx));
         }
