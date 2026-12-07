@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::model::{DialKind, format_number, hex, hex_of, normalize_hex, parse_number};
 use crate::assist::Sender;
+use crate::anim;
 use crate::{FEELS, FRAMES, Project};
 
 pub const MIN_WIDTH: f32 = 280.;
@@ -809,10 +810,10 @@ fn number_row(
 }
 
 /// What a scrub drags: the field's key.
-struct Scrub(String);
+pub(crate) struct Scrub(pub String);
 
 /// GPUI draws a view under the pointer while dragging; a scrub has none.
-struct NoGhost;
+pub(crate) struct NoGhost;
 
 impl gpui::Render for NoGhost {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -820,10 +821,40 @@ impl gpui::Render for NoGhost {
     }
 }
 
+/// Where the pointer has the field while it's dragged: the fill follows the pointer itself, the
+/// value snaps to the step, and past an end the field stretches toward the pointer.
+#[derive(Clone, Copy, Default)]
+struct Pull {
+    frac: f32,
+    /// Stretch past the trailing end (positive) or the leading end (negative), in points.
+    band: f32,
+}
+
 thread_local! {
     /// The field being scrubbed, while a drag is live (`DRAGGING`, read once per inspector frame).
     static SCRUBBING: RefCell<Option<String>> = const { RefCell::new(None) };
     static DRAGGING: Cell<bool> = const { Cell::new(false) };
+    static PULL: Cell<Pull> = Cell::new(Pull::default());
+    /// The field under the pointer.
+    static HOVER: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Each field's bounds as last painted, for where a click lands.
+    static BOUNDS: RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>> = RefCell::new(Default::default());
+    /// Where each field's name and number were painted, left and right in window points, so the
+    /// handle can fade where it crosses them.
+    static TEXT: RefCell<std::collections::HashMap<String, [(f32, f32); 2]>> = RefCell::new(Default::default());
+}
+
+/// A canvas filling its parent that records the parent's left and right edges as `TEXT[key][slot]`.
+fn text_edges(key: &str, slot: usize) -> impl IntoElement {
+    let key = key.to_owned();
+    gpui::canvas(
+        move |b, _, _| {
+            TEXT.with_borrow_mut(|m| m.entry(key).or_default()[slot] = (f32::from(b.origin.x), f32::from(b.origin.x + b.size.width)))
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// Sits a borderless field's text on the middle of the ask box.
@@ -831,11 +862,41 @@ const ASK_NUDGE: f32 = 3.;
 
 /// Step dots show only for a slider with few positions; more read as a dotted line.
 const MAX_DOTS: usize = 20;
+/// A click on a slider with no more steps than this lands on the nearest step.
+const CLICK_STEPS: usize = 10;
+/// A click this close to a tenth of the range lands on it.
+const MAGNET: f64 = 1. / 32.;
+/// Past an end, the pointer travels this far before the field starts to stretch...
+const BAND_DEAD: f32 = 32.;
+/// ...and it stretches at most this much.
+const BAND_MAX: f32 = 6.;
 
-/// A number field that turns into a slider while dragged: filled to the value, a handle at its
-/// end, and a dot at each step when there are only a few. The value follows the pointer across
-/// the field's width, snapped to the step. A click without a drag (GPUI waits 2 pt before
-/// calling it one) types into it instead.
+/// Where a click at `t` (0-1 across the field) puts the value: the nearest step when there are
+/// few, else a tenth of the range when it's close to one, else where it landed.
+fn click_value(t: f64, (min, max): (f64, f64), step: Option<f64>) -> f64 {
+    let steps = step.filter(|s| *s > 0.).map(|s| ((max - min) / s).round() as usize);
+    let mut t = t;
+    if !steps.is_some_and(|n| n <= CLICK_STEPS) {
+        let tenth = (t * 10.).round() / 10.;
+        if (t - tenth).abs() <= MAGNET {
+            t = tenth;
+        }
+    }
+    snap(min + t * (max - min), (min, max), step)
+}
+
+fn snap(v: f64, (min, max): (f64, f64), step: Option<f64>) -> f64 {
+    match step.filter(|s| *s > 0.) {
+        Some(step) => (min + ((v - min) / step).round() * step).clamp(min, max),
+        None => v.clamp(min, max),
+    }
+}
+
+/// A number field that's also a slider, after DialKit's. The fill shows the value; hovering
+/// shows a handle at its end and a dot at each step when there are few. Dragging anywhere sets
+/// the value from the pointer (the fill follows the pointer, the value snaps to the step), and
+/// pulling past an end stretches the field a little, springing back on release. A click on the
+/// track jumps there with a spring; a click on the number types into it.
 #[allow(clippy::too_many_arguments)]
 fn scrub_field(
     key: &str,
@@ -851,23 +912,71 @@ fn scrub_field(
     ORDER.with_borrow_mut(|o| o.push(edit_key.clone()));
     let editing = EDITING.with_borrow(|e| e.as_deref() == Some(edit_key.as_str()));
     let scrubbing = DRAGGING.get() && SCRUBBING.with_borrow(|s| s.as_deref() == Some(key));
+    let hovered = HOVER.with_borrow(|h| h.as_deref() == Some(key));
+    let active = scrubbing || hovered;
     let (min, max) = range;
-    let frac = if max > min { ((value - min) / (max - min)).clamp(0., 1.) as f32 } else { 0. };
+    let target = if max > min { ((value - min) / (max - min)).clamp(0., 1.) as f32 } else { 0. };
 
-    let fill = if scrubbing { SystemColor::SecondarySystemFill } else { SystemColor::TertiarySystemFill };
+    // While dragged the fill is the pointer's; otherwise it springs to the value, as a click's
+    // jump does (DialKit's stiffness 300, damping 25, mass 0.8).
+    let fill_key = format!("fill-{key}");
+    let band_key = format!("band-{key}");
+    let pull = PULL.get();
+    let (frac, band) = if scrubbing {
+        anim::jump(&fill_key, pull.frac);
+        anim::jump(&band_key, pull.band);
+        (pull.frac, pull.band)
+    } else {
+        (
+            anim::animate(&fill_key, target, anim::Motion::physics(300., 25., 0.8)),
+            anim::animate(&band_key, 0., anim::Motion::spring(0.35, 0.15)),
+        )
+    };
+
+    // The handle: hidden and narrow at rest, half there on hover, nearly solid while dragging,
+    // and faint and short where it would cross the name or the number.
+    let bounds = BOUNDS.with_borrow(|b| b.get(key).copied());
+    let width = bounds.map_or(240., |b| f32::from(b.size.width));
+    // The handle sits 7 pt inside the fill's end, never closer than 4 pt to the leading edge.
+    let handle_x = (frac * width - 7.).max(4.);
+    let dodging = match (bounds, TEXT.with_borrow(|m| m.get(key).copied())) {
+        (Some(b), Some(text)) => {
+            let x = f32::from(b.origin.x) + handle_x + 1.5;
+            text.iter().any(|&(l, r)| x > l - 6. && x < r + 6.)
+        }
+        _ => false,
+    };
+    let opacity = anim::animate(
+        &format!("handle-o-{key}"),
+        if scrubbing { if dodging { 0.1 } else { 0.9 } } else if hovered { if dodging { 0.1 } else { 0.5 } } else { 0. },
+        anim::Motion::ease(0.15, [0.25, 0.1, 0.25, 1.]),
+    );
+    let scale_x = anim::animate(&format!("handle-x-{key}"), if active { 1. } else { 0.25 }, anim::Motion::spring(0.25, 0.15));
+    let scale_y = anim::animate(&format!("handle-y-{key}"), if active && dodging { 0.75 } else { 1. }, anim::Motion::spring(0.2, 0.1));
+
+    let fill = if active { SystemColor::SystemFill } else { SystemColor::SecondarySystemFill };
     let mut field = div()
         .id(SharedString::from(format!("scrub-{key}")))
         .relative()
-        .w_full()
+        // Pulled past an end, the field grows toward the pointer.
+        .ml(px(-band.min(0.).abs()))
+        .mr(px(-band.max(0.)))
         .h(px(24.))
         .px(px(6.))
         .flex()
         .items_center()
         .gap(px(5.))
         .rounded(px(5.))
-        .bg(system_color(fill));
+        .overflow_hidden()
+        .bg(system_color(SystemColor::TertiarySystemFill))
+        .child({
+            let key = key.to_owned();
+            gpui::canvas(move |b, _, _| BOUNDS.with_borrow_mut(|m| { m.insert(key, b); }), |_, _, _, _| {})
+                .absolute()
+                .size_full()
+        });
 
-    if scrubbing {
+    if active {
         // A dot at each step between the ends, along the bottom edge, when there are few.
         let steps = step.filter(|s| *s > 0.).map_or(0, |s| ((max - min) / s).round() as usize);
         if (2..=MAX_DOTS).contains(&steps) {
@@ -884,31 +993,37 @@ fn scrub_field(
                 );
             }
         }
-        // The value as a fill from the leading edge, the handle at its end.
-        field = field.child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(gpui::relative(frac))
-                .rounded_l(px(5.))
-                .when(frac > 0.98, |d| d.rounded_r(px(5.)))
-                .bg(system_color(SystemColor::SystemFill))
-                .flex()
-                .justify_end()
-                .items_center()
-                .child(div().flex_none().w(px(2.)).h(px(16.)).mr(px(-1.)).rounded(px(1.)).bg(gpui::white()).shadow_sm()),
-        );
     }
+    // The value as a fill from the leading edge.
+    field = field.child(div().absolute().left_0().top_0().bottom_0().w(gpui::relative(frac)).bg(system_color(fill)));
+    field = field.child(
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(handle_x + 1.5 - 1.5 * scale_x))
+            .w(px(3. * scale_x))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .h(px(16. * scale_y))
+                    .rounded_full()
+                    .bg(system_color(SystemColor::Label))
+                    .opacity(opacity),
+            ),
+    );
 
     field = field.child(
         div()
+            .relative()
             .flex_shrink(1.)
             .min_w_0()
             .truncate()
             .text_size(px(13.))
             .text_color(system_color(SystemColor::SecondaryLabel))
+            .child(text_edges(key, 0))
             .child(label.to_owned()),
     );
 
@@ -942,18 +1057,49 @@ fn scrub_field(
     }
 
     let owner = key.to_owned();
+    let hover_key = key.to_owned();
+    let click_key = key.to_owned();
+    let on_slide = Rc::new(on_slide);
+    let click_slide = on_slide.clone();
     field
         .child(
+            // The number: a click here types, everywhere else on the field it sets.
             div()
+                .id(SharedString::from(format!("number-{key}")))
+                .relative()
                 .flex_1()
                 .min_w(px(40.))
-                .text_right()
-                .text_size(px(13.))
-                .text_color(system_color(SystemColor::Label))
-                .child(shown.to_owned()),
+                .flex()
+                .justify_end()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("number-text-{key}")))
+                        .text_size(px(13.))
+                        .relative()
+                        .text_color(system_color(SystemColor::Label))
+                        .cursor(gpui::CursorStyle::IBeam)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            set_editing(Some(edit_key.clone()), cx);
+                        })
+                        .child(text_edges(key, 1))
+                        .child(shown.to_owned()),
+                ),
         )
         .cursor(gpui::CursorStyle::ResizeLeftRight)
-        .on_click(move |_, _, cx| set_editing(Some(edit_key.clone()), cx))
+        .on_hover(move |over, window, _| {
+            HOVER.with_borrow_mut(|h| match (*over, h.as_deref() == Some(hover_key.as_str())) {
+                (true, _) => *h = Some(hover_key.clone()),
+                (false, true) => *h = None,
+                _ => {}
+            });
+            window.refresh();
+        })
+        .on_click(move |e, _, cx| {
+            let Some(b) = BOUNDS.with_borrow(|m| m.get(&click_key).copied()) else { return };
+            let t = ((e.position().x - b.origin.x) / b.size.width).clamp(0., 1.) as f64;
+            click_slide(click_value(t, (min, max), step), cx);
+        })
         .on_drag(Scrub(key.to_owned()), |scrub, _, _, cx| {
             SCRUBBING.with_borrow_mut(|s| *s = Some(scrub.0.clone()));
             cx.new(|_| NoGhost)
@@ -966,13 +1112,17 @@ fn scrub_field(
             if cx.active_drag_cursor_style() != Some(gpui::CursorStyle::ResizeLeftRight) {
                 cx.set_active_drag_cursor_style(gpui::CursorStyle::ResizeLeftRight, window);
             }
-            let b = e.bounds;
-            let t = ((e.event.position.x - b.origin.x) / b.size.width).clamp(0., 1.) as f64;
-            let mut v = min + t * (max - min);
-            if let Some(step) = step.filter(|s| *s > 0.) {
-                v = (min + ((v - min) / step).round() * step).clamp(min, max);
-            }
-            on_slide(v, cx);
+            // The bounds GPUI reports are the stretched field's; measure from the painted ones.
+            let b = BOUNDS.with_borrow(|m| m.get(&owner).copied()).unwrap_or(e.bounds);
+            let (left, right) = (f32::from(b.origin.x), f32::from(b.origin.x + b.size.width));
+            let x = f32::from(e.event.position.x);
+            let over = if x > right { x - right } else if x < left { x - left } else { 0. };
+            let stretch = (over.abs() - BAND_DEAD).max(0.);
+            let band = BAND_MAX * (stretch / 200.).min(1.).sqrt() * over.signum();
+            let frac = ((x - left) / (right - left)).clamp(0., 1.);
+            PULL.set(Pull { frac, band });
+            on_slide(snap(min + frac as f64 * (max - min), (min, max), step), cx);
+            window.refresh();
         })
         .into_any_element()
 }

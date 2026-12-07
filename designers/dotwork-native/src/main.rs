@@ -2,6 +2,7 @@
 //! toolbar, a sidebar of stations and layers, an edge-to-edge live canvas, a tabbed inspector
 //! (Style, Motion, Assist) and a glass playback bar. The canvas is a Dotwork look drawn natively.
 
+mod anim;
 mod assist;
 mod canvas;
 mod frame_clock;
@@ -939,6 +940,10 @@ impl Render for Project {
                     )),
             );
 
+        // A control still springing or fading draws again next frame.
+        if anim::take_moving() {
+            window.request_animation_frame();
+        }
         native_root(
             div()
                 .relative()
