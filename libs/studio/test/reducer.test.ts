@@ -895,11 +895,11 @@ describe('Dotwork domains & reducers', () => {
     const fitted = machine.getState().canvas.transform;
     assert.equal(machine.getState().canvas.pendingFit, null);
     assert.ok(fitted.z < 0.2 && fitted.z > 0.1, `expected wide showcase zoom ~0.169, got ${fitted.z}`);
-    // Verify union left/right edges sit comfortably between left (268) and right (1440-320=1120) sidebars!
+    // Verify union left/right edges sit comfortably between equal left (304) and right (1440-304=1136) sidebars!
     const leftScreen = 60 * fitted.z + fitted.x;
     const rightScreen = 4600 * fitted.z + fitted.x;
-    assert.ok(leftScreen >= 268, `left edge ${leftScreen} should clear left sidebar`);
-    assert.ok(rightScreen <= 1120, `right edge ${rightScreen} should clear right sidebar`);
+    assert.ok(leftScreen >= 304, `left edge ${leftScreen} should clear left sidebar`);
+    assert.ok(rightScreen <= 1136, `right edge ${rightScreen} should clear right sidebar`);
 
     // User pans manually; subsequent live edit rects must NOT yank the camera back
     machine.dispatch({
@@ -913,7 +913,7 @@ describe('Dotwork domains & reducers', () => {
     machine.dispatch({ type: 'stage/rectsCaptured', rects: wideRects });
     assert.deepEqual(machine.getState().canvas.transform, panned);
 
-    // Switching to a smaller file re-arms auto-fit and centers it at 100% zoom!
+    // Switching to a smaller file re-arms auto-fit and centers it equidistantly at 720 (midpoint of 1440)!
     machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
     machine.dispatch({
       type: 'stage/rectsCaptured',
@@ -923,6 +923,41 @@ describe('Dotwork domains & reducers', () => {
     assert.equal(smallFit.z, 1);
     assert.equal(machine.getState().canvas.pendingFit, null);
     const smallCenterX = (40 + 160) * smallFit.z + smallFit.x;
-    assert.ok(Math.abs(smallCenterX - 694) <= 2, `expected centered around 694, got ${smallCenterX}`);
+    assert.ok(Math.abs(smallCenterX - 720) <= 2, `expected centered around 720, got ${smallCenterX}`);
+  });
+
+  it('defaults left & right sidebars to equal width and clamps ui/panelResized dynamically', () => {
+    const { machine } = makeTestMachine();
+    openLoadedProject(machine);
+    machine.dispatch({
+      type: 'ui/canvasResized',
+      size: { width: 1440, height: 900 },
+      viewportWidth: 1440,
+    });
+
+    assert.equal(machine.getState().workspace.leftPanelWidth, 280);
+    assert.equal(machine.getState().workspace.rightPanelWidth, 280);
+
+    // Resize left wider & right narrower
+    machine.dispatch({ type: 'ui/panelResized', side: 'left', width: 360 });
+    machine.dispatch({ type: 'ui/panelResized', side: 'right', width: 240 });
+    assert.equal(machine.getState().workspace.leftPanelWidth, 360);
+    assert.equal(machine.getState().workspace.rightPanelWidth, 240);
+
+    // Lower & upper clamps
+    machine.dispatch({ type: 'ui/panelResized', side: 'left', width: 80 });
+    assert.equal(machine.getState().workspace.leftPanelWidth, 220);
+    machine.dispatch({ type: 'ui/panelResized', side: 'right', width: 900 });
+    assert.equal(machine.getState().workspace.rightPanelWidth, 480);
+
+    // Centering a box uses live resized widths: leftInset = 220+24=244, rightInset = 480+24=504 -> midpoint = 590
+    machine.dispatch({
+      type: 'ui/canvasCenterBox',
+      box: { x: 0, y: 0, width: 200, height: 100 },
+      fitZoom: true,
+    });
+    const tf = machine.getState().canvas.transform;
+    const screenCenterX = 100 * tf.z + tf.x;
+    assert.ok(Math.abs(screenCenterX - 590) <= 2, `expected centered at 590, got ${screenCenterX}`);
   });
 });

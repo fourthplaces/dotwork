@@ -26,6 +26,8 @@ export type BaseStudioWorkspaceProps = {
   topBar?: React.ReactNode;
   bottomChrome?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   canvasMock?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  centerHud?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  hudLayer?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   inspectorPreview?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   mockHeader?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   mockHero?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
@@ -42,6 +44,8 @@ export type BaseStudioWorkspaceProps = {
 const _StudioWorkspace = React.forwardRef<HTMLElement, BaseStudioWorkspaceProps>(function _StudioWorkspace(props, ref) {
   const _bottomChromeTag = (props.bottomChrome?.as ?? "div") as React.ElementType;
   const _canvasMockTag = (props.canvasMock?.as ?? "div") as React.ElementType;
+  const _centerHudTag = (props.centerHud?.as ?? "div") as React.ElementType;
+  const _hudLayerTag = (props.hudLayer?.as ?? "div") as React.ElementType;
   const _inspectorPreviewTag = (props.inspectorPreview?.as ?? "div") as React.ElementType;
   const _mockHeaderTag = (props.mockHeader?.as ?? "div") as React.ElementType;
   const _mockHeroTag = (props.mockHero?.as ?? "div") as React.ElementType;
@@ -55,14 +59,18 @@ const _StudioWorkspace = React.forwardRef<HTMLElement, BaseStudioWorkspaceProps>
       <_stageLayerTag {..._omit(props.stageLayer as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_b9ec7734_0", props.stageLayer?.className].filter(Boolean).join(" ")}>
         {props.stage}
       </_stageLayerTag>
-      <_topChromeTag {..._omit(props.topChrome as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_8167d45c_0", props.topChrome?.className].filter(Boolean).join(" ")}>
-        {props.topBar}
-      </_topChromeTag>
-      {props.leftPanel}
-      {props.rightPanel}
-      <_bottomChromeTag {..._omit(props.bottomChrome as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_1fa06e3a_0", props.bottomChrome?.className].filter(Boolean).join(" ")}>
-        {props.bottomDock}
-      </_bottomChromeTag>
+      <_hudLayerTag {..._omit(props.hudLayer as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_87ff4e99_0", props.hudLayer?.className].filter(Boolean).join(" ")}>
+        {props.leftPanel}
+        <_centerHudTag {..._omit(props.centerHud as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_66603da3_0", props.centerHud?.className].filter(Boolean).join(" ")}>
+          <_topChromeTag {..._omit(props.topChrome as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_f23930e7_0", props.topChrome?.className].filter(Boolean).join(" ")}>
+            {props.topBar}
+          </_topChromeTag>
+          <_bottomChromeTag {..._omit(props.bottomChrome as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_460c5dab_0", props.bottomChrome?.className].filter(Boolean).join(" ")}>
+            {props.bottomDock}
+          </_bottomChromeTag>
+        </_centerHudTag>
+        {props.rightPanel}
+      </_hudLayerTag>
       {props.overlays}
     </_rootTag>
   );

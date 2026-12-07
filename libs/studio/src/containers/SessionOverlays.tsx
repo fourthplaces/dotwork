@@ -58,26 +58,23 @@ function peerInitials(name: string, kind: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
-export function SessionOverlays(props: {
-  sessionClient: DotworkSessionClient | null;
-  engineRegistry?: RenderEngineRegistry;
-  onRecordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
-  onPcRefactor?: (
-    op: Record<string, unknown>,
-    options?: { dryRun?: boolean },
-  ) => Promise<PcRefactorResult | null>;
-}) {
+/**
+ * Top navigation bar mounted inside `StudioWorkspace`'s `topBar` slot (`centerHud`),
+ * so it automatically stays equidistantly centered between the left and right sidebars
+ * as they open, close, or resize.
+ */
+export function StageTopBar(props: { engineRegistry?: RenderEngineRegistry }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
-  const staging = useDotwork((s) => s.session.staging);
-  const refactorSuggestions = useDotwork((s) => s.session.refactorSuggestions);
   const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
+  const scopeStack = useDotwork((s) => s.selection.scopeStack);
   const [diagOpen, setDiagOpen] = useState(false);
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
-  const { sessionClient, onRecordRecentEdit } = props;
+
+  if (previewMode) return null;
 
   const followedPeer = followingPeerId
     ? collaborators.find((p) => p.id === followingPeerId) ?? null
@@ -96,9 +93,10 @@ export function SessionOverlays(props: {
       ? `${errCount} err${warnCount > 0 ? ` · ${warnCount} warn` : ''}`
       : `${warnCount} warn`;
 
+  const activeDrillScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]! : null;
+
   return (
     <>
-      {!previewMode ? (
       <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
         {openPeerId ? (
           <div
@@ -369,52 +367,121 @@ export function SessionOverlays(props: {
           );
         })}
       </div>
+
+      {followedPeer ? (
+        <div
+          className="dw-follow-banner"
+          role="status"
+          data-testid="follow-mode-banner"
+          style={{ borderColor: peerAccentColor(followedPeer.id).stroke }}
+        >
+          <span
+            className="dw-follow-banner-ico"
+            style={{ color: peerAccentColor(followedPeer.id).stroke }}
+          >
+            {followedPeer.kind === 'agent' ? (
+              <BotGlyph size={13} />
+            ) : (
+              <span
+                className="dw-presence-dot"
+                style={{ background: peerAccentColor(followedPeer.id).stroke }}
+              />
+            )}
+          </span>
+          <span className="dw-follow-banner-text">
+            Following <strong>{followedPeer.name}</strong>
+            {followedPeer.focus?.activePcPath ? (
+              <span className="dw-presence-scope" style={{ marginLeft: 6 }}>
+                {followedPeer.focus.activePcPath}
+              </span>
+            ) : null}
+          </span>
+          <button
+            type="button"
+            className="dw-follow-banner-stop"
+            data-testid="follow-mode-stop-btn"
+            onClick={() => send({ type: 'session/followPeerToggled', peerId: null })}
+          >
+            Stop
+          </button>
+        </div>
       ) : null}
 
-      {!previewMode && followedPeer ? (
-        <>
-          <div
-            className="dw-follow-viewport-ring"
-            style={{ boxShadow: `inset 0 0 0 2px ${peerAccentColor(followedPeer.id).stroke}` }}
-            aria-hidden="true"
-          />
-          <div
-            className="dw-follow-banner"
-            role="status"
-            data-testid="follow-mode-banner"
-            style={{ borderColor: peerAccentColor(followedPeer.id).stroke }}
+      {activeDrillScope ? (
+        <div
+          className="dw-drill-breadcrumb"
+          data-testid="drill-in-breadcrumb"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '5px 12px',
+            borderRadius: 999,
+            background: 'rgba(18, 22, 32, 0.92)',
+            border: '1px solid rgba(125, 211, 252, 0.35)',
+            color: '#e6f1ff',
+            fontSize: 12,
+            backdropFilter: 'blur(12px)',
+            pointerEvents: 'auto',
+          }}
+        >
+          <span>
+            {activeDrillScope.readOnly
+              ? `Read-only external component · ${activeDrillScope.label}`
+              : `Editing ${activeDrillScope.label} · ${activeDrillScope.usageCount} ${activeDrillScope.usageCount === 1 ? 'usage' : 'usages'}`}
+          </span>
+          <button
+            type="button"
+            onClick={() => send({ type: 'ui/scopePopped' })}
+            style={{
+              background: 'rgba(255,255,255,0.1)',
+              border: 'none',
+              borderRadius: 999,
+              color: '#fff',
+              padding: '2px 8px',
+              fontSize: 11,
+              cursor: 'pointer',
+            }}
           >
-            <span
-              className="dw-follow-banner-ico"
-              style={{ color: peerAccentColor(followedPeer.id).stroke }}
-            >
-              {followedPeer.kind === 'agent' ? (
-                <BotGlyph size={13} />
-              ) : (
-                <span
-                  className="dw-presence-dot"
-                  style={{ background: peerAccentColor(followedPeer.id).stroke }}
-                />
-              )}
-            </span>
-            <span className="dw-follow-banner-text">
-              Following <strong>{followedPeer.name}</strong>
-              {followedPeer.focus?.activePcPath ? (
-                <span className="dw-presence-scope" style={{ marginLeft: 6 }}>
-                  {followedPeer.focus.activePcPath}
-                </span>
-              ) : null}
-            </span>
-            <button
-              type="button"
-              className="dw-follow-banner-stop"
-              data-testid="follow-mode-stop-btn"
-              onClick={() => send({ type: 'session/followPeerToggled', peerId: null })}
-            >
-              Stop
-            </button>
-          </div>
-        </>
+            Exit (Esc)
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export function SessionOverlays(props: {
+  sessionClient: DotworkSessionClient | null;
+  engineRegistry?: RenderEngineRegistry;
+  onRecordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
+  onPcRefactor?: (
+    op: Record<string, unknown>,
+    options?: { dryRun?: boolean },
+  ) => Promise<PcRefactorResult | null>;
+}) {
+  const send = useSend();
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
+  const rightPanelWidth = useDotwork((s) => s.workspace.rightPanelWidth);
+  const collaborators = useDotwork((s) => s.session.collaborators);
+  const followingPeerId = useDotwork((s) => s.session.followingPeerId);
+  const staging = useDotwork((s) => s.session.staging);
+  const refactorSuggestions = useDotwork((s) => s.session.refactorSuggestions);
+  const { sessionClient, onRecordRecentEdit } = props;
+
+  const followedPeer = followingPeerId
+    ? collaborators.find((p) => p.id === followingPeerId) ?? null
+    : null;
+
+  return (
+    <>
+      {!previewMode && followedPeer ? (
+        <div
+          className="dw-follow-viewport-ring"
+          style={{ boxShadow: `inset 0 0 0 2px ${peerAccentColor(followedPeer.id).stroke}` }}
+          aria-hidden="true"
+        />
       ) : null}
 
       {staging.proposals.length > 0 ? (
@@ -500,7 +567,7 @@ export function SessionOverlays(props: {
           data-testid="refactor-suggestions-stack"
           style={{
             position: 'fixed',
-            right: 296,
+            right: rightPanelOpen ? rightPanelWidth + 24 : 16,
             bottom: 18,
             zIndex: 60,
             width: 320,

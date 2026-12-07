@@ -25,6 +25,8 @@ export type StageFilmstripFrame = {
 };
 
 export type StageChromeProps = {
+  /** Selectively render only the stage loader overlay, only the bottom toolbar, or both (default). */
+  renderOnly?: 'all' | 'loader' | 'toolbar';
   playing: boolean;
   placingComment: boolean;
   sketchingPath?: boolean;
@@ -116,9 +118,13 @@ export function StageChrome(props: StageChromeProps) {
     setReplaying(true);
   };
 
+  const renderMode = props.renderOnly ?? 'all';
+  const showLoader = renderMode !== 'toolbar';
+  const showToolbar = renderMode !== 'loader';
+
   return (
     <>
-      {isLoading ? (
+      {showLoader && isLoading ? (
         <div
           className="dw-loader-overlay"
           role="status"
@@ -157,6 +163,7 @@ export function StageChrome(props: StageChromeProps) {
         </div>
       ) : null}
 
+      {showToolbar ? (
       <div className="dw-stage-bottom">
         {props.filmstripFrames && props.filmstripFrames.length > 0 ? (
           <div className="dw-filmstrip-popover" data-testid="stage-filmstrip-popover">
@@ -405,6 +412,7 @@ export function StageChrome(props: StageChromeProps) {
           ) : null}
         </StageToolbarPill>
       </div>
+      ) : null}
     </>
   );
 }

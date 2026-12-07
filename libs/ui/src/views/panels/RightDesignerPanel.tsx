@@ -105,6 +105,8 @@ export type RightPanelTab = 'design' | 'properties' | 'chat';
 
 export type RightDesignerPanelProps = {
   open: boolean;
+  width?: number;
+  onResize?: (width: number) => void;
   activeTab: RightPanelTab;
   /** Hide the Chat tab (a host app supplies its own agent chat); Design & Properties remain available. */
   hideChat?: boolean;
@@ -512,7 +514,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
 
   return (
     <>
-      <FloatingPanel side="right" ariaLabel={ariaLabel}>
+      <FloatingPanel side="right" ariaLabel={ariaLabel} width={props.width} onResize={props.onResize}>
         <PanelTabsHead
           tabs={
             <>

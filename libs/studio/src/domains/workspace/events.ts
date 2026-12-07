@@ -16,6 +16,7 @@ export type WorkspaceEvent =
   | { type: 'ui/projectOpened'; projectId: string }
   | { type: 'ui/homePressed' }
   | { type: 'ui/panelToggled'; side: 'left' | 'right' }
+  | { type: 'ui/panelResized'; side: 'left' | 'right'; width: number }
   | { type: 'ui/rightTabSelected'; tab: RightPanelTab }
   | { type: 'ui/designPopoverToggled'; popover: DesignPopoverId | null }
   | { type: 'ui/panelsAllToggled' }

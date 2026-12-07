@@ -106,6 +106,7 @@ export function RightPanel(props: {
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
   const open = useDotwork((s) => s.workspace.rightPanelOpen);
+  const width = useDotwork((s) => s.workspace.rightPanelWidth);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const activeTab = useDotwork((s) => s.workspace.rightPanelTab);
   const designPopover = useDotwork((s) => s.workspace.designPopover);
@@ -694,6 +695,8 @@ export function RightPanel(props: {
   return (
     <RightDesignerPanel
       open={open}
+      width={width}
+      onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'right', width: nextWidth })}
       activeTab={props.hideChat && activeTab === 'chat' ? 'design' : activeTab}
       hideChat={props.hideChat}
       scopeTitle={scopeTitle}

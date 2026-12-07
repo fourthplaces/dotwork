@@ -33,18 +33,17 @@
   font-weight: 500;
 }
 
-/* Ephemeral Collaborator & AI Co-Presence Pill (shown only when an agent or remote peer is active) */
+/* Top Stage Navigation & Collaborator Presence (centered in StudioWorkspace centerHud) */
 .dw-presence-bar {
-  position: fixed;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
   z-index: calc(var(--z-panels) + 12);
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 8px;
   pointer-events: none;
-  max-width: min(740px, calc(100vw - 580px));
+  max-width: 100%;
 }
 
 .dw-presence-bar > * {
@@ -281,10 +280,7 @@
 }
 
 .dw-follow-banner {
-  position: fixed;
-  top: 56px;
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
   z-index: calc(var(--z-panels) + 11);
   display: inline-flex;
   align-items: center;
@@ -299,6 +295,7 @@
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
   font-size: 11px;
   color: var(--dw-prose);
+  pointer-events: auto;
 }
 
 .dw-follow-banner-ico {
@@ -802,11 +799,9 @@
 }
 
 .dw-stage-bottom {
-  position: absolute;
-  bottom: 16px;
-  left: 14px;
-  right: 14px;
+  position: relative;
   z-index: var(--z-chrome);
+  width: 100%;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -1002,6 +997,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  pointer-events: auto;
 }
 
 .dw-panel-reveal--left {

@@ -38,6 +38,10 @@ export type RightPanelTab = 'design' | 'properties' | 'chat';
 
 export type PreviewViewport = 'fill' | '16:9' | 'desktop' | 'mobile';
 
+export const DEFAULT_SIDEBAR_WIDTH = 280;
+export const MIN_SIDEBAR_WIDTH = 220;
+export const MAX_SIDEBAR_WIDTH = 480;
+
 export type WorkspaceState = {
   /** `board`: a Dotwork board, look, `.dotwork` or other workspace project from the gallery. */
   screen: 'home' | 'workspace' | 'board';
@@ -46,6 +50,8 @@ export type WorkspaceState = {
   openProjectId: string | null;
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
+  leftPanelWidth: number;
+  rightPanelWidth: number;
   viewportWidth: number;
   rightPanelTab: RightPanelTab;
   designPopover: DesignPopoverId | null;
@@ -64,6 +70,8 @@ export const initialWorkspaceState: WorkspaceState = {
   openProjectId: null,
   leftPanelOpen: true,
   rightPanelOpen: true,
+  leftPanelWidth: DEFAULT_SIDEBAR_WIDTH,
+  rightPanelWidth: DEFAULT_SIDEBAR_WIDTH,
   viewportWidth: 1280,
   rightPanelTab: 'design',
   designPopover: null,

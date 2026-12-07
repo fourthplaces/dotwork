@@ -1,6 +1,7 @@
 import type { Recipe } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from './state.ts';
 
 export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
   const ws = draft.workspace;
@@ -152,6 +153,26 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         ws.rightPanelOpen = !ws.rightPanelOpen;
         if (!ws.rightPanelOpen) ws.designPopover = null;
         if (narrow && ws.rightPanelOpen) ws.leftPanelOpen = false;
+      }
+      return;
+    }
+    case 'ui/panelResized': {
+      if (!Number.isFinite(event.width)) return;
+      const otherWidth =
+        event.side === 'left'
+          ? ws.rightPanelOpen
+            ? ws.rightPanelWidth
+            : 0
+          : ws.leftPanelOpen
+            ? ws.leftPanelWidth
+            : 0;
+      const viewportCap = Math.max(MIN_SIDEBAR_WIDTH, ws.viewportWidth - otherWidth - 260);
+      const maxWidth = Math.min(MAX_SIDEBAR_WIDTH, viewportCap);
+      const nextWidth = Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(maxWidth, event.width)));
+      if (event.side === 'left') {
+        ws.leftPanelWidth = nextWidth;
+      } else {
+        ws.rightPanelWidth = nextWidth;
       }
       return;
     }

@@ -941,54 +941,6 @@ export function Stage(props: {
           />
         ) : (
         <>
-          {scopeStack.length > 1 && (() => {
-            const activeScope = scopeStack[scopeStack.length - 1]!;
-            return (
-              <div
-                className="dw-drill-breadcrumb"
-                data-testid="drill-in-breadcrumb"
-                style={{
-                  position: 'absolute',
-                  top: 52,
-                  left: '50%',
-                  transform: 'translateX(-50%)',
-                  zIndex: 55,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '5px 12px',
-                  borderRadius: 999,
-                  background: 'rgba(18, 22, 32, 0.92)',
-                  border: '1px solid rgba(125, 211, 252, 0.35)',
-                  color: '#e6f1ff',
-                  fontSize: 12,
-                  backdropFilter: 'blur(12px)',
-                  pointerEvents: 'auto',
-                }}
-              >
-                <span>
-                  {activeScope.readOnly
-                    ? `Read-only external component · ${activeScope.label}`
-                    : `Editing ${activeScope.label} · ${activeScope.usageCount} ${activeScope.usageCount === 1 ? 'usage' : 'usages'}`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => send({ type: 'ui/scopePopped' })}
-                  style={{
-                    background: 'rgba(255,255,255,0.1)',
-                    border: 'none',
-                    borderRadius: 999,
-                    color: '#fff',
-                    padding: '2px 8px',
-                    fontSize: 11,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Exit (Esc)
-                </button>
-              </div>
-            );
-          })()}
           {showPipelineStrip ? (
             <PipelineStrip
               activeStage={pipelineState.activeStage}
@@ -1169,6 +1121,7 @@ export function Stage(props: {
           ) : null}
 
           <StageChrome
+            renderOnly="loader"
             playing={playing}
             placingComment={placingComment}
             sketchingPath={sketchingPath}
@@ -1215,6 +1168,96 @@ export function Stage(props: {
         </>
         )
       }
+    />
+  );
+}
+
+/**
+ * Bottom stage toolbar mounted inside `StudioWorkspace`'s `bottomDock` slot (`centerHud`),
+ * so it automatically stays equidistantly centered between the left and right sidebars
+ * as they open, close, or resize.
+ */
+export function StageBottomBar(props: {
+  onCaptureFilmstrip?: () => void;
+  onScrubFilmstripTime?: (timeSecs: number) => void;
+  engineRegistry?: RenderEngineRegistry;
+}) {
+  const send = useSend();
+  const project = useDotwork(selectActiveProject);
+  const activeBranch = useDotwork(selectActiveBranch);
+  const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const playing = useDotwork((s) => s.stage.playing);
+  const fps = useDotwork((s) => s.stage.fps);
+  const dotCount = useDotwork((s) => s.stage.dotCount);
+  const playtest = useDotwork((s) => s.stage.playtest);
+  const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
+  const authoringCanRedo = useDotwork((s) => s.stage.authoringCanRedo);
+  const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
+  const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
+  const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
+  const sessionCanRedo = useDotwork((s) => s.stage.sessionCanRedo);
+  const transform = useDotwork((s) => s.canvas.transform);
+  const placingComment = useDotwork((s) => s.canvas.placingComment);
+  const sketchingPath = useDotwork((s) => s.session.sketchingPath);
+  const gesturePath = useDotwork((s) => s.session.gesturePath);
+  const filmstripFrames = useDotwork((s) => s.session.filmstripFrames);
+  const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
+  const scopeStack = useDotwork((s) => s.selection.scopeStack);
+
+  if (previewMode) return null;
+
+  const activeScopeTargetId =
+    (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
+    project?.targetId ??
+    null;
+  const activeCaps = activeScopeTargetId
+    ? props.engineRegistry?.get(activeScopeTargetId)?.capabilities ?? null
+    : null;
+  const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
+  const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
+  const supportsTimelineTools = Boolean(activeCaps?.supportsTimeline);
+
+  return (
+    <StageChrome
+      renderOnly="toolbar"
+      playing={playing}
+      placingComment={placingComment}
+      sketchingPath={sketchingPath}
+      hasGesturePath={gesturePath.length >= 2}
+      filmstripFrames={filmstripFrames}
+      filmstripLoading={filmstripLoading}
+      zoom={transform.z}
+      fps={fps}
+      dotCount={dotCount}
+      loadingText=""
+      loadingDetail=""
+      loadingProgress={null}
+      history={
+        sessionHistory.length > 0
+          ? sessionHistory
+          : activeBranch.history.map((e) => ({ id: e.id, label: e.label, by: e.by }))
+      }
+      historyCursor={sessionHistory.length > 0 ? sessionHistoryCursor : activeBranch.cursor}
+      canUndoOverride={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
+      canRedoOverride={
+        sessionCanRedo || authoringCanRedo || activeBranch.cursor < activeBranch.history.length
+      }
+      onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
+      onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
+      onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
+      onToggleSketchPath={
+        supportsTimelineTools ? () => send({ type: 'ui/sketchPathToggled' }) : undefined
+      }
+      onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
+      onScrubFilmstripTime={props.onScrubFilmstripTime}
+      onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
+      onOpenDoodle={() => send({ type: 'ui/modalOpened', modal: 'doodle' })}
+      onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
+      onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
+      onZoomReset={() => send({ type: 'ui/canvasZoomReset' })}
+      onUndo={() => send({ type: 'ui/historyUndone' })}
+      onRedo={() => send({ type: 'ui/historyRedone' })}
+      onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
     />
   );
 }

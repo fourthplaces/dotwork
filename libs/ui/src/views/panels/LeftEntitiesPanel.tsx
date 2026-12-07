@@ -153,6 +153,8 @@ export type LeftLayerTreeActions = {
 
 export type LeftEntitiesPanelProps = {
   open: boolean;
+  width?: number;
+  onResize?: (width: number) => void;
   projectTitle: string;
   focusedEntityName: string | null;
   entities: LeftEntityItem[];
@@ -919,7 +921,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
   const globalComponents = filteredComponents.filter((c) => c.scope === 'global');
 
   return (
-    <FloatingPanel side="left" ariaLabel="Layers">
+    <FloatingPanel side="left" ariaLabel="Layers" width={props.width} onResize={props.onResize}>
       <div className="dw-panel-head">
         {props.onBackHome ? (
           <button

@@ -20,7 +20,8 @@ import { useDotwork, useSend } from '../app/hooks.ts';
 import { workspaceCards } from '../domains/board/view.ts';
 import { LeftPanel } from './LeftPanel.tsx';
 import { RightPanel } from './RightPanel.tsx';
-import { Stage } from './Stage.tsx';
+import { StageTopBar } from './SessionOverlays.tsx';
+import { Stage, StageBottomBar } from './Stage.tsx';
 import { Modals } from './Modals.tsx';
 import { BoardScreen } from './Board.tsx';
 
@@ -113,6 +114,14 @@ export function App(props: {
       ) : (
         <StudioWorkspace
           previewMode={previewMode}
+          topBar={<StageTopBar engineRegistry={props.engineRegistry} />}
+          bottomDock={
+            <StageBottomBar
+              onCaptureFilmstrip={props.onCaptureFilmstrip}
+              onScrubFilmstripTime={props.onScrubFilmstripTime}
+              engineRegistry={props.engineRegistry}
+            />
+          }
           stage={
             <Stage
               onCanvasMount={props.onCanvasMount}

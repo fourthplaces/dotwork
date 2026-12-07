@@ -13,6 +13,8 @@ const MAX_ZOOM = 6;
 const ZOOM_EXP_SENSITIVITY = 0.01;
 const ZOOM_STEP = 1.25;
 const FRAME_HEADER_STRIP_HEIGHT = 24;
+const DEFAULT_SIDEBAR_WIDTH = 280;
+const HUD_RAIL_MARGIN = 24;
 
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 
@@ -21,10 +23,12 @@ function computeViewportInsets(
   h: number,
   leftOpen: boolean,
   rightOpen: boolean,
+  leftWidth = DEFAULT_SIDEBAR_WIDTH,
+  rightWidth = DEFAULT_SIDEBAR_WIDTH,
 ): { visibleW: number; visibleH: number; centerX: number; centerY: number } {
   // Frame into the unobstructed glass viewport between floating sidebars & below top toolbar.
-  const leftInset = leftOpen && w > 720 ? 268 : 24;
-  const rightInset = rightOpen && w > 720 ? 320 : 24;
+  const leftInset = leftOpen && w > 720 ? leftWidth + HUD_RAIL_MARGIN : HUD_RAIL_MARGIN;
+  const rightInset = rightOpen && w > 720 ? rightWidth + HUD_RAIL_MARGIN : HUD_RAIL_MARGIN;
   const topInset = h > 360 ? 64 : 24;
   const bottomInset = 28;
   const visibleW = Math.max(220, w - leftInset - rightInset);
@@ -43,11 +47,13 @@ function fitBoxIntoCanvas(
   leftOpen = true,
   rightOpen = true,
   preserveLowerZoom = false,
+  leftWidth = DEFAULT_SIDEBAR_WIDTH,
+  rightWidth = DEFAULT_SIDEBAR_WIDTH,
 ): void {
   const w = Math.max(240, cv.size.width || 1000);
   const h = Math.max(200, cv.size.height || 700);
   const { visibleW, visibleH, centerX: visibleCenterX, centerY: visibleCenterY } =
-    computeViewportInsets(w, h, leftOpen, rightOpen);
+    computeViewportInsets(w, h, leftOpen, rightOpen, leftWidth, rightWidth);
   const fitZ = Math.min(
     1,
     box.width > 0 ? (visibleW * 0.9) / box.width : 1,
@@ -69,8 +75,10 @@ function frameBoxIntoCanvas(
   box: Box,
   leftOpen = true,
   rightOpen = true,
+  leftWidth = DEFAULT_SIDEBAR_WIDTH,
+  rightWidth = DEFAULT_SIDEBAR_WIDTH,
 ): void {
-  fitBoxIntoCanvas(cv, box, leftOpen, rightOpen, true);
+  fitBoxIntoCanvas(cv, box, leftOpen, rightOpen, true, leftWidth, rightWidth);
 }
 
 /** Union bounding box of all top-level artboard frames (`frame:N`), including their 24px title strips. */
@@ -133,6 +141,8 @@ function tryApplyPendingFit(
     draft.workspace.leftPanelOpen,
     draft.workspace.rightPanelOpen,
     preserveLowerZoom,
+    draft.workspace.leftPanelWidth,
+    draft.workspace.rightPanelWidth,
   );
   if (clearWhenApplied) {
     cv.pendingFit = null;
@@ -165,6 +175,8 @@ function frameFollowedPeer(
       resolved.box,
       draft.workspace.leftPanelOpen,
       draft.workspace.rightPanelOpen,
+      draft.workspace.leftPanelWidth,
+      draft.workspace.rightPanelWidth,
     );
     return;
   }
@@ -299,6 +311,8 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
           draft.workspace.leftPanelOpen,
           draft.workspace.rightPanelOpen,
           false,
+          draft.workspace.leftPanelWidth,
+          draft.workspace.rightPanelWidth,
         );
       } else {
         cv.transform = { ...DEFAULT_TRANSFORM };
@@ -315,6 +329,8 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
           draft.workspace.leftPanelOpen,
           draft.workspace.rightPanelOpen,
           false,
+          draft.workspace.leftPanelWidth,
+          draft.workspace.rightPanelWidth,
         );
       } else {
         frameBoxIntoCanvas(
@@ -322,6 +338,8 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
           box,
           draft.workspace.leftPanelOpen,
           draft.workspace.rightPanelOpen,
+          draft.workspace.leftPanelWidth,
+          draft.workspace.rightPanelWidth,
         );
       }
       return;
@@ -396,6 +414,8 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
           resolved.box,
           draft.workspace.leftPanelOpen,
           draft.workspace.rightPanelOpen,
+          draft.workspace.leftPanelWidth,
+          draft.workspace.rightPanelWidth,
         );
       }
       return;

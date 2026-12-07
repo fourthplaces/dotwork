@@ -63,6 +63,7 @@ export function LeftPanel(
   const send = useSend();
   const project = useDotwork(selectActiveProject);
   const open = useDotwork((s) => s.workspace.leftPanelOpen);
+  const width = useDotwork((s) => s.workspace.leftPanelWidth);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const entities = useDotwork(selectEntityRows);
   const focused = useDotwork(selectFocusedEntity);
@@ -365,6 +366,8 @@ export function LeftPanel(
   return (
     <LeftEntitiesPanel
       open={open}
+      width={width}
+      onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'left', width: nextWidth })}
       projectTitle={project.title}
       focusedEntityName={focused?.name ?? null}
       entities={entities}

@@ -166,9 +166,21 @@ public component MenuHeading {
   }
 }
 
+style sidebarRail {
+  position: relative
+  width: 280px
+  height: 100%
+  flexShrink: 0
+  zIndex: 20
+  radius: 14px
+  background: theme.panelGlass
+  backdropFilter: "blur(28px) saturate(1.45)"
+  pointerEvents: auto
+}
+
 /**
  * Generic shadow-free panel shell reused across the entire Studio UI:
- * Left/Right floating sidebars, docked popovers, bottom drawers, and inline panels.
+ * Left/Right floating sidebars (equal-width Flexbox HUD rails), docked popovers, bottom drawers, and inline panels.
  * @aka("panel", "floating panel", "sidebar", "left sidebar", "right sidebar", "drawer", "panel shell")
  */
 public component Panel {
@@ -185,28 +197,8 @@ public component Panel {
       font: { family: "'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif", size: theme.textSm }
       overflow: hidden
     }
-    style variant left {
-      position: absolute
-      top: theme.space04
-      bottom: theme.space04
-      left: theme.space04
-      width: 264px
-      zIndex: 20
-      radius: 14px
-      background: theme.panelGlass
-      backdropFilter: "blur(28px) saturate(1.45)"
-    }
-    style variant right {
-      position: absolute
-      top: theme.space04
-      bottom: theme.space04
-      right: theme.space04
-      width: 300px
-      zIndex: 20
-      radius: 14px
-      background: theme.panelGlass
-      backdropFilter: "blur(28px) saturate(1.45)"
-    }
+    style variant left extends sidebarRail
+    style variant right extends sidebarRail
     style variant popover {
       position: fixed
       width: 260px
@@ -224,6 +216,55 @@ public component Panel {
     }
 
     slot children
+  }
+}
+
+/**
+ * Subtle inner-edge drag handle for resizing Left/Right Studio sidebars.
+ * @aka("resize handle", "sidebar divider", "panel resizer")
+ */
+public component PanelResizeHandle {
+  variant edge = left | right
+  variant active
+  variant hovered trigger { hover }
+
+  render div root {
+    style {
+      position: absolute
+      top: 10px
+      bottom: 10px
+      width: 8px
+      zIndex: 35
+      cursor: col-resize
+      touchAction: none
+      display: flex
+      alignItems: center
+      justifyContent: center
+      pointerEvents: auto
+      userSelect: none
+    }
+    style variant left {
+      left: 0
+    }
+    style variant right {
+      right: 0
+    }
+
+    div indicator {
+      style {
+        width: 2px
+        height: 100%
+        radius: 999px
+        background: transparent
+        transition: background 120ms ease
+      }
+      style variant hovered {
+        background: theme.accentBorder
+      }
+      style variant active {
+        background: theme.accent
+      }
+    }
   }
 }
 

@@ -148,6 +148,32 @@ const _Panel = React.forwardRef<HTMLElement, BasePanelProps>(function _Panel(pro
 export type PanelProps = BasePanelProps;
 export const Panel = React.memo(_Panel);
 
+export type BasePanelResizeHandleProps = {
+  edge?: "left" | "right";
+  active?: boolean;
+  hovered?: boolean;
+  indicator?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _PanelResizeHandle = React.forwardRef<HTMLElement, BasePanelResizeHandleProps>(function _PanelResizeHandle(props, ref) {
+  const _indicatorTag = (props.indicator?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_PanelResizeHandle_div_4dde1176_0", `v-${props.edge ?? "left"}`, props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_indicatorTag {..._omit(props.indicator as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_PanelResizeHandle_div_58ab01f9_0", props.indicator?.className].filter(Boolean).join(" ")} />
+    </_rootTag>
+  );
+});
+
+export type PanelResizeHandleProps = BasePanelResizeHandleProps;
+export const PanelResizeHandle = React.memo(_PanelResizeHandle);
+
 export type BaseSidebarSectionPanelProps = {
   collapsed?: boolean;
   fill?: boolean;
