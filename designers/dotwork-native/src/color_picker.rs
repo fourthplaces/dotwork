@@ -122,7 +122,10 @@ fn pick(key: &str, rgb: [u8; 3]) -> Pick {
         let (l, c, h) = oklch(rgb.map(|v| v as f32 / 255.));
         let h = if c < 2e-3 { prior.map_or(h, |p| p.h) } else { h };
         let max = max_chroma(l, h);
-        let s = if max < 1e-3 { prior.map_or(0., |p| p.s) } else { (c / max).clamp(0., 1.) };
+        // Black and white have no saturation to read. Black's gamut test passes small chromas
+        // (0.05 at l = 0), so it needs the lightness check as well as `max`.
+        let flat = max < 1e-3 || !(1e-3..=1. - 1e-3).contains(&l);
+        let s = if flat { prior.map_or(0., |p| p.s) } else { (c / max).clamp(0., 1.) };
         let p = Pick { l, s, h, sent: rgb };
         m.insert(key.to_owned(), p);
         p
@@ -376,4 +379,14 @@ mod tests {
         let gray = pick(key, [128, 128, 128]);
         assert!((gray.h - red.h).abs() < 1e-3);
     }
+
+    #[test]
+    fn black_and_white_keep_their_saturation() {
+        for (key, rgb) in [("test-black", [0, 0, 0]), ("test-white", [255, 255, 255])] {
+            let red = pick(key, [200, 40, 30]);
+            let flat = pick(key, rgb);
+            assert!((flat.s - red.s).abs() < 1e-6, "{rgb:?}: {} became {}", red.s, flat.s);
+        }
+    }
 }
+
