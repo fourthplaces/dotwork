@@ -26,6 +26,8 @@ pub const MIN_WIDTH: f32 = 280.;
 pub const MAX_WIDTH: f32 = 420.;
 pub const DEFAULT_WIDTH: f32 = 300.;
 const INSET: f32 = 16.;
+/// A scrub field's corner radius.
+const RADIUS: f32 = 5.;
 const WIDTH_KEY: &str = "InspectorWidth";
 
 impl Project {
@@ -1065,7 +1067,7 @@ fn scrub_field(
         .flex()
         .items_center()
         .gap(px(5.))
-        .rounded(px(5.))
+        .rounded(px(RADIUS))
         .overflow_hidden()
         .bg(system_color(SystemColor::TertiarySystemFill))
         .child({
@@ -1093,8 +1095,21 @@ fn scrub_field(
             }
         }
     }
-    // The value as a fill from the leading edge.
-    field = field.child(div().absolute().left_0().top_0().bottom_0().w(gpui::relative(frac)).bg(system_color(fill)));
+    // The value as a fill from the leading edge. GPUI clips children to a rectangle, not the
+    // field's rounded one, so the fill rounds its own corners: the leading ones always, the
+    // trailing ones as it reaches the far end.
+    let trailing = (RADIUS - (width - frac * width)).clamp(0., RADIUS);
+    field = field.child(
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(gpui::relative(frac))
+            .rounded_l(px(RADIUS))
+            .rounded_r(px(trailing))
+            .bg(system_color(fill)),
+    );
     field = field.child(
         div()
             .absolute()
