@@ -1,6 +1,5 @@
 import React from "react";
 import "./desktop-window.pc.css";
-import * as ui from "./primitives.pc.tsx";
 import * as desktop from "./desktop-chrome.pc.tsx";
 import * as studio from "./studio-workspace.pc.tsx";
 import * as gallery from "./board-home.pc.tsx";

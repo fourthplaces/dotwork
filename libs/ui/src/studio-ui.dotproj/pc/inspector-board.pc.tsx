@@ -10,6 +10,28 @@ if (!keys.includes(key)) next[key] = obj[key];
 return next;
 }
 
+export type BaseInspectorSectionHeaderProps = {
+  title?: React.ReactNode;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _InspectorSectionHeader = React.forwardRef<HTMLElement, BaseInspectorSectionHeaderProps>(function _InspectorSectionHeader(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_InspectorSectionHeader_div_fe4a41db_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.title}
+    </_rootTag>
+  );
+});
+
+export type InspectorSectionHeaderProps = BaseInspectorSectionHeaderProps;
+export const InspectorSectionHeader = React.memo(_InspectorSectionHeader);
+
 export type BaseInspectorControlRowProps = {
   overridden?: boolean;
   tokenized?: boolean;

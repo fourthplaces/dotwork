@@ -18,11 +18,7 @@ import {
   type LiveCssEnvelope,
   type LiveCssOverlayController,
 } from './session/pcSelfHostHmr.ts';
-import {
-  buildFilmstripTimes,
-  buildInsertMotionFlowOp,
-  type MotionFeelPreset,
-} from './session/motionChoreography.ts';
+import { buildFilmstripTimes } from './session/motionChoreography.ts';
 import {
   bindStudioKeymap,
   createStudioCommandRegistry,
@@ -2496,52 +2492,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       host.send({ kind: 'seek', timeSeconds: timeSecs });
     }, []);
 
-    const handleApplyMotionPreset = useCallback(
-      (preset: MotionFeelPreset) => {
-        const st = machine.getState();
-        const activeProj = selectActiveProject(st);
-        const pcIface = st.stage.pcInterface;
-        const selectedId = st.selection.entityId;
-        const pcPath = activeProj?.pcPath ?? pcIface?.entry ?? null;
-        if (sessionClient && pcPath && pcIface) {
-          const matchedComp =
-            (selectedId
-              ? (pcIface.components ?? []).find(
-                  (c) =>
-                    c.name.toLowerCase() === selectedId.toLowerCase() ||
-                    c.rootSourceId === selectedId,
-                )
-              : null) ?? (pcIface.components ?? []).find((c) => c.rootTag === 'Entity' && c.rootSourceId);
-          const targetParentId = matchedComp?.rootSourceId ?? selectedId;
-          if (targetParentId) {
-            const op = buildInsertMotionFlowOp(targetParentId, preset);
-            void sessionClient
-              .mutatePc(pcPath, [op], 'designer', `Motion feel: ${preset.label}`)
-              .then(() => {
-                recordRecentEdit({ kind: 'dial', target: `motion.${preset.id}` });
-              })
-              .catch(() => {});
-            return;
-          }
-        }
-        // Fallback for non-.pc engines: toggle Calm Mode on 'calm' or ask Chat to apply the feel.
-        if (preset.kind === 'calm') {
-          machine.dispatch({ type: 'ui/calmToggled', calm: true });
-        } else if (activeProj) {
-          machine.dispatch({
-            type: 'ui/messageSubmitted',
-            projectId: activeProj.id,
-            text: `Apply a ${preset.label} motion feel (${preset.description})`,
-            isRule: false,
-            entityId: selectedId,
-            pinId: null,
-            attachments: [],
-          });
-        }
-      },
-      [machine, sessionClient, recordRecentEdit],
-    );
-
     const handleSelectPcPage = useCallback(
       (
         path: string,
@@ -2740,7 +2690,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onControlDragStateChange={handleControlDragStateChange}
             onCaptureFilmstrip={handleCaptureFilmstrip}
             onScrubFilmstripTime={handleScrubFilmstripTime}
-            onApplyMotionPreset={handleApplyMotionPreset}
             onPcLayerMutate={sessionClient ? handlePcLayerMutate : undefined}
             onPcRefactor={sessionClient ? handlePcRefactor : undefined}
             onOverridePcSlot={sessionClient ? handleOverridePcSlot : undefined}

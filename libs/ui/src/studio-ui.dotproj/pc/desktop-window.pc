@@ -1,7 +1,6 @@
 target html
 
 import "./tokens.pc" as theme
-import "./primitives.pc" as ui
 import "./desktop-chrome.pc" as desktop
 import "./studio-workspace.pc" as studio
 import "./board-home.pc" as gallery

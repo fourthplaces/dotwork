@@ -23,7 +23,6 @@ export type BaseStudioWorkspaceProps = {
   overlays?: React.ReactNode;
   rightPanel?: React.ReactNode;
   stage?: React.ReactNode;
-  title?: React.ReactNode;
   topBar?: React.ReactNode;
   bottomChrome?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
   canvasMock?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;

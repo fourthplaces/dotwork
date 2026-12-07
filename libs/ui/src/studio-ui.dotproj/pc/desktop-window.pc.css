@@ -779,6 +779,18 @@
   padding: var(--space04, 12px);
 }
 
+._pc_InspectorSectionHeader_div_fe4a41db_0 {
+  align-items: center;
+  color: var(--muted, #8d8c88);
+  display: flex;
+  font-size: var(--text2xs, 10px);
+  font-weight: 600;
+  justify-content: space-between;
+  letter-spacing: 0.08em;
+  padding: var(--space02, 4px) var(--space01, 2px);
+  text-transform: uppercase;
+}
+
 ._pc_InspectorControlRow_div_0ccd5d02_0 {
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--border, #24242c);

@@ -3,6 +3,29 @@ target html
 import "./tokens.pc" as theme
 
 /**
+ * Compact uppercase Inspector Section Header used inside right-rail preview panes.
+ */
+public component InspectorSectionHeader {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      padding: { x: theme.space01, y: theme.space02 }
+      fontSize: theme.text2xs
+      fontWeight: 600
+      letterSpacing: 0.08em
+      textTransform: uppercase
+      color: theme.muted
+    }
+
+    slot title {
+      text "Section"
+    }
+  }
+}
+
+/**
  * Inspector Controls (with Webflow-style provenance dots & token swatches),
  * Board Canvas Node Cards, and Activity Feed Rows for Dotwork Studio.
  * 100% IBM Carbon 2x spacing tokens (`theme.space01`..`theme.space09`).

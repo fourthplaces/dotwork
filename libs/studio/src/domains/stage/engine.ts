@@ -27,7 +27,12 @@ export type StageEngineDeps = {
   sessionRedo?: () => void | Promise<void>;
   sessionRestoreHistory?: (cursor: number) => void | Promise<void>;
   /** Optional Paperclip AST mutation hooks for `pc.prop:*`, `pc.arg:*`, provenance reset, and Component Palette insertion. */
-  onPcControlChange?: (targetId: string | null, controlId: string, value: InspectorControlValue) => void | Promise<void>;
+  onPcControlChange?: (
+    targetId: string | null,
+    controlId: string,
+    value: InspectorControlValue,
+    coalesceKey?: string,
+  ) => void | Promise<void>;
   onPcControlReset?: (targetId: string | null, controlId: string) => void | Promise<void>;
   onPcComponentInsert?: (componentName: string) => void | Promise<void>;
 };
@@ -627,7 +632,12 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         case 'ui/inspectorControlChanged': {
           if (event.controlId.startsWith('pc.')) {
-            void deps.onPcControlChange?.(event.targetId, event.controlId, event.value);
+            void deps.onPcControlChange?.(
+              event.targetId,
+              event.controlId,
+              event.value,
+              event.coalesceKey,
+            );
             return;
           }
           if (host.authoring?.setControl) {
