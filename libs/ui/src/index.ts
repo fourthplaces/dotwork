@@ -149,6 +149,11 @@ export {
 
 export { ColoursModal } from './views/modals/ColoursModal.tsx';
 export { JsonDrawer } from './views/modals/JsonDrawer.tsx';
+export {
+  PcCodeModal,
+  type PcCodeTarget,
+  type PcCompiledFileView,
+} from './views/modals/PcCodeModal.tsx';
 export { DoodleOverlay } from './views/modals/DoodleOverlay.tsx';
 export { NewProjectModal } from './views/modals/NewProjectModal.tsx';
 export { RefinementsModal, type RefinementItem } from './views/modals/RefinementsModal.tsx';

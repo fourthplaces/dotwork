@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
   BadgePill,
@@ -8,10 +8,13 @@ import {
   GlobalModePill,
   InspectorNoticeActionBtn,
   InspectorNoticeCard,
+  PcCodeModal,
   PresenceAvatar,
   PresenceCluster,
   StageModeBtn,
   StageModeSegmented,
+  type PcCodeTarget,
+  type PcCompiledFileView,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { selectActiveProject } from '../app/selectors.ts';
@@ -75,11 +78,44 @@ export function SessionOverlays(props: {
   const staging = useDotwork((s) => s.session.staging);
   const refactorSuggestions = useDotwork((s) => s.session.refactorSuggestions);
   const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
-  const docVariants = useDotwork((s) => s.stage.pcInterface?.docVariants ?? []);
+  const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const pcTree = useDotwork((s) => s.session.pcTree);
+  const docVariants = pcInterface?.docVariants ?? [];
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [codeOpen, setCodeOpen] = useState(false);
+  const [codeTarget, setCodeTarget] = useState<PcCodeTarget>('swiftui');
+  const [codeFiles, setCodeFiles] = useState<PcCompiledFileView[]>([]);
+  const [codeTypes, setCodeTypes] = useState<string[]>([]);
+  const [codeComponents, setCodeComponents] = useState<string[]>([]);
+  const [codeLoading, setCodeLoading] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
   const { sessionClient, onRecordRecentEdit } = props;
+  const activePcEntry = pcTree?.entry ?? pcInterface?.entry ?? null;
+  const compileSeqRef = useRef(0);
+
+  const loadCompiledCode = (target: PcCodeTarget) => {
+    if (!sessionClient || !activePcEntry) return;
+    const seq = ++compileSeqRef.current;
+    setCodeTarget(target);
+    setCodeLoading(true);
+    setCodeError(null);
+    void sessionClient
+      .compilePcTarget(target, { entry: activePcEntry })
+      .then((res) => {
+        if (compileSeqRef.current !== seq) return;
+        setCodeFiles(res.files);
+        setCodeTypes(res.emittedTypes);
+        setCodeComponents(res.emittedComponents);
+        setCodeLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (compileSeqRef.current !== seq) return;
+        setCodeError(err instanceof Error ? err.message : String(err));
+        setCodeLoading(false);
+      });
+  };
 
   const followedPeer = followingPeerId
     ? collaborators.find((p) => p.id === followingPeerId) ?? null
@@ -170,6 +206,26 @@ export function SessionOverlays(props: {
               );
             })}
           </div>
+        ) : null}
+
+        {sessionClient && activePcEntry ? (
+          <GlobalModePill
+            active={codeOpen}
+            root={{
+              'data-testid': 'pc-code-btn',
+              'aria-pressed': codeOpen,
+              title: 'Export live React TSX, SwiftUI (Swift 6), Jetpack Compose, and Design Tokens',
+              onClick: () => {
+                const nextOpen = !codeOpen;
+                setCodeOpen(nextOpen);
+                if (nextOpen) {
+                  loadCompiledCode(codeTarget);
+                }
+              },
+            }}
+          >
+            Code
+          </GlobalModePill>
         ) : null}
 
         <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
@@ -607,6 +663,20 @@ export function SessionOverlays(props: {
             );
           })}
         </div>
+      ) : null}
+
+      {codeOpen && activePcEntry ? (
+        <PcCodeModal
+          entry={activePcEntry}
+          target={codeTarget}
+          onSelectTarget={loadCompiledCode}
+          files={codeFiles}
+          emittedTypes={codeTypes}
+          emittedComponents={codeComponents}
+          loading={codeLoading}
+          error={codeError}
+          onClose={() => setCodeOpen(false)}
+        />
       ) : null}
     </>
   );

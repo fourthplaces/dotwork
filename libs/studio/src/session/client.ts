@@ -785,6 +785,44 @@ export class DotworkSessionClient {
     return (await res.json()) as Record<string, unknown>;
   }
 
+  /** Compile an open session's `.pc` entry directly to React TSX/CSS/d.ts, SwiftUI, Jetpack Compose, or design tokens. */
+  async compilePcTarget(
+    target: 'react' | 'swiftui' | 'compose' | 'tokens:json' | 'tokens:swift',
+    options?: { entry?: string; packageName?: string },
+  ): Promise<{
+    ok: boolean;
+    entry: string;
+    target: string;
+    revision: number;
+    files: Array<{ filename: string; language: string; code: string }>;
+    emittedTypes: string[];
+    emittedComponents: string[];
+  }> {
+    const params = new URLSearchParams({ target });
+    if (options?.entry) params.set('entry', options.entry);
+    if (options?.packageName) params.set('package', options.packageName);
+    const res = await this.http(`${this.endpoint}/pc/compile?${params.toString()}`, {
+      method: 'GET',
+    });
+    const body = (await res.json()) as Record<string, unknown>;
+    if (!res.ok || body.ok === false) {
+      throw new Error(typeof body.error === 'string' ? body.error : `Compile failed (${res.status})`);
+    }
+    return {
+      ok: true,
+      entry: String(body.entry ?? options?.entry ?? ''),
+      target: String(body.target ?? target),
+      revision: typeof body.revision === 'number' ? body.revision : 0,
+      files: Array.isArray(body.files)
+        ? (body.files as Array<{ filename: string; language: string; code: string }>)
+        : [],
+      emittedTypes: Array.isArray(body.emittedTypes) ? (body.emittedTypes as string[]) : [],
+      emittedComponents: Array.isArray(body.emittedComponents)
+        ? (body.emittedComponents as string[])
+        : [],
+    };
+  }
+
   /** Fetch the target-agnostic inferred Paperclip component, prop, variant, and token interface. */
   async getPcInterface(file?: string): Promise<PcGraphInterface | null> {
     try {

@@ -5,7 +5,12 @@ import {
   PillButton,
 } from '../studio-ui.dotproj/pc/modals.pc.tsx';
 
-export function Modal(props: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal(props: {
+  title: string;
+  onClose: () => void;
+  wide?: boolean;
+  children: ReactNode;
+}) {
   return (
     <ModalBackdrop
       root={{
@@ -16,7 +21,10 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
       }}
     >
       <ModalCard
-        root={{ onClick: (e) => e.stopPropagation() }}
+        root={{
+          onClick: (e) => e.stopPropagation(),
+          ...(props.wide ? { style: { width: 'min(780px, 94vw)' } } : {}),
+        }}
         title={props.title}
         closeAction={
           <PillButton root={{ onClick: props.onClose }}>
