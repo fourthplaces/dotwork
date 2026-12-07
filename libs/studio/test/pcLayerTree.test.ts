@@ -5,6 +5,7 @@ import {
   flattenPcLayerTree,
   isDescendantLayer,
   listAvailableComponents,
+  resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../src/session/pcLayerTree.ts';
 import { selectHtmlCanvasCommand } from '../src/session/pcHtmlUpdate.ts';
@@ -243,5 +244,135 @@ describe('Paperclip Figma-style Layers AST projection', () => {
       }),
       { kind: 'applyPayload', payload: out },
     );
+  });
+
+  it('enforces strict virtId-only selection, read-only fallback previews, and zero name/child-index collisions', () => {
+    const htmlTree: PcLayerTree = {
+      entry: 'inspector-panes.pc',
+      target: 'html',
+      revision: 4,
+      nodes: [
+        {
+          virtId: 'pane-root',
+          sourceId: 'comp-pane',
+          kind: 'component',
+          label: 'BrushworkPropertiesCanvas',
+          tagType: 'div',
+          children: [
+            {
+              virtId: 'sec-0',
+              sourceId: 'sec-0',
+              kind: 'instance',
+              label: 'InspectorSection',
+              componentRef: 'InspectorSection',
+              children: [
+                {
+                  virtId: 'sec-0.slot-chev',
+                  sourceId: null,
+                  kind: 'insert',
+                  label: 'chevron',
+                  instanceId: 'sec-0',
+                  slotName: 'chevron',
+                  slotState: 'fallback',
+                  children: [
+                    {
+                      virtId: 'sec-0.txt-chev',
+                      sourceId: 'txt-chev',
+                      kind: 'text',
+                      label: '▾',
+                      isFallbackPreview: true,
+                    },
+                  ],
+                },
+                {
+                  virtId: 'sec-0.slot-title',
+                  sourceId: 'ins-title-0',
+                  kind: 'insert',
+                  label: 'title',
+                  instanceId: 'sec-0',
+                  slotName: 'title',
+                  slotState: 'filled',
+                  children: [
+                    {
+                      virtId: 'caller-title-0',
+                      sourceId: 'caller-title-0',
+                      kind: 'text',
+                      label: 'Look',
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              virtId: 'sec-1',
+              sourceId: 'sec-1',
+              kind: 'instance',
+              label: 'InspectorSection',
+              componentRef: 'InspectorSection',
+              children: [
+                {
+                  virtId: 'sec-1.slot-chev',
+                  sourceId: null,
+                  kind: 'insert',
+                  label: 'chevron',
+                  instanceId: 'sec-1',
+                  slotName: 'chevron',
+                  slotState: 'fallback',
+                  children: [
+                    {
+                      virtId: 'sec-1.txt-chev',
+                      sourceId: 'txt-chev',
+                      kind: 'text',
+                      label: '▾',
+                      isFallbackPreview: true,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    // Selecting sec-0 highlights ONLY sec-0 (NOT its slots, NOT sec-1 with identical label!)
+    const flatInst = flattenPcLayerTree(htmlTree, {
+      entities: [],
+      selectedEntityId: 'sec-0',
+      focusedEntityId: null,
+      activeSceneIndex: 0,
+    });
+    assert.deepEqual(
+      flatInst.filter((l) => l.selected).map((l) => l.id),
+      ['sec-0'],
+    );
+
+    // Selecting sec-0's chevron slot highlights ONLY sec-0.slot-chev (NOT sec-0, NOT sec-1.slot-chev!)
+    const flatSlot = flattenPcLayerTree(htmlTree, {
+      entities: [],
+      selectedEntityId: 'sec-0.slot-chev',
+      focusedEntityId: null,
+      activeSceneIndex: 0,
+    });
+    assert.deepEqual(
+      flatSlot.filter((l) => l.selected).map((l) => l.id),
+      ['sec-0.slot-chev'],
+    );
+
+    // Verify slot badges & read-only fallback preview protection
+    const chevSlotRow = flatSlot.find((l) => l.id === 'sec-0.slot-chev')!;
+    const chevFallbackRow = flatSlot.find((l) => l.id === 'sec-0.txt-chev')!;
+    const titleSlotRow = flatSlot.find((l) => l.id === 'sec-0.slot-title')!;
+    assert.equal(chevSlotRow.badge, 'Default');
+    assert.equal(chevSlotRow.deletable, false);
+    assert.equal(chevFallbackRow.isFallbackPreview, true);
+    assert.equal(chevFallbackRow.deletable, false);
+    assert.equal(titleSlotRow.deletable, true);
+
+    // Child-index paths (`frame:0/0.1`) MUST NOT mis-map to a wrong node
+    assert.equal(resolvePcNodeByRuntimeId(htmlTree, 'frame:0/0.1'), null);
+    // Top-level frame (`frame:0`) and direct `virtId` resolve cleanly
+    assert.equal(resolvePcNodeByRuntimeId(htmlTree, 'frame:0')?.virtId, 'pane-root');
+    assert.equal(resolvePcNodeByRuntimeId(htmlTree, 'sec-1.txt-chev')?.virtId, 'sec-1.txt-chev');
   });
 });

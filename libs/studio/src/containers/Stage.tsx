@@ -261,6 +261,7 @@ export function Stage(props: {
       surfaceId: 'main',
       mountPath: [],
       runtimeId: id,
+      virtId: id,
       sourceId: id,
     };
   }, [selected?.entity.id, selectedEntityId, project?.targetId, activeCaps?.targetId]);
@@ -276,12 +277,15 @@ export function Stage(props: {
       if (!m) continue;
       const idx = Number(m[1]);
       const comp = entryComps[idx];
-      const label = comp?.name ?? pcTree?.nodes?.[idx]?.label ?? `Frame ${idx + 1}`;
+      const treeNode = pcTree?.nodes?.[idx];
+      const label = comp?.name ?? treeNode?.label ?? `Frame ${idx + 1}`;
       headers.push({
-        id,
+        id: treeNode?.virtId ?? id,
         label,
         box,
-        selected: selectedEntityId === id,
+        selected:
+          selectedEntityId === id ||
+          (Boolean(treeNode?.virtId) && selectedEntityId === treeNode!.virtId),
       });
     }
     return headers;
@@ -477,14 +481,9 @@ export function Stage(props: {
                 send({ type: 'ui/entitySelected', entityId: null });
                 return;
               }
-              const isRootFrame = /^frame:\d+$/.test(ref.runtimeId);
-              const isCallerAstNode =
-                !isRootFrame &&
-                Boolean(ref.sourceId) &&
-                (!ref.instancePath || ref.instancePath.length === 0);
               send({
                 type: 'ui/entitySelected',
-                entityId: isCallerAstNode ? ref.sourceId! : ref.runtimeId,
+                entityId: ref.virtId ?? ref.runtimeId,
               });
             }}
             onSelectFrame={(frameId) =>
@@ -599,8 +598,8 @@ export function Stage(props: {
             }
             onDoubleClickRef={(ref) => {
               if (!props.onPcLayerMutate || !pcTree) return;
-              const node = resolvePcNodeByRuntimeId(pcTree, ref.runtimeId);
-              if (!node) return;
+              const node = resolvePcNodeByRuntimeId(pcTree, ref.virtId ?? ref.runtimeId);
+              if (!node || node.isFallbackPreview) return;
               // Double-click a text node (or leaf element containing a single text node) -> inline canvas text editor
               const textChild =
                 node.kind === 'text'
@@ -608,8 +607,11 @@ export function Stage(props: {
                   : node.children?.length === 1 && node.children[0]?.kind === 'text'
                     ? node.children[0]
                     : null;
-              if (textChild) {
-                const box = stageRects[ref.runtimeId] ?? selected?.box;
+              if (textChild && !textChild.isFallbackPreview && textChild.sourceId) {
+                const box =
+                  (ref.virtId ? stageRects[ref.virtId] : undefined) ??
+                  stageRects[ref.runtimeId] ??
+                  selected?.box;
                 if (box) {
                   setInlineTextEdit({
                     id: textChild.sourceId,
@@ -640,12 +642,10 @@ export function Stage(props: {
               canvasMenu ? (() => {
                 const menuNode = resolvePcNodeByRuntimeId(
                   pcTree,
-                  (canvasMenu.ref?.sourceId &&
-                  (!canvasMenu.ref.instancePath || canvasMenu.ref.instancePath.length === 0)
-                    ? canvasMenu.ref.sourceId
-                    : canvasMenu.ref?.runtimeId) ?? selectedEntityId,
+                  canvasMenu.ref?.virtId ?? canvasMenu.ref?.runtimeId ?? selectedEntityId,
                 );
                 const targetBox =
+                  (canvasMenu.ref?.virtId ? stageRects[canvasMenu.ref.virtId] : null) ??
                   (canvasMenu.ref?.runtimeId ? stageRects[canvasMenu.ref.runtimeId] : null) ??
                   (canvasMenu.ref?.sourceId ? stageRects[canvasMenu.ref.sourceId] : null) ??
                   selected?.box ??
@@ -695,6 +695,8 @@ export function Stage(props: {
                     ) : null}
 
                     {menuNode &&
+                    !menuNode.isFallbackPreview &&
+                    menuNode.sourceId &&
                     props.onPcLayerMutate &&
                     (menuNode.kind === 'element' || menuNode.kind === 'instance') ? (
                       <MenuRow
@@ -710,7 +712,7 @@ export function Stage(props: {
                                 .map((w) => (w ? w[0]!.toUpperCase() + w.slice(1) : ''))
                                 .join('') || 'Component';
                             props.onPcLayerMutate!(
-                              { op: 'convertToComponent', elementId: menuNode.sourceId, name },
+                              { op: 'convertToComponent', elementId: menuNode.sourceId!, name },
                               `Create component ${name}`,
                             );
                             setCanvasMenu(null);
@@ -723,6 +725,8 @@ export function Stage(props: {
                     ) : null}
 
                     {menuNode &&
+                    !menuNode.isFallbackPreview &&
+                    menuNode.sourceId &&
                     menuNode.inComponent &&
                     props.onPcLayerMutate &&
                     (menuNode.kind === 'element' || menuNode.kind === 'instance') ? (
@@ -735,7 +739,7 @@ export function Stage(props: {
                               (menuNode.label || 'children').replace(/[^A-Za-z0-9]+/g, '') ||
                               'children';
                             props.onPcLayerMutate!(
-                              { op: 'convertToSlot', elementId: menuNode.sourceId, name: slotName },
+                              { op: 'convertToSlot', elementId: menuNode.sourceId!, name: slotName },
                               `Convert to slot ${slotName}`,
                             );
                             setCanvasMenu(null);
@@ -761,7 +765,10 @@ export function Stage(props: {
                       </MenuRow>
                     ) : null}
 
-                    {menuNode && props.onPcLayerMutate ? (
+                    {menuNode &&
+                    !menuNode.isFallbackPreview &&
+                    menuNode.sourceId &&
+                    props.onPcLayerMutate ? (
                       <>
                         <MenuDivider />
                         <MenuRow
@@ -771,7 +778,7 @@ export function Stage(props: {
                             'data-testid': 'canvas-ctx-delete',
                             onClick: () => {
                               props.onPcLayerMutate!(
-                                { op: 'deleteNode', nodeId: menuNode.sourceId },
+                                { op: 'deleteNode', nodeId: menuNode.sourceId! },
                                 `Delete ${menuNode.label}`,
                               );
                               send({ type: 'ui/entitySelected', entityId: null });

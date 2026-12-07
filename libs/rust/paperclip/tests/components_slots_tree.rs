@@ -1,6 +1,6 @@
 use paperclip::{
     apply_mutation_with_inverse, parse_document, project_layer_tree, serialize_document,
-    MemoryFileLoader, MovePosition, MutationOp, PcGraph, PcLayerKind,
+    MemoryFileLoader, MovePosition, MutationOp, PcGraph, PcLayerKind, SlotFillWarning, SlotState,
 };
 
 const SAMPLE_PC: &str = r#"
@@ -72,20 +72,174 @@ fn projects_components_scenes_instances_slots_and_empty_insert_rows() {
     assert_eq!(inst.kind, PcLayerKind::Instance);
     assert_eq!(inst.label, "hero_lantern");
     assert_eq!(inst.component_ref.as_deref(), Some("Lantern"));
-    assert_eq!(inst.component_source_id.as_deref(), Some(lantern_comp.source_id.as_str()));
+    assert_eq!(inst.component_source_id.as_deref(), lantern_comp.source_id.as_deref());
     assert_eq!(inst.children.len(), 2);
 
     let header_ins = &inst.children[0];
     assert_eq!(header_ins.kind, PcLayerKind::Insert);
     assert_eq!(header_ins.slot_name.as_deref(), Some("header"));
+    assert_eq!(header_ins.slot_state, Some(SlotState::Filled));
+    assert!(header_ins.source_id.is_some(), "explicit insert has its own AST source_id");
     assert_eq!(header_ins.children.len(), 1);
     assert_eq!(header_ins.children[0].label, "brass_crown");
+    assert!(!header_ins.children[0].is_fallback_preview);
 
     let children_ins = &inst.children[1];
     assert_eq!(children_ins.kind, PcLayerKind::Insert);
     assert_eq!(children_ins.slot_name.as_deref(), Some("children"));
-    assert!(children_ins.children.is_empty(), "empty slot stays visible as drop target");
+    assert_eq!(children_ins.slot_state, Some(SlotState::Fallback));
+    assert!(
+        children_ins.source_id.is_none(),
+        "unfilled slot must NOT steal instance.id as source_id"
+    );
+    assert_eq!(children_ins.instance_id.as_deref(), Some(inst.virt_id.as_str()));
+    assert_eq!(children_ins.children.len(), 1, "unfilled slot with fallback exposes rendered preview");
+    assert_eq!(children_ins.children[0].label, "flame");
+    assert!(children_ins.children[0].is_fallback_preview);
+    assert!(
+        children_ins.children[0].virt_id.starts_with(&format!("{}.", inst.virt_id)),
+        "fallback preview child carries canonical {{inst_virt}}.{{child_id}}"
+    );
     assert!(children_ins.virt_id.contains('.'), "virtual id joins instance.slot");
+}
+
+#[test]
+fn phantom_slots_never_leak_from_nested_or_fallback_instances() {
+    let pc = r#"
+target html
+
+public component RowHeader {
+  render div root {
+    slot left { text "L" }
+    slot right { text "R" }
+  }
+}
+
+public component Section {
+  render div root {
+    slot chevron { text "▾" }
+    slot title { text "Section" }
+    slot children {
+      RowHeader default_row
+    }
+    slot empty_badge {}
+  }
+}
+
+public component Screen {
+  render div screen_root {
+    Section sec_a {
+      insert title { text "Look" }
+    }
+    Section sec_b {
+      insert title { text "Brush" }
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("ui.pc", pc);
+    let graph = PcGraph::load("ui.pc", &loader).expect("load graph");
+    let tree = project_layer_tree(&graph);
+
+    let screen = tree.nodes.iter().find(|n| n.label == "Screen").unwrap();
+    // Component virt_id matches its render root id (NOT comp.id), while source_id keeps comp.id
+    let doc = graph.entry_doc().unwrap();
+    let screen_comp = doc.components.iter().find(|c| c.name == "Screen").unwrap();
+    assert_eq!(screen.virt_id, screen_comp.render.as_ref().unwrap().id);
+    assert_eq!(screen.source_id.as_deref(), Some(screen_comp.id.as_str()));
+
+    assert_eq!(screen.children.len(), 2);
+    let sec_a = &screen.children[0];
+    let sec_b = &screen.children[1];
+
+    let slot_names_a: Vec<&str> = sec_a.children.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(
+        slot_names_a,
+        vec!["chevron", "title", "children", "empty_badge"],
+        "RowHeader's left/right slots MUST NOT leak onto Section"
+    );
+
+    // Sibling instances both expand cleanly (per-branch cycle stack, not shared visited set!)
+    let slot_names_b: Vec<&str> = sec_b.children.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(slot_names_b, vec!["chevron", "title", "children", "empty_badge"]);
+
+    // Verify states & unique fallback virt_ids across sibling instances
+    assert_eq!(sec_a.children[0].slot_state, Some(SlotState::Fallback));
+    assert_eq!(sec_a.children[0].children.len(), 1);
+    assert_eq!(sec_a.children[0].children[0].label, "▾");
+    assert_ne!(
+        sec_a.children[0].children[0].virt_id,
+        sec_b.children[0].children[0].virt_id,
+        "sibling fallback previews must have distinct virt_ids"
+    );
+    assert_eq!(sec_a.children[1].slot_state, Some(SlotState::Filled));
+    assert_eq!(sec_a.children[2].slot_state, Some(SlotState::Fallback));
+    assert_eq!(sec_a.children[3].slot_state, Some(SlotState::Empty));
+    assert!(sec_a.children[3].children.is_empty());
+}
+
+#[test]
+fn emits_diagnostics_for_ambiguous_or_unknown_slot_fills_and_guards_cycles() {
+    let pc = r#"
+target html
+
+public component Card {
+  render div root {
+    slot children { text "default" }
+  }
+}
+
+public component Loop {
+  render div root {
+    slot children {
+      Loop nested
+    }
+  }
+}
+
+public component Page {
+  render div root {
+    Card c {
+      insert children { text "explicit" }
+      text "shadowed direct"
+      insert children { text "second explicit" }
+      insert ghost { text "unknown" }
+    }
+    Loop l
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("diag.pc", pc);
+    let graph = PcGraph::load("diag.pc", &loader).expect("load graph");
+    let tree = project_layer_tree(&graph);
+
+    let page = tree.nodes.iter().find(|n| n.label == "Page").unwrap();
+    let card_inst = &page.children[0];
+    assert!(card_inst
+        .warnings
+        .iter()
+        .any(|w| matches!(w, SlotFillWarning::DuplicateInsert { slot_name, .. } if slot_name == "children")));
+    assert!(card_inst
+        .warnings
+        .iter()
+        .any(|w| matches!(w, SlotFillWarning::ShadowedDirectChildren { .. })));
+    assert!(card_inst
+        .warnings
+        .iter()
+        .any(|w| matches!(w, SlotFillWarning::UnknownSlot { slot_name, .. } if slot_name == "ghost")));
+    // Explicit last-wins matches css.rs
+    let ch_slot = card_inst
+        .children
+        .iter()
+        .find(|c| c.slot_name.as_deref() == Some("children"))
+        .unwrap();
+    assert_eq!(ch_slot.children.len(), 1);
+    assert_eq!(ch_slot.children[0].label, "second explicit");
+
+    // Cycle terminates cleanly with is_cycle = true
+    let loop_inst = &page.children[1];
+    let loop_fallback_child = &loop_inst.children[0].children[0];
+    assert!(loop_fallback_child.is_cycle);
 }
 
 #[test]

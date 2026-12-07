@@ -14,6 +14,7 @@ pub mod ast;
 pub mod config;
 pub mod doc_diff;
 pub mod eval;
+pub mod expand;
 pub mod graph_mutate;
 pub mod index;
 pub mod infer;
@@ -51,6 +52,11 @@ pub use doc_diff::{
 pub use eval::{
     eval_expr_with_props, eval_math_expr, evaluate_component, evaluate_node_by_id,
     shaded_palette_hex, EvalContext, EvaluatedNode, EvaluatedValue, PropertyOrigin,
+};
+pub use expand::{
+    collect_declared_slots, make_virt_id, partition_instance_slots, resolve_instance_component,
+    CycleStack, DeclaredSlot, InstanceSlotPartition, ResolvedInstanceSlot, SlotFillWarning,
+    SlotState, UnmatchedInstanceChild, MAX_EXPANSION_DEPTH,
 };
 pub use graph_mutate::{
     apply_graph_inverse, apply_graph_op, check_acyclic, compute_relative_import, AnchorRewrite,

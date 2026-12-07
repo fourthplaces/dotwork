@@ -4340,30 +4340,42 @@ public component {comp_name} {{\n\
         session_id: &str,
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcLayerTree, String> {
-        let (entry, graph_opt) = {
+        let (entry, rev, graph_opt) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let rev = s.rev;
             let files = s.effective_pc_files();
             if files.is_empty() {
-                return Ok(paperclip::PcLayerTree::default());
+                return Ok(paperclip::PcLayerTree {
+                    revision: rev,
+                    ..paperclip::PcLayerTree::default()
+                });
             }
             let Ok(entry) = resolve_pc_entry_path(&s.pc_entries, &files, entry_path) else {
-                return Ok(paperclip::PcLayerTree::default());
+                return Ok(paperclip::PcLayerTree {
+                    revision: rev,
+                    ..paperclip::PcLayerTree::default()
+                });
             };
             let mut loader = paperclip::MemoryFileLoader::default();
             for (k, v) in files {
                 loader = loader.with_file(k, v);
             }
             let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache).ok();
-            (entry, graph)
+            (entry, rev, graph)
         };
         match graph_opt {
-            Some(graph) => Ok(paperclip::project_layer_tree(&graph)),
+            Some(graph) => {
+                let mut tree = paperclip::project_layer_tree(&graph);
+                tree.revision = rev;
+                Ok(tree)
+            }
             None => Ok(paperclip::PcLayerTree {
                 entry,
                 target: String::new(),
+                revision: rev,
                 nodes: Vec::new(),
             }),
         }

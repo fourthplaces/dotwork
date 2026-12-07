@@ -315,10 +315,18 @@ export type LayerNode = {
   componentRef?: string | null;
   /** For `instance` layers: defining component's AST `source_id`. */
   componentSourceId?: string | null;
-  /** For `insert` layers: owning instance's AST `source_id`. */
+  /** For `insert` layers: owning instance's canonical `virtId`. */
   instanceId?: string | null;
   /** For `slot` and `insert` layers: declared slot name (`children`, `header`, etc.). */
   slotName?: string | null;
+  /** For `insert` layers: defining component's slot AST ID. */
+  slotDefId?: string | null;
+  /** For `insert` layers: slot lifecycle state (`filled | fallback | empty | unrendered`). */
+  slotState?: 'filled' | 'fallback' | 'empty' | 'unrendered' | null;
+  /** True when this node is a read-only rendered fallback preview inside an unfilled slot. */
+  isFallbackPreview?: boolean;
+  /** True when expansion halted here due to a component recursion cycle. */
+  isCycle?: boolean;
   /** True when inside a Component definition (enables "Convert to Slot"). */
   inComponent?: boolean;
   /** True when a Component attaches a `script(...)`. */

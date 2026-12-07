@@ -613,9 +613,12 @@ export type PcLayerKind =
   | 'element'
   | 'text';
 
+export type PcSlotState = 'filled' | 'fallback' | 'empty' | 'unrendered';
+
 export interface PcLayerNode {
   virtId: string;
-  sourceId: string;
+  sourceId?: string | null;
+  sourceFile?: string | null;
   kind: PcLayerKind;
   label: string;
   tagType?: string | null;
@@ -624,6 +627,10 @@ export interface PcLayerNode {
   componentSourceId?: string | null;
   instanceId?: string | null;
   slotName?: string | null;
+  slotDefId?: string | null;
+  slotState?: PcSlotState | null;
+  isFallbackPreview?: boolean;
+  isCycle?: boolean;
   inComponent?: boolean;
   hasScript?: boolean;
   isPublic?: boolean;
@@ -633,6 +640,7 @@ export interface PcLayerNode {
 export interface PcLayerTree {
   entry: string;
   target: string;
+  revision?: number;
   nodes: PcLayerNode[];
 }
 

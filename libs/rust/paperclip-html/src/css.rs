@@ -20,6 +20,7 @@ use paperclip::assets::{
 };
 use paperclip::ast::{expr_to_json_value, expr_to_seconds, *};
 use paperclip::config::FontConfig;
+use paperclip::expand::{make_virt_id, SlotState, MAX_EXPANSION_DEPTH};
 use paperclip::semantic::PcGraph;
 use paperclip::serialize::{format_expr, format_number};
 use serde::{Deserialize, Serialize};
@@ -133,10 +134,22 @@ pub enum HtmlNode {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         class_name: Option<String>,
     },
-    SlotPlaceholder {
+    /// Opening DOM Comment anchor for a Paperclip `slot` boundary (valid inside `<select>`,
+    /// `<table>`, `<svg>`, encloses bare DOM `Text` nodes, nests arbitrarily, and never perturbs
+    /// CSS `:empty` / `:*-child` selectors).
+    SlotStart {
+        virt_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_id: Option<String>,
         name: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        fallback: Vec<HtmlNode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_virt_id: Option<String>,
+        state: SlotState,
+    },
+    /// Closing DOM Comment anchor paired with [`HtmlNode::SlotStart`].
+    SlotEnd {
+        virt_id: String,
+        name: String,
     },
     /// Cross-target mount of another target renderer component directly inside an HTML/React tree.
     MountedTarget {
@@ -1085,14 +1098,6 @@ impl<'a> CssLowerCtx<'a> {
     }
 }
 
-fn make_virt_id(source_id: &str, instance_stack: &[String]) -> String {
-    if instance_stack.is_empty() {
-        source_id.to_string()
-    } else {
-        format!("{}.{source_id}", instance_stack.join("."))
-    }
-}
-
 fn extract_lowered_script(graph: &PcGraph, file: &str, decl: &ScriptDecl) -> Option<LoweredScript> {
     let mut src = None;
     let mut target = None;
@@ -1143,7 +1148,7 @@ impl<'a> CssLowerCtx<'a> {
         root_class: &str,
         emit_base_css: bool,
         prop_bindings: &BTreeMap<String, String>,
-        slot_inserts: &BTreeMap<String, Vec<HtmlNode>>,
+        slot_inserts: &BTreeMap<String, (Option<String>, Vec<HtmlNode>)>,
         incoming_overrides: &[IncomingOverride],
     ) -> HtmlNode {
         // Check if `el` instantiates another component in the graph (HTML OR cross-target!)
@@ -1216,7 +1221,9 @@ impl<'a> CssLowerCtx<'a> {
 
             if let Some(ref target_render) = target_comp.render {
                 let comp_key = (target_file.clone(), target_comp.name.clone());
-                if !self.active_components.insert(comp_key.clone()) {
+                if self.active_components.len() >= MAX_EXPANSION_DEPTH
+                    || !self.active_components.insert(comp_key.clone())
+                {
                     return HtmlNode::Element {
                         source_id: el.id.clone(),
                         virt_id: make_virt_id(&el.id, &self.instance_stack),
@@ -1254,30 +1261,32 @@ impl<'a> CssLowerCtx<'a> {
                     child_props.insert(k.clone(), expr_to_plain_text(&resolved));
                 }
 
-                let mut child_slots: BTreeMap<String, Vec<HtmlNode>> = BTreeMap::new();
+                let mut child_slots: BTreeMap<String, (Option<String>, Vec<HtmlNode>)> =
+                    BTreeMap::new();
                 let mut default_children = Vec::new();
                 for ch in &el.children {
                     match ch {
-                        ChildNode::Insert { name, children, .. } => {
-                            let lowered = children
-                                .iter()
-                                .map(|c| {
-                                    self.lower_child(
-                                        file,
-                                        owner_comp,
-                                        c,
-                                        root_class,
-                                        emit_base_css,
-                                        prop_bindings,
-                                        slot_inserts,
-                                        &[],
-                                    )
-                                })
-                                .collect();
-                            child_slots.insert(name.clone(), lowered);
+                        ChildNode::Insert {
+                            id, name, children, ..
+                        } => {
+                            let mut lowered = Vec::new();
+                            for c in children {
+                                self.lower_child_into(
+                                    file,
+                                    owner_comp,
+                                    c,
+                                    root_class,
+                                    emit_base_css,
+                                    prop_bindings,
+                                    slot_inserts,
+                                    &[],
+                                    &mut lowered,
+                                );
+                            }
+                            child_slots.insert(name.clone(), (Some(id.clone()), lowered));
                         }
                         other => {
-                            default_children.push(self.lower_child(
+                            self.lower_child_into(
                                 file,
                                 owner_comp,
                                 other,
@@ -1286,12 +1295,13 @@ impl<'a> CssLowerCtx<'a> {
                                 prop_bindings,
                                 slot_inserts,
                                 &[],
-                            ));
+                                &mut default_children,
+                            );
                         }
                     }
                 }
                 if !default_children.is_empty() && !child_slots.contains_key("children") {
-                    child_slots.insert("children".to_string(), default_children);
+                    child_slots.insert("children".to_string(), (None, default_children));
                 }
 
                 // Instance-specific scope class guarantees `override` NEVER leaks across sibling instances!
@@ -1473,7 +1483,10 @@ impl<'a> CssLowerCtx<'a> {
                             static_args,
                             prop_args,
                             bool_variants,
-                            slots: child_slots,
+                            slots: child_slots
+                                .into_iter()
+                                .map(|(k, (_, nodes))| (k, nodes))
+                                .collect(),
                         });
                     }
                 }
@@ -1583,7 +1596,7 @@ impl<'a> CssLowerCtx<'a> {
             });
         } else {
             for ch in &el.children {
-                children.push(self.lower_child(
+                self.lower_child_into(
                     file,
                     owner_comp,
                     ch,
@@ -1592,7 +1605,8 @@ impl<'a> CssLowerCtx<'a> {
                     prop_bindings,
                     slot_inserts,
                     &child_overrides,
-                ));
+                    &mut children,
+                );
             }
         }
 
@@ -1613,7 +1627,7 @@ impl<'a> CssLowerCtx<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn lower_child(
+    fn lower_child_into(
         &mut self,
         file: &str,
         owner_comp: &ComponentDecl,
@@ -1621,11 +1635,12 @@ impl<'a> CssLowerCtx<'a> {
         root_class: &str,
         emit_base_css: bool,
         prop_bindings: &BTreeMap<String, String>,
-        slot_inserts: &BTreeMap<String, Vec<HtmlNode>>,
+        slot_inserts: &BTreeMap<String, (Option<String>, Vec<HtmlNode>)>,
         incoming_overrides: &[IncomingOverride],
-    ) -> HtmlNode {
+        out: &mut Vec<HtmlNode>,
+    ) {
         match child {
-            ChildNode::Element(el) => self.lower_element(
+            ChildNode::Element(el) => out.push(self.lower_element(
                 file,
                 owner_comp,
                 el,
@@ -1634,7 +1649,7 @@ impl<'a> CssLowerCtx<'a> {
                 prop_bindings,
                 slot_inserts,
                 incoming_overrides,
-            ),
+            )),
             ChildNode::Text {
                 id,
                 value,
@@ -1664,7 +1679,7 @@ impl<'a> CssLowerCtx<'a> {
                     }
                     Some(cls)
                 };
-                HtmlNode::Text {
+                out.push(HtmlNode::Text {
                     source_id: id.clone(),
                     virt_id: make_virt_id(id, &self.instance_stack),
                     source_file: Some(file.to_string()),
@@ -1672,58 +1687,97 @@ impl<'a> CssLowerCtx<'a> {
                     value: text_val,
                     prop_name,
                     class_name,
-                }
+                });
             }
-            ChildNode::Slot { name, children, .. } => {
-                if let Some(inserted) = slot_inserts.get(name) {
-                    if inserted.len() == 1 {
-                        return inserted[0].clone();
-                    }
-                    return HtmlNode::SlotPlaceholder {
+            ChildNode::Slot {
+                id, name, children, ..
+            } => {
+                let slot_virt_id = make_virt_id(id, &self.instance_stack);
+                let owner_virt_id = if self.instance_stack.is_empty() {
+                    None
+                } else {
+                    Some(self.instance_stack.join("."))
+                };
+                if let Some((explicit_insert_id, inserted)) = slot_inserts.get(name) {
+                    out.push(HtmlNode::SlotStart {
+                        virt_id: slot_virt_id.clone(),
+                        source_id: explicit_insert_id.clone(),
                         name: name.clone(),
-                        fallback: inserted.clone(),
-                    };
+                        owner_virt_id,
+                        state: SlotState::Filled,
+                    });
+                    out.extend(inserted.iter().cloned());
+                    out.push(HtmlNode::SlotEnd {
+                        virt_id: slot_virt_id,
+                        name: name.clone(),
+                    });
+                    return;
                 }
-                let fallback = children
-                    .iter()
-                    .map(|c| {
-                        self.lower_child(
-                            file,
-                            owner_comp,
-                            c,
-                            root_class,
-                            emit_base_css,
-                            prop_bindings,
-                            slot_inserts,
-                            incoming_overrides,
-                        )
-                    })
-                    .collect();
-                HtmlNode::SlotPlaceholder {
+                let mut fallback = Vec::new();
+                for c in children {
+                    self.lower_child_into(
+                        file,
+                        owner_comp,
+                        c,
+                        root_class,
+                        emit_base_css,
+                        prop_bindings,
+                        slot_inserts,
+                        incoming_overrides,
+                        &mut fallback,
+                    );
+                }
+                let state = if fallback.is_empty() {
+                    SlotState::Empty
+                } else {
+                    SlotState::Fallback
+                };
+                let source_id = if self.instance_stack.is_empty() {
+                    Some(id.clone())
+                } else {
+                    None
+                };
+                out.push(HtmlNode::SlotStart {
+                    virt_id: slot_virt_id.clone(),
+                    source_id,
                     name: name.clone(),
-                    fallback,
-                }
+                    owner_virt_id,
+                    state,
+                });
+                out.extend(fallback);
+                out.push(HtmlNode::SlotEnd {
+                    virt_id: slot_virt_id,
+                    name: name.clone(),
+                });
             }
-            ChildNode::Insert { name, children, .. } => {
-                let fallback = children
-                    .iter()
-                    .map(|c| {
-                        self.lower_child(
-                            file,
-                            owner_comp,
-                            c,
-                            root_class,
-                            emit_base_css,
-                            prop_bindings,
-                            slot_inserts,
-                            incoming_overrides,
-                        )
-                    })
-                    .collect();
-                HtmlNode::SlotPlaceholder {
+            ChildNode::Insert {
+                id, name, children, ..
+            } => {
+                let ins_virt_id = make_virt_id(id, &self.instance_stack);
+                out.push(HtmlNode::SlotStart {
+                    virt_id: ins_virt_id.clone(),
+                    source_id: Some(id.clone()),
                     name: name.clone(),
-                    fallback,
+                    owner_virt_id: None,
+                    state: SlotState::Filled,
+                });
+                for c in children {
+                    self.lower_child_into(
+                        file,
+                        owner_comp,
+                        c,
+                        root_class,
+                        emit_base_css,
+                        prop_bindings,
+                        slot_inserts,
+                        incoming_overrides,
+                        out,
+                    );
                 }
+                out.push(HtmlNode::SlotEnd {
+                    virt_id: ins_virt_id,
+                    name: name.clone(),
+                });
             }
         }
     }
@@ -2994,8 +3048,7 @@ fn has_mounted_target(node: &HtmlNode) -> bool {
     match node {
         HtmlNode::MountedTarget { .. } => true,
         HtmlNode::Element { children, .. } => children.iter().any(has_mounted_target),
-        HtmlNode::SlotPlaceholder { fallback, .. } => fallback.iter().any(has_mounted_target),
-        HtmlNode::Text { .. } => false,
+        HtmlNode::SlotStart { .. } | HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } => false,
     }
 }
 
@@ -3079,13 +3132,10 @@ fn collect_component_react_meta(node: &HtmlNode, meta: &mut ComponentReactMeta) 
                 collect_component_react_meta(ch, meta);
             }
         }
-        HtmlNode::SlotPlaceholder { name, fallback } => {
+        HtmlNode::SlotStart { name, .. } => {
             meta.slots.insert(name.clone());
-            for ch in fallback {
-                collect_component_react_meta(ch, meta);
-            }
         }
-        HtmlNode::Text { .. } | HtmlNode::MountedTarget { .. } => {}
+        HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } | HtmlNode::MountedTarget { .. } => {}
     }
 }
 
@@ -3228,12 +3278,10 @@ fn collect_used_import_namespaces(node: &HtmlNode, out: &mut BTreeSet<String>) {
                 collect_used_import_namespaces(ch, out);
             }
         }
-        HtmlNode::SlotPlaceholder { fallback, .. } => {
-            for ch in fallback {
-                collect_used_import_namespaces(ch, out);
-            }
-        }
-        HtmlNode::Text { .. } | HtmlNode::MountedTarget { .. } => {}
+        HtmlNode::SlotStart { .. }
+        | HtmlNode::SlotEnd { .. }
+        | HtmlNode::Text { .. }
+        | HtmlNode::MountedTarget { .. } => {}
     }
 }
 
@@ -3524,9 +3572,7 @@ fn write_jsx_node(
                         continue;
                     }
                     out.push_str(&format!(" {slot_name}={{<>"));
-                    for ch in slot_nodes {
-                        write_jsx_node(out, ch, 0, false, false, named_nodes, opts);
-                    }
+                    write_jsx_children(out, slot_nodes, 0, named_nodes, opts);
                     out.push_str("</>}");
                 }
                 if let Some(inst_name) = call
@@ -3541,9 +3587,7 @@ fn write_jsx_node(
                 if let Some(default_children) = call.slots.get("children") {
                     if !default_children.is_empty() {
                         out.push_str(">\n");
-                        for ch in default_children {
-                            write_jsx_node(out, ch, indent_lvl + 1, false, false, named_nodes, opts);
-                        }
+                        write_jsx_children(out, default_children, indent_lvl + 1, named_nodes, opts);
                         out.push_str(&format!("{pad}</{tag_ref}>\n"));
                         return;
                     }
@@ -3604,9 +3648,7 @@ fn write_jsx_node(
                 out.push_str(" />\n");
             } else {
                 out.push_str(">\n");
-                for ch in children {
-                    write_jsx_node(out, ch, indent_lvl + 1, false, false, named_nodes, opts);
-                }
+                write_jsx_children(out, children, indent_lvl + 1, named_nodes, opts);
                 out.push_str(&format!("{pad}</{jsx_tag}>\n"));
             }
         }
@@ -3630,19 +3672,10 @@ fn write_jsx_node(
                 out.push_str(&format!("{pad}{content}\n"));
             }
         }
-        HtmlNode::SlotPlaceholder { name, fallback } => {
-            if !opts.slot_fallbacks_at_runtime || fallback.is_empty() {
-                out.push_str(&format!("{pad}{{props.{name}}}\n"));
-            } else {
-                out.push_str(&format!("{pad}{{props.{name} ?? (\n"));
-                out.push_str(&format!("{pad}  <>\n"));
-                for ch in fallback {
-                    write_jsx_node(out, ch, indent_lvl + 2, false, false, named_nodes, opts);
-                }
-                out.push_str(&format!("{pad}  </>\n"));
-                out.push_str(&format!("{pad})}}\n"));
-            }
+        HtmlNode::SlotStart { name, .. } => {
+            out.push_str(&format!("{pad}{{props.{name}}}\n"));
         }
+        HtmlNode::SlotEnd { .. } => {}
         HtmlNode::MountedTarget {
             target,
             component_name,
@@ -3658,6 +3691,53 @@ fn write_jsx_node(
                 "{pad}<{} className=\"{class_name}\" target=\"{target}\" design=\"{component_name}\" params={{{params_json}}} variants={{{variants_json}}} />\n",
                 opts.mount.react_component
             ));
+        }
+    }
+}
+
+fn write_jsx_children(
+    out: &mut String,
+    children: &[HtmlNode],
+    indent_lvl: usize,
+    named_nodes: &BTreeMap<String, NamedTargetKind>,
+    opts: &ReactCodegenOptions,
+) {
+    let pad = "  ".repeat(indent_lvl);
+    let mut i = 0;
+    while i < children.len() {
+        match &children[i] {
+            HtmlNode::SlotStart { name, .. } => {
+                let mut depth = 1usize;
+                let mut j = i + 1;
+                while j < children.len() && depth > 0 {
+                    match &children[j] {
+                        HtmlNode::SlotStart { .. } => depth += 1,
+                        HtmlNode::SlotEnd { .. } => depth -= 1,
+                        _ => {}
+                    }
+                    if depth > 0 {
+                        j += 1;
+                    }
+                }
+                let inner = &children[i + 1..j.min(children.len())];
+                if !opts.slot_fallbacks_at_runtime || inner.is_empty() {
+                    out.push_str(&format!("{pad}{{props.{name}}}\n"));
+                } else {
+                    out.push_str(&format!("{pad}{{props.{name} ?? (\n"));
+                    out.push_str(&format!("{pad}  <>\n"));
+                    write_jsx_children(out, inner, indent_lvl + 2, named_nodes, opts);
+                    out.push_str(&format!("{pad}  </>\n"));
+                    out.push_str(&format!("{pad})}}\n"));
+                }
+                i = if j < children.len() { j + 1 } else { children.len() };
+            }
+            HtmlNode::SlotEnd { .. } => {
+                i += 1;
+            }
+            other => {
+                write_jsx_node(out, other, indent_lvl, false, false, named_nodes, opts);
+                i += 1;
+            }
         }
     }
 }
@@ -3773,11 +3853,7 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: 
                 out.push_str(&format!("{}{nl}", escape_html(value)));
             }
         }
-        HtmlNode::SlotPlaceholder { fallback, .. } => {
-            for ch in fallback {
-                write_html_node(out, ch, indent_lvl, mount);
-            }
-        }
+        HtmlNode::SlotStart { .. } | HtmlNode::SlotEnd { .. } => {}
         HtmlNode::MountedTarget {
             target,
             component_name,
@@ -3994,19 +4070,37 @@ public component Page {
         assert_eq!(inner1_path, &vec![first_sid.clone()]);
         assert_eq!(inner2_path, &vec![second_sid.clone()]);
 
-        // Slotted `callerBadge` inside `innerBox` MUST preserve caller provenance (`page.pc`, empty instance_path)!
+        // Slotted `callerBadge` inside `innerBox` is framed by SlotStart/SlotEnd comment anchors
+        // and MUST preserve caller provenance (`page.pc`, empty instance_path)!
+        assert_eq!(inner1_children.len(), 3, "SlotStart + callerBadge + SlotEnd");
+        match &inner1_children[0] {
+            HtmlNode::SlotStart {
+                virt_id,
+                name,
+                owner_virt_id,
+                state,
+                ..
+            } => {
+                assert_eq!(name, "body");
+                assert_eq!(*state, super::SlotState::Filled);
+                assert_eq!(owner_virt_id.as_deref(), Some(first_vid.as_str()));
+                assert!(virt_id.starts_with(&format!("{first_vid}.")));
+            }
+            other => panic!("expected SlotStart anchor, got {other:?}"),
+        }
         let HtmlNode::Element {
             source_id: badge_sid,
             virt_id: badge_vid,
             source_file: badge_file,
             instance_path: badge_path,
             ..
-        } = &inner1_children[0]
+        } = &inner1_children[1]
         else {
             panic!("expected callerBadge inside slot");
         };
         assert_eq!(badge_file.as_deref(), Some("page.pc"));
         assert!(badge_path.is_empty(), "slotted caller node keeps caller instance_path");
         assert_eq!(badge_vid, badge_sid);
+        assert!(matches!(inner1_children[2], HtmlNode::SlotEnd { .. }));
     }
 }

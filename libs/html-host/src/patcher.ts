@@ -25,7 +25,116 @@ import type {
   HtmlFrameBounds,
   HtmlNode,
   HtmlPatch,
+  HtmlSlotState,
 } from './types.ts';
+
+export interface SlotAnchorInfo {
+  virtId: string;
+  sourceId?: string;
+  name: string;
+  ownerVirtId?: string;
+  state: HtmlSlotState;
+  parentElement: HTMLElement;
+  startNode: Node;
+  endNode: Node;
+  /** Direct sibling nodes enclosed between `startNode` and `endNode` (may include bare Text or nested anchors). */
+  nodesBetween: Node[];
+  /** Parent element DOM depth relative to stage root. */
+  parentDepth: number;
+  /** Nesting depth within enclosing slot anchors inside the same parent (0 = outermost). */
+  nestDepth: number;
+}
+
+type SlotStartMeta = {
+  virtId: string;
+  sourceId?: string;
+  name: string;
+  ownerVirtId?: string;
+  state: HtmlSlotState;
+};
+
+type SlotEndMeta = {
+  virtId: string;
+  name: string;
+};
+
+/**
+ * Single canonical slot bounding-box resolver shared by `measureNodeRects`, `hitTest`,
+ * and `resolveDropTargets`.
+ *
+ * Uses a live DOM `Range` between `startNode` and `endNode` (handles bare DOM `Text` nodes,
+ * multi-child slots, `<option>` inside `<select>`, and `<svg>` shapes with zero wrapper divs),
+ * falling back to element-child rect union and finally the parent element's content box when empty.
+ */
+export function computeSlotAnchorBox(
+  anchor: SlotAnchorInfo,
+  doc: Document,
+  rootRect: { left: number; top: number; width: number; height: number },
+  scaleX: number,
+  scaleY: number,
+): Box {
+  const hasRealContent = anchor.nodesBetween.some((n) => n.nodeType !== 8);
+
+  // 1. Live DOM Range between comment anchors (works for bare DOM Text nodes & multi-node slots!)
+  if (hasRealContent && typeof doc.createRange === 'function') {
+    try {
+      const range = doc.createRange();
+      range.setStartAfter(anchor.startNode);
+      range.setEndBefore(anchor.endNode);
+      const r = range.getBoundingClientRect();
+      if (r && (r.width > 0 || r.height > 0)) {
+        return {
+          x: (r.left - rootRect.left) / scaleX,
+          y: (r.top - rootRect.top) / scaleY,
+          width: r.width / scaleX,
+          height: r.height / scaleY,
+        };
+      }
+    } catch {
+      // Fallback below for non-browser / mock DOMs
+    }
+  }
+
+  // 2. Fallback: union getBoundingClientRect() of any element nodes between anchors
+  if (hasRealContent) {
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const node of anchor.nodesBetween) {
+      if (node.nodeType !== 1) continue;
+      const el = node as HTMLElement;
+      const cr = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+      if (!cr || (cr.width === 0 && cr.height === 0)) continue;
+      minX = Math.min(minX, (cr.left - rootRect.left) / scaleX);
+      minY = Math.min(minY, (cr.top - rootRect.top) / scaleY);
+      maxX = Math.max(maxX, (cr.right - rootRect.left) / scaleX);
+      maxY = Math.max(maxY, (cr.bottom - rootRect.top) / scaleY);
+    }
+    if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    }
+  }
+
+  // 3. Empty slot fallback: parent element's content box (with small inset for visual clarity)
+  const parent = anchor.parentElement;
+  if (parent && typeof parent.getBoundingClientRect === 'function') {
+    const pr = parent.getBoundingClientRect();
+    const px = (pr.left - rootRect.left) / scaleX;
+    const py = (pr.top - rootRect.top) / scaleY;
+    const pw = pr.width / scaleX;
+    const ph = pr.height / scaleY;
+    const inset = Math.min(6, pw * 0.1, ph * 0.1);
+    return {
+      x: px + inset,
+      y: py + inset,
+      width: Math.max(24, pw - inset * 2),
+      height: Math.max(20, ph - inset * 2),
+    };
+  }
+
+  return { x: 0, y: 0, width: 0, height: 0 };
+}
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -124,6 +233,8 @@ export class HtmlPatchSurface {
   private lastOutput: HtmlCssOutput | null = null;
   private mountedHeadNodes: HTMLElement[] = [];
   private lastHeadSignature = '';
+  private slotStartMeta = new WeakMap<Node, SlotStartMeta>();
+  private slotEndMeta = new WeakMap<Node, SlotEndMeta>();
 
   constructor(container: HTMLElement, options: HtmlPatchSurfaceOptions) {
     this.container = container;
@@ -601,17 +712,94 @@ export class HtmlPatchSurface {
       }
     });
 
+    // Also measure every live `SlotStart..SlotEnd` comment-anchor slot using the unified Range helper
+    const slotAnchors = this.listSlotAnchors();
+    slotAnchors.forEach((anchor, idx) => {
+      const bounds = computeSlotAnchorBox(anchor, this.doc, rootRect, scaleX, scaleY);
+      if (bounds.width <= 0 && bounds.height <= 0) return;
+      const rectEntry: NodeRect = {
+        nodeId: anchor.virtId,
+        sourceId: anchor.sourceId ?? anchor.virtId,
+        bounds,
+        zOrder: elements.length + idx,
+      };
+      nodeRects[anchor.virtId] = rectEntry;
+      boxes[anchor.virtId] = bounds;
+    });
+
     return { nodeRects, boxes };
+  }
+
+  /** Walk live DOM `childNodes` to collect all paired `SlotStart`/`SlotEnd` comment anchors. */
+  listSlotAnchors(): SlotAnchorInfo[] {
+    const out: SlotAnchorInfo[] = [];
+    const walk = (el: HTMLElement, depth: number) => {
+      // Do not walk into a mounted child engine's own DOM subtree
+      if (el.getAttribute?.('data-pc-mount-target') !== null && el !== this.rootEl) return;
+
+      const openStack: Array<{ meta: SlotStartMeta; startNode: Node; startIdx: number }> = [];
+      const kids = el.childNodes;
+      for (let i = 0; i < kids.length; i++) {
+        const ch = kids[i]!;
+        const startMeta = this.slotStartMeta.get(ch);
+        if (startMeta) {
+          openStack.push({ meta: startMeta, startNode: ch, startIdx: i });
+          continue;
+        }
+        const endMeta = this.slotEndMeta.get(ch);
+        if (endMeta) {
+          // Match innermost open start with matching virtId
+          for (let s = openStack.length - 1; s >= 0; s--) {
+            if (openStack[s]!.meta.virtId === endMeta.virtId) {
+              const entry = openStack.splice(s, 1)[0]!;
+              const nodesBetween: Node[] = [];
+              for (let k = entry.startIdx + 1; k < i; k++) {
+                nodesBetween.push(kids[k]!);
+              }
+              out.push({
+                virtId: entry.meta.virtId,
+                sourceId: entry.meta.sourceId,
+                name: entry.meta.name,
+                ownerVirtId: entry.meta.ownerVirtId,
+                state: entry.meta.state,
+                parentElement: el,
+                startNode: entry.startNode,
+                endNode: ch,
+                nodesBetween,
+                parentDepth: depth,
+                nestDepth: s,
+              });
+              break;
+            }
+          }
+          continue;
+        }
+        if (ch.nodeType === 1) {
+          walk(ch as HTMLElement, depth + 1);
+        }
+      }
+    };
+    walk(this.rootEl, 0);
+    return out;
+  }
+
+  getDocument(): Document {
+    return this.doc;
   }
 
   inspectNode(nodeId: string): {
     computed: ComputedNodeState | null;
     sections: InspectorSection[];
   } {
-    const el =
+    let el =
       typeof this.rootEl.querySelector === 'function'
-        ? (this.rootEl.querySelector(`[data-pc-node-id="${nodeId}"]`) as HTMLElement | null)
+        ? ((this.rootEl.querySelector(`[data-pc-virt-id="${nodeId}"]`) ??
+            this.rootEl.querySelector(`[data-pc-node-id="${nodeId}"]`)) as HTMLElement | null)
         : null;
+    if (!el) {
+      const slotAnchor = this.listSlotAnchors().find((a) => a.virtId === nodeId);
+      if (slotAnchor) el = slotAnchor.parentElement;
+    }
     if (!el) return { computed: null, sections: [] };
 
     const sourceId = el.getAttribute('data-pc-source-id') ?? nodeId;
@@ -1134,15 +1322,30 @@ export class HtmlPatchSurface {
         }
         return this.doc.createTextNode(node.value);
       }
-      case 'slotPlaceholder': {
-        const el = this.doc.createElement('div');
-        el.setAttribute('data-pc-node-id', nodeId);
-        el.setAttribute('data-pc-slot', node.name);
-        el.style.display = 'contents';
-        (node.fallback ?? []).forEach((ch, idx) => {
-          el.appendChild(this.buildDomNode(frameIndex, [...path, idx], ch));
+      case 'slotStart': {
+        const comment =
+          typeof this.doc.createComment === 'function'
+            ? this.doc.createComment(`pc-slot-start:${node.virtId}`)
+            : this.doc.createTextNode('');
+        this.slotStartMeta.set(comment, {
+          virtId: node.virtId,
+          sourceId: node.sourceId,
+          name: node.name,
+          ownerVirtId: node.ownerVirtId,
+          state: node.state,
         });
-        return el;
+        return comment;
+      }
+      case 'slotEnd': {
+        const comment =
+          typeof this.doc.createComment === 'function'
+            ? this.doc.createComment(`pc-slot-end:${node.virtId}`)
+            : this.doc.createTextNode('');
+        this.slotEndMeta.set(comment, {
+          virtId: node.virtId,
+          name: node.name,
+        });
+        return comment;
       }
       case 'mountedTarget': {
         const mountEl = this.doc.createElement('div');

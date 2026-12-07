@@ -510,16 +510,20 @@ fn diff_node(
         }
         (
             HtmlNode::Text {
+                source_id: psid,
+                virt_id: pvid,
                 value: pv,
                 class_name: pc,
                 ..
             },
             HtmlNode::Text {
+                source_id: nsid,
+                virt_id: nvid,
                 value: nv,
                 class_name: nc,
                 ..
             },
-        ) => {
+        ) if psid == nsid && pvid == nvid && pc.is_some() == nc.is_some() => {
             if pv != nv {
                 patches.push(HtmlPatch::SetText {
                     frame,
@@ -572,15 +576,31 @@ fn diff_node(
             }
         }
         (
-            HtmlNode::SlotPlaceholder {
+            HtmlNode::SlotStart {
+                virt_id: pv,
+                source_id: ps,
                 name: pn,
-                fallback: pf,
+                owner_virt_id: po,
+                state: pst,
             },
-            HtmlNode::SlotPlaceholder {
+            HtmlNode::SlotStart {
+                virt_id: nv,
+                source_id: ns,
                 name: nn,
-                fallback: nf,
+                owner_virt_id: no,
+                state: nst,
             },
-        ) if pn == nn && pf == nf => {}
+        ) if pv == nv && ps == ns && pn == nn && po == no && pst == nst => {}
+        (
+            HtmlNode::SlotEnd {
+                virt_id: pv,
+                name: pn,
+            },
+            HtmlNode::SlotEnd {
+                virt_id: nv,
+                name: nn,
+            },
+        ) if pv == nv && pn == nn => {}
         _ => {
             patches.push(HtmlPatch::ReplaceNode {
                 frame,
@@ -671,26 +691,29 @@ fn build_node(frame: usize, path: &[usize], node: &HtmlNode) -> RenderedNode {
                 children: Vec::new(),
             }
         }
-        HtmlNode::SlotPlaceholder { name, fallback } => {
-            let child_nodes = fallback
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    let mut next_path = path.to_vec();
-                    next_path.push(i);
-                    build_node(frame, &next_path, c)
-                })
-                .collect();
-            RenderedNode {
-                id,
-                source_id: format!("slot:{name}"),
-                instance_id: None,
-                label: format!("slot {name}"),
-                kind: "html:slot".to_string(),
-                mount_target: None,
-                children: child_nodes,
-            }
-        }
+        HtmlNode::SlotStart {
+            virt_id,
+            source_id,
+            name,
+            ..
+        } => RenderedNode {
+            id,
+            source_id: source_id.clone().unwrap_or_else(|| format!("slot:{name}")),
+            instance_id: Some(virt_id.clone()),
+            label: format!("slot {name}"),
+            kind: "html:slot-start".to_string(),
+            mount_target: None,
+            children: Vec::new(),
+        },
+        HtmlNode::SlotEnd { virt_id, name } => RenderedNode {
+            id,
+            source_id: format!("slot-end:{name}"),
+            instance_id: Some(virt_id.clone()),
+            label: format!("/slot {name}"),
+            kind: "html:slot-end".to_string(),
+            mount_target: None,
+            children: Vec::new(),
+        },
         HtmlNode::MountedTarget {
             source_id,
             target,

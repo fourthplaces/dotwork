@@ -1140,17 +1140,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           return;
         }
         let selectedId = rawSelectedId;
-        const frameMatch = /^frame:(\d+)(?:\/([\d.]+))?$/.exec(rawSelectedId);
-        if (frameMatch && s.session.pcTree?.nodes) {
-          const frameIdx = Number(frameMatch[1]);
-          let cur: PcLayerNode | undefined = s.session.pcTree.nodes[frameIdx];
-          if (cur && frameMatch[2]) {
-            for (const seg of frameMatch[2].split('.')) {
-              const childIdx = Number(seg);
-              cur = cur?.children?.[childIdx];
-            }
-          }
-          if (cur?.sourceId) selectedId = cur.sourceId;
+        const resolvedPcNode = resolvePcNodeByRuntimeId(s.session.pcTree, rawSelectedId);
+        if (resolvedPcNode?.sourceId) {
+          selectedId = resolvedPcNode.sourceId;
+        } else if (resolvedPcNode?.kind === 'insert' && resolvedPcNode.slotDefId) {
+          selectedId = resolvedPcNode.slotDefId;
         }
         const activeVariants = (s.stage.playtest?.variants ?? [])
           .filter((v) => v.active)
@@ -2198,6 +2192,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const target = resolvePcNodeByRuntimeId(tree, selectedId);
       if (
         !target ||
+        target.isFallbackPreview ||
+        !target.sourceId ||
         (target.kind !== 'element' && target.kind !== 'instance' && target.kind !== 'scene')
       ) {
         return false;
@@ -2234,7 +2230,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const tree = st.session.pcTree;
       if (!selId || !tree) return false;
       const target = resolvePcNodeByRuntimeId(tree, selId);
-      if (!target) return false;
+      if (!target || target.isFallbackPreview || !target.sourceId) return false;
       handlePcLayerMutate({ op: 'deleteNode', nodeId: target.sourceId }, `Delete ${target.label}`);
       machine.dispatch({ type: 'ui/entitySelected', entityId: null });
       return true;

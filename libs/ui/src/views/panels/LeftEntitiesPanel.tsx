@@ -1448,7 +1448,11 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                           (typeof layer.sceneIndex === 'number' &&
                             typeof actions?.activeSceneIndex === 'number' &&
                             layer.sceneIndex === actions.activeSceneIndex));
-                      const isEmptyInsert = layer.kind === 'insert' && !layer.hasChildren;
+                      const isEmptyInsert =
+                        layer.kind === 'insert' &&
+                        (layer.slotState === 'empty' ||
+                          (!layer.slotState && !layer.hasChildren));
+                      const isFallbackPreview = Boolean(layer.isFallbackPreview);
                       const nestedLevel =
                         typeof layer.indent === 'number'
                           ? layer.indent
@@ -1462,6 +1466,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                         actions?.onMoveLayerNode &&
                           layer.sourceId &&
                           layer.kind !== 'insert' &&
+                          !isFallbackPreview &&
                           !isRenaming,
                       );
                       const dropPos =
@@ -1597,22 +1602,28 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                             'data-indent': nestedLevel,
                             'data-layer-kind': layer.kind,
                             'aria-selected': Boolean(layer.selected),
-                            title:
-                              layer.kind === 'instance' && layer.componentRef
+                            style: isFallbackPreview
+                              ? { opacity: 0.62, fontStyle: 'italic' }
+                              : undefined,
+                            title: isFallbackPreview
+                              ? `${layer.name} · Default slot content (read-only preview)`
+                              : layer.kind === 'instance' && layer.componentRef
                                 ? `${layer.name} · Instance of ${layer.componentRef} (double-click to edit)`
                                 : layer.kind === 'insert'
-                                  ? `Slot "${layer.slotName ?? layer.name}" · Drop layers or click + to fill`
+                                  ? `Slot "${layer.slotName ?? layer.name}" (${layer.slotState ?? 'slot'}) · Drop layers or click + to fill`
                                   : layer.kind === 'scene'
                                     ? `Canvas · ${layer.name}`
                                     : isEntityKind && layer.selected
                                       ? `${layer.name} · Hold I to isolate`
                                       : layer.name,
-                            onMouseEnter: layer.toggleable
-                              ? () => props.onHoverEntity(layer.id)
-                              : undefined,
-                            onMouseLeave: layer.toggleable
-                              ? () => props.onHoverEntity(null)
-                              : undefined,
+                            onMouseEnter:
+                              layer.toggleable || isSelectableAstKind
+                                ? () => props.onHoverEntity(layer.id)
+                                : undefined,
+                            onMouseLeave:
+                              layer.toggleable || isSelectableAstKind
+                                ? () => props.onHoverEntity(null)
+                                : undefined,
                             onClick: handleRowClick,
                             onDoubleClick: (e) => {
                               e.stopPropagation();
@@ -1621,7 +1632,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                   layer.componentSourceId,
                                   layer.componentRef ?? undefined,
                                 );
-                              } else {
+                              } else if (!isFallbackPreview) {
                                 startRename(frame.id, layer);
                               }
                             },

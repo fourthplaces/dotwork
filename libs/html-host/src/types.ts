@@ -21,6 +21,8 @@ export type HtmlComponentRefMeta = {
   name: string;
 };
 
+export type HtmlSlotState = 'filled' | 'fallback' | 'empty' | 'unrendered';
+
 export type HtmlNode =
   | {
       kind: 'element';
@@ -46,9 +48,17 @@ export type HtmlNode =
       className?: string;
     }
   | {
-      kind: 'slotPlaceholder';
+      kind: 'slotStart';
+      virtId: string;
+      sourceId?: string;
       name: string;
-      fallback?: HtmlNode[];
+      ownerVirtId?: string;
+      state: HtmlSlotState;
+    }
+  | {
+      kind: 'slotEnd';
+      virtId: string;
+      name: string;
     }
   | {
       kind: 'mountedTarget';

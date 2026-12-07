@@ -52,10 +52,9 @@ function serializeHtmlNodeToXhtml(node: HtmlNode): string {
       }
       return txt;
     }
-    case 'slotPlaceholder': {
-      const inner = (node.fallback ?? []).map(serializeHtmlNodeToXhtml).join('');
-      if (inner) return inner;
-      return `<span style="display:inline-flex;align-items:center;padding:2px 6px;border-radius:4px;border:1px dashed rgba(52,211,153,0.55);color:#34d399;font-size:10px;font-family:monospace;">${escapeHtmlText(node.name)}</span>`;
+    case 'slotStart':
+    case 'slotEnd': {
+      return '';
     }
     case 'mountedTarget': {
       return `<div class="${escapeHtmlAttr(node.className)}" style="display:flex;align-items:center;justify-content:center;min-width:88px;min-height:48px;border-radius:8px;background:radial-gradient(circle at 30% 30%, rgba(110,231,183,0.28), rgba(20,24,42,0.92));border:1px solid rgba(255,255,255,0.14);color:#e6f7f2;font-size:10px;font-family:monospace;padding:6px;">${escapeHtmlText(node.componentName)}</div>`;

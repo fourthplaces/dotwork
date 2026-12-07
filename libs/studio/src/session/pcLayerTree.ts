@@ -32,14 +32,42 @@ export type SplitPcLayerTreeResult = {
 function findMatchingEntity(
   node: PcLayerNode,
   byId: Map<string, LeftEntityItem>,
-  byNameLower: Map<string, LeftEntityItem>,
+  byUniqueNameLower: Map<string, LeftEntityItem>,
+  claimedEntityIds: Set<string>,
+  allowNameMatch: boolean,
 ): LeftEntityItem | null {
-  return (
+  if (node.isFallbackPreview || node.kind === 'insert') return null;
+  const direct =
     byId.get(node.virtId) ??
-    byId.get(node.sourceId) ??
-    byNameLower.get(node.label.toLowerCase()) ??
-    null
-  );
+    (node.sourceId ? byId.get(node.sourceId) : undefined);
+  if (direct && !claimedEntityIds.has(direct.id)) {
+    claimedEntityIds.add(direct.id);
+    return direct;
+  }
+  if (allowNameMatch) {
+    const byName = byUniqueNameLower.get(node.label.toLowerCase());
+    if (byName && !claimedEntityIds.has(byName.id)) {
+      claimedEntityIds.add(byName.id);
+      return byName;
+    }
+  }
+  return null;
+}
+
+function buildUniqueNameMap(entities: LeftEntityItem[]): Map<string, LeftEntityItem> {
+  const counts = new Map<string, number>();
+  for (const ent of entities) {
+    const key = ent.name.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const map = new Map<string, LeftEntityItem>();
+  for (const ent of entities) {
+    const key = ent.name.toLowerCase();
+    if (counts.get(key) === 1) {
+      map.set(key, ent);
+    }
+  }
+  return map;
 }
 
 function isDocumentWrapper(node: PcLayerNode): boolean {
@@ -82,7 +110,9 @@ function projectNodes(
   startParentId: string | null,
   options: FlattenPcTreeOptions,
   byId: Map<string, LeftEntityItem>,
-  byNameLower: Map<string, LeftEntityItem>,
+  byUniqueNameLower: Map<string, LeftEntityItem>,
+  claimedEntityIds: Set<string>,
+  allowNameMatch: boolean,
   out: LayerNode[],
   defaultCollapsedIds?: string[],
 ) {
@@ -90,7 +120,13 @@ function projectNodes(
     const children = node.children ?? [];
     const matched =
       node.kind === 'element' || node.kind === 'instance'
-        ? findMatchingEntity(node, byId, byNameLower)
+        ? findMatchingEntity(
+            node,
+            byId,
+            byUniqueNameLower,
+            claimedEntityIds,
+            allowNameMatch,
+          )
         : null;
 
     const isActiveScene =
@@ -98,10 +134,10 @@ function projectNodes(
       typeof node.sceneIndex === 'number' &&
       node.sceneIndex === options.activeSceneIndex;
 
+    // Strict `virtId`-only selection (eliminates instance <-> slot & repeated-instance sourceId collisions!)
     const isSelected = Boolean(
       (options.selectedEntityId &&
         (options.selectedEntityId === node.virtId ||
-          options.selectedEntityId === node.sourceId ||
           (matched && options.selectedEntityId === matched.id))) ||
         matched?.selected,
     );
@@ -109,7 +145,6 @@ function projectNodes(
     const isFocused = Boolean(
       (options.focusedEntityId &&
         (options.focusedEntityId === node.virtId ||
-          options.focusedEntityId === node.sourceId ||
           (matched && options.focusedEntityId === matched.id))) ||
         matched?.focused,
     );
@@ -117,17 +152,25 @@ function projectNodes(
     const id = matched ? matched.id : node.virtId;
 
     const insertChildren = children.filter((c) => c.kind === 'insert');
-    const hasOnlyEmptyInserts =
+    const hasOnlyUnfilledInserts =
       node.kind === 'instance' &&
       children.length > 0 &&
       insertChildren.length === children.length &&
-      insertChildren.every((ins) => (ins.children?.length ?? 0) === 0);
+      insertChildren.every(
+        (ins) =>
+          ins.slotState === 'empty' ||
+          ins.slotState === 'fallback' ||
+          ins.slotState === 'unrendered' ||
+          (ins.slotState == null && (ins.children?.length ?? 0) === 0),
+      );
 
-    // Keep inactive canvases and instances with only empty slot placeholders collapsed initially
+    // Keep inactive canvases, instances with only unfilled slots, and fallback-preview slots collapsed initially
     if (defaultCollapsedIds && children.length > 0) {
       if (node.kind === 'scene' && !isActiveScene) {
         defaultCollapsedIds.push(id);
-      } else if (hasOnlyEmptyInserts) {
+      } else if (hasOnlyUnfilledInserts) {
+        defaultCollapsedIds.push(id);
+      } else if (node.kind === 'insert' && node.slotState === 'fallback') {
         defaultCollapsedIds.push(id);
       }
     }
@@ -140,26 +183,42 @@ function projectNodes(
           ? null
           : (node.tagType ?? null);
 
+    const slotBadge =
+      node.kind === 'insert'
+        ? node.slotState === 'fallback'
+          ? 'Default'
+          : node.slotState === 'empty'
+            ? 'Empty'
+            : node.slotState === 'unrendered'
+              ? 'Unrendered'
+              : children.length === 0
+                ? 'Slot'
+                : null
+        : null;
+
     out.push({
       id,
       virtId: node.virtId,
-      sourceId: node.sourceId,
+      sourceId: node.sourceId ?? undefined,
       parentId: startParentId,
       name: node.label,
       kind: node.kind,
       tagType: displayTagType,
       badge: isActiveScene
         ? 'Active'
-        : node.kind === 'insert' && children.length === 0
-          ? 'Slot'
-          : insertChildren.length > 0 && node.kind === 'instance'
+        : slotBadge ??
+          (insertChildren.length > 0 && node.kind === 'instance'
             ? `${insertChildren.length} slot${insertChildren.length === 1 ? '' : 's'}`
-            : null,
+            : null),
       sceneIndex: node.sceneIndex ?? null,
       componentRef: node.componentRef ?? null,
       componentSourceId: node.componentSourceId ?? null,
       instanceId: node.instanceId ?? null,
       slotName: node.slotName ?? null,
+      slotDefId: node.slotDefId ?? null,
+      slotState: node.slotState ?? null,
+      isFallbackPreview: Boolean(node.isFallbackPreview),
+      isCycle: Boolean(node.isCycle),
       inComponent: Boolean(node.inComponent),
       hasScript: Boolean(node.hasScript),
       isPublic: Boolean(node.isPublic),
@@ -171,7 +230,9 @@ function projectNodes(
       focused: isFocused,
       toggleable: Boolean(matched),
       focusable: Boolean(matched),
-      deletable: node.kind !== 'insert',
+      deletable:
+        !node.isFallbackPreview &&
+        (node.kind !== 'insert' || (node.slotState === 'filled' && Boolean(node.sourceId))),
     });
 
     if (children.length > 0) {
@@ -181,7 +242,9 @@ function projectNodes(
         id,
         options,
         byId,
-        byNameLower,
+        byUniqueNameLower,
+        claimedEntityIds,
+        allowNameMatch,
         out,
         defaultCollapsedIds,
       );
@@ -190,60 +253,61 @@ function projectNodes(
 }
 
 /**
- * Resolve a canvas runtime id (`frame:0` or `frame:0/1.2`) to its corresponding `PcLayerNode`
- * inside `tree`, falling back to direct `virtId`/`sourceId` lookup.
+ * Resolve a canvas/selection id (`virtId`, top-level `frame:N`, or non-slot `sourceId`)
+ * to its corresponding `PcLayerNode`. Never walks by fragile child-index paths (`frame:0/1.2`).
  */
 export function resolvePcNodeByRuntimeId(
   tree: PcLayerTree | null | undefined,
   runtimeId: string | null | undefined,
 ): PcLayerNode | null {
   if (!tree || !runtimeId) return null;
-  const m = /^frame:(\d+)(?:\/([\d.]+))?$/.exec(runtimeId);
-  if (m) {
-    let cur: PcLayerNode | undefined = tree.nodes[Number(m[1])];
-    if (cur && m[2]) {
-      for (const seg of m[2].split('.')) {
-        cur = cur?.children?.[Number(seg)];
-      }
-    }
-    if (cur) return cur;
-  }
-  const walk = (nodes: PcLayerNode[]): PcLayerNode | null => {
+
+  // 1. Exact `virtId` lookup (primary canonical path for all Paperclip nodes, slots, and fallbacks)
+  const findByVirt = (nodes: PcLayerNode[]): PcLayerNode | null => {
     for (const n of nodes) {
-      if (n.virtId === runtimeId || n.sourceId === runtimeId) return n;
+      if (n.virtId === runtimeId) return n;
       if (n.children?.length) {
-        const hit = walk(n.children);
+        const hit = findByVirt(n.children);
         if (hit) return hit;
       }
     }
     return null;
   };
-  return walk(tree.nodes);
+  const exactVirt = findByVirt(tree.nodes);
+  if (exactVirt) return exactVirt;
+
+  // 2. Top-level artboard frame index (`frame:0`, `frame:1`, ...)
+  const topFrame = /^frame:(\d+)$/.exec(runtimeId);
+  if (topFrame) {
+    return tree.nodes[Number(topFrame[1])] ?? null;
+  }
+
+  // 3. Fallback: exact non-slot, non-fallback `sourceId` (e.g. `Go to Main` using `comp.id`)
+  const findBySource = (nodes: PcLayerNode[]): PcLayerNode | null => {
+    for (const n of nodes) {
+      if (!n.isFallbackPreview && n.kind !== 'insert' && n.sourceId === runtimeId) {
+        return n;
+      }
+      if (n.children?.length) {
+        const hit = findBySource(n.children);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return findBySource(tree.nodes);
 }
 
 /**
- * Reverse lookup: find the canvas runtime id (`frame:0` or `frame:0/1.2`) for a `sourceId`/`virtId`.
+ * Resolve a canonical `virtId` (used directly as the key in `stageRects` by `html-host`).
  */
 export function findRuntimeIdForPcNode(
   tree: PcLayerTree | null | undefined,
   targetId: string | null | undefined,
 ): string | null {
   if (!tree || !targetId) return null;
-  if (/^frame:\d+/.test(targetId)) return targetId;
-  const walk = (nodes: PcLayerNode[], prefix: string | null): string | null => {
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i];
-      const rid = prefix === null ? `frame:${i}` : `${prefix}/${i}`;
-      const pathRid = prefix !== null && prefix.includes('/') ? `${prefix}.${i}` : rid;
-      if (n.sourceId === targetId || n.virtId === targetId) return pathRid;
-      if (n.children?.length) {
-        const hit = walk(n.children, pathRid);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  };
-  return walk(tree.nodes, null);
+  const resolved = resolvePcNodeByRuntimeId(tree, targetId);
+  return resolved?.virtId ?? targetId;
 }
 
 /**
@@ -257,17 +321,28 @@ export function flattenPcLayerTree(
   const resolvedFocus = resolvePcNodeByRuntimeId(tree, options.focusedEntityId);
   const effectiveOpts: FlattenPcTreeOptions = {
     ...options,
-    selectedEntityId: resolvedSel?.virtId ?? resolvedSel?.sourceId ?? options.selectedEntityId,
-    focusedEntityId: resolvedFocus?.virtId ?? resolvedFocus?.sourceId ?? options.focusedEntityId,
+    selectedEntityId: resolvedSel?.virtId ?? options.selectedEntityId,
+    focusedEntityId: resolvedFocus?.virtId ?? options.focusedEntityId,
   };
   const byId = new Map<string, LeftEntityItem>();
-  const byNameLower = new Map<string, LeftEntityItem>();
   for (const ent of effectiveOpts.entities) {
     byId.set(ent.id, ent);
-    byNameLower.set(ent.name.toLowerCase(), ent);
   }
+  const byUniqueNameLower = buildUniqueNameMap(effectiveOpts.entities);
+  const allowNameMatch = byUniqueNameLower.size > 0;
+  const claimedEntityIds = new Set<string>();
   const out: LayerNode[] = [];
-  projectNodes(tree.nodes, 0, null, effectiveOpts, byId, byNameLower, out);
+  projectNodes(
+    tree.nodes,
+    0,
+    null,
+    effectiveOpts,
+    byId,
+    byUniqueNameLower,
+    claimedEntityIds,
+    allowNameMatch,
+    out,
+  );
   return out;
 }
 
@@ -287,15 +362,16 @@ export function splitPcLayerTree(
   const resolvedFocus = resolvePcNodeByRuntimeId(tree, rawOptions.focusedEntityId);
   const options: FlattenPcTreeOptions = {
     ...rawOptions,
-    selectedEntityId: resolvedSel?.virtId ?? resolvedSel?.sourceId ?? rawOptions.selectedEntityId,
-    focusedEntityId: resolvedFocus?.virtId ?? resolvedFocus?.sourceId ?? rawOptions.focusedEntityId,
+    selectedEntityId: resolvedSel?.virtId ?? rawOptions.selectedEntityId,
+    focusedEntityId: resolvedFocus?.virtId ?? rawOptions.focusedEntityId,
   };
   const byId = new Map<string, LeftEntityItem>();
-  const byNameLower = new Map<string, LeftEntityItem>();
   for (const ent of options.entities) {
     byId.set(ent.id, ent);
-    byNameLower.set(ent.name.toLowerCase(), ent);
   }
+  const byUniqueNameLower = buildUniqueNameMap(options.entities);
+  const allowNameMatch = byUniqueNameLower.size > 0;
+  const claimedEntityIds = new Set<string>();
 
   const ifaceByName = new Map(
     (pcInterface?.components ?? []).map((c) => [c.name, c]),
@@ -320,7 +396,7 @@ export function splitPcLayerTree(
         if (ch.kind === 'scene' && typeof ch.sceneIndex === 'number') {
           canvases.push({
             id: ch.virtId,
-            sourceId: ch.sourceId,
+            sourceId: ch.sourceId ?? ch.virtId,
             label: ch.label,
             sceneIndex: ch.sceneIndex,
           });
@@ -332,7 +408,9 @@ export function splitPcLayerTree(
         null,
         options,
         byId,
-        byNameLower,
+        byUniqueNameLower,
+        claimedEntityIds,
+        allowNameMatch,
         canvasLayers,
         defaultCollapsedIds,
       );
@@ -344,7 +422,9 @@ export function splitPcLayerTree(
         null,
         options,
         byId,
-        byNameLower,
+        byUniqueNameLower,
+        claimedEntityIds,
+        allowNameMatch,
         canvasLayers,
         defaultCollapsedIds,
       );
@@ -357,7 +437,9 @@ export function splitPcLayerTree(
       null,
       options,
       byId,
-      byNameLower,
+      byUniqueNameLower,
+      claimedEntityIds,
+      allowNameMatch,
       canvasLayers,
       defaultCollapsedIds,
     );
@@ -368,11 +450,21 @@ export function splitPcLayerTree(
     const iface = ifaceByName.get(comp.label);
     const slotNames = collectSlotNames(comp);
     const compLayers: LayerNode[] = [];
-    projectNodes([comp], 0, null, options, byId, byNameLower, compLayers);
+    projectNodes(
+      [comp],
+      0,
+      null,
+      options,
+      byId,
+      byUniqueNameLower,
+      new Set<string>(),
+      allowNameMatch,
+      compLayers,
+    );
     const graphUsages = pcInterface?.componentUsages?.[comp.label] ?? [];
     const localCount = usages.get(comp.label) ?? 0;
     return {
-      id: comp.sourceId,
+      id: comp.sourceId ?? comp.virtId,
       name: comp.label,
       tagType: comp.tagType ?? null,
       propCount: iface?.props?.length ?? 0,
@@ -529,7 +621,7 @@ export function listAvailableComponents(
     const slotCount = collectSlotNames(node).length;
     const existing = byName.get(node.label);
     if (existing) {
-      existing.sourceId = existing.sourceId ?? node.sourceId;
+      existing.sourceId = existing.sourceId ?? node.sourceId ?? undefined;
       existing.isPublic = existing.isPublic ?? node.isPublic;
       existing.slotCount = Math.max(existing.slotCount ?? 0, slotCount);
     } else {
@@ -538,7 +630,7 @@ export function listAvailableComponents(
         label: node.label,
         propCount: 0,
         slotCount,
-        sourceId: node.sourceId,
+        sourceId: node.sourceId ?? undefined,
         isPublic: node.isPublic,
       });
     }

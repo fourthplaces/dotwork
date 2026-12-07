@@ -137,8 +137,12 @@ export function LeftPanel(
         send({ type: 'canvas/targetFocused', targetId: runtimeId, select: true });
       }
     },
-    onGoToMainComponent: (componentSourceId) =>
-      send({ type: 'ui/entitySelected', entityId: componentSourceId }),
+    onGoToMainComponent: (componentSourceId) => {
+      const compNode = pcTree?.nodes.find(
+        (n) => n.kind === 'component' && n.sourceId === componentSourceId,
+      );
+      send({ type: 'ui/entitySelected', entityId: compNode?.virtId ?? componentSourceId });
+    },
     ...(mutate
       ? {
           onCreateComponent: (name, rootTag) =>

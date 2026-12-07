@@ -13,6 +13,8 @@ export type NodeRef = {
   mountPath: readonly string[];
   /** Unique runtime identity within the surface (disambiguates repeated instances). */
   runtimeId: string;
+  /** Canonical opaque virtual ID shared with Rust DesignerTree & HTML VDOM (never parse/split). */
+  virtId?: string;
   /** Optional `.pc` AST provenance (non-unique across multiple instances). */
   sourceId?: string;
   /** Optional `.pc` file path owning `sourceId`. */
@@ -21,6 +23,10 @@ export type NodeRef = {
   instancePath?: readonly string[];
   /** Optional defining component metadata when this node is a component instance root. */
   componentRef?: { file: string; name: string };
+  /** For `slot` targets: declared slot name, lifecycle state, and owning instance `virtId`. */
+  slotName?: string;
+  slotState?: 'filled' | 'fallback' | 'empty' | 'unrendered';
+  ownerVirtId?: string;
 };
 
 /** 3D coordinate vector for spatial3d targets (Three.js, WebGPU 3D, RealityKit). */

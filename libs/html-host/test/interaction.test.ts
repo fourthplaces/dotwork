@@ -3,29 +3,45 @@ import assert from 'node:assert/strict';
 import { RenderEngineRegistry } from '@dotwork/stage-protocol';
 import { createHtmlStageHost, htmlEnginePlugin, type HtmlCssOutput } from '../src/index.ts';
 
+class FakeNode {
+  readonly nodeType: number;
+  parentElement: FakeEl | null = null;
+  parentNode: FakeEl | null = null;
+  textContent = '';
+  nodeValue = '';
+  rect: { left: number; top: number; width: number; height: number; right: number; bottom: number } | null = null;
+  ownerDocument: FakeDoc;
+
+  constructor(nodeType: number, doc: FakeDoc, text = '') {
+    this.nodeType = nodeType;
+    this.ownerDocument = doc;
+    this.textContent = text;
+    this.nodeValue = text;
+  }
+
+  remove() {
+    this.parentNode?.removeChild(this);
+  }
+}
+
 /** Minimal fake DOM element sufficient to exercise `HtmlPatchSurface` + `StageInteractionHost` in Node. */
-class FakeEl {
-  readonly nodeType = 1;
+class FakeEl extends FakeNode {
   readonly tagName: string;
   readonly attrs = new Map<string, string>();
   readonly children: FakeEl[] = [];
-  readonly childNodes: FakeEl[] = [];
-  parentElement: FakeEl | null = null;
-  parentNode: FakeEl | null = null;
+  readonly childNodes: FakeNode[] = [];
   style: Record<string, string> = {};
   className = '';
-  textContent = '';
   offsetWidth = 800;
   offsetHeight = 600;
-  rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
-  ownerDocument: FakeDoc;
+  override rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
 
   constructor(tag: string, doc: FakeDoc) {
+    super(1, doc);
     this.tagName = tag.toUpperCase();
-    this.ownerDocument = doc;
   }
 
-  get firstChild(): FakeEl | null {
+  get firstChild(): FakeNode | null {
     return this.childNodes[0] ?? null;
   }
 
@@ -42,26 +58,26 @@ class FakeEl {
     this.attrs.delete(k);
   }
 
-  appendChild(child: FakeEl) {
+  appendChild(child: FakeNode) {
     child.parentElement = this;
     child.parentNode = this;
-    this.children.push(child);
+    if (child instanceof FakeEl) {
+      this.children.push(child);
+    }
     this.childNodes.push(child);
     return child;
   }
 
-  removeChild(child: FakeEl) {
+  removeChild(child: FakeNode) {
     const idx = this.childNodes.indexOf(child);
     if (idx >= 0) this.childNodes.splice(idx, 1);
-    const cidx = this.children.indexOf(child);
-    if (cidx >= 0) this.children.splice(cidx, 1);
+    if (child instanceof FakeEl) {
+      const cidx = this.children.indexOf(child);
+      if (cidx >= 0) this.children.splice(cidx, 1);
+    }
     child.parentElement = null;
     child.parentNode = null;
     return child;
-  }
-
-  remove() {
-    this.parentNode?.removeChild(this);
   }
 
   getBoundingClientRect() {
@@ -122,9 +138,54 @@ class FakeDoc {
     return new FakeEl(tag, this);
   }
   createTextNode(text: string) {
-    const el = new FakeEl('#text', this);
-    el.textContent = text;
-    return el;
+    return new FakeNode(3, this, text);
+  }
+  createComment(text: string) {
+    return new FakeNode(8, this, text);
+  }
+  createRange() {
+    let startNode: FakeNode | null = null;
+    let endNode: FakeNode | null = null;
+    return {
+      setStartAfter(n: FakeNode) {
+        startNode = n;
+      },
+      setEndBefore(n: FakeNode) {
+        endNode = n;
+      },
+      getBoundingClientRect() {
+        const parent = startNode?.parentElement;
+        if (!parent || !startNode || !endNode) {
+          return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+        }
+        const si = parent.childNodes.indexOf(startNode);
+        const ei = parent.childNodes.indexOf(endNode);
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (let i = si + 1; i < ei; i++) {
+          const ch = parent.childNodes[i];
+          const r = ch?.rect;
+          if (!r || (r.width === 0 && r.height === 0)) continue;
+          minX = Math.min(minX, r.left);
+          minY = Math.min(minY, r.top);
+          maxX = Math.max(maxX, r.right);
+          maxY = Math.max(maxY, r.bottom);
+        }
+        if (!Number.isFinite(minX)) {
+          return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+        }
+        return {
+          left: minX,
+          top: minY,
+          width: maxX - minX,
+          height: maxY - minY,
+          right: maxX,
+          bottom: maxY,
+        };
+      },
+    };
   }
 }
 
@@ -162,9 +223,16 @@ test('html-host StageInteractionHost supports hitTest, Option-measure with token
               className: 'btn',
             },
             {
-              kind: 'slotPlaceholder',
+              kind: 'slotStart',
+              virtId: 'slot-body-0',
+              sourceId: 'slot-body-0',
               name: 'body',
-              fallback: [],
+              state: 'empty',
+            },
+            {
+              kind: 'slotEnd',
+              virtId: 'slot-body-0',
+              name: 'body',
             },
           ],
         },
@@ -193,9 +261,7 @@ test('html-host StageInteractionHost supports hitTest, Option-measure with token
   const btnEl = rootEl.querySelector('[data-pc-node-id="frame:0/0"]')!;
   btnEl.rect = { left: 52, top: 72, width: 120, height: 36, right: 172, bottom: 108 };
 
-  // Empty slot has 0x0 own rect (`display: contents`), verifying synthetic parent-inset drop box!
-  const slotEl = rootEl.querySelector('[data-pc-slot="body"]')!;
-  slotEl.rect = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+  // Empty slot uses Comment anchors (SlotStart/SlotEnd) with zero wrapper div -> parent content-box fallback!
 
   // 1. Clicking inside the button hits the button cleanly
   const hitBtn = await host.interaction.hitTest({
@@ -249,6 +315,207 @@ test('html-host StageInteractionHost supports hitTest, Option-measure with token
   if (drops[0].acceptance.status === 'accepted') {
     assert.equal(drops[0].acceptance.composition, 'inline');
   }
+
+  host.dispose();
+});
+
+test('comment-anchor slots measure bare DOM Text fallbacks, select unfilled slots directly, and support drill-in on filled slots', async () => {
+  const doc = new FakeDoc();
+  const container = doc.createElement('div');
+  const registry = new RenderEngineRegistry().register(htmlEnginePlugin);
+  const host = createHtmlStageHost({ registry }, { useShadowDom: false });
+  assert.ok(host.interaction);
+
+  let latestBoxes: Record<string, { x: number; y: number; width: number; height: number }> = {};
+  host.subscribe((fact) => {
+    if (fact.kind === 'rectsUpdated') {
+      latestBoxes = fact.rects;
+    }
+  });
+
+  host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'InspectorPane',
+        isPublic: true,
+        variants: [],
+        frame: { x: 0, y: 0, width: 320, height: 260 },
+        rootClass: 'pane',
+        root: {
+          kind: 'element',
+          sourceId: 'pane_root',
+          virtId: 'pane_root',
+          sourceFile: 'panes.pc',
+          tag: 'div',
+          className: 'pane',
+          children: [
+            {
+              kind: 'element',
+              sourceId: 'sec_inst',
+              virtId: 'sec_inst',
+              sourceFile: 'panes.pc',
+              componentRef: { file: 'controls.pc', name: 'InspectorSection' },
+              tag: 'div',
+              name: 'lookSection',
+              className: 'sec',
+              children: [
+                {
+                  kind: 'element',
+                  sourceId: 'sec_hdr',
+                  virtId: 'sec_inst.sec_hdr',
+                  sourceFile: 'controls.pc',
+                  instancePath: ['sec_inst'],
+                  tag: 'div',
+                  className: 'sec-hdr',
+                  children: [
+                    {
+                      kind: 'element',
+                      sourceId: 'chev_wrap',
+                      virtId: 'sec_inst.chev_wrap',
+                      sourceFile: 'controls.pc',
+                      instancePath: ['sec_inst'],
+                      tag: 'span',
+                      className: 'chev',
+                      children: [
+                        {
+                          kind: 'slotStart',
+                          virtId: 'sec_inst.slot_chev',
+                          name: 'chevron',
+                          ownerVirtId: 'sec_inst',
+                          state: 'fallback',
+                        },
+                        {
+                          kind: 'text',
+                          sourceId: 'chev_txt',
+                          virtId: 'sec_inst.chev_txt',
+                          sourceFile: 'controls.pc',
+                          instancePath: ['sec_inst'],
+                          value: '▾',
+                        },
+                        {
+                          kind: 'slotEnd',
+                          virtId: 'sec_inst.slot_chev',
+                          name: 'chevron',
+                        },
+                      ],
+                    },
+                    {
+                      kind: 'slotStart',
+                      virtId: 'sec_inst.slot_title',
+                      sourceId: 'ins_title',
+                      name: 'title',
+                      ownerVirtId: 'sec_inst',
+                      state: 'filled',
+                    },
+                    {
+                      kind: 'element',
+                      sourceId: 'caller_title',
+                      virtId: 'caller_title',
+                      sourceFile: 'panes.pc',
+                      tag: 'span',
+                      name: 'lookTitle',
+                      className: 'title-el',
+                    },
+                    {
+                      kind: 'slotEnd',
+                      virtId: 'sec_inst.slot_title',
+                      name: 'title',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  host.send({ kind: 'applyPayload', payload });
+
+  const rootEl = container.querySelector('[data-pc-stage-root="true"]')!;
+  rootEl.rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
+
+  const paneEl = rootEl.querySelector('[data-pc-virt-id="pane_root"]')!;
+  paneEl.rect = { left: 0, top: 0, width: 320, height: 260, right: 320, bottom: 260 };
+
+  const secEl = rootEl.querySelector('[data-pc-virt-id="sec_inst"]')!;
+  secEl.rect = { left: 10, top: 10, width: 300, height: 200, right: 310, bottom: 210 };
+
+  const hdrEl = rootEl.querySelector('[data-pc-virt-id="sec_inst.sec_hdr"]')!;
+  hdrEl.rect = { left: 10, top: 10, width: 300, height: 32, right: 310, bottom: 42 };
+
+  const chevWrap = rootEl.querySelector('[data-pc-virt-id="sec_inst.chev_wrap"]')!;
+  chevWrap.rect = { left: 16, top: 16, width: 16, height: 16, right: 32, bottom: 32 };
+  // Assign layout rect to the bare DOM Text node ("▾") inside chevWrap!
+  const bareTextNode = chevWrap.childNodes[1]!;
+  assert.equal(bareTextNode.nodeType, 3);
+  bareTextNode.rect = { left: 18, top: 18, width: 12, height: 12, right: 30, bottom: 30 };
+
+  const titleEl = rootEl.querySelector('[data-pc-virt-id="caller_title"]')!;
+  titleEl.rect = { left: 40, top: 14, width: 80, height: 20, right: 120, bottom: 34 };
+
+  // Re-measure via setVariants no-op or direct inspect to check Range rects for both slots
+  host.send({ kind: 'setVariants', variants: {} });
+  assert.deepEqual(latestBoxes['sec_inst.slot_chev'], { x: 18, y: 18, width: 12, height: 12 });
+  assert.deepEqual(latestBoxes['sec_inst.slot_title'], { x: 40, y: 14, width: 80, height: 20 });
+
+  // Tier 2: Single-clicking the bare DOM Text "▾" inside unfilled fallback slot selects the InstanceSlot directly!
+  const hitChev = await host.interaction.hitTest({
+    requestId: 20,
+    surfaceId: 'main',
+    point: { x: 24, y: 24 },
+    intent: 'select',
+  });
+  assert.equal(hitChev.target?.role, 'slot');
+  assert.equal(hitChev.target?.ref.virtId, 'sec_inst.slot_chev');
+  assert.equal(hitChev.target?.ref.slotName, 'chevron');
+  assert.equal(hitChev.target?.ref.slotState, 'fallback');
+  assert.equal(hitChev.target?.ref.ownerVirtId, 'sec_inst');
+
+  // Tier 1: Single-clicking caller-inserted title inside filled slot selects caller child directly!
+  const hitTitle = await host.interaction.hitTest({
+    requestId: 21,
+    surfaceId: 'main',
+    point: { x: 70, y: 24 },
+    intent: 'select',
+  });
+  assert.equal(hitTitle.target?.ref.virtId, 'caller_title');
+  assert.equal(hitTitle.target?.ref.sourceId, 'caller_title');
+
+  // Tier 3: Single-clicking header background (shadow chrome outside slots) selects outer Instance!
+  const hitChrome = await host.interaction.hitTest({
+    requestId: 22,
+    surfaceId: 'main',
+    point: { x: 250, y: 24 },
+    intent: 'select',
+  });
+  assert.equal(hitChrome.target?.role, 'instance');
+  assert.equal(hitChrome.target?.ref.virtId, 'sec_inst');
+
+  // Tier 4: Double-clicking (drill-in) from `sec_inst.sec_hdr` over filled title slot steps into `sec_inst.slot_title`!
+  const hitDrill = await host.interaction.hitTest({
+    requestId: 23,
+    surfaceId: 'main',
+    point: { x: 70, y: 24 },
+    intent: 'drill-in',
+    currentSelection: {
+      targetId: 'html',
+      surfaceId: 'main',
+      mountPath: [],
+      runtimeId: 'frame:0/0.0',
+      virtId: 'sec_inst.sec_hdr',
+    },
+  });
+  assert.equal(hitDrill.target?.role, 'slot');
+  assert.equal(hitDrill.target?.ref.virtId, 'sec_inst.slot_title');
+  assert.equal(hitDrill.target?.ref.slotState, 'filled');
 
   host.dispose();
 });

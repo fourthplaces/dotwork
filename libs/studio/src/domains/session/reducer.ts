@@ -75,7 +75,21 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       return;
     }
     case 'session/pcTreeUpdated': {
-      ss.pcTree = event.tree;
+      const prev = ss.pcTree;
+      const next = event.tree;
+      if (
+        prev &&
+        next &&
+        prev.entry === next.entry &&
+        typeof prev.revision === 'number' &&
+        typeof next.revision === 'number' &&
+        prev.revision > 0 &&
+        next.revision > 0 &&
+        next.revision < prev.revision
+      ) {
+        return;
+      }
+      ss.pcTree = next;
       return;
     }
     default:

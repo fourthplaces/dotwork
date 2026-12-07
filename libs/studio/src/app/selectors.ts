@@ -17,6 +17,7 @@ import {
   resolvePeerSelectionBoxes,
   type ResolvedPeerSelection,
 } from '../session/peerSelection.ts';
+import { resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import type { DotworkState } from './state.ts';
 import { getInspectorAdapter } from './inspector.ts';
 import {
@@ -116,10 +117,46 @@ function normToActiveSurfaceBox(norm: Box, s: DotworkState): Box {
   return normalizedBoxToStage(norm, s.canvas.size);
 }
 
+/** Resolve a DOM surface Paperclip node (`virtId`, slot anchor, or top-level `frame:N`) into a canvas box. */
+function resolveSurfacePcBox(
+  s: DotworkState,
+  targetId: string | null,
+): { entity: RenderedEntity; box: Box } | null {
+  if (!targetId) return null;
+  const proj = selectActiveProject(s);
+  if (!isDomSurfaceProject(proj)) return null;
+  const pcNode = resolvePcNodeByRuntimeId(s.session.pcTree, targetId);
+  const directBox =
+    s.stage.rects[targetId] ?? (pcNode ? s.stage.rects[pcNode.virtId] : undefined);
+  if (!directBox) return null;
+  const label = pcNode
+    ? pcNode.kind === 'insert'
+      ? `slot ${pcNode.slotName ?? pcNode.label}${pcNode.slotState === 'fallback' ? ' (default)' : ''}`
+      : pcNode.label
+    : targetId;
+  return {
+    entity: {
+      id: pcNode?.virtId ?? targetId,
+      name: label,
+      color: '#6095ff',
+      dots: 0,
+      indent: 0,
+      bodyShape: null,
+      at: [directBox.x, directBox.y],
+      size: Math.max(directBox.width, directBox.height),
+      isBackdrop: false,
+      normRect: directBox,
+    },
+    box: directBox,
+  };
+}
+
 /** Bounding box in stage pixel space for the currently selected entity. */
 export const selectSelectedBox = (s: DotworkState): { entity: RenderedEntity; box: Box } | null => {
   const ent = selectSelectedEntity(s);
-  if (!ent) return null;
+  if (!ent) {
+    return resolveSurfacePcBox(s, s.selection.entityId);
+  }
   const { hiddenIds } = resolveBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
   if (hiddenIds.has(ent.id)) return null;
 
@@ -133,7 +170,9 @@ export const selectHighlightedBox = (s: DotworkState): { entity: RenderedEntity;
   const hoverId = s.selection.hoveredEntityId;
   if (!hoverId || hoverId === s.selection.entityId) return null;
   const ent = s.stage.entities.find((e) => e.id === hoverId);
-  if (!ent) return null;
+  if (!ent) {
+    return resolveSurfacePcBox(s, hoverId);
+  }
   const { hiddenIds } = resolveBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
   if (hiddenIds.has(ent.id)) return null;
   const norm = s.stage.rects[ent.id] ?? ent.normRect;

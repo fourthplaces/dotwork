@@ -20,7 +20,11 @@ import {
   type StageInteractionHost,
   type SurfaceId,
 } from '@dotwork/stage-protocol';
-import type { HtmlPatchSurface } from './patcher.ts';
+import {
+  computeSlotAnchorBox,
+  type HtmlPatchSurface,
+  type SlotAnchorInfo,
+} from './patcher.ts';
 
 function pointInBox(pt: Point, box: Box): boolean {
   return (
@@ -64,41 +68,6 @@ function elementToSurfaceBox(
     typeof el.getBoundingClientRect === 'function'
       ? el.getBoundingClientRect()
       : { left: 0, top: 0, width: 0, height: 0 };
-
-  // `display: contents` slots report 0x0 on themselves; union children or synthesize inside parent.
-  if (r.width === 0 && r.height === 0 && el.hasAttribute('data-pc-slot')) {
-    let minX = Number.POSITIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
-    for (let i = 0; i < el.children.length; i++) {
-      const ch = el.children[i] as HTMLElement;
-      const cr = ch.getBoundingClientRect?.();
-      if (!cr || (cr.width === 0 && cr.height === 0)) continue;
-      minX = Math.min(minX, (cr.left - rootRect.left) / scaleX);
-      minY = Math.min(minY, (cr.top - rootRect.top) / scaleY);
-      maxX = Math.max(maxX, (cr.right - rootRect.left) / scaleX);
-      maxY = Math.max(maxY, (cr.bottom - rootRect.top) / scaleY);
-    }
-    if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
-      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-    }
-    const parent = el.parentElement;
-    if (parent && typeof parent.getBoundingClientRect === 'function') {
-      const pr = parent.getBoundingClientRect();
-      const px = (pr.left - rootRect.left) / scaleX;
-      const py = (pr.top - rootRect.top) / scaleY;
-      const pw = pr.width / scaleX;
-      const ph = pr.height / scaleY;
-      const inset = Math.min(6, pw * 0.1, ph * 0.1);
-      return {
-        x: px + inset,
-        y: py + inset,
-        width: Math.max(24, pw - inset * 2),
-        height: Math.max(20, ph - inset * 2),
-      };
-    }
-  }
 
   return {
     x: (r.left - rootRect.left) / scaleX,
@@ -186,6 +155,7 @@ export function createHtmlInteractionHost(opts: {
     intentTone?: OverlayTone,
   ): HitCandidate => {
     const runtimeId = el.getAttribute('data-pc-node-id') ?? '';
+    const virtId = el.getAttribute('data-pc-virt-id') ?? undefined;
     const sourceId = el.getAttribute('data-pc-source-id') ?? undefined;
     const sourceFile = el.getAttribute('data-pc-source-file') ?? undefined;
     const rawInstPath = el.getAttribute('data-pc-instance-path');
@@ -200,6 +170,7 @@ export function createHtmlInteractionHost(opts: {
       surfaceId,
       mountPath: [],
       runtimeId,
+      virtId,
       sourceId,
       sourceFile,
       instancePath,
@@ -219,11 +190,51 @@ export function createHtmlInteractionHost(opts: {
         role === 'slot',
       overlays: [
         {
-          id: `html-hit-${runtimeId}`,
+          id: `html-hit-${virtId ?? runtimeId}`,
           shape: { kind: 'rect', box },
           tone: resolvedTone,
           label,
           dashed: role === 'slot',
+        },
+      ],
+    };
+  };
+
+  const buildSlotCandidate = (
+    anchor: SlotAnchorInfo,
+    surfaceId: SurfaceId,
+    box: Box,
+  ): HitCandidate => {
+    const label =
+      anchor.state === 'fallback'
+        ? `slot ${anchor.name} (default)`
+        : anchor.state === 'empty'
+          ? `slot ${anchor.name} (empty)`
+          : `slot ${anchor.name}`;
+    const ref: NodeRef = {
+      targetId: 'html',
+      surfaceId,
+      mountPath: [],
+      runtimeId: anchor.virtId,
+      virtId: anchor.virtId,
+      sourceId: anchor.sourceId,
+      ownerVirtId: anchor.ownerVirtId,
+      slotName: anchor.name,
+      slotState: anchor.state,
+    };
+    return {
+      ref,
+      label,
+      role: 'slot',
+      selectable: true,
+      drillable: true,
+      overlays: [
+        {
+          id: `html-slot-${anchor.virtId}`,
+          shape: { kind: 'rect', box },
+          tone: 'slot',
+          label,
+          dashed: true,
         },
       ],
     };
@@ -268,8 +279,15 @@ export function createHtmlInteractionHost(opts: {
         }
       }
 
-      // 2. Collect all hitting elements sorted root -> deepest (DOM depth ascending, then smallest area).
-      const matched: Array<{ el: HTMLElement; box: Box; depth: number; order: number }> = [];
+      // 2. Collect all hitting elements AND comment-anchor slots sorted root -> deepest.
+      const doc = surface.getDocument();
+      const matched: Array<{
+        kind: 'el';
+        el: HTMLElement;
+        box: Box;
+        depth: number;
+        order: number;
+      }> = [];
       allEls.forEach((el, order) => {
         const box = elementToSurfaceBox(el, rootRect, scaleX, scaleY);
         if (box.width <= 0 && box.height <= 0) return;
@@ -280,136 +298,192 @@ export function createHtmlInteractionHost(opts: {
           depth += 1;
           cur = cur.parentElement;
         }
-        matched.push({ el, box, depth, order });
+        matched.push({ kind: 'el', el, box, depth, order });
       });
 
-      if (matched.length === 0) {
+      const matchedSlots: Array<{
+        kind: 'slot';
+        anchor: SlotAnchorInfo;
+        box: Box;
+        depth: number;
+        order: number;
+      }> = [];
+      const slotAnchors = surface.listSlotAnchors();
+      slotAnchors.forEach((anchor, order) => {
+        const box = computeSlotAnchorBox(anchor, doc, rootRect, scaleX, scaleY);
+        if (box.width <= 0 && box.height <= 0) return;
+        if (!pointInBox(request.point, box)) return;
+        matchedSlots.push({
+          kind: 'slot',
+          anchor,
+          box,
+          // Place slot anchor logically between its parent element and enclosed children
+          depth: anchor.parentDepth + 0.5 + anchor.nestDepth * 0.01,
+          order: allEls.length + order,
+        });
+      });
+
+      if (matched.length === 0 && matchedSlots.length === 0) {
         return { requestId: request.requestId, revision, target: null, path: [] };
       }
 
       // Sort root -> deepest; for siblings at equal depth, later paint order / smaller area is deeper.
-      matched.sort((a, b) => {
+      const combined = [...matched, ...matchedSlots].sort((a, b) => {
         if (a.depth !== b.depth) return a.depth - b.depth;
         const areaDiff = boxArea(b.box) - boxArea(a.box);
         if (Math.abs(areaDiff) > 1) return areaDiff;
         return a.order - b.order;
       });
 
-      const path = matched.map((m) =>
-        buildCandidate(
-          m.el,
-          request.surfaceId,
-          surface,
-          m.box,
-          request.intent === 'hover' ? undefined : 'selection',
-        ),
+      const path: HitCandidate[] = combined.map((entry) =>
+        entry.kind === 'slot'
+          ? buildSlotCandidate(entry.anchor, request.surfaceId, entry.box)
+          : buildCandidate(
+              entry.el,
+              request.surfaceId,
+              surface,
+              entry.box,
+              request.intent === 'hover' ? undefined : 'selection',
+            ),
       );
 
       // 3. Check if a nested `<Mount>` boundary is on the hit path and the user wants deep/drill-in.
       const mountIdx = path.findIndex((c) => c.role === 'mount');
       if (mountIdx >= 0) {
-        const mountMatch = matched[mountIdx]!;
+        const mountEntry = combined[mountIdx]!;
         const mountCand = path[mountIdx]!;
-        const liveMount = surface.getChildMounts().get(mountMatch.el);
-        const alreadyInMount =
-          request.currentSelection?.mountPath.includes(mountCand.ref.sourceId ?? mountCand.ref.runtimeId) ||
-          request.currentSelection?.runtimeId === mountCand.ref.runtimeId;
+        if (mountEntry.kind === 'el') {
+          const liveMount = surface.getChildMounts().get(mountEntry.el);
+          const alreadyInMount =
+            request.currentSelection?.mountPath.includes(
+              mountCand.ref.sourceId ?? mountCand.ref.runtimeId,
+            ) ||
+            request.currentSelection?.runtimeId === mountCand.ref.runtimeId ||
+            (mountCand.ref.virtId &&
+              request.currentSelection?.virtId === mountCand.ref.virtId);
 
-        if (
-          liveMount?.host?.interaction?.hitTest &&
-          (request.intent === 'deep-select' || (request.intent === 'drill-in' && alreadyInMount))
-        ) {
-          const localPt: Point = {
-            x: request.point.x - mountMatch.box.x,
-            y: request.point.y - mountMatch.box.y,
-          };
-          const childRes = await liveMount.host.interaction.hitTest({
-            ...request,
-            surfaceId: mountCand.ref.runtimeId,
-            point: localPt,
-          });
-          if (childRes.target) {
-            const mountId = mountCand.ref.sourceId ?? mountCand.ref.runtimeId;
-            const translatedOverlays = childRes.target.overlays.map((ov) =>
-              ov.shape.kind === 'rect'
-                ? {
-                    ...ov,
-                    shape: {
-                      kind: 'rect' as const,
-                      box: {
-                        x: ov.shape.box.x + mountMatch.box.x,
-                        y: ov.shape.box.y + mountMatch.box.y,
-                        width: ov.shape.box.width,
-                        height: ov.shape.box.height,
-                      },
-                    },
-                  }
-                : ov,
-            );
-            const nestedTarget: HitCandidate = {
-              ...childRes.target,
-              ref: {
-                ...childRes.target.ref,
-                mountPath: [mountId, ...childRes.target.ref.mountPath],
-              },
-              overlays: translatedOverlays,
+          if (
+            liveMount?.host?.interaction?.hitTest &&
+            (request.intent === 'deep-select' || (request.intent === 'drill-in' && alreadyInMount))
+          ) {
+            const localPt: Point = {
+              x: request.point.x - mountEntry.box.x,
+              y: request.point.y - mountEntry.box.y,
             };
+            const childRes = await liveMount.host.interaction.hitTest({
+              ...request,
+              surfaceId: mountCand.ref.runtimeId,
+              point: localPt,
+            });
+            if (childRes.target) {
+              const mountId = mountCand.ref.sourceId ?? mountCand.ref.runtimeId;
+              const translatedOverlays = childRes.target.overlays.map((ov) =>
+                ov.shape.kind === 'rect'
+                  ? {
+                      ...ov,
+                      shape: {
+                        kind: 'rect' as const,
+                        box: {
+                          x: ov.shape.box.x + mountEntry.box.x,
+                          y: ov.shape.box.y + mountEntry.box.y,
+                          width: ov.shape.box.width,
+                          height: ov.shape.box.height,
+                        },
+                      },
+                    }
+                  : ov,
+              );
+              const nestedTarget: HitCandidate = {
+                ...childRes.target,
+                ref: {
+                  ...childRes.target.ref,
+                  mountPath: [mountId, ...childRes.target.ref.mountPath],
+                },
+                overlays: translatedOverlays,
+              };
+              return {
+                requestId: request.requestId,
+                revision,
+                target: nestedTarget,
+                path: [...path.slice(0, mountIdx + 1), nestedTarget],
+              };
+            }
+          }
+          // Shallow selection stops cleanly at the `<Mount>` boundary.
+          if (request.intent !== 'deep-select') {
             return {
               requestId: request.requestId,
               revision,
-              target: nestedTarget,
-              path: [...path.slice(0, mountIdx + 1), nestedTarget],
+              target: mountCand,
+              path: path.slice(0, mountIdx + 1),
             };
           }
         }
-        // Shallow selection stops cleanly at the `<Mount>` boundary.
-        if (request.intent !== 'deep-select') {
-          return {
-            requestId: request.requestId,
-            revision,
-            target: mountCand,
-            path: path.slice(0, mountIdx + 1),
-          };
-        }
       }
 
-      // 4. Paperclip selection intent resolution:
+      // 4. 4-Tier Figma / Paperclip selection priority:
       //    - `deep-select` (Cmd-click): always pick deepest leaf candidate.
-      //    - `drill-in` (double-click): step one level deeper from currentSelection if on path.
-      //    - `hover` / `select`: prefer deepest meaningful element in the caller file.
-      //      If the deepest hit lives inside an expanded component instance's shadow subtree
-      //      (non-empty `instancePath`), stop at the outermost owning `instance` root in the caller
-      //      file (caller-slotted `insert` children have empty `instancePath`, so they stay directly
-      //      selectable!).
+      //    - `drill-in` (double-click): step one level deeper from currentSelection in merged path
+      //      (allowing drill-in from Instance -> InstanceSlot even when filled!).
+      //    - `hover` / `select`:
+      //      Tier 1: Caller-inserted child / normal caller element (empty `instancePath`).
+      //      Tier 2: Hitting unfilled (`fallback` or `empty`) `InstanceSlot` (including bare DOM
+      //              Text like "▾" or nested fallback previews inside the slot).
+      //      Tier 3: Outermost owning `Instance` when hitting internal non-slot shadow chrome.
+      //      Tier 4: Deepest candidate fallback.
       let winning = path[path.length - 1]!;
       if (request.intent === 'drill-in' && request.currentSelection) {
+        const curVirt = request.currentSelection.virtId;
         const curRuntime = request.currentSelection.runtimeId;
-        const curSource = request.currentSelection.sourceId;
         const curIdx = path.findIndex(
           (c) =>
+            (curVirt && c.ref.virtId === curVirt) ||
             c.ref.runtimeId === curRuntime ||
-            (c.ref.sourceId &&
-              (!c.ref.instancePath || c.ref.instancePath.length === 0) &&
-              (c.ref.sourceId === curRuntime || (curSource && c.ref.sourceId === curSource))),
+            (c.ref.virtId && c.ref.virtId === curRuntime),
         );
         if (curIdx >= 0 && curIdx < path.length - 1) {
           winning = path[curIdx + 1]!;
         }
       } else if (request.intent !== 'deep-select') {
-        for (let i = path.length - 1; i >= 0; i--) {
-          if (path[i]!.role !== 'slot') {
-            winning = path[i]!;
-            break;
-          }
-        }
-        if (winning.ref.instancePath && winning.ref.instancePath.length > 0) {
+        const deepestEl = [...path].reverse().find((c) => c.role !== 'slot') ?? null;
+        const isCallerChild =
+          deepestEl !== null &&
+          (!deepestEl.ref.instancePath || deepestEl.ref.instancePath.length === 0) &&
+          deepestEl.role !== 'instance' &&
+          deepestEl.role !== 'frame';
+
+        if (isCallerChild && deepestEl) {
+          // Tier 1: directly select caller-authored element (including caller children inside filled slots)
+          winning = deepestEl;
+        } else {
+          // Tier 2: check if cursor hits an unfilled (`fallback` or `empty`) InstanceSlot
           const outerInstance = path.find(
             (c) =>
               c.role === 'instance' &&
               (!c.ref.instancePath || c.ref.instancePath.length === 0),
           );
-          if (outerInstance) {
+          const unfilledSlots = path.filter(
+            (c) =>
+              c.role === 'slot' &&
+              (c.ref.slotState === 'fallback' || c.ref.slotState === 'empty'),
+          );
+          const ownedUnfilledSlot =
+            (outerInstance?.ref.virtId
+              ? unfilledSlots.find((s) => s.ref.ownerVirtId === outerInstance.ref.virtId)
+              : undefined) ?? unfilledSlots.find((s) => Boolean(s.ref.ownerVirtId));
+
+          if (ownedUnfilledSlot) {
+            winning = ownedUnfilledSlot;
+          } else if (
+            deepestEl &&
+            deepestEl.ref.instancePath &&
+            deepestEl.ref.instancePath.length > 0 &&
+            outerInstance
+          ) {
+            // Tier 3: internal non-slot shadow chrome -> select outermost owning Instance
             winning = outerInstance;
+          } else if (deepestEl) {
+            winning = deepestEl;
           }
         }
       }
@@ -427,7 +501,9 @@ export function createHtmlInteractionHost(opts: {
       if (!surface) return [];
 
       const { nodeRects } = surface.measureNodeRects();
-      const fromRect = nodeRects[request.from.runtimeId];
+      const fromRect =
+        (request.from.virtId ? nodeRects[request.from.virtId] : undefined) ??
+        nodeRects[request.from.runtimeId];
       if (!fromRect) return [];
 
       const tokens = surface.getCurrentTokens();
@@ -674,26 +750,29 @@ export function createHtmlInteractionHost(opts: {
       const revision = request.documentRevision;
       const targets: DropTarget[] = [];
 
-      // 1. Check live `[data-pc-slot]` drop zones first (highest priority!)
-      const slotEls = Array.from(rootEl.querySelectorAll('[data-pc-slot]')) as HTMLElement[];
-      for (const slotEl of slotEls) {
-        const slotName = slotEl.getAttribute('data-pc-slot') ?? 'children';
-        const box = elementToSurfaceBox(slotEl, rootRect, scaleX, scaleY);
+      // 1. Check live comment-anchor slot drop zones first (highest priority!)
+      const doc = surface.getDocument();
+      const slotAnchors = surface.listSlotAnchors();
+      for (const anchor of slotAnchors) {
+        const slotName = anchor.name || 'children';
+        const box = computeSlotAnchorBox(anchor, doc, rootRect, scaleX, scaleY);
         if (!pointInBox(request.point, box)) continue;
 
         const ownerEl =
-          (slotEl.parentElement?.closest?.('[data-pc-source-id]') as HTMLElement | null) ??
-          slotEl.parentElement ??
-          slotEl;
+          (anchor.parentElement.closest?.('[data-pc-source-id]') as HTMLElement | null) ??
+          anchor.parentElement;
         const ownerRef: NodeRef = {
           targetId: 'html',
           surfaceId: request.surfaceId,
           mountPath: [],
-          runtimeId: ownerEl.getAttribute('data-pc-node-id') ?? slotEl.getAttribute('data-pc-node-id') ?? '',
+          runtimeId: ownerEl.getAttribute('data-pc-node-id') ?? anchor.virtId,
+          virtId: anchor.ownerVirtId ?? ownerEl.getAttribute('data-pc-virt-id') ?? anchor.virtId,
           sourceId: ownerEl.getAttribute('data-pc-source-id') ?? undefined,
+          slotName,
+          slotState: anchor.state,
         };
         const zone: DropZoneSpec = {
-          id: `slot:${ownerRef.runtimeId}:${slotName}`,
+          id: `slot:${anchor.virtId}:${slotName}`,
           owner: ownerRef,
           slot: slotName,
           targetId: 'html',

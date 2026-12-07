@@ -32,15 +32,25 @@ export function resolveHtmlFrameTargetId(
   pcTree: PcLayerTree | null,
 ): string | null {
   if (!entityId) return null;
-  const match = /^frame:(\d+)$/.exec(entityId);
-  if (!match) return null;
-  const frameIdx = Number(match[1]);
   const entryComps = (pcInterface?.components ?? []).filter(
     (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
   );
-  const comp = entryComps[frameIdx];
-  if (comp) return comp.rootSourceId || comp.name;
-  return pcTree?.nodes?.[frameIdx]?.sourceId ?? null;
+  const match = /^frame:(\d+)$/.exec(entityId);
+  if (match) {
+    const frameIdx = Number(match[1]);
+    const comp = entryComps[frameIdx];
+    if (comp) return comp.rootSourceId || comp.name;
+    return pcTree?.nodes?.[frameIdx]?.sourceId ?? null;
+  }
+  const topIdx = pcTree?.nodes?.findIndex(
+    (n) => n.virtId === entityId || n.sourceId === entityId,
+  );
+  if (typeof topIdx === 'number' && topIdx >= 0) {
+    const comp = entryComps[topIdx];
+    if (comp) return comp.rootSourceId || comp.name;
+    return pcTree?.nodes?.[topIdx]?.sourceId ?? null;
+  }
+  return null;
 }
 
 /** Deterministic multiplayer collaborator color derived purely from peer ID (identical for humans & AI). */
