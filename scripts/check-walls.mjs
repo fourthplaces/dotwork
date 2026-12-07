@@ -125,7 +125,9 @@ for (const f of all) {
     if (hit) fail(16, f, `contains disallowed external host reference "${hit[0]}"`);
   }
   // Wall 20: target-agnostic Studio & UI shell — never branch on concrete target IDs
-  // ('html', 'dotwork/brushwork', 'dotwork/skin'); inspect EngineCapabilities instead.
+  // ('html', 'dotwork/brushwork', 'dotwork/skin'), hardcoded engine document root tags
+  // ('Book', 'Skin'), or engine-specific control ID prefixes ('pc.html.', 'particle.', 'render.');
+  // query registered EngineCapabilities / EnginePcStyleSchema instead.
   if (
     (f.rel.startsWith('libs/studio/src/') || f.rel.startsWith('libs/ui/src/')) &&
     /\.(ts|tsx)$/.test(f.rel)
@@ -138,6 +140,26 @@ for (const f of all) {
         20,
         f,
         `branches directly on target id (${targetBranch[0]}); read EngineCapabilities instead`,
+      );
+    }
+    const rootTagCheck = f.code.match(
+      /\b(?:tagType|rootTag)\s*[!=]==?\s*['"](?:Book|Skin)['"]/,
+    );
+    if (rootTagCheck) {
+      fail(
+        20,
+        f,
+        `hardcodes engine document root tag (${rootTagCheck[0]}); query registered EngineCapabilities.documentRootTag instead`,
+      );
+    }
+    const enginePrefixCheck = f.code.match(
+      /\.startsWith\(\s*['"](?:pc\.html\.|particle\.|render\.)['"]\s*\)/,
+    );
+    if (enginePrefixCheck) {
+      fail(
+        20,
+        f,
+        `hardcodes engine control prefix (${enginePrefixCheck[0]}); route by ownership or registered EnginePcStyleSchema instead`,
       );
     }
   }

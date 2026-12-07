@@ -31,10 +31,8 @@ import {
 import {
   createHtmlPreviewProvider,
   createHtmlStageHost,
-  HTML_AI_MANIFEST,
-  HTML_CANVAS_TOOLS,
   HTML_ENGINE_CAPABILITIES,
-  htmlDropActions,
+  htmlEnginePlugin,
   type HtmlCssOutput,
 } from '@dotwork/html-host';
 import { brushworkEnginePlugin, createMainStageHost } from '@dotwork/particle-host';
@@ -61,7 +59,11 @@ import {
 } from '@dotwork/render-host';
 import { initialState, type DotworkState } from './app/state.ts';
 import type { DotworkEvent } from './app/events.ts';
-import { registerInspectorAdapter } from './app/inspector.ts';
+import {
+  findStyleSchemaForControl,
+  isRegisteredDocumentRootTag,
+  registerEnginePluginMeta,
+} from './app/inspector.ts';
 import { rootReducer } from './app/reducer.ts';
 import { selectActiveProject, selectInspectorSections } from './app/selectors.ts';
 import type { ProjectSummary } from './domains/workspace/state.ts';
@@ -710,11 +712,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       reg.register(skinEnginePlugin);
       reg.register(brushworkEnginePlugin);
       reg.register({
-        targetId: 'html',
-        capabilities: HTML_ENGINE_CAPABILITIES,
-        canvasTools: HTML_CANVAS_TOOLS,
-        dropActions: htmlDropActions,
-        aiManifest: HTML_AI_MANIFEST,
+        ...htmlEnginePlugin,
         createHost: (ctx) =>
           createHtmlStageHost(ctx, {
             renderMode: 'canvas',
@@ -752,11 +750,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       for (const extra of enginePlugins ?? []) {
         reg.register(extra);
       }
-      for (const cap of reg.capabilities()) {
-        const plugin = reg.get(cap.targetId);
-        if (plugin?.inspectorAdapter) {
-          registerInspectorAdapter(plugin.targetId, plugin.inspectorAdapter);
-        }
+      for (const plugin of reg.list()) {
+        registerEnginePluginMeta(plugin);
       }
       return reg;
     }, [sessionClient, enginePlugins]);
@@ -1068,13 +1063,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               controlId.startsWith('pc.prop:') ||
               controlId.startsWith('pc.optprop:') ||
               controlId.startsWith('pc.unionprop:');
+            const activeStyleSchema = findStyleSchemaForControl(
+              controlId,
+              activeScope?.targetId ?? iface?.target,
+            );
+            const isEngineStyleControl = Boolean(activeStyleSchema);
             const editingChildProp = Boolean(activeScope && isPropDefControl);
-            if ((editingChildProp || controlId.startsWith('pc.html.')) && activeScope?.readOnly) {
+            if ((editingChildProp || isEngineStyleControl) && activeScope?.readOnly) {
               console.warn(`[dotwork] Blocked mutation on read-only external mount "${activeScope.sourceFile}".`);
               return;
             }
             const targetPcPath =
-              (editingChildProp || controlId.startsWith('pc.html.')) && activeScope?.sourceFile
+              (editingChildProp || isEngineStyleControl) && activeScope?.sourceFile
                 ? activeScope.sourceFile
                 : parentPcPath;
             const activeStyleVariants = (st?.stage.playtest?.variants ?? [])
@@ -1094,6 +1094,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               iface,
               node: activeNode,
               variantCombo,
+              styleSchema: activeStyleSchema,
             });
             if (ops.length === 0) return;
             const snap = await sessionClient.mutatePc(targetPcPath, ops);
@@ -1132,17 +1133,23 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               activeStyleVariants.length > 0
                 ? activeStyleVariants
                 : (st?.stage.activeDocVariants ?? []);
+            const activeStyleSchema = findStyleSchemaForControl(
+              effectiveControlId,
+              activeScope?.targetId ?? iface?.target,
+            );
+            const isEngineStyleControl = Boolean(activeStyleSchema);
             const ops = buildPcResetMutations(effectiveControlId, {
-              elementId:
-                controlId.startsWith('pc.html.')
-                  ? (inspected?.sourceId ?? targetId)
-                  : (outerMountNode?.sourceId ?? inspected?.sourceId ?? evaluated?.sourceId ?? targetId),
+              elementId: isEngineStyleControl
+                ? (inspected?.sourceId ?? targetId)
+                : (outerMountNode?.sourceId ?? inspected?.sourceId ?? evaluated?.sourceId ?? targetId),
               node: activeNode,
               variantCombo,
+              styleSchema: activeStyleSchema,
+              targetId: activeScope?.targetId ?? iface?.target,
             });
             if (ops.length === 0) return;
             const targetPcPath =
-              controlId.startsWith('pc.html.') && activeScope?.sourceFile
+              isEngineStyleControl && activeScope?.sourceFile
                 ? activeScope.sourceFile
                 : parentPcPath;
             const snap = await sessionClient.mutatePc(targetPcPath, ops);
@@ -1159,7 +1166,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
             const comps = iface?.components ?? [];
             const rootComp =
-              comps.find((c) => c.file === pcPath && (c.rootTag === 'Book' || c.rootTag === 'Skin')) ??
+              comps.find((c) => c.file === pcPath && isRegisteredDocumentRootTag(c.rootTag)) ??
               comps.find((c) => c.file === pcPath && c.isPublic) ??
               comps.find((c) => c.file === pcPath) ??
               comps[0];

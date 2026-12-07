@@ -19,14 +19,13 @@ import {
 } from '../session/peerSelection.ts';
 import { findMountedArtifactEntry, resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import type { DotworkState } from './state.ts';
-import { getInspectorAdapter } from './inspector.ts';
+import { getInspectorAdapter, getPcStyleSchema } from './inspector.ts';
 import {
   buildMountedInterfaceSections,
   buildPcInspectorSections,
   enrichSectionsWithTokenSwatches,
   extractColorTokenSwatches,
 } from '../session/pcInspector.ts';
-import { buildHtmlStyleSections } from '../session/htmlStyleSchema.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
 import type { ProjectOverrides } from '../domains/stage/state.ts';
 import {
@@ -356,18 +355,13 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
   }
 
   // Layer the target-agnostic Paperclip language layer (inferred typed props + docco controls)
-  // AND the declarative Framer-style DOM style schema when inspecting a DOM-surface Paperclip node.
+  // AND any engine-registered structured style schema (e.g. Layout/Spacing/Typography/Fill).
   const activePcNode = s.stage.pcInspectedNode ?? s.stage.pcEvaluatedNode;
-  const isDomSurface = isDomSurfaceProject(activeProject);
-  const htmlStyleSections =
-    isDomSurface && s.stage.pcInspectedNode
-      ? buildHtmlStyleSections(s.stage.pcInspectedNode, s.stage.pcInterface)
-      : [];
-
-  if (!s.stage.pcInterface) {
-    const mergedNoIface = [...mountSections, ...htmlStyleSections, ...baseSections];
-    return mergedNoIface.length > 0 ? mergedNoIface : baseSections;
-  }
+  const activeStyleTarget =
+    (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
+    activeProject?.targetId ??
+    s.stage.pcInterface?.target ??
+    null;
   const existingControlIds = new Set<string>();
   for (const sec of [...mountSections, ...baseSections]) {
     for (const ctrl of sec.controls) {
@@ -375,13 +369,31 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     }
   }
   const selectedRow = targetId ? selectEntityRows(s).find((e) => e.id === targetId) : null;
-  const pcSections = buildPcInspectorSections(s.stage.pcInterface, activePcNode, {
-    selectedLabel: selectedRow?.name ?? targetId,
-    existingControlIds,
-  });
+  const pcSections = s.stage.pcInterface
+    ? buildPcInspectorSections(s.stage.pcInterface, activePcNode, {
+        selectedLabel: selectedRow?.name ?? targetId,
+        existingControlIds,
+      })
+    : [];
+
+  // Component instances with typed component props render their own crisp Component Inspector
+  // (plus the collapsed `All Declarations` escape hatch) rather than duplicating engine-level
+  // raw element style blocks below.
+  const suppressEngineStyleSections =
+    s.stage.pcInspectedNode?.kind === 'instance' && pcSections.length > 0;
+  const styleSchema = getPcStyleSchema(activeStyleTarget);
+  const engineStyleSections =
+    styleSchema && s.stage.pcInspectedNode && !suppressEngineStyleSections
+      ? styleSchema.buildSections({
+          node: s.stage.pcInspectedNode,
+          iface: s.stage.pcInterface,
+          tokenSwatches,
+        })
+      : [];
+
   const merged =
-    mountSections.length > 0 || pcSections.length > 0 || htmlStyleSections.length > 0
-      ? [...mountSections, ...pcSections, ...htmlStyleSections, ...baseSections]
+    mountSections.length > 0 || pcSections.length > 0 || engineStyleSections.length > 0
+      ? [...mountSections, ...pcSections, ...engineStyleSections, ...baseSections]
       : baseSections;
   return enrichSectionsWithTokenSwatches(merged, tokenSwatches);
 };

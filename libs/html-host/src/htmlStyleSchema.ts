@@ -4,24 +4,25 @@
 // progressive `+ Border`, progressive `+ Effects`) and translates edits/resets back into
 // variant-scoped invertible `PcMutationOp[]` payloads.
 //
-// Architectural boundary (Wall 20): All HTML/CSS property knowledge lives here in `@dotwork/studio`,
-// keeping `@dotwork/ui`'s `InspectorView` 100% target-agnostic.
+// Architectural boundary (Wall 20): All HTML/CSS property knowledge lives here in `@dotwork/html-host`
+// and is registered on `htmlEnginePlugin.pcStyleSchema`, keeping `@dotwork/studio` and `@dotwork/ui`
+// 100% target-agnostic.
 
 import type {
+  EnginePcStyleSchema,
   InspectorControlProvenance,
   InspectorControlSpec,
   InspectorControlValue,
   InspectorQuadValue,
   InspectorSection,
   InspectorTokenSwatch,
-} from '@dotwork/stage-protocol';
-import type {
+  PcEvaluatedNode,
   PcEvaluatedValue,
   PcExpr,
   PcGraphInterface,
   PcInspectedNode,
   PcMutationOp,
-} from './types.ts';
+} from '@dotwork/stage-protocol';
 
 export const PC_HTML_PREFIX = 'pc.html.';
 export const PC_HTML_SECTION_PREFIX = 'pc.html.section.';
@@ -990,7 +991,7 @@ export function buildHtmlStyleSections(
     controls: effectControls,
   });
 
-  return sections;
+  return sections.map((sec) => ({ ...sec, replacesRawStyles: true }));
 }
 
 // ── Mutation Translators ─────────────────────────────────────────────────────
@@ -1307,3 +1308,25 @@ export function buildHtmlStyleResetMutation(
 
   return [rmDecl(field)];
 }
+
+/** Registered HTML/CSS Paperclip structured style schema mounted on `htmlEnginePlugin.pcStyleSchema`. */
+export const htmlPcStyleSchema: EnginePcStyleSchema = {
+  ownsControl: isHtmlStyleControlId,
+  buildSections: ({ node, iface, tokenSwatches }) => {
+    const inspected = node as PcInspectedNode | PcEvaluatedNode;
+    if (!('virtId' in inspected)) return [];
+    return buildHtmlStyleSections(inspected, iface, tokenSwatches);
+  },
+  buildMutations: (controlId, value, ctx) =>
+    buildHtmlStyleMutation(controlId, value, {
+      elementId: ctx.elementId,
+      node: ctx.node && 'virtId' in ctx.node ? ctx.node : null,
+      variantCombo: ctx.variantCombo,
+    }),
+  buildResetMutations: (controlId, ctx) =>
+    buildHtmlStyleResetMutation(controlId, {
+      elementId: ctx.elementId,
+      node: ctx.node && 'virtId' in ctx.node ? ctx.node : null,
+      variantCombo: ctx.variantCombo,
+    }),
+};

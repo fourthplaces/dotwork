@@ -4,8 +4,8 @@ import {
   buildHtmlStyleMutation,
   buildHtmlStyleResetMutation,
   buildHtmlStyleSections,
-} from '../src/session/htmlStyleSchema.ts';
-import type { PcGraphInterface, PcInspectedNode } from '../src/session/types.ts';
+} from '../src/htmlStyleSchema.ts';
+import type { PcGraphInterface, PcInspectedNode } from '@dotwork/stage-protocol';
 
 const THEME_IFACE: PcGraphInterface = {
   entry: 'card.pc',

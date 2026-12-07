@@ -630,18 +630,10 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
             void deps.onPcControlChange?.(event.targetId, event.controlId, event.value);
             return;
           }
-          if (
-            event.controlId.startsWith('render.') ||
-            event.controlId.startsWith('particle.') ||
-            event.controlId === 'entity.transition.previewIn' ||
-            event.controlId === 'entity.transition.previewOut' ||
-            (host.authoring?.setControl && event.controlId.startsWith('style.'))
-          ) {
-            if (host.authoring?.setControl) {
-              host.authoring.setControl(event.controlId, event.value, event.targetId);
-            } else {
-              host.send({ kind: 'setControl', controlId: event.controlId, value: event.value });
-            }
+          if (host.authoring?.setControl) {
+            host.authoring.setControl(event.controlId, event.value, event.targetId);
+          } else {
+            host.send({ kind: 'setControl', controlId: event.controlId, value: event.value });
           }
           return;
         }

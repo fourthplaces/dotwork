@@ -7,7 +7,19 @@ import type {
   ComponentPreviewProvider,
   DropPlacement,
 } from './interaction.ts';
-import type { InspectorAdapter, StageHost } from './protocol.ts';
+import type {
+  PcEvaluatedNode,
+  PcGraphInterface,
+  PcInspectedNode,
+  PcMutationOp,
+} from './paperclip.ts';
+import type {
+  InspectorAdapter,
+  InspectorControlValue,
+  InspectorSection,
+  InspectorTokenSwatch,
+  StageHost,
+} from './protocol.ts';
 
 export type BoxInsets = {
   top: number;
@@ -203,6 +215,11 @@ export type EngineCapabilities = {
   defaultEntryFile?: string;
   /** Default primitive container tag when creating a blank component or element (e.g. `div`, `Entity`, `Layer`). */
   defaultElementTag?: string;
+  /**
+   * Optional document-level wrapper tag unwrapped in Layers and excluded from Component inserts.
+   * TODO(ticket): migrate to TargetSchema element `role: "document"` so engines don't advertise tag strings.
+   */
+  documentRootTag?: string;
   clockModel?: ClockModel;
   /** Declarative top-bar Design | Preview mode descriptors (replaces hardcoded engine checks). */
   modes?: readonly EngineModeSpec[];
@@ -397,11 +414,48 @@ export interface EngineSynthesisHost {
   writePc?: (path: string, content: string) => Promise<void>;
 }
 
+/**
+ * Strongly-typed, engine-owned Paperclip structured style schema provider (e.g. HTML Lego-block
+ * Layout / Spacing / Typography / Fill sections). Registered on `RenderEnginePlugin.pcStyleSchema`
+ * so Studio remains 100% engine-agnostic and never branches on engine-specific style prefixes.
+ */
+export interface EnginePcStyleSchema {
+  /** Returns true when `controlId` is owned by this engine's structured style schema. */
+  ownsControl: (controlId: string) => boolean;
+  /** Build structured style sections for an inspected Paperclip element node. */
+  buildSections: (args: {
+    node: PcInspectedNode | PcEvaluatedNode;
+    iface: PcGraphInterface | null;
+    tokenSwatches: InspectorTokenSwatch[];
+  }) => InspectorSection[];
+  /** Translate a structured style control edit into canonical Paperclip AST mutation ops. */
+  buildMutations: (
+    controlId: string,
+    value: InspectorControlValue,
+    ctx: {
+      elementId: string;
+      node?: PcInspectedNode | PcEvaluatedNode | null;
+      variantCombo?: string[];
+    },
+  ) => PcMutationOp[];
+  /** Translate a provenance reset click on a structured style control into AST mutation ops. */
+  buildResetMutations: (
+    controlId: string,
+    ctx: {
+      elementId: string;
+      node?: PcInspectedNode | PcEvaluatedNode | null;
+      variantCombo?: string[];
+    },
+  ) => PcMutationOp[];
+}
+
 export interface RenderEnginePlugin {
   readonly targetId: string;
   readonly capabilities: EngineCapabilities;
   /** Optional engine-owned inspector adapter for document-backed targets. */
   readonly inspectorAdapter?: InspectorAdapter<unknown>;
+  /** Optional engine-owned structured Paperclip style schema (e.g. Layout/Spacing/Fill blocks). */
+  readonly pcStyleSchema?: EnginePcStyleSchema;
   /** Declarative canvas toolbar tools contributed by this engine (rendered agnostically by Studio). */
   readonly canvasTools?: readonly CanvasToolSpec[];
   /**

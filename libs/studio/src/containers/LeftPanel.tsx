@@ -182,8 +182,7 @@ export function LeftPanel(
   const activeCaps = activeTargetId
     ? props.engineRegistry?.get(activeTargetId)?.capabilities ?? null
     : null;
-  const defaultRootTag =
-    activeCaps?.defaultElementTag ?? (project.surfaceKind === 'dom' ? 'div' : 'Entity');
+  const defaultRootTag = activeCaps?.defaultElementTag ?? 'div';
 
   const mutate = props.onPcLayerMutate;
   const layerActions: LeftLayerTreeActions = {

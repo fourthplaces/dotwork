@@ -39,6 +39,7 @@ export const BRUSHWORK_ENGINE_CAPABILITIES: EngineCapabilities = {
   surfaceKind: 'canvas',
   defaultEntryFile: 'brushwork.pc',
   defaultElementTag: 'Entity',
+  documentRootTag: 'Book',
   clockModel: 'simulation',
   modes: [
     { id: 'design', label: 'Design', pointer: 'studio', clock: 'paused' },

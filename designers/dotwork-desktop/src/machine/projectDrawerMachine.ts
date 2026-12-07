@@ -237,19 +237,23 @@ export const projectDrawerEngine: EngineCreator<
     const tab = deps.getTab();
     const target = selectActivePcTarget(state);
     const container = state.htmlSurfaceMounted ? deps.getHtmlContainer() : null;
-    const shouldMount =
-      state.section === 'pc' && target === 'html' && Boolean(state.activePcPath) && Boolean(container);
-    const nextKey = shouldMount ? `${tab.endpoint}::${state.activePcPath}` : null;
-
-    if (nextKey === mountedKey) return;
-    disposeHtmlHost();
-    if (!shouldMount || !container || !nextKey) return;
-
     const registry = new RenderEngineRegistry()
       .register(htmlEnginePlugin)
       .register(skinEnginePlugin)
       .register(brushworkEnginePlugin);
-    const host = registry.createHost('html');
+    const targetPlugin = target ? registry.get(target) : undefined;
+    const shouldMount =
+      state.section === 'pc' &&
+      targetPlugin?.capabilities.surfaceKind === 'dom' &&
+      Boolean(state.activePcPath) &&
+      Boolean(container);
+    const nextKey = shouldMount ? `${tab.endpoint}::${state.activePcPath}` : null;
+
+    if (nextKey === mountedKey) return;
+    disposeHtmlHost();
+    if (!shouldMount || !container || !nextKey || !target) return;
+
+    const host = registry.createHost(target);
     if (!host) return;
     htmlHost = host;
     mountedKey = nextKey;

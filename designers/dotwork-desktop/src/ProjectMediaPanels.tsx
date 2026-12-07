@@ -848,7 +848,7 @@ export const ProjectContextDrawer: React.FC<{
                     );
                   })}
                 </div>
-                {activePcTarget === 'html' ? (
+                {activePcTarget && engineByTarget.get(activePcTarget)?.surfaceKind === 'dom' ? (
                   <div className="desk-pc-html-stage">
                     <div className="desk-pc-html-bar">
                       <span className="desk-export-group-label">

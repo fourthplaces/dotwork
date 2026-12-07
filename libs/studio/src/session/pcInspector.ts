@@ -6,6 +6,7 @@
 
 import type {
   CompiledMountArtifact,
+  EnginePcStyleSchema,
   InspectorControlProvenance,
   InspectorControlSpec,
   InspectorControlValue,
@@ -13,13 +14,7 @@ import type {
   InspectorSection,
   InspectorTokenSwatch,
 } from '@dotwork/stage-protocol';
-import {
-  buildHtmlStyleMutation,
-  buildHtmlStyleResetMutation,
-  extractHtmlTokenChips,
-  isHtmlStyleControlId,
-  type HtmlTokenChipBuckets,
-} from './htmlStyleSchema.ts';
+import { findStyleSchemaForControl, isRegisteredDocumentRootTag } from '../app/inspector.ts';
 import type {
   PcComponentInterface,
   PcEvaluatedNode,
@@ -40,6 +35,52 @@ const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const VAR_RE = /^var\(\s*([a-zA-Z0-9_.-]+)\s*\)$/;
 const MEAS_RE = /^(-?\d+(?:\.\d+)?)\s*(px|rem|em|%|vw|vh|deg|rad|turn|s|ms)$/i;
 
+type PcTokenChipBuckets = {
+  colors: InspectorTokenSwatch[];
+  lengths: InspectorTokenSwatch[];
+  radii: InspectorTokenSwatch[];
+};
+
+function extractPcTokenChips(iface: PcGraphInterface | null): PcTokenChipBuckets {
+  const colors: InspectorTokenSwatch[] = [];
+  const lengths: InspectorTokenSwatch[] = [];
+  const radii: InspectorTokenSwatch[] = [];
+  if (!iface?.tokens?.length) return { colors, lengths, radii };
+  const seenColor = new Set<string>();
+  const seenLen = new Set<string>();
+  const seenRadius = new Set<string>();
+  for (const tok of iface.tokens) {
+    const raw = tok.value ?? tok.resolvedValue;
+    const strVal = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? String(raw) : '';
+    const ref = `var(${tok.name})`;
+    if (tok.inferredType?.kind === 'color' || tok.typeName === 'color' || HEX_RE.test(strVal)) {
+      if (HEX_RE.test(strVal) && !seenColor.has(tok.name)) {
+        seenColor.add(tok.name);
+        colors.push({ name: tok.name, value: strVal, ref });
+      }
+      continue;
+    }
+    const isLengthTok =
+      tok.typeName === 'length' ||
+      tok.inferredType?.kind === 'length' ||
+      (tok.inferredType?.kind === 'number' && Boolean(tok.inferredType.unit)) ||
+      (MEAS_RE.test(strVal) && /(?:px|rem|em|%)$/i.test(strVal));
+    if (isLengthTok && strVal) {
+      const lower = tok.name.toLowerCase();
+      if (lower.includes('radius') || lower.includes('round')) {
+        if (!seenRadius.has(tok.name)) {
+          seenRadius.add(tok.name);
+          radii.push({ name: tok.name, value: strVal, ref });
+        }
+      } else if (!seenLen.has(tok.name)) {
+        seenLen.add(tok.name);
+        lengths.push({ name: tok.name, value: strVal, ref });
+      }
+    }
+  }
+  return { colors, lengths, radii };
+}
+
 export const PC_PROP_PREFIX = 'pc.prop:';
 export const PC_ARG_PREFIX = 'pc.arg:';
 export const PC_OPTPROP_PREFIX = 'pc.optprop:';
@@ -55,6 +96,20 @@ function humanizePropName(name: string): string {
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/[_-]+/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Produce crisp short prefixes for 2-up paired rowGroup number boxes (e.g. `Card Width` -> `W`, `Card Height` -> `H`). */
+function compactRowPrefix(label: string): string {
+  const words = label.trim().split(/\s+/).filter(Boolean);
+  const last = (words[words.length - 1] ?? '').toLowerCase();
+  const prev = words.length >= 2 ? words[words.length - 2]!.toLowerCase() : '';
+  if (last === 'width') return prev === 'min' ? 'Min W' : prev === 'max' ? 'Max W' : 'W';
+  if (last === 'height') return prev === 'min' ? 'Min H' : prev === 'max' ? 'Max H' : 'H';
+  if (last === 'x' || last === 'y' || last === 'z') return last.toUpperCase();
+  if (last === 'top' || last === 'right' || last === 'bottom' || last === 'left') {
+    return last[0]!.toUpperCase();
+  }
+  return (words[words.length - 1] ?? label).slice(0, 4);
 }
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
@@ -387,7 +442,7 @@ function compilePrimitiveToControls(args: {
   constraints?: PcPropConstraints;
   provenance?: InspectorControlProvenance;
   tokenSwatches: InspectorTokenSwatch[];
-  tokenChips: HtmlTokenChipBuckets;
+  tokenChips: PcTokenChipBuckets;
 }): InspectorControlSpec[] {
   const { id, label, primitive, rawVal, defaultVal, constraints, provenance, tokenSwatches, tokenChips } =
     args;
@@ -558,11 +613,20 @@ function compilePrimitiveToControls(args: {
         (primitive === 'length' || (isInt && !hasBounds) || Boolean(rowGroup)));
 
     if (preferBox) {
+      const lowerId = `${id} ${label}`.toLowerCase();
+      const isRadiusField = lowerId.includes('radius') || lowerId.includes('round');
+      const chipsForLength = isRadiusField
+        ? tokenChips.radii.length > 0
+          ? tokenChips.radii
+          : tokenChips.lengths
+        : tokenChips.lengths;
+      const prefix = rowGroup ? compactRowPrefix(label) : undefined;
       return [
         {
           kind: 'number',
           id,
           label,
+          prefix,
           value: isTokenStr ? String(rawVal).trim() : num,
           defaultValue: typeof defaultVal === 'number' ? defaultVal : undefined,
           min: constraints?.min ?? (primitive === 'length' ? 0 : undefined),
@@ -573,8 +637,8 @@ function compilePrimitiveToControls(args: {
           rowGroup,
           livePreview: false,
           tokenChips:
-            primitive === 'length' && tokenChips.lengths.length > 0
-              ? tokenChips.lengths
+            primitive === 'length' && chipsForLength.length > 0
+              ? chipsForLength
               : undefined,
           provenance,
         },
@@ -646,7 +710,7 @@ function compileFieldsToControls(args: {
   iface: PcGraphInterface | null;
   provenance?: InspectorControlProvenance;
   tokenSwatches: InspectorTokenSwatch[];
-  tokenChips: HtmlTokenChipBuckets;
+  tokenChips: PcTokenChipBuckets;
   depth?: number;
 }): InspectorControlSpec[] {
   const { fields, idPrefix, recordVal, iface, provenance, tokenSwatches, tokenChips, depth = 0 } = args;
@@ -709,7 +773,7 @@ function inferredPropToLegacyControl(
   evalVal: PcEvaluatedValue | undefined,
   isInstanceScope: boolean,
   tokenSwatches: InspectorTokenSwatch[],
-  tokenChips: HtmlTokenChipBuckets,
+  tokenChips: PcTokenChipBuckets,
 ): InspectorControlSpec[] {
   const id = `${isInstanceScope ? PC_ARG_PREFIX : PC_PROP_PREFIX}${prop.name}`;
   const label = prop.constraints?.label ?? prop.label ?? humanizePropName(prop.name);
@@ -881,7 +945,7 @@ export function buildPcInspectorSections(
   if (!match || propsList.length === 0) return [];
 
   const tokenSwatches = extractColorTokenSwatches(iface);
-  const tokenChips = extractHtmlTokenChips(iface);
+  const tokenChips = extractPcTokenChips(iface);
   const scope = match.isInstanceScope ? 'entity' : 'scene';
   const targetId = evaluated?.sourceId ?? match.component.name;
   const basePrefix = match.isInstanceScope ? PC_ARG_PREFIX : PC_PROP_PREFIX;
@@ -1094,10 +1158,13 @@ export type ComponentPaletteItem = {
 /** Extract reusable `public component` entries for Studio's generic Left Sidebar Component Palette. */
 export function buildComponentPaletteItems(
   iface: PcGraphInterface | null,
+  documentRootTags?: ReadonlySet<string>,
 ): ComponentPaletteItem[] {
   if (!iface?.components?.length) return [];
+  const isDocRoot = (tag?: string) =>
+    Boolean(tag && (documentRootTags ? documentRootTags.has(tag) : isRegisteredDocumentRootTag(tag)));
   return iface.components
-    .filter((c) => c.isPublic && c.rootTag !== 'Book' && c.rootTag !== 'Skin')
+    .filter((c) => c.isPublic && !isDocRoot(c.rootTag))
     .map((c) => ({
       id: `comp:${c.file}:${c.name}`,
       componentName: c.name,
@@ -1171,23 +1238,27 @@ export type PcControlMutationContext = {
   iface?: PcGraphInterface | null;
   node?: PcInspectableNode | null;
   variantCombo?: string[];
+  styleSchema?: EnginePcStyleSchema | null;
 };
 
 /**
- * Translate any `pc.*` inspector control edit (`pc.html.*`, `pc.prop:*`, `pc.arg:*`,
- * `pc.optprop:*`, `pc.optarg:*`, `pc.unionprop:*`, `pc.unionarg:*`) into atomic `PcMutationOp[]`.
+ * Translate any `pc.*` inspector control edit (engine-registered style schema controls,
+ * `pc.prop:*`, `pc.arg:*`, `pc.optprop:*`, `pc.optarg:*`, `pc.unionprop:*`, `pc.unionarg:*`)
+ * into atomic `PcMutationOp[]`.
  */
 export function buildPcControlMutations(
   controlId: string,
   value: InspectorControlValue,
   context: PcControlMutationContext,
 ): PcMutationOp[] {
-  // 1. Declarative HTML/CSS style controls
-  if (isHtmlStyleControlId(controlId)) {
-    const inspected = context.node && 'kind' in context.node ? context.node : null;
-    return buildHtmlStyleMutation(controlId, value, {
+  // 1. Engine-registered structured Paperclip style schema controls
+  const styleSchema =
+    (context.styleSchema?.ownsControl(controlId) ? context.styleSchema : null) ??
+    findStyleSchemaForControl(controlId, context.iface?.target);
+  if (styleSchema && context.elementId) {
+    return styleSchema.buildMutations(controlId, value, {
       elementId: context.elementId,
-      node: inspected,
+      node: context.node ?? null,
       variantCombo: context.variantCombo,
     });
   }
@@ -1274,15 +1345,80 @@ export function buildPcControlMutations(
     ];
   }
 
-  // 4. Component instance arg (top-level or nested dot-path `card.padding`)
+  // 4. Component instance arg (top-level or nested dot-path `card.padding` / `badge.tone`)
   if (controlId.startsWith(PC_ARG_PREFIX) && context.elementId) {
     const full = controlId.slice(PC_ARG_PREFIX.length);
     const segments = full.split('.');
     const arg = segments[0]!;
     const path = segments.slice(1);
-    const curVal = context.node?.args?.[arg]?.value;
+    const argEv = context.node?.args?.[arg];
+    const curVal = argEv?.value;
     const hint = lookupPropAndFieldHint(iface, context.componentName, arg, path, curVal);
     const expr = toPcExpr(value, hint);
+
+    // If editing a nested sub-key on an instance that has NOT yet overridden the parent record arg
+    // (i.e. currently inheriting `propDefault`), seed the full record with all sibling default fields
+    // so we NEVER drop required sibling fields (e.g. `BadgeStyle.radius`)!
+    const hasLocalInstanceOverride =
+      argEv?.origin.kind === 'instanceArg' ||
+      argEv?.origin.kind === 'elementArg' ||
+      argEv?.origin.kind === 'override';
+    if (path.length === 1 && !hasLocalInstanceOverride && hint.prop?.typeSchema) {
+      const unwrapped = unwrapOptionalSchema(hint.prop.typeSchema, iface).schema;
+      const baseRec = isPlainRecord(curVal)
+        ? curVal
+        : isPlainRecord(hint.prop.defaultValue)
+          ? hint.prop.defaultValue
+          : {};
+      if (unwrapped.kind === 'record') {
+        const entries: Array<[string, PcExpr]> = [];
+        for (const f of unwrapped.fields) {
+          if (f.name === path[0]) {
+            entries.push([f.name, expr]);
+          } else {
+            const prev = baseRec[f.name];
+            const fSchema = unwrapOptionalSchema(f.schema, iface).schema;
+            if (prev !== undefined && prev !== null) {
+              const prim = fSchema.kind === 'primitive' ? fSchema.primitive : undefined;
+              entries.push([f.name, toPcExpr(prev, { primitive: prim, unit: f.constraints?.unit })]);
+            } else if (!f.optional) {
+              entries.push([f.name, synthesizeDefaultExprForSchema(f.schema, iface, f.constraints)]);
+            }
+          }
+        }
+        return [
+          {
+            op: 'setElementArg',
+            elementId: context.elementId,
+            arg,
+            value: { kind: 'map', value: entries },
+          },
+        ];
+      }
+      if (unwrapped.kind === 'discriminatedUnion') {
+        const tag = baseRec[unwrapped.discriminator];
+        const branch =
+          unwrapped.branches.find((b) => b.tag === tag) ?? unwrapped.branches[0];
+        if (branch) {
+          const patched = { ...baseRec, [path[0]!]: value };
+          const mapExpr = buildUnionBranchRecordExpr(
+            unwrapped.discriminator,
+            branch,
+            patched,
+            iface,
+          );
+          return [
+            {
+              op: 'setElementArg',
+              elementId: context.elementId,
+              arg,
+              value: mapExpr,
+            },
+          ];
+        }
+      }
+    }
+
     return [
       {
         op: 'setElementArg',
@@ -1336,13 +1472,17 @@ export function buildPcResetMutations(
     elementId?: string | null;
     node?: PcInspectableNode | null;
     variantCombo?: string[];
+    styleSchema?: EnginePcStyleSchema | null;
+    targetId?: string | null;
   },
 ): PcMutationOp[] {
-  if (isHtmlStyleControlId(controlId)) {
-    const inspected = context.node && 'kind' in context.node ? context.node : null;
-    return buildHtmlStyleResetMutation(controlId, {
+  const styleSchema =
+    (context.styleSchema?.ownsControl(controlId) ? context.styleSchema : null) ??
+    findStyleSchemaForControl(controlId, context.targetId);
+  if (styleSchema && context.elementId) {
+    return styleSchema.buildResetMutations(controlId, {
       elementId: context.elementId,
-      node: inspected,
+      node: context.node ?? null,
       variantCombo: context.variantCombo,
     });
   }

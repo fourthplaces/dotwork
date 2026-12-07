@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { brushworkEnginePlugin } from '@dotwork/particle-host';
 import type { InspectorSection } from '@dotwork/stage-protocol';
+import { registerEnginePluginMeta } from '../src/app/inspector.ts';
 import {
   buildComponentPaletteItems,
   buildInsertComponentOp,
@@ -13,6 +15,8 @@ import {
   toPcExpr,
 } from '../src/session/pcInspector.ts';
 import type { PcEvaluatedNode, PcGraphInterface } from '../src/session/types.ts';
+
+registerEnginePluginMeta(brushworkEnginePlugin);
 
 const SAMPLE_INTERFACE: PcGraphInterface = {
   entry: 'brushwork.pc',
@@ -451,5 +455,113 @@ describe('Paperclip Studio Inspector & Component Palette Adapter', () => {
         ],
       },
     );
+    // Nested instance edit on unoverridden record arg seeds full sibling defaults (never drops required fields!)
+    const badgeInterface: PcGraphInterface = {
+      entry: 'card.pc',
+      target: 'html',
+      tokens: [
+        {
+          name: 'theme.radiusPill',
+          inferredType: { kind: 'number', unit: 'px' },
+          typeName: 'length',
+          value: '999px',
+        },
+        {
+          name: 'theme.spaceMd',
+          inferredType: { kind: 'number', unit: 'px' },
+          typeName: 'length',
+          value: '16px',
+        },
+      ],
+      components: [
+        {
+          file: 'card.pc',
+          name: 'SmartCard',
+          isPublic: true,
+          rootTag: 'div',
+          rootSourceId: 'SmartCard/div',
+          props: [
+            {
+              name: 'badge',
+              inferredType: { kind: 'object' },
+              typeSchema: {
+                kind: 'record',
+                name: 'BadgeStyle',
+                fields: [
+                  { name: 'tone', schema: { kind: 'enum', options: ['neutral', 'accent', 'success'] } },
+                  {
+                    name: 'radius',
+                    schema: { kind: 'primitive', primitive: 'length' },
+                    constraints: { unit: 'px' },
+                  },
+                ],
+              },
+              defaultValue: { tone: 'accent', radius: 999 },
+            },
+            {
+              name: 'cardWidth',
+              inferredType: { kind: 'length', unit: 'px' },
+              typeSchema: { kind: 'primitive', primitive: 'length' },
+              defaultValue: 340,
+              constraints: { row: 'dims', unit: 'px' },
+            },
+            {
+              name: 'cardHeight',
+              inferredType: { kind: 'length', unit: 'px' },
+              typeSchema: { kind: 'primitive', primitive: 'length' },
+              defaultValue: 210,
+              constraints: { row: 'dims', unit: 'px' },
+            },
+          ],
+        },
+      ],
+    };
+
+    const badgeSections = buildPcInspectorSections(badgeInterface, null, {
+      selectedLabel: 'SmartCard',
+    });
+    const baseDims = badgeSections.find((s) => s.id === 'pc.props.SmartCard')!;
+    const cw = baseDims.controls.find((c) => c.id === 'pc.prop:cardWidth');
+    const ch = baseDims.controls.find((c) => c.id === 'pc.prop:cardHeight');
+    assert.equal(cw?.kind === 'number' ? cw.prefix : null, 'W');
+    assert.equal(ch?.kind === 'number' ? ch.prefix : null, 'H');
+
+    const badgeSec = badgeSections.find((s) => s.id === 'pc.props.SmartCard.badge')!;
+    const radCtrl = badgeSec.controls.find((c) => c.id === 'pc.prop:badge.radius');
+    assert.equal(radCtrl?.kind, 'number');
+    if (radCtrl?.kind === 'number') {
+      assert.equal(radCtrl.tokenChips?.[0]?.name, 'theme.radiusPill');
+    }
+
+    const instBadgeOps = buildPcControlMutations('pc.arg:badge.tone', 'success', {
+      elementId: 'flexCard',
+      componentName: 'SmartCard',
+      iface: badgeInterface,
+      node: {
+        sourceId: 'flexCard',
+        tag: 'SmartCard',
+        args: {
+          badge: {
+            value: { tone: 'accent', radius: 999 },
+            origin: { kind: 'propDefault', propName: 'badge' },
+          },
+        },
+        styles: {},
+      },
+    });
+    assert.deepEqual(instBadgeOps, [
+      {
+        op: 'setElementArg',
+        elementId: 'flexCard',
+        arg: 'badge',
+        value: {
+          kind: 'map',
+          value: [
+            ['tone', { kind: 'str', value: 'success' }],
+            ['radius', { kind: 'measurement', value: { value: 999, unit: 'px' } }],
+          ],
+        },
+      },
+    ]);
   });
 });

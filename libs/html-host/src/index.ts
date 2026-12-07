@@ -28,6 +28,15 @@ export {
   type Affine2D,
 } from './interaction.ts';
 export {
+  htmlPcStyleSchema,
+  buildHtmlStyleSections,
+  buildHtmlStyleMutation,
+  buildHtmlStyleResetMutation,
+  extractHtmlTokenChips,
+  isHtmlStyleControlId,
+  type HtmlTokenChipBuckets,
+} from './htmlStyleSchema.ts';
+export {
   createHtmlPreviewProvider,
   renderHtmlComponentPreviewSvg,
   type HtmlPreviewProviderOptions,

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { brushworkEnginePlugin } from '@dotwork/particle-host';
+import { registerEnginePluginMeta } from '../src/app/inspector.ts';
 import {
   buildFallbackSceneLayers,
   flattenPcLayerTree,
@@ -12,6 +14,8 @@ import {
 } from '../src/session/pcLayerTree.ts';
 import { selectHtmlCanvasCommand } from '../src/session/pcHtmlUpdate.ts';
 import type { PcGraphInterface, PcLayerTree } from '../src/session/types.ts';
+
+registerEnginePluginMeta(brushworkEnginePlugin);
 
 describe('Paperclip Figma-style Layers AST projection', () => {
   it('flattens Components, Instances with virtual Insert slots, Scenes, and overlays live entities', () => {

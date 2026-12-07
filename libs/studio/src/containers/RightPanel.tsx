@@ -215,7 +215,7 @@ export function RightPanel(props: {
       return remaining.length === sec.controls.length ? sec : { ...sec, controls: remaining };
     })
     .filter((sec) => sec.controls.length > 0 || Boolean(sec.optional));
-  const hasHtmlLegoStyleSections = dialsSections.some((s) => s.id.startsWith('pc.html.'));
+  const hasStructuredStyleSections = dialsSections.some((s) => Boolean(s.replacesRawStyles));
 
   const transitionSections = inspectorSections.filter((s) => s.role === 'transition');
   const stateSections = inspectorSections.filter((s) => s.role === 'state');
@@ -609,8 +609,8 @@ export function RightPanel(props: {
         textValue={pcTextValue}
         warnings={pcWarnings}
         diagnostics={pcDiagnostics}
-        styleSectionTitle={hasHtmlLegoStyleSections ? 'All Declarations' : 'Style'}
-        defaultStyleCollapsed={hasHtmlLegoStyleSections}
+        styleSectionTitle={hasStructuredStyleSections ? 'All Declarations' : 'Style'}
+        defaultStyleCollapsed={hasStructuredStyleSections}
         onOverrideSlot={props.onOverridePcSlot}
         onResetSlot={
           props.onPcLayerMutate

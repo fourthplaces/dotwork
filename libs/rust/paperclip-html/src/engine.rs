@@ -20,6 +20,7 @@ pub fn html_capabilities() -> EngineCapabilities {
         surface_kind: EngineSurfaceKind::Dom,
         default_entry_file: Some("card.pc".to_string()),
         default_element_tag: Some("div".to_string()),
+        document_root_tag: None,
         clock_model: ClockModel::Static,
         modes: vec![
             EngineModeSpec {

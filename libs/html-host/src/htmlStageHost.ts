@@ -28,6 +28,7 @@ import type {
   VariantItem,
 } from '@dotwork/stage-protocol';
 import { createHtmlInteractionHost } from './interaction.ts';
+import { htmlPcStyleSchema } from './htmlStyleSchema.ts';
 import { HtmlPatchSurface } from './patcher.ts';
 import { createHtmlPreviewProvider } from './previewProvider.ts';
 import type { HtmlCssOutput, HtmlPatch } from './types.ts';
@@ -574,6 +575,7 @@ function buildHtmlToolGestureOps(
 export const htmlEnginePlugin: RenderEnginePlugin = {
   targetId: 'html',
   capabilities: HTML_ENGINE_CAPABILITIES,
+  pcStyleSchema: htmlPcStyleSchema,
   canvasTools: HTML_CANVAS_TOOLS,
   buildToolGestureOps: buildHtmlToolGestureOps,
   dropActions: htmlDropActions,

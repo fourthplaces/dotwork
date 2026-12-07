@@ -280,7 +280,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.loadedBranchKey = `${event.projectId}::${branchId}`;
       st.baseBook = event.book;
       st.sceneIndex = event.sceneIndex;
-      st.progressDetail = 'Compiling particle simulation on GPU…';
+      st.progressDetail = 'Compiling stage on GPU…';
       st.progressValue = 0.70;
       if (event.suggestedLook) {
         const br = ensureActiveBranch(draft, event.projectId);
@@ -534,14 +534,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'ui/inspectorControlChanged': {
-      if (
-        event.controlId.startsWith('pc.') ||
-        event.controlId.startsWith('render.') ||
-        event.controlId.startsWith('particle.') ||
-        event.controlId === 'entity.transition.previewIn' ||
-        event.controlId === 'entity.transition.previewOut' ||
-        (st.hasAuthoring && event.controlId.startsWith('style.'))
-      ) {
+      if (event.controlId.startsWith('pc.')) {
         return;
       }
       const pid = draft.workspace.openProjectId;
@@ -560,7 +553,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
         event.controlId,
         event.value,
       );
-      if (!patch) return;
+      if (!patch || (st.hasAuthoring && patch.kind === 'style')) return;
 
       const toOp = (p: Exclude<typeof patch, { kind: 'batch' }>): PatchOp => {
         if (p.kind === 'style') {

@@ -163,6 +163,10 @@ pub struct EngineCapabilities {
     pub default_entry_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_element_tag: Option<String>,
+    /// Optional document-level wrapper tag unwrapped in Layers and excluded from Component inserts.
+    /// TODO(ticket): migrate to TargetSchema element `role: "document"` so engines don't advertise tag strings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_root_tag: Option<String>,
     #[serde(default)]
     pub clock_model: ClockModel,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

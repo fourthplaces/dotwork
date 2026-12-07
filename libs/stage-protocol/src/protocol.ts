@@ -840,6 +840,8 @@ export type InspectorSection = {
   targetId?: string | null;
   /** Starts collapsed on first mount (e.g. raw "All Declarations" escape hatch). */
   defaultCollapsed?: boolean;
+  /** When true, this structured section replaces raw style declarations (Designer collapses raw styles under "All Declarations"). */
+  replacesRawStyles?: boolean;
   /** Framer-style progressive optional section (`+ Border`, `+ Effects`, `prop border?: Border`). */
   optional?: InspectorSectionOptional;
   controls: InspectorControlSpec[];
