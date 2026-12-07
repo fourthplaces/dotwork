@@ -922,6 +922,8 @@ impl Render for Project {
                     }
                 }))
                 .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.end_inspector_drag()))
+                // A click anywhere GPUI draws ends typing in a value field, as in any Mac form.
+                .capture_any_mouse_down(|_, window, cx| inspector::click_outside_field(window, cx))
                 .child(plane)
                 .child(playbar)
                 .child(inspector),

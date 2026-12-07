@@ -11,6 +11,9 @@ use native_gpui::{
     ButtonBezel, ColorWellStyle, ControlSize, LabelAlign, native_button, native_color_well, native_label, native_popup,
     native_segmented, native_switch, native_text_field,
 };
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use serde_json::{Value, json};
 
 use crate::model::{DialKind, format_number, hex, hex_of, normalize_hex, parse_number};
@@ -30,6 +33,12 @@ impl Project {
 
     pub fn inspector_element(&mut self, top: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
         DRAGGING.set(cx.has_active_drag());
+        ORDER.with_borrow_mut(Vec::clear);
+        // An open field takes focus as it's painted. Look at it once this frame is painted but
+        // before AppKit draws, so a number never shows on the wrong side.
+        if EDITING.with_borrow(Option::is_some) {
+            cx.defer(watch_typing);
+        }
         let width = self.inspector_px();
         let mut column = div()
             .absolute()
@@ -202,7 +211,11 @@ impl Project {
         let Some(stage) = self.stage.clone() else { return out };
         let mut stage = stage.borrow_mut();
         let plan = stage.player.frame();
-        let current = |dial: &crate::model::Dial| plan.pass(&dial.node).and_then(|p| p.value(&dial.param)).cloned();
+        // A value set by hand is shown as set: the frame is only drawn on the next tick.
+        let overrides = self.selected.map(|i| self.boards[i].overrides.clone()).unwrap_or_default();
+        let current = |dial: &crate::model::Dial| {
+            overrides.get(&dial.id).cloned().or_else(|| plan.pass(&dial.node).and_then(|p| p.value(&dial.param)).cloned())
+        };
 
         for group in &self.look.groups {
             out.push(rule());
@@ -227,6 +240,7 @@ impl Project {
                             &dial.label,
                             v,
                             (min, max),
+                            Some(step),
                             &format_number(v, step, unit.as_deref()),
                             move |v, cx| set(json!(v), cx),
                             move |text, cx| {
@@ -257,7 +271,7 @@ impl Project {
                                         .on_change(move |c, _, cx| set_well(json!(hex_of(*c)), cx)),
                                     ),
                                 )
-                                .child(value_box(&format!("hex-{}", dial.id), &text.to_uppercase(), 80., false, move |t, cx| {
+                                .child(value_box(&format!("hex-{}", dial.id), &text.to_uppercase(), 80., move |t, cx| {
                                     if let Some(h) = normalize_hex(t) {
                                         set(json!(h), cx);
                                     }
@@ -275,7 +289,7 @@ impl Project {
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
-                                .child(value_box(&format!("seed-{}", dial.id), &text, 110., false, move |t, cx| {
+                                .child(value_box(&format!("seed-{}", dial.id), &text, 110., move |t, cx| {
                                     let t = t.trim();
                                     if !t.is_empty() {
                                         set_field(json!(t), cx);
@@ -326,6 +340,7 @@ impl Project {
                 "Duration",
                 self.duration,
                 (0.2, 2.0),
+                Some(0.05),
                 &format_number(self.duration, 0.05, Some("s")),
                 {
                     let duration = duration.clone();
@@ -433,6 +448,7 @@ impl Project {
                 &driver.title,
                 v,
                 (min, max),
+                None,
                 &format_number(v, (max - min) / 100., None),
                 move |v, cx| {
                     slide.update(cx, |p, cx| p.set_driver(d, v, cx)).ok();
@@ -633,11 +649,13 @@ fn line_row(key: &str, label: &str, control: AnyElement) -> AnyElement {
 }
 
 /// A number as one full-width field: name, value. Drag across it to scrub, click to type.
+#[allow(clippy::too_many_arguments)]
 fn number_row(
     key: &str,
     label: &str,
     value: f64,
     range: (f64, f64),
+    step: Option<f64>,
     shown: &str,
     on_slide: impl Fn(f64, &mut gpui::App) + 'static,
     on_type: impl Fn(&str, &mut gpui::App) + 'static,
@@ -645,7 +663,7 @@ fn number_row(
     div()
         .px(px(INSET))
         .pb(px(6.))
-        .child(scrub_field(key, label, value, range, shown, on_slide, on_type))
+        .child(scrub_field(key, label, value, range, step, shown, on_slide, on_type))
         .into_any_element()
 }
 
@@ -663,26 +681,34 @@ impl gpui::Render for NoGhost {
 
 thread_local! {
     /// The field being scrubbed, while a drag is live (`DRAGGING`, read once per inspector frame).
-    static SCRUBBING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-    static DRAGGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SCRUBBING: RefCell<Option<String>> = const { RefCell::new(None) };
+    static DRAGGING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// A number field that turns into a slider while dragged: filled to the value, with a handle
-/// at the pointer. The value follows the pointer across the field's width. A click without a
-/// drag (GPUI waits 2 pt before calling it one) types into it instead.
+/// Step dots show only for a slider with few positions; more read as a dotted line.
+const MAX_DOTS: usize = 20;
+
+/// A number field that turns into a slider while dragged: filled to the value, a handle at its
+/// end, and a dot at each step when there are only a few. The value follows the pointer across
+/// the field's width, snapped to the step. A click without a drag (GPUI waits 2 pt before
+/// calling it one) types into it instead.
+#[allow(clippy::too_many_arguments)]
 fn scrub_field(
     key: &str,
     label: &str,
     value: f64,
     range: (f64, f64),
+    step: Option<f64>,
     shown: &str,
     on_slide: impl Fn(f64, &mut gpui::App) + 'static,
     on_type: impl Fn(&str, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let edit_key = format!("value-{key}");
+    ORDER.with_borrow_mut(|o| o.push(edit_key.clone()));
     let editing = EDITING.with_borrow(|e| e.as_deref() == Some(edit_key.as_str()));
     let scrubbing = DRAGGING.get() && SCRUBBING.with_borrow(|s| s.as_deref() == Some(key));
-    let frac = if range.1 > range.0 { ((value - range.0) / (range.1 - range.0)).clamp(0., 1.) as f32 } else { 0. };
+    let (min, max) = range;
+    let frac = if max > min { ((value - min) / (max - min)).clamp(0., 1.) as f32 } else { 0. };
 
     let fill = if scrubbing { SystemColor::SecondarySystemFill } else { SystemColor::TertiarySystemFill };
     let mut field = div()
@@ -698,7 +724,23 @@ fn scrub_field(
         .bg(system_color(fill));
 
     if scrubbing {
-        // The value as a fill from the leading edge, a handle where the pointer is.
+        // A dot at each step between the ends, along the bottom edge, when there are few.
+        let steps = step.filter(|s| *s > 0.).map_or(0, |s| ((max - min) / s).round() as usize);
+        if (2..=MAX_DOTS).contains(&steps) {
+            for i in 1..steps {
+                field = field.child(
+                    div()
+                        .absolute()
+                        .left(gpui::relative(i as f32 / steps as f32))
+                        .ml(px(-1.))
+                        .bottom(px(3.))
+                        .size(px(2.))
+                        .rounded_full()
+                        .bg(system_color(SystemColor::TertiaryLabel)),
+                );
+            }
+        }
+        // The value as a fill from the leading edge, the handle at its end.
         field = field.child(
             div()
                 .absolute()
@@ -727,23 +769,18 @@ fn scrub_field(
     );
 
     if editing {
-        align_editor_right();
         // The field's own text inset sits its glyphs higher and further in than the resting text;
         // these offsets put them where the resting text was, so nothing moves on click.
         return field
             .child(
-                div().flex_1().min_w(px(40.)).relative().top(px(4.)).mr(px(-2.)).ml(px(-3.)).child(
-                    native_text_field(SharedString::from(format!("edit-{edit_key}")), shown)
-                        .borderless()
-                        .font_size(13.)
-                        .stretch()
-                        .editing(0..shown.encode_utf16().count())
-                        .on_submit(move |t, _, cx| {
-                            on_type(t, cx);
-                            set_editing(None, cx);
-                        })
-                        .on_cancel(|_, _, cx| set_editing(None, cx)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(px(40.))
+                    .relative()
+                    .top(px(4.))
+                    .mr(px(-2.))
+                    .ml(px(-3.))
+                    .child(edit_field(&edit_key, shown, 13., Rc::new(on_type))),
             )
             // The focus ring, outside the field so nothing inside shifts.
             .child(
@@ -761,7 +798,6 @@ fn scrub_field(
     }
 
     let owner = key.to_owned();
-    let (min, max) = range;
     field
         .child(
             div()
@@ -788,45 +824,154 @@ fn scrub_field(
             }
             let b = e.bounds;
             let t = ((e.event.position.x - b.origin.x) / b.size.width).clamp(0., 1.) as f64;
-            on_slide(min + t * (max - min), cx);
+            let mut v = min + t * (max - min);
+            if let Some(step) = step.filter(|s| *s > 0.) {
+                v = (min + ((v - min) / step).round() * step).clamp(min, max);
+            }
+            on_slide(v, cx);
         })
         .into_any_element()
+}
+
+/// Applies typed text to whatever a field edits.
+type Apply = Rc<dyn Fn(&str, &mut gpui::App)>;
+
+/// What typing into a field applies, and what's typed so far.
+struct Draft {
+    key: String,
+    text: Option<String>,
+    apply: Apply,
+    /// It has had focus, so losing it means someone left.
+    focused: bool,
 }
 
 thread_local! {
     /// The value being typed into, by key. Only one field edits at a time, and the rows are built
     /// by free functions, so it lives here rather than threaded through every row.
-    static EDITING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static EDITING: RefCell<Option<String>> = const { RefCell::new(None) };
+    static DRAFT: RefCell<Option<Draft>> = const { RefCell::new(None) };
+    /// Value fields in the order they're drawn, for Tab.
+    static ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Open `key` for typing, or close the open field. Leaving a field for another applies what was
+/// typed in it, as Tab and a click elsewhere do in any Mac form.
 fn set_editing(key: Option<String>, cx: &mut gpui::App) {
-    let numeric = key.as_deref().is_some_and(|k| k.starts_with("value-"));
+    if let Some(draft) = DRAFT.take() {
+        if key.as_deref() == Some(draft.key.as_str()) {
+            DRAFT.set(Some(draft));
+        } else if let Some(text) = &draft.text {
+            (draft.apply)(text, cx);
+        }
+    }
     EDITING.with_borrow_mut(|e| *e = key);
     crate::with_project(cx, |_, cx| cx.notify());
-    if numeric {
-        // The field takes focus as it's painted; align its editor once it has.
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
-            cx.update(|_| align_editor_right());
-        })
-        .detach();
+}
+
+/// A click outside the open field: apply what's typed, close it, and give the keyboard back.
+pub fn click_outside_field(window: &mut gpui::Window, cx: &mut gpui::App) {
+    if EDITING.with_borrow(Option::is_some) {
+        set_editing(None, cx);
+        native_gpui::focus_gpui(window);
     }
 }
 
-/// NativeGPUI's text field has no alignment, so a number would jump left as it turns editable.
-/// Right-align the AppKit field behind it once it's typing instead.
-fn align_editor_right() {
-    use objc2_app_kit::{NSApplication, NSTextAlignment, NSTextField, NSTextView};
-    let Some(mtm) = objc2_foundation::MainThreadMarker::new() else { return };
-    // The field editor typing for a text field. Other windows can hold text views of their own
-    // as first responder, so match on the field the editor serves.
-    let Some(field) = NSApplication::sharedApplication(mtm).windows().iter().find_map(|w| {
+/// Close the open field without applying anything more, and give the keyboard back to the app.
+fn close_field(window: &mut gpui::Window, cx: &mut gpui::App) {
+    DRAFT.set(None);
+    set_editing(None, cx);
+    native_gpui::focus_gpui(window);
+}
+
+/// The text field for typing a value: Return applies it, Escape leaves it as it was, Tab and
+/// Shift-Tab apply it and move to the next or previous field.
+fn edit_field(key: &str, shown: &str, font: f32, apply: Apply) -> AnyElement {
+    // NativeGPUI sets a field back to the text it's given, so give it what's been typed.
+    let text = DRAFT.with_borrow_mut(|d| match d {
+        Some(d) if d.key == key => {
+            d.apply = apply.clone();
+            d.text.clone()
+        }
+        _ => {
+            *d = Some(Draft { key: key.to_owned(), text: None, apply: apply.clone(), focused: false });
+            None
+        }
+    });
+    let text = text.as_deref().unwrap_or(shown);
+    let (submit, tabbed, from) = (apply.clone(), apply, key.to_owned());
+    native_text_field(SharedString::from(format!("edit-{key}")), text)
+        .borderless()
+        .font_size(font)
+        .stretch()
+        .editing(0..text.encode_utf16().count())
+        .on_change(|t, _, _| {
+            DRAFT.with_borrow_mut(|d| {
+                if let Some(d) = d {
+                    d.text = Some(t.clone());
+                }
+            })
+        })
+        .on_submit(move |t, window, cx| {
+            DRAFT.set(None);
+            submit(t, cx);
+            close_field(window, cx);
+        })
+        .on_cancel(|_, window, cx| close_field(window, cx))
+        .on_command(&["insertTab:", "insertBacktab:"], move |command, t, window, cx| {
+            DRAFT.set(None);
+            tabbed(t, cx);
+            let forward = command == "insertTab:";
+            let next = ORDER.with_borrow(|o| {
+                let i = o.iter().position(|k| *k == from)?;
+                if forward { o.get(i + 1).cloned() } else { i.checked_sub(1).and_then(|i| o.get(i).cloned()) }
+            });
+            match next {
+                Some(next) => set_editing(Some(next), cx),
+                None => close_field(window, cx),
+            }
+        })
+        .into_any_element()
+}
+
+/// Runs after each frame with a field open. NativeGPUI's text field has no alignment, so a
+/// number's field is right-aligned here, before AppKit first draws it. A field that had focus
+/// and lost it (a click elsewhere) closes, applying what was typed.
+fn watch_typing(cx: &mut gpui::App) {
+    let Some(key) = EDITING.with_borrow(Clone::clone) else { return };
+    match typing_field() {
+        Some(field) => {
+            if key.starts_with("value-") {
+                right_align(&field);
+            }
+            DRAFT.with_borrow_mut(|d| {
+                if let Some(d) = d {
+                    d.focused = true;
+                }
+            });
+        }
+        None => {
+            if DRAFT.with_borrow(|d| d.as_ref().is_some_and(|d| d.focused)) {
+                set_editing(None, cx);
+            }
+        }
+    }
+}
+
+/// The text field being typed into, in any of the app's windows.
+fn typing_field() -> Option<objc2::rc::Retained<objc2_app_kit::NSTextField>> {
+    use objc2_app_kit::{NSApplication, NSTextField, NSTextView};
+    let mtm = objc2_foundation::MainThreadMarker::new()?;
+    // Other windows can hold text views of their own as first responder, so match on the
+    // field the editor serves.
+    NSApplication::sharedApplication(mtm).windows().iter().find_map(|w| {
         let editor = w.firstResponder()?.downcast::<NSTextView>().ok().filter(|e| e.isFieldEditor())?;
         let field: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> = unsafe { objc2::msg_send![&*editor, delegate] };
         field?.downcast::<NSTextField>().ok()
-    }) else {
-        return;
-    };
+    })
+}
+
+fn right_align(field: &objc2_app_kit::NSTextField) {
+    use objc2_app_kit::NSTextAlignment;
     // A field mid-edit ignores a new alignment, and AppKit lays out the editor as editing
     // begins. So stop, align, and start again. Nothing's typed yet, so stopping loses nothing,
     // and `selectText` selects it all, as `editing` did.
@@ -838,9 +983,9 @@ fn align_editor_right() {
     }
 }
 
-/// A value at rest: filled, with its text aligned like LayerThing's fields (numbers to the right).
-/// A click turns it into a field with the text selected; Return applies it, Escape leaves it.
-fn value_box(key: &str, shown: &str, width: f32, numeric: bool, on_type: impl Fn(&str, &mut gpui::App) + 'static) -> AnyElement {
+/// A value at rest: a filled box. A click turns it into a field with the text selected.
+fn value_box(key: &str, shown: &str, width: f32, on_type: impl Fn(&str, &mut gpui::App) + 'static) -> AnyElement {
+    ORDER.with_borrow_mut(|o| o.push(key.to_owned()));
     let base = div()
         .flex_none()
         .w(px(width))
@@ -851,34 +996,17 @@ fn value_box(key: &str, shown: &str, width: f32, numeric: bool, on_type: impl Fn
         .rounded(px(5.))
         .bg(system_color(SystemColor::TertiarySystemFill));
     if EDITING.with_borrow(|e| e.as_deref() == Some(key)) {
-        if numeric {
-            align_editor_right();
-        }
         // The field's own text inset sits its glyphs higher and further in than the resting text;
         // these offsets put them where the resting text was, so nothing moves on click.
         return base
-            .child(
-                div().flex_1().relative().top(px(4.)).mr(px(-2.)).ml(px(-3.)).child(
-                native_text_field(SharedString::from(format!("edit-{key}")), shown)
-                    .borderless()
-                    .font_size(12.)
-                    .stretch()
-                    .editing(0..shown.encode_utf16().count())
-                    .on_submit(move |t, _, cx| {
-                        on_type(t, cx);
-                        set_editing(None, cx);
-                    })
-                    .on_cancel(|_, _, cx| set_editing(None, cx)),
-                ),
-            )
+            .child(div().flex_1().relative().top(px(4.)).mr(px(-2.)).ml(px(-3.)).child(edit_field(key, shown, 12., Rc::new(on_type))))
             .into_any_element();
     }
     let key = key.to_owned();
-    let text = div().w_full().text_size(px(12.)).text_color(system_color(SystemColor::Label)).child(shown.to_owned());
     base.id(SharedString::from(format!("box-{key}")))
         .cursor_text()
         .on_click(move |_, _, cx| set_editing(Some(key.clone()), cx))
-        .child(if numeric { text.text_right() } else { text })
+        .child(div().w_full().text_size(px(12.)).text_color(system_color(SystemColor::Label)).child(shown.to_owned()))
         .into_any_element()
 }
 
