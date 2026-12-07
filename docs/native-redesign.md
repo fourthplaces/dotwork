@@ -40,25 +40,27 @@ Every feature below attaches to one of those objects.
 
 ```
 ┌─ toolbar (Liquid Glass) ────────────────────────────────────────────────────┐
-│ ◧  Currents          ▶ Play   ＋ 💬 🎲 ⇪          [Style|Motion|Assist]   │
+│ ◧                             ＋ 💬 🎲 ⇪          [Style|Motion|Assist]   │
 ├─ sidebar (floating glass) ─┬─ canvas (edge to edge, under the glass) ─┬─ inspector ─┤
-│ Stations                   │                                          │  tabbed     │
-│   ≈ Classic                │                                          │  sections   │
-│   ◊ Cyan Wake              │              live art                    │  with       │
-│   ☼ Amber Dusk             │                                          │  native     │
-│ Layers                     │                                          │  controls   │
-│   ▢ Currents               │   ┌ glass playback bar ────────────┐     │             │
-│                            │   │ ⏯  Live ▾  100%                │     │             │
+│ Untitled                   │                                          │  tabbed     │
+│ ▾ ▭ Canvas 1               │                                          │  sections   │
+│     ≈ Classic              │              live art                    │  with       │
+│     ◊ Cyan Wake            │                                          │  native     │
+│     ☼ Amber Dusk           │                                          │  controls   │
+│                            │   ┌ glass playback bar ────────────┐     │             │
+│                            │   │ ⏯  −  100%  +  Live ▾          │     │             │
 └────────────────────────────┴──────────────────────────────────────────┴─────────────┘
 ```
 
-**Toolbar** (leading → trailing): sidebar toggle · title and subtitle · Play · Add (menu) · Comment · Explore · Share · inspector tabs. Search isn't needed at this scale.
+**Toolbar** (leading → trailing): sidebar toggle · Add (menu) · Comment · Explore · Share · inspector tabs. Search isn't needed at this scale. Play lives only in the playback bar (and Space, and the View menu).
 
-**Sidebar:** one Canvases group. Each canvas is a row (its symbol shows its frame shape) with its stations under it; the selected canvas is expanded. Layers come back as children once a canvas has more than one. Components move to a Library popover from Add, like Keynote's shape picker.
+Decision, 2026-12-06. Timmy, on the review's "no title in the window": "Thats what the left sidebar is for?" Reading: the project name heads the sidebar, so the toolbar carries no title.
+
+**Sidebar:** one group, titled with the project name. Each canvas is a row (its symbol shows its frame shape) with its stations under it; the selected canvas is expanded and its active station keeps an accent icon while the others go grey. Layers come back as children once a canvas has more than one. Components move to a Library popover from Add, like Keynote's shape picker.
 
 **Inspector:** three tabs, chosen from the toolbar the way Keynote does Format / Animate / Document.
 - **Style:** the station picker, then dials grouped by the bundle's own groups. Reset and Lock live in each dial's context menu, not as inline icons.
-- **Motion:** transition (Smooth / Snappy / Bouncy and a duration), triggers (Tap, Scroll, Calm Motion), motion preset.
+- **Motion:** transition (Smooth / Snappy / Bouncy and a duration), water (Calm / Stirred), triggers (Tap, Scroll), and Reduce Motion under Accessibility.
 - **Assist:** the AI chat, scoped to the selection, with suggestions in the empty state.
 
 **Plane:** an endless field like Freeform's. Each canvas is an artboard running live, titled above its frame; click one to select it, and the inspector edits it. Two-finger scroll pans, pinch zooms around the pointer, ⌘-scroll zooms with a mouse. View → Zoom In (⌘=), Zoom Out (⌘−), Actual Size (⌘0), Zoom to Fit (⌥⌘0). The window fits all canvases until you pan or zoom. Off-screen canvases pause.
@@ -101,9 +103,12 @@ In `designers/dotwork-native`, around the live canvas:
 - Unified toolbar with the items above
 - Floating sidebar: Canvases, each with its stations
 - The plane: canvases you make, pan, pinch and menu zoom
-- Canvases are made, not shipped. Timmy: "the three canvases are hard-coded. Uh, dont do that?" A new project opens empty ("No Canvases" and a New Canvas button). Add (toolbar) and the Canvas menu make Landscape 16:9, Portrait 9:16, Square 1:1 or Portrait 4:5 canvases (⌘N for 16:9), placed to the right of the rest. Canvas → Duplicate (⌘D) copies the station and hand-set dials; Delete (⌫) removes the selected canvas. No undo or saving yet.
+- Canvases are made, not shipped. Timmy: "the three canvases are hard-coded. Uh, dont do that?" A new project opens empty ("No Canvases" and a New Canvas button). Add (toolbar) and the Canvas menu make Landscape 16:9, Portrait 9:16, Square 1:1 or Portrait 4:5 canvases (⌘N for 16:9), placed to the right of the rest. Canvas → Duplicate (⌘D) copies the station and hand-set dials; Delete (⌫) removes the selected canvas. No saving yet.
 - Playback bar icons are plain glyphs, no box per icon. Timmy: "dont draw boxes around the icons, they're already on an island".
 - Inspector with the Style, Motion and Assist tabs, built from the bundle's real dials
-- Glass playback bar with play/pause and the frame cap
+- Glass playback bar with play/pause, zoom steps (2% to 400%) and the frame cap
+- Inspector width drags between 280 and 420 and is remembered. Number dials show a typeable value; colours have a swatch (system colour panel) and a hex field; Seed has a field and a shuffle button.
+- Edit → Undo and Redo through AppKit's undo manager, named ("Undo Add Canvas"): add, duplicate, delete and rename canvases, station changes and Style dials. One slider drag is one step. Motion-tab changes aren't undoable yet.
+- Menu items dim when they can't run; Show/Hide Inspector and Play/Pause flip their titles. The File menu (Export To) is spike-only: nothing exports yet.
 
-Not built yet: Gallery window, export sheet, Explore popover, comments, collaboration, menus beyond the defaults, Versions.
+Not built yet: Gallery window, export sheet, Explore popover, comments, collaboration, saving, Versions.
