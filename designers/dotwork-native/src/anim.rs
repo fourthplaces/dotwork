@@ -77,12 +77,80 @@ pub fn settle(k: f64, c: f64, m: f64) -> f64 {
 /// follow DialKit's. Timmy: "Double the speed of any animations in the UI" (chat, 2026-12-07).
 const SPEED: f64 = 2.;
 
+/// One value on its way to `to`. A spring carries its position and velocity, so a new target
+/// bends the motion instead of restarting it from rest, as Motion (and so DialKit) does.
 struct Anim {
     from: f32,
     to: f32,
     start: Instant,
     motion: Motion,
     done: bool,
+    pos: f64,
+    vel: f64,
+    /// When a spring was last stepped.
+    last: Instant,
+    /// The distance this leg set out to cover, which scales when it counts as landed.
+    span: f64,
+}
+
+impl Anim {
+    fn at_rest(value: f32, now: Instant) -> Self {
+        Self { from: value, to: value, start: now, motion: Motion::spring(0.2, 0.), done: true, pos: f64::from(value), vel: 0., last: now, span: 1. }
+    }
+
+    /// Head for `target` from wherever the value is now, keeping a spring's speed. `instant`
+    /// lands it at once, for Reduce Motion.
+    fn retarget(&mut self, target: f32, motion: Motion, now: Instant, instant: bool) {
+        let at = self.step(now);
+        if instant || matches!(motion, Motion::Ease { .. }) {
+            self.vel = 0.;
+        }
+        let span = f64::from((target - at).abs()).max(1e-3);
+        *self = Self { from: at, to: target, start: now, motion, done: false, pos: f64::from(at), last: now, span, ..*self };
+        if instant {
+            self.land();
+        }
+    }
+
+    fn land(&mut self) {
+        self.done = true;
+        self.pos = f64::from(self.to);
+        self.vel = 0.;
+    }
+
+    /// Bring the value up to `now` and return it.
+    fn step(&mut self, now: Instant) -> f32 {
+        if self.done {
+            return self.to;
+        }
+        match self.motion {
+            Motion::Ease { .. } => {
+                let (p, settled) = self.motion.at((now - self.start).as_secs_f64() * SPEED);
+                if settled {
+                    self.land();
+                } else {
+                    self.pos = f64::from(self.from) + f64::from(self.to - self.from) * p;
+                }
+            }
+            Motion::Spring { k, c, m } => {
+                // Small fixed slices keep a stiff spring stable at any frame rate. A long gap (a
+                // hidden window) moves it at most a tenth of a second.
+                let mut left = now.saturating_duration_since(self.last).as_secs_f64().min(0.1) * SPEED;
+                self.last = now;
+                let to = f64::from(self.to);
+                while left > 0. {
+                    let dt = left.min(1. / 600.);
+                    self.vel += (-k * (self.pos - to) - c * self.vel) / m * dt;
+                    self.pos += self.vel * dt;
+                    left -= dt;
+                }
+                if (self.pos - to).abs() < self.span * 0.005 && self.vel.abs() < self.span * 0.05 {
+                    self.land();
+                }
+            }
+        }
+        if self.done { self.to } else { self.pos as f32 }
+    }
 }
 
 thread_local! {
@@ -100,27 +168,17 @@ fn reduce_motion() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-fn current(a: &Anim, now: Instant) -> (f32, bool) {
-    if a.done {
-        return (a.to, true);
-    }
-    let (p, settled) = a.motion.at((now - a.start).as_secs_f64() * SPEED);
-    if settled { (a.to, true) } else { (a.from + (a.to - a.from) * p as f32, false) }
-}
-
 /// The value at `key` moving toward `target` with `motion`. The first time a key is seen it
 /// starts at its target. While it moves, [`take_moving`] says so.
 pub fn animate(key: &str, target: f32, motion: Motion) -> f32 {
     let now = Instant::now();
     let (value, moving) = ANIMS.with_borrow_mut(|anims| {
-        let a = anims.entry(key.to_owned()).or_insert(Anim { from: target, to: target, start: now, motion, done: true });
+        let a = anims.entry(key.to_owned()).or_insert_with(|| Anim::at_rest(target, now));
         if (a.to - target).abs() > f32::EPSILON {
-            let (at, _) = current(a, now);
-            *a = Anim { from: at, to: target, start: now, motion, done: reduce_motion() };
+            a.retarget(target, motion, now, reduce_motion());
         }
-        let (v, settled) = current(a, now);
-        a.done = settled;
-        (v, !settled)
+        let v = a.step(now);
+        (v, !a.done)
     });
     if moving {
         MOVING.set(true);
@@ -132,7 +190,7 @@ pub fn animate(key: &str, target: f32, motion: Motion) -> f32 {
 pub fn jump(key: &str, value: f32) {
     let now = Instant::now();
     ANIMS.with_borrow_mut(|anims| {
-        anims.insert(key.to_owned(), Anim { from: value, to: value, start: now, motion: Motion::spring(0.2, 0.), done: true });
+        anims.insert(key.to_owned(), Anim::at_rest(value, now));
     });
 }
 
@@ -154,5 +212,55 @@ mod tests {
         let Motion::Spring { k, c, m } = Motion::spring(0.35, 0.3) else { unreachable!() };
         let peak = (0..200).map(|i| spring(i as f64 * 0.005, k, c, m)).fold(0., f64::max);
         assert!(peak > 1.02);
+    }
+
+    /// Step `a` every frame at 120 Hz for `secs`, returning where it ends.
+    fn run(a: &mut Anim, t0: Instant, from: f64, secs: f64) -> f32 {
+        let mut v = 0.;
+        let frames = (secs * 120.).round() as u32;
+        for i in 1..=frames {
+            v = a.step(t0 + std::time::Duration::from_secs_f64(from + f64::from(i) / 120.));
+        }
+        v
+    }
+
+    #[test]
+    fn a_spring_from_rest_follows_the_closed_form() {
+        let t0 = Instant::now();
+        let motion = Motion::physics(300., 25., 0.8);
+        let Motion::Spring { k, c, m } = motion else { unreachable!() };
+        let mut a = Anim::at_rest(0., t0);
+        a.retarget(1., motion, t0, false);
+        // 0.05 s of wall time is 0.1 s of spring time at SPEED 2.
+        let v = run(&mut a, t0, 0., 0.05);
+        assert!((f64::from(v) - spring(0.1, k, c, m)).abs() < 0.01, "{v}");
+        run(&mut a, t0, 0.05, 2.);
+        assert!(a.done && a.to == 1.);
+    }
+
+    #[test]
+    fn a_retarget_keeps_the_speed() {
+        let t0 = Instant::now();
+        let motion = Motion::physics(300., 25., 0.8);
+        let mut a = Anim::at_rest(0., t0);
+        a.retarget(1., motion, t0, false);
+        let before = run(&mut a, t0, 0., 0.03);
+        let speed = a.vel;
+        assert!(speed > 1.);
+        // Sent further on mid-flight: it carries on from where it was, at the speed it had.
+        let t = t0 + std::time::Duration::from_secs_f64(0.03);
+        a.retarget(2., motion, t, false);
+        assert_eq!(a.vel, speed);
+        assert!((a.step(t) - before).abs() < 1e-6);
+        let next = run(&mut a, t, 0., 1. / 120.);
+        assert!(next > before);
+    }
+
+    #[test]
+    fn reduce_motion_lands_at_once() {
+        let t0 = Instant::now();
+        let mut a = Anim::at_rest(0., t0);
+        a.retarget(1., Motion::spring(0.35, 0.1), t0, true);
+        assert!(a.done && a.step(t0) == 1. && a.vel == 0.);
     }
 }
