@@ -673,8 +673,42 @@ thread_local! {
 }
 
 fn set_editing(key: Option<String>, cx: &mut gpui::App) {
+    let numeric = key.as_deref().is_some_and(|k| k.starts_with("value-"));
     EDITING.with_borrow_mut(|e| *e = key);
     crate::with_project(cx, |_, cx| cx.notify());
+    if numeric {
+        // The field takes focus as it's painted; align its editor once it has.
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1)).await;
+            cx.update(|_| align_editor_right());
+        })
+        .detach();
+    }
+}
+
+/// NativeGPUI's text field has no alignment, so a number would jump left as it turns editable.
+/// Right-align the AppKit field behind it once it's typing instead.
+fn align_editor_right() {
+    use objc2_app_kit::{NSApplication, NSTextAlignment, NSTextField, NSTextView};
+    let Some(mtm) = objc2_foundation::MainThreadMarker::new() else { return };
+    // The field editor typing for a text field. Other windows can hold text views of their own
+    // as first responder, so match on the field the editor serves.
+    let Some(field) = NSApplication::sharedApplication(mtm).windows().iter().find_map(|w| {
+        let editor = w.firstResponder()?.downcast::<NSTextView>().ok().filter(|e| e.isFieldEditor())?;
+        let field: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> = unsafe { objc2::msg_send![&*editor, delegate] };
+        field?.downcast::<NSTextField>().ok()
+    }) else {
+        return;
+    };
+    // A field mid-edit ignores a new alignment, and AppKit lays out the editor as editing
+    // begins. So stop, align, and start again. Nothing's typed yet, so stopping loses nothing,
+    // and `selectText` selects it all, as `editing` did.
+    if field.alignment() != NSTextAlignment::Right {
+        field.abortEditing();
+        field.setAlignment(NSTextAlignment::Right);
+        // SAFETY: main thread; a nil sender is allowed.
+        unsafe { field.selectText(None) };
+    }
 }
 
 /// A value at rest: filled, with its text aligned like LayerThing's fields (numbers to the right).
@@ -690,8 +724,14 @@ fn value_box(key: &str, shown: &str, width: f32, numeric: bool, on_type: impl Fn
         .rounded(px(5.))
         .bg(system_color(SystemColor::TertiarySystemFill));
     if EDITING.with_borrow(|e| e.as_deref() == Some(key)) {
+        if numeric {
+            align_editor_right();
+        }
+        // The field's own text inset sits its glyphs higher and further in than the resting text;
+        // these offsets put them where the resting text was, so nothing moves on click.
         return base
             .child(
+                div().flex_1().relative().top(px(4.)).mr(px(-2.)).ml(px(-3.)).child(
                 native_text_field(SharedString::from(format!("edit-{key}")), shown)
                     .borderless()
                     .font_size(12.)
@@ -702,6 +742,7 @@ fn value_box(key: &str, shown: &str, width: f32, numeric: bool, on_type: impl Fn
                         set_editing(None, cx);
                     })
                     .on_cancel(|_, _, cx| set_editing(None, cx)),
+                ),
             )
             .into_any_element();
     }
