@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod build_cmd;
 mod config;
 mod export_cmd;
 mod mcp_cmd;
@@ -28,6 +29,8 @@ use crate::config::DotworkConfig;
 const USAGE: &str = "\
 dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip projects, and studio sessions.
 
+  dotwork build [--target <name>] [--check] [--json] [<dir-or-file.pc>]
+                                         Build all configured [[paperclip.targets]] (React, CSS, d.ts, SwiftUI, Compose, Tokens)
   dotwork compile <in> [--targets web,ios,android] [--set k=v] [--role r=#hex] [--slot k=v]
                        [--scene <id>] [--seed <seed>] [--spices <dir>] [--container auto|json|zip]
                        --out <file.dotwork> [--swift <Art.swift>] [--types <art.d.ts>]
@@ -58,6 +61,7 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let rest = arguments.get(1..).unwrap_or(&[]);
     let code = match arguments.first().map(String::as_str) {
+        Some("build") => build_cmd::run_build_cli(rest),
         Some("compile") => run_compile(rest),
         Some("commands") => list_commands(rest),
         Some("check") => check(rest),
@@ -332,10 +336,10 @@ fn run_compile(arguments: &[String]) -> u8 {
                         &graph,
                         swift_path
                             .as_deref()
-                            .or_else(|| (out_ext == Some("swift")).then(|| out_path.as_deref()).flatten()),
+                            .or_else(|| (out_ext == Some("swift")).then_some(out_path.as_deref()).flatten()),
                         kotlin_path
                             .as_deref()
-                            .or_else(|| (out_ext == Some("kt")).then(|| out_path.as_deref()).flatten()),
+                            .or_else(|| (out_ext == Some("kt")).then_some(out_path.as_deref()).flatten()),
                         kotlin_package.as_deref(),
                         print_receipt,
                     );

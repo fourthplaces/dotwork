@@ -755,3 +755,126 @@ fn compile_brushwork_pc_and_export_mixed_html_react() {
     assert!(tsx.contains("DotworkCanvas"));
     assert!(tsx.contains("currents.dotwork"));
 }
+
+#[test]
+fn dotwork_build_compiles_multi_target_project_and_detects_drift() {
+    let work = scratch("multi-target-build");
+    let pc_dir = work.join("pc");
+    std::fs::create_dir_all(&pc_dir).unwrap();
+
+    std::fs::write(
+        pc_dir.join("tokens.pc"),
+        "public token ink = #111827\npublic token accent = #52ffd8\npublic token space04 = 16px\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        pc_dir.join("card.pc"),
+        r#"
+target html
+import "./tokens.pc" as theme
+
+public type Border = {
+  width: length
+  color: color
+}
+
+public component ActionCard {
+  prop title: string = "Hello"
+  prop border?: Border
+  variant hasBorder trigger { border }
+
+  render div root {
+    style {
+      padding: theme.space04
+      color: theme.ink
+    }
+    style variant hasBorder {
+      borderWidth: border.width
+      borderColor: border.color
+    }
+    span heading { text title }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        work.join("dotwork.toml"),
+        r#"
+[paperclip]
+dirs = ["pc"]
+tokens_entry = "pc/tokens.pc"
+
+[[paperclip.targets]]
+name = "web"
+emit = ["react.tsx", "css", "react.d.ts"]
+out_dir = "dist/web"
+
+[[paperclip.targets]]
+name = "ios"
+emit = ["swiftui"]
+out_dir = "dist/ios"
+
+[[paperclip.targets]]
+name = "android"
+emit = ["compose"]
+package = "com.dotwork.multi"
+out_dir = "dist/android"
+
+[[paperclip.targets]]
+name = "tokens"
+emit = ["tokens:json", "tokens:swift"]
+out_dir = "dist/tokens"
+"#,
+    )
+    .unwrap();
+
+    // 1. Full multi-target build
+    let (code, res, stderr) = run_json(&["build", "--json", work.to_str().unwrap()], None);
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["targetCount"], json!(4));
+
+    assert!(work.join("dist/web/pc/card.pc.tsx").is_file());
+    assert!(work.join("dist/web/pc/card.pc.css").is_file());
+    assert!(work.join("dist/web/pc/card.pc.d.ts").is_file());
+    let swift_file = work.join("dist/ios/Card.swift");
+    let kt_file = work.join("dist/android/Card.kt");
+    assert!(swift_file.is_file(), "expected {}", swift_file.display());
+    assert!(kt_file.is_file(), "expected {}", kt_file.display());
+    assert!(work.join("dist/tokens/tokens.tokens.json").is_file());
+    assert!(work.join("dist/tokens/TokensTokens.swift").is_file());
+
+    let swift_src = std::fs::read_to_string(&swift_file).unwrap();
+    assert!(swift_src.contains("public struct Border: Equatable, Sendable"));
+    assert!(swift_src.contains("public struct ActionCard: View"));
+    let kt_src = std::fs::read_to_string(&kt_file).unwrap();
+    assert!(kt_src.contains("package com.dotwork.multi\n"));
+    assert!(kt_src.contains("data class Border("));
+
+    // 2. `--check` passes cleanly with zero drift
+    let (check_code, check_res, check_stderr) =
+        run_json(&["build", "--check", "--json", work.to_str().unwrap()], None);
+    assert_eq!(check_code, 0, "stderr: {check_stderr}\nres: {check_res}");
+    assert_eq!(check_res["ok"], json!(true));
+    assert_eq!(check_res["drifted"], json!([]));
+
+    // 3. Mutate one generated file and verify `--check --target android` catches drift cleanly
+    std::fs::write(&kt_file, "// drifted\n").unwrap();
+    let (drift_code, drift_res, _) = run_json(
+        &[
+            "build",
+            "--check",
+            "--json",
+            "--target",
+            "android",
+            work.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(drift_code, 1);
+    assert_eq!(drift_res["ok"], json!(false));
+    assert_eq!(drift_res["drifted"].as_array().unwrap().len(), 1);
+}

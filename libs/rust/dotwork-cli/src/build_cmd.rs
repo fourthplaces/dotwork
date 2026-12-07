@@ -1,0 +1,636 @@
+//! Unified multi-target Paperclip project builder (`dotwork build`).
+//!
+//! Reads `[[paperclip.targets]]` from `dotwork.toml` (or `.dotproj/project.json`) and compiles
+//! every configured target in a single cached AST pass:
+//! - Web: `react.tsx`, `css`, `react.d.ts`, `html`
+//! - Native: `swiftui` (Swift 6 + SwiftUI), `compose` (Jetpack Compose / Kotlin with `package`)
+//! - Design Tokens: `tokens:json`, `tokens:css`, `tokens:scss`, `tokens:ts`, `tokens:swift`
+//!
+//! Only writes files whose contents changed (preserving mtimes for Vite/Xcode/Gradle), and
+//! supports `--check` for zero-drift CI gates and `--target <name>` filtering.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dotwork_paperclip::dotwork_schema_registry;
+use paperclip::lower::to_pascal_case;
+use paperclip::{
+    export_tokens, validate_graph, DiagnosticSeverity, DotworkProjectConfig, FsAssetResolver,
+    FsFileLoader, ParsedDocCache, PcGraph, TargetEmitConfig, TokenExportFormat,
+};
+use paperclip_html::{
+    emit_html_preview, emit_react_dts, emit_react_tsx, lower_html_css_with_options,
+    render_fonts_css, HtmlLowerOptions,
+};
+use paperclip_native::{compile_compose_with_options, compile_swiftui, ComposeOptions};
+use serde_json::{json, Value};
+
+use crate::exit;
+
+const BUILD_USAGE: &str = "\
+Usage: dotwork build [--target <name>] [--check] [--json] [<dir-or-dotwork.toml-or-file.pc>]";
+
+pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
+    let mut target_filter: Option<String> = None;
+    let mut check_only = false;
+    let mut json_output = false;
+    let mut explicit_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < arguments.len() {
+        match arguments[i].as_str() {
+            "--target" | "-t" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork build: --target requires a target name.");
+                    return exit::USAGE;
+                };
+                target_filter = Some(val.clone());
+            }
+            "--check" | "-c" => check_only = true,
+            "--json" => json_output = true,
+            "-h" | "--help" => {
+                println!("{BUILD_USAGE}");
+                return exit::DONE;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("dotwork build: unknown flag `{flag}`.\n{BUILD_USAGE}");
+                return exit::USAGE;
+            }
+            path => {
+                if explicit_path.is_some() {
+                    eprintln!("dotwork build: unexpected extra argument `{path}`.");
+                    return exit::USAGE;
+                }
+                explicit_path = Some(PathBuf::from(path));
+            }
+        }
+        i += 1;
+    }
+
+    let start_dir = explicit_path
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let project_cfg = DotworkProjectConfig::load(&start_dir);
+
+    let files: Vec<PathBuf> = match explicit_path {
+        Some(ref p) if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("pc") => {
+            vec![p.clone()]
+        }
+        _ => match project_cfg.collect_pc_files() {
+            Ok(collected) => collected,
+            Err(e) => {
+                eprintln!("dotwork build: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        },
+    };
+
+    if files.is_empty() {
+        eprintln!(
+            "dotwork build: no `.pc` files found (configure `[paperclip] dirs`/`entries` in dotwork.toml or pass a `.pc` path)."
+        );
+        return exit::COMMAND_ERROR;
+    }
+
+    let active_targets: Vec<TargetEmitConfig> = if !project_cfg.paperclip.targets.is_empty() {
+        let filtered: Vec<TargetEmitConfig> = project_cfg
+            .paperclip
+            .targets
+            .iter()
+            .filter(|t| {
+                target_filter
+                    .as_deref()
+                    .is_none_or(|want| t.name.as_deref() == Some(want))
+            })
+            .cloned()
+            .collect();
+        if filtered.is_empty() {
+            eprintln!(
+                "dotwork build: no [[paperclip.targets]] matched --target {:?}",
+                target_filter
+            );
+            return exit::COMMAND_ERROR;
+        }
+        filtered
+    } else {
+        let mut emit = vec!["react.tsx".to_string(), "css".to_string()];
+        if project_cfg.paperclip.emit_dts {
+            emit.push("react.d.ts".to_string());
+        }
+        vec![TargetEmitConfig {
+            name: Some("react".to_string()),
+            emit,
+            emit_dts: project_cfg.paperclip.emit_dts,
+            ..TargetEmitConfig::default()
+        }]
+    };
+
+    // Load & validate every `.pc` graph once via a shared AST cache.
+    let mut cache = ParsedDocCache::default();
+    let registry = dotwork_schema_registry();
+    let mut graphs: Vec<(PathBuf, PcGraph)> = Vec::with_capacity(files.len());
+    let mut validation_errors: Vec<String> = Vec::new();
+
+    for path in &files {
+        let path_str = path.to_string_lossy().into_owned();
+        match PcGraph::load_cached(&path_str, &FsFileLoader, &mut cache) {
+            Ok(graph) => {
+                for d in validate_graph(&graph, &registry) {
+                    if matches!(d.severity, DiagnosticSeverity::Error) {
+                        validation_errors.push(format!(
+                            "{}:{}:{}: [{}] {}",
+                            d.file, d.line, d.col, d.code, d.message
+                        ));
+                    }
+                }
+                graphs.push((path.clone(), graph));
+            }
+            Err(e) => {
+                validation_errors.push(format!("{path_str}: {e}"));
+            }
+        }
+    }
+
+    if !validation_errors.is_empty() {
+        if json_output {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": false,
+                    "stage": "validate",
+                    "errors": validation_errors,
+                }))
+                .unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            for err in &validation_errors {
+                eprintln!("dotwork build: {err}");
+            }
+        }
+        return exit::COMMAND_ERROR;
+    }
+
+    let tokens_entry_canon = project_cfg
+        .paperclip
+        .tokens_entry
+        .as_deref()
+        .map(|rel| canonical_key(&project_cfg.resolve_path(rel)));
+
+    let mut emitted_reports: Vec<Value> = Vec::new();
+    let mut drifted: Vec<String> = Vec::new();
+    let mut compile_errors: Vec<String> = Vec::new();
+
+    for target_cfg in &active_targets {
+        let target_name = target_cfg
+            .name
+            .clone()
+            .unwrap_or_else(|| target_cfg.emit.join("+"));
+        let want_tsx = target_wants(target_cfg, "react.tsx");
+        let want_css = target_wants(target_cfg, "css");
+        let want_dts = target_cfg.emit_dts || target_wants(target_cfg, "react.d.ts");
+        let want_html = target_wants(target_cfg, "html");
+        let want_swiftui = target_wants(target_cfg, "swiftui");
+        let want_compose = target_wants(target_cfg, "compose");
+        let token_formats = target_token_formats(target_cfg);
+
+        let needs_web_lower = want_tsx || want_css || want_dts || want_html;
+        let effective_assets = target_cfg.effective_asset_policy(&project_cfg.paperclip.assets);
+        let mut main_css_chunks: Vec<String> = Vec::new();
+        let mut wrote_main_fonts = false;
+        let mut exported_token_files: BTreeSet<String> = BTreeSet::new();
+
+        for (pc_path, graph) in &graphs {
+            let path_str = pc_path.to_string_lossy().into_owned();
+            let entry_doc = match graph.entry_doc() {
+                Ok(d) => d,
+                Err(e) => {
+                    compile_errors.push(format!("{path_str}: {e}"));
+                    continue;
+                }
+            };
+            let entry_target = entry_doc.effective_target();
+            let is_tokens_entry = tokens_entry_canon
+                .as_deref()
+                .is_some_and(|te| te == canonical_key(pc_path));
+
+            // 1. Design Token Exports (`tokens:json`, `tokens:css`, `tokens:scss`, `tokens:ts`, `tokens:swift`)
+            if !token_formats.is_empty() {
+                let should_export_tokens = if tokens_entry_canon.is_some() {
+                    is_tokens_entry
+                } else {
+                    !entry_doc.tokens.is_empty()
+                        || entry_doc.namespaces.iter().any(|ns| !ns.tokens.is_empty())
+                };
+                if should_export_tokens && exported_token_files.insert(path_str.clone()) {
+                    for (fmt_label, fmt) in &token_formats {
+                        match export_tokens(graph, *fmt) {
+                            Ok(rendered) => {
+                                let out_path = token_output_path(
+                                    &project_cfg,
+                                    target_cfg,
+                                    pc_path,
+                                    fmt_label,
+                                );
+                                record_artifact(
+                                    &out_path,
+                                    &rendered,
+                                    &target_name,
+                                    &format!("tokens:{fmt_label}"),
+                                    check_only,
+                                    &mut emitted_reports,
+                                    &mut drifted,
+                                    &mut compile_errors,
+                                );
+                            }
+                            Err(e) => compile_errors.push(format!("{path_str} (tokens:{fmt_label}): {e}")),
+                        }
+                    }
+                }
+            }
+
+            // Skip non-portable GPU/Brushwork files for UI codegen targets
+            if matches!(entry_target, "dotwork/skin" | "dotwork/brushwork") {
+                continue;
+            }
+
+            // 2. Web / React / CSS / HTML lowering
+            if needs_web_lower {
+                let base_out = output_base_path(&project_cfg, target_cfg, pc_path);
+                let file_name = Path::new(&base_out)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("component.pc");
+                let asset_resolver =
+                    FsAssetResolver::new(&project_cfg.root_dir, effective_assets.clone());
+                let empty_globals: Vec<String> = Vec::new();
+                let lower_opts = HtmlLowerOptions {
+                    asset_resolver: &asset_resolver,
+                    extra_fonts: &project_cfg.paperclip.fonts,
+                    global_styles: &empty_globals,
+                };
+                match lower_html_css_with_options(graph, &lower_opts) {
+                    Ok(lowered) => {
+                        let mut css_content = lowered.css.clone();
+                        if is_tokens_entry
+                            && !lowered.fonts.is_empty()
+                            && target_cfg.main_css.is_none()
+                        {
+                            let fonts_css = render_fonts_css(&lowered.fonts);
+                            if !fonts_css.is_empty() && !css_content.contains(fonts_css.trim()) {
+                                css_content = format!("{fonts_css}\n{css_content}");
+                            }
+                        }
+                        if target_cfg.main_css.is_some() {
+                            if !wrote_main_fonts && !lowered.fonts.is_empty() {
+                                let fonts_css = render_fonts_css(&lowered.fonts);
+                                if !fonts_css.is_empty() {
+                                    main_css_chunks.push(fonts_css);
+                                }
+                                wrote_main_fonts = true;
+                            }
+                            if !css_content.trim().is_empty() {
+                                main_css_chunks.push(css_content.clone());
+                            }
+                        } else if want_css {
+                            record_artifact(
+                                &PathBuf::from(format!("{base_out}.css")),
+                                &css_content,
+                                &target_name,
+                                "css",
+                                check_only,
+                                &mut emitted_reports,
+                                &mut drifted,
+                                &mut compile_errors,
+                            );
+                        }
+                        if want_tsx {
+                            let css_import = format!("./{file_name}.css");
+                            let tsx = emit_react_tsx(&lowered, &css_import);
+                            record_artifact(
+                                &PathBuf::from(format!("{base_out}.tsx")),
+                                &tsx,
+                                &target_name,
+                                "react.tsx",
+                                check_only,
+                                &mut emitted_reports,
+                                &mut drifted,
+                                &mut compile_errors,
+                            );
+                        }
+                        if want_dts {
+                            let dts = emit_react_dts(&lowered);
+                            record_artifact(
+                                &PathBuf::from(format!("{base_out}.d.ts")),
+                                &dts,
+                                &target_name,
+                                "react.d.ts",
+                                check_only,
+                                &mut emitted_reports,
+                                &mut drifted,
+                                &mut compile_errors,
+                            );
+                        }
+                        if want_html {
+                            let title = pc_path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("preview");
+                            let html = emit_html_preview(&lowered, title);
+                            record_artifact(
+                                &PathBuf::from(format!("{base_out}.html")),
+                                &html,
+                                &target_name,
+                                "html",
+                                check_only,
+                                &mut emitted_reports,
+                                &mut drifted,
+                                &mut compile_errors,
+                            );
+                        }
+                    }
+                    Err(e) => compile_errors.push(format!("{path_str} (web): {e}")),
+                }
+            }
+
+            // Skip pure token-only files for SwiftUI / Compose component emitters when no components or types exist
+            let has_code_decls = !entry_doc.components.is_empty()
+                || !entry_doc.types.is_empty()
+                || entry_doc.namespaces.iter().any(|ns| !ns.types.is_empty());
+
+            // 3. Apple SwiftUI (Swift 6)
+            if want_swiftui && has_code_decls {
+                match compile_swiftui(graph) {
+                    Ok(out) => {
+                        let out_path =
+                            native_output_path(&project_cfg, target_cfg, pc_path, "swift");
+                        record_artifact(
+                            &out_path,
+                            &out.swift,
+                            &target_name,
+                            "swiftui",
+                            check_only,
+                            &mut emitted_reports,
+                            &mut drifted,
+                            &mut compile_errors,
+                        );
+                    }
+                    Err(e) => compile_errors.push(format!("{path_str} (swiftui): {e}")),
+                }
+            }
+
+            // 4. Android Jetpack Compose (Kotlin)
+            if want_compose && has_code_decls {
+                let opts = ComposeOptions {
+                    package: target_cfg
+                        .package
+                        .clone()
+                        .unwrap_or_else(|| "paperclip.generated".to_string()),
+                };
+                match compile_compose_with_options(graph, &opts) {
+                    Ok(out) => {
+                        let out_path = native_output_path(&project_cfg, target_cfg, pc_path, "kt");
+                        record_artifact(
+                            &out_path,
+                            &out.kotlin,
+                            &target_name,
+                            "compose",
+                            check_only,
+                            &mut emitted_reports,
+                            &mut drifted,
+                            &mut compile_errors,
+                        );
+                    }
+                    Err(e) => compile_errors.push(format!("{path_str} (compose): {e}")),
+                }
+            }
+        }
+
+        if let Some(ref main_css) = target_cfg.main_css {
+            let main_path = project_cfg.resolve_path(main_css);
+            let combined = main_css_chunks.join("\n");
+            record_artifact(
+                &main_path,
+                &combined,
+                &target_name,
+                "main_css",
+                check_only,
+                &mut emitted_reports,
+                &mut drifted,
+                &mut compile_errors,
+            );
+        }
+    }
+
+    let ok = compile_errors.is_empty() && drifted.is_empty();
+
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": ok,
+                "config": project_cfg.config_path.as_ref().map(|p| p.display().to_string()),
+                "checkOnly": check_only,
+                "inputCount": graphs.len(),
+                "targetCount": active_targets.len(),
+                "files": emitted_reports,
+                "drifted": drifted,
+                "errors": compile_errors,
+            }))
+            .unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        for err in &compile_errors {
+            eprintln!("dotwork build: {err}");
+        }
+        if !drifted.is_empty() {
+            eprintln!("dotwork build: generated files are out of sync with `.pc` sources:");
+            for d in &drifted {
+                eprintln!("  - {d}");
+            }
+        } else if compile_errors.is_empty() {
+            let changed_count = emitted_reports
+                .iter()
+                .filter(|r| r["changed"].as_bool().unwrap_or(false))
+                .count();
+            if check_only {
+                println!(
+                    "dotwork build --check: {} artifact(s) up to date across {} target(s).",
+                    emitted_reports.len(),
+                    active_targets.len()
+                );
+            } else {
+                println!(
+                    "dotwork build: {} artifact(s) ({} updated) across {} target(s).",
+                    emitted_reports.len(),
+                    changed_count,
+                    active_targets.len()
+                );
+            }
+        }
+    }
+
+    if ok {
+        exit::DONE
+    } else {
+        exit::COMMAND_ERROR
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_artifact(
+    out_path: &Path,
+    content: &str,
+    target_name: &str,
+    kind: &str,
+    check_only: bool,
+    reports: &mut Vec<Value>,
+    drifted: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) {
+    let existing = fs::read_to_string(out_path).ok();
+    let unchanged = existing.as_deref() == Some(content);
+    let path_str = out_path.display().to_string();
+
+    if check_only {
+        if !unchanged {
+            drifted.push(path_str.clone());
+        }
+        reports.push(json!({
+            "path": path_str,
+            "target": target_name,
+            "kind": kind,
+            "changed": false,
+            "drifted": !unchanged,
+            "bytes": content.len(),
+        }));
+        return;
+    }
+
+    if !unchanged {
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    errors.push(format!("create_dir_all {}: {e}", parent.display()));
+                    return;
+                }
+            }
+        }
+        if let Err(e) = fs::write(out_path, content) {
+            errors.push(format!("write {}: {e}", out_path.display()));
+            return;
+        }
+    }
+
+    reports.push(json!({
+        "path": path_str,
+        "target": target_name,
+        "kind": kind,
+        "changed": !unchanged,
+        "drifted": false,
+        "bytes": content.len(),
+    }));
+}
+
+fn target_wants(target: &TargetEmitConfig, kind: &str) -> bool {
+    if target.emit.is_empty() {
+        return matches!(kind, "react.tsx" | "css");
+    }
+    target.emit.iter().any(|e| {
+        let base = e.split(':').next().unwrap_or(e.as_str()).to_ascii_lowercase();
+        match kind {
+            "react.tsx" => matches!(base.as_str(), "react.tsx" | "react" | "tsx"),
+            "react.d.ts" => matches!(base.as_str(), "react.d.ts" | "dts" | "d.ts"),
+            "swiftui" => matches!(base.as_str(), "swiftui" | "swift"),
+            "compose" => matches!(base.as_str(), "compose" | "kotlin" | "kt"),
+            other => base == other,
+        }
+    })
+}
+
+fn target_token_formats(target: &TargetEmitConfig) -> Vec<(String, TokenExportFormat)> {
+    let mut out = Vec::new();
+    for entry in &target.emit {
+        if entry == "tokens" {
+            out.push(("json".to_string(), TokenExportFormat::DtcgJson));
+        } else if let Some(rest) = entry.strip_prefix("tokens:") {
+            if let Some(fmt) = TokenExportFormat::parse(rest) {
+                out.push((rest.to_ascii_lowercase(), fmt));
+            }
+        }
+    }
+    out
+}
+
+fn canonical_key(p: &Path) -> String {
+    fs::canonicalize(p)
+        .unwrap_or_else(|_| p.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn output_base_path(
+    cfg: &DotworkProjectConfig,
+    target: &TargetEmitConfig,
+    pc_path: &Path,
+) -> String {
+    let Some(ref out_dir) = target.out_dir else {
+        return pc_path.to_string_lossy().into_owned();
+    };
+    let out_root = cfg.resolve_path(out_dir);
+    let rel = pc_path
+        .strip_prefix(&cfg.root_dir)
+        .map(Path::to_path_buf)
+        .or_else(|_| {
+            let cp = fs::canonicalize(pc_path)?;
+            let cr = fs::canonicalize(&cfg.root_dir)?;
+            Ok::<PathBuf, std::io::Error>(
+                cp.strip_prefix(&cr)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|_| PathBuf::from(pc_path.file_name().unwrap_or_default())),
+            )
+        })
+        .unwrap_or_else(|_| PathBuf::from(pc_path.file_name().unwrap_or_default()));
+    out_root.join(rel).to_string_lossy().into_owned()
+}
+
+fn native_output_path(
+    cfg: &DotworkProjectConfig,
+    target: &TargetEmitConfig,
+    pc_path: &Path,
+    ext: &str,
+) -> PathBuf {
+    let stem = pc_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Generated");
+    let pascal = to_pascal_case(stem);
+    let filename = format!("{pascal}.{ext}");
+    if let Some(ref out_dir) = target.out_dir {
+        cfg.resolve_path(out_dir).join(filename)
+    } else {
+        pc_path.with_file_name(filename)
+    }
+}
+
+fn token_output_path(
+    cfg: &DotworkProjectConfig,
+    target: &TargetEmitConfig,
+    pc_path: &Path,
+    fmt_label: &str,
+) -> PathBuf {
+    let stem = pc_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tokens");
+    let filename = match fmt_label {
+        "swift" => format!("{}Tokens.swift", to_pascal_case(stem)),
+        other => format!("{stem}.tokens.{other}"),
+    };
+    if let Some(ref out_dir) = target.out_dir {
+        cfg.resolve_path(out_dir).join(filename)
+    } else {
+        pc_path.with_file_name(filename)
+    }
+}
