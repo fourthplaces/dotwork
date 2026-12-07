@@ -20,7 +20,9 @@ use crate::model::{Dial, DialKind, display_step, format_number, hex, normalize_h
 use crate::assist::Sender;
 use crate::{anim, color_picker, pad};
 use crate::transition::{DURATION, Kind, MAX_BOUNCE, Transition, parse_ease};
-use crate::{FRAMES, Project};
+use crate::canvases::FRAMES;
+use crate::project::Project;
+use crate::toolbar::Tab;
 
 pub const MIN_WIDTH: f32 = 280.;
 pub const MAX_WIDTH: f32 = 420.;
@@ -28,7 +30,6 @@ pub const DEFAULT_WIDTH: f32 = 300.;
 const INSET: f32 = 16.;
 /// A scrub field's corner radius.
 const RADIUS: f32 = 5.;
-const WIDTH_KEY: &str = "InspectorWidth";
 /// Room for a load problem under the canvas's name: three lines of small text.
 const PROBLEM_HEIGHT: f32 = 44.;
 /// A pad is as tall as its canvas is, relative to its width, within these limits.
@@ -84,9 +85,9 @@ impl Project {
             Some(_) => {
                 let mut body = vec![self.canvas_header(cx)];
                 body.extend(match self.tab {
-                    0 => self.style_tab(cx),
-                    1 => self.motion_tab(cx),
-                    _ => self.assist_tab(cx),
+                    Tab::Style => self.style_tab(cx),
+                    Tab::Motion => self.motion_tab(cx),
+                    Tab::Assist => self.assist_tab(cx),
                 });
                 body
             }
@@ -94,7 +95,7 @@ impl Project {
         // The scroll area runs the full height and pads its content instead, so rows scroll up under
         // the toolbar the way the canvas sits under it, rather than stopping at its edge.
         column = column.child(div().id("inspector-scroll").flex_1().overflow_y_scroll().pt(top).pb(px(24.)).children(body));
-        if self.tab == 2 && self.stage().is_some() {
+        if self.tab == Tab::Assist && self.stage().is_some() {
             column = column.child(self.ask_field(cx));
         }
 
@@ -124,7 +125,7 @@ impl Project {
 
     pub fn end_inspector_drag(&mut self) {
         if std::mem::take(&mut self.resizing) {
-            save_width(self.inspector_width);
+            crate::prefs::set_inspector_width(self.inspector_width);
         }
     }
 
@@ -1298,7 +1299,7 @@ fn set_editing(key: Option<String>, cx: &mut gpui::App) {
         }
     }
     EDITING.with_borrow_mut(|e| *e = key);
-    crate::with_project(cx, |_, cx| cx.notify());
+    crate::project::with_project(cx, |_, cx| cx.notify());
 }
 
 /// Apply what's typed in the open field and close it, as when the selection moves on.
@@ -1503,18 +1504,6 @@ fn fresh_seed() -> String {
         .map(|d| d.subsec_nanos())
         .unwrap_or(7);
     format!("s{nanos:x}")
-}
-
-/// The inspector width someone last dragged to, or the default.
-pub fn saved_width() -> f32 {
-    use objc2_foundation::{NSString, NSUserDefaults};
-    let v = NSUserDefaults::standardUserDefaults().doubleForKey(&NSString::from_str(WIDTH_KEY)) as f32;
-    if v >= MIN_WIDTH && v <= MAX_WIDTH { v } else { DEFAULT_WIDTH }
-}
-
-fn save_width(width: f32) {
-    use objc2_foundation::{NSString, NSUserDefaults};
-    NSUserDefaults::standardUserDefaults().setDouble_forKey(width as f64, &NSString::from_str(WIDTH_KEY));
 }
 
 #[cfg(test)]

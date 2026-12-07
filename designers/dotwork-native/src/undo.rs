@@ -55,7 +55,7 @@ pub fn install(app: AsyncApp) {
 /// Run the steps that had to wait. Called each frame.
 pub fn replay(cx: &mut App) {
     for (name, op) in WAITING.with_borrow_mut(std::mem::take) {
-        crate::with_project(cx, move |p, cx| p.apply(&name, op, cx));
+        crate::project::with_project(cx, move |p, cx| p.apply(&name, op, cx));
     }
 }
 
@@ -117,7 +117,7 @@ impl Undo {
             let step = RefCell::new(Some(step));
             let ran = app.update_window(window, |_, _, cx| {
                 if let Some((name, op)) = step.borrow_mut().take() {
-                    crate::with_project(cx, move |p, cx| p.apply(&name, op, cx));
+                    crate::project::with_project(cx, move |p, cx| p.apply(&name, op, cx));
                 }
             });
             if ran.is_err() {

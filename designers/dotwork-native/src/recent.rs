@@ -1,24 +1,15 @@
-//! Projects opened lately, newest first, kept in the app's defaults for File ▸ Open Recent.
+//! Projects opened lately, newest first, for File ▸ Open Recent.
 
 use std::path::{Path, PathBuf};
 
-use objc2_foundation::{NSArray, NSString, NSUserDefaults};
+use crate::prefs;
 
-const KEY: &str = "RecentProjects";
+/// How many the menu offers.
 const LIMIT: usize = 10;
 
 /// The projects still on disk. One that has been moved or deleted since isn't offered.
 pub fn list() -> Vec<PathBuf> {
-    let Some(paths) = NSUserDefaults::standardUserDefaults().stringArrayForKey(&NSString::from_str(KEY)) else {
-        return Vec::new();
-    };
-    paths.iter().map(|p| PathBuf::from(p.to_string())).filter(|p| p.is_file()).collect()
-}
-
-fn save(paths: &[PathBuf]) {
-    let strings: Vec<_> = paths.iter().map(|p| NSString::from_str(&p.to_string_lossy())).collect();
-    let array = NSArray::from_retained_slice(&strings);
-    unsafe { NSUserDefaults::standardUserDefaults().setObject_forKey(Some(&array), &NSString::from_str(KEY)) };
+    prefs::recent_projects().into_iter().filter(|p| p.is_file()).collect()
 }
 
 /// Put `path` at the top, once.
@@ -28,9 +19,9 @@ pub fn add(path: &Path) {
     paths.retain(|p| *p != path);
     paths.insert(0, path);
     paths.truncate(LIMIT);
-    save(&paths);
+    prefs::set_recent_projects(&paths);
 }
 
 pub fn clear() {
-    save(&[]);
+    prefs::set_recent_projects(&[]);
 }

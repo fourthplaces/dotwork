@@ -10,7 +10,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
 
-use crate::{FRAMES, Project};
+use crate::canvases::FRAMES;
+use crate::project::Project;
 
 /// Sizes a canvas can take, in points.
 const SMALLEST: f32 = 16.;
@@ -90,7 +91,7 @@ impl Project {
                     popup.addItemWithTitle(&NSString::from_str(frame.0));
                 }
                 popup.addItemWithTitle(&NSString::from_str("Custom"));
-                let start = crate::settings::new_canvas_frame();
+                let start = crate::prefs::new_canvas_frame();
                 popup.selectItemAtIndex(start as isize);
                 content.addSubview(&popup);
 

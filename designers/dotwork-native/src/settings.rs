@@ -7,35 +7,22 @@ use gpui::{
 };
 use native_gpui::tokens::{SystemColor, system_color};
 use native_gpui::{MenuEntry, native_label, native_popup, native_root, native_segmented, window_options};
-use objc2_foundation::{NSString, NSUserDefaults};
 
-use crate::{CAPS, FRAMES};
+use crate::canvases::FRAMES;
+use crate::playbar::CAPS;
+use crate::prefs;
 
 const WIDTH: f32 = 420.;
 const PAD: f32 = 20.;
 const ROW: f32 = 40.;
 
-const FRAME_KEY: &str = "NewCanvasFrame";
-const RATE_KEY: &str = "FrameRate";
-
-fn read(key: &str, count: usize) -> usize {
-    let n = NSUserDefaults::standardUserDefaults().integerForKey(&NSString::from_str(key));
-    usize::try_from(n).ok().filter(|&n| n < count).unwrap_or(0)
-}
-
-fn write(key: &str, value: usize) {
-    NSUserDefaults::standardUserDefaults().setInteger_forKey(value as isize, &NSString::from_str(key));
-}
-
-/// The size the New Canvas sheet starts on, as an index into `FRAMES`.
-pub fn new_canvas_frame() -> usize {
-    read(FRAME_KEY, FRAMES.len())
-}
-
-/// The frame rate a new window starts at, as an index into `CAPS`.
-pub fn frame_rate() -> usize {
-    read(RATE_KEY, CAPS.len())
-}
+/// Where the window opens.
+const ORIGIN: (f32, f32) = (240., 160.);
+/// The rows the pane has; its height follows.
+const ROWS: f32 = 2.;
+/// The group's corner radius and the inset of its rows and hairlines.
+const GROUP_RADIUS: f32 = 10.;
+const ROW_INSET: f32 = 12.;
 
 pub struct Settings;
 
@@ -44,13 +31,13 @@ pub fn open(cx: &mut App) {
     // Off the menu's update, so opening a window doesn't land inside another's.
     cx.defer(|cx| {
         let window = cx.windows().into_iter().find_map(|w| w.downcast::<Settings>()).or_else(|| {
-            let rows = 2.;
             cx.open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions { title: Some("Settings".into()), ..Default::default() }),
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: point(px(240.), px(160.)),
-                        size: size(px(WIDTH), px(2. * PAD + rows * ROW + 1.)),
+                        origin: point(px(ORIGIN.0), px(ORIGIN.1)),
+                        // One hairline between the rows.
+                        size: size(px(WIDTH), px(2. * PAD + ROWS * ROW + (ROWS - 1.))),
                     })),
                     is_resizable: false,
                     is_minimizable: false,
@@ -70,11 +57,11 @@ pub fn open(cx: &mut App) {
 /// A rounded box of rows, with a hairline between each.
 fn group(rows: Vec<AnyElement>) -> AnyElement {
     let count = rows.len();
-    let mut column = div().flex().flex_col().rounded(px(10.)).bg(system_color(SystemColor::QuaternarySystemFill));
+    let mut column = div().flex().flex_col().rounded(px(GROUP_RADIUS)).bg(system_color(SystemColor::QuaternarySystemFill));
     for (i, r) in rows.into_iter().enumerate() {
         column = column.child(r);
         if i + 1 < count {
-            column = column.child(div().mx(px(12.)).h(px(1.)).bg(system_color(SystemColor::Separator)));
+            column = column.child(div().mx(px(ROW_INSET)).h(px(1.)).bg(system_color(SystemColor::Separator)));
         }
     }
     column.into_any_element()
@@ -83,7 +70,7 @@ fn group(rows: Vec<AnyElement>) -> AnyElement {
 fn row(title: &str, control: AnyElement) -> AnyElement {
     div()
         .h(px(ROW))
-        .px(px(12.))
+        .px(px(ROW_INSET))
         .flex()
         .items_center()
         .justify_between()
@@ -98,16 +85,16 @@ impl Render for Settings {
         let rows = vec![
             row(
                 "New canvases",
-                native_popup("settings-frame", new_canvas_frame())
+                native_popup("settings-frame", prefs::new_canvas_frame())
                     .entries(FRAMES.iter().map(|f| MenuEntry::item(f.0).symbol(f.1)))
-                    .on_change(|i, _, _| write(FRAME_KEY, *i))
+                    .on_change(|i, _, _| prefs::set_new_canvas_frame(*i))
                     .into_any_element(),
             ),
             row(
                 "Frame rate",
-                native_segmented("settings-rate", frame_rate())
+                native_segmented("settings-rate", prefs::frame_rate())
                     .segments(CAPS.iter().map(|c| c.0.trim_end_matches(" fps")))
-                    .on_change(|i, _, _| write(RATE_KEY, *i))
+                    .on_change(|i, _, _| prefs::set_frame_rate(*i))
                     .into_any_element(),
             ),
         ];

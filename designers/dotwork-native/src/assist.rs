@@ -5,7 +5,7 @@
 use gpui::Context;
 use serde_json::Value;
 
-use crate::Project;
+use crate::project::Project;
 
 pub enum Sender {
     You,

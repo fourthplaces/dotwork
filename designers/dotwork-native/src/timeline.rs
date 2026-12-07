@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use crate::Project;
+use crate::project::Project;
 use crate::inspector::{SetTransition, number_row, transition_rows};
 use crate::model::{Dial, DialKind, format_number, parse_number};
 use crate::transition::Transition;
