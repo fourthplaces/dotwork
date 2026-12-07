@@ -1,0 +1,13 @@
+[package]
+name = "paperclip-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+paperclip = { workspace = true }
+
+[dev-dependencies]
+paperclip-html = { workspace = true }

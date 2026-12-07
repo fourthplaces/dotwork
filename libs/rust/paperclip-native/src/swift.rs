@@ -1,0 +1,1490 @@
+//! Apple Swift 6 + SwiftUI code generator for Paperclip's Portable Core.
+//!
+//! Lowers any multi-file [`PcGraph`] into strictly typed, `Sendable`, `Equatable` SwiftUI code:
+//! - Design tokens → `public enum <Namespace>Tokens` (`Color`, `CGFloat`, `Angle`, `Double`, `String`)
+//! - Named `type` records → `public struct` (with inline string-literal union nested `enum`s + `public init`)
+//! - Named discriminated unions → `public enum` with associated payload structs + computed discriminator
+//!   and shared-field accessors (e.g. `layout.display`, `layout.gap`)
+//! - Components → `public struct <Name>: View` with typed stored props, derived prop-trigger variants
+//!   lowered to computed booleans + sound Swift `switch` / `if let` narrowing, `@ViewBuilder` slots with
+//!   convenience fallback initializers, and SwiftUI layout/styling modifiers.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use paperclip::ast::*;
+use paperclip::semantic::PcGraph;
+use paperclip::serialize::format_expr;
+use paperclip::{extract_discriminated_union, is_literal_union, is_prop_derived_variant};
+
+/// Compiled SwiftUI output for a Paperclip entry file.
+#[derive(Debug, Clone)]
+pub struct SwiftUiOutput {
+    pub swift: String,
+    pub emitted_types: Vec<String>,
+    pub emitted_components: Vec<String>,
+}
+
+pub(crate) fn doc_types(doc: &Document) -> Vec<(Option<&str>, &TypeDecl)> {
+    let mut out: Vec<(Option<&str>, &TypeDecl)> = doc.types.iter().map(|t| (None, t)).collect();
+    for ns in &doc.namespaces {
+        for t in &ns.types {
+            out.push((Some(ns.name.as_str()), t));
+        }
+    }
+    out
+}
+
+pub(crate) fn doc_tokens(doc: &Document) -> Vec<(Option<&str>, &TokenDecl)> {
+    let mut out: Vec<(Option<&str>, &TokenDecl)> = doc.tokens.iter().map(|t| (None, t)).collect();
+    for ns in &doc.namespaces {
+        for t in &ns.tokens {
+            out.push((Some(ns.name.as_str()), t));
+        }
+    }
+    out
+}
+
+/// Compile a loaded [`PcGraph`] into idiomatic Swift 6 + SwiftUI source code.
+pub fn compile_swiftui(graph: &PcGraph) -> Result<SwiftUiOutput, String> {
+    let mut ctx = SwiftCtx::new(graph);
+    ctx.compile()
+}
+
+struct SwiftCtx<'a> {
+    graph: &'a PcGraph,
+    /// Map `(file, token_name)` -> Swift qualified reference (e.g. `ThemeTokens.space04`).
+    token_refs: BTreeMap<(String, String), String>,
+    /// Map `(file, type_name)` -> Swift type name.
+    emitted_types: Vec<String>,
+    emitted_components: Vec<String>,
+    /// Named record structs that are arms of a discriminated union, storing their discriminator field
+    /// name so the struct skips storing the redundant literal tag field (it exposes a computed `var`).
+    union_arm_discriminators: BTreeMap<(String, String), (String, String)>,
+    uses_simd: bool,
+}
+
+impl<'a> SwiftCtx<'a> {
+    fn new(graph: &'a PcGraph) -> Self {
+        Self {
+            graph,
+            token_refs: BTreeMap::new(),
+            emitted_types: Vec::new(),
+            emitted_components: Vec::new(),
+            union_arm_discriminators: BTreeMap::new(),
+            uses_simd: false,
+        }
+    }
+
+    fn compile(&mut self) -> Result<SwiftUiOutput, String> {
+        // 1. Scan for discriminated unions across all loaded files so record arms know their tag field.
+        for (file, doc) in &self.graph.documents {
+            for (_, td) in doc_types(doc) {
+                if let TypeExpr::Union { variants } = &td.ty {
+                    if let Some(du) = extract_discriminated_union(self.graph, file, variants) {
+                        for (idx, arm) in variants.iter().enumerate() {
+                            if let TypeExpr::Named { path } = arm {
+                                if let Some((arm_file, arm_td)) = self.graph.resolve_type(file, path)
+                                {
+                                    if let Some((tag, _, _)) = du.branches.get(idx) {
+                                        self.union_arm_discriminators.insert(
+                                            (arm_file, arm_td.name.clone()),
+                                            (du.discriminator.clone(), tag.clone()),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Scan whether any prop or type uses `vec3` (needs `import simd`).
+        for doc in self.graph.documents.values() {
+            for (_, td) in doc_types(doc) {
+                if type_expr_uses_vec3(&td.ty) {
+                    self.uses_simd = true;
+                }
+            }
+            for comp in &doc.components {
+                for (_, p) in comp.all_props() {
+                    if p.type_expr.as_ref().is_some_and(type_expr_uses_vec3) {
+                        self.uses_simd = true;
+                    }
+                }
+            }
+        }
+
+        let mut body = String::new();
+
+        // 3. Emit design tokens for every file that declares tokens.
+        let mut token_enums = String::new();
+        for (file, doc) in &self.graph.documents {
+            let toks = doc_tokens(doc);
+            if toks.is_empty() {
+                continue;
+            }
+            let enum_name = token_enum_name_for_file(file);
+            token_enums.push_str(&format!("public enum {enum_name} {{\n"));
+            let mut emitted_tok_names = BTreeSet::new();
+            for (ns, tok) in toks {
+                let key = match ns {
+                    Some(n) => format!("{n}.{}", tok.name),
+                    None => tok.name.clone(),
+                };
+                let swift_ident = swift_camel_ident(&key.replace('.', "_"));
+                if !emitted_tok_names.insert(swift_ident.clone()) {
+                    continue;
+                }
+                let resolved = self.graph.resolve_expr(file, &tok.value);
+                let (ty, lit) = swift_token_type_and_literal(&resolved, tok.type_expr.as_ref());
+                token_enums.push_str(&format!(
+                    "    public static let {swift_ident}: {ty} = {lit}\n"
+                ));
+                self.token_refs.insert(
+                    (file.clone(), key),
+                    format!("{enum_name}.{swift_ident}"),
+                );
+            }
+            token_enums.push_str("}\n\n");
+        }
+        body.push_str(&token_enums);
+
+        // 4. Emit named `type` declarations across imported files first, then entry file.
+        let ordered_files = self.ordered_files();
+        let mut seen_type_names = BTreeSet::new();
+        for file in &ordered_files {
+            let Some(doc) = self.graph.documents.get(file) else {
+                continue;
+            };
+            for (_, td) in doc_types(doc) {
+                if !seen_type_names.insert(td.name.clone()) {
+                    continue;
+                }
+                self.emit_type_decl(file, td, &mut body);
+                self.emitted_types.push(td.name.clone());
+            }
+        }
+
+        // 5. Emit components (dependencies first, then entry components).
+        let mut seen_comps = BTreeSet::new();
+        for file in &ordered_files {
+            let Some(doc) = self.graph.documents.get(file) else {
+                continue;
+            };
+            for comp in &doc.components {
+                if comp.render.is_none() || !seen_comps.insert(comp.name.clone()) {
+                    continue;
+                }
+                self.emit_component(file, comp, &mut body);
+                self.emitted_components.push(comp.name.clone());
+            }
+        }
+
+        let mut out = String::new();
+        out.push_str("// Generated by paperclip-native (SwiftUI / Swift 6)\n");
+        out.push_str("import SwiftUI\n");
+        if self.uses_simd {
+            out.push_str("import simd\n");
+        }
+        out.push('\n');
+        out.push_str(&body);
+
+        Ok(SwiftUiOutput {
+            swift: out,
+            emitted_types: self.emitted_types.clone(),
+            emitted_components: self.emitted_components.clone(),
+        })
+    }
+
+    fn ordered_files(&self) -> Vec<String> {
+        let mut files: Vec<String> = self
+            .graph
+            .documents
+            .keys()
+            .filter(|f| *f != &self.graph.entry)
+            .cloned()
+            .collect();
+        files.push(self.graph.entry.clone());
+        files
+    }
+
+    fn emit_type_decl(&self, file: &str, td: &TypeDecl, out: &mut String) {
+        let vis = if td.is_public { "public " } else { "" };
+        let name = sanitize_swift_type_name(&td.name);
+
+        match &td.ty {
+            TypeExpr::Record { fields } => {
+                let arm_disc = self
+                    .union_arm_discriminators
+                    .get(&(file.to_string(), td.name.clone()));
+
+                out.push_str(&format!("{vis}struct {name}: Equatable, Sendable {{\n"));
+
+                // Emit nested enums for any inline string-literal union fields
+                let mut nested_enum_names: BTreeMap<String, String> = BTreeMap::new();
+                for f in fields {
+                    if let Some((disc_name, _)) = arm_disc {
+                        if f.name == *disc_name {
+                            continue;
+                        }
+                    }
+                    if let Some(opts) = literal_union_strings(&f.ty) {
+                        let enum_name = pascal_case(&f.name);
+                        nested_enum_names.insert(f.name.clone(), enum_name.clone());
+                        out.push_str(&format!(
+                            "    {vis}enum {enum_name}: String, CaseIterable, Equatable, Sendable {{\n"
+                        ));
+                        for opt in opts {
+                            out.push_str(&format!(
+                                "        case {} = \"{}\"\n",
+                                swift_case_ident(&opt),
+                                opt
+                            ));
+                        }
+                        out.push_str("    }\n\n");
+                    }
+                }
+
+                // Stored properties
+                let mut init_params: Vec<String> = Vec::new();
+                let mut init_assigns: Vec<String> = Vec::new();
+                for f in fields {
+                    if let Some((disc_name, disc_val)) = arm_disc {
+                        if f.name == *disc_name {
+                            out.push_str(&format!(
+                                "    {vis}var {disc_name}: String {{ \"{disc_val}\" }}\n"
+                            ));
+                            continue;
+                        }
+                    }
+                    let fname = escape_swift_ident(&f.name);
+                    let fty = if let Some(en) = nested_enum_names.get(&f.name) {
+                        if f.optional {
+                            format!("{en}?")
+                        } else {
+                            en.clone()
+                        }
+                    } else {
+                        let base = self.swift_type_for_expr(file, &f.ty);
+                        if f.optional && !base.ends_with('?') {
+                            format!("{base}?")
+                        } else {
+                            base
+                        }
+                    };
+                    out.push_str(&format!("    {vis}var {fname}: {fty}\n"));
+                    let param_def = if f.optional { " = nil" } else { "" };
+                    init_params.push(format!("{fname}: {fty}{param_def}"));
+                    init_assigns.push(format!("        self.{fname} = {fname}"));
+                }
+
+                out.push_str(&format!(
+                    "\n    {vis}init({}) {{\n{}\n    }}\n",
+                    init_params.join(", "),
+                    init_assigns.join("\n")
+                ));
+                out.push_str("}\n\n");
+            }
+
+            TypeExpr::Union { variants } => {
+                if let Some(du) = extract_discriminated_union(self.graph, file, variants) {
+                    out.push_str(&format!("{vis}enum {name}: Equatable, Sendable {{\n"));
+                    let mut arm_payloads: Vec<(String, String, String, Vec<TypeField>)> =
+                        Vec::new();
+                    for (idx, (tag, arm_file, arm_fields)) in du.branches.iter().enumerate() {
+                        let case_name = swift_case_ident(tag);
+                        let payload_ty = match variants.get(idx) {
+                            Some(TypeExpr::Named { path }) => {
+                                sanitize_swift_type_name(path.segments.last().map(String::as_str).unwrap_or(tag))
+                            }
+                            _ => format!("{name}{}", pascal_case(tag)),
+                        };
+                        out.push_str(&format!("    case {case_name}({payload_ty})\n"));
+                        arm_payloads.push((
+                            tag.clone(),
+                            case_name,
+                            arm_file.clone(),
+                            arm_fields.clone(),
+                        ));
+                    }
+
+                    // Computed discriminator accessor (`var display: String`)
+                    let disc_ident = escape_swift_ident(&du.discriminator);
+                    out.push_str(&format!(
+                        "\n    {vis}var {disc_ident}: String {{\n        switch self {{\n"
+                    ));
+                    for (tag, case_name, _, _) in &arm_payloads {
+                        out.push_str(&format!(
+                            "        case .{case_name}: return \"{tag}\"\n"
+                        ));
+                    }
+                    out.push_str("        }\n    }\n");
+
+                    // Computed accessors for shared fields present with the same type on ALL arms (e.g. `gap: CGFloat`)!
+                    if let Some((_, _, first_file, first_fields)) = arm_payloads.first() {
+                        for f in first_fields {
+                            if f.name == du.discriminator {
+                                continue;
+                            }
+                            let fty = self.swift_type_for_expr(first_file, &f.ty);
+                            let all_have = arm_payloads.iter().all(|(_, _, af, afields)| {
+                                afields.iter().any(|cand| {
+                                    cand.name == f.name
+                                        && cand.optional == f.optional
+                                        && self.swift_type_for_expr(af, &cand.ty) == fty
+                                })
+                            });
+                            if all_have {
+                                let fname = escape_swift_ident(&f.name);
+                                let ret_ty = if f.optional && !fty.ends_with('?') {
+                                    format!("{fty}?")
+                                } else {
+                                    fty
+                                };
+                                out.push_str(&format!(
+                                    "\n    {vis}var {fname}: {ret_ty} {{\n        switch self {{\n"
+                                ));
+                                for (_, case_name, _, _) in &arm_payloads {
+                                    out.push_str(&format!(
+                                        "        case .{case_name}(let v): return v.{fname}\n"
+                                    ));
+                                }
+                                out.push_str("        }\n    }\n");
+                            }
+                        }
+                    }
+
+                    out.push_str("}\n\n");
+                } else if is_literal_union(variants) {
+                    out.push_str(&format!(
+                        "{vis}enum {name}: String, CaseIterable, Equatable, Sendable {{\n"
+                    ));
+                    for v in variants {
+                        if let TypeExpr::Literal {
+                            value: TypeLiteral::Str(s),
+                        } = v
+                        {
+                            out.push_str(&format!(
+                                "    case {} = \"{s}\"\n",
+                                swift_case_ident(s)
+                            ));
+                        }
+                    }
+                    out.push_str("}\n\n");
+                } else {
+                    out.push_str(&format!(
+                        "{vis}typealias {name} = {}\n\n",
+                        self.swift_type_for_expr(file, &td.ty)
+                    ));
+                }
+            }
+
+            _ => {
+                out.push_str(&format!(
+                    "{vis}typealias {name} = {}\n\n",
+                    self.swift_type_for_expr(file, &td.ty)
+                ));
+            }
+        }
+    }
+
+    fn emit_component(&self, file: &str, comp: &ComponentDecl, out: &mut String) {
+        let Some(ref render) = comp.render else {
+            return;
+        };
+        let vis = if comp.is_public { "public " } else { "" };
+        let name = sanitize_swift_type_name(&comp.name);
+        let slots = collect_slots(render);
+        let has_slot = !slots.is_empty();
+
+        if has_slot {
+            out.push_str(&format!("{vis}struct {name}<Content: View>: View {{\n"));
+        } else {
+            out.push_str(&format!("{vis}struct {name}: View {{\n"));
+        }
+
+        let mut init_params: Vec<String> = Vec::new();
+        let mut init_assigns: Vec<String> = Vec::new();
+        let mut prop_types: BTreeMap<String, (Option<TypeExpr>, String)> = BTreeMap::new();
+
+        // Component props
+        for (_, p) in comp.all_props() {
+            let pname = escape_swift_ident(&p.name);
+            let base_ty = match &p.type_expr {
+                Some(te) => self.swift_type_for_expr(file, te),
+                None => infer_swift_type_from_default(p.default.as_ref()),
+            };
+            let full_ty = if p.optional && !base_ty.ends_with('?') {
+                format!("{base_ty}?")
+            } else {
+                base_ty.clone()
+            };
+            prop_types.insert(p.name.clone(), (p.type_expr.clone(), full_ty.clone()));
+            out.push_str(&format!("    {vis}var {pname}: {full_ty}\n"));
+
+            let default_str = if let Some(ref def) = p.default {
+                format!(
+                    " = {}",
+                    self.swift_expr_for_type(file, def, p.type_expr.as_ref())
+                )
+            } else if p.optional {
+                " = nil".to_string()
+            } else {
+                String::new()
+            };
+            init_params.push(format!("{pname}: {full_ty}{default_str}"));
+            init_assigns.push(format!("        self.{pname} = {pname}"));
+        }
+
+        // Manual (non-derived) boolean variants become Bool props; derived variants become computed vars!
+        let mut derived_variants: Vec<(&str, &[Vec<TriggerAtom>])> = Vec::new();
+        for v in &comp.variants {
+            if let VariantKind::Boolean { name, triggers } = &v.kind {
+                if is_prop_derived_variant(comp, v) {
+                    derived_variants.push((name.as_str(), triggers.as_slice()));
+                    continue;
+                }
+                let vname = escape_swift_ident(name);
+                out.push_str(&format!("    {vis}var {vname}: Bool\n"));
+                init_params.push(format!("{vname}: Bool = false"));
+                init_assigns.push(format!("        self.{vname} = {vname}"));
+            }
+        }
+
+        if has_slot {
+            out.push_str("    private let content: () -> Content\n");
+            init_params.push("@ViewBuilder content: @escaping () -> Content".to_string());
+            init_assigns.push("        self.content = content".to_string());
+        }
+
+        // Initializer
+        out.push_str(&format!(
+            "\n    {vis}init(\n        {}\n    ) {{\n{}\n    }}\n",
+            init_params.join(",\n        "),
+            init_assigns.join("\n")
+        ));
+
+        // Derived variant computed booleans
+        for (dv_name, dv_triggers) in &derived_variants {
+            let vname = escape_swift_ident(dv_name);
+            let expr_swift = self.swift_trigger_expr(file, comp, dv_triggers);
+            out.push_str(&format!(
+                "\n    private var {vname}: Bool {{ {expr_swift} }}\n"
+            ));
+        }
+
+        // Body
+        out.push_str(&format!("\n    {vis}var body: some View {{\n"));
+        self.emit_element_view(file, comp, render, 2, &prop_types, out);
+        out.push_str("    }\n");
+        out.push_str("}\n\n");
+
+        // Convenience default-slot extension so `SmartCard(title: "...")` compiles cleanly without a trailing closure!
+        if has_slot {
+            let no_slot_params: Vec<String> = init_params
+                .iter()
+                .take(init_params.len().saturating_sub(1))
+                .cloned()
+                .collect();
+            let forward_args: Vec<String> = comp
+                .all_props()
+                .into_iter()
+                .map(|(_, p)| {
+                    let pn = escape_swift_ident(&p.name);
+                    format!("{pn}: {pn}")
+                })
+                .chain(comp.variants.iter().filter_map(|v| {
+                    if !is_prop_derived_variant(comp, v) {
+                        if let VariantKind::Boolean { name, .. } = &v.kind {
+                            let vn = escape_swift_ident(name);
+                            return Some(format!("{vn}: {vn}"));
+                        }
+                    }
+                    None
+                }))
+                .collect();
+
+            out.push_str(&format!("{vis}extension {name} where Content == AnyView {{\n"));
+            out.push_str(&format!(
+                "    init(\n        {}\n    ) {{\n",
+                no_slot_params.join(",\n        ")
+            ));
+            out.push_str(&format!(
+                "        self.init({}) {{\n            AnyView(\n",
+                forward_args.join(", ")
+            ));
+            if let Some(first_slot) = slots.first() {
+                if first_slot.fallback.is_empty() {
+                    out.push_str("                EmptyView()\n");
+                } else {
+                    out.push_str("                Group {\n");
+                    for child in first_slot.fallback {
+                        self.emit_child_view(file, comp, child, 5, &prop_types, out);
+                    }
+                    out.push_str("                }\n");
+                }
+            } else {
+                out.push_str("                EmptyView()\n");
+            }
+            out.push_str("            )\n        }\n    }\n}\n\n");
+        }
+    }
+
+    fn emit_child_view(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        child: &ChildNode,
+        indent: usize,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        out: &mut String,
+    ) {
+        let pad = "    ".repeat(indent);
+        match child {
+            ChildNode::Element(el) => self.emit_element_view(file, comp, el, indent, prop_types, out),
+            ChildNode::Text { value, .. } => {
+                let text_expr = match value {
+                    Expr::Keyword(name) if comp.all_props().iter().any(|(_, p)| p.name == *name) => {
+                        escape_swift_ident(name)
+                    }
+                    Expr::Reference(r) if r.segments.len() == 1 => {
+                        escape_swift_ident(&r.segments[0])
+                    }
+                    Expr::Str(s) => format!("\"{}\"", escape_swift_str(s)),
+                    other => format!("\"{}\"", escape_swift_str(&format_expr(other))),
+                };
+                out.push_str(&format!("{pad}Text({text_expr})\n"));
+            }
+            ChildNode::Slot { .. } => {
+                out.push_str(&format!("{pad}content()\n"));
+            }
+            ChildNode::Insert { .. } => {}
+        }
+    }
+
+    fn emit_element_view(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &ElementNode,
+        indent: usize,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        out: &mut String,
+    ) {
+        let pad = "    ".repeat(indent);
+
+        // Component instantiation (`SmartCard(...)`)?
+        if let Some((target_file, target_comp)) =
+            self.graph
+                .resolve_component(file, el.namespace.as_deref(), &el.tag)
+        {
+            let target_name = sanitize_swift_type_name(&target_comp.name);
+            let target_props: BTreeMap<String, Option<TypeExpr>> = target_comp
+                .all_props()
+                .into_iter()
+                .map(|(_, p)| (p.name.clone(), p.type_expr.clone()))
+                .collect();
+            let mut call_args: Vec<String> = Vec::new();
+            for (k, v) in &el.args {
+                if let Some(pty) = target_props.get(k) {
+                    let arg_val = self.swift_expr_for_type(file, v, pty.as_ref());
+                    call_args.push(format!("{}: {arg_val}", escape_swift_ident(k)));
+                }
+            }
+            let _ = target_file;
+            out.push_str(&format!("{pad}{target_name}({})\n", call_args.join(", ")));
+            return;
+        }
+
+        // Check if this element switches on a discriminated union prop via derived variant styles!
+        if let Some((union_prop, disc_info)) = self.find_union_switch_for_element(file, comp, el) {
+            let prop_ident = escape_swift_ident(&union_prop);
+            out.push_str(&format!("{pad}switch {prop_ident} {{\n"));
+            for (tag, _, _) in &disc_info.branches {
+                let case_name = swift_case_ident(tag);
+                out.push_str(&format!("{pad}case .{case_name}(let _{prop_ident}):\n"));
+                let is_grid = tag == "grid";
+                if is_grid {
+                    out.push_str(&format!(
+                        "{pad}    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: _{prop_ident}.gap), count: max(1, _{prop_ident}.columns)), spacing: _{prop_ident}.gap) {{\n"
+                    ));
+                    for c in &el.children {
+                        self.emit_child_view(file, comp, c, indent + 2, prop_types, out);
+                    }
+                    out.push_str(&format!("{pad}    }}\n"));
+                } else {
+                    out.push_str(&format!(
+                        "{pad}    Group {{\n{pad}        if _{prop_ident}.direction == .row {{\n{pad}            HStack(spacing: _{prop_ident}.gap) {{\n"
+                    ));
+                    for c in &el.children {
+                        self.emit_child_view(file, comp, c, indent + 4, prop_types, out);
+                    }
+                    out.push_str(&format!(
+                        "{pad}            }}\n{pad}        }} else {{\n{pad}            VStack(alignment: .leading, spacing: _{prop_ident}.gap) {{\n"
+                    ));
+                    for c in &el.children {
+                        self.emit_child_view(file, comp, c, indent + 4, prop_types, out);
+                    }
+                    out.push_str(&format!("{pad}            }}\n{pad}        }}\n{pad}    }}\n"));
+                }
+            }
+            out.push_str(&format!("{pad}}}\n"));
+            return;
+        }
+
+        // Determine container view from style `display` + `flexDirection` (or native SwiftUI tag)
+        let base_decls = collect_base_style_decls(el);
+        let container = match el.tag.as_str() {
+            "VStack" | "HStack" | "ZStack" | "Group" => el.tag.as_str(),
+            _ => {
+                let disp = base_decls
+                    .get("display")
+                    .and_then(|e| e.as_str_like())
+                    .unwrap_or("block");
+                let dir = base_decls
+                    .get("flexDirection")
+                    .or_else(|| base_decls.get("flex-direction"))
+                    .and_then(|e| e.as_str_like())
+                    .unwrap_or("column");
+                if disp == "flex" && dir == "row" {
+                    "HStack"
+                } else {
+                    "VStack"
+                }
+            }
+        };
+
+        let spacing_arg = base_decls.get("gap").map(|g| {
+            format!(
+                "spacing: {}",
+                self.swift_expr_for_type(
+                    file,
+                    g,
+                    Some(&TypeExpr::Primitive {
+                        primitive: PrimitiveType::Length
+                    })
+                )
+            )
+        });
+
+        let header = match (container, spacing_arg) {
+            ("HStack", Some(sp)) => format!("HStack(alignment: .center, {sp})"),
+            ("HStack", None) => "HStack(alignment: .center)".to_string(),
+            ("VStack", Some(sp)) => format!("VStack(alignment: .leading, {sp})"),
+            ("VStack", None) => "VStack(alignment: .leading)".to_string(),
+            (other, _) => other.to_string(),
+        };
+
+        out.push_str(&format!("{pad}{header} {{\n"));
+        if el.children.is_empty() {
+            out.push_str(&format!("{pad}    EmptyView()\n"));
+        } else {
+            for c in &el.children {
+                self.emit_child_view(file, comp, c, indent + 1, prop_types, out);
+            }
+        }
+        out.push_str(&format!("{pad}}}"));
+
+        // Emit core SwiftUI modifiers from base styles + optional border variant
+        self.emit_style_modifiers(file, comp, el, &base_decls, indent, prop_types, out);
+        out.push('\n');
+    }
+
+    fn emit_style_modifiers(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &ElementNode,
+        base_decls: &BTreeMap<String, Expr>,
+        indent: usize,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        out: &mut String,
+    ) {
+        let pad = "    ".repeat(indent);
+
+        if let Some(p) = base_decls.get("padding") {
+            let expr_s = self.swift_style_value(file, comp, p, PrimitiveType::Insets, prop_types);
+            out.push_str(&format!("\n{pad}.padding({expr_s})"));
+        }
+
+        let width_s = base_decls
+            .get("width")
+            .map(|e| self.swift_style_value(file, comp, e, PrimitiveType::Length, prop_types));
+        let min_h_s = base_decls
+            .get("minHeight")
+            .or_else(|| base_decls.get("min-height"))
+            .map(|e| self.swift_style_value(file, comp, e, PrimitiveType::Length, prop_types));
+        if let Some(w) = width_s {
+            out.push_str(&format!("\n{pad}.frame(width: {w})"));
+        }
+        if let Some(h) = min_h_s {
+            out.push_str(&format!("\n{pad}.frame(minHeight: {h})"));
+        }
+
+        if let Some(bg) = base_decls
+            .get("background")
+            .or_else(|| base_decls.get("backgroundColor"))
+        {
+            let bg_s = self.swift_style_value(file, comp, bg, PrimitiveType::Color, prop_types);
+            out.push_str(&format!("\n{pad}.background({bg_s})"));
+        }
+
+        if let Some(fg) = base_decls.get("color") {
+            let fg_s = self.swift_style_value(file, comp, fg, PrimitiveType::Color, prop_types);
+            out.push_str(&format!("\n{pad}.foregroundStyle({fg_s})"));
+        }
+
+        let radius_expr = base_decls
+            .get("borderRadius")
+            .or_else(|| base_decls.get("border-radius"))
+            .map(|e| self.swift_style_value(file, comp, e, PrimitiveType::Length, prop_types));
+        if let Some(ref r) = radius_expr {
+            out.push_str(&format!(
+                "\n{pad}.clipShape(RoundedRectangle(cornerRadius: {r}))"
+            ));
+        }
+
+        // Optional record variant border (`style variant hasBorder { borderWidth: border.width; ... }`)
+        let has_border_style = el.styles.iter().any(|sb| {
+            sb.variant_combos.iter().flatten().any(|v| {
+                comp.variants.iter().any(|vd| match &vd.kind {
+                    VariantKind::Boolean { name, triggers } if name == v => {
+                        triggers.iter().flatten().any(|atom| {
+                            matches!(atom, TriggerAtom::Reference(r) if r.segments.first().map(String::as_str) == Some("border"))
+                        })
+                    }
+                    _ => false,
+                })
+            })
+        });
+        if has_border_style && prop_types.contains_key("border") {
+            let r = radius_expr.as_deref().unwrap_or("0");
+            out.push_str(&format!(
+                "\n{pad}.overlay {{\n{pad}    if let border = border {{\n{pad}        RoundedRectangle(cornerRadius: {r})\n{pad}            .stroke(border.color, lineWidth: border.width)\n{pad}    }}\n{pad}}}"
+            ));
+        }
+
+        if let Some(op) = base_decls.get("opacity") {
+            let op_s = self.swift_style_value(file, comp, op, PrimitiveType::Number, prop_types);
+            out.push_str(&format!("\n{pad}.opacity({op_s})"));
+        }
+    }
+
+    fn swift_style_value(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        expr: &Expr,
+        prim: PrimitiveType,
+        _prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+    ) -> String {
+        match expr {
+            Expr::Keyword(k) if comp.all_props().iter().any(|(_, p)| p.name == *k) => {
+                escape_swift_ident(k)
+            }
+            Expr::Reference(r) if comp.all_props().iter().any(|(_, p)| p.name == r.segments[0]) => {
+                r.segments
+                    .iter()
+                    .map(|s| escape_swift_ident(s))
+                    .collect::<Vec<_>>()
+                    .join(".")
+            }
+            other => self.swift_expr_for_type(file, other, Some(&TypeExpr::Primitive { primitive: prim })),
+        }
+    }
+
+    fn find_union_switch_for_element(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &ElementNode,
+    ) -> Option<(String, paperclip::DiscriminatedUnionInfo)> {
+        for sb in &el.styles {
+            for vname in sb.variant_combos.iter().flatten() {
+                let triggers = comp.variants.iter().find_map(|v| match &v.kind {
+                    VariantKind::Boolean { name, triggers } if name == vname => Some(triggers),
+                    _ => None,
+                });
+                let Some(triggers) = triggers else {
+                    continue;
+                };
+                for group in triggers {
+                    for atom in group {
+                        if let TriggerAtom::Compare { left, .. } = atom {
+                            if left.segments.len() == 2 {
+                                let prop_name = &left.segments[0];
+                                if let Some((_, p)) =
+                                    comp.all_props().into_iter().find(|(_, p)| p.name == *prop_name)
+                                {
+                                    if let Some(ref te) = p.type_expr {
+                                        if let Some((owner, TypeExpr::Union { variants })) =
+                                            self.graph.resolve_type_expr(file, te)
+                                        {
+                                            if let Some(du) =
+                                                extract_discriminated_union(self.graph, &owner, &variants)
+                                            {
+                                                return Some((prop_name.clone(), du));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn swift_trigger_expr(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        triggers: &[Vec<TriggerAtom>],
+    ) -> String {
+        let or_parts: Vec<String> = triggers
+            .iter()
+            .filter_map(|group| {
+                let and_parts: Vec<String> = group
+                    .iter()
+                    .filter_map(|atom| match atom {
+                        TriggerAtom::Reference(r) => {
+                            let head = r.segments.first()?;
+                            let prop = comp.all_props().into_iter().find(|(_, p)| p.name == *head);
+                            let path_s = r
+                                .segments
+                                .iter()
+                                .map(|s| escape_swift_ident(s))
+                                .collect::<Vec<_>>()
+                                .join(".");
+                            if prop.is_some_and(|(_, p)| p.optional) {
+                                Some(format!("{path_s} != nil"))
+                            } else {
+                                Some(path_s)
+                            }
+                        }
+                        TriggerAtom::Compare { left, op, right } => {
+                            let lhs = left
+                                .segments
+                                .iter()
+                                .map(|s| escape_swift_ident(s))
+                                .collect::<Vec<_>>()
+                                .join(".");
+                            let op_s = op.as_str();
+                            // Check if `left` resolves to a nested enum field (e.g. `badge.tone == "accent"` -> `badge.tone == .accent`)
+                            let rhs = if self.prop_path_is_enum(file, comp, &left.segments) {
+                                if let Expr::Str(s) | Expr::Keyword(s) = right {
+                                    format!(".{}", swift_case_ident(s))
+                                } else {
+                                    self.swift_expr_for_type(file, right, None)
+                                }
+                            } else {
+                                self.swift_expr_for_type(file, right, None)
+                            };
+                            Some(format!("{lhs} {op_s} {rhs}"))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if and_parts.is_empty() {
+                    None
+                } else {
+                    Some(and_parts.join(" && "))
+                }
+            })
+            .collect();
+        if or_parts.is_empty() {
+            "false".to_string()
+        } else {
+            or_parts.join(" || ")
+        }
+    }
+
+    fn prop_path_is_enum(&self, file: &str, comp: &ComponentDecl, segments: &[String]) -> bool {
+        if segments.len() < 2 {
+            return false;
+        }
+        let Some((_, prop)) = comp
+            .all_props()
+            .into_iter()
+            .find(|(_, p)| p.name == segments[0])
+        else {
+            return false;
+        };
+        let Some(ref te) = prop.type_expr else {
+            return false;
+        };
+        let Some((owner, resolved)) = self.graph.resolve_type_expr(file, te) else {
+            return false;
+        };
+        if let TypeExpr::Record { fields } = resolved {
+            if let Some(f) = fields.iter().find(|f| f.name == segments[1]) {
+                if literal_union_strings(&f.ty).is_some() {
+                    return true;
+                }
+                if let Some((_, TypeExpr::Union { variants })) =
+                    self.graph.resolve_type_expr(&owner, &f.ty)
+                {
+                    return is_literal_union(&variants);
+                }
+            }
+        }
+        false
+    }
+
+    fn swift_type_for_expr(&self, file: &str, ty: &TypeExpr) -> String {
+        match ty {
+            TypeExpr::Primitive { primitive } => swift_primitive_type(*primitive).to_string(),
+            TypeExpr::Named { path } => {
+                sanitize_swift_type_name(path.segments.last().map(String::as_str).unwrap_or("Any"))
+            }
+            TypeExpr::Optional { inner } => {
+                let inner_s = self.swift_type_for_expr(file, inner);
+                if inner_s.ends_with('?') {
+                    inner_s
+                } else {
+                    format!("{inner_s}?")
+                }
+            }
+            TypeExpr::Array { element } => format!("[{}]", self.swift_type_for_expr(file, element)),
+            TypeExpr::Tuple { elements } => format!(
+                "({})",
+                elements
+                    .iter()
+                    .map(|e| self.swift_type_for_expr(file, e))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            TypeExpr::Literal { value } => match value {
+                TypeLiteral::Str(_) => "String".to_string(),
+                TypeLiteral::Int(_) => "Int".to_string(),
+                TypeLiteral::Number(_) => "Double".to_string(),
+                TypeLiteral::Bool(_) => "Bool".to_string(),
+            },
+            TypeExpr::Union { variants } => {
+                if is_literal_union(variants) {
+                    "String".to_string()
+                } else {
+                    "Any".to_string()
+                }
+            }
+            TypeExpr::Record { .. } => "Any".to_string(),
+        }
+    }
+
+    fn swift_expr_for_type(
+        &self,
+        file: &str,
+        expr: &Expr,
+        ty: Option<&TypeExpr>,
+    ) -> String {
+        // Preserve symbolic token references (`var(theme.space04)` -> `ThemeTokens.space04`)!
+        if let Expr::Var(path) | Expr::Reference(path) = expr {
+            if let Some((tok_file, tok)) = self.graph.resolve_token(file, path) {
+                let key = path
+                    .segments
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| tok.name.clone());
+                if let Some(swift_ref) = self
+                    .token_refs
+                    .get(&(tok_file.clone(), key))
+                    .or_else(|| self.token_refs.get(&(tok_file, tok.name.clone())))
+                {
+                    return swift_ref.clone();
+                }
+            }
+        }
+
+        // Unwrap Optional<T>
+        if let Some(TypeExpr::Optional { inner }) = ty {
+            return self.swift_expr_for_type(file, expr, Some(inner));
+        }
+
+        // Resolve Named type for Discriminated Union / Record / Enum literals
+        if let Some(TypeExpr::Named { path }) = ty {
+            if let Some((owner_file, td)) = self.graph.resolve_type(file, path) {
+                let type_name = sanitize_swift_type_name(&td.name);
+                match &td.ty {
+                    TypeExpr::Union { variants } => {
+                        if let Some(du) =
+                            extract_discriminated_union(self.graph, &owner_file, variants)
+                        {
+                            if let Expr::Map(entries) = expr {
+                                let entry_map: BTreeMap<&str, &Expr> =
+                                    entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                                if let Some(tag_val) = entry_map
+                                    .get(du.discriminator.as_str())
+                                    .and_then(|e| e.as_str_like())
+                                {
+                                    if let Some((idx, (_, arm_file, arm_fields))) = du
+                                        .branches
+                                        .iter()
+                                        .enumerate()
+                                        .find(|(_, (t, _, _))| t == tag_val)
+                                    {
+                                        let payload_name = match variants.get(idx) {
+                                            Some(TypeExpr::Named { path: p }) => {
+                                                sanitize_swift_type_name(
+                                                    p.segments.last().map(String::as_str).unwrap_or(tag_val),
+                                                )
+                                            }
+                                            _ => format!("{type_name}{}", pascal_case(tag_val)),
+                                        };
+                                        let init_args = self.swift_record_init_args(
+                                            file,
+                                            arm_file,
+                                            arm_fields,
+                                            &entry_map,
+                                            Some(&du.discriminator),
+                                        );
+                                        return format!(
+                                            ".{}({payload_name}({init_args}))",
+                                            swift_case_ident(tag_val)
+                                        );
+                                    }
+                                }
+                            }
+                        } else if is_literal_union(variants) {
+                            if let Some(s) = expr.as_str_like() {
+                                return format!(".{}", swift_case_ident(s));
+                            }
+                        }
+                    }
+                    TypeExpr::Record { fields } => {
+                        if let Expr::Map(entries) = expr {
+                            let entry_map: BTreeMap<&str, &Expr> =
+                                entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                            let disc_skip = self
+                                .union_arm_discriminators
+                                .get(&(owner_file.clone(), td.name.clone()))
+                                .map(|(d, _)| d.as_str());
+                            let init_args = self.swift_record_init_args(
+                                file,
+                                &owner_file,
+                                fields,
+                                &entry_map,
+                                disc_skip,
+                            );
+                            return format!("{type_name}({init_args})");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Inline string literal union enum case (e.g. `style: "solid" | "dashed"` -> `.solid`)
+        if let Some(te) = ty {
+            if literal_union_strings(te).is_some() {
+                if let Some(s) = expr.as_str_like() {
+                    return format!(".{}", swift_case_ident(s));
+                }
+            }
+        }
+
+        // Semantic primitives
+        if let Some(TypeExpr::Primitive { primitive }) = ty {
+            match primitive {
+                PrimitiveType::Angle => {
+                    let deg = match expr {
+                        Expr::Measurement { value, unit } if unit == "rad" => {
+                            return format!(".radians({})", format_num(*value));
+                        }
+                        Expr::Measurement { value, .. } | Expr::Number(value) => *value,
+                        _ => 0.0,
+                    };
+                    return format!(".degrees({})", format_num(deg));
+                }
+                PrimitiveType::Insets => {
+                    return self.swift_insets_expr(file, expr);
+                }
+                PrimitiveType::Vec2 => {
+                    if let Expr::List(items) = expr {
+                        let x = items.first().and_then(Expr::as_f64).unwrap_or(0.0);
+                        let y = items.get(1).and_then(Expr::as_f64).unwrap_or(0.0);
+                        return format!("CGPoint(x: {}, y: {})", format_num(x), format_num(y));
+                    }
+                    return "CGPoint.zero".to_string();
+                }
+                PrimitiveType::Vec3 => {
+                    if let Expr::List(items) = expr {
+                        let x = items.first().and_then(Expr::as_f64).unwrap_or(0.0);
+                        let y = items.get(1).and_then(Expr::as_f64).unwrap_or(0.0);
+                        let z = items.get(2).and_then(Expr::as_f64).unwrap_or(0.0);
+                        return format!(
+                            "SIMD3<Double>({}, {}, {})",
+                            format_num(x),
+                            format_num(y),
+                            format_num(z)
+                        );
+                    }
+                    return "SIMD3<Double>(0, 0, 0)".to_string();
+                }
+                PrimitiveType::Color => {
+                    return swift_color_literal(&self.graph.resolve_expr(file, expr));
+                }
+                PrimitiveType::Length => {
+                    if let Some(n) = expr.as_f64() {
+                        return format!("CGFloat({})", format_num(n));
+                    }
+                }
+                PrimitiveType::Int | PrimitiveType::Seed => {
+                    if let Some(n) = expr.as_f64() {
+                        return format!("{}", n as i64);
+                    }
+                }
+                PrimitiveType::Number | PrimitiveType::Percent => {
+                    if let Some(n) = expr.as_f64() {
+                        return format_num(n);
+                    }
+                }
+                PrimitiveType::Bool => {
+                    if let Expr::Bool(b) = expr {
+                        return b.to_string();
+                    }
+                }
+                PrimitiveType::String | PrimitiveType::Asset => {
+                    if let Some(s) = expr.as_str_like() {
+                        return format!("\"{}\"", escape_swift_str(s));
+                    }
+                }
+            }
+        }
+
+        // Generic fallback
+        match expr {
+            Expr::Bool(b) => b.to_string(),
+            Expr::Number(n) => format_num(*n),
+            Expr::Measurement { value, unit } if unit == "deg" => {
+                format!(".degrees({})", format_num(*value))
+            }
+            Expr::Measurement { value, .. } => format_num(*value),
+            Expr::HexColor(_) => swift_color_literal(expr),
+            Expr::Str(s) | Expr::Keyword(s) => format!("\"{}\"", escape_swift_str(s)),
+            Expr::FunctionCall { name, .. } if name == "rgba" || name == "rgb" => {
+                swift_color_literal(expr)
+            }
+            other => format!("\"{}\"", escape_swift_str(&format_expr(other))),
+        }
+    }
+
+    fn swift_record_init_args(
+        &self,
+        expr_file: &str,
+        _type_file: &str,
+        fields: &[TypeField],
+        entry_map: &BTreeMap<&str, &Expr>,
+        skip_disc: Option<&str>,
+    ) -> String {
+        let mut parts = Vec::new();
+        for f in fields {
+            if skip_disc == Some(f.name.as_str()) {
+                continue;
+            }
+            if let Some(v) = entry_map.get(f.name.as_str()) {
+                let val_s = self.swift_expr_for_type(expr_file, v, Some(&f.ty));
+                parts.push(format!("{}: {val_s}", escape_swift_ident(&f.name)));
+            }
+        }
+        parts.join(", ")
+    }
+
+    fn swift_insets_expr(&self, file: &str, expr: &Expr) -> String {
+        let len_ty = Some(TypeExpr::Primitive {
+            primitive: PrimitiveType::Length,
+        });
+        match expr {
+            Expr::Map(entries) => {
+                let map: BTreeMap<&str, &Expr> =
+                    entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                let side = |k: &str| {
+                    map.get(k)
+                        .map(|e| self.swift_expr_for_type(file, e, len_ty.as_ref()))
+                        .unwrap_or_else(|| "0".to_string())
+                };
+                format!(
+                    "EdgeInsets(top: {}, leading: {}, bottom: {}, trailing: {})",
+                    side("top"),
+                    side("left"),
+                    side("bottom"),
+                    side("right")
+                )
+            }
+            Expr::Spaced(items) if items.len() == 2 => {
+                let v = self.swift_expr_for_type(file, &items[0], len_ty.as_ref());
+                let h = self.swift_expr_for_type(file, &items[1], len_ty.as_ref());
+                format!("EdgeInsets(top: {v}, leading: {h}, bottom: {v}, trailing: {h})")
+            }
+            Expr::Spaced(items) if items.len() == 4 => {
+                let t = self.swift_expr_for_type(file, &items[0], len_ty.as_ref());
+                let r = self.swift_expr_for_type(file, &items[1], len_ty.as_ref());
+                let b = self.swift_expr_for_type(file, &items[2], len_ty.as_ref());
+                let l = self.swift_expr_for_type(file, &items[3], len_ty.as_ref());
+                format!("EdgeInsets(top: {t}, leading: {l}, bottom: {b}, trailing: {r})")
+            }
+            other => {
+                let all = self.swift_expr_for_type(file, other, len_ty.as_ref());
+                format!("EdgeInsets(top: {all}, leading: {all}, bottom: {all}, trailing: {all})")
+            }
+        }
+    }
+}
+
+fn swift_primitive_type(p: PrimitiveType) -> &'static str {
+    match p {
+        PrimitiveType::String | PrimitiveType::Asset => "String",
+        PrimitiveType::Int | PrimitiveType::Seed => "Int",
+        PrimitiveType::Number | PrimitiveType::Percent => "Double",
+        PrimitiveType::Bool => "Bool",
+        PrimitiveType::Color => "Color",
+        PrimitiveType::Length => "CGFloat",
+        PrimitiveType::Angle => "Angle",
+        PrimitiveType::Insets => "EdgeInsets",
+        PrimitiveType::Vec2 => "CGPoint",
+        PrimitiveType::Vec3 => "SIMD3<Double>",
+    }
+}
+
+fn infer_swift_type_from_default(def: Option<&Expr>) -> String {
+    match def {
+        Some(Expr::Bool(_)) => "Bool".to_string(),
+        Some(Expr::Number(_)) => "Double".to_string(),
+        Some(Expr::Measurement { unit, .. }) if matches!(unit.as_str(), "deg" | "rad") => {
+            "Angle".to_string()
+        }
+        Some(Expr::Measurement { .. }) => "CGFloat".to_string(),
+        Some(Expr::HexColor(_)) => "Color".to_string(),
+        _ => "String".to_string(),
+    }
+}
+
+fn swift_token_type_and_literal(expr: &Expr, ty: Option<&TypeExpr>) -> (&'static str, String) {
+    if let Some(TypeExpr::Primitive { primitive }) = ty {
+        if *primitive == PrimitiveType::Color {
+            return ("Color", swift_color_literal(expr));
+        }
+        if *primitive == PrimitiveType::Length {
+            return ("CGFloat", format_num(expr.as_f64().unwrap_or(0.0)));
+        }
+    }
+    match expr {
+        Expr::HexColor(_) => ("Color", swift_color_literal(expr)),
+        Expr::FunctionCall { name, .. } if name == "rgba" || name == "rgb" => {
+            ("Color", swift_color_literal(expr))
+        }
+        Expr::Measurement { value, unit } if unit == "deg" => {
+            ("Angle", format!(".degrees({})", format_num(*value)))
+        }
+        Expr::Measurement { value, .. } => ("CGFloat", format_num(*value)),
+        Expr::Number(n) => ("Double", format_num(*n)),
+        Expr::Bool(b) => ("Bool", b.to_string()),
+        Expr::Str(s) | Expr::Keyword(s) => ("String", format!("\"{}\"", escape_swift_str(s))),
+        other => (
+            "String",
+            format!("\"{}\"", escape_swift_str(&format_expr(other))),
+        ),
+    }
+}
+
+fn swift_color_literal(expr: &Expr) -> String {
+    match expr {
+        Expr::HexColor(h) => {
+            let (r, g, b, a) = parse_hex_rgba(h);
+            format!(
+                "Color(red: {r:.4}, green: {g:.4}, blue: {b:.4}, opacity: {a:.4})"
+            )
+        }
+        Expr::FunctionCall { name, args } if name == "rgba" || name == "rgb" => {
+            let r = args.first().and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0;
+            let g = args.get(1).and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0;
+            let b = args.get(2).and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0;
+            let a = args.get(3).and_then(|a| a.value.as_f64()).unwrap_or(1.0);
+            format!(
+                "Color(red: {r:.4}, green: {g:.4}, blue: {b:.4}, opacity: {a:.4})"
+            )
+        }
+        _ => "Color.clear".to_string(),
+    }
+}
+
+pub(crate) fn parse_hex_rgba(hex: &str) -> (f64, f64, f64, f64) {
+    let h = hex.trim().trim_start_matches('#');
+    let parse_byte = |s: &str| u8::from_str_radix(s, 16).unwrap_or(0) as f64 / 255.0;
+    match h.len() {
+        3 => {
+            let expand = |i: usize| {
+                let c = &h[i..i + 1];
+                parse_byte(&format!("{c}{c}"))
+            };
+            (expand(0), expand(1), expand(2), 1.0)
+        }
+        6 => (parse_byte(&h[0..2]), parse_byte(&h[2..4]), parse_byte(&h[4..6]), 1.0),
+        8 => (
+            parse_byte(&h[0..2]),
+            parse_byte(&h[2..4]),
+            parse_byte(&h[4..6]),
+            parse_byte(&h[6..8]),
+        ),
+        _ => (0.0, 0.0, 0.0, 1.0),
+    }
+}
+
+fn literal_union_strings(ty: &TypeExpr) -> Option<Vec<String>> {
+    match ty {
+        TypeExpr::Optional { inner } => literal_union_strings(inner),
+        TypeExpr::Union { variants } if is_literal_union(variants) => {
+            let opts: Vec<String> = variants
+                .iter()
+                .filter_map(|v| match v {
+                    TypeExpr::Literal {
+                        value: TypeLiteral::Str(s),
+                    } => Some(s.clone()),
+                    _ => None,
+                })
+                .collect();
+            if opts.is_empty() { None } else { Some(opts) }
+        }
+        _ => None,
+    }
+}
+
+fn type_expr_uses_vec3(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Primitive {
+            primitive: PrimitiveType::Vec3,
+        } => true,
+        TypeExpr::Optional { inner } | TypeExpr::Array { element: inner } => {
+            type_expr_uses_vec3(inner)
+        }
+        TypeExpr::Tuple { elements } | TypeExpr::Union { variants: elements } => {
+            elements.iter().any(type_expr_uses_vec3)
+        }
+        TypeExpr::Record { fields } => fields.iter().any(|f| type_expr_uses_vec3(&f.ty)),
+        _ => false,
+    }
+}
+
+struct SlotInfo<'a> {
+    #[allow(dead_code)]
+    name: &'a str,
+    fallback: &'a [ChildNode],
+}
+
+fn collect_slots<'a>(el: &'a ElementNode) -> Vec<SlotInfo<'a>> {
+    let mut out = Vec::new();
+    for c in &el.children {
+        match c {
+            ChildNode::Slot { name, children, .. } => {
+                out.push(SlotInfo {
+                    name: name.as_str(),
+                    fallback: children.as_slice(),
+                });
+            }
+            ChildNode::Element(sub) => out.extend(collect_slots(sub)),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) fn collect_base_style_decls(el: &ElementNode) -> BTreeMap<String, Expr> {
+    let mut map = BTreeMap::new();
+    for sb in &el.styles {
+        if sb.variant_combos.is_empty() && sb.pseudo.is_none() {
+            for d in &sb.declarations {
+                map.insert(d.name.clone(), d.value.clone());
+            }
+        }
+    }
+    map
+}
+
+fn token_enum_name_for_file(file: &str) -> String {
+    let stem = file
+        .rsplit('/')
+        .next()
+        .unwrap_or(file)
+        .trim_end_matches(".pc");
+    if stem.eq_ignore_ascii_case("tokens") {
+        "ThemeTokens".to_string()
+    } else {
+        format!("{}Tokens", pascal_case(stem))
+    }
+}
+
+pub(crate) fn pascal_case(s: &str) -> String {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn sanitize_swift_type_name(name: &str) -> String {
+    let p = pascal_case(name);
+    if p.is_empty() {
+        "GeneratedType".to_string()
+    } else {
+        p
+    }
+}
+
+fn swift_camel_ident(s: &str) -> String {
+    let parts: Vec<&str> = s
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut out = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i == 0 {
+            let mut chars = part.chars();
+            if let Some(c) = chars.next() {
+                out.push(c.to_ascii_lowercase());
+                out.push_str(chars.as_str());
+            }
+        } else {
+            out.push_str(&pascal_case(part));
+        }
+    }
+    escape_swift_ident(&out)
+}
+
+fn swift_case_ident(tag: &str) -> String {
+    swift_camel_ident(tag)
+}
+
+fn escape_swift_ident(s: &str) -> String {
+    const SWIFT_KEYWORDS: &[&str] = &[
+        "default", "class", "struct", "enum", "func", "var", "let", "in", "for", "if", "else",
+        "switch", "case", "return", "import", "public", "private", "internal", "static", "self",
+        "Self", "true", "false", "nil", "where", "typealias", "protocol", "extension", "init",
+        "as", "is", "try", "catch", "throw", "repeat", "while", "break", "continue", "operator",
+    ];
+    if SWIFT_KEYWORDS.contains(&s) {
+        format!("`{s}`")
+    } else {
+        s.to_string()
+    }
+}
+
+fn escape_swift_str(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+pub(crate) fn format_num(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e12 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}

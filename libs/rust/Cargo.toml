@@ -27,6 +27,8 @@ members = [
     "paperclip-live",
     # First-party HTML/CSS/React target output & VDOM/CSSOM differ plugin for Paperclip.
     "paperclip-html",
+    # First-party Native (SwiftUI & Jetpack Compose) codegen target for Paperclip's Portable Core.
+    "paperclip-native",
     # Dotwork target adapter for Paperclip (`dotwork/skin` and `dotwork/brushwork`).
     "dotwork-paperclip",
     # Paperclip (.pc) Language Server Protocol (LSP) server (`pc-lsp`) for IDE DX.
@@ -77,5 +79,6 @@ paperclip = { path = "paperclip" }
 paperclip-engine = { path = "paperclip-engine" }
 paperclip-live = { path = "paperclip-live" }
 paperclip-html = { path = "paperclip-html" }
+paperclip-native = { path = "paperclip-native" }
 dotwork-paperclip = { path = "dotwork-paperclip" }
 paperclip-lsp = { path = "paperclip-lsp" }

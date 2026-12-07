@@ -1,0 +1,15 @@
+//! First-party Native (SwiftUI + Jetpack Compose) codegen for Paperclip's Portable Core.
+//!
+//! Proves cross-platform triangulation of Paperclip's TypeScript-lite type system,
+//! discriminated unions, optional records, semantic primitives (`insets`, `length`, `angle`,
+//! `color`, `vec2`, `vec3`, `int`), design tokens, slots, and pure-`.pc` derived
+//! `variant ... trigger { ... }` narrowing across Apple SwiftUI (Swift 6) and Android
+//! Jetpack Compose (Kotlin).
+
+pub mod compose;
+pub mod schema;
+pub mod swift;
+
+pub use compose::{compile_compose, ComposeOutput};
+pub use schema::{compose_schema, swiftui_schema};
+pub use swift::{compile_swiftui, SwiftUiOutput};
