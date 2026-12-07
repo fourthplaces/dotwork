@@ -137,8 +137,6 @@ pub struct Dial {
     pub node: String,
     pub param: String,
     pub label: String,
-    /// The SF Symbol its field leads with: the param's `extra.symbol`, else one for its unit.
-    pub symbol: Option<String>,
     pub kind: DialKind,
 }
 
@@ -182,9 +180,8 @@ fn groups(bundle: &Value) -> Vec<Group> {
                 _ => continue,
             };
             let (node, param) = target(id);
-            let symbol = p.pointer("/extra/symbol").and_then(Value::as_str).or_else(|| unit_symbol(p["unit"].as_str()?)).map(str::to_owned);
             let label = p["label"].as_str().unwrap_or(id).to_owned();
-            let dial = Dial { id: id.to_owned(), node, param, label, symbol, kind };
+            let dial = Dial { id: id.to_owned(), node, param, label, kind };
             let title = p["group"].as_str().unwrap_or("Other").to_owned();
             match out.iter_mut().find(|g| g.title == title) {
                 Some(g) => g.dials.push(dial),
@@ -193,16 +190,6 @@ fn groups(bundle: &Value) -> Vec<Group> {
         }
     }
     out
-}
-
-/// A symbol a unit implies, for params whose bundle names none.
-fn unit_symbol(unit: &str) -> Option<&'static str> {
-    match unit {
-        "deg" | "°" => Some("angle"),
-        "%" => Some("percent"),
-        "s" | "ms" => Some("timer"),
-        _ => None,
-    }
 }
 
 /// `#rrggbb` to a GPUI colour.

@@ -225,7 +225,6 @@ impl Project {
                         number_row(
                             &dial.id,
                             &dial.label,
-                            dial.symbol.as_deref(),
                             v,
                             (min, max),
                             &format_number(v, step, unit.as_deref()),
@@ -325,7 +324,6 @@ impl Project {
             number_row(
                 "duration",
                 "Duration",
-                Some("timer"),
                 self.duration,
                 (0.2, 2.0),
                 &format_number(self.duration, 0.05, Some("s")),
@@ -433,7 +431,6 @@ impl Project {
             out.push(number_row(
                 &format!("driver-{}", driver.id),
                 &driver.title,
-                None,
                 v,
                 (min, max),
                 &format_number(v, (max - min) / 100., None),
@@ -635,12 +632,10 @@ fn line_row(key: &str, label: &str, control: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// A number as one full-width field: symbol, name, value. Drag across it to scrub, click to type.
-#[allow(clippy::too_many_arguments)]
+/// A number as one full-width field: name, value. Drag across it to scrub, click to type.
 fn number_row(
     key: &str,
     label: &str,
-    symbol: Option<&str>,
     value: f64,
     range: (f64, f64),
     shown: &str,
@@ -650,7 +645,7 @@ fn number_row(
     div()
         .px(px(INSET))
         .pb(px(6.))
-        .child(scrub_field(key, label, symbol, value, range, shown, on_slide, on_type))
+        .child(scrub_field(key, label, value, range, shown, on_slide, on_type))
         .into_any_element()
 }
 
@@ -675,11 +670,9 @@ thread_local! {
 /// A number field that turns into a slider while dragged: filled to the value, with a handle
 /// at the pointer. The value follows the pointer across the field's width. A click without a
 /// drag (GPUI waits 2 pt before calling it one) types into it instead.
-#[allow(clippy::too_many_arguments)]
 fn scrub_field(
     key: &str,
     label: &str,
-    symbol: Option<&str>,
     value: f64,
     range: (f64, f64),
     shown: &str,
@@ -723,15 +716,6 @@ fn scrub_field(
         );
     }
 
-    if let Some(symbol) = symbol {
-        let color = native_gpui::tokens::SymbolColor::Hierarchical(SystemColor::SecondaryLabel);
-        if let Some(image) = native_gpui::tokens::sf_symbol_colored(symbol, px(11.), gpui::FontWeight::NORMAL, &color) {
-            // The symbol steps aside while scrubbing, so the fill reads, as in the field it's after.
-            field = field.child(
-                div().flex_none().w(px(14.)).flex().justify_center().when(scrubbing, |d| d.opacity(0.)).child(image.img()),
-            );
-        }
-    }
     field = field.child(
         div()
             .flex_shrink(1.)
