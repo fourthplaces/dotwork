@@ -104,14 +104,16 @@ pub fn evaluate_component(
         .ok_or_else(|| format!("component `{component_name}` has no render tree"))?;
 
     let bindings = build_prop_bindings(comp, &ctx.instance_args);
-    let active_vec: Vec<String> = ctx.active_variants.iter().cloned().collect();
+    let mut effective_variants = ctx.active_variants.clone();
+    apply_derived_variants_from_bindings(graph, target_file, comp, &bindings, &mut effective_variants);
+    let active_vec: Vec<String> = effective_variants.iter().cloned().collect();
     let mut resolved_tokens = BTreeMap::new();
 
     let mut evaluated = eval_element(
         graph,
         target_file,
         root,
-        &ctx.active_variants,
+        &effective_variants,
         &bindings,
         &ctx.overrides,
         &[],
@@ -669,6 +671,122 @@ pub fn resolve_expr_member_path(expr: &Expr, path: &[String]) -> Option<Expr> {
         }
     }
     Some(cur.clone())
+}
+
+fn expr_plain_cmp_str(expr: &Expr) -> String {
+    match expr {
+        Expr::Str(s) | Expr::Keyword(s) | Expr::HexColor(s) | Expr::Raw(s) => s.clone(),
+        other => crate::serialize::format_expr(other),
+    }
+}
+
+/// Evaluate a variant's DNF prop trigger combos (`layout.display == "flex"`, `border`) against
+/// resolved component prop expressions. Single source of truth shared by `eval`, `inspect`, and
+/// every target lowerer (`paperclip-html`, etc.).
+pub fn eval_prop_triggers(
+    graph: &PcGraph,
+    file: &str,
+    triggers: &[Vec<TriggerAtom>],
+    prop_exprs: &BTreeMap<String, Expr>,
+) -> bool {
+    triggers.iter().any(|combo| {
+        !combo.is_empty()
+            && combo.iter().all(|atom| match atom {
+                TriggerAtom::Compare { left, op, right } => {
+                    let Some(head) = left.segments.first() else {
+                        return false;
+                    };
+                    let Some(base_expr) = prop_exprs.get(head) else {
+                        return false;
+                    };
+                    let lhs = if left.segments.len() == 1 {
+                        base_expr.clone()
+                    } else if let Some(val) =
+                        resolve_expr_member_path(base_expr, &left.segments[1..])
+                    {
+                        val
+                    } else {
+                        return false;
+                    };
+                    let lhs = graph.resolve_expr(file, &lhs);
+                    let rhs = graph.resolve_expr(file, right);
+                    match op.as_str() {
+                        "==" => expr_plain_cmp_str(&lhs) == expr_plain_cmp_str(&rhs),
+                        "!=" => expr_plain_cmp_str(&lhs) != expr_plain_cmp_str(&rhs),
+                        ">" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a > b),
+                        ">=" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a >= b),
+                        "<" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a < b),
+                        "<=" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a <= b),
+                        _ => false,
+                    }
+                }
+                TriggerAtom::Reference(path) => {
+                    let Some(head) = path.segments.first() else {
+                        return false;
+                    };
+                    let Some(base_expr) = prop_exprs.get(head) else {
+                        return false;
+                    };
+                    let val = if path.segments.len() == 1 {
+                        base_expr.clone()
+                    } else if let Some(v) =
+                        resolve_expr_member_path(base_expr, &path.segments[1..])
+                    {
+                        v
+                    } else {
+                        return false;
+                    };
+                    let val = graph.resolve_expr(file, &val);
+                    !matches!(val, Expr::Bool(false))
+                        && !matches!(&val, Expr::Keyword(k) if k == "null" || k == "none")
+                }
+                _ => false,
+            })
+    })
+}
+
+/// Compute the set of active prop-derived boolean variants on `comp` for `prop_exprs`.
+pub fn eval_derived_variants(
+    graph: &PcGraph,
+    file: &str,
+    comp: &ComponentDecl,
+    prop_exprs: &BTreeMap<String, Expr>,
+) -> BTreeSet<String> {
+    let mut active = BTreeSet::new();
+    for v in &comp.variants {
+        if crate::typecheck::is_prop_derived_variant(comp, v) {
+            if let VariantKind::Boolean { name, triggers } = &v.kind {
+                if eval_prop_triggers(graph, file, triggers, prop_exprs) {
+                    active.insert(name.clone());
+                }
+            }
+        }
+    }
+    active
+}
+
+pub(crate) fn apply_derived_variants_from_bindings(
+    graph: &PcGraph,
+    file: &str,
+    comp: &ComponentDecl,
+    bindings: &BTreeMap<String, PropBinding>,
+    active_variants: &mut BTreeSet<String>,
+) {
+    let prop_exprs: BTreeMap<String, Expr> = bindings
+        .iter()
+        .map(|(k, pb)| (k.clone(), graph.resolve_expr(file, &pb.expr)))
+        .collect();
+    for v in &comp.variants {
+        if crate::typecheck::is_prop_derived_variant(comp, v) {
+            if let VariantKind::Boolean { name, triggers } = &v.kind {
+                if eval_prop_triggers(graph, file, triggers, &prop_exprs) {
+                    active_variants.insert(name.clone());
+                } else {
+                    active_variants.remove(name);
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn substitute_expr(

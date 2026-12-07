@@ -19,6 +19,14 @@ fn workspace_root() -> PathBuf {
 
 #[test]
 fn typed_pc_react_codegen_is_hoc_safe_narrowed_and_passes_strict_tsc() {
+    let tokens_src = r#"target any
+
+public namespace theme {
+  public token accent: color = #3b82f6
+  public token space03: length = 8px
+}
+"#;
+
     let types_src = r#"target any
 
 public type Direction = "row" | "column"
@@ -41,6 +49,7 @@ public namespace ui {
 
     let card_src = r#"target html
 
+import "./tokens.pc" as tok
 import "./types.pc" as t
 
 public component Card {
@@ -48,7 +57,7 @@ public component Card {
 
   prop title: string
   prop tone: t.ui.Tone = "neutral"
-  prop layout: t.Layout = { display: "flex", direction: "column", gap: 8px }
+  prop layout: t.Layout = { display: "flex", direction: "column", gap: var(tok.theme.space03) }
   prop padding: insets = 12px
   prop rotate: angle = 0deg
   prop border?: t.Border
@@ -84,6 +93,7 @@ public component Card {
 
     let page_src = r#"target html
 
+import "./tokens.pc" as tok
 import "./card.pc" as c
 
 public component Page {
@@ -93,6 +103,7 @@ public component Page {
       tone: "accent",
       layout: { display: "grid", columns: 3, gap: 12px },
       padding: { top: 8px, right: 12px, bottom: 8px, left: 12px },
+      border: { width: 2px, style: "solid", color: var(tok.theme.accent) },
       hover: true
     )
   }
@@ -100,6 +111,7 @@ public component Page {
 "#;
 
     let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens_src)
         .with_file("types.pc", types_src)
         .with_file("card.pc", card_src)
         .with_file("page.pc", page_src);
@@ -150,7 +162,14 @@ public component Page {
     assert!(card_tsx.contains("const _pcLen ="), "on-demand _pcLen helper emitted");
     assert!(card_tsx.contains("const _pcAngle ="), "on-demand _pcAngle helper emitted");
     assert!(card_tsx.contains("const _pcInsets ="), "on-demand _pcInsets helper emitted");
-    assert!(card_tsx.contains("{props.title ?? \"\"}"), "required prop text binding must emit props.title:\n{card_tsx}");
+    assert!(
+        card_tsx.contains("{props.title}") && !card_tsx.contains("{props.title ??"),
+        "required prop text binding must emit clean `{{props.title}}` without unnecessary `??`:\n{card_tsx}"
+    );
+    assert!(
+        card_tsx.contains("\"var(--theme-space03)\""),
+        "token inside default record prop must stay reactive CSS var:\n{card_tsx}"
+    );
     assert!(!card_tsx.contains("as any"), "generated TSX must contain zero `as any` casts:\n{card_tsx}");
 
     // Live HTML preview on Card activates `v-isFlex` by default (not `v-isGrid` or `v-hasBorder`)
@@ -174,9 +193,14 @@ public component Page {
         page_tsx.contains("padding={{ top: \"8px\", right: \"12px\", bottom: \"8px\", left: \"12px\" }}"),
         "expected typed JSX insets prop in page.pc.tsx:\n{page_tsx}"
     );
+    assert!(
+        page_tsx.contains("border={{ width: \"2px\", style: \"solid\", color: \"var(--theme-accent)\" }}"),
+        "token inside instance record arg must preserve reactive var(--theme-accent):\n{page_tsx}"
+    );
     if let HtmlNode::Element { children, .. } = &page_out.components[0].root {
         if let HtmlNode::Element { class_name, .. } = &children[0] {
             assert!(class_name.contains("v-isGrid"), "expected v-isGrid on grid Card instance: {class_name}");
+            assert!(class_name.contains("v-hasBorder"), "expected v-hasBorder on bordered Card instance: {class_name}");
             assert!(!class_name.contains("v-isFlex"), "did not expect v-isFlex on grid Card instance: {class_name}");
         } else {
             panic!("expected Card instance element");

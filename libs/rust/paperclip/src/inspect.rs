@@ -13,8 +13,9 @@ use serde_json::Value;
 
 use crate::ast::*;
 use crate::eval::{
-    apply_style_block_with_provenance, best_matching_combo, build_prop_bindings,
-    eval_expr_with_meta, substitute_expr, EvaluatedValue, PropBinding, PropertyOrigin,
+    apply_derived_variants_from_bindings, apply_style_block_with_provenance, best_matching_combo,
+    build_prop_bindings, eval_expr_with_meta, substitute_expr, EvaluatedValue, PropBinding,
+    PropertyOrigin,
 };
 use crate::expand::{
     collect_declared_slots, make_virt_id, partition_instance_slots, resolve_instance_component,
@@ -165,11 +166,19 @@ pub fn inspect_node_with_registry(
             .map(|r| r.id.clone())
             .unwrap_or_else(|| comp.id.clone());
         let bindings = build_prop_bindings(comp, &BTreeMap::new());
+        let mut comp_variants = global_active_variants.clone();
+        apply_derived_variants_from_bindings(
+            graph,
+            &graph.entry,
+            comp,
+            &bindings,
+            &mut comp_variants,
+        );
         let ctx = ScopeCtx {
             file: &graph.entry,
             registry,
             instance_stack: Vec::new(),
-            active_variants: global_active_variants.clone(),
+            active_variants: comp_variants,
             bindings,
             overrides: Vec::new(),
             name_path: Vec::new(),
@@ -289,7 +298,7 @@ fn search_element(
     if let Some((target_file, target_comp)) = resolved_comp {
         let partition = partition_instance_slots(el, target_comp, &ctx.instance_stack);
         let (inst_bindings, inst_variants) =
-            build_instance_scope(graph, ctx, el, target_comp);
+            build_instance_scope(graph, ctx, el, &target_file, target_comp);
 
         let inner_ctx = ScopeCtx {
             file: &target_file,
@@ -611,6 +620,7 @@ fn build_instance_scope(
     graph: &PcGraph,
     caller_ctx: &ScopeCtx<'_>,
     instance: &ElementNode,
+    target_file: &str,
     target_comp: &ComponentDecl,
 ) -> (BTreeMap<String, PropBinding>, BTreeSet<String>) {
     let mut inst_args = BTreeMap::new();
@@ -625,6 +635,9 @@ fn build_instance_scope(
     for v in &target_comp.variants {
         match &v.kind {
             VariantKind::Boolean { name, .. } => {
+                if crate::typecheck::is_prop_derived_variant(target_comp, v) {
+                    continue;
+                }
                 if let Some(val) = inst_args.get(name) {
                     let resolved = graph.resolve_expr(caller_ctx.file, val);
                     if matches!(resolved, Expr::Bool(true)) {
@@ -661,6 +674,14 @@ fn build_instance_scope(
         }
     }
 
+    apply_derived_variants_from_bindings(
+        graph,
+        target_file,
+        target_comp,
+        &inst_bindings,
+        &mut inst_variants,
+    );
+
     (inst_bindings, inst_variants)
 }
 
@@ -686,7 +707,7 @@ fn eval_instance_node(
 ) -> InspectedNode {
     let partition = partition_instance_slots(instance, target_comp, &caller_ctx.instance_stack);
     let (inst_bindings, inst_variants) =
-        build_instance_scope(graph, caller_ctx, instance, target_comp);
+        build_instance_scope(graph, caller_ctx, instance, target_file, target_comp);
     let mut resolved_tokens = BTreeMap::new();
     let mut styles = BTreeMap::new();
     let mut pseudo_styles = BTreeMap::new();

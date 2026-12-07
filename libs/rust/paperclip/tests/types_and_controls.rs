@@ -465,3 +465,129 @@ public component Card {
     apply_mutation_with_inverse(&mut card_doc, &inv).expect("undo subkey patch");
     assert_eq!(card_doc, orig_card);
 }
+
+#[test]
+fn inspect_and_eval_share_derived_variant_parity_and_validate_deep_nested_member_paths() {
+    use std::collections::BTreeSet;
+    let reg = test_registry();
+    let loader = MemoryFileLoader::default().with_file(
+        "nested.pc",
+        r#"target html
+
+public type Stroke = { width: length, color: color }
+public type CardBox = { border: Stroke, optStroke?: Stroke }
+public type ThemeCfg = { card: CardBox }
+
+public type Layout =
+  | { display: "flex", direction: "row" | "column", gap?: length }
+  | { display: "grid", columns: int, gap?: length }
+
+public component DeepCard {
+  prop theme: ThemeCfg = { card: { border: { width: 2px, color: #223344 } } }
+  prop layout: Layout = { display: "flex", direction: "column", gap: 8px }
+
+  variant isFlex trigger { layout.display == "flex" }
+  variant isGrid trigger { layout.display == "grid" }
+
+  render div root {
+    style {
+      borderWidth: theme.card.border.width
+      borderColor: theme.card.border.color
+      display: layout.display
+    }
+    style variant isFlex {
+      flexDirection: layout.direction
+    }
+    style variant isGrid {
+      gridTemplateColumns: repeat(layout.columns, 1fr)
+    }
+  }
+}
+
+public component Page {
+  render div root {
+    DeepCard(layout: { display: "grid", columns: 4 })
+  }
+}
+"#,
+    );
+
+    let graph = PcGraph::load("nested.pc", &loader).expect("load nested.pc");
+    let diags = validate_graph(&graph, &reg);
+    assert!(
+        diags.is_empty(),
+        "expected zero diagnostics on valid 3-level nested member paths, got: {diags:#?}"
+    );
+
+    // 1. `evaluate_component` activates derived `isFlex` and resolves 3-level `theme.card.border.width`!
+    let ev = paperclip::evaluate_component(&graph, None, "DeepCard", &paperclip::EvalContext::default())
+        .expect("eval DeepCard");
+    assert!(ev.active_variants.contains(&"isFlex".to_string()));
+    assert!(!ev.active_variants.contains(&"isGrid".to_string()));
+    assert_eq!(ev.styles["flexDirection"].value, serde_json::json!("column"));
+    assert_eq!(ev.styles["borderWidth"].value, serde_json::json!(2));
+
+    // 2. `inspect_node` on DeepCard definition sees exact same derived `isFlex` + `flexDirection`!
+    let def_insp =
+        paperclip::inspect_node(&graph, "DeepCard", &BTreeSet::new()).expect("inspect DeepCard");
+    assert!(def_insp.active_variants.contains(&"isFlex".to_string()));
+    assert!(!def_insp.active_variants.contains(&"isGrid".to_string()));
+    assert_eq!(def_insp.styles["flexDirection"].value, serde_json::json!("column"));
+    assert_eq!(def_insp.styles["borderColor"].value, serde_json::json!("#223344"));
+
+    // 3. `inspect_node` on `<DeepCard layout={{ display: "grid", columns: 4 }} />` switches to `isGrid`!
+    let page_doc = &graph.documents["nested.pc"];
+    let page_comp = page_doc.components.iter().find(|c| c.name == "Page").unwrap();
+    let inst_id = match &page_comp.render.as_ref().unwrap().children[0] {
+        paperclip::ChildNode::Element(el) => el.id.clone(),
+        _ => panic!("expected DeepCard instance"),
+    };
+    let inst_insp =
+        paperclip::inspect_node(&graph, &inst_id, &BTreeSet::new()).expect("inspect DeepCard instance");
+    assert!(
+        inst_insp.active_variants.contains(&"isGrid".to_string()),
+        "expected isGrid on grid instance, got: {:?}",
+        inst_insp.active_variants
+    );
+    assert!(
+        !inst_insp.active_variants.contains(&"isFlex".to_string()),
+        "isFlex must NOT be active on grid instance: {:?}",
+        inst_insp.active_variants
+    );
+    assert!(inst_insp.styles.contains_key("gridTemplateColumns"));
+
+    // 4. Deep 3-level unknown field & unnarrowed intermediate optional field are both caught!
+    let bad_loader = MemoryFileLoader::default().with_file(
+        "bad_nested.pc",
+        r#"target html
+
+type Stroke = { width: length, color: color }
+type CardBox = { border: Stroke, optStroke?: Stroke }
+type ThemeCfg = { card: CardBox }
+
+component BadDeep {
+  prop theme: ThemeCfg = { card: { border: { width: 2px, color: #223344 } } }
+  render div root {
+    style {
+      borderWidth: theme.card.border.widht
+      borderColor: theme.card.optStroke.color
+    }
+  }
+}
+"#,
+    );
+    let bad_graph = PcGraph::load("bad_nested.pc", &bad_loader).expect("load bad_nested.pc");
+    let bad_diags = validate_graph(&bad_graph, &reg);
+    assert!(
+        bad_diags
+            .iter()
+            .any(|d| d.code == "pc.unknown_type_field" && d.message.contains("Did you mean `width`?")),
+        "expected deep 3-level unknown_type_field with suggestion, got: {bad_diags:#?}"
+    );
+    assert!(
+        bad_diags
+            .iter()
+            .any(|d| d.code == "pc.unnarrowed_member_access" && d.message.contains("theme.card.optStroke")),
+        "expected unnarrowed_member_access on optional intermediate field, got: {bad_diags:#?}"
+    );
+}

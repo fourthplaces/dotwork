@@ -1408,33 +1408,17 @@ fn validate_expr_prop_paths(
     match expr {
         Expr::Reference(path) if path.segments.len() >= 2 => {
             let prop_name = &path.segments[0];
-            let field_name = &path.segments[1];
+            let rest = &path.segments[1..];
             let Some((p_file, p_ty, is_opt)) = prop_types.get(prop_name) else {
                 return;
             };
             // Check narrowed environment first!
             if let Some(n) = narrowed.get(prop_name) {
                 match n {
-                    NarrowedProp::Record { fields, .. } => {
-                        if !fields.iter().any(|f| f.name == *field_name) {
-                            let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
-                            let dym = did_you_mean_suffix(field_name, &names);
-                            diags.push(Diagnostic {
-                                severity: DiagnosticSeverity::Error,
-                                altitude: DiagnosticAltitude::Component,
-                                file: file.to_string(),
-                                line: span.line,
-                                col: span.col,
-                                code: "pc.unknown_type_field".to_string(),
-                                message: format!(
-                                    "Field `{field_name}` does not exist on narrowed prop `{prop_name}`.{dym}"
-                                ),
-                                hint: Some(format!(
-                                    "Available fields: {}.",
-                                    format_available_list(&names, MAX_SUGGESTIONS)
-                                )),
-                            });
-                        }
+                    NarrowedProp::Record { fields } => {
+                        validate_record_field_chain(
+                            graph, file, span, prop_name, p_file, fields, rest, diags,
+                        );
                         return;
                     }
                     NarrowedProp::NonNull { .. } => return,
@@ -1451,8 +1435,8 @@ fn validate_expr_prop_paths(
                     col: span.col,
                     code: "pc.unnarrowed_member_access".to_string(),
                     message: format!(
-                        "Cannot read `{}.{field_name}` because prop `{prop_name}` is optional.",
-                        prop_name
+                        "Cannot read `{}` because prop `{prop_name}` is optional.",
+                        path.display()
                     ),
                     hint: Some(format!(
                         "Guard this access inside a `style variant` backed by `variant has{cap} trigger {{ {prop_name} }}`.",
@@ -1467,28 +1451,12 @@ fn validate_expr_prop_paths(
             };
             match resolved {
                 TypeExpr::Record { fields } => {
-                    if !fields.iter().any(|f| f.name == *field_name) {
-                        let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
-                        let dym = did_you_mean_suffix(field_name, &names);
-                        diags.push(Diagnostic {
-                            severity: DiagnosticSeverity::Error,
-                            altitude: DiagnosticAltitude::Component,
-                            file: file.to_string(),
-                            line: span.line,
-                            col: span.col,
-                            code: "pc.unknown_type_field".to_string(),
-                            message: format!(
-                                "Field `{field_name}` does not exist on prop `{prop_name}` (`{}`).{dym}",
-                                p_ty.format_inline()
-                            ),
-                            hint: Some(format!(
-                                "Available fields: {}.",
-                                format_available_list(&names, MAX_SUGGESTIONS)
-                            )),
-                        });
-                    }
+                    validate_record_field_chain(
+                        graph, file, span, prop_name, &owner, &fields, rest, diags,
+                    );
                 }
                 TypeExpr::Union { variants } => {
+                    let field_name = &rest[0];
                     if let Some(du) = extract_discriminated_union(graph, &owner, &variants) {
                         // Common field across ALL branches? Allowed without narrowing!
                         let in_all = du
@@ -1496,6 +1464,20 @@ fn validate_expr_prop_paths(
                             .iter()
                             .all(|(_, _, fields)| fields.iter().any(|f| f.name == *field_name));
                         if in_all {
+                            if rest.len() > 1 {
+                                if let Some((_, branch_owner, branch_fields)) = du.branches.first() {
+                                    validate_record_field_chain(
+                                        graph,
+                                        file,
+                                        span,
+                                        prop_name,
+                                        branch_owner,
+                                        branch_fields,
+                                        rest,
+                                        diags,
+                                    );
+                                }
+                            }
                             return;
                         }
                         // Present in SOME branch(es)? Give an exact narrowing hint!
@@ -1569,6 +1551,96 @@ fn validate_expr_prop_paths(
             }
         }
         _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_record_field_chain(
+    graph: &PcGraph,
+    file: &str,
+    span: Span,
+    prefix: &str,
+    owner_file: &str,
+    fields: &[TypeField],
+    segments: &[String],
+    diags: &mut Vec<Diagnostic>,
+) {
+    let Some((head, tail)) = segments.split_first() else {
+        return;
+    };
+    let Some(field) = fields.iter().find(|f| f.name == *head) else {
+        let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+        let dym = did_you_mean_suffix(head, &names);
+        diags.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Component,
+            file: file.to_string(),
+            line: span.line,
+            col: span.col,
+            code: "pc.unknown_type_field".to_string(),
+            message: format!("Field `{head}` does not exist on `{prefix}`.{dym}"),
+            hint: Some(format!(
+                "Available fields: {}.",
+                format_available_list(&names, MAX_SUGGESTIONS)
+            )),
+        });
+        return;
+    };
+    if tail.is_empty() {
+        return;
+    }
+    let next_prefix = format!("{prefix}.{head}");
+    if field.optional || matches!(field.ty, TypeExpr::Optional { .. }) {
+        diags.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Component,
+            file: file.to_string(),
+            line: span.line,
+            col: span.col,
+            code: "pc.unnarrowed_member_access".to_string(),
+            message: format!(
+                "Cannot read `{}.{}` because `{next_prefix}` is optional.",
+                next_prefix,
+                tail.join(".")
+            ),
+            hint: Some(format!(
+                "Guard it inside a `style variant` with `trigger {{ {next_prefix} }}`."
+            )),
+        });
+        return;
+    }
+    let Some((next_owner, resolved)) = graph.resolve_type_expr(owner_file, &field.ty) else {
+        return;
+    };
+    match resolved {
+        TypeExpr::Record { fields: next_fields } => {
+            validate_record_field_chain(
+                graph,
+                file,
+                span,
+                &next_prefix,
+                &next_owner,
+                &next_fields,
+                tail,
+                diags,
+            );
+        }
+        other => {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Component,
+                file: file.to_string(),
+                line: span.line,
+                col: span.col,
+                code: "pc.unknown_type_field".to_string(),
+                message: format!(
+                    "Cannot read field `{}` on `{next_prefix}` of non-record type `{}`.",
+                    tail[0],
+                    other.format_inline()
+                ),
+                hint: Some("Only record types have nested fields.".to_string()),
+            });
+        }
     }
 }
 

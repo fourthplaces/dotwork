@@ -384,13 +384,16 @@ pub fn lower_html_css_with_options(
         let root_class = scoped_class(&comp.name, &render.tag, &render.id);
         let mut default_props = BTreeMap::new();
         let mut resolved_prop_defaults = BTreeMap::new();
+        let mut resolved_prop_eval_defaults = BTreeMap::new();
         for (ns, p) in comp.all_props() {
             if let Some(ref def) = p.default {
-                let resolved = graph.resolve_expr(&graph.entry, def);
-                resolved_prop_defaults.insert(p.name.clone(), resolved.clone());
-                let val_str = format_prop_css_value(&resolved);
+                let resolved_eval = graph.resolve_expr(&graph.entry, def);
+                resolved_prop_eval_defaults.insert(p.name.clone(), resolved_eval.clone());
+                let resolved_ts = resolve_expr_preserving_token_vars(graph, &graph.entry, def);
+                resolved_prop_defaults.insert(p.name.clone(), resolved_ts);
+                let val_str = format_prop_css_value(&resolved_eval);
                 default_props.insert(p.name.clone(), val_str.clone());
-                flatten_map_prop_strings(&p.name, &resolved, &mut default_props);
+                flatten_map_prop_strings(&p.name, &resolved_eval, &mut default_props);
                 if let Some(ns_name) = ns {
                     default_props.insert(format!("{ns_name}.{}", p.name), val_str);
                 }
@@ -416,7 +419,12 @@ pub fn lower_html_css_with_options(
             if paperclip::is_prop_derived_variant(comp, v) {
                 if let VariantKind::Boolean { name, triggers } = &v.kind {
                     derived_variants.insert(name.clone(), triggers.clone());
-                    if eval_prop_triggers(graph, &graph.entry, triggers, &resolved_prop_defaults) {
+                    if paperclip::eval_prop_triggers(
+                        graph,
+                        &graph.entry,
+                        triggers,
+                        &resolved_prop_eval_defaults,
+                    ) {
                         active_derived_classes.push(format!("v-{}", sanitize_ident(name)));
                     }
                 }
@@ -1290,64 +1298,43 @@ fn flatten_map_prop_strings(prefix: &str, expr: &Expr, out: &mut BTreeMap<String
     }
 }
 
-fn eval_prop_triggers(
-    graph: &PcGraph,
-    file: &str,
-    triggers: &[Vec<TriggerAtom>],
-    prop_exprs: &BTreeMap<String, Expr>,
-) -> bool {
-    triggers.iter().any(|combo| {
-        !combo.is_empty()
-            && combo.iter().all(|atom| match atom {
-                TriggerAtom::Compare { left, op, right } => {
-                    let Some(head) = left.segments.first() else {
-                        return false;
-                    };
-                    let Some(base_expr) = prop_exprs.get(head) else {
-                        return false;
-                    };
-                    let lhs = if left.segments.len() == 1 {
-                        base_expr.clone()
-                    } else if let Some(val) =
-                        paperclip::resolve_expr_member_path(base_expr, &left.segments[1..])
-                    {
-                        val
-                    } else {
-                        return false;
-                    };
-                    let rhs = graph.resolve_expr(file, right);
-                    match op.as_str() {
-                        "==" => expr_to_plain_text(&lhs) == expr_to_plain_text(&rhs),
-                        "!=" => expr_to_plain_text(&lhs) != expr_to_plain_text(&rhs),
-                        ">" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a > b),
-                        ">=" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a >= b),
-                        "<" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a < b),
-                        "<=" => lhs.as_f64().zip(rhs.as_f64()).is_some_and(|(a, b)| a <= b),
-                        _ => false,
-                    }
-                }
-                TriggerAtom::Reference(path) => {
-                    let Some(head) = path.segments.first() else {
-                        return false;
-                    };
-                    let Some(base_expr) = prop_exprs.get(head) else {
-                        return false;
-                    };
-                    let val = if path.segments.len() == 1 {
-                        base_expr.clone()
-                    } else if let Some(v) =
-                        paperclip::resolve_expr_member_path(base_expr, &path.segments[1..])
-                    {
-                        v
-                    } else {
-                        return false;
-                    };
-                    !matches!(val, Expr::Bool(false))
-                        && !matches!(&val, Expr::Keyword(k) if k == "null" || k == "none")
-                }
-                _ => false,
-            })
-    })
+/// Resolve an expression for TypeScript prop emission while preserving token references as
+/// reactive CSS custom properties (`"var(--theme-accent)"`) so Dark/Light `token variant`
+/// switching stays live even inside nested typed record props!
+fn resolve_expr_preserving_token_vars(graph: &PcGraph, file: &str, expr: &Expr) -> Expr {
+    match expr {
+        Expr::Var(path) | Expr::Reference(path) => {
+            if let Some((_, canonical_var, _)) = graph.resolve_token_canonical(file, path) {
+                return Expr::Str(format!("var(--{})", sanitize_css_var(&canonical_var)));
+            }
+            graph.resolve_expr(file, expr)
+        }
+        Expr::Map(entries) => Expr::Map(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), resolve_expr_preserving_token_vars(graph, file, v)))
+                .collect(),
+        ),
+        Expr::List(items) => Expr::List(
+            items
+                .iter()
+                .map(|i| resolve_expr_preserving_token_vars(graph, file, i))
+                .collect(),
+        ),
+        Expr::Spaced(items) => Expr::Spaced(
+            items
+                .iter()
+                .map(|i| resolve_expr_preserving_token_vars(graph, file, i))
+                .collect(),
+        ),
+        Expr::Comma(items) => Expr::Comma(
+            items
+                .iter()
+                .map(|i| resolve_expr_preserving_token_vars(graph, file, i))
+                .collect(),
+        ),
+        other => graph.resolve_expr(file, other),
+    }
 }
 
 fn css_format_kind_for_prop_path(
@@ -1811,7 +1798,7 @@ impl<'a> CssLowerCtx<'a> {
                         match &v.kind {
                             VariantKind::Boolean { name, triggers } => {
                                 if paperclip::is_prop_derived_variant(target_comp, v) {
-                                    if eval_prop_triggers(
+                                    if paperclip::eval_prop_triggers(
                                         self.graph,
                                         &target_file,
                                         triggers,
@@ -1901,7 +1888,8 @@ impl<'a> CssLowerCtx<'a> {
                             }
                             let resolved = self.graph.resolve_expr(file, v);
                             static_args.insert(k.clone(), expr_to_plain_text(&resolved));
-                            static_expr_args.insert(k.clone(), resolved);
+                            let resolved_ts = resolve_expr_preserving_token_vars(self.graph, file, v);
+                            static_expr_args.insert(k.clone(), resolved_ts);
                         }
                         *react_instance = Some(ReactComponentCall {
                             component_name: target_comp.name.clone(),
@@ -2421,30 +2409,13 @@ impl<'a> CssLowerCtx<'a> {
                 } else if let Some((prop_name, sub_path)) =
                     match_component_prop_path(owner_comp, &decl.value)
                 {
-                    let full_key = if sub_path.is_empty() {
-                        prop_name.clone()
-                    } else {
-                        format!("{prop_name}.{}", sub_path.join("."))
-                    };
-                    let css_var = format!("pc-{}", sanitize_css_var(&full_key.replace('.', "-")));
-                    self.current_dynamic_vars
-                        .insert(full_key.clone(), format!("--{css_var}"));
-                    let fmt_kind = css_format_kind_for_prop_path(
-                        self.graph,
+                    let css_var = self.register_dynamic_prop_path(
                         from_file,
                         owner_comp,
                         &prop_name,
                         &sub_path,
+                        guard_triggers.as_deref(),
                     );
-                    if fmt_kind != "raw" {
-                        self.current_dynamic_var_formats
-                            .insert(full_key.clone(), fmt_kind.to_string());
-                    }
-                    if let Some(ref g) = guard_triggers {
-                        self.current_dynamic_var_guards
-                            .entry(full_key.clone())
-                            .or_insert_with(|| g.clone());
-                    }
                     if let Some((_, pdecl)) = owner_comp
                         .all_props()
                         .into_iter()
@@ -2636,14 +2607,14 @@ impl<'a> CssLowerCtx<'a> {
         out
     }
 
-    fn prop_path_css_var_expr(
+    fn register_dynamic_prop_path(
         &mut self,
         from_file: &str,
         owner_comp: &ComponentDecl,
         prop_name: &str,
         sub_path: &[String],
         guard_triggers: Option<&[Vec<TriggerAtom>]>,
-    ) -> Expr {
+    ) -> String {
         let full_key = if sub_path.is_empty() {
             prop_name.to_string()
         } else {
@@ -2665,9 +2636,27 @@ impl<'a> CssLowerCtx<'a> {
         }
         if let Some(g) = guard_triggers {
             self.current_dynamic_var_guards
-                .entry(full_key.clone())
+                .entry(full_key)
                 .or_insert_with(|| g.to_vec());
         }
+        css_var
+    }
+
+    fn prop_path_css_var_expr(
+        &mut self,
+        from_file: &str,
+        owner_comp: &ComponentDecl,
+        prop_name: &str,
+        sub_path: &[String],
+        guard_triggers: Option<&[Vec<TriggerAtom>]>,
+    ) -> Expr {
+        let css_var = self.register_dynamic_prop_path(
+            from_file,
+            owner_comp,
+            prop_name,
+            sub_path,
+            guard_triggers,
+        );
         let fallback = owner_comp
             .all_props()
             .into_iter()
@@ -4585,6 +4574,13 @@ pub fn emit_react_tsx_with_options(
             out.push_str("    ...props.style,\n  } as React.CSSProperties;\n");
         }
 
+        let required_props: BTreeSet<String> = comp
+            .props
+            .iter()
+            .filter(|(_, p, _)| p.type_expr.is_some() && !p.optional && p.default.is_none())
+            .map(|(_, p, _)| p.name.clone())
+            .collect();
+
         out.push_str("  return (\n");
         write_jsx_node(
             &mut out,
@@ -4593,6 +4589,7 @@ pub fn emit_react_tsx_with_options(
             true,
             !comp.dynamic_css_vars.is_empty(),
             &meta.named_nodes,
+            &required_props,
             opts,
         );
         out.push_str("  );\n});\n\n");
@@ -4661,6 +4658,7 @@ pub fn emit_react_dts(output: &HtmlCssOutput) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_jsx_node(
     out: &mut String,
     node: &HtmlNode,
@@ -4668,6 +4666,7 @@ fn write_jsx_node(
     is_root: bool,
     has_dynamic_vars: bool,
     named_nodes: &BTreeMap<String, NamedTargetKind>,
+    required_props: &BTreeSet<String>,
     opts: &ReactCodegenOptions,
 ) {
     let pad = "  ".repeat(indent_lvl);
@@ -4720,7 +4719,7 @@ fn write_jsx_node(
                         continue;
                     }
                     out.push_str(&format!(" {slot_name}={{<>"));
-                    write_jsx_children(out, slot_nodes, 0, named_nodes, opts);
+                    write_jsx_children(out, slot_nodes, 0, named_nodes, required_props, opts);
                     out.push_str("</>}");
                 }
                 if let Some(inst_name) = call
@@ -4735,7 +4734,14 @@ fn write_jsx_node(
                 if let Some(default_children) = call.slots.get("children") {
                     if !default_children.is_empty() {
                         out.push_str(">\n");
-                        write_jsx_children(out, default_children, indent_lvl + 1, named_nodes, opts);
+                        write_jsx_children(
+                            out,
+                            default_children,
+                            indent_lvl + 1,
+                            named_nodes,
+                            required_props,
+                            opts,
+                        );
                         out.push_str(&format!("{pad}</{tag_ref}>\n"));
                         return;
                     }
@@ -4796,7 +4802,7 @@ fn write_jsx_node(
                 out.push_str(" />\n");
             } else {
                 out.push_str(">\n");
-                write_jsx_children(out, children, indent_lvl + 1, named_nodes, opts);
+                write_jsx_children(out, children, indent_lvl + 1, named_nodes, required_props, opts);
                 out.push_str(&format!("{pad}</{jsx_tag}>\n"));
             }
         }
@@ -4807,10 +4813,14 @@ fn write_jsx_node(
             ..
         } => {
             let content = if let Some(pname) = prop_name {
-                format!(
-                    "{{props.{pname} ?? {}}}",
-                    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
-                )
+                if required_props.contains(pname) {
+                    format!("{{props.{pname}}}")
+                } else {
+                    format!(
+                        "{{props.{pname} ?? {}}}",
+                        serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+                    )
+                }
             } else {
                 escape_html(value)
             };
@@ -4930,6 +4940,7 @@ fn write_jsx_children(
     children: &[HtmlNode],
     indent_lvl: usize,
     named_nodes: &BTreeMap<String, NamedTargetKind>,
+    required_props: &BTreeSet<String>,
     opts: &ReactCodegenOptions,
 ) {
     let pad = "  ".repeat(indent_lvl);
@@ -4955,7 +4966,7 @@ fn write_jsx_children(
                 } else {
                     out.push_str(&format!("{pad}{{props.{name} ?? (\n"));
                     out.push_str(&format!("{pad}  <>\n"));
-                    write_jsx_children(out, inner, indent_lvl + 2, named_nodes, opts);
+                    write_jsx_children(out, inner, indent_lvl + 2, named_nodes, required_props, opts);
                     out.push_str(&format!("{pad}  </>\n"));
                     out.push_str(&format!("{pad})}}\n"));
                 }
@@ -4965,7 +4976,16 @@ fn write_jsx_children(
                 i += 1;
             }
             other => {
-                write_jsx_node(out, other, indent_lvl, false, false, named_nodes, opts);
+                write_jsx_node(
+                    out,
+                    other,
+                    indent_lvl,
+                    false,
+                    false,
+                    named_nodes,
+                    required_props,
+                    opts,
+                );
                 i += 1;
             }
         }
