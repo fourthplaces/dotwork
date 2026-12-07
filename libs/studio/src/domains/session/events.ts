@@ -3,6 +3,7 @@ import type {
   PcEntryInfo,
   PcLayerTree,
   PcProjectIndex,
+  PcRefactorSuggestion,
   StagingSet,
 } from '../../session/types.ts';
 import type { SessionAgentStepItem, SessionFilmstripFrame } from './state.ts';
@@ -25,4 +26,6 @@ export type SessionDomainEvent =
   | { type: 'ui/gesturePathCleared' }
   | { type: 'ui/filmstripCaptureStarted' }
   | { type: 'session/filmstripCaptured'; frames: SessionFilmstripFrame[] }
-  | { type: 'ui/filmstripCleared' };
+  | { type: 'ui/filmstripCleared' }
+  | { type: 'session/refactorSuggestionsReceived'; suggestions: PcRefactorSuggestion[] }
+  | { type: 'ui/refactorSuggestionDismissed'; suggestionId: string };

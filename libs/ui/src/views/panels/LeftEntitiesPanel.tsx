@@ -25,6 +25,8 @@ import {
 import { ComponentPreviewTile } from './ComponentPreviewTile.tsx';
 import {
   LeftFilesNavigator,
+  type LeftFileDeletePolicy,
+  type LeftFileRefactorPreview,
   type LeftPcPageEntry,
   type LeftPcSearchSymbol,
 } from './LeftFilesNavigator.tsx';
@@ -107,6 +109,7 @@ export type LeftLayerTreeActions = {
   onConvertToComponent?: (nodeId: string, name: string) => void;
   onDetachInstance?: (instanceId: string) => void;
   onConvertToSlot?: (nodeId: string, name: string) => void;
+  onUnwrapSlot?: (slotId: string) => void;
   onAddSlot?: (parentId: string, name: string) => void;
   onInsertIntoSlot?: (
     instanceId: string,
@@ -126,6 +129,7 @@ export type LeftLayerTreeActions = {
     position: 'before' | 'inside' | 'after',
   ) => void;
   onRenameLayerNode?: (nodeId: string, name: string) => void;
+  onDuplicateLayerNode?: (nodeId: string) => void;
   onDeleteLayerNode?: (nodeId: string) => void;
   onGoToMainComponent?: (
     componentSourceId: string,
@@ -171,6 +175,10 @@ export type LeftEntitiesPanelProps = {
   focusFilesSearchNonce?: number;
   onSelectPcPage?: (path: string, focusComponent?: string) => void;
   onCreatePcPage?: (relPath: string) => void;
+  onPreviewRenamePcPage?: (fromFile: string, toFile: string) => Promise<LeftFileRefactorPreview | null>;
+  onRenamePcPage?: (fromFile: string, toFile: string) => void | Promise<void>;
+  onPreviewDeletePcPage?: (file: string) => Promise<LeftFileRefactorPreview | null>;
+  onDeletePcPage?: (file: string, policy: LeftFileDeletePolicy) => void | Promise<void>;
   canvases?: BoardCanvasItem[];
   activeCanvasId?: string | null;
   onAddCanvas?: () => void;
@@ -1129,6 +1137,10 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           focusSearchNonce={props.focusFilesSearchNonce}
           onSelectFile={props.onSelectPcPage}
           onCreateFile={props.onCreatePcPage}
+          onPreviewRenameFile={props.onPreviewRenamePcPage}
+          onRenameFile={props.onRenamePcPage}
+          onPreviewDeleteFile={props.onPreviewDeletePcPage}
+          onDeleteFile={props.onDeletePcPage}
         />
       ) : null}
 
@@ -2310,6 +2322,24 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
               </MenuRow>
             ) : null}
 
+            {contextMenu.layer.kind === 'slot' &&
+            contextMenu.layer.sourceId &&
+            actions.onUnwrapSlot ? (
+              <MenuRow
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-unwrap-slot',
+                  onClick: () => {
+                    actions.onUnwrapSlot!(contextMenu.layer.sourceId!);
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+                icon={<LayerKindIcon kind="slot" />}
+              >
+                Unwrap Slot
+              </MenuRow>
+            ) : null}
+
             {contextMenu.layer.kind === 'instance' &&
             contextMenu.layer.componentSourceId ? (
               <MenuRow
@@ -2399,6 +2429,25 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
             contextMenu.layer.kind !== 'insert' &&
             (actions.onRenameLayerNode || contextMenu.layer.deletable) ? (
               <MenuDivider />
+            ) : null}
+
+            {contextMenu.layer.sourceId &&
+            contextMenu.layer.kind !== 'insert' &&
+            !contextMenu.layer.isFallbackPreview &&
+            actions.onDuplicateLayerNode ? (
+              <MenuRow
+                root={{
+                  role: 'menuitem',
+                  'data-testid': 'ctx-duplicate',
+                  onClick: () => {
+                    actions.onDuplicateLayerNode!(contextMenu.layer.sourceId!);
+                    dispatch({ type: 'closeMenu' });
+                  },
+                }}
+                meta={<BadgePill>⌘D</BadgePill>}
+              >
+                Duplicate
+              </MenuRow>
             ) : null}
 
             {contextMenu.layer.sourceId &&

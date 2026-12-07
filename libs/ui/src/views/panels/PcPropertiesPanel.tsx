@@ -87,6 +87,8 @@ export type PcPropertiesPanelProps = {
   onSetFrameBounds?: (nodeId: string, bounds: PcInspectorFrameBounds) => void;
   onSetStyleDecl?: (nodeId: string, property: string, rawValue: string) => void;
   onRemoveStyleDecl?: (nodeId: string, property: string) => void;
+  onSetPseudoStyleDecl?: (nodeId: string, pseudo: string, property: string, rawValue: string) => void;
+  onRemovePseudoStyleDecl?: (nodeId: string, pseudo: string, property: string) => void;
   onSetAttr?: (nodeId: string, attrName: string, rawValue: string) => void;
   onRemoveAttr?: (nodeId: string, attrName: string) => void;
   onSetTextValue?: (nodeId: string, nextText: string) => void;
@@ -162,9 +164,12 @@ type PcPropsUiState = {
   forNodeId: string | null;
   expandedDecl: string | null;
   collapsedSections: Record<string, boolean>;
-  adding: 'style' | 'attr' | null;
+  adding: 'style' | 'pseudo' | 'attr' | null;
   newPropName: string;
   newPropVal: string;
+  newPseudoSelector: string;
+  newPseudoProp: string;
+  newPseudoVal: string;
   newAttrName: string;
   newAttrVal: string;
 };
@@ -172,11 +177,15 @@ type PcPropsUiState = {
 type PcPropsUiAction =
   | { type: 'toggleSection'; key: string }
   | { type: 'toggleDecl'; nodeId: string | null; property: string }
-  | { type: 'toggleAdd'; nodeId: string | null; kind: 'style' | 'attr' }
+  | { type: 'toggleAdd'; nodeId: string | null; kind: 'style' | 'pseudo' | 'attr' }
   | { type: 'closeAdd' }
   | { type: 'setNewPropName'; value: string }
   | { type: 'setNewPropVal'; value: string }
   | { type: 'resetNewStyle' }
+  | { type: 'setNewPseudoSelector'; value: string }
+  | { type: 'setNewPseudoProp'; value: string }
+  | { type: 'setNewPseudoVal'; value: string }
+  | { type: 'resetNewPseudo' }
   | { type: 'setNewAttrName'; value: string }
   | { type: 'setNewAttrVal'; value: string }
   | { type: 'resetNewAttr' };
@@ -188,9 +197,23 @@ const INITIAL_PC_PROPS_UI: PcPropsUiState = {
   adding: null,
   newPropName: '',
   newPropVal: '',
+  newPseudoSelector: ':hover',
+  newPseudoProp: '',
+  newPseudoVal: '',
   newAttrName: '',
   newAttrVal: '',
 };
+
+const COMMON_PSEUDO_SELECTORS = [
+  ':hover',
+  ':focus-visible',
+  ':focus',
+  ':active',
+  ':disabled',
+  '::placeholder',
+  '::before',
+  '::after',
+] as const;
 
 function pcPropsUiReducer(state: PcPropsUiState, action: PcPropsUiAction): PcPropsUiState {
   switch (action.type) {
@@ -214,7 +237,8 @@ function pcPropsUiReducer(state: PcPropsUiState, action: PcPropsUiAction): PcPro
     case 'toggleAdd': {
       const sameNode = state.forNodeId === action.nodeId;
       const curAdding = sameNode ? state.adding : null;
-      const sectionKey = action.kind === 'style' ? 'style' : 'attrs';
+      const sectionKey =
+        action.kind === 'style' ? 'style' : action.kind === 'pseudo' ? 'pseudoStyles' : 'attrs';
       return {
         ...state,
         forNodeId: action.nodeId,
@@ -230,6 +254,14 @@ function pcPropsUiReducer(state: PcPropsUiState, action: PcPropsUiAction): PcPro
       return { ...state, newPropVal: action.value };
     case 'resetNewStyle':
       return { ...state, adding: null, newPropName: '', newPropVal: '' };
+    case 'setNewPseudoSelector':
+      return { ...state, newPseudoSelector: action.value };
+    case 'setNewPseudoProp':
+      return { ...state, newPseudoProp: action.value };
+    case 'setNewPseudoVal':
+      return { ...state, newPseudoVal: action.value };
+    case 'resetNewPseudo':
+      return { ...state, adding: null, newPseudoProp: '', newPseudoVal: '' };
     case 'setNewAttrName':
       return { ...state, newAttrName: action.value };
     case 'setNewAttrVal':
@@ -261,6 +293,8 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     onSetFrameBounds: rawOnSetFrameBounds,
     onSetStyleDecl: rawOnSetStyleDecl,
     onRemoveStyleDecl: rawOnRemoveStyleDecl,
+    onSetPseudoStyleDecl: rawOnSetPseudoStyleDecl,
+    onRemovePseudoStyleDecl: rawOnRemovePseudoStyleDecl,
     onSetAttr: rawOnSetAttr,
     onRemoveAttr: rawOnRemoveAttr,
     onSetTextValue: rawOnSetTextValue,
@@ -274,6 +308,8 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   const onSetFrameBounds = isReadOnly ? undefined : rawOnSetFrameBounds;
   const onSetStyleDecl = isReadOnly ? undefined : rawOnSetStyleDecl;
   const onRemoveStyleDecl = isReadOnly ? undefined : rawOnRemoveStyleDecl;
+  const onSetPseudoStyleDecl = isReadOnly ? undefined : rawOnSetPseudoStyleDecl;
+  const onRemovePseudoStyleDecl = isReadOnly ? undefined : rawOnRemovePseudoStyleDecl;
   const onSetAttr = isReadOnly ? undefined : rawOnSetAttr;
   const onRemoveAttr = isReadOnly ? undefined : rawOnRemoveAttr;
   const onSetTextValue = isReadOnly ? undefined : rawOnSetTextValue;
@@ -282,6 +318,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
   const sameNode = ui.forNodeId === nodeId;
   const expandedDecl = sameNode ? ui.expandedDecl : null;
   const addingStyle = sameNode && ui.adding === 'style';
+  const addingPseudo = sameNode && ui.adding === 'pseudo';
   const addingAttr = sameNode && ui.adding === 'attr';
   const collapsedSections = ui.collapsedSections;
   const toggleSection = (key: string) => dispatch({ type: 'toggleSection', key });
@@ -297,6 +334,17 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     if (p && v) {
       onSetStyleDecl(nodeId, p, v);
       dispatch({ type: 'resetNewStyle' });
+    }
+  };
+
+  const commitNewPseudo = () => {
+    if (!nodeId || !onSetPseudoStyleDecl) return;
+    const sel = ui.newPseudoSelector.trim();
+    const p = ui.newPseudoProp.trim();
+    const v = ui.newPseudoVal.trim();
+    if (sel && p && v) {
+      onSetPseudoStyleDecl(nodeId, sel, p, v);
+      dispatch({ type: 'resetNewPseudo' });
     }
   };
 
@@ -653,14 +701,31 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
       ) : null}
 
       {/* Pseudo-element & Pseudo-class Styles (:hover, ::placeholder, :focus-visible, etc.) */}
-      {pseudoStyles.length > 0 ? (
+      {pseudoStyles.length > 0 || (nodeId && onSetPseudoStyleDecl) ? (
         <SidebarSectionPanel
           collapsed={Boolean(collapsedSections.pseudoStyles)}
           toggleBtn={{ onClick: () => toggleSection('pseudoStyles') }}
           chevron={<IconChevron open={!collapsedSections.pseudoStyles} />}
           title="Pseudo States"
-          count={<BadgePill>{pseudoStyles.length}</BadgePill>}
+          count={pseudoStyles.length > 0 ? <BadgePill>{pseudoStyles.length}</BadgePill> : null}
           body={{ style: { gap: '8px', padding: '4px 10px 10px' } }}
+          actions={
+            nodeId && onSetPseudoStyleDecl ? (
+              <RowIconAction
+                root={{
+                  title: 'Add pseudo-state style',
+                  'aria-label': 'Add pseudo-state style',
+                  'data-testid': 'pc-pseudo-add-btn',
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    dispatch({ type: 'toggleAdd', nodeId, kind: 'pseudo' });
+                  },
+                }}
+              >
+                <IconPlus />
+              </RowIconAction>
+            ) : null
+          }
         >
           {pseudoStyles.map((group) => (
             <div
@@ -675,7 +740,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
               {group.styles.map((st) => (
                 <div
                   key={`${group.pseudo}:${st.property}`}
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 6 }}
                 >
                   <DeclProvenancePill
                     origin={st.originKind}
@@ -683,22 +748,110 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
                   >
                     {st.property}
                   </DeclProvenancePill>
-                  <span
-                    style={{
-                      fontSize: 11,
-                      fontFamily: 'ui-monospace, SFMono-Regular, monospace',
-                      opacity: 0.85,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {st.displayValue}
-                  </span>
+                  {nodeId && onSetPseudoStyleDecl ? (
+                    <InlineValueInput
+                      value={st.displayValue}
+                      listId={tokenSuggestions.length > 0 ? tokenListId : undefined}
+                      testId={`pc-pseudo-val-${group.pseudo}-${st.property}`}
+                      onCommit={(val) => onSetPseudoStyleDecl(nodeId, group.pseudo, st.property, val)}
+                    />
+                  ) : (
+                    <span
+                      style={{
+                        flex: 1,
+                        textAlign: 'right',
+                        fontSize: 11,
+                        fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+                        opacity: 0.85,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {st.displayValue}
+                    </span>
+                  )}
+                  {nodeId && st.removable && onRemovePseudoStyleDecl ? (
+                    <RowIconAction
+                      tone="danger"
+                      root={{
+                        title: `Remove ${group.pseudo} ${st.property}`,
+                        'data-testid': `pc-pseudo-del-${group.pseudo}-${st.property}`,
+                        onClick: () => onRemovePseudoStyleDecl(nodeId, group.pseudo, st.property),
+                      }}
+                    >
+                      ×
+                    </RowIconAction>
+                  ) : null}
                 </div>
               ))}
             </div>
           ))}
+
+          {addingPseudo && nodeId && onSetPseudoStyleDecl ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitNewPseudo();
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 2 }}
+            >
+              <select
+                value={ui.newPseudoSelector}
+                data-testid="pc-pseudo-new-selector"
+                style={INPUT_STYLE}
+                onChange={(e) => dispatch({ type: 'setNewPseudoSelector', value: e.target.value })}
+              >
+                {COMMON_PSEUDO_SELECTORS.map((sel) => (
+                  <option key={sel} value={sel}>
+                    {sel}
+                  </option>
+                ))}
+              </select>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="property"
+                  value={ui.newPseudoProp}
+                  data-testid="pc-pseudo-new-prop"
+                  style={{ ...INPUT_STYLE, maxWidth: 92 }}
+                  onChange={(e) => dispatch({ type: 'setNewPseudoProp', value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
+                  }}
+                />
+                <input
+                  type="text"
+                  list={tokenSuggestions.length > 0 ? tokenListId : undefined}
+                  placeholder="value"
+                  value={ui.newPseudoVal}
+                  data-testid="pc-pseudo-new-val"
+                  style={INPUT_STYLE}
+                  onChange={(e) => dispatch({ type: 'setNewPseudoVal', value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') dispatch({ type: 'closeAdd' });
+                  }}
+                />
+                <button
+                  type="submit"
+                  data-testid="pc-pseudo-new-submit"
+                  style={{
+                    height: 24,
+                    padding: '0 7px',
+                    borderRadius: 6,
+                    border: '1px solid var(--dw-border, rgba(255,255,255,0.14))',
+                    background: 'transparent',
+                    color: 'inherit',
+                    fontSize: 10.5,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Add
+                </button>
+              </div>
+            </form>
+          ) : null}
         </SidebarSectionPanel>
       ) : null}
 

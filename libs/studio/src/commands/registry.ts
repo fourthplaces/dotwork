@@ -31,6 +31,7 @@ export type StudioCommandContext = {
   focusFilesSearch?: () => void;
   centerSelectedInCanvas?: () => boolean | void;
   deleteSelectedPcNode?: () => boolean | void;
+  duplicateSelectedPcNode?: () => boolean | void;
 };
 
 export type StudioCommandDescriptor = {
@@ -349,6 +350,18 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
         if (deleteSelectedPcNode?.() === true) return true;
         dispatch({ type: 'ui/entityDeleted', entityId: state.selection.entityId });
         return true;
+      },
+    },
+    {
+      id: 'edit.duplicate_selected',
+      label: 'Duplicate Selected Layer',
+      category: 'Edit',
+      shortcut: 'Mod+D',
+      when: 'selection.entity',
+      whenLabel: 'Layer selected',
+      run: ({ state, duplicateSelectedPcNode }) => {
+        if (!state.selection.entityId) return false;
+        return duplicateSelectedPcNode?.() === true;
       },
     },
 

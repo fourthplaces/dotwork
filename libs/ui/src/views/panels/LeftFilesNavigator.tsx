@@ -1,11 +1,27 @@
 import { useEffect, useMemo, useReducer, useRef } from 'react';
-import { IconChevron, IconPlus } from '../../primitives/Icons.tsx';
+import { IconChevron, IconPlus, IconTrash } from '../../primitives/Icons.tsx';
 import {
   FileNavRow,
   FileNavSearch,
   RowIconAction,
 } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
 import { BadgePill, SidebarSectionPanel } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
+import {
+  InspectorNoticeActionBtn,
+  InspectorNoticeCard,
+} from '../../studio-ui.dotproj/pc/right-panel.pc.tsx';
+
+export type LeftFileDeletePolicy =
+  | 'refuseIfUsed'
+  | 'detachAndInline'
+  | 'leaveBrokenRef'
+  | 'cascadeDelete';
+
+export type LeftFileRefactorPreview = {
+  impactCount: number;
+  affectedFiles: number;
+  error?: string;
+};
 
 export type LeftPcPageEntry = {
   id: string;
@@ -30,6 +46,10 @@ export type LeftFilesNavigatorProps = {
   focusSearchNonce?: number;
   onSelectFile: (path: string, focusComponent?: string) => void;
   onCreateFile?: (relPath: string) => void;
+  onPreviewRenameFile?: (fromFile: string, toFile: string) => Promise<LeftFileRefactorPreview | null>;
+  onRenameFile?: (fromFile: string, toFile: string) => void | Promise<void>;
+  onPreviewDeleteFile?: (file: string) => Promise<LeftFileRefactorPreview | null>;
+  onDeleteFile?: (file: string, policy: LeftFileDeletePolicy) => void | Promise<void>;
 };
 
 type FolderTreeNode = {
@@ -151,6 +171,23 @@ function shortTargetTag(target: string, showTargetBadge: boolean): string | null
   return parts[parts.length - 1] || target;
 }
 
+type PendingFileRefactor =
+  | {
+      kind: 'rename';
+      fromFile: string;
+      toFile: string;
+      impactCount: number;
+      affectedFiles: number;
+      error?: string;
+    }
+  | {
+      kind: 'delete';
+      file: string;
+      impactCount: number;
+      affectedFiles: number;
+      error?: string;
+    };
+
 type FilesNavUiState = {
   collapsed: boolean;
   query: string;
@@ -158,6 +195,10 @@ type FilesNavUiState = {
   collapsedFolders: Record<string, boolean>;
   creating: boolean;
   newFileName: string;
+  renamingFile: string | null;
+  renameDraft: string;
+  pendingRefactor: PendingFileRefactor | null;
+  busy: boolean;
 };
 
 type FilesNavUiAction =
@@ -170,7 +211,12 @@ type FilesNavUiAction =
   | { type: 'toggleFolder'; path: string }
   | { type: 'toggleCreating' }
   | { type: 'setNewFileName'; value: string }
-  | { type: 'closeCreating'; expand?: boolean };
+  | { type: 'closeCreating'; expand?: boolean }
+  | { type: 'startRename'; file: string }
+  | { type: 'setRenameDraft'; value: string }
+  | { type: 'cancelRename' }
+  | { type: 'setBusy'; busy: boolean }
+  | { type: 'setPendingRefactor'; pending: PendingFileRefactor | null };
 
 const INITIAL_FILES_NAV_UI: FilesNavUiState = {
   collapsed: false,
@@ -179,6 +225,10 @@ const INITIAL_FILES_NAV_UI: FilesNavUiState = {
   collapsedFolders: {},
   creating: false,
   newFileName: '',
+  renamingFile: null,
+  renameDraft: '',
+  pendingRefactor: null,
+  busy: false,
 };
 
 function filesNavUiReducer(state: FilesNavUiState, action: FilesNavUiAction): FilesNavUiState {
@@ -209,7 +259,14 @@ function filesNavUiReducer(state: FilesNavUiState, action: FilesNavUiAction): Fi
         },
       };
     case 'toggleCreating':
-      return { ...state, collapsed: false, creating: !state.creating, newFileName: '' };
+      return {
+        ...state,
+        collapsed: false,
+        creating: !state.creating,
+        newFileName: '',
+        renamingFile: null,
+        pendingRefactor: null,
+      };
     case 'setNewFileName':
       return { ...state, newFileName: action.value };
     case 'closeCreating':
@@ -219,11 +276,44 @@ function filesNavUiReducer(state: FilesNavUiState, action: FilesNavUiAction): Fi
         newFileName: '',
         collapsed: action.expand ? false : state.collapsed,
       };
+    case 'startRename':
+      return {
+        ...state,
+        creating: false,
+        renamingFile: action.file,
+        renameDraft: action.file,
+        pendingRefactor: null,
+      };
+    case 'setRenameDraft':
+      return { ...state, renameDraft: action.value };
+    case 'cancelRename':
+      return { ...state, renamingFile: null, renameDraft: '', busy: false };
+    case 'setBusy':
+      return { ...state, busy: action.busy };
+    case 'setPendingRefactor':
+      return {
+        ...state,
+        renamingFile: null,
+        renameDraft: '',
+        busy: false,
+        pendingRefactor: action.pending,
+      };
   }
 }
 
 export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
-  const { entries, activePath, symbols = [], focusSearchNonce = 0, onSelectFile, onCreateFile } = props;
+  const {
+    entries,
+    activePath,
+    symbols = [],
+    focusSearchNonce = 0,
+    onSelectFile,
+    onCreateFile,
+    onPreviewRenameFile,
+    onRenameFile,
+    onPreviewDeleteFile,
+    onDeleteFile,
+  } = props;
   const [ui, dispatch] = useReducer(filesNavUiReducer, INITIAL_FILES_NAV_UI);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -290,6 +380,62 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
     dispatch({ type: 'closeCreating', expand: true });
   };
 
+  const handleSubmitRenameFile = async (fromFile: string) => {
+    const raw = ui.renameDraft.trim().replace(/^\/+/, '').replace(/^pc\//, '');
+    if (!raw || !onRenameFile) {
+      dispatch({ type: 'cancelRename' });
+      return;
+    }
+    const toFile = raw.endsWith('.pc') ? raw : `${raw}.pc`;
+    if (toFile === fromFile) {
+      dispatch({ type: 'cancelRename' });
+      return;
+    }
+    if (onPreviewRenameFile) {
+      dispatch({ type: 'setBusy', busy: true });
+      const preview = await onPreviewRenameFile(fromFile, toFile);
+      if (preview && (preview.impactCount > 0 || preview.affectedFiles > 1 || preview.error)) {
+        dispatch({
+          type: 'setPendingRefactor',
+          pending: {
+            kind: 'rename',
+            fromFile,
+            toFile,
+            impactCount: preview.impactCount,
+            affectedFiles: preview.affectedFiles,
+            error: preview.error,
+          },
+        });
+        return;
+      }
+    }
+    dispatch({ type: 'cancelRename' });
+    await onRenameFile(fromFile, toFile);
+  };
+
+  const handleRequestDeleteFile = async (file: string) => {
+    if (!onDeleteFile) return;
+    if (onPreviewDeleteFile) {
+      dispatch({ type: 'setBusy', busy: true });
+      const preview = await onPreviewDeleteFile(file);
+      if (preview && (preview.impactCount > 0 || preview.error)) {
+        dispatch({
+          type: 'setPendingRefactor',
+          pending: {
+            kind: 'delete',
+            file,
+            impactCount: preview.impactCount,
+            affectedFiles: preview.affectedFiles,
+            error: preview.error,
+          },
+        });
+        return;
+      }
+      dispatch({ type: 'setBusy', busy: false });
+    }
+    await onDeleteFile(file, 'refuseIfUsed');
+  };
+
   const renderTreeNodes = (nodes: Array<FolderTreeNode | FileTreeNode>, depth: number) =>
     nodes.map((node) => {
       if (node.kind === 'folder') {
@@ -317,6 +463,34 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
 
       const isActive = node.entry.path === activeEntry?.path;
       const targetTag = shortTargetTag(node.entry.target, hasMultipleTargets);
+      const isRenaming = ui.renamingFile === node.entry.path;
+      if (isRenaming) {
+        return (
+          <form
+            key={`rename:${node.entry.path}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSubmitRenameFile(node.entry.path);
+            }}
+            style={{ display: 'flex', gap: 4, padding: '2px 2px 2px 14px' }}
+          >
+            <FileNavSearch
+              root={{
+                autoFocus: true,
+                value: ui.renameDraft,
+                'data-testid': `pc-page-rename-input-${node.entry.path}`,
+                onChange: (e) => dispatch({ type: 'setRenameDraft', value: e.target.value }),
+                onKeyDown: (e) => {
+                  if (e.key === 'Escape') dispatch({ type: 'cancelRename' });
+                },
+                onBlur: () => {
+                  if (!ui.busy) dispatch({ type: 'cancelRename' });
+                },
+              }}
+            />
+          </form>
+        );
+      }
       return (
         <FileNavRow
           key={`file:${node.entry.path}`}
@@ -328,11 +502,39 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
             tabIndex: 0,
             'aria-current': isActive ? 'page' : undefined,
             'data-testid': `pc-page-${node.entry.path}`,
-            title: node.entry.path,
+            title: onRenameFile
+              ? `${node.entry.path} (double-click to rename)`
+              : node.entry.path,
             onClick: () => onSelectFile(node.entry.path),
+            onDoubleClick: onRenameFile
+              ? (e) => {
+                  e.stopPropagation();
+                  dispatch({ type: 'startRename', file: node.entry.path });
+                }
+              : undefined,
           }}
           icon={<NodeGlyph kind={node.entry.target === 'any' ? 'token' : 'file'} />}
-          meta={targetTag ? <BadgePill>{targetTag}</BadgePill> : null}
+          meta={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              {targetTag ? <BadgePill>{targetTag}</BadgePill> : null}
+              {onDeleteFile && entries.length > 1 ? (
+                <RowIconAction
+                  tone="danger"
+                  root={{
+                    title: `Delete ${node.entry.path}`,
+                    'aria-label': `Delete ${node.entry.path}`,
+                    'data-testid': `pc-page-delete-${node.entry.path}`,
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      void handleRequestDeleteFile(node.entry.path);
+                    },
+                  }}
+                >
+                  <IconTrash />
+                </RowIconAction>
+              ) : null}
+            </span>
+          }
         >
           {node.name}
         </FileNavRow>
@@ -437,6 +639,128 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
             }}
           />
         </form>
+      ) : null}
+
+      {ui.pendingRefactor ? (
+        <InspectorNoticeCard
+          tone={ui.pendingRefactor.error ? 'error' : 'warning'}
+          root={{ 'data-testid': 'files-nav-refactor-confirm', style: { margin: '2px 2px 6px' } }}
+          title={
+            ui.pendingRefactor.kind === 'rename'
+              ? `Rename → ${ui.pendingRefactor.toFile}`
+              : `Delete ${ui.pendingRefactor.file}`
+          }
+          badge={
+            ui.pendingRefactor.impactCount > 0 ? (
+              <BadgePill>{ui.pendingRefactor.impactCount} ref{ui.pendingRefactor.impactCount === 1 ? '' : 's'}</BadgePill>
+            ) : null
+          }
+          body={
+            ui.pendingRefactor.error ? (
+              <div>{ui.pendingRefactor.error}</div>
+            ) : ui.pendingRefactor.kind === 'rename' ? (
+              <div>
+                Updates {ui.pendingRefactor.impactCount} reference
+                {ui.pendingRefactor.impactCount === 1 ? '' : 's'} across{' '}
+                {Math.max(1, ui.pendingRefactor.affectedFiles)} file
+                {ui.pendingRefactor.affectedFiles === 1 ? '' : 's'} atomically.
+              </div>
+            ) : (
+              <div>
+                Used by {ui.pendingRefactor.impactCount} reference
+                {ui.pendingRefactor.impactCount === 1 ? '' : 's'}. Choose how to handle callers:
+              </div>
+            )
+          }
+          action={
+            ui.pendingRefactor.kind === 'rename' ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {!ui.pendingRefactor.error && onRenameFile ? (
+                  <InspectorNoticeActionBtn
+                    primary
+                    root={{
+                      'data-testid': 'files-nav-refactor-confirm-btn',
+                      onClick: () => {
+                        const { fromFile, toFile } = ui.pendingRefactor as Extract<
+                          PendingFileRefactor,
+                          { kind: 'rename' }
+                        >;
+                        dispatch({ type: 'setPendingRefactor', pending: null });
+                        void onRenameFile(fromFile, toFile);
+                      },
+                    }}
+                  >
+                    Rename & Update
+                  </InspectorNoticeActionBtn>
+                ) : null}
+                <InspectorNoticeActionBtn
+                  root={{
+                    onClick: () => dispatch({ type: 'setPendingRefactor', pending: null }),
+                  }}
+                >
+                  Cancel
+                </InspectorNoticeActionBtn>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {onDeleteFile ? (
+                  <>
+                    <InspectorNoticeActionBtn
+                      primary
+                      root={{
+                        'data-testid': 'files-nav-delete-detach-btn',
+                        onClick: () => {
+                          const target = (
+                            ui.pendingRefactor as Extract<PendingFileRefactor, { kind: 'delete' }>
+                          ).file;
+                          dispatch({ type: 'setPendingRefactor', pending: null });
+                          void onDeleteFile(target, 'detachAndInline');
+                        },
+                      }}
+                    >
+                      Detach & Inline
+                    </InspectorNoticeActionBtn>
+                    <InspectorNoticeActionBtn
+                      root={{
+                        'data-testid': 'files-nav-delete-broken-btn',
+                        onClick: () => {
+                          const target = (
+                            ui.pendingRefactor as Extract<PendingFileRefactor, { kind: 'delete' }>
+                          ).file;
+                          dispatch({ type: 'setPendingRefactor', pending: null });
+                          void onDeleteFile(target, 'leaveBrokenRef');
+                        },
+                      }}
+                    >
+                      Leave Ref
+                    </InspectorNoticeActionBtn>
+                    <InspectorNoticeActionBtn
+                      root={{
+                        'data-testid': 'files-nav-delete-cascade-btn',
+                        onClick: () => {
+                          const target = (
+                            ui.pendingRefactor as Extract<PendingFileRefactor, { kind: 'delete' }>
+                          ).file;
+                          dispatch({ type: 'setPendingRefactor', pending: null });
+                          void onDeleteFile(target, 'cascadeDelete');
+                        },
+                      }}
+                    >
+                      Cascade
+                    </InspectorNoticeActionBtn>
+                  </>
+                ) : null}
+                <InspectorNoticeActionBtn
+                  root={{
+                    onClick: () => dispatch({ type: 'setPendingRefactor', pending: null }),
+                  }}
+                >
+                  Cancel
+                </InspectorNoticeActionBtn>
+              </div>
+            )
+          }
+        />
       ) : null}
 
       {ui.query.trim() ? (

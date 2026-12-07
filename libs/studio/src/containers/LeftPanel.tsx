@@ -7,6 +7,8 @@ import type {
 import {
   LeftEntitiesPanel,
   type LeftEngineOption,
+  type LeftFileDeletePolicy,
+  type LeftFileRefactorPreview,
   type LeftLayerTreeActions,
   type LeftPcPageEntry,
   type LeftPcSearchSymbol,
@@ -24,7 +26,7 @@ import {
   resolveComponentInsertPlan,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
-import type { PcMutationOp } from '../session/types.ts';
+import type { PcMutationOp, PcRefactorResult } from '../session/types.ts';
 
 function nextElementId(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
@@ -43,6 +45,10 @@ export function LeftPanel(
     onComponentDragEnd?: () => void;
     onSelectEngine?: (engineId: string) => void;
     onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
+    onPcRefactor?: (
+      op: Record<string, unknown>,
+      options?: { dryRun?: boolean },
+    ) => Promise<PcRefactorResult | null>;
     pcPages?: LeftPcPageEntry[];
     activePcPagePath?: string | null;
     pcSearchSymbols?: LeftPcSearchSymbol[];
@@ -203,6 +209,8 @@ export function LeftPanel(
               { op: 'convertToSlot', elementId: nodeId, name },
               `Convert to slot ${name}`,
             ),
+          onUnwrapSlot: (slotId) =>
+            mutate({ op: 'unwrapSlot', slotId }, 'Unwrap slot'),
           onAddSlot: (parentId, name) =>
             mutate({ op: 'addSlot', parentId, name }, `Add slot ${name}`),
           onInsertIntoSlot: (instanceId, slotName, componentName, componentFile) => {
@@ -301,8 +309,24 @@ export function LeftPanel(
               { op: 'moveNode', nodeId, targetId, position },
               `Move layer ${position}`,
             ),
-          onRenameLayerNode: (nodeId, name) =>
-            mutate({ op: 'renameNode', nodeId, name }, `Rename to ${name}`),
+          onRenameLayerNode: (nodeId, name) => {
+            const compNode = pcTree?.nodes.find(
+              (n) => n.kind === 'component' && (n.sourceId === nodeId || n.virtId === nodeId),
+            );
+            const activeFile = pcTree?.entry ?? effectiveActivePcPath;
+            if (compNode && activeFile && props.onPcRefactor && compNode.label !== name) {
+              void props.onPcRefactor({
+                op: 'renameComponent',
+                file: activeFile,
+                oldName: compNode.label,
+                newName: name,
+              });
+              return;
+            }
+            mutate({ op: 'renameNode', nodeId, name }, `Rename to ${name}`);
+          },
+          onDuplicateLayerNode: (nodeId) =>
+            mutate({ op: 'duplicateNode', nodeId }, 'Duplicate layer'),
           onDeleteLayerNode: (nodeId) =>
             mutate({ op: 'deleteNode', nodeId }, 'Delete layer'),
         }
@@ -333,6 +357,55 @@ export function LeftPanel(
       focusFilesSearchNonce={props.focusFilesSearchNonce}
       onSelectPcPage={props.onSelectPcPage}
       onCreatePcPage={props.onCreatePcPage}
+      onPreviewRenamePcPage={
+        props.onPcRefactor
+          ? async (fromFile, toFile): Promise<LeftFileRefactorPreview | null> => {
+              const res = await props.onPcRefactor!(
+                { op: 'renameFile', fromFile, toFile },
+                { dryRun: true },
+              );
+              if (!res) return null;
+              return {
+                impactCount: res.impact?.sites?.length ?? 0,
+                affectedFiles: res.changedFiles?.length ?? 0,
+                error: res.error,
+              };
+            }
+          : undefined
+      }
+      onRenamePcPage={
+        props.onPcRefactor
+          ? async (fromFile, toFile) => {
+              const res = await props.onPcRefactor!({ op: 'renameFile', fromFile, toFile });
+              if (res?.ok && effectiveActivePcPath === fromFile) {
+                props.onSelectPcPage?.(toFile);
+              }
+            }
+          : undefined
+      }
+      onPreviewDeletePcPage={
+        props.onPcRefactor
+          ? async (file): Promise<LeftFileRefactorPreview | null> => {
+              const res = await props.onPcRefactor!(
+                { op: 'deleteFile', file, policy: 'detachAndInline' },
+                { dryRun: true },
+              );
+              if (!res) return null;
+              return {
+                impactCount: res.impact?.sites?.length ?? 0,
+                affectedFiles: res.changedFiles?.length ?? 0,
+                error: res.error,
+              };
+            }
+          : undefined
+      }
+      onDeletePcPage={
+        props.onPcRefactor
+          ? async (file, policy: LeftFileDeletePolicy) => {
+              await props.onPcRefactor!({ op: 'deleteFile', file, policy });
+            }
+          : undefined
+      }
       canvases={canvases}
       activeCanvasId={activeCanvasId}
       onAddCanvas={() => send({ type: 'ui/canvasAdded' })}

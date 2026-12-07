@@ -114,6 +114,20 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       ss.previewRevision += 1;
       return;
     }
+    case 'session/refactorSuggestionsReceived': {
+      const byId = new Map(ss.refactorSuggestions.map((s) => [s.id, s]));
+      for (const s of event.suggestions) {
+        if (s?.id && s?.suggestedOp) {
+          byId.set(s.id, s);
+        }
+      }
+      ss.refactorSuggestions = [...byId.values()].slice(-6);
+      return;
+    }
+    case 'ui/refactorSuggestionDismissed': {
+      ss.refactorSuggestions = ss.refactorSuggestions.filter((s) => s.id !== event.suggestionId);
+      return;
+    }
     default:
       return;
   }

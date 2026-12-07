@@ -3,6 +3,7 @@ import type {
   PcEntryInfo,
   PcLayerTree,
   PcProjectIndex,
+  PcRefactorSuggestion,
   StagingSet,
 } from '../../session/types.ts';
 
@@ -33,6 +34,7 @@ export type SessionSliceState = {
   gesturePath: Array<[number, number]>;
   filmstripFrames: SessionFilmstripFrame[];
   filmstripLoading: boolean;
+  refactorSuggestions: PcRefactorSuggestion[];
 };
 
 export const initialSessionState: SessionSliceState = {
@@ -49,4 +51,5 @@ export const initialSessionState: SessionSliceState = {
   gesturePath: [],
   filmstripFrames: [],
   filmstripLoading: false,
+  refactorSuggestions: [],
 };

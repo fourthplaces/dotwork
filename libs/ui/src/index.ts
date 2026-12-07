@@ -48,10 +48,18 @@ export {
 
 export {
   LeftFilesNavigator,
+  type LeftFileDeletePolicy,
+  type LeftFileRefactorPreview,
   type LeftFilesNavigatorProps,
   type LeftPcPageEntry,
   type LeftPcSearchSymbol,
 } from './views/panels/LeftFilesNavigator.tsx';
+export {
+  InspectorNoticeCard,
+  InspectorNoticeActionBtn,
+  type InspectorNoticeCardProps,
+  type InspectorNoticeActionBtnProps,
+} from './studio-ui.dotproj/pc/right-panel.pc.tsx';
 export {
   LeftEntitiesPanel,
   type LeftAvailableComponent,

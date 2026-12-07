@@ -14,7 +14,7 @@ import type {
   StageHost,
 } from '@dotwork/stage-protocol';
 import type { MotionFeelPreset } from '../session/motionChoreography.ts';
-import type { PcMutationOp, PcProjectIndex } from '../session/types.ts';
+import type { PcMutationOp, PcProjectIndex, PcRefactorResult } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { workspaceCards } from '../domains/board/view.ts';
 import { LeftPanel } from './LeftPanel.tsx';
@@ -52,6 +52,10 @@ export function App(props: {
   onScrubFilmstripTime?: (timeSecs: number) => void;
   onApplyMotionPreset?: (preset: MotionFeelPreset) => void;
   onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
+  onPcRefactor?: (
+    op: Record<string, unknown>,
+    options?: { dryRun?: boolean },
+  ) => Promise<PcRefactorResult | null>;
   onOverridePcSlot?: (instanceId: string, slotName: string) => void;
   pcPages?: LeftPcPageEntry[];
   activePcPagePath?: string | null;
@@ -135,6 +139,7 @@ export function App(props: {
               onComponentDragEnd={props.onComponentDragEnd}
               onSelectEngine={props.onSelectEngine}
               onPcLayerMutate={props.onPcLayerMutate}
+              onPcRefactor={props.onPcRefactor}
               pcPages={props.pcPages}
               activePcPagePath={props.activePcPagePath}
               pcSearchSymbols={props.pcSearchSymbols}

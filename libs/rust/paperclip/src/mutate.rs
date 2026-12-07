@@ -249,6 +249,62 @@ pub enum MutationOp {
     EnsureImport { path: String, namespace: String },
     /// Remove an `import` matching `namespace` (exact inverse of a newly added `EnsureImport`).
     RemoveImport { path: String, namespace: String },
+    /// Set or insert a declaration inside a self-targeting pseudo style block (`style ":hover"`,
+    /// `style "::placeholder"`, etc.) on an element. Exact inverse is `SetElementPseudoStyleDecl`
+    /// (prior value) or `RemoveElementPseudoStyleDecl`.
+    SetElementPseudoStyleDecl {
+        #[serde(alias = "elementId")]
+        element_id: String,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        pseudo: String,
+        property: String,
+        value: Expr,
+    },
+    /// Remove a declaration from a self-targeting pseudo style block on an element.
+    RemoveElementPseudoStyleDecl {
+        #[serde(alias = "elementId")]
+        element_id: String,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        pseudo: String,
+        property: String,
+    },
+    /// Duplicate a Component, Element, Instance, Slot, Insert, or Text node right after itself
+    /// with freshly assigned unique IDs. Exact inverse is `DeleteNode` on the new duplicate ID.
+    DuplicateNode {
+        #[serde(alias = "nodeId")]
+        node_id: String,
+    },
+    /// Add a `prop <name>` declaration to a component. Exact inverse is `RemoveProp`.
+    AddProp {
+        component: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "propType")]
+        prop_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<Expr>,
+    },
+    /// Remove a `prop <name>` declaration from a component. Exact inverse is `AddProp`.
+    RemoveProp { component: String, name: String },
+    /// Add a boolean (`states` empty) or exclusive (`states` non-empty) `variant` to a component.
+    AddVariant {
+        component: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        states: Vec<String>,
+    },
+    /// Remove a `variant` (boolean name or exclusive group name) from a component.
+    RemoveVariant { component: String, name: String },
+    /// Add a new top-level `token` declaration. Exact inverse is `RemoveToken`.
+    AddToken {
+        name: String,
+        #[serde(default = "default_true", alias = "isPublic")]
+        is_public: bool,
+        value: Expr,
+    },
+    /// Remove a top-level `token` declaration. Exact inverse is `AddToken`.
+    RemoveToken { name: String },
 }
 
 fn default_true() -> bool {
@@ -463,6 +519,43 @@ impl MutationOp {
             MutationOp::EnsureImport { namespace, .. }
             | MutationOp::RemoveImport { namespace, .. } => {
                 vec!["import".to_string(), namespace.clone()]
+            }
+            MutationOp::SetElementPseudoStyleDecl {
+                element_id,
+                variant_combo,
+                pseudo,
+                property,
+                ..
+            }
+            | MutationOp::RemoveElementPseudoStyleDecl {
+                element_id,
+                variant_combo,
+                pseudo,
+                property,
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(element_id.split('/').map(str::to_string));
+                segs.push("pseudo".to_string());
+                segs.push(pseudo.clone());
+                segs.push(combo_key(variant_combo));
+                segs.push(property.clone());
+                segs
+            }
+            MutationOp::DuplicateNode { node_id } => {
+                vec!["duplicate".to_string(), node_id.clone()]
+            }
+            MutationOp::AddProp { component, name, .. }
+            | MutationOp::RemoveProp { component, name } => {
+                vec!["prop".to_string(), component.clone(), name.clone()]
+            }
+            MutationOp::AddVariant { component, name, .. }
+            | MutationOp::RemoveVariant { component, name } => {
+                vec!["variant".to_string(), component.clone(), name.clone()]
+            }
+            MutationOp::AddToken { name, .. } | MutationOp::RemoveToken { name } => {
+                let mut segs = vec!["token".to_string()];
+                segs.extend(name.split('.').map(str::to_string));
+                segs
             }
         }
     }
@@ -1308,6 +1401,272 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
             Some(MutationOp::EnsureImport {
                 path: removed.path,
                 namespace: removed.namespace,
+            })
+        }
+        MutationOp::SetElementPseudoStyleDecl {
+            element_id,
+            variant_combo,
+            pseudo,
+            property,
+            value,
+        } => {
+            let clean_pseudo = pseudo.trim().to_string();
+            if validate_style_pseudo(&clean_pseudo).is_err() {
+                return None;
+            }
+            let target_combos = combos_for(variant_combo);
+            let el = find_element_mut(doc, element_id)?;
+            if let Some(style) = el
+                .styles
+                .iter_mut()
+                .find(|s| s.variant_combos == target_combos && s.pseudo.as_deref() == Some(clean_pseudo.as_str()))
+            {
+                if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property) {
+                    let old = std::mem::replace(&mut decl.value, value.clone());
+                    return Some(MutationOp::SetElementPseudoStyleDecl {
+                        element_id: element_id.clone(),
+                        variant_combo: variant_combo.clone(),
+                        pseudo: clean_pseudo,
+                        property: property.clone(),
+                        value: old,
+                    });
+                }
+                style.declarations.push(Decl {
+                    id: format!("{}:decl:{property}", style.id),
+                    name: property.clone(),
+                    value: value.clone(),
+                    span: Span::default(),
+                });
+            } else {
+                el.styles.push(StyleBlock {
+                    id: format!("{}:pseudo:{}", el.id, el.styles.len()),
+                    is_public: false,
+                    name: None,
+                    variant_combos: target_combos,
+                    pseudo: Some(clean_pseudo.clone()),
+                    extends: Vec::new(),
+                    declarations: vec![Decl {
+                        id: format!("{}:decl:{property}", el.id),
+                        name: property.clone(),
+                        value: value.clone(),
+                        span: Span::default(),
+                    }],
+                    span: Span::default(),
+                });
+            }
+            Some(MutationOp::RemoveElementPseudoStyleDecl {
+                element_id: element_id.clone(),
+                variant_combo: variant_combo.clone(),
+                pseudo: clean_pseudo,
+                property: property.clone(),
+            })
+        }
+        MutationOp::RemoveElementPseudoStyleDecl {
+            element_id,
+            variant_combo,
+            pseudo,
+            property,
+        } => {
+            let clean_pseudo = pseudo.trim().to_string();
+            let target_combos = combos_for(variant_combo);
+            let el = find_element_mut(doc, element_id)?;
+            let style_idx = el
+                .styles
+                .iter()
+                .position(|s| s.variant_combos == target_combos && s.pseudo.as_deref() == Some(clean_pseudo.as_str()))?;
+            let decl_idx = el.styles[style_idx]
+                .declarations
+                .iter()
+                .position(|d| d.name == *property)?;
+            let removed = el.styles[style_idx].declarations.remove(decl_idx);
+            if el.styles[style_idx].declarations.is_empty() && el.styles[style_idx].extends.is_empty() {
+                el.styles.remove(style_idx);
+            }
+            Some(MutationOp::SetElementPseudoStyleDecl {
+                element_id: element_id.clone(),
+                variant_combo: variant_combo.clone(),
+                pseudo: clean_pseudo,
+                property: property.clone(),
+                value: removed.value,
+            })
+        }
+        MutationOp::DuplicateNode { node_id } => {
+            // 1. Top-level Component duplicate
+            if let Some(idx) = doc
+                .components
+                .iter()
+                .position(|c| c.id == *node_id || c.name == *node_id)
+            {
+                let mut cloned = doc.components[idx].clone();
+                let mut copy_name = format!("{}Copy", cloned.name);
+                let mut n = 2usize;
+                while doc.components.iter().any(|c| c.name == copy_name) {
+                    copy_name = format!("{}Copy{n}", cloned.name);
+                    n += 1;
+                }
+                let new_comp_id = format!("dup:{}:comp", copy_name);
+                cloned.id = new_comp_id.clone();
+                cloned.name = copy_name;
+                cloned.span = Span::default();
+                let mut counter = 0usize;
+                if let Some(ref mut render) = cloned.render {
+                    restamp_element_ids(render, &new_comp_id, &mut counter);
+                }
+                doc.components.insert(idx + 1, cloned);
+                return Some(MutationOp::DeleteNode {
+                    node_id: new_comp_id,
+                });
+            }
+            // 2. Child node duplicate inside its parent right after itself
+            let new_id = duplicate_child_node_in_doc(doc, node_id)?;
+            Some(MutationOp::DeleteNode { node_id: new_id })
+        }
+        MutationOp::AddProp {
+            component,
+            name,
+            prop_type,
+            default,
+        } => {
+            let clean = sanitize_ident(name);
+            if clean.is_empty() {
+                return None;
+            }
+            let comp = doc
+                .components
+                .iter_mut()
+                .find(|c| c.name == *component || c.id == *component)?;
+            if comp.props.iter().any(|p| p.name == clean) {
+                return None;
+            }
+            comp.props.push(PropDecl {
+                id: format!("prop:{}:{clean}", comp.name),
+                name: clean.clone(),
+                prop_type: prop_type.clone(),
+                default: default.clone(),
+                constraints: Vec::new(),
+                doc: None,
+                span: Span::default(),
+            });
+            Some(MutationOp::RemoveProp {
+                component: comp.name.clone(),
+                name: clean,
+            })
+        }
+        MutationOp::RemoveProp { component, name } => {
+            let comp = doc
+                .components
+                .iter_mut()
+                .find(|c| c.name == *component || c.id == *component)?;
+            let idx = comp.props.iter().position(|p| p.name == *name)?;
+            let removed = comp.props.remove(idx);
+            Some(MutationOp::AddProp {
+                component: comp.name.clone(),
+                name: removed.name,
+                prop_type: removed.prop_type,
+                default: removed.default,
+            })
+        }
+        MutationOp::AddVariant {
+            component,
+            name,
+            states,
+        } => {
+            let clean = sanitize_ident(name);
+            if clean.is_empty() {
+                return None;
+            }
+            let comp = doc
+                .components
+                .iter_mut()
+                .find(|c| c.name == *component || c.id == *component)?;
+            let exists = comp.variants.iter().any(|v| match &v.kind {
+                VariantKind::Boolean { name: n, .. } => *n == clean,
+                VariantKind::Exclusive { group, .. } => *group == clean,
+            });
+            if exists {
+                return None;
+            }
+            let kind = if states.is_empty() {
+                VariantKind::Boolean {
+                    name: clean.clone(),
+                    triggers: Vec::new(),
+                }
+            } else {
+                let clean_states: Vec<String> = states
+                    .iter()
+                    .map(|s| sanitize_ident(s))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if clean_states.is_empty() {
+                    return None;
+                }
+                let initial = clean_states[0].clone();
+                VariantKind::Exclusive {
+                    group: clean.clone(),
+                    states: clean_states,
+                    initial,
+                    triggers: Vec::new(),
+                }
+            };
+            comp.variants.push(VariantDecl {
+                id: format!("var:{}:{clean}", comp.name),
+                kind,
+                span: Span::default(),
+            });
+            Some(MutationOp::RemoveVariant {
+                component: comp.name.clone(),
+                name: clean,
+            })
+        }
+        MutationOp::RemoveVariant { component, name } => {
+            let comp = doc
+                .components
+                .iter_mut()
+                .find(|c| c.name == *component || c.id == *component)?;
+            let idx = comp.variants.iter().position(|v| match &v.kind {
+                VariantKind::Boolean { name: n, .. } => *n == *name,
+                VariantKind::Exclusive { group, .. } => *group == *name,
+            })?;
+            let removed = comp.variants.remove(idx);
+            let states = match removed.kind {
+                VariantKind::Boolean { .. } => Vec::new(),
+                VariantKind::Exclusive { states, .. } => states,
+            };
+            Some(MutationOp::AddVariant {
+                component: comp.name.clone(),
+                name: name.clone(),
+                states,
+            })
+        }
+        MutationOp::AddToken {
+            name,
+            is_public,
+            value,
+        } => {
+            let clean = sanitize_ident(name);
+            if clean.is_empty() {
+                return None;
+            }
+            if doc.tokens.iter().any(|t| t.name == clean) {
+                return None;
+            }
+            doc.tokens.push(TokenDecl {
+                id: format!("tok:{clean}"),
+                is_public: *is_public,
+                name: clean.clone(),
+                value: value.clone(),
+                doc: None,
+                span: Span::default(),
+            });
+            Some(MutationOp::RemoveToken { name: clean })
+        }
+        MutationOp::RemoveToken { name } => {
+            let idx = doc.tokens.iter().position(|t| t.name == *name)?;
+            let removed = doc.tokens.remove(idx);
+            Some(MutationOp::AddToken {
+                name: removed.name,
+                is_public: removed.is_public,
+                value: removed.value,
             })
         }
     }
@@ -2546,4 +2905,234 @@ fn rename_slot_or_insert(
         }
     }
     None
+}
+
+fn restamp_style_ids(styles: &mut [StyleBlock], prefix: &str, counter: &mut usize) {
+    for st in styles.iter_mut() {
+        *counter += 1;
+        st.id = format!("{prefix}:s{counter}");
+        st.span = Span::default();
+        for d in &mut st.declarations {
+            *counter += 1;
+            d.id = format!("{prefix}:d{counter}");
+            d.span = Span::default();
+        }
+    }
+}
+
+fn restamp_element_ids(el: &mut ElementNode, prefix: &str, counter: &mut usize) {
+    *counter += 1;
+    el.id = format!("{prefix}:e{counter}");
+    el.span = Span::default();
+    restamp_style_ids(&mut el.styles, prefix, counter);
+    for ov in &mut el.overrides {
+        *counter += 1;
+        ov.id = format!("{prefix}:o{counter}");
+        ov.span = Span::default();
+        restamp_style_ids(&mut ov.styles, prefix, counter);
+    }
+    for ch in &mut el.children {
+        restamp_child_ids(ch, prefix, counter);
+    }
+}
+
+fn restamp_child_ids(ch: &mut ChildNode, prefix: &str, counter: &mut usize) {
+    match ch {
+        ChildNode::Element(el) => restamp_element_ids(el, prefix, counter),
+        ChildNode::Text {
+            id, styles, span, ..
+        } => {
+            *counter += 1;
+            *id = format!("{prefix}:t{counter}");
+            *span = Span::default();
+            restamp_style_ids(styles, prefix, counter);
+        }
+        ChildNode::Slot {
+            id, children, span, ..
+        } => {
+            *counter += 1;
+            *id = format!("{prefix}:sl{counter}");
+            *span = Span::default();
+            for sub in children.iter_mut() {
+                restamp_child_ids(sub, prefix, counter);
+            }
+        }
+        ChildNode::Insert {
+            id, children, span, ..
+        } => {
+            *counter += 1;
+            *id = format!("{prefix}:in{counter}");
+            *span = Span::default();
+            for sub in children.iter_mut() {
+                restamp_child_ids(sub, prefix, counter);
+            }
+        }
+    }
+}
+
+fn duplicate_child_in_list(children: &mut Vec<ChildNode>, target_id: &str) -> Option<String> {
+    if let Some(idx) = children.iter().position(|ch| child_node_id(ch) == target_id) {
+        let mut cloned = children[idx].clone();
+        // Give duplicated named elements a distinct sibling alias so override paths never collide
+        if let ChildNode::Element(ref mut el) = cloned {
+            if let Some(ref existing_name) = el.name {
+                let mut cand = format!("{existing_name}Copy");
+                let mut n = 2usize;
+                while children.iter().any(|c| {
+                    matches!(c, ChildNode::Element(other) if other.name.as_deref() == Some(cand.as_str()))
+                }) {
+                    cand = format!("{existing_name}Copy{n}");
+                    n += 1;
+                }
+                el.name = Some(cand);
+            }
+        }
+        let prefix = format!("dup:{target_id}:{}", children.len());
+        let mut counter = 0usize;
+        restamp_child_ids(&mut cloned, &prefix, &mut counter);
+        let new_id = child_node_id(&cloned).to_string();
+        children.insert(idx + 1, cloned);
+        return Some(new_id);
+    }
+    for ch in children.iter_mut() {
+        let nested = match ch {
+            ChildNode::Element(el) => &mut el.children,
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => children,
+            ChildNode::Text { .. } => continue,
+        };
+        if let Some(new_id) = duplicate_child_in_list(nested, target_id) {
+            return Some(new_id);
+        }
+    }
+    None
+}
+
+fn duplicate_child_node_in_doc(doc: &mut Document, target_id: &str) -> Option<String> {
+    for comp in &mut doc.components {
+        if let Some(ref mut root) = comp.render {
+            if let Some(new_id) = duplicate_child_in_list(&mut root.children, target_id) {
+                return Some(new_id);
+            }
+        }
+    }
+    for frame in &mut doc.frames {
+        if let Some(new_id) = duplicate_child_in_list(&mut frame.children, target_id) {
+            return Some(new_id);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse_document;
+    use crate::serialize::serialize_document;
+
+    #[test]
+    fn pseudo_style_duplicate_and_prop_variant_token_ops_roundtrip_algebraic_undo() {
+        let src = r#"
+target html
+
+public token ink #ffffff
+
+public component Card {
+  render div cardRoot {
+    button cta {
+      style {
+        color: var(ink)
+      }
+      text "Save"
+    }
+  }
+}
+"#;
+        let mut doc = parse_document(src, "card.pc").expect("parse");
+        let original = serialize_document(&doc);
+        let cta_id = match &doc.components[0].render.as_ref().unwrap().children[0] {
+            ChildNode::Element(el) => el.id.clone(),
+            _ => panic!("expected button cta"),
+        };
+
+        // 1. Pseudo-style set & invalid-cascade rejection
+        assert!(
+            apply_mutation_with_inverse(
+                &mut doc,
+                &MutationOp::SetElementPseudoStyleDecl {
+                    element_id: cta_id.clone(),
+                    variant_combo: Vec::new(),
+                    pseudo: ".evil > span".to_string(),
+                    property: "color".to_string(),
+                    value: Expr::HexColor("#ff0000".to_string()),
+                },
+            )
+            .is_none(),
+            "cascade pseudo selector must be rejected"
+        );
+        let inv_pseudo = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetElementPseudoStyleDecl {
+                element_id: cta_id.clone(),
+                variant_combo: Vec::new(),
+                pseudo: ":hover".to_string(),
+                property: "background".to_string(),
+                value: Expr::HexColor("#4f46e5".to_string()),
+            },
+        )
+        .expect("set :hover");
+        assert!(serialize_document(&doc).contains("style \":hover\""));
+
+        // 2. DuplicateNode on child element
+        let inv_dup = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::DuplicateNode {
+                node_id: cta_id.clone(),
+            },
+        )
+        .expect("duplicate cta");
+        assert!(serialize_document(&doc).contains("ctaCopy"));
+
+        // 3. AddProp, AddVariant (boolean + exclusive), AddToken
+        let inv_prop = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::AddProp {
+                component: "Card".to_string(),
+                name: "title".to_string(),
+                prop_type: None,
+                default: Some(Expr::Str("Hello".to_string())),
+            },
+        )
+        .expect("AddProp");
+        let inv_var = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::AddVariant {
+                component: "Card".to_string(),
+                name: "tone".to_string(),
+                states: vec!["neutral".to_string(), "accent".to_string()],
+            },
+        )
+        .expect("AddVariant");
+        let inv_tok = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::AddToken {
+                name: "accent".to_string(),
+                is_public: true,
+                value: Expr::HexColor("#6366f1".to_string()),
+            },
+        )
+        .expect("AddToken");
+
+        let mid = serialize_document(&doc);
+        assert!(mid.contains("prop title = \"Hello\""), "{mid}");
+        assert!(mid.contains("variant tone = neutral | accent"), "{mid}");
+        assert!(mid.contains("public token accent = #6366f1"), "{mid}");
+
+        // Undo everything in reverse order -> byte-identical original!
+        apply_mutation_with_inverse(&mut doc, &inv_tok).expect("undo token");
+        apply_mutation_with_inverse(&mut doc, &inv_var).expect("undo variant");
+        apply_mutation_with_inverse(&mut doc, &inv_prop).expect("undo prop");
+        apply_mutation_with_inverse(&mut doc, &inv_dup).expect("undo dup");
+        apply_mutation_with_inverse(&mut doc, &inv_pseudo).expect("undo pseudo");
+        assert_eq!(serialize_document(&doc), original);
+    }
 }

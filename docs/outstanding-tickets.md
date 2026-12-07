@@ -4,7 +4,7 @@ Captured at commit `8756286` (T1–T7; T8–T13 added later for embedding, respo
 
 ---
 
-## T1 — Studio UI Wiring for Cross-File Refactoring & `RefactorSuggestion` Toasts
+## T1 — Studio UI Wiring for Cross-File Refactoring & `RefactorSuggestion` Toasts *(Landed — Core)*
 **Priority:** P0  
 **Scope:** `libs/studio`, `libs/ui`
 

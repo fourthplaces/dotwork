@@ -1564,6 +1564,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 diagnostics: payload.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
               });
             }
+            if (Array.isArray(payload.refactorSuggestions) && payload.refactorSuggestions.length > 0) {
+              machine.dispatch({
+                type: 'session/refactorSuggestionsReceived',
+                suggestions:
+                  payload.refactorSuggestions as import('./session/types.ts').PcRefactorSuggestion[],
+              });
+            }
             const activeProj = selectActiveProject(machine.getState()) ?? projectRef.current;
             const activeEntryPath = machine.getState().session.activePcPath ?? activeProj.pcPath;
             // Skip expensive interface re-inference during rapid mid-stream token chunks;
@@ -1990,6 +1997,53 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       return true;
     }, [machine]);
 
+    const handlePcRefactor = useCallback(
+      async (
+        op: Record<string, unknown>,
+        options: { dryRun?: boolean } = {},
+      ): Promise<import('./session/types.ts').PcRefactorResult | null> => {
+        if (!sessionClient) return null;
+        try {
+          const snap = (await sessionClient.refactorPc(op, {
+            dryRun: options.dryRun,
+          })) as StudioSessionSnapshot & {
+            refactorResult?: import('./session/types.ts').PcRefactorResult;
+          };
+          const res = snap.refactorResult ?? { ok: true, dryRun: options.dryRun };
+          if (!options.dryRun) {
+            syncSnapshotRef.current?.(snap);
+            machine.dispatch({ type: 'session/pcPagesRefreshRequested' });
+            const st = machine.getState();
+            const pcPath =
+              st.session.pcTree?.entry ??
+              st.session.activePcPath ??
+              st.stage.pcInterface?.entry ??
+              projectRef.current.pcPath ??
+              undefined;
+            if (pcPath) {
+              void sessionClient
+                .getPcInterface(pcPath)
+                .then((iface) => {
+                  if (iface) {
+                    machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+                  }
+                })
+                .catch((err) => console.warn('[dotwork] post-refactor getPcInterface failed:', err));
+            }
+            recordRecentEdit({ kind: 'dial', target: `Refactor ${String(op.op ?? 'graph')}` });
+          }
+          return res;
+        } catch (err) {
+          return {
+            ok: false,
+            dryRun: options.dryRun,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      },
+      [sessionClient, machine, recordRecentEdit],
+    );
+
     const deleteSelectedPcNode = useCallback((): boolean => {
       if (!sessionClient) return false;
       const st = machine.getState();
@@ -2000,6 +2054,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       if (!target || target.isFallbackPreview || !target.sourceId) return false;
       handlePcLayerMutate({ op: 'deleteNode', nodeId: target.sourceId }, `Delete ${target.label}`);
       machine.dispatch({ type: 'ui/entitySelected', entityId: null });
+      return true;
+    }, [sessionClient, machine, handlePcLayerMutate]);
+
+    const duplicateSelectedPcNode = useCallback((): boolean => {
+      if (!sessionClient) return false;
+      const st = machine.getState();
+      const selId = st.selection.entityId;
+      const tree = st.session.pcTree;
+      if (!selId || !tree) return false;
+      const target = resolvePcNodeByRuntimeId(tree, selId);
+      if (!target || target.isFallbackPreview || !target.sourceId) return false;
+      handlePcLayerMutate(
+        { op: 'duplicateNode', nodeId: target.sourceId },
+        `Duplicate ${target.label}`,
+      );
       return true;
     }, [sessionClient, machine, handlePcLayerMutate]);
 
@@ -2018,6 +2087,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         focusFilesSearch: () => dispatchShell({ type: 'bumpFocusFilesSearch' }),
         centerSelectedInCanvas,
         deleteSelectedPcNode,
+        duplicateSelectedPcNode,
       }));
     }, [
       commandRegistry,
@@ -2025,6 +2095,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       createComponentFromSelection,
       centerSelectedInCanvas,
       deleteSelectedPcNode,
+      duplicateSelectedPcNode,
     ]);
 
     useImperativeHandle(
@@ -2501,6 +2572,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onScrubFilmstripTime={handleScrubFilmstripTime}
             onApplyMotionPreset={handleApplyMotionPreset}
             onPcLayerMutate={sessionClient ? handlePcLayerMutate : undefined}
+            onPcRefactor={sessionClient ? handlePcRefactor : undefined}
             onOverridePcSlot={sessionClient ? handleOverridePcSlot : undefined}
             focusFilesSearchNonce={shell.focusFilesSearchNonce}
             onSelectPcPage={sessionClient ? handleSelectPcPage : undefined}
@@ -2521,6 +2593,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             sessionClient={sessionClient}
             engineRegistry={engineRegistry}
             onRecordRecentEdit={recordRecentEdit}
+            onPcRefactor={sessionClient ? handlePcRefactor : undefined}
           />
         </MachineProvider>
 

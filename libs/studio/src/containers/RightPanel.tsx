@@ -538,7 +538,9 @@ export function RightPanel(props: {
             displayValue: formatPcValue(val),
             originKind: cls.kind,
             originSummary: cls.summary,
-            removable: false,
+            removable:
+              !pcIsReadOnly &&
+              (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
           };
         }),
       }))
@@ -668,6 +670,37 @@ export function RightPanel(props: {
                     property,
                   },
                   `Remove ${property}`,
+                )
+            : undefined
+        }
+        onSetPseudoStyleDecl={
+          props.onPcLayerMutate
+            ? (elementId, pseudo, property, rawValue) =>
+                props.onPcLayerMutate!(
+                  {
+                    op: 'setElementPseudoStyleDecl',
+                    elementId,
+                    ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                    pseudo,
+                    property,
+                    value: parseRawToPcExpr(rawValue),
+                  },
+                  `Set ${pseudo} ${property}`,
+                )
+            : undefined
+        }
+        onRemovePseudoStyleDecl={
+          props.onPcLayerMutate
+            ? (elementId, pseudo, property) =>
+                props.onPcLayerMutate!(
+                  {
+                    op: 'removeElementPseudoStyleDecl',
+                    elementId,
+                    ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                    pseudo,
+                    property,
+                  },
+                  `Remove ${pseudo} ${property}`,
                 )
             : undefined
         }

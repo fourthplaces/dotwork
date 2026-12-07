@@ -104,4 +104,27 @@ describe('Studio CommandRegistry & Context-Aware Keymap', () => {
     assert.equal(formatShortcutLabel('I', true, true), 'Hold I');
     assert.equal(formatShortcutLabel('Mod+-', false, false), 'Ctrl+−');
   });
+
+  it('triggers edit.duplicate_selected on Mod+D only when a layer is selected', () => {
+    const reg = createStudioCommandRegistry();
+    const ws = {
+      ...initialState,
+      workspace: { ...initialState.workspace, screen: 'workspace' as const },
+    };
+    const selected = { ...ws, selection: { ...ws.selection, entityId: 'cta-0' } };
+
+    assert.equal(reg.matchKeyEvent(fakeKeyEvent({ key: 'd', code: 'KeyD', metaKey: true }), ws, false), null);
+    const hit = reg.matchKeyEvent(fakeKeyEvent({ key: 'd', code: 'KeyD', metaKey: true }), selected, false);
+    assert.equal(hit?.id, 'edit.duplicate_selected');
+    let duplicated = false;
+    hit?.run({
+      state: selected,
+      dispatch: () => {},
+      duplicateSelectedPcNode: () => {
+        duplicated = true;
+        return true;
+      },
+    });
+    assert.equal(duplicated, true);
+  });
 });

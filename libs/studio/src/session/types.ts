@@ -655,7 +655,68 @@ export type PcMutationOp =
   | { op: 'removeFrameBounds'; targetId: string }
   | { op: 'setTextValue'; textId: string; value: PcExpr }
   | { op: 'ensureImport'; path: string; namespace: string }
-  | { op: 'removeImport'; path: string; namespace: string };
+  | { op: 'removeImport'; path: string; namespace: string }
+  | {
+      op: 'setElementPseudoStyleDecl';
+      elementId: string;
+      variantCombo?: string[];
+      pseudo: string;
+      property: string;
+      value: PcExpr;
+    }
+  | {
+      op: 'removeElementPseudoStyleDecl';
+      elementId: string;
+      variantCombo?: string[];
+      pseudo: string;
+      property: string;
+    }
+  | { op: 'duplicateNode'; nodeId: string }
+  | { op: 'addProp'; component: string; name: string; propType?: string; default?: PcExpr }
+  | { op: 'removeProp'; component: string; name: string }
+  | { op: 'addVariant'; component: string; name: string; states?: string[] }
+  | { op: 'removeVariant'; component: string; name: string }
+  | { op: 'addToken'; name: string; isPublic?: boolean; value: PcExpr }
+  | { op: 'removeToken'; name: string };
+
+export type PcRefactorDeletePolicy =
+  | 'refuseIfUsed'
+  | 'detachAndInline'
+  | 'leaveBrokenRef'
+  | 'cascadeDelete';
+
+export interface PcRefactorImpactSite {
+  file: string;
+  component?: string | null;
+  nodeId: string;
+  kind: string;
+  detail: string;
+}
+
+export interface PcRefactorResult {
+  ok: boolean;
+  dryRun?: boolean;
+  rev?: number;
+  changedFiles?: string[];
+  addedFiles?: string[];
+  removedFiles?: string[];
+  impact?: { sites: PcRefactorImpactSite[] };
+  externalApiImpacts?: Array<{
+    file: string;
+    symbolKind: string;
+    oldName: string;
+    newName?: string | null;
+  }>;
+  error?: string;
+}
+
+export interface PcRefactorSuggestion {
+  id: string;
+  title: string;
+  confidence?: number;
+  impact?: { sites: PcRefactorImpactSite[] };
+  suggestedOp: Record<string, unknown>;
+}
 
 export type PcLayerKind =
   | 'component'

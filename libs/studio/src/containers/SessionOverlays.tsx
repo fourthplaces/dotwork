@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
+  BadgePill,
   DiagnosticRow,
   DiagnosticsBadge,
   DiagnosticsPopover,
   GlobalModePill,
+  InspectorNoticeActionBtn,
+  InspectorNoticeCard,
   PresenceAvatar,
   PresenceCluster,
   StageModeBtn,
@@ -14,7 +17,7 @@ import { useDotwork, useSend } from '../app/hooks.ts';
 import { selectActiveProject } from '../app/selectors.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
 import { peerAccentColor } from '../session/peerSelection.ts';
-import type { StudioRecentEdit } from '../session/types.ts';
+import type { PcRefactorResult, StudioRecentEdit } from '../session/types.ts';
 
 const DEFAULT_STAGE_MODES: readonly EngineModeSpec[] = [
   { id: 'design', label: 'Design', pointer: 'studio', clock: 'paused' },
@@ -59,6 +62,10 @@ export function SessionOverlays(props: {
   sessionClient: DotworkSessionClient | null;
   engineRegistry?: RenderEngineRegistry;
   onRecordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
+  onPcRefactor?: (
+    op: Record<string, unknown>,
+    options?: { dryRun?: boolean },
+  ) => Promise<PcRefactorResult | null>;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -66,6 +73,7 @@ export function SessionOverlays(props: {
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const staging = useDotwork((s) => s.session.staging);
+  const refactorSuggestions = useDotwork((s) => s.session.refactorSuggestions);
   const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
   const docVariants = useDotwork((s) => s.stage.pcInterface?.docVariants ?? []);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
@@ -517,6 +525,87 @@ export function SessionOverlays(props: {
           >
             ×
           </button>
+        </div>
+      ) : null}
+
+      {!previewMode && refactorSuggestions.length > 0 ? (
+        <div
+          data-testid="refactor-suggestions-stack"
+          style={{
+            position: 'fixed',
+            right: 296,
+            bottom: 18,
+            zIndex: 60,
+            width: 320,
+            maxWidth: 'calc(100vw - 32px)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            pointerEvents: 'auto',
+          }}
+        >
+          {refactorSuggestions.map((sugg) => {
+            const siteCount = sugg.impact?.sites?.length ?? 0;
+            const affectedFiles = new Set((sugg.impact?.sites ?? []).map((s) => s.file)).size;
+            return (
+              <InspectorNoticeCard
+                key={sugg.id}
+                tone="slot"
+                root={{ 'data-testid': `refactor-suggestion-${sugg.id}` }}
+                title="Refactor Suggestion"
+                badge={
+                  siteCount > 0 ? (
+                    <BadgePill>
+                      {siteCount} ref{siteCount === 1 ? '' : 's'}
+                    </BadgePill>
+                  ) : null
+                }
+                body={
+                  <div>
+                    <div>{sugg.title}</div>
+                    {siteCount > 0 ? (
+                      <div style={{ opacity: 0.72, marginTop: 2 }}>
+                        Updates {siteCount} reference{siteCount === 1 ? '' : 's'} across{' '}
+                        {Math.max(1, affectedFiles)} file{affectedFiles === 1 ? '' : 's'}.
+                      </div>
+                    ) : null}
+                  </div>
+                }
+                action={
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <InspectorNoticeActionBtn
+                      primary
+                      root={{
+                        'data-testid': `refactor-suggestion-apply-${sugg.id}`,
+                        onClick: () => {
+                          send({ type: 'ui/refactorSuggestionDismissed', suggestionId: sugg.id });
+                          if (props.onPcRefactor) {
+                            void props.onPcRefactor(sugg.suggestedOp);
+                          } else if (sessionClient) {
+                            void sessionClient
+                              .refactorPc(sugg.suggestedOp)
+                              .then(() => send({ type: 'session/pcPagesRefreshRequested' }))
+                              .catch((err) => console.warn('[SessionOverlays] refactorPc failed', err));
+                          }
+                        },
+                      }}
+                    >
+                      Apply Refactor
+                    </InspectorNoticeActionBtn>
+                    <InspectorNoticeActionBtn
+                      root={{
+                        'data-testid': `refactor-suggestion-dismiss-${sugg.id}`,
+                        onClick: () =>
+                          send({ type: 'ui/refactorSuggestionDismissed', suggestionId: sugg.id }),
+                      }}
+                    >
+                      Dismiss
+                    </InspectorNoticeActionBtn>
+                  </div>
+                }
+              />
+            );
+          })}
         </div>
       ) : null}
     </>
