@@ -24,13 +24,23 @@ pub struct Transition {
 
 /// The engine's spring takes no more bounce than this.
 pub const MAX_BOUNCE: f64 = 0.9;
+/// The shortest and longest a transition can last, in seconds.
 pub const DURATION: (f64, f64) = (0.1, 2.0);
 /// How far a handle may pull the curve above 1 or below 0.
 pub const EASE_Y: (f64, f64) = (-1.0, 2.0);
+/// Ease numbers keep two decimals: times this, rounded, divided back.
+pub const EASE_ROUND: f64 = 100.;
+
+/// A new transition's easing: the CSS `ease` curve.
+const DEFAULT_EASE: [f64; 4] = [0.25, 0.1, 0.25, 1.0];
+/// A new transition's spring bounce.
+const DEFAULT_BOUNCE: f64 = 0.2;
+/// A new transition's duration, in seconds.
+const DEFAULT_DURATION: f64 = 0.55;
 
 impl Default for Transition {
     fn default() -> Self {
-        Self { kind: Kind::Spring, ease: [0.25, 0.1, 0.25, 1.0], bounce: 0.2, duration: 0.55 }
+        Self { kind: Kind::Spring, ease: DEFAULT_EASE, bounce: DEFAULT_BOUNCE, duration: DEFAULT_DURATION }
     }
 }
 
@@ -52,7 +62,7 @@ impl Transition {
 
     /// The four Bézier numbers as typed: `0.25, 0.1, 0.25, 1`.
     pub fn ease_text(self) -> String {
-        self.ease.map(|v| format!("{}", (v * 100.).round() / 100.)).join(", ")
+        self.ease.map(|v| format!("{}", (v * EASE_ROUND).round() / EASE_ROUND)).join(", ")
     }
 }
 

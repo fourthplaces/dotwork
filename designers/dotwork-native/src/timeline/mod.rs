@@ -32,11 +32,19 @@ pub fn animated(board: &Board) -> HashMap<String, f64> {
     board.timeline.values(board.timeline.time).into_iter().collect()
 }
 
+/// How tall the shelf is when it first opens.
 pub const DEFAULT_HEIGHT: f32 = 236.;
-
+/// The shortest the shelf can be dragged.
 pub const MIN_HEIGHT: f32 = 140.;
 /// The shortest a clip can be, in seconds.
 const MIN_CLIP: f64 = 0.05;
+/// A clip's length is read as at least this many seconds, so a clip with no length still has
+/// one to divide by.
+const LEAST_LENGTH: f64 = 1e-6;
+/// Every timeline can zoom in at least this far.
+const LEAST_MAX_ZOOM: f64 = 8.;
+/// The finest ticks, in seconds, that the deepest zoom spreads a major gap apart.
+const FINEST_TICKS: f64 = 0.01;
 
 /// One dial moving from `from` to `to`, starting at `at` seconds, over `length` seconds.
 #[derive(Clone, Debug)]
@@ -55,7 +63,7 @@ pub struct Clip {
 
 impl Clip {
     fn value(&self, t: f64) -> f64 {
-        let p = ((t - self.at) / self.length.max(1e-6)).clamp(0., 1.);
+        let p = ((t - self.at) / self.length.max(LEAST_LENGTH)).clamp(0., 1.);
         self.from + (self.to - self.from) * self.transition.eval(p)
     }
 }
@@ -142,7 +150,7 @@ impl Timeline {
 
     fn max_zoom(&self, lane: f32) -> f64 {
         // Deep enough that 10 ms ticks sit a major gap apart.
-        8f64.max(MAJOR_GAP * self.length / (0.01 * lane.max(1.) as f64))
+        LEAST_MAX_ZOOM.max(MAJOR_GAP * self.length / (FINEST_TICKS * lane.max(1.) as f64))
     }
 
     fn clamp_view(&mut self, lane: f32) {

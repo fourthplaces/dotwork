@@ -21,7 +21,8 @@ const ZOOM_SLOT: f32 = 44.;
 const CAP_SLOT: f32 = 92.;
 const INSET: f32 = 10.;
 const DIVIDER_HEIGHT: f32 = 20.;
-const TEXT: f32 = 12.;
+/// Room on each side of a divider, on top of the bar's own gap.
+const DIVIDER_GAP: f32 = 4.;
 
 impl Project {
     /// Play or pause every canvas.
@@ -56,7 +57,7 @@ impl Project {
                 this.update(cx, f).ok();
             }
         };
-        let divider = || div().flex_none().w(px(1.)).h(px(DIVIDER_HEIGHT)).mx(px(4.)).bg(system_color(SystemColor::Separator));
+        let divider = || div().flex_none().w(px(1.)).h(px(DIVIDER_HEIGHT)).mx(px(DIVIDER_GAP)).bg(system_color(SystemColor::Separator));
         let set_cap = this.clone();
         div()
             .absolute()
@@ -80,7 +81,7 @@ impl Project {
                     .child(slot(
                         ZOOM_SLOT,
                         native_label("zoom-value", &format!("{:.0}%", self.view.zoom * 100.))
-                            .font_size(px(TEXT))
+                            .font_size(px(crate::text::CALLOUT))
                             .tabular(true)
                             .disabled(!canvases)
                             .align(native_gpui::LabelAlign::Center)

@@ -18,13 +18,43 @@ use crate::anim;
 
 /// The plane values map onto sits this far inside the surface, so the point never clips.
 const INSET: f32 = 12.;
+/// The point's width.
 const POINT: f32 = 12.;
+/// The point can be grabbed this far from its center, twice as far as it's drawn.
+const GRAB: f32 = POINT;
 /// Grid divisions each way.
 const DIVISIONS: usize = 6;
 /// A click this close to a grid crossing, on both axes, lands on it.
 const SNAP: f32 = 8.;
 /// Shift decides its axis once the pointer has moved this far.
 const LOCK_AFTER: f32 = 3.;
+
+/// The surface's width before its first paint has measured it.
+const FIRST_WIDTH: f32 = 268.;
+const RADIUS: f32 = 6.;
+/// The grid: its lines' width, and how strong the separator color is drawn.
+const GRID_LINE: f32 = 1.;
+const GRID_OPACITY: f32 = 0.65;
+/// The dot marking the middle of the plane.
+const CENTER_DOT: f32 = 3.;
+/// The ring around a held point reaches this far past its edge.
+const RING_REACH: f32 = 6.;
+/// The ring's strength when fully shown, as a share of the label color.
+const RING_OPACITY: f32 = 0.15;
+/// The shadow under the point: how dark, how far down and how soft, at rest and while held.
+const SHADOW_OPACITY: f32 = 0.2;
+const SHADOW_OPACITY_HELD: f32 = 0.3;
+const SHADOW_DROP: f32 = 2.;
+const SHADOW_BLUR: f32 = 4.;
+const SHADOW_BLUR_HELD: f32 = 6.;
+
+/// Values round to a billionth, which clears the float error that stepping leaves.
+const VALUE_GRAIN: f64 = 1e9;
+
+/// The ring fading in and out: 0.15 s on the CSS `ease` curve.
+fn ring_motion() -> anim::Motion {
+    anim::Motion::ease(0.15, [0.25, 0.1, 0.25, 1.])
+}
 
 #[derive(Clone, Copy)]
 pub struct Axis {
@@ -47,7 +77,7 @@ impl Axis {
         }
         let v = self.min + ((raw - self.min) / self.step).round() * self.step;
         let v = if (self.max - raw).abs() < self.step / 2. { self.max } else { v };
-        (v.clamp(self.min, self.max) * 1e9).round() / 1e9
+        (v.clamp(self.min, self.max) * VALUE_GRAIN).round() / VALUE_GRAIN
     }
 }
 
@@ -91,14 +121,14 @@ pub fn pad(
     on_reset: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
     let bounds = BOUNDS.with_borrow(|b| b.get(key).copied());
-    let width = bounds.map_or(268., |b| f32::from(b.size.width));
+    let width = bounds.map_or(FIRST_WIDTH, |b| f32::from(b.size.width));
     let height = (width * aspect).round();
     let dragging = cx.has_active_drag() && PRESS.with_borrow(|p| p.contains_key(key));
     if !cx.has_active_drag() {
         PRESS.with_borrow_mut(|p| p.remove(key));
     }
     // The ring around the point fades in while it's held.
-    let ring = anim::animate(&format!("pad-ring-{key}"), if dragging { 1. } else { 0. }, anim::Motion::ease(0.15, [0.25, 0.1, 0.25, 1.]));
+    let ring = anim::animate(&format!("pad-ring-{key}"), if dragging { 1. } else { 0. }, ring_motion());
 
     let plane = move |w: f32, h: f32| (w - 2. * INSET, h - 2. * INSET);
     let (pw, ph) = plane(width, height);
@@ -111,7 +141,7 @@ pub fn pad(
         .relative()
         .w_full()
         .h(px(height))
-        .rounded(px(6.))
+        .rounded(px(RADIUS))
         .overflow_hidden()
         .bg(system_color(SystemColor::TertiarySystemFill))
         .cursor(if dragging { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::Crosshair })
@@ -127,9 +157,9 @@ pub fn pad(
         .child(
             div()
                 .absolute()
-                .left(center.x - px(POINT))
-                .top(center.y - px(POINT))
-                .size(px(POINT * 2.))
+                .left(center.x - px(GRAB))
+                .top(center.y - px(GRAB))
+                .size(px(GRAB * 2.))
                 .rounded_full()
                 .cursor(if dragging { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand }),
         );
@@ -148,7 +178,7 @@ pub fn pad(
         let (pw, ph) = plane(f32::from(b.size.width), f32::from(b.size.height));
         let c = b.origin + point(px(INSET + x.frac() * pw), px(INSET + y.frac() * ph));
         let d = c - e.position;
-        let on_point = f32::from(d.x).hypot(f32::from(d.y)) <= POINT;
+        let on_point = f32::from(d.x).hypot(f32::from(d.y)) <= GRAB;
         let offset = if on_point { d } else { point(px(0.), px(0.)) };
         DOWN.set(Some((k.clone(), Press { offset, at: e.position, lock: None })));
         if !on_point && e.click_count == 1 {
@@ -227,28 +257,28 @@ pub fn pad(
 
 fn paint(b: Bounds<Pixels>, x: Axis, y: Axis, dragging: bool, ring: f32, window: &mut gpui::Window) {
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-    let grid = system_color(SystemColor::Separator).opacity(0.65);
+    let grid = system_color(SystemColor::Separator).opacity(GRID_OPACITY);
     for i in 1..DIVISIONS {
         let f = i as f32 / DIVISIONS as f32;
-        window.paint_quad(gpui::fill(Bounds { origin: b.origin + point(px((w * f).round()), px(0.)), size: size(px(1.), b.size.height) }, grid));
-        window.paint_quad(gpui::fill(Bounds { origin: b.origin + point(px(0.), px((h * f).round())), size: size(b.size.width, px(1.)) }, grid));
+        window.paint_quad(gpui::fill(Bounds { origin: b.origin + point(px((w * f).round()), px(0.)), size: size(px(GRID_LINE), b.size.height) }, grid));
+        window.paint_quad(gpui::fill(Bounds { origin: b.origin + point(px(0.), px((h * f).round())), size: size(b.size.width, px(GRID_LINE)) }, grid));
     }
     let (pw, ph) = (w - 2. * INSET, h - 2. * INSET);
     let circle = |c: Point<Pixels>, d: f32| Bounds { origin: c - point(px(d / 2.), px(d / 2.)), size: size(px(d), px(d)) };
     // The middle of the plane.
     let mid = b.origin + point(px(w / 2.), px(h / 2.));
-    window.paint_quad(gpui::fill(circle(mid, 3.), system_color(SystemColor::TertiaryLabel)).corner_radii(px(1.5)));
+    window.paint_quad(gpui::fill(circle(mid, CENTER_DOT), system_color(SystemColor::TertiaryLabel)).corner_radii(px(CENTER_DOT / 2.)));
 
     let c = b.origin + point(px(INSET + x.frac() * pw), px(INSET + y.frac() * ph));
     let ink = system_color(SystemColor::Label);
     if ring > 0. {
-        window.paint_quad(gpui::fill(circle(c, POINT + 12.), ink.opacity(0.15 * ring)).corner_radii(px(POINT / 2. + 6.)));
+        window.paint_quad(gpui::fill(circle(c, POINT + 2. * RING_REACH), ink.opacity(RING_OPACITY * ring)).corner_radii(px(POINT / 2. + RING_REACH)));
     }
     // A soft shadow under the point, a little deeper while held.
     let shadow = gpui::BoxShadow {
-        color: gpui::black().opacity(if dragging { 0.3 } else { 0.2 }),
-        offset: point(px(0.), px(2.)),
-        blur_radius: px(if dragging { 6. } else { 4. }),
+        color: gpui::black().opacity(if dragging { SHADOW_OPACITY_HELD } else { SHADOW_OPACITY }),
+        offset: point(px(0.), px(SHADOW_DROP)),
+        blur_radius: px(if dragging { SHADOW_BLUR_HELD } else { SHADOW_BLUR }),
         spread_radius: px(0.),
         inset: false,
     };

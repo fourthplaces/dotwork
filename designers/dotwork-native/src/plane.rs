@@ -35,6 +35,7 @@ pub struct Board {
 
 /// Room above each artboard for its title.
 pub const TITLE_ROOM: f32 = 24.;
+/// How far out and how far in the plane zooms.
 pub const MIN_ZOOM: f32 = 0.02;
 pub const MAX_ZOOM: f32 = 4.;
 /// Room left around the canvases when the view fits them.

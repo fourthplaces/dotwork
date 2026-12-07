@@ -12,9 +12,14 @@ use crate::canvases::FRAMES;
 use crate::playbar::CAPS;
 use crate::prefs;
 
+/// The window's width.
 const WIDTH: f32 = 420.;
+/// Room between the window's edges and the group of rows.
 const PAD: f32 = 20.;
+/// A row's height.
 const ROW: f32 = 40.;
+/// The least room between a row's title and its control.
+const ROW_GAP: f32 = 16.;
 
 /// Where the window opens.
 const ORIGIN: (f32, f32) = (240., 160.);
@@ -74,7 +79,7 @@ fn row(title: &str, control: AnyElement) -> AnyElement {
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(16.))
+        .gap(px(ROW_GAP))
         .child(div().flex_1().child(native_label(SharedString::from(format!("settings-{title}")), title)))
         .child(control)
         .into_any_element()

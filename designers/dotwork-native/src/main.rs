@@ -37,6 +37,7 @@ mod recent;
 mod settings;
 mod sidebar;
 mod stage;
+mod text;
 mod timeline;
 mod toolbar;
 mod transition;

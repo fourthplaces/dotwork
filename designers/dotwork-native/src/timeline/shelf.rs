@@ -14,23 +14,89 @@ use super::clip_editor::Editor;
 use super::{Clip, MIN_HEIGHT};
 use crate::model::{Dial, DialKind};
 use crate::project::Project;
+use crate::text;
 
+/// The drawer's parts: the header's and the ruler's heights, the width of a row's name, a row's
+/// height, and the room at the drawer's sides.
 const HEADER: f32 = 40.;
 const RULER: f32 = 28.;
 const LABEL: f32 = 96.;
 const ROW: f32 = 28.;
 const PAD: f32 = 12.;
+/// The tallest the drawer can be dragged, as a share of the window's height.
+const MAX_HEIGHT_SHARE: f32 = 0.7;
+/// The strip along the drawer's top edge that drags to resize it: its height, and how much of
+/// that sits above the edge.
+const RESIZE_GRIP: f32 = 10.;
+const RESIZE_GRIP_ABOVE: f32 = 4.;
+/// The lane's width until the ruler has been painted once and its real width is known.
+const LANE_GUESS: f32 = 400.;
+
+/// The header's buttons, and the room between them.
+const BUTTON: f32 = 28.;
+const HEADER_GAP: f32 = 4.;
+
+/// Room between a row's name and its lane.
+const LABEL_GAP: f32 = 10.;
+/// How strongly every other row is tinted with the label colour.
+const STRIPE_OPACITY: f32 = 0.035;
+
 /// Target room between the ruler's numbered ticks.
 pub(super) const MAJOR_GAP: f64 = 140.;
+/// The times, in seconds, that numbered ticks can be apart.
 const STEPS: [f64; 19] = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1., 2., 5., 10., 15., 30., 60., 120., 300., 600.];
 /// A bar never draws narrower than this, so a short clip can still be grabbed.
 const MIN_BAR: f32 = 14.;
 /// Bars name their length only when there's room.
 const BAR_LABEL: f32 = 56.;
+/// The width of the strip at each end of a bar that trims the clip.
 const EDGE: f32 = 8.;
-const FLAG: (f32, f32) = (52., 18.);
 /// How solid a clip's bar is drawn.
 const BAR_OPACITY: f32 = 0.9;
+/// Room above and below a bar in its row, the bar's corners, and the room inside its ends.
+const BAR_INSET: f32 = 3.;
+const BAR_RADIUS: f32 = 6.;
+const BAR_PAD: f32 = 9.;
+/// The ring around the bar whose editor is open: its width, which `border_2` draws, and how far
+/// outside the bar it sits. Its corners follow the bar's.
+const RING: f32 = 2.;
+const RING_RADIUS: f32 = BAR_RADIUS + RING;
+
+/// Below this zoom, a timeline a second or longer numbers its ticks in whole seconds.
+const WHOLE_SECONDS_ZOOM: f64 = 1.5;
+/// Where a tick's number sits: right of its tick, and down from the ruler's top.
+const TICK_LABEL_LEFT: f32 = 4.;
+const TICK_LABEL_TOP: f32 = 5.;
+/// A time this close to a whole second reads as whole.
+const WHOLE_SECOND: f64 = 1e-9;
+/// The fewest and the most decimals a tick's number shows.
+const TICK_DECIMALS: (f64, f64) = (1., 3.);
+/// Small ticks from one numbered tick to the next. The middle one is drawn longer.
+const FINE_TICKS: i64 = 10;
+/// The middle tick's and the small ticks' lengths, and how strongly each is drawn in the label
+/// colour. A numbered tick runs the ruler's whole height.
+const MID_TICK: f32 = 16.;
+const FINE_TICK: f32 = 8.;
+const MID_TICK_OPACITY: f32 = 0.15;
+const FINE_TICK_OPACITY: f32 = 0.1;
+
+/// The playhead's flag: its width and height, and its corners.
+const FLAG: (f32, f32) = (52., 18.);
+const FLAG_RADIUS: f32 = 6.;
+/// How solid the flag's border is, in the window's background colour.
+const FLAG_BORDER_OPACITY: f32 = 0.75;
+/// The flag's shadow: how dark, how far down, and how soft.
+const FLAG_SHADOW_OPACITY: f32 = 0.28;
+const FLAG_SHADOW_DROP: f32 = 1.;
+const FLAG_SHADOW_BLUR: f32 = 4.;
+/// The playhead's stem: its width, and how far it starts above the ruler's bottom edge.
+const STEM: f32 = 2.;
+const STEM_RISE: f32 = 1.;
+
+/// Points one line of a mouse wheel scrolls.
+const LINE_SCROLL: f32 = 16.;
+/// Points of Cmd-scroll that zoom the timeline by a factor of e.
+const ZOOM_SCROLL: f64 = 240.;
 
 /// Clip bars and the playhead's flag are drawn in the label colour, with the window's
 /// background colour for their text, so they read in light and dark alike.
@@ -92,7 +158,7 @@ impl Project {
         let this = cx.entity().downgrade();
         let dials: Vec<Dial> = self.boards[i].look.dials().filter(|d| matches!(d.kind, DialKind::Number { .. })).cloned().collect();
         let tl = &self.boards[i].timeline;
-        let lane_w = lane().map_or(400., |l| f32::from(l.size.width));
+        let lane_w = lane().map_or(LANE_GUESS, |l| f32::from(l.size.width));
         let pps = tl.pps(lane_w);
         let (time, start, zoom, length, playing, open) = (tl.time, tl.start, tl.zoom, tl.length, tl.playing || tl.resume == Some(true), tl.open);
         let x_of = move |t: f64| ((t - start) * pps) as f32;
@@ -116,7 +182,7 @@ impl Project {
                 .symbol(symbol)
                 .bezel_style(ButtonBezel::Toolbar)
                 .border_on_hover(true)
-                .square(28.)
+                .square(BUTTON)
                 .on_click(move |_, _, cx| click(cx))
         };
         // The bar along the top: playback on the leading side, adding on the trailing side.
@@ -126,7 +192,7 @@ impl Project {
             .px(px(PAD))
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(px(HEADER_GAP))
             .border_b_1()
             .border_color(system_color(SystemColor::Separator))
             .child(button("timeline-play", if playing { "pause.fill" } else { "play.fill" }, {
@@ -147,8 +213,8 @@ impl Project {
         // The ruler: press to scrub there; Shift first shows the whole length.
         let step = {
             let raw = MAJOR_GAP / pps;
-            let mut s = STEPS.iter().copied().find(|s| *s >= raw).unwrap_or(600.);
-            if zoom < 1.5 && length >= 1. {
+            let mut s = STEPS.iter().copied().find(|s| *s >= raw).unwrap_or(STEPS[STEPS.len() - 1]);
+            if zoom < WHOLE_SECONDS_ZOOM && length >= 1. {
                 s = s.max(1.);
             }
             s
@@ -179,9 +245,9 @@ impl Project {
             ruler = ruler.child(
                 div()
                     .absolute()
-                    .left(px(x_of(t) + 4.))
-                    .top(px(5.))
-                    .text_size(px(9.5))
+                    .left(px(x_of(t) + TICK_LABEL_LEFT))
+                    .top(px(TICK_LABEL_TOP))
+                    .text_size(px(text::TICK))
                     .font_family("SF Mono")
                     .text_color(system_color(SystemColor::TertiaryLabel))
                     .child(tick_label(t, step)),
@@ -212,16 +278,16 @@ impl Project {
                     .h(px(ROW))
                     .flex_none()
                     .flex()
-                    .when(r % 2 == 1, |row| row.bg(system_color(SystemColor::Label).opacity(0.035)))
+                    .when(r % 2 == 1, |row| row.bg(system_color(SystemColor::Label).opacity(STRIPE_OPACITY)))
                     .child(
                         div()
                             .w(px(PAD + LABEL))
                             .flex_none()
                             .pl(px(PAD))
-                            .pr(px(10.))
+                            .pr(px(LABEL_GAP))
                             .flex()
                             .items_center()
-                            .text_size(px(12.))
+                            .text_size(px(text::CALLOUT))
                             .text_color(system_color(SystemColor::SecondaryLabel))
                             .children(c.map(|c| div().truncate().child(label_of(&c.dial)))),
                     )
@@ -244,12 +310,12 @@ impl Project {
                 move |e, _, cx| {
                     let (dx, dy) = match e.delta {
                         gpui::ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
-                        gpui::ScrollDelta::Lines(d) => (d.x * 16., d.y * 16.),
+                        gpui::ScrollDelta::Lines(d) => (d.x * LINE_SCROLL, d.y * LINE_SCROLL),
                     };
                     let x = f32::from(e.position.x);
                     if e.modifiers.platform || e.modifiers.control {
                         let d = if dy != 0. { dy } else { dx };
-                        this.update(cx, |p, cx| p.zoom_timeline((d as f64 / 240.).exp(), x, cx)).ok();
+                        this.update(cx, |p, cx| p.zoom_timeline((d as f64 / ZOOM_SCROLL).exp(), x, cx)).ok();
                         cx.stop_propagation();
                     } else if dx.abs() > dy.abs() || e.modifiers.shift {
                         let d = if dx != 0. { dx } else { dy };
@@ -267,12 +333,12 @@ impl Project {
                 }
             });
         let px_t = x_of(time);
-        if (-1. ..=lane_w + 1.).contains(&px_t) {
+        if (-STEM / 2. ..=lane_w + STEM / 2.).contains(&px_t) {
             let x = PAD + LABEL + px_t.clamp(0., lane_w);
             // The flag stays over the lanes at the ends; the stem stays on the true time.
-            let flag_x = PAD + LABEL + px_t.clamp(FLAG.0 / 2. - 1., lane_w - FLAG.0 / 2. + 1.);
+            let flag_x = PAD + LABEL + px_t.clamp(FLAG.0 / 2. - STEM / 2., lane_w - FLAG.0 / 2. + STEM / 2.);
             grid = grid
-                .child(div().absolute().left(px(x - 1.)).w(px(2.)).top(px(RULER - 1.)).bottom_0().bg(system_color(SystemColor::Label)))
+                .child(div().absolute().left(px(x - STEM / 2.)).w(px(STEM)).top(px(RULER - STEM_RISE)).bottom_0().bg(system_color(SystemColor::Label)))
                 .child(scrubbable(
                     div()
                         .id("timeline-flag")
@@ -281,14 +347,14 @@ impl Project {
                         .top(px((RULER - FLAG.1) / 2.))
                         .w(px(FLAG.0))
                         .h(px(FLAG.1))
-                        .rounded(px(6.))
+                        .rounded(px(FLAG_RADIUS))
                         .border_1()
-                        .border_color(paper().opacity(0.75))
+                        .border_color(paper().opacity(FLAG_BORDER_OPACITY))
                         .bg(ink())
                         .shadow(vec![gpui::BoxShadow {
-                            color: gpui::black().opacity(0.28),
-                            offset: point(px(0.), px(1.)),
-                            blur_radius: px(4.),
+                            color: gpui::black().opacity(FLAG_SHADOW_OPACITY),
+                            offset: point(px(0.), px(FLAG_SHADOW_DROP)),
+                            blur_radius: px(FLAG_SHADOW_BLUR),
                             spread_radius: px(0.),
                             inset: false,
                         }])
@@ -296,7 +362,7 @@ impl Project {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(9.5))
+                        .text_size(px(text::TICK))
                         .font_family("SF Mono")
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(paper())
@@ -328,10 +394,10 @@ impl Project {
                 div()
                     .id("timeline-edge")
                     .absolute()
-                    .top(px(-4.))
+                    .top(px(-RESIZE_GRIP_ABOVE))
                     .left_0()
                     .right_0()
-                    .h(px(10.))
+                    .h(px(RESIZE_GRIP))
                     .cursor(gpui::CursorStyle::ResizeRow)
                     .on_drag(ShelfDrag, |_, _, _, cx| cx.new(|_| crate::inspector::NoGhost)),
             )
@@ -340,7 +406,7 @@ impl Project {
                 move |e, window, cx| {
                     let h = f32::from(window.viewport_size().height - e.event.position.y);
                     this.update(cx, |p, cx| {
-                        p.shelf_height = h.clamp(MIN_HEIGHT, f32::from(window.viewport_size().height) * 0.7).round();
+                        p.shelf_height = h.clamp(MIN_HEIGHT, f32::from(window.viewport_size().height) * MAX_HEIGHT_SHARE).round();
                         cx.notify();
                     })
                     .ok();
@@ -431,13 +497,13 @@ fn bar(c: &Clip, x: f32, w: f32, pps: f64, open: bool, this: &gpui::WeakEntity<P
     let mut el = div()
         .id(gpui::SharedString::from(format!("bar-{ci}")))
         .absolute()
-        .top(px(3.))
-        .bottom(px(3.))
+        .top(px(BAR_INSET))
+        .bottom(px(BAR_INSET))
         .left(px(x))
         .w(px(w))
-        .rounded(px(6.))
+        .rounded(px(BAR_RADIUS))
         .bg(ink().opacity(BAR_OPACITY))
-        .px(px(9.))
+        .px(px(BAR_PAD))
         .flex()
         .items_center()
         .justify_end()
@@ -466,7 +532,7 @@ fn bar(c: &Clip, x: f32, w: f32, pps: f64, open: bool, this: &gpui::WeakEntity<P
     if w > BAR_LABEL {
         el = el.child(
             div()
-                .text_size(px(9.5))
+                .text_size(px(text::TICK))
                 .font_family("SF Mono")
                 .text_color(paper())
                 .child(format!("{}s", format_seconds(c.length))),
@@ -475,7 +541,7 @@ fn bar(c: &Clip, x: f32, w: f32, pps: f64, open: bool, this: &gpui::WeakEntity<P
     el = el.child(edge(Grip::Start)).child(edge(Grip::End));
     if open {
         // A ring around the clip whose editor is open.
-        el = el.child(div().absolute().top(px(-2.)).bottom(px(-2.)).left(px(-2.)).right(px(-2.)).rounded(px(8.)).border_2().border_color(system_color(SystemColor::Label)));
+        el = el.child(div().absolute().top(px(-RING)).bottom(px(-RING)).left(px(-RING)).right(px(-RING)).rounded(px(RING_RADIUS)).border_2().border_color(system_color(SystemColor::Label)));
     }
     el.into_any_element()
 }
@@ -488,16 +554,16 @@ fn format_seconds(v: f64) -> String {
 /// A numbered tick's text: `00:02` for whole seconds when ticks are a second or more apart,
 /// else seconds to the ticks' precision, like `0.50s`.
 fn tick_label(t: f64, step: f64) -> String {
-    if step >= 1. && t.fract().abs() < 1e-9 {
+    if step >= 1. && t.fract().abs() < WHOLE_SECOND {
         let s = t as i64;
         return format!("{:02}:{:02}", s / 60, s % 60);
     }
-    let d = (-step.log10()).ceil().clamp(1., 3.) as usize;
+    let d = (-step.log10()).ceil().clamp(TICK_DECIMALS.0, TICK_DECIMALS.1) as usize;
     format!("{t:.d$}s")
 }
 
 fn paint_ticks(b: Bounds<Pixels>, start: f64, visible: f64, pps: f64, step: f64, window: &mut gpui::Window) {
-    let fine = step / 10.;
+    let fine = step / FINE_TICKS as f64;
     let h = f32::from(b.size.height);
     let first = (start / fine).floor() as i64;
     let last = ((start + visible) / fine).ceil() as i64;
@@ -506,12 +572,12 @@ fn paint_ticks(b: Bounds<Pixels>, start: f64, visible: f64, pps: f64, step: f64,
         if !(0. ..=f32::from(b.size.width)).contains(&x) {
             continue;
         }
-        let (len, color) = if k % 10 == 0 {
+        let (len, color) = if k % FINE_TICKS == 0 {
             (h, system_color(SystemColor::TertiaryLabel))
-        } else if k % 5 == 0 {
-            (16., system_color(SystemColor::Label).opacity(0.15))
+        } else if k % (FINE_TICKS / 2) == 0 {
+            (MID_TICK, system_color(SystemColor::Label).opacity(MID_TICK_OPACITY))
         } else {
-            (8., system_color(SystemColor::Label).opacity(0.1))
+            (FINE_TICK, system_color(SystemColor::Label).opacity(FINE_TICK_OPACITY))
         };
         let top = (h - len) / 2.;
         window.paint_quad(gpui::fill(Bounds { origin: b.origin + point(px(x.round()), px(top)), size: size(px(1.), px(len)) }, color));

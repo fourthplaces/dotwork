@@ -6,12 +6,71 @@ use std::rc::Rc;
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 use native_gpui::tokens::{SystemColor, system_color};
 
-use super::field::{EDITING, ORDER, edit_field, set_editing};
+use super::field::{EDIT_DROP, EDIT_LEADING, EDIT_TRAILING, EDITING, ORDER, edit_field, set_editing};
 use crate::anim;
+use crate::text;
 
-/// A scrub field's corner radius.
-/// A scrub field's corner radius.
-const RADIUS: f32 = 5.;
+/// A scrub field's corner radius. A value box shares it.
+pub(super) const RADIUS: f32 = 5.;
+/// A scrub field's side padding. A value box shares it.
+pub(super) const PAD: f32 = 6.;
+/// A scrub field's height.
+const HEIGHT: f32 = 24.;
+/// Room between a field's name and its number.
+const GAP: f32 = 5.;
+/// The least room the number keeps, however long the name is.
+const NUMBER_MIN_WIDTH: f32 = 40.;
+/// A field's width before it has been painted once and measured.
+const UNMEASURED_WIDTH: f32 = 240.;
+/// How far the focus ring sits outside the field: the ring's own 2 pt width.
+const RING_OUTSET: f32 = 2.;
+
+/// A step dot's diameter, and how far it sits above the field's bottom edge.
+const DOT_SIZE: f32 = 2.;
+const DOT_BOTTOM: f32 = 3.;
+
+/// The handle's width and height at full size.
+const HANDLE_WIDTH: f32 = 3.;
+const HANDLE_HEIGHT: f32 = 16.;
+/// The handle sits this far inside the fill's end...
+const HANDLE_INSET: f32 = 7.;
+/// ...and never closer than this to the field's leading edge.
+const HANDLE_MIN_X: f32 = 4.;
+/// The handle counts as crossing the name or the number from this far outside their edges.
+const DODGE_MARGIN: f32 = 6.;
+/// The handle's opacity under the pointer, while dragged, and where it crosses text.
+const HANDLE_HOVERED: f32 = 0.5;
+const HANDLE_DRAGGED: f32 = 0.9;
+const HANDLE_DODGING: f32 = 0.1;
+/// The handle's width at rest, as a share of `HANDLE_WIDTH`.
+const HANDLE_REST_SCALE: f32 = 0.25;
+/// The handle's height where it crosses text, as a share of `HANDLE_HEIGHT`.
+const HANDLE_DODGE_SCALE: f32 = 0.75;
+
+/// How the fill springs to a new value: DialKit's stiffness 300, damping 25, mass 0.8.
+fn fill_motion() -> anim::Motion {
+    anim::Motion::physics(300., 25., 0.8)
+}
+
+/// How a stretched field springs back when it's let go.
+fn band_motion() -> anim::Motion {
+    anim::Motion::spring(0.35, 0.15)
+}
+
+/// How the handle fades in and out: 0.15 s on the CSS `ease` curve.
+fn handle_fade() -> anim::Motion {
+    anim::Motion::ease(0.15, [0.25, 0.1, 0.25, 1.])
+}
+
+/// How the handle widens on hover and narrows after.
+fn handle_width_motion() -> anim::Motion {
+    anim::Motion::spring(0.25, 0.15)
+}
+
+/// How the handle shortens where it crosses text.
+fn handle_height_motion() -> anim::Motion {
+    anim::Motion::spring(0.2, 0.1)
+}
 
 /// What a scrub drags: the field's key.
 pub(crate) struct Scrub(pub String);
@@ -71,6 +130,8 @@ const MAGNET: f64 = 1. / 32.;
 const BAND_DEAD: f32 = 32.;
 /// ...and it stretches at most this much.
 const BAND_MAX: f32 = 6.;
+/// The pointer travels this much further to reach the full stretch.
+const BAND_TRAVEL: f32 = 200.;
 
 /// Where a click at `t` (0-1 across the field) puts the value: the nearest step when there are
 /// few, else a tenth of the range when it's close to one, else where it landed.
@@ -129,31 +190,31 @@ pub fn scrub_field(
         (pull.frac, pull.band)
     } else {
         (
-            anim::animate(&fill_key, target, anim::Motion::physics(300., 25., 0.8)),
-            anim::animate(&band_key, 0., anim::Motion::spring(0.35, 0.15)),
+            anim::animate(&fill_key, target, fill_motion()),
+            anim::animate(&band_key, 0., band_motion()),
         )
     };
 
     // The handle: hidden and narrow at rest, half there on hover, nearly solid while dragging,
     // and faint and short where it would cross the name or the number.
     let bounds = BOUNDS.with_borrow(|b| b.get(key).copied());
-    let width = bounds.map_or(240., |b| f32::from(b.size.width));
+    let width = bounds.map_or(UNMEASURED_WIDTH, |b| f32::from(b.size.width));
     // The handle sits 7 pt inside the fill's end, never closer than 4 pt to the leading edge.
-    let handle_x = (frac * width - 7.).max(4.);
+    let handle_x = (frac * width - HANDLE_INSET).max(HANDLE_MIN_X);
     let dodging = match (bounds, TEXT.with_borrow(|m| m.get(key).copied())) {
         (Some(b), Some(text)) => {
-            let x = f32::from(b.origin.x) + handle_x + 1.5;
-            text.iter().any(|&(l, r)| x > l - 6. && x < r + 6.)
+            let x = f32::from(b.origin.x) + handle_x + HANDLE_WIDTH / 2.;
+            text.iter().any(|&(l, r)| x > l - DODGE_MARGIN && x < r + DODGE_MARGIN)
         }
         _ => false,
     };
     let opacity = anim::animate(
         &format!("handle-o-{key}"),
-        if scrubbing { if dodging { 0.1 } else { 0.9 } } else if hovered { if dodging { 0.1 } else { 0.5 } } else { 0. },
-        anim::Motion::ease(0.15, [0.25, 0.1, 0.25, 1.]),
+        if scrubbing { if dodging { HANDLE_DODGING } else { HANDLE_DRAGGED } } else if hovered { if dodging { HANDLE_DODGING } else { HANDLE_HOVERED } } else { 0. },
+        handle_fade(),
     );
-    let scale_x = anim::animate(&format!("handle-x-{key}"), if active { 1. } else { 0.25 }, anim::Motion::spring(0.25, 0.15));
-    let scale_y = anim::animate(&format!("handle-y-{key}"), if active && dodging { 0.75 } else { 1. }, anim::Motion::spring(0.2, 0.1));
+    let scale_x = anim::animate(&format!("handle-x-{key}"), if active { 1. } else { HANDLE_REST_SCALE }, handle_width_motion());
+    let scale_y = anim::animate(&format!("handle-y-{key}"), if active && dodging { HANDLE_DODGE_SCALE } else { 1. }, handle_height_motion());
 
     let fill = if active { SystemColor::SystemFill } else { SystemColor::SecondarySystemFill };
     let mut field = div()
@@ -162,11 +223,11 @@ pub fn scrub_field(
         // Pulled past an end, the field grows toward the pointer.
         .ml(px(-band.min(0.).abs()))
         .mr(px(-band.max(0.)))
-        .h(px(24.))
-        .px(px(6.))
+        .h(px(HEIGHT))
+        .px(px(PAD))
         .flex()
         .items_center()
-        .gap(px(5.))
+        .gap(px(GAP))
         .rounded(px(RADIUS))
         .overflow_hidden()
         .bg(system_color(SystemColor::TertiarySystemFill))
@@ -186,9 +247,9 @@ pub fn scrub_field(
                     div()
                         .absolute()
                         .left(gpui::relative(i as f32 / steps as f32))
-                        .ml(px(-1.))
-                        .bottom(px(3.))
-                        .size(px(2.))
+                        .ml(px(-DOT_SIZE / 2.))
+                        .bottom(px(DOT_BOTTOM))
+                        .size(px(DOT_SIZE))
                         .rounded_full()
                         .bg(system_color(SystemColor::TertiaryLabel)),
                 );
@@ -215,14 +276,14 @@ pub fn scrub_field(
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(handle_x + 1.5 - 1.5 * scale_x))
-            .w(px(3. * scale_x))
+            .left(px(handle_x + HANDLE_WIDTH / 2. - HANDLE_WIDTH / 2. * scale_x))
+            .w(px(HANDLE_WIDTH * scale_x))
             .flex()
             .items_center()
             .child(
                 div()
                     .w_full()
-                    .h(px(16. * scale_y))
+                    .h(px(HANDLE_HEIGHT * scale_y))
                     .rounded_full()
                     .bg(system_color(SystemColor::Label))
                     .opacity(opacity),
@@ -235,7 +296,7 @@ pub fn scrub_field(
             .flex_shrink(1.)
             .min_w_0()
             .truncate()
-            .text_size(px(13.))
+            .text_size(px(text::BODY))
             .text_color(system_color(SystemColor::SecondaryLabel))
             .child(text_edges(key, 0))
             .child(label.to_owned()),
@@ -248,22 +309,22 @@ pub fn scrub_field(
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(40.))
+                    .min_w(px(NUMBER_MIN_WIDTH))
                     .relative()
-                    .top(px(4.))
-                    .mr(px(-2.))
-                    .ml(px(-3.))
-                    .child(edit_field(&edit_key, shown, 13., Rc::new(on_type))),
+                    .top(px(EDIT_DROP))
+                    .mr(px(EDIT_TRAILING))
+                    .ml(px(EDIT_LEADING))
+                    .child(edit_field(&edit_key, shown, text::BODY, Rc::new(on_type))),
             )
             // The focus ring, outside the field so nothing inside shifts.
             .child(
                 div()
                     .absolute()
-                    .top(px(-2.))
-                    .bottom(px(-2.))
-                    .left(px(-2.))
-                    .right(px(-2.))
-                    .rounded(px(7.))
+                    .top(px(-RING_OUTSET))
+                    .bottom(px(-RING_OUTSET))
+                    .left(px(-RING_OUTSET))
+                    .right(px(-RING_OUTSET))
+                    .rounded(px(RADIUS + RING_OUTSET))
                     .border_2()
                     .border_color(system_color(SystemColor::KeyboardFocusIndicator)),
             )
@@ -282,13 +343,13 @@ pub fn scrub_field(
                 .id(SharedString::from(format!("number-{key}")))
                 .relative()
                 .flex_1()
-                .min_w(px(40.))
+                .min_w(px(NUMBER_MIN_WIDTH))
                 .flex()
                 .justify_end()
                 .child(
                     div()
                         .id(SharedString::from(format!("number-text-{key}")))
-                        .text_size(px(13.))
+                        .text_size(px(text::BODY))
                         .relative()
                         .text_color(system_color(SystemColor::Label))
                         .cursor(gpui::CursorStyle::IBeam)
@@ -332,7 +393,7 @@ pub fn scrub_field(
             let x = f32::from(e.event.position.x);
             let over = if x > right { x - right } else if x < left { x - left } else { 0. };
             let stretch = (over.abs() - BAND_DEAD).max(0.);
-            let band = BAND_MAX * (stretch / 200.).min(1.).sqrt() * over.signum();
+            let band = BAND_MAX * (stretch / BAND_TRAVEL).min(1.).sqrt() * over.signum();
             let frac = ((x - left) / (right - left)).clamp(0., 1.);
             PULL.set(Pull { frac, band });
             on_slide(snap(min + frac as f64 * (max - min), (min, max), step), cx);

@@ -13,11 +13,27 @@ use crate::inspector::{SetTransition, number_row, transition_rows};
 use crate::model::{DialKind, format_number, parse_number};
 use crate::project::Project;
 use crate::transition::Transition;
+use crate::text;
 
 /// The panel's corner radius and its width.
-/// The clip editor's corners.
 const RADIUS: f32 = 14.;
 const POPOVER: f32 = 280.;
+/// The panel's header: its height, and the room left of the title and right of the buttons.
+const HEADER: f32 = 36.;
+const HEADER_LEFT: f32 = 16.;
+const HEADER_RIGHT: f32 = 8.;
+/// The header's remove and close buttons.
+const BUTTON: f32 = 24.;
+/// Room under the last row.
+const FOOT: f32 = 6.;
+/// The panel's shadow: how dark, how far down, and how soft.
+const SHADOW_OPACITY: f32 = 0.5;
+const SHADOW_DROP: f32 = 8.;
+const SHADOW_BLUR: f32 = 32.;
+/// Room between the panel's bottom and the shelf's top.
+const LIFT: f32 = 8.;
+/// The closest the panel comes to the window's edges.
+const WINDOW_MARGIN: f32 = 12.;
 
 /// What asking for a clip's editor gives back.
 pub enum Editor {
@@ -86,18 +102,18 @@ impl Project {
         let close = this.clone();
         let remove = this.clone();
         let header = div()
-            .h(px(36.))
-            .pl(px(16.))
-            .pr(px(8.))
+            .h(px(HEADER))
+            .pl(px(HEADER_LEFT))
+            .pr(px(HEADER_RIGHT))
             .flex()
             .items_center()
-            .child(div().flex_1().min_w_0().child(native_label("clip-title", &dial.label).font_size(px(13.)).weight(gpui::FontWeight::SEMIBOLD)))
+            .child(div().flex_1().min_w_0().child(native_label("clip-title", &dial.label).font_size(px(text::BODY)).weight(gpui::FontWeight::SEMIBOLD)))
             .child(
                 native_button("clip-remove", "")
                     .symbol("trash")
                     .bezel_style(ButtonBezel::Toolbar)
                     .border_on_hover(true)
-                    .square(24.)
+                    .square(BUTTON)
                     .on_click(move |_, _, cx| {
                         remove.update(cx, |p, cx| p.remove_clip(ci, cx)).ok();
                     }),
@@ -107,7 +123,7 @@ impl Project {
                     .symbol("xmark")
                     .bezel_style(ButtonBezel::Toolbar)
                     .border_on_hover(true)
-                    .square(24.)
+                    .square(BUTTON)
                     .on_click(move |_, _, cx| {
                         close.update(cx, |p, cx| p.set_open(None, cx)).ok();
                     }),
@@ -121,22 +137,22 @@ impl Project {
             .border_1()
             .border_color(system_color(SystemColor::Separator))
             .shadow(vec![gpui::BoxShadow {
-                color: gpui::black().opacity(0.5),
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(32.),
+                color: gpui::black().opacity(SHADOW_OPACITY),
+                offset: point(px(0.), px(SHADOW_DROP)),
+                blur_radius: px(SHADOW_BLUR),
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .pb(px(6.))
+            .pb(px(FOOT))
             .bg(system_color(SystemColor::WindowBackground))
             .child(header)
             .children(body)
             // Presses inside stay inside.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         // Centered over the bar, above the shelf, clear of the native buttons in its header.
-        let at = point(bar.origin.x + bar.size.width / 2., shelf.origin.y - px(8.));
+        let at = point(bar.origin.x + bar.size.width / 2., shelf.origin.y - px(LIFT));
         Editor::Shown(
-            gpui::deferred(gpui::anchored().position(at).anchor(gpui::Anchor::BottomCenter).snap_to_window_with_margin(px(12.)).child(panel))
+            gpui::deferred(gpui::anchored().position(at).anchor(gpui::Anchor::BottomCenter).snap_to_window_with_margin(px(WINDOW_MARGIN)).child(panel))
                 .with_priority(1)
                 .into_any_element(),
         )

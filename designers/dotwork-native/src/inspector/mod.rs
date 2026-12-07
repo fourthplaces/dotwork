@@ -36,16 +36,32 @@ use self::scrub::DRAGGING;
 use crate::canvases::FRAMES;
 use crate::project::Project;
 use crate::toolbar::Tab;
+use crate::text;
 
+/// The narrowest the column drags to.
 pub const MIN_WIDTH: f32 = 280.;
 
+/// The widest the column drags to.
 pub const MAX_WIDTH: f32 = 420.;
 
+/// The column's width until someone drags its edge.
 pub const DEFAULT_WIDTH: f32 = 300.;
 /// The column's side padding, which every row shares.
 const INSET: f32 = 16.;
 /// Room for a load problem under the canvas's name: three lines of small text.
 const PROBLEM_HEIGHT: f32 = 44.;
+/// Room under the last row, so it scrolls clear of the column's bottom edge.
+const SCROLL_BOTTOM: f32 = 24.;
+/// How wide the strip on the column's leading edge is that drags to resize. Half is outside.
+const EDGE_GRAB: f32 = 6.;
+/// Room above an empty canvas's "No Project" message.
+const NO_PROJECT_TOP: f32 = 48.;
+/// Room under the canvas header, before the first section's rule.
+const HEADER_BOTTOM: f32 = 12.;
+/// Room between the canvas's name and its frame size.
+const HEADER_GAP: f32 = 2.;
+/// The height of the field that holds the canvas's name.
+const NAME_HEIGHT: f32 = 24.;
 
 impl Project {
     /// The column's width now: zero while hidden.
@@ -87,7 +103,7 @@ impl Project {
                     .px(px(INSET))
                     .child(
                         native_label("no-selection", "No Selection")
-                            .font_size(px(13.))
+                            .font_size(px(text::BODY))
                             .color(SystemColor::SecondaryLabel)
                             .align(LabelAlign::Center),
                     )
@@ -106,7 +122,7 @@ impl Project {
         };
         // The scroll area runs the full height and pads its content instead, so rows scroll up under
         // the toolbar the way the canvas sits under it, rather than stopping at its edge.
-        column = column.child(div().id("inspector-scroll").flex_1().overflow_y_scroll().pt(top).pb(px(24.)).children(body));
+        column = column.child(div().id("inspector-scroll").flex_1().overflow_y_scroll().pt(top).pb(px(SCROLL_BOTTOM)).children(body));
         if self.tab == Tab::Assist && self.stage().is_some() {
             column = column.child(self.ask_field(cx));
         }
@@ -118,8 +134,8 @@ impl Project {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(px(-3.))
-                .w(px(6.))
+                .left(px(-EDGE_GRAB / 2.))
+                .w(px(EDGE_GRAB))
                 .cursor_col_resize()
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
                     this.resizing = true;
@@ -151,11 +167,11 @@ impl Project {
             .flex_col()
             .items_center()
             .gap_3()
-            .pt(px(48.))
+            .pt(px(NO_PROJECT_TOP))
             .px(px(INSET))
             .child(
                 native_label("no-project", "No Project")
-                    .font_size(px(13.))
+                    .font_size(px(text::BODY))
                     .color(SystemColor::SecondaryLabel)
                     .align(LabelAlign::Center),
             )
@@ -181,15 +197,15 @@ impl Project {
         div()
             .px(px(INSET))
             .pt(px(INSET))
-            .pb(px(12.))
+            .pb(px(HEADER_BOTTOM))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(px(HEADER_GAP))
             .child(
-                div().h(px(24.)).child(
+                div().h(px(NAME_HEIGHT)).child(
                     native_text_field(("canvas-name", board.id as usize), &board.title)
                         .borderless()
-                        .font_size(15.)
+                        .font_size(text::TITLE)
                         .stretch()
                         .on_submit(move |text, _, cx| {
                             let name = text.trim().to_owned();
@@ -206,12 +222,12 @@ impl Project {
             )
             .child(
                 div().child(
-                    native_label("canvas-frame", &frame).font_size(px(11.)).color(SystemColor::SecondaryLabel),
+                    native_label("canvas-frame", &frame).font_size(px(text::SUBHEAD)).color(SystemColor::SecondaryLabel),
                 ),
             )
             .children(problem.map(|problem| {
                 div().w_full().h(px(PROBLEM_HEIGHT)).child(
-                    native_label("canvas-problem", &problem).font_size(px(11.)).color(SystemColor::SecondaryLabel).wraps(true),
+                    native_label("canvas-problem", &problem).font_size(px(text::SUBHEAD)).color(SystemColor::SecondaryLabel).wraps(true),
                 )
             }))
             .into_any_element()

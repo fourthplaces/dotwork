@@ -11,6 +11,13 @@ use crate::model::{display_step, format_number, parse_number};
 use crate::project::Project;
 use crate::transition::{DURATION, Kind, MAX_BOUNCE, Transition, parse_ease};
 
+/// What one step of the Bounce field changes it by.
+const BOUNCE_STEP: f64 = 0.05;
+/// What one step of the Duration field changes it by, in seconds.
+const DURATION_STEP: f64 = 0.05;
+/// The typed Ease box's width: room for four numbers.
+const EASE_WIDTH: f32 = 150.;
+
 impl Project {
     pub fn motion_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity().downgrade();
@@ -142,8 +149,8 @@ pub(crate) fn transition_rows(key: &str, t: Transition, durations: (f64, f64), c
             "Bounce",
             t.bounce,
             (0., MAX_BOUNCE),
-            Some(0.05),
-            &format_number(t.bounce, 0.05, None),
+            Some(BOUNCE_STEP),
+            &format_number(t.bounce, BOUNCE_STEP, None),
             {
                 let set = set.clone();
                 move |v, cx| set(&|t| t.bounce = v, cx)
@@ -159,7 +166,7 @@ pub(crate) fn transition_rows(key: &str, t: Transition, durations: (f64, f64), c
         )),
         Kind::Easing => out.push(line_row(&format!("{key}-ease"), "Ease", {
             let set = set.clone();
-            value_box(&format!("{key}-ease"), &t.ease_text(), 150., move |text, cx| {
+            value_box(&format!("{key}-ease"), &t.ease_text(), EASE_WIDTH, move |text, cx| {
                 if let Some(ease) = parse_ease(text) {
                     set(&|t| t.ease = ease, cx)
                 }
@@ -171,8 +178,8 @@ pub(crate) fn transition_rows(key: &str, t: Transition, durations: (f64, f64), c
         "Duration",
         t.duration,
         durations,
-        Some(0.05),
-        &format_number(t.duration, 0.05, Some("s")),
+        Some(DURATION_STEP),
+        &format_number(t.duration, DURATION_STEP, Some("s")),
         {
             let set = set.clone();
             move |v, cx| set(&|t| t.duration = v, cx)

@@ -9,7 +9,7 @@ use native_gpui::{ButtonBezel, native_button};
 use serde_json::{Value, json};
 
 use super::INSET;
-use super::rows::{heading, line_row, number_row, rule, value_box};
+use super::rows::{FULL_BOTTOM, LINE_BOTTOM, heading, line_row, number_row, rule, value_box};
 use super::scrub::scrub_field;
 use crate::model::{Dial, DialKind, format_number, hex, normalize_hex, parse_number};
 use crate::project::Project;
@@ -17,6 +17,21 @@ use crate::{color_picker, pad};
 
 /// A pad is as tall as its canvas is, relative to its width, within these limits.
 const PAD_ASPECT: (f32, f32) = (0.5, 1.);
+/// Room between a pair's two number fields, and between them and their pad.
+const PAD_GAP: f32 = 6.;
+/// The step of a pad axis whose dial isn't a number. `pair` only passes numbers, so this is a
+/// fallback.
+const FALLBACK_STEP: f64 = 0.01;
+/// Room between a colour's swatch and its hex box.
+const SWATCH_GAP: f32 = 6.;
+/// The hex box's width: room for "#RRGGBB".
+const HEX_WIDTH: f32 = 80.;
+/// The seed box's width.
+const SEED_WIDTH: f32 = 110.;
+/// Room between the seed box and its shuffle button.
+const SHUFFLE_GAP: f32 = 4.;
+/// The shuffle button's side.
+const SHUFFLE_SIZE: f32 = 24.;
 
 impl Project {
     pub fn style_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -103,9 +118,9 @@ impl Project {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(px(SWATCH_GAP))
                                 .child(color_picker::swatch(&dial.id, rgb))
-                                .child(value_box(&format!("hex-{}", dial.id), &text.to_uppercase(), 80., move |t, cx| {
+                                .child(value_box(&format!("hex-{}", dial.id), &text.to_uppercase(), HEX_WIDTH, move |t, cx| {
                                     if let Some(h) = normalize_hex(t) {
                                         set(json!(h), cx);
                                     }
@@ -113,7 +128,7 @@ impl Project {
                                 .into_any_element(),
                         );
                         match color_picker::picker(&dial.id, rgb, move |h, cx| set_pick(json!(h), cx)) {
-                            Some(picker) => div().child(row).child(div().px(px(INSET)).pb(px(8.)).child(picker)).into_any_element(),
+                            Some(picker) => div().child(row).child(div().px(px(INSET)).pb(px(LINE_BOTTOM)).child(picker)).into_any_element(),
                             None => row,
                         }
                     }
@@ -126,8 +141,8 @@ impl Project {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(4.))
-                                .child(value_box(&format!("seed-{}", dial.id), &text, 110., move |t, cx| {
+                                .gap(px(SHUFFLE_GAP))
+                                .child(value_box(&format!("seed-{}", dial.id), &text, SEED_WIDTH, move |t, cx| {
                                     let t = t.trim();
                                     if !t.is_empty() {
                                         set_field(json!(t), cx);
@@ -138,7 +153,7 @@ impl Project {
                                         .symbol("shuffle")
                                         .bezel_style(ButtonBezel::Toolbar)
                                         .border_on_hover(true)
-                                        .square(24.)
+                                        .square(SHUFFLE_SIZE)
                                         .on_click(move |_, _, cx| set(json!(fresh_seed()), cx)),
                                 )
                                 .into_any_element(),
@@ -155,7 +170,7 @@ impl Project {
     pub fn pad_row(&self, board: u64, across: &Dial, x: Option<f64>, down: &Dial, y: Option<f64>, aspect: f32, cx: &mut Context<Self>) -> AnyElement {
         let axis = |d: &Dial, v: Option<f64>| match &d.kind {
             DialKind::Number { min, max, step, .. } => pad::Axis { value: v.unwrap_or(*min), min: *min, max: *max, step: *step },
-            _ => pad::Axis { value: 0., min: 0., max: 1., step: 0.01 },
+            _ => pad::Axis { value: 0., min: 0., max: 1., step: FALLBACK_STEP },
         };
         let (ax, ay) = (axis(across, x), axis(down, y));
         let (title, names) = pair_names(&across.label, &down.label);
@@ -204,11 +219,11 @@ impl Project {
         let (moved, reset) = (set_axes.clone(), set_axes.clone());
         div()
             .px(px(INSET))
-            .pb(px(6.))
+            .pb(px(FULL_BOTTOM))
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .child(div().flex().gap(px(6.)).child(field(0, across, ax)).child(field(1, down, ay)))
+            .gap(px(PAD_GAP))
+            .child(div().flex().gap(px(PAD_GAP)).child(field(0, across, ax)).child(field(1, down, ay)))
             .child(pad::pad(
                 &format!("{}-{}", across.id, down.id),
                 aspect,

@@ -9,6 +9,27 @@ use crate::canvas::metal_canvas;
 use crate::plane::{self, Board, TITLE_ROOM, View, extent, intersects};
 use crate::project::Project;
 use crate::{navigator, playbar};
+use crate::text;
+
+/// The plane is fitted only once it's wider than this, so a window still laying out doesn't
+/// set the zoom.
+const MIN_FIT_WIDTH: f32 = 100.;
+/// Points one line of a mouse wheel scrolls.
+const LINE_SCROLL: f32 = 20.;
+/// How fast ⌘-scroll zooms: each point of scroll multiplies the zoom by e to this power.
+const ZOOM_SCROLL_RATE: f32 = 0.01;
+
+/// Room above and below a canvas's title within `TITLE_ROOM`.
+const TITLE_INSET: f32 = 4.;
+/// The selection's ring: how far outside the canvas its outer edge sits, and its corners.
+const RING_OUTSET: f32 = 3.;
+const RING_RADIUS: f32 = 3.;
+
+/// The width of the empty plane's message.
+const EMPTY_LABEL_WIDTH: f32 = 200.;
+/// The most room a load problem's text takes on a canvas: its width, and height for three lines.
+const PROBLEM_WIDTH: f32 = 260.;
+const PROBLEM_HEIGHT: f32 = 44.;
 
 impl Project {
     /// The plane: a pannable, zoomable field with each artboard's live canvas on it.
@@ -23,7 +44,7 @@ impl Project {
         let viewport = window.viewport_size();
         let size = (f32::from(viewport.width - left - right), f32::from(viewport.height));
         self.plane = (f32::from(left), size);
-        if self.fit_mode && size.0 > 100. && !self.boards.is_empty() {
+        if self.fit_mode && size.0 > MIN_FIT_WIDTH && !self.boards.is_empty() {
             // Clear the toolbar at the top and the playback bar at the bottom.
             self.view = View::fit(extent(&self.boards), size, (f32::from(top), playbar::CLEARANCE + self.timeline_px()));
         }
@@ -56,13 +77,13 @@ impl Project {
             .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, _, cx| {
                 let (dx, dy) = match e.delta {
                     gpui::ScrollDelta::Pixels(d) => (f32::from(d.x), f32::from(d.y)),
-                    gpui::ScrollDelta::Lines(d) => (d.x * 20., d.y * 20.),
+                    gpui::ScrollDelta::Lines(d) => (d.x * LINE_SCROLL, d.y * LINE_SCROLL),
                 };
                 this.fit_mode = false;
                 if e.modifiers.platform {
                     // ⌘-scroll zooms, for mice without a pinch.
                     let at = (f32::from(e.position.x) - this.plane.0, f32::from(e.position.y));
-                    this.view.zoom_by((dy * 0.01).exp(), at);
+                    this.view.zoom_by((dy * ZOOM_SCROLL_RATE).exp(), at);
                 } else {
                     this.view.pan(dx, dy);
                 }
@@ -89,9 +110,9 @@ impl Project {
                 div()
                     .absolute()
                     .left(px(r[0]))
-                    .top(px(r[1] - TITLE_ROOM + 4.))
-                    .h(px(TITLE_ROOM - 8.))
-                    .text_size(px(12.))
+                    .top(px(r[1] - TITLE_ROOM + TITLE_INSET))
+                    .h(px(TITLE_ROOM - 2. * TITLE_INSET))
+                    .text_size(px(text::CALLOUT))
                     .text_color(system_color(if selected { SystemColor::Label } else { SystemColor::SecondaryLabel }))
                     .child(board.title.clone()),
             );
@@ -117,11 +138,11 @@ impl Project {
                 out = out.child(
                     div()
                         .absolute()
-                        .left(px(r[0] - 3.))
-                        .top(px(r[1] - 3.))
-                        .w(px(r[2] + 6.))
-                        .h(px(r[3] + 6.))
-                        .rounded(px(3.))
+                        .left(px(r[0] - RING_OUTSET))
+                        .top(px(r[1] - RING_OUTSET))
+                        .w(px(r[2] + 2. * RING_OUTSET))
+                        .h(px(r[3] + 2. * RING_OUTSET))
+                        .rounded(px(RING_RADIUS))
                         .border_2()
                         .border_color(accent),
                 );
@@ -138,9 +159,9 @@ impl Project {
                     .justify_center()
                     .gap_3()
                     .child(
-                        div().w(px(200.)).child(
+                        div().w(px(EMPTY_LABEL_WIDTH)).child(
                             native_label("empty-plane", "No Canvases")
-                                .font_size(px(15.))
+                                .font_size(px(text::TITLE))
                                 .color(SystemColor::SecondaryLabel)
                                 .align(native_gpui::LabelAlign::Center),
                         ),
@@ -215,9 +236,9 @@ fn empty_canvas(board: &Board, cx: &mut Context<Project>) -> AnyElement {
     if let Some(problem) = &board.problem {
         column = column.child(
             // A wrapping label takes its parent's size: the canvas's width, room for three lines.
-            div().w_full().max_w(px(260.)).h(px(44.)).child(
+            div().w_full().max_w(px(PROBLEM_WIDTH)).h(px(PROBLEM_HEIGHT)).child(
                 native_label(("load-problem", id as usize), problem)
-                    .font_size(px(11.))
+                    .font_size(px(text::SUBHEAD))
                     .color(SystemColor::SecondaryLabel)
                     .align(native_gpui::LabelAlign::Center)
                     .wraps(true),

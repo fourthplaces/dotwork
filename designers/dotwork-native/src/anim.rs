@@ -6,6 +6,36 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 
+/// The shortest duration a spring is built from, in seconds, so a zero can't divide.
+const MIN_VISUAL_DURATION: f64 = 0.05;
+/// How a duration and bounce become a spring: the spring's period is this many durations
+/// long, and a full bounce still leaves this much damping.
+const PERIOD_PER_DURATION: f64 = 1.2;
+const MIN_DAMPING_RATIO: f64 = 0.05;
+
+/// A damping ratio between these counts as critical. The other two formulas divide by a
+/// number that nears zero there.
+const UNDERDAMPED_BELOW: f64 = 0.9999;
+const OVERDAMPED_ABOVE: f64 = 1.0001;
+
+/// A spring has settled within one part in this many of its travel: 0.5%.
+const SETTLE_PARTS: f64 = 200.;
+/// The slowest decay rate `settle` divides by, so a spring with no damping can't divide by zero.
+const MIN_DECAY: f64 = 1e-6;
+/// The shortest and longest `settle` answers, in seconds.
+const SETTLE_SECS: (f64, f64) = (0.05, 10.);
+
+/// A stepped spring has landed once it's within this share of its leg from the target (0.5%)
+/// and slower than `LANDED_SPEED` of the leg a second.
+const LANDED_WITHIN: f64 = 1. / SETTLE_PARTS;
+const LANDED_SPEED: f64 = 0.05;
+/// The shortest leg used to scale landing, so a tiny move still lands.
+const MIN_SPAN: f64 = 1e-3;
+/// The most time one frame moves a spring, in seconds, however long the gap before it.
+const MAX_GAP: f64 = 0.1;
+/// The slice of time a spring is stepped by, in seconds.
+const SLICE: f64 = 1. / 600.;
+
 /// How a value moves to a new target.
 #[derive(Clone, Copy, Debug)]
 pub enum Motion {
@@ -18,9 +48,9 @@ pub enum Motion {
 impl Motion {
     /// A spring by its perceived duration and bounce, the way Motion maps them.
     pub fn spring(visual_duration: f64, bounce: f64) -> Self {
-        let w = std::f64::consts::TAU / (visual_duration.max(0.05) * 1.2);
+        let w = std::f64::consts::TAU / (visual_duration.max(MIN_VISUAL_DURATION) * PERIOD_PER_DURATION);
         let k = w * w;
-        Self::Spring { k, c: 2. * (1. - bounce).clamp(0.05, 1.) * k.sqrt(), m: 1. }
+        Self::Spring { k, c: 2. * (1. - bounce).clamp(MIN_DAMPING_RATIO, 1.) * k.sqrt(), m: 1. }
     }
 
     pub fn physics(k: f64, c: f64, m: f64) -> Self {
@@ -53,10 +83,10 @@ impl Motion {
 pub fn spring(t: f64, k: f64, c: f64, m: f64) -> f64 {
     let w0 = (k / m).sqrt();
     let zeta = c / (2. * (k * m).sqrt());
-    if zeta < 0.9999 {
+    if zeta < UNDERDAMPED_BELOW {
         let wd = w0 * (1. - zeta * zeta).sqrt();
         1. - (-zeta * w0 * t).exp() * ((wd * t).cos() + zeta * w0 / wd * (wd * t).sin())
-    } else if zeta <= 1.0001 {
+    } else if zeta <= OVERDAMPED_ABOVE {
         1. - (-w0 * t).exp() * (1. + w0 * t)
     } else {
         let s = (zeta * zeta - 1.).sqrt();
@@ -70,7 +100,7 @@ pub fn settle(k: f64, c: f64, m: f64) -> f64 {
     let w0 = (k / m).sqrt();
     let zeta = c / (2. * (k * m).sqrt());
     let decay = if zeta < 1. { zeta * w0 } else { w0 * (zeta - (zeta * zeta - 1.).sqrt()) };
-    (200f64.ln() / decay.max(1e-6)).clamp(0.05, 10.)
+    (SETTLE_PARTS.ln() / decay.max(MIN_DECAY)).clamp(SETTLE_SECS.0, SETTLE_SECS.1)
 }
 
 /// How fast every control's motion runs against the timings written at each call site, which
@@ -93,9 +123,14 @@ struct Anim {
     span: f64,
 }
 
+/// The motion a value at rest holds until it's given a target. It never plays.
+fn rest_motion() -> Motion {
+    Motion::spring(0.2, 0.)
+}
+
 impl Anim {
     fn at_rest(value: f32, now: Instant) -> Self {
-        Self { from: value, to: value, start: now, motion: Motion::spring(0.2, 0.), done: true, pos: f64::from(value), vel: 0., last: now, span: 1. }
+        Self { from: value, to: value, start: now, motion: rest_motion(), done: true, pos: f64::from(value), vel: 0., last: now, span: 1. }
     }
 
     /// Head for `target` from wherever the value is now, keeping a spring's speed. `instant`
@@ -105,7 +140,7 @@ impl Anim {
         if instant || matches!(motion, Motion::Ease { .. }) {
             self.vel = 0.;
         }
-        let span = f64::from((target - at).abs()).max(1e-3);
+        let span = f64::from((target - at).abs()).max(MIN_SPAN);
         *self = Self { from: at, to: target, start: now, motion, done: false, pos: f64::from(at), last: now, span, ..*self };
         if instant {
             self.land();
@@ -135,16 +170,16 @@ impl Anim {
             Motion::Spring { k, c, m } => {
                 // Small fixed slices keep a stiff spring stable at any frame rate. A long gap (a
                 // hidden window) moves it at most a tenth of a second.
-                let mut left = now.saturating_duration_since(self.last).as_secs_f64().min(0.1) * SPEED;
+                let mut left = now.saturating_duration_since(self.last).as_secs_f64().min(MAX_GAP) * SPEED;
                 self.last = now;
                 let to = f64::from(self.to);
                 while left > 0. {
-                    let dt = left.min(1. / 600.);
+                    let dt = left.min(SLICE);
                     self.vel += (-k * (self.pos - to) - c * self.vel) / m * dt;
                     self.pos += self.vel * dt;
                     left -= dt;
                 }
-                if (self.pos - to).abs() < self.span * 0.005 && self.vel.abs() < self.span * 0.05 {
+                if (self.pos - to).abs() < self.span * LANDED_WITHIN && self.vel.abs() < self.span * LANDED_SPEED {
                     self.land();
                 }
             }

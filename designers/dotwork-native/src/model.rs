@@ -127,6 +127,11 @@ const DEFAULT_STEP: f64 = 0.01;
 const UNGROUPED: &str = "Other";
 /// The most decimals a number shows.
 const MAX_DECIMALS: usize = 4;
+/// A step scaled up by a power of ten counts as whole when it's this close to a whole number,
+/// measured against its own size.
+const WHOLE_STEP: f64 = 1e-9;
+/// About how many positions a number without a step gets across its range.
+const DISPLAY_POSITIONS: f64 = 100.0;
 
 /// A number's ends as the bundle gives them, in order. A missing or non-finite end takes the
 /// default, and ends given backwards are swapped, so `min <= max` always holds and clamping to
@@ -236,7 +241,7 @@ pub fn decimals(step: f64) -> usize {
     (0..MAX_DECIMALS)
         .find(|&d| {
             let scaled = step * 10f64.powi(d as i32);
-            (scaled - scaled.round()).abs() < 1e-9 * scaled.abs().max(1.0)
+            (scaled - scaled.round()).abs() < WHOLE_STEP * scaled.abs().max(1.0)
         })
         .unwrap_or(MAX_DECIMALS)
 }
@@ -248,7 +253,7 @@ pub fn display_step((min, max): (f64, f64)) -> f64 {
     if span <= 0.0 || !span.is_finite() {
         return DEFAULT_STEP;
     }
-    10f64.powi((span / 100.0).log10().floor() as i32)
+    10f64.powi((span / DISPLAY_POSITIONS).log10().floor() as i32)
 }
 
 /// A number as the inspector shows it: as many decimals as its step has, then its unit.

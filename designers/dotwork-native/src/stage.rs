@@ -42,6 +42,13 @@ const FRAME_RECORD_BYTES: usize = 48;
 const ARENA_BLOCK: usize = 256;
 /// The engine's y direction for Metal, where clip space runs up.
 const METAL_Y_SIGN: f32 = -1.0;
+/// Pixels per point until the first `resize` gives the screen's own.
+const START_SCALE: f64 = 2.0;
+/// The most frames the display may hold queued, which wgpu takes as a hint.
+const FRAME_LATENCY: u32 = 2;
+/// Where a look's shader reads from, in bind group 0: its frame record, then its params.
+const FRAME_BINDING: u32 = 0;
+const PARAMS_BINDING: u32 = 1;
 
 struct Gpu {
     surface: wgpu::Surface<'static>,
@@ -73,7 +80,7 @@ impl Stage {
             owed: 0.0,
             last: Instant::now(),
             size_pts: (0.0, 0.0),
-            scale: 2.0,
+            scale: START_SCALE,
             dirty: true,
             visible: true,
             layer: std::ptr::null_mut(),
@@ -138,7 +145,7 @@ impl Stage {
             width: 1,
             height: 1,
             present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: FRAME_LATENCY,
             alpha_mode: wgpu::CompositeAlphaMode::Opaque,
             view_formats: vec![],
         };
@@ -195,7 +202,7 @@ impl Stage {
             mapped_at_creation: false,
         });
         let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
+            binding: FRAME_BINDING,
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                 buffer: &arena_buf,
                 offset: pass.frame.start as u64,
@@ -204,7 +211,7 @@ impl Stage {
         }];
         if !pass.params.is_empty() {
             entries.push(wgpu::BindGroupEntry {
-                binding: 1,
+                binding: PARAMS_BINDING,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &arena_buf,
                     offset: pass.params.start as u64,

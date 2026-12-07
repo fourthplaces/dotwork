@@ -15,15 +15,40 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::transition::{EASE_Y, Kind, Transition};
+use crate::transition::{EASE_ROUND, EASE_Y, Kind, Transition};
 
+/// The graph's height.
 pub const HEIGHT: f32 = 172.;
+/// The graph's width before its first paint has measured it.
+const FIRST_WIDTH: f32 = 268.;
+const RADIUS: f32 = 6.;
+/// Room kept between the 0-1 square and the graph's edges.
 const PAD: f32 = 12.;
+/// The padding is never more than one part in this many of the graph's width or height.
+const PAD_PARTS: f32 = 4.;
+/// The 0-1 square's side is never shorter than this, so a tiny graph still has a scale.
+const MIN_UNIT: f32 = 1.;
+/// Points along a spring's curve, counted in gaps: enough that the line reads as smooth.
+const SAMPLES: usize = 160;
+
 /// A handle's hit area and the circle drawn.
 const HIT: f32 = 24.;
 const DOT: f32 = 10.;
+/// The ring around a handle's middle.
+const DOT_RING: f32 = 1.5;
+/// The dots where the curve starts and lands.
+const END_DOT: f32 = 5.;
 /// Tangent lines stop this short of the handle's center, so they don't cross its ring.
 const TANGENT_GAP: f32 = 5.;
+
+/// The start and landing lines, the straight line and the tangents.
+const GUIDE_LINE: f32 = 1.;
+/// The curve itself.
+const CURVE_LINE: f32 = 2.;
+/// The straight line's dashes: on, then off.
+const DASH: [f32; 2] = [3., 4.];
+/// How strong the straight line is drawn, as a share of the tertiary label color.
+const STRAIGHT_OPACITY: f32 = 0.6;
 
 /// What a handle drag carries: the graph's key and which handle, 0 or 1.
 pub struct Handle(String, usize);
@@ -57,9 +82,9 @@ struct Fit {
 
 impl Fit {
     fn new(w: f32, h: f32, lo: f64, hi: f64) -> Self {
-        let p = PAD.min(w / 4.).min(h / 4.);
+        let p = PAD.min(w / PAD_PARTS).min(h / PAD_PARTS);
         let r = 0.5f64.max((hi - 0.5).abs()).max((lo - 0.5).abs()) as f32;
-        Self { w, h, unit: (w - 2. * p).min((h / 2. - p) / r).max(1.) }
+        Self { w, h, unit: (w - 2. * p).min((h / 2. - p) / r).max(MIN_UNIT) }
     }
 
     /// A point of the curve, from the graph's top-left.
@@ -78,14 +103,14 @@ fn extent(t: Transition) -> (f64, f64) {
 }
 
 fn samples(t: Transition) -> impl Iterator<Item = (f64, f64)> {
-    (0..=160).map(move |i| {
-        let x = i as f64 / 160.;
+    (0..=SAMPLES).map(move |i| {
+        let x = i as f64 / SAMPLES as f64;
         (x, t.eval(x))
     })
 }
 
 fn round2(v: f64) -> f64 {
-    (v * 100.).round() / 100.
+    (v * EASE_ROUND).round() / EASE_ROUND
 }
 
 /// The graph for `t`, kept apart from others by `key`. In Easing, dragging a handle calls
@@ -96,7 +121,7 @@ pub fn graph(key: &str, t: Transition, cx: &App, on_ease: impl Fn([f64; 4], &mut
     }
     let dragging = PRESS.with_borrow(|p| p.as_ref().filter(|p| p.key == key).map(|p| p.handle));
     let hover = HOVER.with_borrow(|h| h.as_ref().filter(|(k, _)| k == key).map(|(_, i)| *i));
-    let width = BOUNDS.with_borrow(|b| b.get(key).map_or(268., |b| f32::from(b.size.width)));
+    let width = BOUNDS.with_borrow(|b| b.get(key).map_or(FIRST_WIDTH, |b| f32::from(b.size.width)));
     let (lo, hi) = extent(t);
     let fit = Fit::new(width, HEIGHT, lo, hi);
 
@@ -105,7 +130,7 @@ pub fn graph(key: &str, t: Transition, cx: &App, on_ease: impl Fn([f64; 4], &mut
         .relative()
         .w_full()
         .h(px(HEIGHT))
-        .rounded(px(6.))
+        .rounded(px(RADIUS))
         .overflow_hidden()
         .bg(system_color(SystemColor::TertiarySystemFill))
         .child(
@@ -198,13 +223,13 @@ fn paint(t: Transition, b: Bounds<Pixels>, fit: Fit, dragging: Option<usize>, ho
     // Where it starts and where it lands, across the whole width.
     for y in [0., 1.] {
         let p = at(0., y);
-        stroke(1., None, faint, &|path| {
+        stroke(GUIDE_LINE, None, faint, &|path| {
             path.move_to(point(b.origin.x, p.y));
             path.line_to(point(b.origin.x + b.size.width, p.y));
         });
     }
     // The straight line, for comparison.
-    stroke(1., Some([3., 4.]), tertiary.opacity(0.6), &|path| {
+    stroke(GUIDE_LINE, Some(DASH), tertiary.opacity(STRAIGHT_OPACITY), &|path| {
         path.move_to(at(0., 0.));
         path.line_to(at(1., 1.));
     });
@@ -217,19 +242,19 @@ fn paint(t: Transition, b: Bounds<Pixels>, fit: Fit, dragging: Option<usize>, ho
                 let len = (f32::from(d.x).powi(2) + f32::from(d.y).powi(2)).sqrt();
                 if len > TANGENT_GAP {
                     let k = (len - TANGENT_GAP) / len;
-                    stroke(1., None, tertiary, &|path| {
+                    stroke(GUIDE_LINE, None, tertiary, &|path| {
                         path.move_to(from);
                         path.line_to(from + point(d.x * k, d.y * k));
                     });
                 }
             }
-            stroke(2., None, ink, &|path| {
+            stroke(CURVE_LINE, None, ink, &|path| {
                 path.move_to(at(0., 0.));
                 path.cubic_bezier_to(at(1., 1.), at(x1, y1), at(x2, y2));
             });
         }
         Kind::Spring => {
-            stroke(2., None, ink, &|path| {
+            stroke(CURVE_LINE, None, ink, &|path| {
                 let mut s = samples(t);
                 if let Some((x, y)) = s.next() {
                     path.move_to(at(x, y));
@@ -244,7 +269,7 @@ fn paint(t: Transition, b: Bounds<Pixels>, fit: Fit, dragging: Option<usize>, ho
     // The ends.
     let secondary = system_color(SystemColor::SecondaryLabel);
     for c in [at(0., 0.), at(1., 1.)] {
-        dot(window, c, 5., secondary, None);
+        dot(window, c, END_DOT, secondary, None);
     }
     if t.kind == Kind::Easing {
         for i in 0..2 {
@@ -260,6 +285,6 @@ fn dot(window: &mut gpui::Window, c: Point<Pixels>, d: f32, color: gpui::Hsla, i
     let square = |d: f32| Bounds { origin: c - point(px(d / 2.), px(d / 2.)), size: size(px(d), px(d)) };
     window.paint_quad(gpui::fill(square(d), color).corner_radii(px(d / 2.)));
     if let Some(inner) = inner {
-        window.paint_quad(gpui::fill(square(d - 3.), inner).corner_radii(px((d - 3.) / 2.)));
+        window.paint_quad(gpui::fill(square(d - 2. * DOT_RING), inner).corner_radii(px((d - 2. * DOT_RING) / 2.)));
     }
 }

@@ -12,13 +12,59 @@ use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
 
 use crate::canvases::FRAMES;
 use crate::project::Project;
+use crate::text;
 
 /// Sizes a canvas can take, in points.
 const SMALLEST: f32 = 16.;
 const LARGEST: f32 = 8192.;
 
+/// The sheet's size.
 const WIDTH: f64 = 360.;
 const HEIGHT: f64 = 188.;
+/// Room between the sheet's sides and what's in it.
+const MARGIN: f64 = 20.;
+
+/// AppKit measures up from the sheet's bottom, so each line is placed by how far its label's
+/// bottom edge is below the sheet's top: the title, then a line every `LINE_PITCH`.
+const TITLE_LINE: f64 = 40.;
+const LINE_PITCH: f64 = 36.;
+const SIZE_LINE: f64 = TITLE_LINE + LINE_PITCH;
+const FIELDS_LINE: f64 = SIZE_LINE + LINE_PITCH;
+
+/// A line of label text's height.
+const LABEL_HEIGHT: f64 = 18.;
+/// The width of the labels down the leading side, "Size:" and "Width:".
+const LABEL_WIDTH: f64 = 64.;
+/// Room between a label and the field after it.
+const LABEL_GAP: f64 = 6.;
+
+/// The preset popup's height, and how far its frame hangs below its label's bottom edge.
+const POPUP_HEIGHT: f64 = 26.;
+const POPUP_DROP: f64 = 5.;
+/// The popup's left edge: 2 pt before the fields'.
+const POPUP_X: f64 = 88.;
+
+/// A size field's width and height, and how far its frame hangs below its label's bottom edge.
+const FIELD_WIDTH: f64 = 64.;
+const FIELD_HEIGHT: f64 = 22.;
+const FIELD_DROP: f64 = 2.;
+/// Where the width field starts: after the leading labels.
+const FIELD_X: f64 = MARGIN + LABEL_WIDTH + LABEL_GAP;
+/// Room between the width field and the "Height:" label.
+const PAIR_GAP: f64 = 8.;
+/// The "Height:" label's width, and where it and its field start.
+const HEIGHT_LABEL_WIDTH: f64 = 56.;
+const HEIGHT_LABEL_X: f64 = FIELD_X + FIELD_WIDTH + PAIR_GAP;
+const HEIGHT_FIELD_X: f64 = HEIGHT_LABEL_X + HEIGHT_LABEL_WIDTH + LABEL_GAP;
+/// The "pt" after the height field: where it starts and its width.
+const UNIT_X: f64 = HEIGHT_FIELD_X + FIELD_WIDTH + LABEL_GAP;
+const UNIT_WIDTH: f64 = 30.;
+
+/// Cancel and Create: their size, the room between them, and the room under them.
+const BUTTON_WIDTH: f64 = 88.;
+const BUTTON_HEIGHT: f64 = 32.;
+const BUTTON_GAP: f64 = 12.;
+const BUTTON_BOTTOM: f64 = 16.;
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
@@ -76,15 +122,15 @@ impl Project {
                 };
                 let content = sheet.contentView().expect("a titled window has a content view");
 
-                let title = label(mtm, "New Canvas", rect(20., HEIGHT - 40., 320., 18.), NSTextAlignment::Left);
-                title.setFont(Some(&NSFont::boldSystemFontOfSize(13.)));
+                let title = label(mtm, "New Canvas", rect(MARGIN, HEIGHT - TITLE_LINE, WIDTH - 2. * MARGIN, LABEL_HEIGHT), NSTextAlignment::Left);
+                title.setFont(Some(&NSFont::boldSystemFontOfSize(f64::from(text::BODY))));
                 content.addSubview(&title);
 
                 // Labels end at one edge and controls start at the next, as in a macOS form.
-                content.addSubview(&label(mtm, "Size:", rect(20., HEIGHT - 76., 64., 18.), NSTextAlignment::Right));
+                content.addSubview(&label(mtm, "Size:", rect(MARGIN, HEIGHT - SIZE_LINE, LABEL_WIDTH, LABEL_HEIGHT), NSTextAlignment::Right));
                 let popup = NSPopUpButton::initWithFrame_pullsDown(
                     NSPopUpButton::alloc(mtm),
-                    rect(88., HEIGHT - 81., 252., 26.),
+                    rect(POPUP_X, HEIGHT - SIZE_LINE - POPUP_DROP, WIDTH - MARGIN - POPUP_X, POPUP_HEIGHT),
                     false,
                 );
                 for frame in FRAMES {
@@ -96,13 +142,13 @@ impl Project {
                 content.addSubview(&popup);
 
                 let (_, _, w, h) = FRAMES[start];
-                content.addSubview(&label(mtm, "Width:", rect(20., HEIGHT - 112., 64., 18.), NSTextAlignment::Right));
-                let width = number_field(mtm, w, rect(90., HEIGHT - 114., 64., 22.));
+                content.addSubview(&label(mtm, "Width:", rect(MARGIN, HEIGHT - FIELDS_LINE, LABEL_WIDTH, LABEL_HEIGHT), NSTextAlignment::Right));
+                let width = number_field(mtm, w, rect(FIELD_X, HEIGHT - FIELDS_LINE - FIELD_DROP, FIELD_WIDTH, FIELD_HEIGHT));
                 content.addSubview(&width);
-                content.addSubview(&label(mtm, "Height:", rect(162., HEIGHT - 112., 56., 18.), NSTextAlignment::Right));
-                let height = number_field(mtm, h, rect(224., HEIGHT - 114., 64., 22.));
+                content.addSubview(&label(mtm, "Height:", rect(HEIGHT_LABEL_X, HEIGHT - FIELDS_LINE, HEIGHT_LABEL_WIDTH, LABEL_HEIGHT), NSTextAlignment::Right));
+                let height = number_field(mtm, h, rect(HEIGHT_FIELD_X, HEIGHT - FIELDS_LINE - FIELD_DROP, FIELD_WIDTH, FIELD_HEIGHT));
                 content.addSubview(&height);
-                content.addSubview(&label(mtm, "pt", rect(294., HEIGHT - 112., 30., 18.), NSTextAlignment::Left));
+                content.addSubview(&label(mtm, "pt", rect(UNIT_X, HEIGHT - FIELDS_LINE, UNIT_WIDTH, LABEL_HEIGHT), NSTextAlignment::Left));
 
                 // A preset fills in its size; typing a size of your own is Custom.
                 {
@@ -129,7 +175,7 @@ impl Project {
                     });
                 }
 
-                let cancel = push_button(mtm, "Cancel", "\u{1b}", rect(WIDTH - 20. - 88. - 12. - 88., 16., 88., 32.));
+                let cancel = push_button(mtm, "Cancel", "\u{1b}", rect(WIDTH - MARGIN - BUTTON_WIDTH - BUTTON_GAP - BUTTON_WIDTH, BUTTON_BOTTOM, BUTTON_WIDTH, BUTTON_HEIGHT));
                 {
                     let this = this.clone();
                     actions.on_action(&cancel, move |_, app| {
@@ -143,7 +189,7 @@ impl Project {
                 }
                 content.addSubview(&cancel);
 
-                let create = push_button(mtm, "Create", "\r", rect(WIDTH - 20. - 88., 16., 88., 32.));
+                let create = push_button(mtm, "Create", "\r", rect(WIDTH - MARGIN - BUTTON_WIDTH, BUTTON_BOTTOM, BUTTON_WIDTH, BUTTON_HEIGHT));
                 sheet.setInitialFirstResponder(Some(&width));
                 {
                     let this = this.clone();

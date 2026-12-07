@@ -11,6 +11,11 @@ use std::rc::Rc;
 use gpui::{AnyElement, SharedString, prelude::*};
 use native_gpui::native_text_field;
 
+/// A borderless native field draws its text higher and further in than the resting text it
+/// replaces. A field's wrapper moves by these to put the glyphs back: down, and out on each side.
+pub(super) const EDIT_DROP: f32 = 4.;
+pub(super) const EDIT_LEADING: f32 = -3.;
+pub(super) const EDIT_TRAILING: f32 = -2.;
 
 /// Applies typed text to whatever a field edits.
 pub type Apply = Rc<dyn Fn(&str, &mut gpui::App)>;

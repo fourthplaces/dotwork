@@ -23,6 +23,21 @@ const PAD: f64 = 8.;
 const FOOT: f64 = 9.;
 /// The sidebar glass's corner (about 18 pt, measured) less the 10 pt inset, so the corners nest.
 const RADIUS: f64 = 8.;
+/// The map's width when it's made. AppKit then sizes it to the sidebar.
+const START_WIDTH: f64 = 200.;
+/// The margin around everything the map shows, as a share of the longer side.
+const REACH_MARGIN: f32 = 0.04;
+/// The smallest a canvas draws, and its corners.
+const MIN_SHAPE: f64 = 2.;
+const SHAPE_RADIUS: f64 = 2.;
+/// The line the selection's ring and the box are stroked with.
+const LINE: f64 = 1.5;
+/// The selection's ring: how far outside its canvas the line's middle runs, and its corners.
+const RING_OUTSET: f64 = 1.5;
+const RING_RADIUS: f64 = 3.;
+/// The box for what's on screen: its corners, and how strongly it's filled with the label colour.
+const BOX_RADIUS: f64 = 4.;
+const BOX_FILL_OPACITY: f64 = 0.08;
 
 /// One canvas on the map.
 #[derive(Clone, Copy, PartialEq)]
@@ -95,7 +110,7 @@ fn reach(p: &Picture) -> [f32; 4] {
         min = (min.0.min(r[0]), min.1.min(r[1]));
         max = (max.0.max(r[0] + r[2]), max.1.max(r[1] + r[3]));
     }
-    let pad = 0.04 * (max.0 - min.0).max(max.1 - min.1);
+    let pad = REACH_MARGIN * (max.0 - min.0).max(max.1 - min.1);
     [min.0 - pad, min.1 - pad, max.0 - min.0 + 2. * pad, max.1 - min.1 + 2. * pad]
 }
 
@@ -259,25 +274,25 @@ impl Map {
         for s in &picture.shapes {
             let mut r = frame.rect(s.world);
             // Never smaller than a dot, however far the plane reaches.
-            r.size.width = r.size.width.max(2.);
-            r.size.height = r.size.height.max(2.);
+            r.size.width = r.size.width.max(MIN_SHAPE);
+            r.size.height = r.size.height.max(MIN_SHAPE);
             let fill = if s.filled { NSColor::tertiaryLabelColor() } else { NSColor::quaternaryLabelColor() };
             fill.setFill();
-            rounded(r, 2.).fill();
+            rounded(r, SHAPE_RADIUS).fill();
         }
         // Rings after the shapes, so a neighbour can't cover them.
         for s in picture.shapes.iter().filter(|s| s.selected) {
-            let ring = rounded(grow(frame.rect(s.world), 1.5), 3.);
-            ring.setLineWidth(1.5);
+            let ring = rounded(grow(frame.rect(s.world), RING_OUTSET), RING_RADIUS);
+            ring.setLineWidth(LINE);
             let color = if picture.active { NSColor::controlAccentColor() } else { NSColor::secondaryLabelColor() };
             color.setStroke();
             ring.stroke();
         }
         // The stroke sits inside the box, so the box's edge is the screen's edge.
-        let b = rounded(grow(frame.rect(picture.viewport), -0.75), 4.);
-        NSColor::labelColor().colorWithAlphaComponent(0.08).setFill();
+        let b = rounded(grow(frame.rect(picture.viewport), -LINE / 2.), BOX_RADIUS);
+        NSColor::labelColor().colorWithAlphaComponent(BOX_FILL_OPACITY).setFill();
         b.fill();
-        b.setLineWidth(1.5);
+        b.setLineWidth(LINE);
         NSColor::labelColor().setStroke();
         b.stroke();
     }
@@ -300,7 +315,7 @@ impl Navigator {
             drag: Cell::new(None),
             on_move: Box::new(on_move),
         });
-        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(200., HEIGHT + FOOT));
+        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(START_WIDTH, HEIGHT + FOOT));
         let map: Retained<Map> = unsafe { msg_send![super(map), initWithFrame: frame] };
         // AppKit sizes the accessory by Auto Layout, so the height is a constraint.
         map.heightAnchor().constraintEqualToConstant(HEIGHT + FOOT).setActive(true);
