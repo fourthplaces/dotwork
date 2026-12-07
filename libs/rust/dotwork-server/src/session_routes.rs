@@ -133,6 +133,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/sessions/{id}/pc/interface",
             get(get_pc_interface),
         )
+        .route(
+            "/api/dotwork/sessions/{id}/pc/compile",
+            get(get_pc_compile),
+        )
         .route("/api/dotwork/sessions/{id}/pc/eval", post(eval_pc_node))
         .route(
             "/api/dotwork/sessions/{id}/pc/inspect",
@@ -1462,6 +1466,25 @@ async fn get_pc_outline(
 #[derive(Deserialize)]
 struct PcInterfaceQuery {
     entry: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PcCompileQuery {
+    entry: Option<String>,
+    target: Option<String>,
+    package: Option<String>,
+}
+
+async fn get_pc_compile(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(q): Query<PcCompileQuery>,
+) -> Response {
+    let target = q.target.as_deref().unwrap_or("react");
+    match store.compile_pc_target(&id, q.entry.as_deref(), target, q.package.as_deref()) {
+        Ok(result) => ok_json(result),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 async fn get_pc_interface(

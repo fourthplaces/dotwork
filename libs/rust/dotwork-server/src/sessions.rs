@@ -4314,6 +4314,146 @@ public component {comp_name} {{\n\
         Ok(paperclip::PcSemanticIndex::build(&entry, &parsed_docs))
     }
 
+    /// Compile an open session's `.pc` entry directly to readable multi-target source code
+    /// (`react`, `swiftui`, `compose`, or `tokens[:json|css|scss|ts|swift]`), sharing the live
+    /// session AST cache and returning compiler diagnostics alongside emitted files.
+    pub fn compile_pc_target(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        target: &str,
+        package: Option<&str>,
+    ) -> Result<Value, String> {
+        let (entry, graph, rev) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.effective_pc_files();
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in &files {
+                loader = loader.with_file(k.clone(), v.clone());
+            }
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            (entry, graph, s.rev)
+        };
+
+        let schemas = dotwork_paperclip::dotwork_schema_registry();
+        let diagnostics = paperclip::validate_graph(&graph, &schemas);
+        let stem = Path::new(&entry)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Component");
+        let pascal_stem = paperclip::lower::to_pascal_case(stem);
+        let normalized_target = target.trim().to_ascii_lowercase();
+
+        let (canonical_target, files, emitted_types, emitted_components) = match normalized_target
+            .as_str()
+        {
+            "react" | "tsx" | "html" => {
+                let lowered = paperclip_html::lower_html_css(&graph)?;
+                let css_filename = format!("{stem}.pc.css");
+                let tsx_filename = format!("{stem}.pc.tsx");
+                let dts_filename = format!("{stem}.pc.d.ts");
+                let tsx = paperclip_html::emit_react_tsx(&lowered, &format!("./{css_filename}"));
+                let dts = paperclip_html::emit_react_dts(&lowered);
+                let components: Vec<String> = graph
+                    .entry_doc()
+                    .map(|d| d.components.iter().map(|c| c.name.clone()).collect())
+                    .unwrap_or_default();
+                let types: Vec<String> = graph
+                    .entry_doc()
+                    .map(|d| d.types.iter().map(|t| t.name.clone()).collect())
+                    .unwrap_or_default();
+                (
+                    "react".to_string(),
+                    vec![
+                        json!({ "filename": tsx_filename, "language": "tsx", "code": tsx }),
+                        json!({ "filename": css_filename, "language": "css", "code": lowered.css }),
+                        json!({ "filename": dts_filename, "language": "ts", "code": dts }),
+                    ],
+                    types,
+                    components,
+                )
+            }
+            "swiftui" | "swift" => {
+                let out = dotwork_paperclip::paperclip_native::compile_swiftui(&graph)?;
+                (
+                    "swiftui".to_string(),
+                    vec![json!({
+                        "filename": format!("{pascal_stem}.swift"),
+                        "language": "swift",
+                        "code": out.swift,
+                    })],
+                    out.emitted_types,
+                    out.emitted_components,
+                )
+            }
+            "compose" | "kotlin" | "kt" => {
+                let opts = dotwork_paperclip::paperclip_native::ComposeOptions {
+                    package: package
+                        .filter(|p| !p.trim().is_empty())
+                        .unwrap_or("paperclip.generated")
+                        .to_string(),
+                };
+                let out =
+                    dotwork_paperclip::paperclip_native::compile_compose_with_options(&graph, &opts)?;
+                (
+                    "compose".to_string(),
+                    vec![json!({
+                        "filename": format!("{pascal_stem}.kt"),
+                        "language": "kotlin",
+                        "code": out.kotlin,
+                    })],
+                    out.emitted_types,
+                    out.emitted_components,
+                )
+            }
+            t if t == "tokens" || t.starts_with("tokens:") => {
+                let fmt_str = t.strip_prefix("tokens:").unwrap_or("json");
+                let fmt = paperclip::TokenExportFormat::parse(fmt_str).ok_or_else(|| {
+                    format!(
+                        "Unknown token format `{fmt_str}`. Use json, css, scss, ts, or swift."
+                    )
+                })?;
+                let code = paperclip::export_tokens(&graph, fmt)?;
+                let filename = if fmt_str == "swift" {
+                    format!("{pascal_stem}Tokens.swift")
+                } else {
+                    format!("{stem}.tokens.{fmt_str}")
+                };
+                (
+                    format!("tokens:{fmt_str}"),
+                    vec![json!({
+                        "filename": filename,
+                        "language": fmt_str,
+                        "code": code,
+                    })],
+                    Vec::new(),
+                    Vec::new(),
+                )
+            }
+            other => {
+                return Err(format!(
+                    "Unsupported Paperclip compile target \"{other}\". Use react, swiftui, compose, or tokens[:json|css|scss|ts|swift]."
+                ));
+            }
+        };
+
+        Ok(json!({
+            "ok": true,
+            "sessionId": session_id,
+            "revision": rev,
+            "entry": entry,
+            "target": canonical_target,
+            "files": files,
+            "emittedTypes": emitted_types,
+            "emittedComponents": emitted_components,
+            "diagnostics": diagnostics,
+        }))
+    }
+
     /// Sub-millisecond multi-signal semantic search (`pc_find`) combining `.pc` AST names,
     /// doc-comments, `@aka(...)` aliases, inferred visual traits, showcase call-site texts,
     /// live host spatial ARIA + `data-pc-source` UI nodes, and recent focus history.
@@ -10292,5 +10432,89 @@ public component Stage {
         let refreshed = store.pc_interface(&sid, Some("page.pc")).expect("refreshed interface");
         let refreshed_pill = refreshed.components.iter().find(|c| c.name == "Pill").unwrap();
         assert_eq!(refreshed_pill.import_alias.as_deref(), Some("kit"));
+    }
+
+    #[test]
+    fn compile_pc_target_emits_react_swiftui_compose_and_tokens_from_live_session() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Compile Target Test".to_string()),
+                engine: Some("html".to_string()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open html session");
+
+        store
+            .write_pc_file(
+                &sid,
+                "tokens.pc",
+                "public token accent = #52ffd8\npublic token space04 = 16px\n",
+                "test",
+            )
+            .unwrap();
+        store
+            .write_pc_file(
+                &sid,
+                "badge.pc",
+                r#"
+target html
+import "./tokens.pc" as theme
+
+public type Border = { width: length, color: color }
+
+public component StatusBadge {
+  prop label: string = "Live"
+  prop border?: Border
+  variant hasBorder trigger { border }
+  render div root {
+    style { padding: theme.space04; color: theme.accent }
+    style variant hasBorder { borderWidth: border.width; borderColor: border.color }
+    span textNode { text label }
+  }
+}
+"#,
+                "test",
+            )
+            .unwrap();
+
+        let react = store
+            .compile_pc_target(&sid, Some("badge.pc"), "react", None)
+            .expect("compile react");
+        assert_eq!(react["target"], json!("react"));
+        assert_eq!(react["files"].as_array().unwrap().len(), 3);
+        assert!(react["files"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("export type Border"));
+
+        let swift = store
+            .compile_pc_target(&sid, Some("badge.pc"), "swiftui", None)
+            .expect("compile swiftui");
+        assert_eq!(swift["target"], json!("swiftui"));
+        assert_eq!(swift["files"][0]["filename"], json!("Badge.swift"));
+        assert!(swift["files"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("public struct StatusBadge: View"));
+
+        let compose = store
+            .compile_pc_target(&sid, Some("badge.pc"), "compose", Some("com.dotwork.live"))
+            .expect("compile compose");
+        assert_eq!(compose["target"], json!("compose"));
+        assert_eq!(compose["files"][0]["filename"], json!("Badge.kt"));
+        assert!(compose["files"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("package com.dotwork.live\n"));
+
+        let toks = store
+            .compile_pc_target(&sid, Some("tokens.pc"), "tokens:swift", None)
+            .expect("compile tokens:swift");
+        assert_eq!(toks["target"], json!("tokens:swift"));
+        assert!(toks["files"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("accent"));
     }
 }

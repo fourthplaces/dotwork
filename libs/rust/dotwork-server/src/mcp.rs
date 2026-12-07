@@ -819,6 +819,21 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "dotwork_pc_compile",
+            "description": "Compile a live session's `.pc` entry directly to React TSX/CSS/d.ts, Apple Swift 6 + SwiftUI, Android Jetpack Compose (Kotlin), or design tokens (`tokens:json|css|scss|ts|swift`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "target": { "type": "string", "description": "Codegen target: `react`, `swiftui`, `compose`, or `tokens[:json|css|scss|ts|swift]` (default `react`)." },
+                    "entry": { "type": "string", "description": "Optional relative `.pc` path (defaults to the session's active entry)." },
+                    "package": { "type": "string", "description": "Optional Kotlin `package` header when `target` is `compose`." }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
             "name": "dotwork_pc_mutate",
             "description": "Apply one or more invertible Paperclip AST mutations (`createComponent`, `convertToComponent`, `detachInstance`, `convertToSlot`, `addSlot`, `insertIntoSlot`, `moveNode`, `renameNode`, `deleteNode`, `setElementStyleDecl`, `setElementArg`, `setPropDefault`) directly to a `.pc` file with live incremental canvas patching.",
             "inputSchema": {
@@ -2617,6 +2632,17 @@ pub async fn dispatch_session_tool(
             );
             let slice = store.pc_read_component(&sid, &file, &component)?;
             Ok(ToolReply::json(&serde_json::to_value(slice).unwrap_or(Value::Null)))
+        }
+        "dotwork_pc_compile" => {
+            let sid = str_arg("sessionId")?;
+            let target = args
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("react");
+            let entry = args.get("entry").and_then(Value::as_str);
+            let package = args.get("package").and_then(Value::as_str);
+            let compiled = store.compile_pc_target(&sid, entry, target, package)?;
+            Ok(ToolReply::json(&compiled))
         }
         "paperclip_verify" => handle_paperclip_verify(store, ctx, args).await,
         "feedback_submit" => {
