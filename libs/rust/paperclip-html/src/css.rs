@@ -15,7 +15,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
+use paperclip::assets::{
+    css_font_format, is_external_or_data_url, AssetResolver, NoopAssetResolver,
+};
 use paperclip::ast::{expr_to_json_value, expr_to_seconds, *};
+use paperclip::config::FontConfig;
 use paperclip::semantic::PcGraph;
 use paperclip::serialize::{format_expr, format_number};
 use serde::{Deserialize, Serialize};
@@ -166,6 +170,51 @@ pub struct LoweredComponent {
     pub root_class: String,
 }
 
+/// A compiled font declaration ready for `<head>` `<link>` injection or `@font-face` CSS emission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledFont {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stylesheet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unicode_range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css_rule: Option<String>,
+}
+
+/// Options for [`lower_html_css_with_options`]: pluggable asset resolution + project-level fonts/styles.
+pub struct HtmlLowerOptions<'a> {
+    pub asset_resolver: &'a dyn AssetResolver,
+    /// Project-level font declarations (from `dotwork.toml` or `.dotproj/project.json`).
+    pub extra_fonts: &'a [FontConfig],
+    /// Project-level global stylesheet URLs or inline CSS paths.
+    pub global_styles: &'a [String],
+}
+
+static NOOP_ASSET_RESOLVER: NoopAssetResolver = NoopAssetResolver;
+
+impl Default for HtmlLowerOptions<'static> {
+    fn default() -> Self {
+        Self {
+            asset_resolver: &NOOP_ASSET_RESOLVER,
+            extra_fonts: &[],
+            global_styles: &[],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HtmlCssOutput {
@@ -174,14 +223,30 @@ pub struct HtmlCssOutput {
     /// Public tokens declared directly in the entry file: `(name, css_var_name)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public_tokens: Vec<(String, String)>,
+    /// Compiled fonts from imported/local `.pc` `font` declarations and project config.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<CompiledFont>,
+    /// Resolved project-level global stylesheet URLs or raw CSS text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global_styles: Vec<String>,
     pub components: Vec<LoweredComponent>,
     pub frames: Vec<(Option<FrameBounds>, HtmlNode)>,
     pub rules: Vec<CssRule>,
     pub keyframes: Vec<String>,
     pub css: String,
+    /// Non-inlined assets to emit to disk when compiling with a file-emitting [`AssetResolver`].
+    #[serde(skip)]
+    pub emitted_assets: Vec<(String, Vec<u8>)>,
 }
 
 pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
+    lower_html_css_with_options(graph, &HtmlLowerOptions::default())
+}
+
+pub fn lower_html_css_with_options(
+    graph: &PcGraph,
+    options: &HtmlLowerOptions<'_>,
+) -> Result<HtmlCssOutput, String> {
     let doc = graph.entry_doc()?;
     let target = doc.effective_target();
     if target != "html" && target != "any" {
@@ -192,6 +257,9 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
 
     let mut ctx = CssLowerCtx {
         graph,
+        asset_resolver: options.asset_resolver,
+        emitted_assets: Vec::new(),
+        emitted_asset_paths: BTreeSet::new(),
         rules: Vec::new(),
         keyframes: Vec::new(),
         current_dynamic_vars: BTreeMap::new(),
@@ -200,6 +268,32 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         component_dynamic_vars: BTreeMap::new(),
         instance_stack: Vec::new(),
     };
+
+    // Collect deduplicated fonts from project config + reachable `.pc` `font` declarations.
+    let mut fonts = Vec::new();
+    let mut seen_fonts = BTreeSet::new();
+    for fcfg in options.extra_fonts {
+        if let Some(cf) = ctx.compile_font_config("", fcfg) {
+            let key = font_dedup_key(&cf);
+            if seen_fonts.insert(key) {
+                fonts.push(cf);
+            }
+        }
+    }
+    for (owner_file, fdecl) in graph.collect_fonts() {
+        if let Some(cf) = ctx.compile_font_decl(&owner_file, fdecl) {
+            let key = font_dedup_key(&cf);
+            if seen_fonts.insert(key) {
+                fonts.push(cf);
+            }
+        }
+    }
+    let global_styles: Vec<String> = options
+        .global_styles
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
 
     // Emit `:root` CSS custom properties using canonical file-owned token names so global
     // `token variant` overrides switch every consumer regardless of local import aliases.
@@ -616,16 +710,66 @@ pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
         ));
     }
 
-    let css = render_css(&ctx.rules, &ctx.keyframes);
+    // Emit `@font-face` / `@import` in this file's `.pc.css` ONLY for fonts owned directly by this
+    // entry `.pc` file (so `tokens.pc.css` emits them once rather than duplicating in every screen).
+    let entry_fonts: Vec<CompiledFont> = doc
+        .fonts
+        .iter()
+        .filter_map(|fdecl| ctx.compile_font_decl(&graph.entry, fdecl))
+        .collect();
+    let entry_font_css = render_fonts_css(&entry_fonts);
+    let body_css = render_css(&ctx.rules, &ctx.keyframes);
+    let css = if entry_font_css.is_empty() {
+        body_css
+    } else if body_css.trim().is_empty() {
+        entry_font_css
+    } else {
+        format!("{entry_font_css}\n{body_css}")
+    };
+
     Ok(HtmlCssOutput {
         imports,
         public_tokens,
+        fonts,
+        global_styles,
         components,
         frames,
         rules: ctx.rules,
         keyframes: ctx.keyframes,
         css,
+        emitted_assets: ctx.emitted_assets,
     })
+}
+
+fn font_dedup_key(f: &CompiledFont) -> String {
+    format!(
+        "{}|{}|{}|{}|{}",
+        f.stylesheet.as_deref().unwrap_or(""),
+        f.family.as_deref().unwrap_or(""),
+        f.src.as_deref().unwrap_or(""),
+        f.weight.as_deref().unwrap_or(""),
+        f.style.as_deref().unwrap_or(""),
+    )
+}
+
+/// Render CSS (`@import url(...);` + `@font-face { ... }`) for a slice of [`CompiledFont`]s.
+pub fn render_fonts_css(fonts: &[CompiledFont]) -> String {
+    let mut out = String::new();
+    for f in fonts {
+        if let Some(ref url) = f.stylesheet {
+            out.push_str(&format!("@import url(\"{}\");\n", url.replace('"', "\\\"")));
+        }
+    }
+    for f in fonts {
+        if let Some(ref rule) = f.css_rule {
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                out.push('\n');
+            }
+            out.push_str(rule);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 #[derive(Clone)]
@@ -642,6 +786,9 @@ struct IncomingOverride {
 struct CssTriggerBranch {
     classes: Vec<String>,
     pseudos: Vec<String>,
+    /// Element-local pseudo-elements (`::placeholder`, `::before`, `::after`, etc.) that attach to
+    /// the styled element rather than the component root.
+    pseudo_elements: Vec<String>,
     ancestors: Vec<String>,
     media: Vec<String>,
     container: Vec<String>,
@@ -660,6 +807,11 @@ impl CssTriggerBranch {
         for p in &other.pseudos {
             if !out.pseudos.contains(p) {
                 out.pseudos.push(p.clone());
+            }
+        }
+        for pe in &other.pseudo_elements {
+            if !out.pseudo_elements.contains(pe) {
+                out.pseudo_elements.push(pe.clone());
             }
         }
         for a in &other.ancestors {
@@ -689,6 +841,9 @@ impl CssTriggerBranch {
 
 struct CssLowerCtx<'a> {
     graph: &'a PcGraph,
+    asset_resolver: &'a dyn AssetResolver,
+    emitted_assets: Vec<(String, Vec<u8>)>,
+    emitted_asset_paths: BTreeSet<String>,
     rules: Vec<CssRule>,
     keyframes: Vec<String>,
     current_dynamic_vars: BTreeMap<String, String>,
@@ -696,6 +851,238 @@ struct CssLowerCtx<'a> {
     emitted_component_css: BTreeSet<(String, String)>,
     component_dynamic_vars: BTreeMap<(String, String), Vec<(String, String)>>,
     instance_stack: Vec<String>,
+}
+
+impl<'a> CssLowerCtx<'a> {
+    fn resolve_asset_href(&mut self, from_file: &str, raw_ref: &str) -> Option<String> {
+        let resolved = self.asset_resolver.resolve_asset(from_file, raw_ref)?;
+        if let Some((out_path, bytes)) = resolved.emitted {
+            if self.emitted_asset_paths.insert(out_path.clone()) {
+                self.emitted_assets.push((out_path, bytes));
+            }
+        }
+        Some(resolved.href)
+    }
+
+    fn resolve_expr_assets(&mut self, from_file: &str, expr: &Expr) -> Expr {
+        match expr {
+            Expr::FunctionCall { name, args } if name == "asset" => {
+                if let Some(raw) = args.first().and_then(|a| a.value.as_str_like()) {
+                    let href = self
+                        .resolve_asset_href(from_file, raw)
+                        .unwrap_or_else(|| raw.to_string());
+                    return Expr::FunctionCall {
+                        name: "url".to_string(),
+                        args: vec![CallArg {
+                            name: None,
+                            value: Expr::Str(href),
+                        }],
+                    };
+                }
+                expr.clone()
+            }
+            Expr::FunctionCall { name, args } if name.eq_ignore_ascii_case("url") => {
+                if let Some(raw) = args.first().and_then(|a| a.value.as_str_like()) {
+                    if let Some(href) = self.resolve_asset_href(from_file, raw) {
+                        return Expr::FunctionCall {
+                            name: "url".to_string(),
+                            args: vec![CallArg {
+                                name: None,
+                                value: Expr::Str(href),
+                            }],
+                        };
+                    }
+                }
+                expr.clone()
+            }
+            Expr::Spaced(items) => Expr::Spaced(
+                items
+                    .iter()
+                    .map(|i| self.resolve_expr_assets(from_file, i))
+                    .collect(),
+            ),
+            Expr::Comma(items) => Expr::Comma(
+                items
+                    .iter()
+                    .map(|i| self.resolve_expr_assets(from_file, i))
+                    .collect(),
+            ),
+            Expr::Raw(s) => Expr::Raw(self.rewrite_raw_css_urls(from_file, s)),
+            other => other.clone(),
+        }
+    }
+
+    fn rewrite_raw_css_urls(&mut self, from_file: &str, raw: &str) -> String {
+        if !raw.contains("url(") && !raw.contains("URL(") {
+            return raw.to_string();
+        }
+        let bytes = raw.as_bytes();
+        let mut out = String::with_capacity(raw.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if i + 4 <= bytes.len() && raw[i..i + 4].eq_ignore_ascii_case("url(") {
+                let mut j = i + 4;
+                let mut quote: Option<u8> = None;
+                while j < bytes.len() {
+                    let b = bytes[j];
+                    if let Some(q) = quote {
+                        if b == b'\\' && j + 1 < bytes.len() {
+                            j += 2;
+                            continue;
+                        }
+                        if b == q {
+                            quote = None;
+                        }
+                    } else if b == b'"' || b == b'\'' {
+                        quote = Some(b);
+                    } else if b == b')' {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j < bytes.len() {
+                    let inner = raw[i + 4..j]
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .trim();
+                    if let Some(href) = self.resolve_asset_href(from_file, inner) {
+                        out.push_str(&format!("url(\"{}\")", href.replace('"', "\\\"")));
+                    } else {
+                        out.push_str(&raw[i..=j]);
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+            let ch = raw[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    fn compile_font_decl(&mut self, owner_file: &str, fdecl: &FontDecl) -> Option<CompiledFont> {
+        let mut cfg = FontConfig {
+            family: Some(fdecl.family_name()),
+            ..FontConfig::default()
+        };
+        if let Some(url_expr) = fdecl.prop("url").or_else(|| fdecl.prop("stylesheet")) {
+            let resolved = self.graph.resolve_expr(owner_file, url_expr);
+            if let Some(s) = resolved.as_str_like() {
+                cfg.stylesheet = Some(s.to_string());
+            }
+        }
+        if let Some(src_expr) = fdecl.prop("src") {
+            let resolved = self.graph.resolve_expr(owner_file, src_expr);
+            let raw_src = match &resolved {
+                Expr::FunctionCall { name, args } if name == "asset" => args
+                    .first()
+                    .and_then(|a| a.value.as_str_like())
+                    .map(str::to_string),
+                other => other.as_str_like().map(str::to_string),
+            };
+            cfg.src = raw_src;
+        }
+        if let Some(w) = fdecl.prop("weight") {
+            cfg.weight = Some(expr_to_plain_text(&self.graph.resolve_expr(owner_file, w)));
+        }
+        if let Some(st) = fdecl.prop("style") {
+            cfg.style = Some(expr_to_plain_text(&self.graph.resolve_expr(owner_file, st)));
+        }
+        if let Some(d) = fdecl.prop("display") {
+            cfg.display = Some(expr_to_plain_text(&self.graph.resolve_expr(owner_file, d)));
+        }
+        if let Some(ur) = fdecl
+            .prop("unicodeRange")
+            .or_else(|| fdecl.prop("unicode_range"))
+        {
+            cfg.unicode_range = Some(expr_to_plain_text(&self.graph.resolve_expr(owner_file, ur)));
+        }
+        self.compile_font_config(owner_file, &cfg)
+    }
+
+    fn compile_font_config(&mut self, from_file: &str, cfg: &FontConfig) -> Option<CompiledFont> {
+        if let Some(ref sheet) = cfg.stylesheet {
+            let trimmed = sheet.trim();
+            if !trimmed.is_empty() && cfg.src.is_none() {
+                return Some(CompiledFont {
+                    stylesheet: Some(trimmed.to_string()),
+                    family: cfg.family.clone(),
+                    src: None,
+                    format: None,
+                    weight: cfg.weight.clone(),
+                    style: cfg.style.clone(),
+                    display: cfg.display.clone(),
+                    unicode_range: cfg.unicode_range.clone(),
+                    css_rule: None,
+                });
+            }
+        }
+        let raw_src = cfg.src.as_deref()?.trim();
+        if raw_src.is_empty() {
+            return None;
+        }
+        let family = cfg
+            .family
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                std::path::Path::new(raw_src)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("CustomFont")
+                    .to_string()
+            });
+        let format_hint = css_font_format(raw_src).map(str::to_string);
+        let href = self
+            .resolve_asset_href(from_file, raw_src)
+            .unwrap_or_else(|| raw_src.to_string());
+        let display = cfg
+            .display
+            .clone()
+            .unwrap_or_else(|| "swap".to_string());
+
+        let mut rule = String::new();
+        rule.push_str("@font-face {\n");
+        rule.push_str(&format!(
+            "  font-family: \"{}\";\n",
+            family.replace('"', "\\\"")
+        ));
+        if let Some(ref fmt) = format_hint {
+            rule.push_str(&format!(
+                "  src: url(\"{}\") format(\"{fmt}\");\n",
+                href.replace('"', "\\\"")
+            ));
+        } else {
+            rule.push_str(&format!("  src: url(\"{}\");\n", href.replace('"', "\\\"")));
+        }
+        if let Some(ref w) = cfg.weight {
+            rule.push_str(&format!("  font-weight: {w};\n"));
+        }
+        if let Some(ref st) = cfg.style {
+            rule.push_str(&format!("  font-style: {st};\n"));
+        }
+        rule.push_str(&format!("  font-display: {display};\n"));
+        if let Some(ref ur) = cfg.unicode_range {
+            rule.push_str(&format!("  unicode-range: {ur};\n"));
+        }
+        rule.push('}');
+
+        Some(CompiledFont {
+            stylesheet: cfg.stylesheet.clone(),
+            family: Some(family),
+            src: Some(href),
+            format: format_hint,
+            weight: cfg.weight.clone(),
+            style: cfg.style.clone(),
+            display: Some(display),
+            unicode_range: cfg.unicode_range.clone(),
+            css_rule: Some(rule),
+        })
+    }
 }
 
 fn make_virt_id(source_id: &str, instance_stack: &[String]) -> String {
@@ -1165,7 +1552,8 @@ impl<'a> CssLowerCtx<'a> {
                 }
             }
             let resolved = self.graph.resolve_expr(file, v);
-            attrs.insert(k.clone(), expr_to_plain_text(&resolved));
+            let attr_val = self.resolve_html_attr_value(file, &el.tag, k, &resolved);
+            attrs.insert(k.clone(), attr_val);
         }
         for (k, v) in override_attrs {
             if let Some(pname) = match_component_prop_name(owner_comp, &v) {
@@ -1176,7 +1564,8 @@ impl<'a> CssLowerCtx<'a> {
                 }
             }
             let resolved = self.graph.resolve_expr(file, &v);
-            attrs.insert(k, expr_to_plain_text(&resolved));
+            let attr_val = self.resolve_html_attr_value(file, &el.tag, &k, &resolved);
+            attrs.insert(k, attr_val);
         }
 
         let mut children = Vec::new();
@@ -1339,6 +1728,36 @@ impl<'a> CssLowerCtx<'a> {
         }
     }
 
+    fn resolve_html_attr_value(
+        &mut self,
+        file: &str,
+        tag: &str,
+        attr_name: &str,
+        resolved: &Expr,
+    ) -> String {
+        if let Expr::FunctionCall { name, args } = resolved {
+            if name == "asset" {
+                if let Some(raw) = args.first().and_then(|a| a.value.as_str_like()) {
+                    return self
+                        .resolve_asset_href(file, raw)
+                        .unwrap_or_else(|| raw.to_string());
+                }
+            }
+        }
+        let plain = expr_to_plain_text(resolved);
+        let is_asset_attr = match attr_name {
+            "src" | "poster" => matches!(tag, "img" | "source" | "video" | "audio" | "image"),
+            "href" => tag == "image",
+            _ => false,
+        };
+        if is_asset_attr && !plain.is_empty() && !is_external_or_data_url(&plain) {
+            if let Some(href) = self.resolve_asset_href(file, &plain) {
+                return href;
+            }
+        }
+        plain
+    }
+
     fn emit_style_rule(
         &mut self,
         file: &str,
@@ -1354,6 +1773,7 @@ impl<'a> CssLowerCtx<'a> {
         }
         let mut declarations: Vec<(String, String)> = Vec::new();
         for (k, (raw_var, resolved)) in flat {
+            let resolved = self.resolve_expr_assets(file, &resolved);
             if let Some(var_name) = raw_var {
                 let css_prop = canonical_css_prop(&k);
                 declarations.push((
@@ -1369,11 +1789,15 @@ impl<'a> CssLowerCtx<'a> {
             }
         }
 
+        let style_pseudo = style.pseudo.as_deref().map(str::trim).unwrap_or("");
+
         if style.variant_combos.is_empty() {
             let selector = match instance_scope {
-                Some(scope) if elem_class == root_class => format!(".{root_class}.{scope}"),
-                Some(scope) => format!(".{scope} .{elem_class}"),
-                None => format!(".{elem_class}"),
+                Some(scope) if elem_class == root_class => {
+                    format!(".{root_class}.{scope}{style_pseudo}")
+                }
+                Some(scope) => format!(".{scope} .{elem_class}{style_pseudo}"),
+                None => format!(".{elem_class}{style_pseudo}"),
             };
             self.rules.push(CssRule {
                 selector,
@@ -1414,14 +1838,15 @@ impl<'a> CssLowerCtx<'a> {
             let supports = (!branch.supports.is_empty()).then(|| branch.supports.join(" and "));
 
             let mods = format!("{}{}", branch.classes.join(""), branch.pseudos.join(""));
+            let elem_pseudos = format!("{}{}", branch.pseudo_elements.join(""), style_pseudo);
             let root_with_scope = match instance_scope {
                 Some(scope) => format!(".{root_class}.{scope}{mods}"),
                 None => format!(".{root_class}{mods}"),
             };
             let base_sel = if elem_class == root_class {
-                root_with_scope
+                format!("{root_with_scope}{elem_pseudos}")
             } else {
-                format!("{root_with_scope} .{elem_class}")
+                format!("{root_with_scope} .{elem_class}{elem_pseudos}")
             };
             let full_sel = if branch.ancestors.is_empty() {
                 base_sel
@@ -1862,13 +2287,7 @@ impl<'a> CssLowerCtx<'a> {
             }
         }
 
-        let manual = CssTriggerBranch {
-            classes: vec![format!(".v-{}", sanitize_ident(vname))],
-            always_on: false,
-            ..CssTriggerBranch::default()
-        };
-        let mut out = vec![manual];
-
+        let mut trigger_branches = Vec::new();
         for vdecl in &owner_comp.variants {
             let triggers = match &vdecl.kind {
                 VariantKind::Boolean { name, triggers } if name == vname => triggers,
@@ -1880,9 +2299,25 @@ impl<'a> CssLowerCtx<'a> {
             let mut visited = BTreeSet::new();
             for combo in triggers {
                 let branches = self.expand_trigger_combo(file, combo, &mut visited);
-                out.extend(branches);
+                trigger_branches.extend(branches);
             }
         }
+        let pure_pseudo_element = !trigger_branches.is_empty()
+            && trigger_branches.iter().all(|b| {
+                !b.pseudo_elements.is_empty()
+                    && b.classes.is_empty()
+                    && b.pseudos.is_empty()
+                    && b.ancestors.is_empty()
+            });
+        let mut out = Vec::new();
+        if !pure_pseudo_element {
+            out.push(CssTriggerBranch {
+                classes: vec![format!(".v-{}", sanitize_ident(vname))],
+                always_on: false,
+                ..CssTriggerBranch::default()
+            });
+        }
+        out.extend(trigger_branches);
         out
     }
 
@@ -1935,6 +2370,8 @@ impl<'a> CssLowerCtx<'a> {
                     b.supports.push(sq.trim().to_string());
                 } else if trimmed.contains('&') {
                     b.ancestors.push(trimmed.to_string());
+                } else if trimmed.starts_with("::") {
+                    b.pseudo_elements.push(trimmed.to_string());
                 } else if trimmed.starts_with(':') || trimmed.starts_with('[') {
                     b.pseudos.push(trimmed.to_string());
                 } else if trimmed.starts_with('.') {
@@ -3239,7 +3676,49 @@ pub fn emit_html_preview_with(
     let mut out = String::new();
     out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n");
     out.push_str(&format!("  <title>{}</title>\n", escape_html(title)));
+    let mut needs_google_preconnect = false;
+    for font in &output.fonts {
+        if let Some(ref href) = font.stylesheet {
+            if href.contains("fonts.googleapis.com") {
+                needs_google_preconnect = true;
+            }
+        }
+    }
+    if needs_google_preconnect {
+        out.push_str("  <link rel=\"preconnect\" href=\"https://fonts.googleapis.com\" />\n");
+        out.push_str("  <link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin />\n");
+    }
+    for font in &output.fonts {
+        if let Some(ref href) = font.stylesheet {
+            out.push_str(&format!(
+                "  <link rel=\"stylesheet\" href=\"{}\" />\n",
+                escape_html(href)
+            ));
+        }
+    }
+    for gs in &output.global_styles {
+        if is_external_or_data_url(gs) {
+            out.push_str(&format!(
+                "  <link rel=\"stylesheet\" href=\"{}\" />\n",
+                escape_html(gs)
+            ));
+        }
+    }
     out.push_str("  <style>\n");
+    for font in &output.fonts {
+        if let Some(ref rule) = font.css_rule {
+            if !output.css.contains(rule.as_str()) {
+                out.push_str(rule);
+                out.push('\n');
+            }
+        }
+    }
+    for gs in &output.global_styles {
+        if !is_external_or_data_url(gs) {
+            out.push_str(gs);
+            out.push('\n');
+        }
+    }
     out.push_str("    body { margin: 0; background: #0a0a0c; color: #f5f5f7; font-family: system-ui, sans-serif; padding: 32px; display: flex; flex-wrap: wrap; gap: 24px; }\n");
     out.push_str(&output.css);
     out.push_str("  </style>\n</head>\n<body>\n");

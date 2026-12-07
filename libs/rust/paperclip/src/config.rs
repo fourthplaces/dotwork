@@ -1,0 +1,714 @@
+//! Unified project configuration (`dotwork.toml` and `.dotproj/project.json`) shared across
+//! `paperclip`, `paperclip-html`, `pc-react`, `dotwork-cli`, and `dotwork-server`.
+//!
+//! Zero external TOML crate dependency: parses `[table]`, `[table.sub]`, `[[table.array]]`,
+//! quoted strings, integers (including negative `-1`), booleans, and single/multi-line string arrays.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+pub const DOTWORK_CONFIG_FILENAME: &str = "dotwork.toml";
+
+/// Project-level font declaration (web stylesheet URL or local font file).
+/// Shared verbatim between `[[paperclip.fonts]]` in `dotwork.toml` and `"fonts"` in `.dotproj/project.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontConfig {
+    /// Font family name for local `@font-face` rules (e.g. `"Manrope"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// Local font file path (relative to config root or `.dotproj` root, e.g. `"assets/fonts/Manrope.woff2"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+    /// Remote font stylesheet URL (e.g. Google Fonts CSS2 URL).
+    #[serde(default, alias = "url", skip_serializing_if = "Option::is_none")]
+    pub stylesheet: Option<String>,
+    /// CSS `font-weight` descriptor (e.g. `"400"`, `"200 800"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<String>,
+    /// CSS `font-style` descriptor (e.g. `"normal"`, `"italic"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// CSS `font-display` descriptor (defaults to `"swap"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    /// Optional CSS `unicode-range` descriptor.
+    #[serde(default, alias = "unicode_range", skip_serializing_if = "Option::is_none")]
+    pub unicode_range: Option<String>,
+}
+
+/// Asset resolution & embedding policy for local fonts, CSS `url(...)`, `asset(...)`, and `<img src="...">`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetPolicy {
+    /// Maximum byte size to inline as `data:<mime>;base64,...`.
+    /// `-1` = inline all local assets; `0` = never inline (emit/copy files); `None` = leave paths as-is unless target overrides.
+    #[serde(default, alias = "embed_max_bytes", skip_serializing_if = "Option::is_none")]
+    pub embed_max_bytes: Option<i64>,
+    /// Output directory for copied non-inlined assets (relative to config root).
+    #[serde(default, alias = "out_dir", skip_serializing_if = "Option::is_none")]
+    pub out_dir: Option<String>,
+    /// URL prefix prepended to emitted asset paths (e.g. `"/assets/"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Include a deterministic content hash in emitted asset filenames.
+    #[serde(default, alias = "hash_names")]
+    pub hash_names: bool,
+    /// Emit bundler-friendly module imports for assets (e.g. Vite React builds).
+    #[serde(default, alias = "import_as_module")]
+    pub import_as_module: bool,
+}
+
+/// One compilation target profile (`[[paperclip.targets]]` in `dotwork.toml` or `"targets"` in `.dotproj/project.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetEmitConfig {
+    /// Optional human/CLI target name (e.g. `"react"`, `"preview"`, `"tokens"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Outputs to emit, e.g. `["react.tsx", "css"]`, `["html"]`, `["react.d.ts"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emit: Vec<String>,
+    /// Output directory relative to config root (defaults to co-located beside `.pc` sources).
+    #[serde(default, alias = "out_dir", skip_serializing_if = "Option::is_none")]
+    pub out_dir: Option<String>,
+    /// Optional combined CSS filename for shared font/token/component styles.
+    #[serde(default, alias = "main_css", skip_serializing_if = "Option::is_none")]
+    pub main_css: Option<String>,
+    /// Emit `.pc.d.ts` files for React target.
+    #[serde(default, alias = "emit_dts")]
+    pub emit_dts: bool,
+    /// Per-target override for `assets.embed_max_bytes`.
+    #[serde(default, alias = "embed_max_bytes", skip_serializing_if = "Option::is_none")]
+    pub embed_max_bytes: Option<i64>,
+    /// Per-target override for `assets.out_dir`.
+    #[serde(default, alias = "asset_out_dir", skip_serializing_if = "Option::is_none")]
+    pub asset_out_dir: Option<String>,
+    /// Per-target override for `assets.prefix`.
+    #[serde(default, alias = "asset_prefix", skip_serializing_if = "Option::is_none")]
+    pub asset_prefix: Option<String>,
+}
+
+impl TargetEmitConfig {
+    /// Merge this target's asset overrides onto the project's base [`AssetPolicy`].
+    pub fn effective_asset_policy(&self, base: &AssetPolicy) -> AssetPolicy {
+        AssetPolicy {
+            embed_max_bytes: self.embed_max_bytes.or(base.embed_max_bytes),
+            out_dir: self.asset_out_dir.clone().or_else(|| base.out_dir.clone()),
+            prefix: self.asset_prefix.clone().or_else(|| base.prefix.clone()),
+            hash_names: base.hash_names,
+            import_as_module: base.import_as_module,
+        }
+    }
+}
+
+fn default_paperclip_target() -> String {
+    "react".to_string()
+}
+
+/// `[paperclip]` project configuration shared across `dotwork.toml` and `.dotproj/project.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperclipProjectConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dirs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch: Vec<String>,
+    #[serde(default, alias = "tokens_entry", skip_serializing_if = "Option::is_none")]
+    pub tokens_entry: Option<String>,
+    #[serde(default = "default_paperclip_target")]
+    pub target: String,
+    #[serde(default, alias = "emit_dts")]
+    pub emit_dts: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<FontConfig>,
+    #[serde(default, alias = "global_styles", skip_serializing_if = "Vec::is_empty")]
+    pub global_styles: Vec<String>,
+    #[serde(default)]
+    pub assets: AssetPolicy,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<TargetEmitConfig>,
+}
+
+impl Default for PaperclipProjectConfig {
+    fn default() -> Self {
+        Self {
+            dirs: Vec::new(),
+            entries: Vec::new(),
+            watch: Vec::new(),
+            tokens_entry: None,
+            target: default_paperclip_target(),
+            emit_dts: false,
+            fonts: Vec::new(),
+            global_styles: Vec::new(),
+            assets: AssetPolicy::default(),
+            targets: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProjectConfig {
+    #[serde(default = "default_player_js", alias = "player_js")]
+    pub player_js: String,
+}
+
+fn default_player_js() -> String {
+    "libs/player/dist/dotwork-player.js".to_string()
+}
+
+impl Default for ExportProjectConfig {
+    fn default() -> Self {
+        Self {
+            player_js: default_player_js(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpProjectConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// Complete resolved `dotwork.toml` configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DotworkProjectConfig {
+    pub config_path: Option<PathBuf>,
+    pub root_dir: PathBuf,
+    pub paperclip: PaperclipProjectConfig,
+    pub export: ExportProjectConfig,
+    pub mcp: McpProjectConfig,
+}
+
+impl DotworkProjectConfig {
+    /// Locate `dotwork.toml` walking upward from `start_dir` (or file's parent).
+    pub fn find(start_dir: &Path) -> Option<PathBuf> {
+        let mut dir = if start_dir.is_file() {
+            start_dir.parent()?.to_path_buf()
+        } else {
+            start_dir.to_path_buf()
+        };
+        loop {
+            let candidate = dir.join(DOTWORK_CONFIG_FILENAME);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            if !dir.pop() {
+                return None;
+            }
+        }
+    }
+
+    /// Load `dotwork.toml` starting from `start_dir` (a directory, a `.pc` file inside a repo,
+    /// or an explicit `dotwork.toml` path).
+    pub fn load(start_dir: &Path) -> Self {
+        let config_path = if start_dir.is_file()
+            && start_dir.file_name().and_then(|s| s.to_str()) == Some(DOTWORK_CONFIG_FILENAME)
+        {
+            Some(start_dir.to_path_buf())
+        } else {
+            Self::find(start_dir)
+        };
+
+        let root_dir = config_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| {
+                if start_dir.is_file() {
+                    start_dir
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from("."))
+                } else {
+                    start_dir.to_path_buf()
+                }
+            });
+
+        let mut cfg = Self {
+            config_path: config_path.clone(),
+            root_dir,
+            paperclip: PaperclipProjectConfig::default(),
+            export: ExportProjectConfig::default(),
+            mcp: McpProjectConfig::default(),
+        };
+
+        if let Some(ref path) = config_path {
+            if let Ok(text) = fs::read_to_string(path) {
+                cfg.apply_toml(&text);
+            }
+        }
+
+        cfg.finalize_defaults();
+        cfg
+    }
+
+    /// Parse `dotwork.toml` text into `self`.
+    /// Supports `[section]`, `[section.sub]`, `[[paperclip.fonts]]`, `[[paperclip.targets]]`,
+    /// strings, integers, booleans, and single/multi-line string arrays.
+    pub fn apply_toml(&mut self, text: &str) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum ActiveTable {
+            None,
+            Paperclip,
+            PaperclipAssets,
+            PaperclipFont,
+            PaperclipTarget,
+            Export,
+            Mcp,
+        }
+
+        let lines: Vec<&str> = text.lines().collect();
+        let mut active = ActiveTable::None;
+        let mut idx = 0;
+
+        while idx < lines.len() {
+            let cleaned = strip_comment(lines[idx]).trim();
+            if cleaned.is_empty() {
+                idx += 1;
+                continue;
+            }
+            if cleaned.starts_with("[[") && cleaned.ends_with("]]") {
+                let name = cleaned[2..cleaned.len() - 2].trim();
+                active = match name {
+                    "paperclip.fonts" => {
+                        self.paperclip.fonts.push(FontConfig::default());
+                        ActiveTable::PaperclipFont
+                    }
+                    "paperclip.targets" => {
+                        self.paperclip.targets.push(TargetEmitConfig::default());
+                        ActiveTable::PaperclipTarget
+                    }
+                    _ => ActiveTable::None,
+                };
+                idx += 1;
+                continue;
+            }
+            if cleaned.starts_with('[') && cleaned.ends_with(']') {
+                let name = cleaned[1..cleaned.len() - 1].trim();
+                active = match name {
+                    "paperclip" => ActiveTable::Paperclip,
+                    "paperclip.assets" => ActiveTable::PaperclipAssets,
+                    "export" => ActiveTable::Export,
+                    "mcp" => ActiveTable::Mcp,
+                    _ => ActiveTable::None,
+                };
+                idx += 1;
+                continue;
+            }
+
+            if let Some((raw_k, raw_v)) = cleaned.split_once('=') {
+                let key = raw_k.trim();
+                let mut val = raw_v.trim().to_string();
+                if val.starts_with('[') {
+                    while bracket_depth(&val) > 0 && idx + 1 < lines.len() {
+                        idx += 1;
+                        let part = strip_comment(lines[idx]).trim();
+                        if !part.is_empty() {
+                            val.push(' ');
+                            val.push_str(part);
+                        }
+                    }
+                    let items = parse_string_array(&val);
+                    match active {
+                        ActiveTable::Paperclip => match key {
+                            "dirs" => self.paperclip.dirs = items,
+                            "entries" => self.paperclip.entries = items,
+                            "watch" => self.paperclip.watch = items,
+                            "global_styles" | "globalStyles" => self.paperclip.global_styles = items,
+                            _ => {}
+                        },
+                        ActiveTable::PaperclipTarget => {
+                            if let Some(t) = self.paperclip.targets.last_mut() {
+                                if key == "emit" {
+                                    t.emit = items;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match active {
+                        ActiveTable::Paperclip => match key {
+                            "tokens_entry" | "tokensEntry" => {
+                                self.paperclip.tokens_entry = parse_opt_string(&val);
+                            }
+                            "target" => {
+                                if let Some(s) = parse_opt_string(&val) {
+                                    self.paperclip.target = s;
+                                }
+                            }
+                            "emit_dts" | "emitDts" => {
+                                self.paperclip.emit_dts = val.trim() == "true";
+                            }
+                            _ => {}
+                        },
+                        ActiveTable::PaperclipAssets => match key {
+                            "embed_max_bytes" | "embedMaxBytes" => {
+                                self.paperclip.assets.embed_max_bytes = val.trim().parse::<i64>().ok();
+                            }
+                            "out_dir" | "outDir" => {
+                                self.paperclip.assets.out_dir = parse_opt_string(&val);
+                            }
+                            "prefix" => {
+                                self.paperclip.assets.prefix = parse_opt_string(&val);
+                            }
+                            "hash_names" | "hashNames" => {
+                                self.paperclip.assets.hash_names = val.trim() == "true";
+                            }
+                            "import_as_module" | "importAsModule" => {
+                                self.paperclip.assets.import_as_module = val.trim() == "true";
+                            }
+                            _ => {}
+                        },
+                        ActiveTable::PaperclipFont => {
+                            if let Some(f) = self.paperclip.fonts.last_mut() {
+                                match key {
+                                    "family" => f.family = parse_opt_string(&val),
+                                    "src" => f.src = parse_opt_string(&val),
+                                    "stylesheet" | "url" => f.stylesheet = parse_opt_string(&val),
+                                    "weight" => f.weight = parse_opt_string(&val),
+                                    "style" => f.style = parse_opt_string(&val),
+                                    "display" => f.display = parse_opt_string(&val),
+                                    "unicode_range" | "unicodeRange" => {
+                                        f.unicode_range = parse_opt_string(&val);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        ActiveTable::PaperclipTarget => {
+                            if let Some(t) = self.paperclip.targets.last_mut() {
+                                match key {
+                                    "name" => t.name = parse_opt_string(&val),
+                                    "out_dir" | "outDir" => t.out_dir = parse_opt_string(&val),
+                                    "main_css" | "mainCss" => t.main_css = parse_opt_string(&val),
+                                    "emit_dts" | "emitDts" => t.emit_dts = val.trim() == "true",
+                                    "embed_max_bytes" | "embedMaxBytes" => {
+                                        t.embed_max_bytes = val.trim().parse::<i64>().ok();
+                                    }
+                                    "asset_out_dir" | "assetOutDir" => {
+                                        t.asset_out_dir = parse_opt_string(&val);
+                                    }
+                                    "asset_prefix" | "assetPrefix" => {
+                                        t.asset_prefix = parse_opt_string(&val);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        ActiveTable::Export => {
+                            if key == "player_js" || key == "playerJs" {
+                                if let Some(s) = parse_opt_string(&val) {
+                                    self.export.player_js = s;
+                                }
+                            }
+                        }
+                        ActiveTable::Mcp => {
+                            if key == "url" {
+                                self.mcp.url = parse_opt_string(&val);
+                            }
+                        }
+                        ActiveTable::None => {}
+                    }
+                }
+            }
+            idx += 1;
+        }
+    }
+
+    fn finalize_defaults(&mut self) {
+        if self.paperclip.watch.is_empty() {
+            let mut derived = self.paperclip.dirs.clone();
+            for entry in &self.paperclip.entries {
+                if let Some(parent) = Path::new(entry).parent() {
+                    let s = parent.to_string_lossy().into_owned();
+                    if !s.is_empty() && !derived.contains(&s) {
+                        derived.push(s);
+                    }
+                }
+            }
+            self.paperclip.watch = derived;
+        }
+    }
+
+    /// Resolve all configured `.pc` files (recursive scan of `paperclip.dirs` + explicit `paperclip.entries`).
+    pub fn collect_pc_files(&self) -> Result<Vec<PathBuf>, String> {
+        let mut out = Vec::new();
+        for dir in &self.paperclip.dirs {
+            let abs = self.resolve_path(dir);
+            if abs.is_dir() {
+                walk_pc_dir(&abs, &mut out)?;
+            }
+        }
+        for entry in &self.paperclip.entries {
+            let abs = self.resolve_path(entry);
+            if abs.is_file() && !out.contains(&abs) {
+                out.push(abs);
+            }
+        }
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    pub fn resolve_path(&self, rel_or_abs: &str) -> PathBuf {
+        let p = Path::new(rel_or_abs);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.root_dir.join(p)
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "configPath": self.config_path.as_ref().map(|p| p.display().to_string()),
+            "rootDir": self.root_dir.display().to_string(),
+            "paperclip": {
+                "dirs": self.paperclip.dirs,
+                "entries": self.paperclip.entries,
+                "watch": self.paperclip.watch,
+                "tokensEntry": self.paperclip.tokens_entry,
+                "target": self.paperclip.target,
+                "emitDts": self.paperclip.emit_dts,
+                "fonts": self.paperclip.fonts,
+                "globalStyles": self.paperclip.global_styles,
+                "assets": self.paperclip.assets,
+                "targets": self.paperclip.targets,
+            },
+            "export": {
+                "playerJs": self.export.player_js,
+            },
+            "mcp": {
+                "url": self.mcp.url,
+            },
+        })
+    }
+}
+
+fn walk_pc_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|ent| ent.path()))
+        .collect();
+    paths.sort();
+    for p in paths {
+        if p.is_dir() {
+            walk_pc_dir(&p, out)?;
+        } else if p.extension().and_then(|s| s.to_str()) == Some("pc") {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+fn strip_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn bracket_depth(s: &str) -> i32 {
+    let mut depth = 0i32;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
+fn parse_string_scalar(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        serde_json::from_str::<String>(trimmed)
+            .unwrap_or_else(|_| trimmed[1..trimmed.len() - 1].to_string())
+    } else if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn parse_opt_string(raw: &str) -> Option<String> {
+    let s = parse_string_scalar(raw);
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn parse_string_array(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or("");
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in inner.chars() {
+        match in_quote {
+            Some('"') => {
+                if escaped {
+                    cur.push(ch);
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    out.push(std::mem::take(&mut cur));
+                    in_quote = None;
+                } else {
+                    cur.push(ch);
+                }
+            }
+            Some('\'') => {
+                if ch == '\'' {
+                    out.push(std::mem::take(&mut cur));
+                    in_quote = None;
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => match ch {
+                '"' | '\'' => in_quote = Some(ch),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_fonts_assets_and_multi_targets_from_dotwork_toml() {
+        let mut cfg = DotworkProjectConfig {
+            config_path: None,
+            root_dir: PathBuf::from("/workspace"),
+            paperclip: PaperclipProjectConfig::default(),
+            export: ExportProjectConfig::default(),
+            mcp: McpProjectConfig::default(),
+        };
+        cfg.apply_toml(
+            r#"
+[paperclip]
+dirs = [
+  "design/pc",
+]
+tokens_entry = "design/pc/tokens.pc"
+global_styles = ["./reset.css"]
+
+[[paperclip.fonts]]
+stylesheet = "https://fonts.googleapis.com/css2?family=Manrope:wght@400..700&display=swap"
+
+[[paperclip.fonts]]
+family = "JetBrains Mono"
+src = "assets/fonts/JetBrainsMono.woff2"
+weight = "400 700"
+style = "normal"
+display = "swap"
+
+[paperclip.assets]
+embed_max_bytes = -1
+out_dir = "dist/assets"
+prefix = "/assets/"
+hash_names = true
+
+[[paperclip.targets]]
+name = "react"
+emit = ["react.tsx", "css"]
+out_dir = "src/generated"
+emit_dts = true
+
+[[paperclip.targets]]
+name = "preview"
+emit = ["html"]
+out_dir = "dist/previews"
+embed_max_bytes = -1
+"#,
+        );
+
+        assert_eq!(cfg.paperclip.dirs, vec!["design/pc"]);
+        assert_eq!(cfg.paperclip.global_styles, vec!["./reset.css"]);
+        assert_eq!(cfg.paperclip.fonts.len(), 2);
+        assert_eq!(
+            cfg.paperclip.fonts[0].stylesheet.as_deref(),
+            Some("https://fonts.googleapis.com/css2?family=Manrope:wght@400..700&display=swap")
+        );
+        assert_eq!(cfg.paperclip.fonts[1].family.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(
+            cfg.paperclip.fonts[1].src.as_deref(),
+            Some("assets/fonts/JetBrainsMono.woff2")
+        );
+        assert_eq!(cfg.paperclip.assets.embed_max_bytes, Some(-1));
+        assert!(cfg.paperclip.assets.hash_names);
+        assert_eq!(cfg.paperclip.targets.len(), 2);
+        assert_eq!(cfg.paperclip.targets[0].emit, vec!["react.tsx", "css"]);
+        assert!(cfg.paperclip.targets[0].emit_dts);
+        assert_eq!(cfg.paperclip.targets[1].embed_max_bytes, Some(-1));
+    }
+}

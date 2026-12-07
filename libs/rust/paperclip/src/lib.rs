@@ -9,7 +9,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod assets;
 pub mod ast;
+pub mod config;
 pub mod doc_diff;
 pub mod eval;
 pub mod graph_mutate;
@@ -26,12 +28,21 @@ pub mod suggest;
 pub mod tokens_export;
 pub mod tree;
 
+pub use assets::{
+    css_font_format, encode_base64, is_external_or_data_url, mime_for_path, short_asset_hash,
+    AssetResolver, FsAssetResolver, HttpUrlAssetResolver, MemoryAssetResolver, NoopAssetResolver,
+    ResolvedAsset,
+};
 pub use ast::{
-    expr_to_json_value, expr_to_seconds, BlendDecl, BlendStopDecl, CallArg, ChildNode,
-    ComponentDecl, Decl, DocAnnotation, DocComment, DocVariantDecl, Document, ElementNode, Expr,
-    ImportDecl, NamespaceDecl, OverrideNode, PcFileKind, PropDecl, PropNamespaceDecl, RefPath,
-    ScriptDecl, Span, StyleBlock, TokenDecl, TokenVariantBlock, TokenVariantOverride,
-    TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl, VariantKind,
+    expr_to_json_value, expr_to_seconds, validate_style_pseudo, BlendDecl, BlendStopDecl, CallArg,
+    ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment, DocVariantDecl, Document,
+    ElementNode, Expr, FontDecl, ImportDecl, NamespaceDecl, OverrideNode, PcFileKind, PropDecl,
+    PropNamespaceDecl, RefPath, ScriptDecl, Span, StyleBlock, TokenDecl, TokenVariantBlock,
+    TokenVariantOverride, TransitionDecl, TriggerAtom, TriggerDecl, VariantDecl, VariantKind,
+};
+pub use config::{
+    AssetPolicy, DotworkProjectConfig, ExportProjectConfig, FontConfig, McpProjectConfig,
+    PaperclipProjectConfig, TargetEmitConfig, DOTWORK_CONFIG_FILENAME,
 };
 pub use doc_diff::{
     apply_refactor_after_raw_edit, diff_documents, suggest_graph_refactors, RefactorSuggestion,

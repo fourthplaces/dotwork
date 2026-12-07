@@ -518,6 +518,9 @@ impl<'a> Parser<'a> {
                     doc.tokens
                         .push(self.parse_token(is_public, doc_comment, start)?);
                 }
+            } else if self.eat_keyword("font") {
+                doc.fonts
+                    .push(self.parse_font_decl(is_public, doc_comment, start)?);
             } else if self.eat_keyword("variant") {
                 doc.variants
                     .push(self.parse_doc_variant(is_public, doc_comment, start)?);
@@ -540,7 +543,7 @@ impl<'a> Parser<'a> {
                 doc.frames.push(el);
             } else {
                 return Err(self.err(
-                    "expected `token`, `variant`, `namespace`, `style`, `trigger`, `transition`, or `component` after `public`",
+                    "expected `token`, `font`, `variant`, `namespace`, `style`, `trigger`, `transition`, or `component` after `public`",
                 ));
             }
         }
@@ -589,6 +592,9 @@ impl<'a> Parser<'a> {
                         ns.tokens
                             .push(self.parse_token(item_public, item_doc, item_start)?);
                     }
+                } else if self.eat_keyword("font") {
+                    ns.fonts
+                        .push(self.parse_font_decl(item_public, item_doc, item_start)?);
                 } else if self.eat_keyword("variant") {
                     ns.variants
                         .push(self.parse_doc_variant(item_public, item_doc, item_start)?);
@@ -604,7 +610,7 @@ impl<'a> Parser<'a> {
                         .push(self.parse_namespace(item_public, item_start)?);
                 } else {
                     return Err(self.err(
-                        "expected `token`, `style`, `trigger`, `transition`, or `namespace` inside `namespace`",
+                        "expected `token`, `font`, `style`, `trigger`, `transition`, or `namespace` inside `namespace`",
                     ));
                 }
             }
@@ -883,16 +889,69 @@ impl<'a> Parser<'a> {
         None
     }
 
+    fn parse_font_decl(
+        &mut self,
+        is_public: bool,
+        doc: Option<DocComment>,
+        start: Span,
+    ) -> Result<FontDecl, ParseError> {
+        self.skip_ws_and_comments();
+        let name = if matches!(self.peek(), Some('"' | '\'')) {
+            self.parse_string()?
+        } else {
+            self.parse_ident()?
+        };
+        self.expect_char('{')?;
+        let mut props = Vec::new();
+        loop {
+            self.skip_ws_and_comments();
+            if self.peek() == Some('}') {
+                self.advance();
+                break;
+            }
+            if self.is_eof() {
+                return Err(self.err("unterminated `font` block"));
+            }
+            let d_start = self.span_here();
+            let key = self.parse_dotted_decl_key()?;
+            self.expect_char(':')?;
+            let value = self.parse_decl_value_until_line_or_semi(true)?;
+            props.push(Decl {
+                id: self.alloc_id("decl"),
+                name: key,
+                value,
+                span: self.span_from(d_start),
+            });
+        }
+        Ok(FontDecl {
+            id: self.alloc_id("font"),
+            is_public,
+            name,
+            props,
+            doc,
+            span: self.span_from(start),
+        })
+    }
+
     fn parse_style_block(&mut self, is_public: bool, start: Span) -> Result<StyleBlock, ParseError> {
         self.skip_ws_and_comments();
         let mut name = None;
         let mut variant_combos = Vec::new();
+        let mut pseudo = None;
         let mut extends = Vec::new();
 
-        // Optional name if next token is not `variant`, `extends`, or `{`
-        if !self.peek_keyword("variant") && !self.peek_keyword("extends") && self.peek() != Some('{')
+        // Optional name if next token is not `variant`, `extends`, `{`, or a quoted pseudo selector
+        if !self.peek_keyword("variant")
+            && !self.peek_keyword("extends")
+            && !matches!(self.peek(), Some('{' | '"' | '\''))
         {
             name = Some(self.parse_ident()?);
+            self.skip_ws_and_comments();
+        }
+
+        // Optional pseudo selector before `variant` (e.g. `style "::placeholder" variant dark { ... }`)
+        if matches!(self.peek(), Some('"' | '\'')) {
+            pseudo = Some(self.parse_string()?);
             self.skip_ws_and_comments();
         }
 
@@ -917,6 +976,13 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
+            self.skip_ws_and_comments();
+        }
+
+        // Optional pseudo selector after `variant` (canonical: `style variant dark "::placeholder" { ... }`)
+        if pseudo.is_none() && matches!(self.peek(), Some('"' | '\'')) {
+            pseudo = Some(self.parse_string()?);
+            self.skip_ws_and_comments();
         }
 
         if self.eat_keyword("extends") {
@@ -962,6 +1028,7 @@ impl<'a> Parser<'a> {
             is_public,
             name,
             variant_combos,
+            pseudo,
             extends,
             declarations,
             span: self.span_from(start),

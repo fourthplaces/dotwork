@@ -14,7 +14,8 @@ pub mod schema;
 
 pub use css::{
     emit_html_preview, emit_html_preview_with, emit_react_dts, emit_react_tsx, emit_react_tsx_with,
-    emit_react_tsx_with_options, lower_html_css, CssRule, FrameBounds, HtmlCssOutput, HtmlNode,
+    emit_react_tsx_with_options, lower_html_css, lower_html_css_with_options, render_fonts_css,
+    CompiledFont, CssRule, FrameBounds, HtmlCssOutput, HtmlLowerOptions, HtmlNode,
     LoweredComponent, LoweredScript, MountCodegen, ReactCodegenOptions, ReactComponentCall,
 };
 pub use diff::{

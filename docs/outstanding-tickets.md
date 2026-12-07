@@ -248,18 +248,57 @@ Let a designer's static HTML/CSS mockup round-trip through Paperclip (`.pc` → 
 ### Background
 The 23 Mothership macOS app mockups were converted from HTML to `.pc` (`fourthplaces/mothership` `design/mothership.dotproj`, converter and `compare.sh` in `design/tools/`) and compiled back with `paperclip-html` (`cargo run -p paperclip-html --example pc_preview`). After the preview-emitter fixes in `48071ab` (no stray whitespace, void elements written once), 16 boards are pixel-identical and the rest are within 0.13% of pixels. What remains are gaps in the language itself, worked around in the converter today:
 
-1. **Web fonts can't be declared.** There is no `font` / `@font-face` / stylesheet-link declaration, so compiled HTML falls back to system fonts unless the host page loads Manrope, Inter or JetBrains Mono. The converter can only leave the Google Fonts URLs in a doc comment.
-2. **No element-level pseudo-elements.** A trigger like `"::placeholder"` (or `":hover"`) applies to the component root (`.root::placeholder .input`), so an input's placeholder colour can't be styled. The mockups' `input::placeholder`, `.nav:hover` and `.card:hover` rules are dropped.
+1. **Web fonts can't be declared.** *(Done)* `public font Name { src|url, weight, style, display }`, `dotwork.toml`/`.dotproj` `fonts` + `assets` + `targets`, `AssetResolver`, and Shadow DOM `document.head` font mounting are now implemented in `paperclip`, `paperclip-html`, `dotwork-server`, and `@dotwork/html-host`.
+2. **No element-level pseudo-elements.** *(Done)* Element-local `style "::placeholder"` / `style ":hover"` (strict zero-cascade allowlist) and element-bound trigger pseudo-elements are now implemented in `paperclip` and `paperclip-html`.
 3. **SVG `<text>` is unreachable.** `text` is a keyword, so `text(x: "4", y: "8") { ... }` fails to parse ("unexpected character `(`"). Chart labels become absolutely positioned HTML spans over the SVG instead.
 4. **Ordinary CSS values are rejected:** `/` inside a value (`font: 600 12.5px/1.4 Manrope`, `aspect-ratio: 860 / 230`, `grid-area: 1 / 3`), and leading-dot decimals (`rgba(0,0,0,.25)`, `letter-spacing: .06em`). The converter expands the font shorthand, computes aspect ratios and adds the zeros.
 5. **The embed Studio shows an empty canvas for HTML-target projects.** In headless Chromium, `/studio/?session=<id>` on the opened `mothership.dotproj`, and on `libs/ui/src/studio-ui.dotproj` (which reports "5 err · 1 warn"), loads the workspace (all docs listed by `dotwork_workspace_docs`) but draws no artboards. Not checked in a headed browser.
 
 ### Requirements
-- A portable font declaration (e.g. `public font manrope { src: "https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700" }`, or `@font-face` fields) that `paperclip-html` emits as a `<link>`/`@font-face` in previews and React output, and that the native targets can map to bundled fonts.
-- Element-scoped state and pseudo-element styles, e.g. `style "::placeholder" { color: ... }` or `style variant hovered` on any named descendant, lowered to `.el::placeholder` / `.el:hover`.
-- A way to write the SVG `text` element (an escape such as `` `text`(x: ...) `` or `svg.text`), without changing what `text "..."` means.
-- Parse `/` in CSS values and `.5`-style numbers as CSS does; keep them verbatim in the lowered CSS.
-- Find why the embed Studio draws nothing for these sessions, and fix it or document what a project needs to show its artboards.
+- [x] A portable font declaration (e.g. `public font manrope { src: "https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700" }`, or `@font-face` fields) that `paperclip-html` emits as a `<link>`/`@font-face` in previews and React output, and that the native targets can map to bundled fonts.
+- [x] Element-scoped state and pseudo-element styles, e.g. `style "::placeholder" { color: ... }` or `style variant hovered` on any named descendant, lowered to `.el::placeholder` / `.el:hover`.
+- [ ] A way to write the SVG `text` element (an escape such as `` `text`(x: ...) `` or `svg.text`), without changing what `text "..."` means.
+- [ ] Parse `/` in CSS values and `.5`-style numbers as CSS does; keep them verbatim in the lowered CSS.
+- [ ] Find why the embed Studio draws nothing for these sessions, and fix it or document what a project needs to show its artboards.
 
 ### Done when
 The Mothership converter drops its workarounds for items 1–4, `design/tools/compare.sh` still reports every board within 0.15% with fonts loaded by the `.pc` files themselves, and `mothership.dotproj` shows its 23 artboards in the embed Studio.
+
+---
+
+## T15 — Explore Paperclip Native iOS/SwiftUI App Portal & `JavaScriptCore` Runtime `[experiment]`
+**Priority:** P3 (Experiment)  
+**Scope:** `libs/rust/paperclip`, `libs/rust/paperclip-engine`, `libs/swift`
+
+### Goal
+Explore a native SwiftUI target for Paperclip (`paperclip-swiftui` / `target apple/ui`) paired with a lightweight iOS/macOS Swift "Portal" renderer — letting you prototype and run personal, quasi-native iOS apps directly on your phone (and preview them natively inside a macOS host), backed by your own JS/TS logic and data on your machine or on-device via `JavaScriptCore`.
+
+### Background & Rationale
+Paperclip's `.pc` AST (`libs/rust/paperclip`) is already target-agnostic, `paperclip-engine` already streams incremental UI diffs over WebSocket/gRPC, and `libs/swift` already ships an iOS/macOS Metal runtime (`DotworkPlayerFFI.xcframework`). Extending that pipeline to a native SwiftUI UI target creates a "portal into a remote environment" for personal software:
+- **Zero Xcode rebuilds to prototype native iOS apps:** an agent or designer edits `.pc` screens + a pure JS/TS state machine (e.g. `@fourthplaces/machine`) and sees real SwiftUI/UIKit views (native scroll inertia, keyboard, haptics, SF Symbols, sheets, NavigationStack, and embedded 120 Hz `DotworkView` Metal canvases) update live on an iPhone in `<50 ms`.
+- **Two seamless execution modes over one IR:**
+  1. **Remote Portal Mode:** JS/TS backend and personal data stay on your Mac/home server; the iPhone is a pure native glass client connected over LAN/Tailscale.
+  2. **On-Device Mode (`JavaScriptCore`):** uses Apple's built-in `JSContext` (0 MB binary overhead) to execute the JS state machine locally for 0 ms gestures, offline use, and local SQLite with optional sync back to your server.
+- **Graduation path:** the same target compiler can later emit clean `.swift` SwiftUI source files (`pc-swift`, mirroring `pc-react`) if a prototype ever becomes a standalone binary.
+
+### Requirements (Exploratory Spike — Defer Until Core Experience Is Solid)
+- Define a clean, non-CSS native UI vocabulary (`VStack`, `HStack`, `ZStack`, `ScrollView`, `List`, `Text`, `TextField`, `Button`, `Toggle`, `Image`, `Symbol`, `Sheet`, `NavStack`, `TabBar`, `DotworkMetal`) sharing `tokens.pc`, `font`, `variant`, and `transition`.
+- Build a concrete `@ViewBuilder` `enum` SwiftUI renderer keyed by Paperclip's deterministic `virtId` / `source_id` (no `AnyView` wrappers so SwiftUI identity, focus, scroll state, and spring animations stay native).
+- Expose a minimal native capability bridge to JS (`haptic`, `storage`, `notify`, `share`, `rpc`) while keeping the Portal 100% host-agnostic.
+- Keep Designer authoring chrome in Studio web (T8/T12) and limit native SwiftUI to the rendered app stage/portal to avoid maintaining two full Designer UIs.
+
+### Done when
+A small vertical slice (~12 native primitives + `tokens.pc`) compiles a `.pc` screen to native IR, renders live as real SwiftUI on both macOS and a physical iPhone connected to a local/Tailscale `dotwork-server` session, handles tap/input events via JS (remote or `JavaScriptCore`), and documents whether it merits graduating from experiment to roadmap.
+
+---
+
+## T16 — Unified Right-Panel "Lego-Block" Inspector & Paperclip Control Kit
+**Priority:** P1  
+**Scope:** `libs/ui/src/studio-ui.dotproj/pc/`, `libs/ui/src/views/panels/`, `libs/stage-protocol`, `libs/rust/paperclip/src/infer.rs`, `libs/studio/src/session/pcInspector.ts`, `libs/particle-host`, `libs/html-host`  
+**Design Doc:** [docs/right-panel-lego-inspector-plan.md](./right-panel-lego-inspector-plan.md)
+
+### Goal
+Dress up and unify Dotwork Studio's right-hand Design Inspector across all engines (Brushwork/Particle, Render-Module/Shaders, and HTML/Paperclip) using self-hosted Paperclip Lego-block controls (`inspector-controls.pc`), expanded platform-agnostic control primitives (`number`, `vec2`, `quad`, `angle`, `declList`), and Paperclip docco annotations (`@control`, `@section`, `@row`).
+
+### Done when
+All 4 slices in [docs/right-panel-lego-inspector-plan.md](./right-panel-lego-inspector-plan.md) land: legacy `.dw-insp-*` CSS is replaced by `inspector-controls.pc` (Dark/Light/Compact parity), `.pc` props honor `@control`/`@section`/`@row` + `range`, Brushwork/Render-Module use paired Lego rows (`vec2`/`angle`), and HTML elements render editable typed Layout/Spacing/Typography/Fill/Props sections instead of raw text boxes.

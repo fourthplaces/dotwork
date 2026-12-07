@@ -19,12 +19,21 @@ import type {
   StageHost,
 } from '@dotwork/stage-protocol';
 import type {
+  HtmlCompiledFont,
   HtmlCssOutput,
   HtmlCssRule,
   HtmlFrameBounds,
   HtmlNode,
   HtmlPatch,
 } from './types.ts';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function isSvgParent(node: Node | null): boolean {
+  if (!node || node.nodeType !== 1) return false;
+  const el = node as Element;
+  return el.namespaceURI === SVG_NS && el.localName?.toLowerCase() !== 'foreignobject';
+}
 
 export interface LiveChildMount {
   target: string;
@@ -113,6 +122,8 @@ export class HtmlPatchSurface {
   private currentRulesText: string[] = [];
   private currentRootTokens: Record<string, string> = {};
   private lastOutput: HtmlCssOutput | null = null;
+  private mountedHeadNodes: HTMLElement[] = [];
+  private lastHeadSignature = '';
 
   constructor(container: HTMLElement, options: HtmlPatchSurfaceOptions) {
     this.container = container;
@@ -178,6 +189,10 @@ export class HtmlPatchSurface {
     }
     this.frameEls = [];
     this.frameBounds = [];
+
+    // 0. Mount declared web fonts & `@font-face` rules into `document.head` (browsers ignore
+    // `@font-face` declared solely inside a ShadowRoot).
+    this.syncHeadFontsAndStyles(output.fonts ?? [], output.globalStyles ?? []);
 
     // 1. Extract `:root` custom properties
     const tokens: Record<string, string> = {};
@@ -303,7 +318,7 @@ export class HtmlPatchSurface {
           if (target && target.nodeType === 1) {
             const el = target as HTMLElement;
             el.setAttribute('data-pc-base-class', patch.className);
-            el.className = patch.className;
+            el.setAttribute('class', patch.className);
             if (patch.path.length === 0) this.applyVariantsToElement(el);
           }
           break;
@@ -319,7 +334,7 @@ export class HtmlPatchSurface {
           const parent = this.resolveNode(patch.frame, patch.parentPath);
           if (parent && parent.nodeType === 1) {
             const childPath = [...patch.parentPath, patch.index];
-            const dom = this.buildDomNode(patch.frame, childPath, patch.node);
+            const dom = this.buildDomNode(patch.frame, childPath, patch.node, isSvgParent(parent));
             const ref = parent.childNodes[patch.index] ?? null;
             parent.insertBefore(dom, ref);
             this.reindexSubtree(patch.frame, patch.parentPath, parent);
@@ -341,7 +356,7 @@ export class HtmlPatchSurface {
           const parent = existing?.parentNode;
           if (existing && parent) {
             if (existing.nodeType === 1) this.disposeMountsInSubtree(existing as HTMLElement);
-            const replacement = this.buildDomNode(patch.frame, patch.path, patch.node);
+            const replacement = this.buildDomNode(patch.frame, patch.path, patch.node, isSvgParent(parent));
             parent.replaceChild(replacement, existing);
             if (patch.path.length === 0 && replacement.nodeType === 1) {
               this.applyVariantsToElement(replacement as HTMLElement);
@@ -401,23 +416,41 @@ export class HtmlPatchSurface {
         ? this.rootEl.getBoundingClientRect()
         : { left: 0, top: 0, width: 960, height: 680 };
 
+    let minLeft = Number.POSITIVE_INFINITY;
+    let minTop = Number.POSITIVE_INFINITY;
     let maxRight = 0;
     let maxBottom = 0;
     for (const frameEl of this.frameEls) {
-      if (typeof frameEl.getBoundingClientRect === 'function') {
+      const styleLeft = Number.parseFloat(frameEl.style?.left ?? '');
+      const styleTop = Number.parseFloat(frameEl.style?.top ?? '');
+      const hasCssOrigin = Number.isFinite(styleLeft) && Number.isFinite(styleTop);
+      const offW = typeof frameEl.offsetWidth === 'number' ? frameEl.offsetWidth : 0;
+      const offH = typeof frameEl.offsetHeight === 'number' ? frameEl.offsetHeight : 0;
+      if (hasCssOrigin && offW > 0 && offH > 0) {
+        minLeft = Math.min(minLeft, styleLeft);
+        minTop = Math.min(minTop, styleTop);
+        maxRight = Math.max(maxRight, styleLeft + offW);
+        maxBottom = Math.max(maxBottom, styleTop + offH);
+      } else if (typeof frameEl.getBoundingClientRect === 'function') {
         const r = frameEl.getBoundingClientRect();
+        minLeft = Math.min(minLeft, r.left - rootRect.left);
+        minTop = Math.min(minTop, r.top - rootRect.top);
         maxRight = Math.max(maxRight, r.right - rootRect.left);
         maxBottom = Math.max(maxBottom, r.bottom - rootRect.top);
       }
     }
+    if (!Number.isFinite(minLeft)) minLeft = 0;
+    if (!Number.isFinite(minTop)) minTop = 0;
+    const spanW = maxRight - minLeft;
+    const spanH = maxBottom - minTop;
 
     const width = Math.max(
       320,
-      Math.min(1440, Math.ceil(opts?.width ?? (maxRight > 32 ? maxRight + 32 : 1024))),
+      Math.min(1600, Math.ceil(opts?.width ?? (spanW > 32 ? spanW : 1024))),
     );
     const height = Math.max(
       240,
-      Math.min(1200, Math.ceil(opts?.height ?? (maxBottom > 32 ? maxBottom + 32 : 760))),
+      Math.min(1200, Math.ceil(opts?.height ?? (spanH > 32 ? spanH : 760))),
     );
 
     const tokenDecls = Object.entries(this.currentRootTokens)
@@ -434,7 +467,10 @@ export class HtmlPatchSurface {
     let xhtml = '';
     if (typeof XMLSerializer === 'function') {
       try {
-        xhtml = new XMLSerializer().serializeToString(this.rootEl);
+        xhtml = new XMLSerializer()
+          .serializeToString(this.rootEl)
+          // External stylesheet <link> inside data:image/svg+xml blocks or taints canvas rendering.
+          .replace(/<link\b[^>]*\/?>/gi, '');
       } catch {
         xhtml = '';
       }
@@ -447,7 +483,11 @@ export class HtmlPatchSurface {
       this.docVariants.length > 0
         ? ` data-pc-variant="${this.docVariants.join(' ').replace(/"/g, '&quot;')}"`
         : '';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"${variantAttr} style="width:${width}px;height:${height}px;background:var(--bg, #0a0a0d);color:var(--ink, #f3f2ed);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden;position:relative;"><style><![CDATA[\n${cssText}\n]]></style>${xhtml}</div></foreignObject></svg>`;
+    const offsetStyle =
+      minLeft !== 0 || minTop !== 0
+        ? `position:absolute;left:${-minLeft}px;top:${-minTop}px;`
+        : '';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"${variantAttr} style="width:${width}px;height:${height}px;background:var(--bg, #0a0a0d);color:var(--ink, #f3f2ed);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden;position:relative;"><style><![CDATA[\n${cssText}\n]]></style><div style="${offsetStyle}">${xhtml}</div></div></foreignObject></svg>`;
     const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
     const win = this.doc.defaultView;
@@ -672,8 +712,71 @@ export class HtmlPatchSurface {
     return this.childMounts;
   }
 
+  /** Wait for declared document fonts to settle before visual verification screenshots. */
+  async waitForFontsReady(timeoutMs = 1500): Promise<void> {
+    const fontsApi = (this.doc as unknown as { fonts?: { ready?: Promise<unknown> } }).fonts;
+    if (!fontsApi || !fontsApi.ready || typeof fontsApi.ready.then !== 'function') return;
+    await Promise.race([
+      fontsApi.ready.then(() => undefined).catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  }
+
+  private syncHeadFontsAndStyles(fonts: HtmlCompiledFont[], globalStyles: string[]): void {
+    const head = this.doc.head;
+    if (!head || typeof head.appendChild !== 'function') return;
+    const sig = JSON.stringify({ fonts, globalStyles });
+    if (sig === this.lastHeadSignature) return;
+    this.disposeHeadNodes();
+    this.lastHeadSignature = sig;
+
+    const seenLinks = new Set<string>();
+    const faceCss: string[] = [];
+
+    const mountLink = (href: string) => {
+      if (!href || seenLinks.has(href)) return;
+      seenLinks.add(href);
+      const link = this.doc.createElement('link') as HTMLLinkElement;
+      link.rel = 'stylesheet';
+      link.href = href;
+      link.setAttribute('data-pc-head-asset', 'true');
+      head.appendChild(link);
+      this.mountedHeadNodes.push(link);
+    };
+
+    for (const font of fonts) {
+      if (font.stylesheet) mountLink(font.stylesheet);
+      if (font.cssRule) faceCss.push(font.cssRule);
+    }
+    for (const gs of globalStyles) {
+      const trimmed = gs.trim();
+      if (!trimmed) continue;
+      if (/^(https?:|\/\/|data:|\/)/i.test(trimmed)) {
+        mountLink(trimmed);
+      } else {
+        faceCss.push(trimmed);
+      }
+    }
+    if (faceCss.length > 0) {
+      const styleEl = this.doc.createElement('style');
+      styleEl.setAttribute('data-pc-head-fonts', 'true');
+      styleEl.textContent = faceCss.join('\n\n');
+      head.appendChild(styleEl);
+      this.mountedHeadNodes.push(styleEl);
+    }
+  }
+
+  private disposeHeadNodes(): void {
+    for (const node of this.mountedHeadNodes) {
+      node.remove();
+    }
+    this.mountedHeadNodes = [];
+    this.lastHeadSignature = '';
+  }
+
   dispose(): void {
     this.mountGeneration += 1;
+    this.disposeHeadNodes();
     this.disposeBackingMounts();
     this.disposeChildMounts();
     this.frameEls = [];
@@ -972,11 +1075,21 @@ export class HtmlPatchSurface {
     }
   }
 
-  private buildDomNode(frameIndex: number, path: number[], node: HtmlNode): Node {
+  private buildDomNode(
+    frameIndex: number,
+    path: number[],
+    node: HtmlNode,
+    inSvg = false,
+  ): Node {
     const nodeId = makeNodeId(frameIndex, path);
     switch (node.kind) {
       case 'element': {
-        const el = this.doc.createElement(node.tag);
+        const tagLower = node.tag.toLowerCase();
+        const nextInSvg = inSvg || tagLower === 'svg';
+        const el =
+          nextInSvg && typeof this.doc.createElementNS === 'function'
+            ? this.doc.createElementNS(SVG_NS, node.tag)
+            : this.doc.createElement(node.tag);
         el.setAttribute('data-pc-node-id', nodeId);
         el.setAttribute('data-pc-source-id', node.sourceId);
         if (node.virtId) el.setAttribute('data-pc-virt-id', node.virtId);
@@ -991,15 +1104,16 @@ export class HtmlPatchSurface {
         if (node.name) el.setAttribute('data-pc-name', node.name);
         if (node.className) {
           el.setAttribute('data-pc-base-class', node.className);
-          el.className = node.className;
+          el.setAttribute('class', node.className);
         }
         if (node.attrs) {
           for (const [k, v] of Object.entries(node.attrs)) {
             el.setAttribute(k, v);
           }
         }
+        const childInSvg = nextInSvg && tagLower !== 'foreignobject';
         (node.children ?? []).forEach((ch, idx) => {
-          el.appendChild(this.buildDomNode(frameIndex, [...path, idx], ch));
+          el.appendChild(this.buildDomNode(frameIndex, [...path, idx], ch, childInSvg));
         });
         return el;
       }
@@ -1122,7 +1236,7 @@ export class HtmlPatchSurface {
     const extra = Object.entries(this.forcedVariants)
       .filter(([, on]) => on)
       .map(([name]) => `v-${name}`);
-    el.className = [base, ...extra].filter(Boolean).join(' ');
+    el.setAttribute('class', [base, ...extra].filter(Boolean).join(' '));
   }
 
   private disposeMountsInSubtree(root: HTMLElement): void {

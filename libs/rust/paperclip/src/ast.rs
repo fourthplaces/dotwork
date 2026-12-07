@@ -249,6 +249,10 @@ pub struct StyleBlock {
     /// Example: `style variant a + b, c + d, e` -> `[["a","b"], ["c","d"], ["e"]]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variant_combos: Vec<Vec<String>>,
+    /// Optional self-targeting pseudo-element or pseudo-class suffix on the styled element
+    /// (e.g. `"::placeholder"`, `"::before"`, `":focus-visible"`). Zero combinators / zero cascade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pseudo: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extends: Vec<RefPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -258,7 +262,120 @@ pub struct StyleBlock {
 
 impl StyleBlock {
     pub fn is_base(&self) -> bool {
-        self.variant_combos.is_empty()
+        self.variant_combos.is_empty() && self.pseudo.is_none()
+    }
+}
+
+/// Strictly validate an element-local `style "<pseudo>"` suffix: only self-targeting
+/// pseudo-elements (`::...`) and pseudo-classes (`:...`) are allowed — never combinators,
+/// tag names, classes, or cascade selectors.
+pub fn validate_style_pseudo(pseudo: &str) -> Result<(), (String, Option<String>)> {
+    let trimmed = pseudo.trim();
+    if trimmed.is_empty() {
+        return Err((
+            "Empty pseudo selector in `style` block.".to_string(),
+            Some("Use a self-targeting pseudo-element or pseudo-class such as `\"::placeholder\"` or `\":focus-visible\"`.".to_string()),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '>' | '+' | '~' | ',' | '.' | '#' | '*' | '[' | ']' | '&')) {
+        return Err((
+            format!("Invalid pseudo selector `\"{trimmed}\"`: combinators and cascade selectors are forbidden in Paperclip."),
+            Some("Only self-targeting pseudo-elements (`::placeholder`, `::before`, `::after`) and pseudo-classes (`:hover`, `:focus-visible`) are allowed.".to_string()),
+        ));
+    }
+    if let Some(hint) = match trimmed {
+        ":placeholder" => Some("::placeholder"),
+        ":before" => Some("::before"),
+        ":after" => Some("::after"),
+        ":selection" => Some("::selection"),
+        ":first-line" => Some("::first-line"),
+        ":first-letter" => Some("::first-letter"),
+        ":marker" => Some("::marker"),
+        _ => None,
+    } {
+        return Err((
+            format!("Use double-colon pseudo-element syntax `\"{hint}\"` instead of `\"{trimmed}\"`."),
+            Some(format!("Change `style \"{trimmed}\"` to `style \"{hint}\"`.")),
+        ));
+    }
+    let valid_pseudo_element = matches!(
+        trimmed,
+        "::placeholder"
+            | "::before"
+            | "::after"
+            | "::selection"
+            | "::marker"
+            | "::first-line"
+            | "::first-letter"
+            | "::backdrop"
+            | "::file-selector-button"
+    ) || ((trimmed.starts_with("::-webkit-") || trimmed.starts_with("::-moz-"))
+        && trimmed[2..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-'));
+
+    let valid_pseudo_class = matches!(
+        trimmed,
+        ":hover"
+            | ":focus"
+            | ":focus-visible"
+            | ":focus-within"
+            | ":active"
+            | ":disabled"
+            | ":enabled"
+            | ":checked"
+            | ":indeterminate"
+            | ":placeholder-shown"
+            | ":read-only"
+            | ":invalid"
+            | ":valid"
+            | ":empty"
+            | ":first-child"
+            | ":last-child"
+            | ":only-child"
+            | ":visited"
+            | ":link"
+    );
+
+    if valid_pseudo_element || valid_pseudo_class {
+        Ok(())
+    } else {
+        Err((
+            format!("Unsupported pseudo selector `\"{trimmed}\"` in `style` block."),
+            Some("Supported pseudo-elements include `::placeholder`, `::before`, `::after`, `::selection`, `::-webkit-scrollbar*`; supported pseudo-classes include `:hover`, `:focus`, `:focus-visible`, `:active`, `:disabled`, `:checked`.".to_string()),
+        ))
+    }
+}
+
+/// First-class target-agnostic font declaration (`public font Manrope { src: asset("./fonts/Manrope.woff2"), weight: "200 800" }`
+/// or `public font Inter { url: "https://fonts.googleapis.com/css2?family=Inter:wght@400..700&display=swap" }`).
+/// Valid in untargeted `TokenFile`s (`target any`) and targeted `.pc` files alike.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontDecl {
+    pub id: String,
+    pub is_public: bool,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<Decl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocComment>,
+    pub span: Span,
+}
+
+impl FontDecl {
+    pub fn prop(&self, name: &str) -> Option<&Expr> {
+        self.props
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| &p.value)
+    }
+
+    pub fn family_name(&self) -> String {
+        self.prop("family")
+            .and_then(Expr::as_str_like)
+            .map(str::to_string)
+            .unwrap_or_else(|| self.name.clone())
     }
 }
 
@@ -479,6 +596,8 @@ pub struct NamespaceDecl {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<TokenDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<FontDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<DocVariantDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_variants: Vec<TokenVariantBlock>,
@@ -508,6 +627,8 @@ pub struct Document {
     pub namespaces: Vec<NamespaceDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tokens: Vec<TokenDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<FontDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<DocVariantDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

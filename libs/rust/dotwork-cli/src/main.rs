@@ -557,7 +557,7 @@ pub(crate) fn check_project_paperclip(start_dir: &Path) -> Value {
             "warnings": [],
         });
     };
-    let files = match cfg.collect_paperclip_files() {
+    let files = match cfg.collect_pc_files() {
         Ok(f) => f,
         Err(e) => {
             return json!({

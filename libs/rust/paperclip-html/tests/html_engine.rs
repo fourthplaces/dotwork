@@ -692,3 +692,202 @@ public component Note {
     assert!(html.contains("<br class=") && !html.contains("</br>"), "br has no end tag:\n{html}");
     assert!(html.contains(">line one\n\nline two</textarea>"), "textarea value verbatim:\n{html}");
 }
+
+#[test]
+fn pseudo_element_styles_and_trigger_pseudo_elements_target_child_elements() {
+    let tokens_pc = r#"
+public token muted = #7a8094
+public token accent = #52ffd8
+public variant light
+"#;
+    let search_pc = r#"
+target html
+import "./tokens.pc" as t
+
+public component SearchBar {
+  variant ph trigger { "::placeholder" }
+
+  render div root {
+    input field(placeholder: "Ask Sage…") {
+      style {
+        color: #ffffff
+      }
+      style "::placeholder" {
+        color: t.muted
+        opacity: 1
+      }
+      style variant t.light "::placeholder" {
+        color: #555555
+      }
+      style ":focus-visible" {
+        outlineColor: t.accent
+      }
+      style variant ph {
+        fontStyle: italic
+      }
+    }
+  }
+}
+"#;
+    let mem = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens_pc)
+        .with_file("search.pc", search_pc);
+    let graph = PcGraph::load("search.pc", &mem).expect("load");
+
+    // Must validate cleanly with zero errors
+    let mut reg = paperclip::TargetSchemaRegistry::default();
+    reg.register(paperclip_html::html_target_schema());
+    let diags = paperclip::validate_graph(&graph, &reg);
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.severity == paperclip::DiagnosticSeverity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected zero validation errors: {errors:?}");
+
+    let out = lower_html_css(&graph).expect("lower");
+    assert!(
+        out.css.contains("::placeholder {\n  color: var(--muted, #7a8094);"),
+        "child input ::placeholder rule missing:\n{}",
+        out.css
+    );
+    assert!(
+        out.css.contains(":focus-visible {\n  outline-color: var(--accent, #52ffd8);"),
+        "child input :focus-visible rule missing:\n{}",
+        out.css
+    );
+    assert!(
+        out.css.contains("[data-pc-variant~=\"light\"] ._pc_SearchBar_")
+            && out.css.contains("::placeholder {\n  color: #555555;"),
+        "variant + ::placeholder combo missing:\n{}",
+        out.css
+    );
+    // Pure pseudo-element trigger must attach to the child input, NEVER `.pc-root::placeholder .pc-child`, and emit no `.v-ph`
+    assert!(
+        !out.css.contains(".v-ph"),
+        "pure pseudo-element trigger should not emit manual .v-ph:\n{}",
+        out.css
+    );
+    assert!(
+        out.css.contains("::placeholder {\n  font-style: italic;"),
+        "trigger ::placeholder should attach to child element:\n{}",
+        out.css
+    );
+
+    // Format round-trip idempotency
+    let formatted1 = paperclip::format_source(search_pc, "search.pc").expect("fmt1");
+    let formatted2 = paperclip::format_source(&formatted1, "search.pc").expect("fmt2");
+    assert_eq!(formatted1, formatted2);
+    assert!(formatted1.contains("style \"::placeholder\""), "{formatted1}");
+}
+
+#[test]
+fn pseudo_validation_forbids_cascade_and_guides_single_colon_placeholder() {
+    let bad_pc = r#"
+target html
+public component Bad {
+  render div root {
+    input a {
+      style ":placeholder" { color: #888 }
+      style ".foo > span" { color: #999 }
+    }
+  }
+}
+"#;
+    let mem = MemoryFileLoader::default().with_file("bad.pc", bad_pc);
+    let graph = PcGraph::load("bad.pc", &mem).expect("load");
+    let mut reg = paperclip::TargetSchemaRegistry::default();
+    reg.register(paperclip_html::html_target_schema());
+    let diags = paperclip::validate_graph(&graph, &reg);
+    assert!(
+        diags.iter().any(|d| d.code == "pc.invalid_style_pseudo" && d.message.contains("::placeholder")),
+        "expected double-colon hint for :placeholder: {diags:?}"
+    );
+    assert!(
+        diags.iter().any(|d| d.code == "pc.invalid_style_pseudo" && d.message.contains("cascade")),
+        "expected cascade rejection for `.foo > span`: {diags:?}"
+    );
+}
+
+#[test]
+fn fonts_and_assets_compile_from_pc_tokens_and_project_config() {
+    let tokens_pc = r#"
+public font Manrope {
+  src: asset("./fonts/Manrope.woff2")
+  weight: "200 800"
+  display: "swap"
+}
+
+public font "JetBrains Mono" {
+  url: "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
+}
+
+public token fontSans = "Manrope", sans-serif
+"#;
+    let screen_pc = r#"
+target html
+import "./tokens.pc" as t
+
+public component Screen {
+  render div root {
+    style {
+      fontFamily: t.fontSans
+      backgroundImage: asset("./img/bg.png")
+    }
+    img logo(src: "./img/logo.svg", alt: "Logo")
+  }
+}
+"#;
+    let mem = MemoryFileLoader::default()
+        .with_file("pc/tokens.pc", tokens_pc)
+        .with_file("pc/screen.pc", screen_pc);
+    let graph = PcGraph::load("pc/screen.pc", &mem).expect("load");
+
+    let mut asset_files = std::collections::BTreeMap::new();
+    asset_files.insert("pc/fonts/Manrope.woff2".to_string(), b"wOF2fakefont".to_vec());
+    asset_files.insert("pc/img/bg.png".to_string(), b"\x89PNGbg".to_vec());
+    asset_files.insert("pc/img/logo.svg".to_string(), b"<svg/>".to_vec());
+    let resolver = paperclip::MemoryAssetResolver::inline_all(asset_files);
+
+    let extra_fonts = vec![paperclip::FontConfig {
+        stylesheet: Some("https://fonts.googleapis.com/css2?family=Inter:wght@400..700&display=swap".to_string()),
+        ..Default::default()
+    }];
+    let opts = paperclip_html::HtmlLowerOptions {
+        asset_resolver: &resolver,
+        extra_fonts: &extra_fonts,
+        global_styles: &["* { box-sizing: border-box; }".to_string()],
+    };
+
+    let out = paperclip_html::lower_html_css_with_options(&graph, &opts).expect("lower");
+    assert_eq!(out.fonts.len(), 3, "expected Inter + Manrope + JetBrains Mono: {:?}", out.fonts);
+    // Screen .pc.css itself should NOT duplicate tokens.pc's @font-face (tokens.pc.css owns it)
+    assert!(!out.css.contains("@font-face"), "screen css should not duplicate imported fonts:\n{}", out.css);
+    // Background image asset() resolved to data:image/png;base64,...
+    assert!(
+        out.css.contains("data:image/png;base64,"),
+        "asset() background-image should inline:\n{}",
+        out.css
+    );
+
+    // Standalone HTML preview includes ALL fonts (<link> + @font-face), global_styles, and inlined <img>
+    let html = paperclip_html::emit_html_preview(&out, "Screen");
+    assert!(html.contains("rel=\"preconnect\" href=\"https://fonts.googleapis.com\""), "{html}");
+    assert!(html.contains("family=Inter:wght@400..700"), "{html}");
+    assert!(html.contains("family=JetBrains+Mono:wght@400;500"), "{html}");
+    assert!(html.contains("font-family: \"Manrope\";"), "{html}");
+    assert!(html.contains("data:font/woff2;base64,"), "{html}");
+    assert!(html.contains("data:image/svg+xml;base64,"), "{html}");
+    assert!(html.contains("* { box-sizing: border-box; }"), "{html}");
+
+    // Entry tokens.pc DOES emit its own @font-face / @import into tokens.pc.css once
+    let tok_graph = PcGraph::load("pc/tokens.pc", &mem).expect("load tokens");
+    let tok_out = paperclip_html::lower_html_css_with_options(&tok_graph, &opts).expect("lower tokens");
+    assert!(tok_out.css.contains("@font-face"), "tokens.pc.css should own its @font-face:\n{}", tok_out.css);
+    assert!(tok_out.css.contains("@import url(\"https://fonts.googleapis.com/css2?family=JetBrains+Mono"), "{:?}", tok_out.css);
+
+    // Format round-trip idempotency for font declarations
+    let f1 = paperclip::format_source(tokens_pc, "tokens.pc").expect("fmt1");
+    let f2 = paperclip::format_source(&f1, "tokens.pc").expect("fmt2");
+    assert_eq!(f1, f2);
+    assert!(f1.contains("public font \"JetBrains Mono\""), "{f1}");
+}

@@ -77,7 +77,21 @@ export type HtmlLoweredComponent = {
   rootClass: string;
 };
 
+export type HtmlCompiledFont = {
+  stylesheet?: string;
+  family?: string;
+  src?: string;
+  format?: string;
+  weight?: string;
+  style?: string;
+  display?: string;
+  unicodeRange?: string;
+  cssRule?: string;
+};
+
 export type HtmlCssOutput = {
+  fonts?: HtmlCompiledFont[];
+  globalStyles?: string[];
   components: HtmlLoweredComponent[];
   frames: Array<[HtmlFrameBounds | null, HtmlNode]>;
   rules: HtmlCssRule[];

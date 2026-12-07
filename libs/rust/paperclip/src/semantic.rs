@@ -877,6 +877,62 @@ impl PcGraph {
         }
     }
 
+    /// Collect every [`FontDecl`] reachable from `self.entry` in deterministic import-graph order
+    /// (imported files first, entry file last, deduplicated by `(owner_file, font.id)`).
+    /// Non-entry files contribute their `public font` declarations; the entry file contributes all
+    /// of its own `font` declarations.
+    pub fn collect_fonts(&self) -> Vec<(String, &FontDecl)> {
+        fn collect_ns_fonts<'a>(
+            file: &str,
+            namespaces: &'a [NamespaceDecl],
+            require_public: bool,
+            out: &mut Vec<(String, &'a FontDecl)>,
+        ) {
+            for ns in namespaces {
+                if require_public && !ns.is_public {
+                    continue;
+                }
+                for f in &ns.fonts {
+                    if !require_public || f.is_public {
+                        out.push((file.to_string(), f));
+                    }
+                }
+                collect_ns_fonts(file, &ns.namespaces, require_public, out);
+            }
+        }
+
+        fn visit<'a>(
+            graph: &'a PcGraph,
+            file: &str,
+            is_entry: bool,
+            visited: &mut BTreeSet<String>,
+            out: &mut Vec<(String, &'a FontDecl)>,
+        ) {
+            if !visited.insert(file.to_string()) {
+                return;
+            }
+            let Some(doc) = graph.documents.get(file) else {
+                return;
+            };
+            for imp in &doc.imports {
+                let resolved = normalize_path(&resolve_relative_path(file, &imp.path));
+                visit(graph, &resolved, false, visited, out);
+            }
+            let require_public = !is_entry;
+            for f in &doc.fonts {
+                if !require_public || f.is_public {
+                    out.push((file.to_string(), f));
+                }
+            }
+            collect_ns_fonts(file, &doc.namespaces, require_public, out);
+        }
+
+        let mut visited = BTreeSet::new();
+        let mut out = Vec::new();
+        visit(self, &self.entry, true, &mut visited, &mut out);
+        out
+    }
+
     /// Return all import aliases declared in `from_file` in deterministic sorted order.
     pub fn imported_aliases(&self, from_file: &str) -> Vec<String> {
         let Some(doc) = self.documents.get(from_file) else {

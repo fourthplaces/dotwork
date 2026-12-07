@@ -414,6 +414,7 @@ export function createHtmlStageHost(
   }): Promise<CapturedFrameResult | null> => {
     const primary = surfaces.values().next().value;
     if (primary) {
+      await primary.waitForFontsReady();
       const captured = await primary.capturePng({
         width: opts?.width,
         height: opts?.height,

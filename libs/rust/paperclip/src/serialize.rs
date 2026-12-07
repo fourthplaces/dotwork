@@ -12,6 +12,7 @@ pub fn serialize_document(doc: &Document) -> String {
         if !doc.imports.is_empty()
             || !doc.variants.is_empty()
             || !doc.tokens.is_empty()
+            || !doc.fonts.is_empty()
             || !doc.token_variants.is_empty()
             || !doc.styles.is_empty()
             || !doc.triggers.is_empty()
@@ -48,6 +49,11 @@ pub fn serialize_document(doc: &Document) -> String {
         out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
     }
     if !doc.tokens.is_empty() {
+        out.push('\n');
+    }
+
+    for font in &doc.fonts {
+        write_font(&mut out, font, 0);
         out.push('\n');
     }
 
@@ -388,6 +394,9 @@ fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
         indent(out, level + 1);
         out.push_str(&format!("token {} = {}\n", tok.name, format_expr(&tok.value)));
     }
+    for font in &ns.fonts {
+        write_font(out, font, level + 1);
+    }
     for tv in &ns.token_variants {
         write_token_variant_block(out, tv, level + 1);
     }
@@ -432,6 +441,35 @@ fn write_prop(out: &mut String, prop: &PropDecl, level: usize) {
     out.push('\n');
 }
 
+fn is_simple_font_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+fn write_font(out: &mut String, font: &FontDecl, level: usize) {
+    write_doc(out, font.doc.as_ref(), level);
+    indent(out, level);
+    if font.is_public {
+        out.push_str("public ");
+    }
+    let name = if is_simple_font_ident(&font.name) {
+        font.name.clone()
+    } else {
+        quote_str(&font.name)
+    };
+    out.push_str(&format!("font {name} {{\n"));
+    for prop in &font.props {
+        indent(out, level + 1);
+        out.push_str(&format!("{}: {}\n", prop.name, format_expr(&prop.value)));
+    }
+    indent(out, level);
+    out.push_str("}\n");
+}
+
 fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
     indent(out, level);
     if style.is_public {
@@ -452,6 +490,10 @@ fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
                 .collect::<Vec<_>>()
                 .join(", "),
         );
+    }
+    if let Some(ref pseudo) = style.pseudo {
+        out.push(' ');
+        out.push_str(&quote_str(pseudo));
     }
     if !style.extends.is_empty() {
         out.push_str(" extends ");

@@ -17,7 +17,8 @@ const TOP_LEVEL_DECLS: &[(&str, &str)] = &[
     ("target <id>", "Engine target (omit in token files -> `any`; defaults to `html` with components/frames)"),
     ("import \"./file.pc\" as alias", "Import `public` tokens, variants, styles, triggers, transitions, or components"),
     ("[public] token name = <expr>", "Design token (color, measurement, string, number, list, map, or token ref)"),
-    ("[public] namespace ns { ... }", "Nested scope for tokens, variants, styles, triggers, transitions"),
+    ("[public] font Name { src|url, weight?, display? }", "Target-agnostic font declaration (valid in TokenFiles)"),
+    ("[public] namespace ns { ... }", "Nested scope for tokens, fonts, variants, styles, triggers, transitions"),
     ("[public] variant mode [trigger { ... }]", "Document-level theme/responsive mode flag"),
     ("token variant mode { tok: <expr> }", "Override base token values when document variant(s) are active"),
     ("[public] style name [extends a, b] { k: v }", "Reusable explicit style mixin (zero implicit cascade)"),
@@ -36,7 +37,7 @@ const COMPONENT_DIRECTIVES: &[(&str, &str)] = &[
     ("variant group = a | b | c [trigger { ... }]", "Exclusive variant group (first state is default)"),
     ("transition a <-> b [on trig] { duration: 0.3s }", "State transition (`->` one-way, `<->` bidirectional)"),
     ("blend driver { 0: idle, 1: active }", "Continuous driver-scrubbed state blend"),
-    ("render <Tag> [name](args) { ... }", "Render tree (elements, `text`, `slot`, `insert`, `style`, `override`)"),
+    ("render <Tag> [name](args) { ... }", "Render tree (elements, `text`, `slot`, `insert`, `style [\"::pseudo\"]`, `override`)"),
 ];
 
 /// Compiler diagnostic altitudes in `paperclip::schema::validate_graph`.

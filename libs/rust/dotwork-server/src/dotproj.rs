@@ -173,6 +173,18 @@ pub struct DotprojManifest {
     /// Named conversation thread logs stored under `conversations/<thread>.jsonl`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conversations: Vec<String>,
+    /// Project-level font declarations (web stylesheets or local fonts under `assets/`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<paperclip::FontConfig>,
+    /// Project-level global stylesheet URLs or inline CSS paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global_styles: Vec<String>,
+    /// Optional asset resolution/embedding policy shared with `dotwork.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<paperclip::AssetPolicy>,
+    /// Optional multi-target emit profiles shared with `dotwork.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<paperclip::TargetEmitConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -306,6 +318,10 @@ impl DotprojArchive {
                 sources: Vec::new(),
                 pc_entries: Vec::new(),
                 conversations: Vec::new(),
+                fonts: Vec::new(),
+                global_styles: Vec::new(),
+                assets: None,
+                targets: Vec::new(),
                 created_at: None,
                 updated_at: None,
             },

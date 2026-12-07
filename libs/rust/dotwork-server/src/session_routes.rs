@@ -524,21 +524,16 @@ async fn get_session_asset(
 ) -> Response {
     match store.get_asset(&id, &key) {
         Ok(Some(bytes)) => {
-            let content_type = if key.ends_with(".json") {
-                "application/json; charset=utf-8"
-            } else if key.ends_with(".png") {
-                "image/png"
-            } else if key.ends_with(".jpg") || key.ends_with(".jpeg") {
-                "image/jpeg"
-            } else if key.ends_with(".svg") {
-                "image/svg+xml"
-            } else {
-                "application/octet-stream"
+            let content_type = match paperclip::mime_for_path(&key) {
+                "application/json" => "application/json; charset=utf-8",
+                "text/css" => "text/css; charset=utf-8",
+                other => other,
             };
             let mut resp = (
                 StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, content_type),
+                    (header::CACHE_CONTROL, "public, max-age=3600"),
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 ],
                 bytes,

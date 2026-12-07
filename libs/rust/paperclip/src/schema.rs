@@ -220,6 +220,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                 &mut diags,
             );
         }
+        validate_font_decls(file, &doc.fonts, &doc.namespaces, &mut diags);
         for st in &doc.styles {
             validate_style_block(
                 graph,
@@ -1000,6 +1001,33 @@ fn dfs_cycle(
     on_stack.remove(node);
 }
 
+fn validate_font_decls(
+    file: &str,
+    fonts: &[FontDecl],
+    namespaces: &[NamespaceDecl],
+    diags: &mut Vec<Diagnostic>,
+) {
+    for font in fonts {
+        let has_src = font.prop("src").is_some();
+        let has_url = font.prop("url").is_some() || font.prop("stylesheet").is_some();
+        if !has_src && !has_url {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Component,
+                file: file.to_string(),
+                line: font.span.line,
+                col: font.span.col,
+                code: "pc.font_missing_source".to_string(),
+                message: format!("Font `{}` must declare `src` (local font file) or `url` (web stylesheet).", font.name),
+                hint: Some("Add `src: asset(\"./fonts/MyFont.woff2\")` or `url: \"https://fonts.googleapis.com/...\"`.".to_string()),
+            });
+        }
+    }
+    for ns in namespaces {
+        validate_font_decls(file, &ns.fonts, &ns.namespaces, diags);
+    }
+}
+
 fn validate_token_file_purity(
     file: &str,
     styles: &[StyleBlock],
@@ -1267,6 +1295,33 @@ fn validate_style_block(
     used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
+    if let Some(ref pseudo) = style.pseudo {
+        if current_target != "html" {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Target,
+                file: file.to_string(),
+                line: style.span.line,
+                col: style.span.col,
+                code: "pc.unsupported_style_pseudo".to_string(),
+                message: format!(
+                    "CSS pseudo selector `style \"{pseudo}\"` is only supported on `target html` (found on `{current_target}`)."
+                ),
+                hint: Some("Remove the CSS pseudo selector or move this style to a `target html` file.".to_string()),
+            });
+        } else if let Err((msg, hint)) = validate_style_pseudo(pseudo) {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Style,
+                file: file.to_string(),
+                line: style.span.line,
+                col: style.span.col,
+                code: "pc.invalid_style_pseudo".to_string(),
+                message: msg,
+                hint,
+            });
+        }
+    }
     for and_group in &style.variant_combos {
         for v in and_group {
             let vpath = RefPath {

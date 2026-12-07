@@ -258,6 +258,9 @@ fn eval_element(
     let mut styles = BTreeMap::new();
     let mut matched_styles: Vec<(usize, Option<Vec<String>>, &StyleBlock)> = Vec::new();
     for st in &el.styles {
+        if st.pseudo.is_some() {
+            continue;
+        }
         if st.variant_combos.is_empty() {
             matched_styles.push((0, None, st));
         } else if let Some(best_combo) = best_matching_combo(&st.variant_combos, active_variants) {

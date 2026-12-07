@@ -320,3 +320,88 @@ fn session_backend_attaches_remotely_when_port_already_served() {
     secondary.close_session(&sid).expect("remote close_session");
     assert!(primary_store.list_sessions().is_empty());
 }
+
+#[tokio::test]
+async fn dotwork_toml_fonts_and_local_font_assets_serve_over_session_http() {
+    let tmp = std::env::temp_dir().join(format!("dotwork-font-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("assets/fonts")).unwrap();
+    std::fs::create_dir_all(tmp.join("design/pc")).unwrap();
+    std::fs::write(tmp.join("assets/fonts/Manrope.woff2"), b"wOF2-demo-bytes").unwrap();
+    std::fs::write(
+        tmp.join("dotwork.toml"),
+        r#"
+[paperclip]
+dirs = ["design/pc"]
+
+[[paperclip.fonts]]
+stylesheet = "https://fonts.googleapis.com/css2?family=Inter:wght@400..700&display=swap"
+
+[[paperclip.fonts]]
+family = "Manrope"
+src = "assets/fonts/Manrope.woff2"
+weight = "200 800"
+"#,
+    )
+    .unwrap();
+    let pc_path = tmp.join("design/pc/search.pc");
+    std::fs::write(
+        &pc_path,
+        r#"
+target html
+public component Search {
+  render div root {
+    input field(placeholder: "Ask Sage…") {
+      style { fontFamily: "Manrope", "Inter", sans-serif }
+      style "::placeholder" { color: #8e939e }
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let store = test_store();
+    let (base, server_task) = spawn_test_http(store.clone()).await;
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            source_path: Some(pc_path),
+            ..Default::default()
+        })
+        .expect("open search.pc");
+
+    let compiled = store
+        .compile_pc_engine(&sid, "search.pc")
+        .expect("compile search.pc");
+    let fonts = compiled["payload"]["fonts"]
+        .as_array()
+        .expect("fonts array in html payload");
+    assert_eq!(fonts.len(), 2, "expected Inter stylesheet + Manrope face: {fonts:?}");
+    let manrope = fonts
+        .iter()
+        .find(|f| f["family"] == json!("Manrope"))
+        .expect("Manrope font entry");
+    let src_url = manrope["src"].as_str().expect("Manrope HTTP src URL");
+    assert!(
+        src_url.starts_with(&format!("{base}/api/dotwork/sessions/{sid}/assets/")),
+        "local font should resolve to session HTTP asset URL (not base64): {src_url}"
+    );
+    let css = compiled["payload"]["css"].as_str().unwrap_or("");
+    assert!(
+        css.contains("::placeholder {\n  color: #8e939e;"),
+        "expected ::placeholder CSS rule:\n{css}"
+    );
+
+    // Fetching the font URL returns the bytes with Content-Type: font/woff2
+    let client = no_redirect_client();
+    let resp = client.get(src_url).send().await.expect("fetch font asset");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("content-type").unwrap().to_str().unwrap(),
+        "font/woff2"
+    );
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), b"wOF2-demo-bytes");
+
+    server_task.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

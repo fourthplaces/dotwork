@@ -513,7 +513,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
             if let Some(style) = el
                 .styles
                 .iter_mut()
-                .find(|s| s.variant_combos == target_combos)
+                .find(|s| s.variant_combos == target_combos && s.pseudo.is_none())
             {
                 if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property) {
                     let old = std::mem::replace(&mut decl.value, value.clone());
@@ -536,6 +536,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     is_public: false,
                     name: None,
                     variant_combos: target_combos,
+                    pseudo: None,
                     extends: Vec::new(),
                     declarations: vec![Decl {
                         id: format!("{}:decl:{property}", el.id),
@@ -575,7 +576,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
             let style = if let Some(existing) = el
                 .styles
                 .iter_mut()
-                .find(|s| s.variant_combos == target_combos)
+                .find(|s| s.variant_combos == target_combos && s.pseudo.is_none())
             {
                 existing
             } else {
@@ -584,6 +585,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     is_public: false,
                     name: None,
                     variant_combos: target_combos,
+                    pseudo: None,
                     extends: Vec::new(),
                     declarations: Vec::new(),
                     span: Span::default(),

@@ -131,6 +131,13 @@ pub struct Session {
     pub engine: Option<String>,
     pub render_module_id: Option<String>,
     pub source_path: Option<PathBuf>,
+    /// Project root directory (from nearest `dotwork.toml`, `.dotproj` dir, or source file parent)
+    /// used to serve local fonts/images over `/api/dotwork/sessions/{id}/assets/{*key}`.
+    pub project_root: Option<PathBuf>,
+    pub project_fonts: Vec<paperclip::FontConfig>,
+    pub project_global_styles: Vec<String>,
+    pub project_assets_policy: Option<paperclip::AssetPolicy>,
+    pub project_targets: Vec<paperclip::TargetEmitConfig>,
     pub rev: u64,
     pub active_design_id: String,
     pub designs: Vec<SessionDesign>,
@@ -978,6 +985,11 @@ impl SessionStore {
         let mut conversations = BTreeMap::new();
         let mut room_threads_json: Option<String> = None;
         let mut room_messages_jsonl: Option<String> = None;
+        let mut project_fonts: Vec<paperclip::FontConfig> = Vec::new();
+        let mut project_global_styles: Vec<String> = Vec::new();
+        let mut project_assets_policy: Option<paperclip::AssetPolicy> = None;
+        let mut project_targets: Vec<paperclip::TargetEmitConfig> = Vec::new();
+        let mut project_root: Option<PathBuf> = None;
         let session_source_path = input.source_path.clone();
 
         let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
@@ -1021,6 +1033,15 @@ impl SessionStore {
             conversations = proj.conversation_logs;
             room_threads_json = proj.room_threads_json;
             room_messages_jsonl = proj.room_messages_jsonl;
+            project_fonts = proj.manifest.fonts;
+            project_global_styles = proj.manifest.global_styles;
+            project_assets_policy = proj.manifest.assets;
+            project_targets = proj.manifest.targets;
+            if let Some(ref sp) = session_source_path {
+                if sp.is_dir() {
+                    project_root = Some(sp.clone());
+                }
+            }
             for entry in &proj.manifest.designs {
                 if let Some(raw) = proj.design_bundles.get(&entry.id) {
                     let design = design_from_dotwork_bytes(raw, Some(&entry.id), Some(&entry.name))?;
@@ -1077,6 +1098,38 @@ impl SessionStore {
                     }
                     engine = Some("particle".to_string());
                     assets.insert("book.json".to_string(), book.to_json().into_bytes());
+                } else if target_str == "html" || target_str == "any" {
+                    // Load transitive imported `.pc` files beside the entry so multi-file HTML
+                    // designs (like `sage.pc` importing `./tokens.pc`) compile live in Studio.
+                    let base_dir = src_path.parent().unwrap_or_else(|| Path::new("."));
+                    let base_canon = std::fs::canonicalize(base_dir)
+                        .unwrap_or_else(|_| base_dir.to_path_buf());
+                    for doc_path_str in graph.documents.keys() {
+                        let dp = Path::new(doc_path_str);
+                        if let Ok(raw) = std::fs::read_to_string(dp) {
+                            let dp_canon = std::fs::canonicalize(dp)
+                                .unwrap_or_else(|_| dp.to_path_buf());
+                            let rel = dp_canon
+                                .strip_prefix(&base_canon)
+                                .ok()
+                                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_else(|| {
+                                    dp.file_name()
+                                        .and_then(OsStr::to_str)
+                                        .unwrap_or("imported.pc")
+                                        .to_string()
+                                });
+                            pc_files.entry(rel).or_insert(raw);
+                        }
+                    }
+                    if input.title.is_none() {
+                        if let Some(stem) = src_path.file_stem().and_then(OsStr::to_str) {
+                            title = stem.to_string();
+                        }
+                    }
+                    if engine.is_none() {
+                        engine = Some("html".to_string());
+                    }
                 } else {
                     let packed = load_or_compile_source(src_path)?;
                     let stem = src_path
@@ -1148,6 +1201,22 @@ impl SessionStore {
         }
         if let Some(ref sp) = session_source_path {
             room.load_from_dotproj_dir(sp);
+            let dw_cfg = paperclip::DotworkProjectConfig::load(sp);
+            if project_root.is_none() {
+                project_root = Some(dw_cfg.root_dir.clone());
+            }
+            if project_fonts.is_empty() && !dw_cfg.paperclip.fonts.is_empty() {
+                project_fonts = dw_cfg.paperclip.fonts;
+            }
+            if project_global_styles.is_empty() && !dw_cfg.paperclip.global_styles.is_empty() {
+                project_global_styles = dw_cfg.paperclip.global_styles;
+            }
+            if project_assets_policy.is_none() && dw_cfg.config_path.is_some() {
+                project_assets_policy = Some(dw_cfg.paperclip.assets);
+            }
+            if project_targets.is_empty() && !dw_cfg.paperclip.targets.is_empty() {
+                project_targets = dw_cfg.paperclip.targets;
+            }
         }
 
         let mut session = Session {
@@ -1156,6 +1225,11 @@ impl SessionStore {
             engine,
             render_module_id,
             source_path: session_source_path,
+            project_root,
+            project_fonts,
+            project_global_styles,
+            project_assets_policy,
+            project_targets,
             rev: 1,
             active_design_id,
             designs,
@@ -1204,10 +1278,28 @@ impl SessionStore {
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        let clean = key.trim_start_matches('/').trim_start_matches("assets/");
-        Ok(s.workspace
-            .read_bytes(&format!("assets/{clean}"))
-            .map(|b| b.to_vec()))
+        let clean = key.trim_start_matches('/');
+        if clean.contains("..") || clean.contains('\\') {
+            return Err("Invalid asset key.".to_string());
+        }
+        let stripped = clean.trim_start_matches("assets/");
+        if let Some(bytes) = s.workspace.read_bytes(&format!("assets/{stripped}")) {
+            return Ok(Some(bytes.to_vec()));
+        }
+        if let Some(ref root) = s.project_root {
+            let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            for cand_rel in [clean, stripped] {
+                let candidate = root_canon.join(cand_rel);
+                if let Ok(target) = std::fs::canonicalize(&candidate) {
+                    if target.starts_with(&root_canon) && target.is_file() {
+                        if let Ok(bytes) = std::fs::read(&target) {
+                            return Ok(Some(bytes));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub fn import_dotwork(
@@ -1882,6 +1974,10 @@ impl SessionStore {
         archive.code_files = session.workspace.text_map_under("code/");
         archive.engine_files = session.workspace.text_map_under("engines/");
         archive.manifest.conversations = session.conversations.keys().cloned().collect();
+        archive.manifest.fonts = session.project_fonts.clone();
+        archive.manifest.global_styles = session.project_global_styles.clone();
+        archive.manifest.assets = session.project_assets_policy.clone();
+        archive.manifest.targets = session.project_targets.clone();
         archive.conversation_logs = session.conversations.clone();
         archive.room_threads_json = session
             .room
@@ -3862,9 +3958,42 @@ public component {comp_name} {{\n\
         let graph = paperclip::PcGraph::load_cached(clean, &mem, &mut s.pc_ast_cache)?;
         let reg = session_engine_registry(&engine_files);
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
-        let compiled = reg.compile(&graph)?;
+        let mut compiled = reg.compile(&graph)?;
         if compiled.target_id == "html" {
-            if let Ok(out) = paperclip_html::lower_html_css(&graph) {
+            let asset_base = match self.http_base() {
+                Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/assets"),
+                None => format!("/api/dotwork/sessions/{session_id}/assets"),
+            };
+            let asset_keys: Vec<String> = s
+                .workspace
+                .bytes_map_under("assets/")
+                .into_keys()
+                .collect();
+            let resolver = paperclip::HttpUrlAssetResolver::new(asset_base, s.project_root.clone())
+                .with_keys(asset_keys);
+            let global_styles: Vec<String> = s
+                .project_global_styles
+                .iter()
+                .map(|entry| {
+                    if paperclip::is_external_or_data_url(entry) {
+                        entry.clone()
+                    } else if let Some(ref root) = s.project_root {
+                        let p = root.join(entry);
+                        std::fs::read_to_string(&p).unwrap_or_else(|_| entry.clone())
+                    } else {
+                        entry.clone()
+                    }
+                })
+                .collect();
+            let opts = paperclip_html::HtmlLowerOptions {
+                asset_resolver: &resolver,
+                extra_fonts: &s.project_fonts,
+                global_styles: &global_styles,
+            };
+            if let Ok(out) = paperclip_html::lower_html_css_with_options(&graph, &opts) {
+                if let Ok(val) = serde_json::to_value(&out) {
+                    compiled.payload = val;
+                }
                 s.html_cache.insert(clean.to_string(), out);
             }
         }
