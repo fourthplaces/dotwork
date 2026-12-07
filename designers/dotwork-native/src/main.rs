@@ -5,6 +5,7 @@
 mod anim;
 mod assist;
 mod canvas;
+mod curve_graph;
 mod frame_clock;
 mod inspector;
 mod model;
@@ -12,13 +13,14 @@ mod new_canvas;
 mod plane;
 mod recent;
 mod stage;
+mod transition;
 mod undo;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use dotwork_player_ffi::{Curve, SceneTransitionRequest};
+use dotwork_player_ffi::SceneTransitionRequest;
 use gpui::{
     App, AnyElement, Bounds, Context, KeyBinding, Render, SharedString, WeakEntity, Window, WindowBounds,
     WindowOptions, actions, div, point, prelude::*, px, size,
@@ -66,7 +68,6 @@ const LADDER: &[f32] = &[0.02, 0.05, 0.1, 0.25, 0.33, 0.5, 0.67, 1., 1.5, 2., 3.
 const GAP: f32 = 60.;
 
 const CAPS: &[(&str, Cap)] = &[("Live", Cap::Live), ("24 fps", Cap::Fps(24)), ("12 fps", Cap::Fps(12))];
-const FEELS: &[(&str, f64)] = &[("Smooth", 0.0), ("Snappy", 0.15), ("Bouncy", 0.3)];
 const TABS: &[(&str, &str)] = &[
     ("slider.horizontal.3", "Style"),
     ("point.topleft.down.to.point.bottomright.curvepath", "Motion"),
@@ -97,8 +98,8 @@ struct Project {
     playing: bool,
     cap: usize,
     station: usize,
-    feel: usize,
-    duration: f64,
+    /// How the canvas moves to a new station.
+    transition: transition::Transition,
     /// Each driver's value, in `look.drivers` order.
     drivers: Vec<f64>,
     calm: bool,
@@ -522,8 +523,8 @@ impl Project {
         }
         self.station = station;
         let request = SceneTransitionRequest {
-            duration_secs: self.duration,
-            curve: Curve::Spring { bounce: FEELS[self.feel].1 },
+            duration_secs: self.transition.duration,
+            curve: self.transition.curve(),
             mode: "auto".into(),
         };
         let Some(stage) = self.stage.clone() else { return };
@@ -1166,8 +1167,7 @@ fn open_window(cx: &mut App) {
                 playing: true,
                 cap: 0,
                 station: 0,
-                feel: 0,
-                duration: 0.55,
+                transition: Default::default(),
                 drivers: Vec::new(),
                 calm: false,
                 states: Vec::new(),

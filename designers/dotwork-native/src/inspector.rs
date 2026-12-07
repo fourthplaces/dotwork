@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 use crate::model::{DialKind, format_number, hex, hex_of, normalize_hex, parse_number};
 use crate::assist::Sender;
 use crate::anim;
-use crate::{FEELS, FRAMES, Project};
+use crate::transition::{DURATION, Kind, MAX_BOUNCE, Transition, parse_ease};
+use crate::{FRAMES, Project};
 
 pub const MIN_WIDTH: f32 = 280.;
 pub const MAX_WIDTH: f32 = 420.;
@@ -317,56 +318,89 @@ impl Project {
     fn motion_tab(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity().downgrade();
         let calm = this.clone();
-        let feel = this.clone();
-        let duration = this.clone();
+        let t = self.transition;
+        // Every edit goes through here: the next station change plays it.
+        let set = {
+            let this = this.clone();
+            move |f: &dyn Fn(&mut Transition), cx: &mut gpui::App| {
+                this.update(cx, |p, cx| {
+                    f(&mut p.transition);
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let set = Rc::new(set);
         let mut out = vec![
             rule(),
             heading("Transition"),
-            labeled(
-                "feel",
-                "Feel",
-                native_segmented("feel", self.feel)
-                    .segments(FEELS.iter().map(|(l, _)| *l))
+            full({
+                let set = set.clone();
+                crate::curve_graph::graph(t, cx, move |ease, cx| set(&|t| t.ease = ease, cx))
+            }),
+            full({
+                let set = set.clone();
+                native_segmented("transition-kind", if t.kind == Kind::Easing { 0 } else { 1 })
+                    .segments(["Easing", "Spring"])
                     .control_size(ControlSize::Small)
                     .on_change(move |i, _, cx| {
-                        feel.update(cx, |p, cx| {
-                            p.feel = *i;
-                            cx.notify();
-                        })
-                        .ok();
+                        let kind = if *i == 0 { Kind::Easing } else { Kind::Spring };
+                        set(&|t| t.kind = kind, cx)
                     })
-                    .into_any_element(),
-            ),
-            number_row(
-                "duration",
-                "Duration",
-                self.duration,
-                (0.2, 2.0),
-                Some(0.05),
-                &format_number(self.duration, 0.05, Some("s")),
-                {
-                    let duration = duration.clone();
-                    move |v, cx| {
-                        duration
-                            .update(cx, |p, cx| {
-                                p.duration = v;
-                                cx.notify();
-                            })
-                            .ok();
-                    }
-                },
-                move |t, cx| {
-                    if let Some(v) = parse_number(t) {
-                        duration
-                            .update(cx, |p, cx| {
-                                p.duration = v.clamp(0.2, 2.0);
-                                cx.notify();
-                            })
-                            .ok();
-                    }
-                },
-            ),
+                    .into_any_element()
+            }),
         ];
+        match t.kind {
+            Kind::Spring => out.push(number_row(
+                "bounce",
+                "Bounce",
+                t.bounce,
+                (0., MAX_BOUNCE),
+                Some(0.05),
+                &format_number(t.bounce, 0.05, None),
+                {
+                    let set = set.clone();
+                    move |v, cx| set(&|t| t.bounce = v, cx)
+                },
+                {
+                    let set = set.clone();
+                    move |text, cx| {
+                        if let Some(v) = parse_number(text) {
+                            set(&|t| t.bounce = v.clamp(0., MAX_BOUNCE), cx)
+                        }
+                    }
+                },
+            )),
+            Kind::Easing => out.push(line_row(
+                "ease",
+                "Ease",
+                {
+                    let set = set.clone();
+                    value_box("ease", &t.ease_text(), 150., move |text, cx| {
+                        if let Some(ease) = parse_ease(text) {
+                            set(&|t| t.ease = ease, cx)
+                        }
+                    })
+                },
+            )),
+        }
+        out.push(number_row(
+            "duration",
+            "Duration",
+            t.duration,
+            DURATION,
+            Some(0.05),
+            &format_number(t.duration, 0.05, Some("s")),
+            {
+                let set = set.clone();
+                move |v, cx| set(&|t| t.duration = v, cx)
+            },
+            move |text, cx| {
+                if let Some(v) = parse_number(text) {
+                    set(&|t| t.duration = v.clamp(DURATION.0, DURATION.1), cx)
+                }
+            },
+        ));
         out.extend(self.look_inputs(cx));
         out.extend([
             rule(),
@@ -762,19 +796,6 @@ fn name(key: &str, label: &str) -> AnyElement {
     // Single line: a wrapping label has no width of its own inside a flexible row. Number
     // rows give the name the whole line, so it only shares space in one-line rows.
     native_label(SharedString::from(format!("name-{key}")), label).font_size(px(12.)).into_any_element()
-}
-
-/// Name over a full-width control.
-fn labeled(key: &str, label: &str, control: AnyElement) -> AnyElement {
-    div()
-        .px(px(INSET))
-        .pb(px(8.))
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(name(key, label))
-        .child(control)
-        .into_any_element()
 }
 
 /// Name on the leading side, a compact control on the trailing side, one line.
