@@ -121,6 +121,17 @@ export interface PcInferredVariant {
   derived?: boolean;
 }
 
+export type PcTokenCategory =
+  | 'color'
+  | 'radius'
+  | 'spacing'
+  | 'typography'
+  | 'length'
+  | 'angle'
+  | 'duration'
+  | 'number'
+  | 'other';
+
 export interface PcInferredToken {
   name: string;
   /** Dot-separated Paperclip reference path (e.g. `theme.body`) for emitting valid `var(...)` expressions. */
@@ -128,6 +139,8 @@ export interface PcInferredToken {
   file?: string;
   isPublic?: boolean;
   typeName?: string;
+  /** Canonical semantic token category derived by `paperclip::infer`. */
+  category?: PcTokenCategory;
   inferredType: PcInferredType;
   value?: unknown;
   resolvedValue?: unknown;
