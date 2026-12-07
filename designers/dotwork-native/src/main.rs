@@ -5,7 +5,9 @@
 mod canvas;
 mod inspector;
 mod model;
+mod new_canvas;
 mod plane;
+mod recent;
 mod stage;
 mod undo;
 
@@ -37,10 +39,17 @@ actions!(
     dotwork,
     [
         ToggleInspector, TogglePlayback, ShowStyle, ShowMotion, ShowAssist, NextStation, ZoomIn, ZoomOut, ActualSize,
-        ZoomToFit, NewLandscape, NewPortrait, NewSquare, NewTall, DuplicateCanvas, DeleteCanvas, LoadProject, AddComment,
+        ZoomToFit, NewCanvas, Open, ClearRecent, DuplicateCanvas, DeleteCanvas, LoadProject, AddComment,
         ExploreVariations, ExportMovie, ExportGif, ExportImage, ExportWebPage, ExportBundle
     ]
 );
+
+/// Opens a project from File ▸ Open Recent.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = dotwork, no_json, no_register)]
+struct OpenRecent {
+    path: std::path::PathBuf,
+}
 
 /// Frames a new canvas can take: menu title, sidebar symbol, size in points.
 const FRAMES: &[(&str, &str, f32, f32)] = &[
@@ -104,6 +113,8 @@ struct Project {
     draft: String,
     /// The window's undo manager, once the window exists.
     undo: Option<undo::Undo>,
+    /// The New Canvas sheet while it's up.
+    sheet: Option<native_gpui::surfaces::NativeSheet>,
 }
 
 /// What menu validation needs, mirrored at each render: AppKit asks outside gpui's update.
@@ -126,6 +137,13 @@ fn is<A: gpui::Action>(action: &dyn gpui::Action) -> bool {
 
 thread_local! {
     static PROJECT: RefCell<Option<WeakEntity<Project>>> = const { RefCell::new(None) };
+}
+
+/// Like `with_project`, for work that needs the window too, such as presenting a sheet.
+fn with_project_in(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Project, &mut Window, &mut Context<Project>)) {
+    if let Some(p) = PROJECT.with_borrow(|p| p.clone()) {
+        p.update(cx, |p, cx| f(p, window, cx)).ok();
+    }
 }
 
 fn with_project(cx: &mut App, f: impl FnOnce(&mut Project, &mut Context<Project>) + 'static) {
@@ -167,9 +185,45 @@ impl Project {
     }
 
     /// Put a new canvas of `frame` to the right of the others and select it.
-    fn add_canvas(&mut self, frame: usize, cx: &mut Context<Self>) {
-        let (_, symbol, w, h) = FRAMES[frame];
+    fn add_canvas(&mut self, w: f32, h: f32, cx: &mut Context<Self>) {
+        let symbol = if w > h {
+            "rectangle"
+        } else if h > w {
+            "rectangle.portrait"
+        } else {
+            "square"
+        };
         self.place(symbol, w, h, None, cx);
+    }
+
+    /// File ▸ Open: ask for a project, then open it.
+    fn open_dialog(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update(cx, |p, cx| p.open_path(&path, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Open a project into the selected canvas if it's empty, else into a new one, so opening
+    /// never replaces what a canvas already runs.
+    fn open_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let target = match self.selected {
+            Some(i) if self.boards[i].stage.is_none() => self.boards[i].id,
+            _ => {
+                let (_, _, w, h) = FRAMES[0];
+                self.add_canvas(w, h, cx);
+                self.boards[self.boards.len() - 1].id
+            }
+        };
+        self.load_project_file(target, path, cx);
     }
 
     fn duplicate_canvas(&mut self, cx: &mut Context<Self>) {
@@ -271,6 +325,10 @@ impl Project {
         let loaded = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(|json| self.load_into(i, json.into(), 0, Default::default()));
+        match &loaded {
+            Ok(()) => recent::add(path),
+            Err(_) => {}
+        }
         if let Err(e) = loaded {
             let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             eprintln!("{}: {e}", path.display());
@@ -511,8 +569,6 @@ impl Project {
             return;
         }
         self.toolbar_key = Some(key);
-        let add: Vec<MenuEntry> =
-            FRAMES.iter().map(|(title, symbol, _, _)| MenuEntry::item(format!("{title} Canvas")).symbol(*symbol)).collect();
         let share = [
             MenuEntry::item("Movie…").symbol("film"),
             MenuEntry::item("Animated GIF…").symbol("photo.stack"),
@@ -526,9 +582,9 @@ impl Project {
                 .tool_tip("Show or Hide Sidebar")
                 .on_click(|_, cx| with_project(cx, |p, _| if let Some(s) = &p.sidebar { s.toggle() })),
             ToolbarItem::flexible_space(),
-            ToolbarItem::menu("add", "plus", "Add", add)
-                .tool_tip("Add Canvas")
-                .on_select(|i, _, cx| with_project(cx, move |p, cx| p.add_canvas(i, cx))),
+            ToolbarItem::symbol("add", "plus", "New Canvas")
+                .tool_tip("New Canvas")
+                .on_click(|window, cx| with_project_in(window, cx, |p, window, cx| p.new_canvas_sheet(window, cx))),
             // Not built yet, so dimmed here and in their menus.
             ToolbarItem::symbol("comment", "text.bubble", "Comment").tool_tip("Add Comment").enabled(false),
             ToolbarItem::symbol("explore", "dice", "Explore").tool_tip("Explore Variations").enabled(false),
@@ -722,8 +778,8 @@ impl Project {
                         ),
                     )
                     .child(
-                        native_button("empty-add", "New Canvas")
-                            .on_click(cx.listener(|this, _, _, cx| this.add_canvas(0, cx))),
+                        native_button("empty-add", "New Canvas…")
+                            .on_click(cx.listener(|this, _, window, cx| this.new_canvas_sheet(window, cx))),
                     ),
             );
         }
@@ -842,14 +898,22 @@ fn main() {
             KeyBinding::new("cmd--", ZoomOut, None),
             KeyBinding::new("cmd-0", ActualSize, None),
             KeyBinding::new("alt-cmd-0", ZoomToFit, None),
-            KeyBinding::new("cmd-n", NewLandscape, None),
+            KeyBinding::new("cmd-n", NewCanvas, None),
+            KeyBinding::new("cmd-o", Open, None),
             KeyBinding::new("cmd-d", DuplicateCanvas, None),
             KeyBinding::new("backspace", DeleteCanvas, None),
         ]);
-        cx.on_action(|_: &NewLandscape, cx| with_project(cx, |p, cx| p.add_canvas(0, cx)));
-        cx.on_action(|_: &NewPortrait, cx| with_project(cx, |p, cx| p.add_canvas(1, cx)));
-        cx.on_action(|_: &NewSquare, cx| with_project(cx, |p, cx| p.add_canvas(2, cx)));
-        cx.on_action(|_: &NewTall, cx| with_project(cx, |p, cx| p.add_canvas(3, cx)));
+        cx.on_action(|_: &NewCanvas, cx| {
+            if let Some(window) = cx.active_window() {
+                window.update(cx, |_, window, cx| with_project_in(window, cx, |p, window, cx| p.new_canvas_sheet(window, cx))).ok();
+            }
+        });
+        cx.on_action(|_: &Open, cx| with_project(cx, |p, cx| p.open_dialog(cx)));
+        cx.on_action(|a: &OpenRecent, cx| {
+            let path = a.path.clone();
+            with_project(cx, move |p, cx| p.open_path(&path, cx))
+        });
+        cx.on_action(|_: &ClearRecent, _| recent::clear());
         cx.on_action(|_: &LoadProject, cx| {
             with_project(cx, |p, cx| {
                 if let Some(i) = p.selected {
@@ -862,10 +926,7 @@ fn main() {
         add_menu(
             "Canvas",
             [
-                MenuCommand::new(format!("New {} Canvas", FRAMES[0].0), NewLandscape).key("cmd-n"),
-                MenuCommand::new(format!("New {} Canvas", FRAMES[1].0), NewPortrait),
-                MenuCommand::new(format!("New {} Canvas", FRAMES[2].0), NewSquare),
-                MenuCommand::new(format!("New {} Canvas", FRAMES[3].0), NewTall),
+                MenuCommand::new("New Canvas…", NewCanvas).key("cmd-n"),
                 MenuCommand::separator(),
                 MenuCommand::new("Duplicate", DuplicateCanvas).key("cmd-d"),
                 MenuCommand::new("Delete", DeleteCanvas).key("backspace"),
@@ -881,6 +942,21 @@ fn main() {
         extend_menu(
             MenuSection::File,
             [
+                MenuCommand::new("Open…", Open).key("cmd-o"),
+                MenuCommand::submenu("Open Recent", []).filled(|| {
+                    let mut rows: Vec<MenuCommand> = recent::list()
+                        .into_iter()
+                        .map(|path| {
+                            let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
+                            MenuCommand::new(name, OpenRecent { path })
+                        })
+                        .collect();
+                    if !rows.is_empty() {
+                        rows.push(MenuCommand::separator());
+                    }
+                    rows.push(MenuCommand::new("Clear Menu", ClearRecent));
+                    rows
+                }),
                 MenuCommand::separator(),
                 MenuCommand::submenu(
                     "Export To",
@@ -899,6 +975,9 @@ fn main() {
         native_gpui::set_menu("Help", []);
         native_gpui::on_menu_enabled(|a| {
             let m = MENU.get();
+            if is::<ClearRecent>(a) {
+                return !recent::list().is_empty();
+            }
             if is::<DuplicateCanvas>(a) || is::<DeleteCanvas>(a) || is::<NextStation>(a) || is::<LoadProject>(a) {
                 return m.selection;
             }
@@ -994,6 +1073,7 @@ fn main() {
                     resizing: false,
                     draft: String::new(),
                     undo: None,
+                    sheet: None,
                 });
                 PROJECT.with_borrow_mut(|p| *p = Some(project.downgrade()));
                 project
