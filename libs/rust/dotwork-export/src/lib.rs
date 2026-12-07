@@ -40,9 +40,10 @@ pub mod upgrade_skin;
 
 pub use assets::{check_asset, extension_for, is_binary_media};
 pub use build::{
-    bundle_for_module, bundle_for_skin, bundle_from_module_dir, bundle_from_skin_source,
-    bundle_from_skin_source_with_remix, read_module, read_skin, render_host_module, sandboxed_module,
-    skin_for_module, BuildOptions, CAPABILITIES_KEY, MAIN_NODE,
+    bundle_for_book, bundle_for_module, bundle_for_skin, bundle_from_module_dir,
+    bundle_from_skin_source, bundle_from_skin_source_with_remix, read_module, read_skin,
+    render_host_module, sandboxed_module, skin_for_module, BuildOptions, CAPABILITIES_KEY,
+    MAIN_NODE,
 };
 pub use compose::SUB_SKIN_SEPARATOR;
 pub use compile::{

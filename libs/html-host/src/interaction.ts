@@ -14,6 +14,7 @@ import {
   type HitTestResult,
   type NodeRef,
   type OverlayPrimitive,
+  type OverlayShape,
   type OverlayTone,
   type Point,
   type RenderEngineRegistry,
@@ -139,10 +140,218 @@ function classifyElement(
   };
 }
 
+/** 2D affine matrix `[a, b, c, d, e, f]` mapping local `(x, y)` → surface `(a*x + c*y + e, b*x + d*y + f)`. */
+export interface Affine2D {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+const IDENTITY_AFFINE: Affine2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
+function mulAffine(p: Affine2D, q: Affine2D): Affine2D {
+  return {
+    a: p.a * q.a + p.c * q.b,
+    b: p.b * q.a + p.d * q.b,
+    c: p.a * q.c + p.c * q.d,
+    d: p.b * q.c + p.d * q.d,
+    e: p.a * q.e + p.c * q.f + p.e,
+    f: p.b * q.e + p.d * q.f + p.f,
+  };
+}
+
+export function transformPoint2D(m: Affine2D, pt: Point): Point {
+  return {
+    x: m.a * pt.x + m.c * pt.y + m.e,
+    y: m.b * pt.x + m.d * pt.y + m.f,
+  };
+}
+
+export function invertPoint2D(m: Affine2D, pt: Point): Point | null {
+  const det = m.a * m.d - m.b * m.c;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return null;
+  const dx = pt.x - m.e;
+  const dy = pt.y - m.f;
+  return {
+    x: (m.d * dx - m.c * dy) / det,
+    y: (-m.b * dx + m.a * dy) / det,
+  };
+}
+
+function parseCssMatrix(raw: string | null | undefined): Affine2D | null {
+  if (!raw || raw === 'none') return null;
+  if (typeof DOMMatrix === 'function') {
+    try {
+      const dm = new DOMMatrix(raw);
+      return { a: dm.a, b: dm.b, c: dm.c, d: dm.d, e: dm.e, f: dm.f };
+    } catch {
+      // Fall through to regex parser
+    }
+  }
+  const m2d = /^matrix\(\s*([^)]+)\)$/.exec(raw.trim());
+  if (m2d) {
+    const nums = m2d[1]!.split(',').map((s) => Number.parseFloat(s.trim()));
+    if (nums.length === 6 && nums.every(Number.isFinite)) {
+      return {
+        a: nums[0]!,
+        b: nums[1]!,
+        c: nums[2]!,
+        d: nums[3]!,
+        e: nums[4]!,
+        f: nums[5]!,
+      };
+    }
+  }
+  const rot = /^rotate\(\s*([+-]?[\d.]+)(deg|rad)?\s*\)$/i.exec(raw.trim());
+  if (rot) {
+    const angle = Number.parseFloat(rot[1]!);
+    const rad = rot[2]?.toLowerCase() === 'rad' ? angle : (angle * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    return { a: cos, b: sin, c: -sin, d: cos, e: 0, f: 0 };
+  }
+  return null;
+}
+
+/**
+ * Compute the full 2D affine matrix mapping an element's local CSS pixel coordinate space
+ * `(0..w, 0..h)` into `rootEl`'s logical surface space, honoring CSS transforms (`rotate`,
+ * `scale`, `skew`, `translate`, `transform-origin`) across the ancestor chain!
+ */
+export function computeElementMatrixToRoot(el: HTMLElement, rootEl: HTMLElement): Affine2D {
+  const { rootRect, scaleX, scaleY } = getSurfaceScale(rootEl);
+  const win = el.ownerDocument?.defaultView;
+
+  // Walk ancestor chain from `el` up to `rootEl` to detect CSS transforms.
+  const chain: HTMLElement[] = [];
+  let cur: HTMLElement | null = el;
+  let hasTransform = false;
+  while (cur && cur !== rootEl) {
+    chain.push(cur);
+    const rawTransform =
+      (win && typeof win.getComputedStyle === 'function'
+        ? win.getComputedStyle(cur).transform
+        : cur.style?.transform) ?? '';
+    if (rawTransform && rawTransform !== 'none') {
+      hasTransform = true;
+    }
+    cur = cur.parentElement;
+  }
+
+  if (!hasTransform) {
+    const box = elementToSurfaceBox(el, rootRect, scaleX, scaleY);
+    const localW = typeof el.offsetWidth === 'number' && el.offsetWidth > 0 ? el.offsetWidth : box.width;
+    const localH = typeof el.offsetHeight === 'number' && el.offsetHeight > 0 ? el.offsetHeight : box.height;
+    return {
+      a: localW > 0 ? box.width / localW : 1,
+      b: 0,
+      c: 0,
+      d: localH > 0 ? box.height / localH : 1,
+      e: box.x,
+      f: box.y,
+    };
+  }
+
+  // Compose ancestor chain from root-most child down to `el`.
+  let mat: Affine2D = { ...IDENTITY_AFFINE };
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const node = chain[i]!;
+    const ox = typeof node.offsetLeft === 'number' ? node.offsetLeft : 0;
+    const oy = typeof node.offsetTop === 'number' ? node.offsetTop : 0;
+    mat = mulAffine(mat, { a: 1, b: 0, c: 0, d: 1, e: ox, f: oy });
+
+    const cs = win && typeof win.getComputedStyle === 'function' ? win.getComputedStyle(node) : null;
+    const rawTransform = cs?.transform || node.style?.transform;
+    const parsed = parseCssMatrix(rawTransform);
+    if (parsed) {
+      let originX = (typeof node.offsetWidth === 'number' ? node.offsetWidth : 0) / 2;
+      let originY = (typeof node.offsetHeight === 'number' ? node.offsetHeight : 0) / 2;
+      const rawOrigin = cs?.transformOrigin || node.style?.transformOrigin;
+      if (rawOrigin) {
+        const parts = rawOrigin.split(/\s+/).map((p) => Number.parseFloat(p));
+        if (Number.isFinite(parts[0])) originX = parts[0]!;
+        if (Number.isFinite(parts[1])) originY = parts[1]!;
+      }
+      mat = mulAffine(mat, { a: 1, b: 0, c: 0, d: 1, e: originX, f: originY });
+      mat = mulAffine(mat, parsed);
+      mat = mulAffine(mat, { a: 1, b: 0, c: 0, d: 1, e: -originX, f: -originY });
+    }
+  }
+  return mat;
+}
+
+/**
+ * Transform ANY `OverlayShape` (`rect`, `quad`, `polyline`, `point`, `fullSurface`) from a child
+ * mount's local coordinate space into parent surface space using a full 2D affine matrix!
+ */
+export function transformOverlayShape(
+  shape: OverlayShape,
+  matrix: Affine2D,
+  childSize: { width: number; height: number },
+): OverlayShape {
+  const isAxisAligned = Math.abs(matrix.b) < 1e-6 && Math.abs(matrix.c) < 1e-6;
+  const avgScale =
+    (Math.hypot(matrix.a, matrix.b) + Math.hypot(matrix.c, matrix.d)) * 0.5 || 1;
+
+  const transformBox = (box: Box): OverlayShape => {
+    const p0 = transformPoint2D(matrix, { x: box.x, y: box.y });
+    const p1 = transformPoint2D(matrix, { x: box.x + box.width, y: box.y });
+    const p2 = transformPoint2D(matrix, { x: box.x + box.width, y: box.y + box.height });
+    const p3 = transformPoint2D(matrix, { x: box.x, y: box.y + box.height });
+    if (isAxisAligned && matrix.a >= 0 && matrix.d >= 0) {
+      return {
+        kind: 'rect',
+        box: {
+          x: p0.x,
+          y: p0.y,
+          width: p2.x - p0.x,
+          height: p2.y - p0.y,
+        },
+      };
+    }
+    return { kind: 'quad', points: [p0, p1, p2, p3] };
+  };
+
+  switch (shape.kind) {
+    case 'rect':
+      return transformBox(shape.box);
+    case 'fullSurface':
+      return transformBox({ x: 0, y: 0, width: childSize.width, height: childSize.height });
+    case 'quad':
+      return {
+        kind: 'quad',
+        points: [
+          transformPoint2D(matrix, shape.points[0]),
+          transformPoint2D(matrix, shape.points[1]),
+          transformPoint2D(matrix, shape.points[2]),
+          transformPoint2D(matrix, shape.points[3]),
+        ],
+      };
+    case 'polyline':
+      return {
+        kind: 'polyline',
+        points: shape.points.map((pt) => transformPoint2D(matrix, pt)),
+      };
+    case 'point': {
+      const p = transformPoint2D(matrix, { x: shape.x, y: shape.y });
+      return {
+        kind: 'point',
+        x: p.x,
+        y: p.y,
+        radius: shape.radius !== undefined ? shape.radius * avgScale : undefined,
+      };
+    }
+  }
+}
+
 export function createHtmlInteractionHost(opts: {
   surfaces: Map<SurfaceId, HtmlPatchSurface>;
   registry: RenderEngineRegistry;
   getRevision: () => number;
+  getActiveMountScope?: () => string | null;
 }): StageInteractionHost {
   const resolveSurface = (surfaceId: SurfaceId): HtmlPatchSurface | null =>
     opts.surfaces.get(surfaceId) ?? opts.surfaces.values().next().value ?? null;
@@ -253,6 +462,85 @@ export function createHtmlInteractionHost(opts: {
         return { requestId: request.requestId, revision, target: null, path: [] };
       }
 
+      // Helper to tunnel a hitTest into a live child mount using full 2D affine matrix transforms.
+      const tunnelIntoMount = async (
+        mountEl: HTMLElement,
+        mountId: string,
+        prefixPath: HitCandidate[],
+      ): Promise<HitTestResult | null> => {
+        const liveMount = surface.getChildMounts().get(mountEl);
+        if (!liveMount?.host?.interaction?.hitTest) return null;
+        const mat = computeElementMatrixToRoot(mountEl, rootEl);
+        const localPt = invertPoint2D(mat, request.point);
+        if (!localPt) return null;
+        const childW =
+          typeof mountEl.offsetWidth === 'number' && mountEl.offsetWidth > 0
+            ? mountEl.offsetWidth
+            : (mountEl.getBoundingClientRect?.().width ?? 0);
+        const childH =
+          typeof mountEl.offsetHeight === 'number' && mountEl.offsetHeight > 0
+            ? mountEl.offsetHeight
+            : (mountEl.getBoundingClientRect?.().height ?? 0);
+        const childRes = await liveMount.host.interaction.hitTest({
+          ...request,
+          surfaceId: liveMount.virtId,
+          point: localPt,
+        });
+        if (!childRes.target) return null;
+        const translatedOverlays = childRes.target.overlays.map((ov) => ({
+          ...ov,
+          shape: transformOverlayShape(ov.shape, mat, { width: childW, height: childH }),
+        }));
+        const nestedTarget: HitCandidate = {
+          ...childRes.target,
+          ref: {
+            ...childRes.target.ref,
+            mountPath: [mountId, ...childRes.target.ref.mountPath],
+          },
+          overlays: translatedOverlays,
+        };
+        return {
+          requestId: request.requestId,
+          revision,
+          target: nestedTarget,
+          path: [...prefixPath, nestedTarget],
+        };
+      };
+
+      // 0. Active drilled-in scope pointer routing: when Studio is drilled into a mounted child
+      //    engine, route pointer hit-testing directly to that mount FIRST so HTML glass overlays
+      //    positioned above the mount never hijack clicks!
+      const activeScopeId =
+        opts.getActiveMountScope?.() ??
+        (request.currentSelection && request.currentSelection.mountPath.length > 0
+          ? request.currentSelection.mountPath[0]
+          : null);
+      if (activeScopeId) {
+        const scopedMount =
+          surface.getMountManager().getByVirtId(activeScopeId) ??
+          Array.from(surface.getChildMounts().values()).find(
+            (m) =>
+              m.virtId === activeScopeId ||
+              m.nodeId === activeScopeId ||
+              m.container.getAttribute('data-pc-source-id') === activeScopeId,
+          );
+        if (scopedMount) {
+          const { rootRect: rr, scaleX: sx, scaleY: sy } = getSurfaceScale(rootEl);
+          const mountBox = elementToSurfaceBox(scopedMount.container, rr, sx, sy);
+          const mountCand = buildCandidate(
+            scopedMount.container,
+            request.surfaceId,
+            surface,
+            mountBox,
+            'selection',
+          );
+          const tunneled = await tunnelIntoMount(scopedMount.container, scopedMount.virtId, [
+            mountCand,
+          ]);
+          if (tunneled) return tunneled;
+        }
+      }
+
       const { rootRect, scaleX, scaleY } = getSurfaceScale(rootEl);
       const allEls = Array.from(rootEl.querySelectorAll('[data-pc-node-id]')) as HTMLElement[];
 
@@ -356,6 +644,9 @@ export function createHtmlInteractionHost(opts: {
           const liveMount = surface.getChildMounts().get(mountEntry.el);
           const alreadyInMount =
             request.currentSelection?.mountPath.includes(
+              mountCand.ref.virtId ?? mountCand.ref.sourceId ?? mountCand.ref.runtimeId,
+            ) ||
+            request.currentSelection?.mountPath.includes(
               mountCand.ref.sourceId ?? mountCand.ref.runtimeId,
             ) ||
             request.currentSelection?.runtimeId === mountCand.ref.runtimeId ||
@@ -366,48 +657,14 @@ export function createHtmlInteractionHost(opts: {
             liveMount?.host?.interaction?.hitTest &&
             (request.intent === 'deep-select' || (request.intent === 'drill-in' && alreadyInMount))
           ) {
-            const localPt: Point = {
-              x: request.point.x - mountEntry.box.x,
-              y: request.point.y - mountEntry.box.y,
-            };
-            const childRes = await liveMount.host.interaction.hitTest({
-              ...request,
-              surfaceId: mountCand.ref.runtimeId,
-              point: localPt,
-            });
-            if (childRes.target) {
-              const mountId = mountCand.ref.sourceId ?? mountCand.ref.runtimeId;
-              const translatedOverlays = childRes.target.overlays.map((ov) =>
-                ov.shape.kind === 'rect'
-                  ? {
-                      ...ov,
-                      shape: {
-                        kind: 'rect' as const,
-                        box: {
-                          x: ov.shape.box.x + mountEntry.box.x,
-                          y: ov.shape.box.y + mountEntry.box.y,
-                          width: ov.shape.box.width,
-                          height: ov.shape.box.height,
-                        },
-                      },
-                    }
-                  : ov,
-              );
-              const nestedTarget: HitCandidate = {
-                ...childRes.target,
-                ref: {
-                  ...childRes.target.ref,
-                  mountPath: [mountId, ...childRes.target.ref.mountPath],
-                },
-                overlays: translatedOverlays,
-              };
-              return {
-                requestId: request.requestId,
-                revision,
-                target: nestedTarget,
-                path: [...path.slice(0, mountIdx + 1), nestedTarget],
-              };
-            }
+            const mountId =
+              liveMount.virtId || mountCand.ref.virtId || mountCand.ref.sourceId || mountCand.ref.runtimeId;
+            const tunneled = await tunnelIntoMount(
+              mountEntry.el,
+              mountId,
+              path.slice(0, mountIdx + 1),
+            );
+            if (tunneled) return tunneled;
           }
           // Shallow selection stops cleanly at the `<Mount>` boundary.
           if (request.intent !== 'deep-select') {
@@ -496,9 +753,108 @@ export function createHtmlInteractionHost(opts: {
       };
     },
 
+    observeSelection(refs, listener) {
+      const surfaceId = refs[0]?.surfaceId ?? 'main';
+      const surface = resolveSurface(surfaceId);
+      if (!surface) return () => {};
+      const rootEl = surface.getRootElement();
+      const unsubs: Array<() => void> = [];
+
+      // Group drilled-in refs by their outer mountId and subscribe to the child engine's live overlays!
+      const byMount = new Map<string, NodeRef[]>();
+      for (const ref of refs) {
+        if (ref.mountPath.length > 0) {
+          const key = ref.mountPath[0]!;
+          const list = byMount.get(key) ?? [];
+          list.push({ ...ref, mountPath: ref.mountPath.slice(1) });
+          byMount.set(key, list);
+        }
+      }
+
+      for (const [mountKey, childRefs] of byMount.entries()) {
+        const liveMount =
+          surface.getMountManager().getByVirtId(mountKey) ??
+          Array.from(surface.getChildMounts().values()).find(
+            (m) =>
+              m.virtId === mountKey ||
+              m.nodeId === mountKey ||
+              m.container.getAttribute('data-pc-source-id') === mountKey,
+          );
+        if (!liveMount?.host?.interaction?.observeSelection) continue;
+        const unsub = liveMount.host.interaction.observeSelection(childRefs, (update) => {
+          const mat = computeElementMatrixToRoot(liveMount.container, rootEl);
+          const childW =
+            typeof liveMount.container.offsetWidth === 'number' &&
+            liveMount.container.offsetWidth > 0
+              ? liveMount.container.offsetWidth
+              : (liveMount.container.getBoundingClientRect?.().width ?? 0);
+          const childH =
+            typeof liveMount.container.offsetHeight === 'number' &&
+            liveMount.container.offsetHeight > 0
+              ? liveMount.container.offsetHeight
+              : (liveMount.container.getBoundingClientRect?.().height ?? 0);
+          listener({
+            surfaceId,
+            revision: opts.getRevision(),
+            frameId: update.frameId,
+            overlays: update.overlays.map((ov) => ({
+              ...ov,
+              shape: transformOverlayShape(ov.shape, mat, { width: childW, height: childH }),
+            })),
+          });
+        });
+        unsubs.push(unsub);
+      }
+
+      return () => {
+        for (const u of unsubs) u();
+      };
+    },
+
     async measure(request): Promise<OverlayPrimitive[]> {
       const surface = resolveSurface(request.surfaceId);
       if (!surface) return [];
+
+      // Support `mountPath` measurement tunneling into a mounted child engine!
+      if (request.from.mountPath.length > 0) {
+        const mountKey = request.from.mountPath[0]!;
+        const liveMount =
+          surface.getMountManager().getByVirtId(mountKey) ??
+          Array.from(surface.getChildMounts().values()).find(
+            (m) =>
+              m.virtId === mountKey ||
+              m.nodeId === mountKey ||
+              m.container.getAttribute('data-pc-source-id') === mountKey,
+          );
+        if (liveMount?.host?.interaction?.measure) {
+          const rootEl = surface.getRootElement();
+          const mat = computeElementMatrixToRoot(liveMount.container, rootEl);
+          const childW =
+            typeof liveMount.container.offsetWidth === 'number' &&
+            liveMount.container.offsetWidth > 0
+              ? liveMount.container.offsetWidth
+              : (liveMount.container.getBoundingClientRect?.().width ?? 0);
+          const childH =
+            typeof liveMount.container.offsetHeight === 'number' &&
+            liveMount.container.offsetHeight > 0
+              ? liveMount.container.offsetHeight
+              : (liveMount.container.getBoundingClientRect?.().height ?? 0);
+          const childOverlays = await liveMount.host.interaction.measure({
+            ...request,
+            surfaceId: liveMount.virtId,
+            from: { ...request.from, mountPath: request.from.mountPath.slice(1) },
+            to:
+              request.to && request.to.mountPath[0] === mountKey
+                ? { ...request.to, mountPath: request.to.mountPath.slice(1) }
+                : undefined,
+          });
+          return childOverlays.map((ov) => ({
+            ...ov,
+            shape: transformOverlayShape(ov.shape, mat, { width: childW, height: childH }),
+          }));
+        }
+        return [];
+      }
 
       const { nodeRects } = surface.measureNodeRects();
       const fromRect =

@@ -48,10 +48,12 @@ export const createEngine: CreateEngine = async (ctx) => {
   }
   const look = typeof (book as Record<string, unknown>).look === 'string' ? String((book as Record<string, unknown>).look) : 'brushed';
 
+  const isTransparent = Boolean(ctx.transparent || (book as Record<string, unknown>)['transparent']);
+
   const createSession = async ({ offscreen }: { offscreen: boolean }): Promise<EngineSession> => {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'display:block;width:100%;height:100%';
-    const host = createMainStageHost(canvas, { useGpuCard: true });
+    const host = createMainStageHost(canvas, { useGpuCard: true, transparent: isTransparent });
     const style = { look, knobs: { ...knobs } };
     let rects: Record<string, Box> = {};
     const captures = new Map<string, (url: string) => void>();
@@ -95,6 +97,12 @@ export const createEngine: CreateEngine = async (ctx) => {
               style.knobs[control.id as keyof StyleKnobs] = control.value;
               host.send({ kind: 'setStyle', style: { ...style, knobs: { ...style.knobs } } });
             }
+            break;
+          case 'role':
+            host.send({
+              kind: 'applyControl',
+              control: { kind: 'role', role: control.role, colour: control.color },
+            });
             break;
           case 'scene': {
             const index = sceneIndex(control.id);

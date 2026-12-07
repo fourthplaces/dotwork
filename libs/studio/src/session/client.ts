@@ -717,8 +717,10 @@ export class DotworkSessionClient {
   /** Compile a `.pc` canvas file through the server's registered Paperclip target engine. */
   async compilePcFile(pcPath: string): Promise<{
     targetId: string;
+    capabilities?: import('@dotwork/stage-protocol').EngineCapabilities;
     payload: unknown;
     nodes: unknown[];
+    mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
     diagnostics: unknown[];
   } | null> {
     const clean = pcPath.replace(/^\/+/, '').replace(/^pc\//, '');
@@ -730,8 +732,10 @@ export class DotworkSessionClient {
       ok?: boolean;
       compiled?: {
         targetId: string;
+        capabilities?: import('@dotwork/stage-protocol').EngineCapabilities;
         payload: unknown;
         nodes: unknown[];
+        mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
         diagnostics: unknown[];
       };
     };

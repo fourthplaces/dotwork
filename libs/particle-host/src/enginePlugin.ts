@@ -2,6 +2,7 @@
 // Plugs into any `RenderEngineRegistry` identically to `html` and `dotwork/skin`.
 
 import {
+  attachWebGlContextRecovery,
   evaluateDropCompatibility,
   type AuthoringHost,
   type BookDocument,
@@ -43,7 +44,7 @@ export const BRUSHWORK_ENGINE_CAPABILITIES: EngineCapabilities = {
   ],
   interaction: {
     hitTest: true,
-    drillIn: false,
+    drillIn: true,
     geometryCadence: 'per-frame',
     measurements: ['distance', 'attachment'],
     dropPlacements: ['spatial', 'attach'],
@@ -151,9 +152,18 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
       let inner: StageHost | null = null;
       let innerUnsub: (() => void) | null = null;
       let ownedCanvas: HTMLCanvasElement | null = null;
-      let pendingBook: BookDocument | null = isBookDocument(ctx.initialPayload)
-        ? ctx.initialPayload
+      let contextRecoveryCleanup: (() => void) | null = null;
+      const initialCandidate = ctx.mount?.compiledPayload ?? ctx.initialPayload;
+      let pendingBook: BookDocument | null = isBookDocument(initialCandidate)
+        ? initialCandidate
         : null;
+      const pendingRoleOverrides = new Map<string, string>();
+      const pendingParamOverrides = new Map<string, unknown>();
+      if (ctx.mount?.params) {
+        for (const [k, v] of Object.entries(ctx.mount.params)) {
+          pendingParamOverrides.set(k, v);
+        }
+      }
       let latestNormRects: Record<string, Box> = {};
       let latestEntities: Array<{ id: string; name: string; isBackdrop?: boolean; depth?: number; normRect?: Box }> = [];
       let stageWidth = 640;
@@ -238,6 +248,10 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           inner.dispose();
           inner = null;
         }
+        if (contextRecoveryCleanup) {
+          contextRecoveryCleanup();
+          contextRecoveryCleanup = null;
+        }
         if (ownedCanvas) {
           ownedCanvas.remove();
           ownedCanvas = null;
@@ -253,7 +267,22 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         container.appendChild(canvas);
         ownedCanvas = canvas;
 
-        inner = createMainStageHost(canvas, options);
+        const isTransparent = Boolean(
+          options?.transparent ||
+            (pendingBook &&
+              (pendingBook as unknown as Record<string, unknown>)['transparent'] === true),
+        );
+        inner = createMainStageHost(canvas, { ...options, transparent: isTransparent });
+        contextRecoveryCleanup = attachWebGlContextRecovery(canvas, {
+          onRestored: () => {
+            if (pendingBook) {
+              inner?.send({ kind: 'setBook', book: pendingBook });
+            }
+            for (const [role, colour] of pendingRoleOverrides.entries()) {
+              inner?.send({ kind: 'applyControl', control: { kind: 'role', role, colour } });
+            }
+          },
+        });
         innerUnsub = inner.subscribe((fact) => {
           observeFact(fact);
           for (const l of listeners) l(fact);
@@ -268,10 +297,20 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         if (pendingBook) {
           inner.send({ kind: 'setBook', book: pendingBook });
         }
+        for (const [k, v] of pendingParamOverrides.entries()) {
+          inner.send({ kind: 'applyControl', control: { kind: 'param', id: k, value: v } });
+        }
+        for (const [role, colour] of pendingRoleOverrides.entries()) {
+          inner.send({ kind: 'applyControl', control: { kind: 'role', role, colour } });
+        }
       };
 
       const authoring: AuthoringHost = {
         attachSurfaceElement,
+        setParam(paramId, value) {
+          pendingParamOverrides.set(paramId, value);
+          inner?.send({ kind: 'applyControl', control: { kind: 'param', id: paramId, value } });
+        },
         setControl(controlId, value, targetEntityId) {
           inner?.authoring?.setControl?.(controlId, value, targetEntityId);
         },
@@ -283,7 +322,15 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         },
       };
 
-      const captureFrame = async (): Promise<CapturedFrameResult | null> => {
+      const captureFrame = async (opts?: {
+        width?: number;
+        height?: number;
+        format?: 'png' | 'webp' | 'svg';
+        time?: number;
+      }): Promise<CapturedFrameResult | null> => {
+        if (typeof opts?.time === 'number' && Number.isFinite(opts.time)) {
+          inner?.send({ kind: 'seek', timeSeconds: opts.time });
+        }
         if (!ownedCanvas || ownedCanvas.width === 0 || ownedCanvas.height === 0) return null;
         try {
           return {
@@ -454,6 +501,14 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           } else if (command.kind === 'setBook') {
             documentRevision += 1;
             pendingBook = command.book;
+          } else if (command.kind === 'applyControl') {
+            if (command.control.kind === 'role') {
+              pendingRoleOverrides.set(command.control.role, command.control.colour);
+            } else if (command.control.kind === 'param') {
+              pendingParamOverrides.set(command.control.id, command.control.value);
+            } else if (command.control.kind === 'clearParam') {
+              pendingParamOverrides.delete(command.control.id);
+            }
           }
           inner?.send(command);
         },
@@ -464,6 +519,8 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         captureFrame,
         dispose() {
           unsubSignals?.();
+          contextRecoveryCleanup?.();
+          contextRecoveryCleanup = null;
           if (innerUnsub) innerUnsub();
           inner?.dispose();
           inner = null;

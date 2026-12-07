@@ -10,6 +10,7 @@ import type {
   AuthoringHost,
   CanvasToolSpec,
   CapturedFrameResult,
+  CompiledMountArtifact,
   DropActionSpec,
   DropSourceKind,
   EngineAiManifest,
@@ -51,7 +52,7 @@ export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
   },
   composition: {
     mountable: true,
-    acceptsChildTargets: ['html', 'dotwork/brushwork', 'dotwork/skin'],
+    acceptsChildTargets: [],
   },
   previewPolicy: {
     poster: 'static',
@@ -138,6 +139,8 @@ export function createHtmlStageHost(
   let latestPayload: HtmlCssOutput | null = isHtmlCssOutput(ctx.initialPayload)
     ? ctx.initialPayload
     : null;
+  let latestMountedArtifacts: Record<string, CompiledMountArtifact> = {};
+  let activeMountScopeVirtId: string | null = null;
   let forcedVariants: Record<string, boolean> = {};
   let activeDocVariants = new Set<string>();
   let selectedNodeId: string | null = null;
@@ -149,6 +152,7 @@ export function createHtmlStageHost(
     surfaces,
     registry: ctx.registry,
     getRevision: () => documentRevision,
+    getActiveMountScope: () => activeMountScopeVirtId,
   });
 
   const emit = (fact: RendererFact) => {
@@ -231,6 +235,7 @@ export function createHtmlStageHost(
       registry: ctx.registry,
       useShadowDom: options?.useShadowDom,
       renderMode: options?.renderMode,
+      initialMountedArtifacts: latestMountedArtifacts,
       resolveBackingModule: options?.resolveBackingModule,
       onCodeError: options?.onCodeError,
       onRequestAiFix: options?.onRequestAiFix,
@@ -240,6 +245,9 @@ export function createHtmlStageHost(
       },
     });
     surfaces.set(surfaceId, surface);
+    if (activeMountScopeVirtId) {
+      surface.setActiveMountScope(activeMountScopeVirtId);
+    }
 
     if (latestPayload) {
       surface.renderInitial(latestPayload);
@@ -263,6 +271,13 @@ export function createHtmlStageHost(
       if (controlId === 'renderMode' && (value === 'canvas' || value === 'preview' || value === 'export')) {
         for (const s of surfaces.values()) {
           s.setRenderMode(value);
+        }
+        return;
+      }
+      if (controlId === 'activeMountScope') {
+        activeMountScopeVirtId = typeof value === 'string' && value.length > 0 ? value : null;
+        for (const s of surfaces.values()) {
+          s.setActiveMountScope(activeMountScopeVirtId);
         }
         return;
       }
@@ -348,6 +363,14 @@ export function createHtmlStageHost(
         if (fallback) {
           latestPayload = fallback;
           emitPlaytest();
+        }
+        scheduleEmitRectsAll();
+        break;
+      }
+      case 'updateMountedArtifacts': {
+        latestMountedArtifacts = { ...latestMountedArtifacts, ...command.artifacts };
+        for (const s of surfaces.values()) {
+          s.updateMountedArtifacts(command.artifacts);
         }
         scheduleEmitRectsAll();
         break;

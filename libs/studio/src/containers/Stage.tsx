@@ -132,6 +132,8 @@ export function Stage(props: {
   const inspectorSections = useDotwork(selectInspectorSections);
   const activePinId = useDotwork((s) => s.selection.pinId);
   const draftPin = useDotwork((s) => s.selection.draftPin);
+  const scopeStack = useDotwork((s) => s.selection.scopeStack);
+  const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
   const visiblePins = useDotwork(selectVisiblePins);
 
   const moveStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -150,6 +152,18 @@ export function Stage(props: {
     y: number;
     ref: NodeRef | null;
   } | null>(null);
+  const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
+
+  const activeScopeTargetId =
+    (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
+    project?.targetId ??
+    null;
+  const activeCanvasTools = activeScopeTargetId
+    ? props.engineRegistry?.get(activeScopeTargetId)?.canvasTools
+    : undefined;
+  const resolvedCanvasToolId = activeCanvasTools?.some((t) => t.id === selectedCanvasToolId)
+    ? selectedCanvasToolId
+    : activeCanvasTools?.[0]?.id;
 
   const displayedGesturePath = liveStroke ?? gesturePath;
   const gestureSvgD = gesturePathToSvgD(
@@ -291,7 +305,7 @@ export function Stage(props: {
     return headers;
   }, [isSurfaceEngine, stageRects, pcInterface, pcTree, selectedEntityId]);
   const pinItems = visiblePins.map((n, idx) => {
-    if (n.anchor?.surface === 'html') {
+    if (n.anchor && 'component' in n.anchor) {
       const resolved = resolveHtmlPinWorldPosition({
         anchor: n.anchor,
         rects: stageRects,
@@ -477,14 +491,7 @@ export function Stage(props: {
             }
             onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
             onSelectRef={(ref) => {
-              if (!ref) {
-                send({ type: 'ui/entitySelected', entityId: null });
-                return;
-              }
-              send({
-                type: 'ui/entitySelected',
-                entityId: ref.virtId ?? ref.runtimeId,
-              });
+              send({ type: 'ui/nodeRefSelected', ref });
             }}
             onSelectFrame={(frameId) =>
               send({ type: 'ui/entitySelected', entityId: frameId })
@@ -597,8 +604,49 @@ export function Stage(props: {
                 : undefined
             }
             onDoubleClickRef={(ref) => {
+              // Double-click a cross-target `<Mount>` -> drill directly into the child engine scope!
+              const node = pcTree ? resolvePcNodeByRuntimeId(pcTree, ref.virtId ?? ref.runtimeId) : null;
+              const mountCompName =
+                ref.componentRef?.name ?? node?.componentRef ?? node?.tagType ?? null;
+              if (mountCompName) {
+                const matchedArtifact = Object.entries(mountedArtifacts).find(
+                  ([, art]) => art.artifactKey.componentName === mountCompName,
+                );
+                if (matchedArtifact && matchedArtifact[1].capabilities.interaction?.drillIn) {
+                  const [artifactKey, artifact] = matchedArtifact;
+                  const usageCount =
+                    pcInterface?.componentUsages?.[mountCompName]?.length ?? 1;
+                  if (scopeStack.length === 0) {
+                    send({
+                      type: 'ui/scopeReset',
+                      root: {
+                        instanceVirtId: null,
+                        artifactKey: null,
+                        targetId: project?.targetId ?? pcTree?.target ?? 'any',
+                        label: pcTree?.entry ?? project?.title ?? 'Canvas',
+                        sourceFile: pcTree?.entry ?? project?.pcPath ?? '',
+                        readOnly: false,
+                        usageCount: 1,
+                      },
+                    });
+                  }
+                  send({
+                    type: 'ui/scopePushed',
+                    scope: {
+                      instanceVirtId: ref.virtId ?? ref.runtimeId,
+                      artifactKey,
+                      targetId: artifact.targetId,
+                      label: artifact.artifactKey.componentName,
+                      sourceFile: artifact.artifactKey.sourceFile,
+                      readOnly: Boolean(artifact.readOnly),
+                      usageCount: Math.max(1, usageCount),
+                    },
+                  });
+                  return;
+                }
+              }
+
               if (!props.onPcLayerMutate || !pcTree) return;
-              const node = resolvePcNodeByRuntimeId(pcTree, ref.virtId ?? ref.runtimeId);
               if (!node || node.isFallbackPreview) return;
               // Double-click a text node (or leaf element containing a single text node) -> inline canvas text editor
               const textChild =
@@ -939,6 +987,53 @@ export function Stage(props: {
           />
         ) : (
         <>
+          {scopeStack.length > 1 && (() => {
+            const activeScope = scopeStack[scopeStack.length - 1]!;
+            return (
+              <div
+                className="dw-drill-breadcrumb"
+                style={{
+                  position: 'absolute',
+                  top: 12,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 40,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '5px 12px',
+                  borderRadius: 999,
+                  background: 'rgba(18, 22, 32, 0.92)',
+                  border: '1px solid rgba(125, 211, 252, 0.35)',
+                  color: '#e6f1ff',
+                  fontSize: 12,
+                  backdropFilter: 'blur(12px)',
+                  pointerEvents: 'auto',
+                }}
+              >
+                <span>
+                  {activeScope.readOnly
+                    ? `Read-only external component · ${activeScope.label}`
+                    : `Editing ${activeScope.label} · ${activeScope.usageCount} ${activeScope.usageCount === 1 ? 'usage' : 'usages'}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => send({ type: 'ui/scopePopped' })}
+                  style={{
+                    background: 'rgba(255,255,255,0.1)',
+                    border: 'none',
+                    borderRadius: 999,
+                    color: '#fff',
+                    padding: '2px 8px',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Exit (Esc)
+                </button>
+              </div>
+            );
+          })()}
           {showPipelineStrip ? (
             <PipelineStrip
               activeStage={pipelineState.activeStage}
@@ -1120,6 +1215,9 @@ export function Stage(props: {
 
           <StageChrome
             playing={playing}
+            canvasTools={activeCanvasTools}
+            activeCanvasToolId={resolvedCanvasToolId}
+            onSelectCanvasTool={(toolId) => setSelectedCanvasToolId(toolId)}
             placingComment={placingComment}
             sketchingPath={sketchingPath}
             hasGesturePath={displayedGesturePath.length >= 2}

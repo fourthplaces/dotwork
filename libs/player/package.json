@@ -13,6 +13,8 @@
     "./react": "./src/react.ts",
     "./element": "./src/element.ts",
     "./embed": "./src/embed.ts",
+    "./standalone": "./dist/standalone/index.js",
+    "./standalone/react": "./dist/standalone/react.js",
     "./engines/wgsl": "./src/engines/wgsl.ts",
     "./engines/brushwork": "./src/engines/brushwork.ts",
     "./engines/web-frame": "./src/engines/web-frame.ts",

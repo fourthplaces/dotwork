@@ -7,9 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use dotwork_paperclip::{
-    book_theme_to_pc, book_to_pc, dotwork_mount_codegen, dotwork_schema_registry, lower_book,
-    lower_book_with_paintings, lower_skin, prepare_virtual_skin_entries, skin_from_module_json,
-    skin_to_pc, skin_to_pc_with_theme,
+    book_theme_to_pc, book_to_pc, dotwork_mount_codegen_for_graph, dotwork_schema_registry,
+    lower_book, lower_book_with_paintings, lower_skin, prepare_virtual_skin_entries,
+    skin_from_module_json, skin_to_pc, skin_to_pc_with_theme,
 };
 use paperclip::{
     apply_mutation, parse_document, serialize_document, validate_graph, DiagnosticSeverity, Expr,
@@ -118,21 +118,26 @@ fn html_css_benchmark_and_react_codegen_end_to_end() {
         lowered.css
     );
 
-    // One-way React TSX codegen with dynamic prop bindings AND cross-target <DotworkCanvas />!
-    let tsx = emit_react_tsx_with(&lowered, "./card.css", &dotwork_mount_codegen());
+    // One-way React TSX codegen with dynamic prop bindings AND real @dotwork/player <DotworkCanvas />!
+    let mc = dotwork_mount_codegen_for_graph(&graph);
+    let tsx = emit_react_tsx_with(&lowered, "./card.css", &mc);
     assert!(tsx.contains("import { DotworkCanvas } from \"@dotwork/player/react\";"), "{tsx}");
+    assert!(tsx.contains("new URL(\"./currents.dotwork\", import.meta.url).href"), "Vite-safe bundle URL:\n{tsx}");
     assert!(tsx.contains("export type BaseHeroCardProps = {"), "{tsx}");
     assert!(tsx.contains("export type HeroCardProps = BaseHeroCardProps;"), "{tsx}");
     assert!(tsx.contains("primary?: boolean;"), "{tsx}");
     assert!(tsx.contains("{props.title ?? \"Currents\"}"), "dynamic prop binding:\n{tsx}");
-    assert!(tsx.contains("<DotworkCanvas") && tsx.contains("design=\"Currents\""), "cross-target mount:\n{tsx}");
-    assert!(tsx.contains("\"lines\":148"), "namespaced prop `flow.lines` mapped cleanly:\n{tsx}");
-    assert!(tsx.contains("\"cyanWake\":true"), "variant flag passed to mounted skin:\n{tsx}");
+    assert!(tsx.contains("<DotworkCanvas") && tsx.contains("src={_mount_src_"), "cross-target mount:\n{tsx}");
+    assert!(tsx.contains("\"lines\": 148"), "namespaced prop `flow.lines` mapped cleanly via child MountInterface:\n{tsx}");
+    assert!(tsx.contains("\"ink\": \"var(--hot2)\""), "token-bound role prop emits live CSS var:\n{tsx}");
+    assert!(tsx.contains("scene=\"cyanWake\""), "pinned scene variant mapped cleanly:\n{tsx}");
 
     // Self-contained HTML preview
-    let html = emit_html_preview_with(&lowered, "HeroCard Preview", &dotwork_mount_codegen());
+    let html = emit_html_preview_with(&lowered, "HeroCard Preview", &mc);
     assert!(html.contains("<!doctype html>"));
     assert!(html.contains("<dotwork-canvas"));
+    assert!(html.contains("src=\"./currents.dotwork\""));
+    assert!(html.contains("roles=\"ink:var(--hot2)\""));
     assert!(html.contains("Currents — Paperclip"));
 }
 

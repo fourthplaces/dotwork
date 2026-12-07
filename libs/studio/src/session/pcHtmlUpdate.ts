@@ -1,4 +1,23 @@
-import type { RendererCommand } from '@dotwork/stage-protocol';
+import type { CompiledMountArtifact, RendererCommand } from '@dotwork/stage-protocol';
+
+/**
+ * Extract an atomic `updateMountedArtifacts` command from a server `pc_updated` payload
+ * whenever cross-target child artifacts were recompiled alongside HTML patches.
+ */
+export function selectMountedArtifactsCommand(
+  payload: Record<string, unknown>,
+): Extract<RendererCommand, { kind: 'updateMountedArtifacts' }> | null {
+  const updated = payload.mountedArtifactsUpdated as
+    | Record<string, CompiledMountArtifact>
+    | undefined;
+  if (!updated || typeof updated !== 'object' || Object.keys(updated).length === 0) {
+    return null;
+  }
+  return {
+    kind: 'updateMountedArtifacts',
+    artifacts: updated,
+  };
+}
 
 /**
  * Pure, stateless mapping from a server `pc_updated` event payload to the explicit

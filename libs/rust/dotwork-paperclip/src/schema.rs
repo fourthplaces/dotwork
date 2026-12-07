@@ -25,7 +25,7 @@ pub fn skin_target_schema() -> TargetSchema {
             ElementSchema::new(
                 "Skin",
                 "Root skin runtime descriptor",
-                &["temporal", "mixSpace", "mix_space", "runtimeClass", "runtime_class", "sizes", "output"],
+                &["temporal", "mixSpace", "mix_space", "runtimeClass", "runtime_class", "sizes", "output", "transparent"],
                 true,
             ),
             ElementSchema::new(
@@ -65,7 +65,7 @@ pub fn brushwork_target_schema() -> TargetSchema {
         allow_unknown_elements: false,
         supports_child_mounts: false,
         elements: vec![
-            ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title", "change"], true),
+            ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title", "change", "transparent"], true),
             ElementSchema::new(
                 "Backplate",
                 "Atmospheric backdrop layer behind scenes",

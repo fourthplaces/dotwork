@@ -62,6 +62,8 @@ export interface StrokePainter {
   setClock?(seconds: number): void;
   setBackplates?(list: PainterBackplate[] | null): void;
   setBackplateState?(stateMap: Record<string, { visible?: boolean; dim?: number; opacity?: number }> | null): void;
+  setRoleRemaps?(pairs: Array<[[number, number, number], [number, number, number]]>): void;
+  setTransparent?(enabled: boolean): void;
   dispose?(): void;
   paint(frame: CompiledFrame): void;
 }
@@ -95,7 +97,10 @@ export function createShow(
   options?: { page?: number; strokes?: unknown },
 ): ShowHandle;
 
-export function strokePainter(canvas: HTMLCanvasElement | OffscreenCanvas): StrokePainter;
+export function strokePainter(
+  canvas: HTMLCanvasElement | OffscreenCanvas,
+  options?: { transparent?: boolean; style?: Record<string, unknown>; [key: string]: unknown },
+): StrokePainter;
 export function styleOf(style: Record<string, unknown>): Record<string, unknown>;
 export function sizedTo(canvas: HTMLCanvasElement | OffscreenCanvas): {
   dpr: number;

@@ -1,0 +1,29 @@
+target dotwork/brushwork
+
+import "./mothership-theme.pc" as theme
+
+/**
+ * Transparent painterly Brushwork layer designed to stack over WGSL shaders
+ * and beneath translucent HTML glass UI. Theme `roles` update at 60fps via GPU LUT.
+ */
+public component MothershipAura {
+  prop ink = var(theme.accent) { role: "ink", label: "Aura Ink" }
+  prop glow = var(theme.glow) { role: "glow", label: "Core Glow" }
+  prop density = 1.25 { range: [0.3, 2.4], step: 0.05, label: "Stroke Density" }
+  prop turbulence = 0.45 { range: [0.0, 1.5], step: 0.05, label: "Turbulence" }
+
+  render Book(name: "MothershipAura", transparent: true) {
+    Entity(id: "halo", kind: "disc", color: ink)
+    Entity(id: "constellation", kind: "galaxy", color: glow)
+
+    Scene(name: "Ambient") {
+      Hold(entity: "halo", x: 0.5, y: 0.46, r: 0.28)
+      Hold(entity: "constellation", x: 0.52, y: 0.48, r: 0.36)
+    }
+
+    Scene(name: "Active") {
+      Hold(entity: "halo", x: 0.5, y: 0.42, r: 0.34)
+      Hold(entity: "constellation", x: 0.48, y: 0.46, r: 0.44)
+    }
+  }
+}

@@ -55,6 +55,7 @@ export interface EngineContext {
   loaded: LoadedDotwork;
   iface: PlayerInterface;
   readerWasm?: ReaderWasmSource;
+  transparent?: boolean;
   signal: AbortSignal;
   emit(event: EngineEvent): void;
   /** A `blob:` URL for an asset's bytes (revoked when the player is disposed). */

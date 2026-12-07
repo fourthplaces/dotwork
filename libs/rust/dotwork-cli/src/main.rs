@@ -329,10 +329,23 @@ fn run_compile(arguments: &[String]) -> u8 {
         input_path.is_file() && input_path.file_name() == Some(OsStr::new(SKIN_FILE));
     let is_module_file =
         input_path.is_file() && input_path.file_name() == Some(OsStr::new("module.json"));
+    let is_pc_file =
+        input_path.is_file() && input_path.extension().and_then(OsStr::to_str) == Some("pc");
 
-    let compiled = if input_path.is_file() && !is_skin_file && !is_module_file {
+    let compiled: Result<(PackedBundle, dotwork_export::CompileReport), String> = if is_pc_file {
+        let build_platforms =
+            platforms.unwrap_or_else(|| vec![Platform::Web, Platform::Ios, Platform::Android]);
+        export_cmd::load_or_compile_bundle(
+            &input_path,
+            build_platforms,
+            spices_arg.as_deref(),
+            &remix,
+        )
+        .map(|packed| (packed, dotwork_export::CompileReport::default()))
+    } else if input_path.is_file() && !is_skin_file && !is_module_file {
         PackedBundle::read_file(&input_path)
             .and_then(|base| compile_bundle(&base, &remix, &Runners::new()))
+            .map_err(|e| e.to_string())
     } else {
         let dir = if input_path.is_dir() {
             input_path.clone()
@@ -361,6 +374,7 @@ fn run_compile(arguments: &[String]) -> u8 {
                 &remix,
                 Runners::new(),
             )
+            .map_err(|e| e.to_string())
         } else {
             bundle_from_module_dir(&dir, spices.as_deref(), &options, Runners::new()).and_then(
                 |(base, mut report)| {
@@ -379,6 +393,7 @@ fn run_compile(arguments: &[String]) -> u8 {
                     }
                 },
             )
+            .map_err(|e| e.to_string())
         }
     };
 

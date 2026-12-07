@@ -52,13 +52,14 @@ async function createGpuEngineForModule(
   compiledShader: CompiledShaderBundle | null,
   onTrigger: (inputId: string) => void,
   useSharedContext: boolean,
+  transparent = false,
 ): Promise<CanvasEngine> {
   if (manifest.targets?.some((t) => t.backend === 'plugin' && t.runtime === 'poster-canvas/v1')) {
     return createPosterCanvasEngine(canvas, onTrigger);
   }
   const glsl = compiledShader?.targets?.glsl_es300;
   if (glsl) {
-    return createWgslCanvasEngine(canvas, glsl, { useSharedContext });
+    return createWgslCanvasEngine(canvas, glsl, { useSharedContext, transparent });
   }
   if (manifest.stages?.includes('separation')) {
     return createRisoCanvasEngine(canvas, seedToVec4);
@@ -120,6 +121,10 @@ export interface RenderBoardHostOptions {
   ensureWasm?: () => Promise<unknown>;
   /** Optional module loader override (used by headless/Node tests). */
   loadModule?: (moduleId: string) => Promise<LoadedRenderModule>;
+  /** Force shared WebGL2 offscreen context pooling (default when mounted as a child inside HTML). */
+  useSharedContext?: boolean;
+  /** Enable alpha-premultiplied transparent canvas output for layered compositing. */
+  transparent?: boolean;
 }
 
 export function createRenderBoardHost(options: RenderBoardHostOptions): StageHost {
@@ -484,13 +489,14 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
     };
 
     try {
-      const useSharedContext = slots.size > 6;
+      const useSharedContext = Boolean(options.useSharedContext) || slots.size > 6;
       const engine = await createGpuEngineForModule(
         el,
         loaded.manifest,
         loaded.compiledShader,
         triggerTap,
         useSharedContext,
+        Boolean(options.transparent),
       );
       if (seq !== slot.attachSeq || disposed || !slots.has(slot.id)) {
         engine.dispose?.();
@@ -1523,6 +1529,66 @@ export function createRenderBoardHost(options: RenderBoardHostOptions): StageHos
       case 'setControl':
         applyControl(cmd.controlId, cmd.value);
         return;
+      case 'applyControl': {
+        const c = cmd.control;
+        switch (c.kind) {
+          case 'param':
+            authoring.setParam?.(c.id, c.value);
+            return;
+          case 'clearParam': {
+            const slot = getActiveSlot();
+            if (!slot) return;
+            const def = loaded?.manifest.params.find((p) => p.id === c.id)?.default;
+            if (def !== undefined) authoring.setParam?.(c.id, def);
+            return;
+          }
+          case 'role': {
+            // Apply role colour onto every parameter matching the role name or role binding.
+            authoring.setParam?.(c.role, c.colour);
+            if (loaded?.manifest.params) {
+              for (const p of loaded.manifest.params) {
+                const roleTag = (p as unknown as Record<string, unknown>)['role'];
+                if (roleTag === c.role || p.id === c.role) {
+                  authoring.setParam?.(p.id, c.colour);
+                }
+              }
+            }
+            return;
+          }
+          case 'cue': {
+            const slot = getActiveSlot();
+            if (!slot) return;
+            slot.session.fireCue(c.id, makeClock());
+            slot.engine?.trigger?.(c.id);
+            emit({ kind: 'cueFired', cueId: c.id, source: 'manual' });
+            emitActiveState(drawSlot(slot));
+            return;
+          }
+          case 'driver': {
+            const slot = getActiveSlot();
+            if (!slot) return;
+            slot.session.setDriver(c.id, c.value, makeClock());
+            emitActiveState(drawSlot(slot));
+            return;
+          }
+          case 'playing':
+            playing = c.playing;
+            if (playing) scheduleFrame();
+            return;
+          case 'calm':
+            calm = c.calm;
+            emitActiveState(drawAllSlots());
+            return;
+          case 'surface':
+            stageWidth = Math.max(1, Math.round(c.surface.width));
+            stageHeight = Math.max(1, Math.round(c.surface.height));
+            if (c.surface.backingScale) dpr = c.surface.backingScale;
+            emitActiveState(drawAllSlots());
+            return;
+          default:
+            return;
+        }
+      }
       case 'fireCue': {
         const slot = getActiveSlot();
         if (!slot) return;

@@ -277,12 +277,11 @@ export function evaluateDropCompatibility(
   // 3. Cross-target composition requires explicit `<Mount>` support on BOTH parent & child.
   const hostPlugin = registry.get(zone.targetId);
   const childPlugin = registry.get(source.target);
+  const explicitAllowList = hostPlugin?.capabilities.composition?.acceptsChildTargets;
   const hostAccepts =
     zone.acceptsChildMounts &&
-    Boolean(
-      hostPlugin?.capabilities.composition?.acceptsChildTargets?.includes(source.target) ||
-        hostPlugin?.capabilities.supportsChildMounts,
-    );
+    Boolean(hostPlugin?.capabilities.supportsChildMounts) &&
+    (!explicitAllowList || explicitAllowList.length === 0 || explicitAllowList.includes(source.target));
   if (!hostAccepts) {
     return {
       ok: false,

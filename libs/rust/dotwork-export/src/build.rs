@@ -549,3 +549,82 @@ pub fn bundle_from_module_dir(
     let runners = runners.with(SHADERS_RUNNER, &shaders);
     compile(&PackedBundle::new(bundle), &Remix::default(), &runners)
 }
+
+/// Packages a lowered Brushwork [`dotwork_schema::BookDocument`] into a closed, pure-data
+/// `runtimeClass: "brushwork"` `.dotwork` bundle playable by `@dotwork/player` (`engines/brushwork`).
+///
+/// Preserves the book's `PublicInterface` (params, colour roles, scenes), `palette`, `entities`,
+/// `scenes`, `backplates`, `transparent` flag, and `tokenBindings` / `roleDefaults` metadata.
+pub fn bundle_for_book(
+    book: &dotwork_schema::BookDocument,
+    id: &str,
+    options: &BuildOptions,
+) -> Result<PackedBundle> {
+    let book_val = serde_json::to_value(book)
+        .map_err(|e| ExportError::Refused(format!("serialize BookDocument: {e}")))?;
+    let mut scenes = Vec::with_capacity(book.scenes.len());
+    for (idx, sc) in book.scenes.iter().enumerate() {
+        let scene_id = sc
+            .name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("scene-{idx}"));
+        scenes.push(Scene {
+            id: scene_id.clone(),
+            label: sc.name.clone().or(Some(scene_id)),
+            body: SceneBody {
+                kind: "overrides".to_string(),
+                params: BTreeMap::new(),
+                states: None,
+                unknown: Map::new(),
+            },
+            unknown: Map::new(),
+        });
+    }
+
+    let mut doc_unknown = Map::new();
+    if let Some(ref name) = book.name {
+        doc_unknown.insert("name".to_string(), Value::String(name.clone()));
+    }
+    let doc = RenderDocument {
+        schema: RENDER_DOCUMENT_SCHEMA.to_string(),
+        id: id.to_string(),
+        interface: book.interface.clone().unwrap_or_default(),
+        scenes,
+        unknown: doc_unknown,
+        ..RenderDocument::default()
+    };
+
+    let mut skin_unknown = Map::new();
+    skin_unknown.insert("book".to_string(), book_val);
+
+    let skin = Skin {
+        document: doc,
+        modules: BTreeMap::new(),
+        slots: Vec::new(),
+        stages: Vec::new(),
+        unknown: skin_unknown,
+    };
+
+    let mut bundle = DotworkBundle {
+        format: DOTWORK_FORMAT.to_string(),
+        version: DOTWORK_VERSION,
+        runtime_class: RuntimeClass::Brushwork,
+        skin_hash: String::new(),
+        skin,
+        config: SkinConfig::default(),
+        baked: Baked {
+            platforms: if options.platforms.is_empty() {
+                vec![Platform::Web]
+            } else {
+                options.platforms.clone()
+            },
+            ..Baked::default()
+        },
+        receipt: None,
+        unknown: Map::new(),
+    };
+    bundle.set_capabilities(&[dotwork_schema::skin::Capability::from("brushwork-gpu")]);
+    bundle.skin_hash = skin_hash(&bundle);
+    Ok(PackedBundle::new(bundle))
+}

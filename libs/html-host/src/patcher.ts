@@ -12,12 +12,14 @@ import type {
 import { mountGuardedBackingComponent, renderCodeErrorCard } from '@dotwork/code-runtime';
 import type {
   Box,
+  CompiledMountArtifact,
   ComputedNodeState,
+  GpuBudgetManager,
   InspectorSection,
   NodeRect,
   RenderEngineRegistry,
-  StageHost,
 } from '@dotwork/stage-protocol';
+import { HtmlMountManager, type LiveChildMount } from './mountManager.ts';
 import type {
   HtmlCompiledFont,
   HtmlCssOutput,
@@ -144,13 +146,7 @@ function isSvgParent(node: Node | null): boolean {
   return el.namespaceURI === SVG_NS && el.localName?.toLowerCase() !== 'foreignobject';
 }
 
-export interface LiveChildMount {
-  target: string;
-  componentName: string;
-  sourceFile: string;
-  container: HTMLElement;
-  host: StageHost | null;
-}
+export type { LiveChildMount };
 
 export interface HtmlPatchSurfaceOptions {
   registry: RenderEngineRegistry;
@@ -160,6 +156,10 @@ export interface HtmlPatchSurfaceOptions {
   useShadowDom?: boolean;
   /** Active render mode (`'canvas'` edit mode vs `'preview'` / `'export'`). Defaults to `'canvas'`. */
   renderMode?: RenderMode;
+  /** Optional GPU budget manager override (defaults to page-global `globalGpuBudget`). */
+  gpuBudget?: GpuBudgetManager;
+  /** Optional precompiled cross-target child artifacts. */
+  initialMountedArtifacts?: Record<string, CompiledMountArtifact>;
   /** Optional resolver for `script(target: "web")` backing modules attached to HTML components. */
   resolveBackingModule?: (
     src: string,
@@ -215,7 +215,7 @@ export class HtmlPatchSurface {
   private readonly adoptedRulesSheet: CSSStyleSheet | null = null;
   private frameEls: HTMLElement[] = [];
   private frameBounds: Array<HtmlFrameBounds | null> = [];
-  private childMounts = new Map<HTMLElement, LiveChildMount>();
+  private readonly mountManager: HtmlMountManager;
   private backingMounts: Array<{
     handle: GuardedBackingHandle;
     props: Record<string, unknown>;
@@ -240,6 +240,12 @@ export class HtmlPatchSurface {
     this.container = container;
     this.doc = options.doc ?? container.ownerDocument;
     this.registry = options.registry;
+    this.mountManager = new HtmlMountManager({
+      doc: this.doc,
+      registry: this.registry,
+      budget: options.gpuBudget,
+      initialArtifacts: options.initialMountedArtifacts,
+    });
     this.renderMode = options.renderMode ?? 'canvas';
     this.resolveBackingModule = options.resolveBackingModule;
     this.onCodeError = options.onCodeError;
@@ -348,6 +354,21 @@ export class HtmlPatchSurface {
     );
     this.docVariants = clean;
     this.syncDocVariants();
+    this.mountManager.setDocVariants(this.docVariants);
+  }
+
+  /** Store / update precompiled cross-target child artifacts in-place without tearing down WebGL. */
+  updateMountedArtifacts(artifacts: Record<string, CompiledMountArtifact>): void {
+    this.mountManager.updateMountedArtifacts(artifacts);
+  }
+
+  /** Set the currently drilled-in mount instance so it gets top GPU budget priority. */
+  setActiveMountScope(virtId: string | null): void {
+    this.mountManager.setActiveScope(virtId);
+  }
+
+  getMountManager(): HtmlMountManager {
+    return this.mountManager;
   }
 
   private syncDocVariants(): void {
@@ -375,6 +396,7 @@ export class HtmlPatchSurface {
       switch (patch.op) {
         case 'setRootTokens':
           this.applyRootTokens(patch.tokens);
+          this.mountManager.resampleAllTokens();
           break;
         case 'insertCssRule':
           this.insertCssRule(patch.index, rewriteArtboardMediaRule(patch.cssText));
@@ -479,13 +501,12 @@ export class HtmlPatchSurface {
           const target = this.resolveNode(patch.frame, patch.path);
           if (target && target.nodeType === 1) {
             const el = target as HTMLElement;
-            const live = this.childMounts.get(el);
-            if (live?.host) {
-              for (const [k, v] of Object.entries(patch.params)) {
-                live.host.authoring?.setParam?.(k, v);
-              }
-              live.host.send({ kind: 'setVariants', variants: patch.variants });
-            }
+            this.mountManager.updateMount(el, {
+              params: patch.params,
+              variants: patch.variants,
+              bindings: patch.bindings,
+              pins: patch.pins,
+            });
             el.setAttribute('data-pc-mount-params', JSON.stringify(patch.params));
             el.setAttribute('data-pc-mount-variants', JSON.stringify(patch.variants));
           }
@@ -501,7 +522,7 @@ export class HtmlPatchSurface {
   }
 
   getActiveMountCount(): number {
-    return this.childMounts.size;
+    return this.mountManager.size;
   }
 
   getCssRulesSnapshot(): string[] {
@@ -513,14 +534,24 @@ export class HtmlPatchSurface {
   }
 
   /**
-   * Render the live mounted Shadow DOM + scoped CSS rules offscreen into a crisp PNG data URL
-   * (used by Dotwork Live Eyes / `session_observe` so AI & tools literally see the HTML canvas).
+   * Render the live mounted Shadow DOM + scoped CSS rules + live child engine canvases offscreen
+   * into a crisp z-order-true PNG (or SVG fallback) data URL.
+   *
+   * Replaces each mounted `<canvas>` inside a cloned DOM tree with an `<img src={frameDataUrl}>`
+   * captured at one shared deterministic clock `time` BEFORE SVG `<foreignObject>` serialization,
+   * so HTML glass overlays, `backdrop-filter`, `mix-blend-mode`, `border-radius`, and opacity
+   * composite in exact DOM paint order!
    */
   async capturePng(opts?: {
     width?: number;
     height?: number;
+    time?: number;
+    dpr?: number;
   }): Promise<{ dataUrl: string; width: number; height: number; format: 'png' | 'svg' } | null> {
     if (!this.lastOutput || this.frameEls.length === 0) return null;
+
+    const captureTime = typeof opts?.time === 'number' && Number.isFinite(opts.time) ? opts.time : 1.5;
+    const mountFrames = await this.mountManager.captureAllMountFrames({ time: captureTime });
 
     const rootRect =
       typeof this.rootEl.getBoundingClientRect === 'function'
@@ -563,6 +594,16 @@ export class HtmlPatchSurface {
       240,
       Math.min(1200, Math.ceil(opts?.height ?? (spanH > 32 ? spanH : 760))),
     );
+    const dpr = Math.max(
+      1,
+      Math.min(
+        3,
+        opts?.dpr ??
+          (typeof this.doc.defaultView?.devicePixelRatio === 'number'
+            ? this.doc.defaultView.devicePixelRatio
+            : 1),
+      ),
+    );
 
     const tokenDecls = Object.entries(this.currentRootTokens)
       .map(([k, v]) => `${k}: ${v};`)
@@ -575,11 +616,41 @@ export class HtmlPatchSurface {
       .join('\n')
       .replace(/<\/style/gi, '<\\/style');
 
+    // Clone the DOM tree and substitute every live mounted `<canvas>` with an `<img src={frameDataUrl}>`
+    // in exact DOM z-order before serializing to XHTML!
+    const serializeTarget =
+      typeof this.rootEl.cloneNode === 'function'
+        ? (this.rootEl.cloneNode(true) as HTMLElement)
+        : this.rootEl;
+    if (mountFrames.size > 0 && serializeTarget !== this.rootEl && typeof serializeTarget.querySelectorAll === 'function') {
+      const clonedMounts = Array.from(serializeTarget.querySelectorAll('[data-pc-mount-target]'));
+      for (const rawMount of clonedMounts) {
+        const mEl = rawMount as HTMLElement;
+        const vid = mEl.getAttribute('data-pc-virt-id') ?? mEl.getAttribute('data-pc-node-id') ?? '';
+        const frameUrl = mountFrames.get(vid);
+        if (!frameUrl) continue;
+        const img = this.doc.createElement('img');
+        img.setAttribute('src', frameUrl);
+        img.setAttribute('data-pc-captured-mount', vid);
+        img.style.display = 'block';
+        img.style.width = '100%';
+        img.style.height = '100%';
+        img.style.objectFit = 'cover';
+        img.style.borderRadius = 'inherit';
+        const existingCanvas = mEl.querySelector?.('canvas');
+        if (existingCanvas && existingCanvas.parentNode) {
+          existingCanvas.parentNode.replaceChild(img, existingCanvas);
+        } else {
+          mEl.appendChild(img);
+        }
+      }
+    }
+
     let xhtml = '';
     if (typeof XMLSerializer === 'function') {
       try {
         xhtml = new XMLSerializer()
-          .serializeToString(this.rootEl)
+          .serializeToString(serializeTarget)
           // External stylesheet <link> inside data:image/svg+xml blocks or taints canvas rendering.
           .replace(/<link\b[^>]*\/?>/gi, '');
       } catch {
@@ -598,7 +669,7 @@ export class HtmlPatchSurface {
       minLeft !== 0 || minTop !== 0
         ? `position:absolute;left:${-minLeft}px;top:${-minTop}px;`
         : '';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"${variantAttr} style="width:${width}px;height:${height}px;background:var(--bg, #0a0a0d);color:var(--ink, #f3f2ed);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden;position:relative;"><style><![CDATA[\n${cssText}\n]]></style><div style="${offsetStyle}">${xhtml}</div></div></foreignObject></svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"${variantAttr} style="width:${width}px;height:${height}px;background:var(--bg, transparent);color:var(--ink, #f3f2ed);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden;position:relative;"><style><![CDATA[\n${cssText}\n]]></style><div style="${offsetStyle}">${xhtml}</div></div></foreignObject></svg>`;
     const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
     const win = this.doc.defaultView;
@@ -611,8 +682,8 @@ export class HtmlPatchSurface {
     if (!canvas || typeof canvas.getContext !== 'function') {
       return { dataUrl: svgDataUrl, width, height, format: 'svg' };
     }
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
     const ctx = canvas.getContext('2d');
     if (!ctx) {
       return { dataUrl: svgDataUrl, width, height, format: 'svg' };
@@ -622,9 +693,13 @@ export class HtmlPatchSurface {
       const img = new ImageCtor();
       img.onload = () => {
         try {
-          ctx.fillStyle = '#0a0a0d';
-          ctx.fillRect(0, 0, width, height);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.save();
+          if (dpr !== 1 && typeof ctx.scale === 'function') {
+            ctx.scale(dpr, dpr);
+          }
           ctx.drawImage(img, 0, 0, width, height);
+          ctx.restore();
           resolve(canvas.toDataURL('image/png'));
         } catch {
           resolve(null);
@@ -635,7 +710,7 @@ export class HtmlPatchSurface {
     });
 
     if (pngUrl) {
-      return { dataUrl: pngUrl, width, height, format: 'png' };
+      return { dataUrl: pngUrl, width: canvas.width, height: canvas.height, format: 'png' };
     }
     return { dataUrl: svgDataUrl, width, height, format: 'svg' };
   }
@@ -897,7 +972,7 @@ export class HtmlPatchSurface {
   }
 
   getChildMounts(): Map<HTMLElement, LiveChildMount> {
-    return this.childMounts;
+    return this.mountManager.getMountsByElementMap();
   }
 
   /** Wait for declared document fonts to settle before visual verification screenshots. */
@@ -1349,55 +1424,29 @@ export class HtmlPatchSurface {
       }
       case 'mountedTarget': {
         const mountEl = this.doc.createElement('div');
+        const virtId = node.virtId || nodeId;
         mountEl.setAttribute('data-pc-node-id', nodeId);
+        mountEl.setAttribute('data-pc-virt-id', virtId);
         mountEl.setAttribute('data-pc-source-id', node.sourceId);
         mountEl.setAttribute('data-pc-mount-target', node.target);
         mountEl.setAttribute('data-pc-mount-component', node.componentName);
+        mountEl.setAttribute('data-pc-mount-source-file', node.sourceFile);
         mountEl.setAttribute('data-pc-mount-params', JSON.stringify(node.params ?? {}));
         mountEl.setAttribute('data-pc-mount-variants', JSON.stringify(node.variants ?? {}));
         if (node.className) {
           mountEl.setAttribute('data-pc-base-class', node.className);
           mountEl.className = node.className;
         }
-        // Ask the shared RenderEngineRegistry to mount the nested child engine!
-        const childHost = this.registry.createHost(node.target, {
-          mount: {
-            componentName: node.componentName,
-            sourceFile: node.sourceFile,
-            params: node.params,
-            variants: node.variants,
-          },
-        });
-        if (childHost?.authoring?.attachSurfaceElement) {
-          childHost.authoring.attachSurfaceElement(nodeId, mountEl);
-        } else if (childHost?.authoring?.attachCanvasElement) {
-          const canvas = this.doc.createElement('canvas');
-          canvas.style.width = '100%';
-          canvas.style.height = '100%';
-          canvas.style.display = 'block';
-          mountEl.appendChild(canvas);
-          childHost.authoring.attachCanvasElement(nodeId, canvas);
-        } else if (!childHost) {
-          // Graceful fallback badge if the target engine isn't registered yet
-          mountEl.style.display = 'flex';
-          mountEl.style.alignItems = 'center';
-          mountEl.style.justifyContent = 'center';
-          mountEl.style.minHeight = '120px';
-          mountEl.style.borderRadius = '10px';
-          mountEl.style.background =
-            'radial-gradient(circle at 30% 30%, rgba(82, 255, 216, 0.22), rgba(24, 16, 40, 0.9))';
-          mountEl.style.border = '1px solid rgba(255,255,255,0.14)';
-          mountEl.style.color = '#e6f7f2';
-          mountEl.style.fontSize = '12px';
-          mountEl.style.fontFamily = 'ui-monospace, SFMono-Regular, monospace';
-          mountEl.textContent = `${node.componentName} · ${node.target}`;
-        }
-        this.childMounts.set(mountEl, {
+        this.mountManager.mount(mountEl, {
+          virtId,
+          nodeId,
           target: node.target,
           componentName: node.componentName,
           sourceFile: node.sourceFile,
-          container: mountEl,
-          host: childHost,
+          params: node.params ?? {},
+          variants: node.variants ?? {},
+          bindings: node.bindings,
+          pins: node.pins,
         });
         return mountEl;
       }
@@ -1428,7 +1477,7 @@ export class HtmlPatchSurface {
       bm.handle.update(bm.props, this.forcedVariants, this.renderMode);
     }
     if (Object.keys(this.forcedVariants).length > 0) {
-      for (const mount of this.childMounts.values()) {
+      for (const mount of this.mountManager.values()) {
         mount.host?.send({ kind: 'setVariants', variants: this.forcedVariants });
       }
     }
@@ -1443,18 +1492,10 @@ export class HtmlPatchSurface {
   }
 
   private disposeMountsInSubtree(root: HTMLElement): void {
-    for (const [el, mount] of Array.from(this.childMounts.entries())) {
-      if (el === root || (typeof root.contains === 'function' && root.contains(el))) {
-        mount.host?.dispose();
-        this.childMounts.delete(el);
-      }
-    }
+    this.mountManager.disposeInSubtree(root);
   }
 
   private disposeChildMounts(): void {
-    for (const mount of this.childMounts.values()) {
-      mount.host?.dispose();
-    }
-    this.childMounts.clear();
+    this.mountManager.disposeAll();
   }
 }

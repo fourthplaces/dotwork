@@ -1,6 +1,7 @@
 import type {
   BoardCanvasItem,
   Box,
+  CompiledMountArtifact,
   InspectorControlValue,
   InspectorSection,
   PersistedBoardSnapshot,
@@ -96,6 +97,7 @@ export type StageEvent =
   | { type: 'stage/pcInterfaceSynced'; pcInterface: import('../../session/types.ts').PcGraphInterface | null }
   | { type: 'stage/pcInspectedSynced'; pcInspectedNode: import('../../session/types.ts').PcInspectedNode | null }
   | { type: 'stage/pcDiagnosticsSynced'; diagnostics: import('../../session/types.ts').PcDiagnosticItem[] }
+  | { type: 'stage/mountedArtifactsSynced'; artifacts: Record<string, CompiledMountArtifact>; merge?: boolean }
   | { type: 'ui/docVariantToggled'; name: string }
   | { type: 'stage/cutoutStarted' }
   | { type: 'stage/cutoutFinished'; ok: boolean; text: string }

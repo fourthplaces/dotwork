@@ -4,6 +4,7 @@
 // Component Palette entries, and invertible `PcMutationOp` payloads.
 
 import type {
+  CompiledMountArtifact,
   InspectorControlProvenance,
   InspectorControlSpec,
   InspectorControlValue,
@@ -380,4 +381,95 @@ export function buildInsertComponentOp(
       children: [],
     },
   };
+}
+
+/**
+ * Build target-agnostic `InspectorSection[]` for a mounted cross-target component:
+ * - Outer scope (`isDrilledIn = false`): edits call-site args in the parent `.pc` (`PC_ARG_PREFIX`).
+ * - Inner scope (`isDrilledIn = true`): edits component defaults in the child `.pc` (`PC_PROP_PREFIX`)
+ *   and flags any prop currently overridden at the outer call site with `"Overridden at call site"`
+ *   so drill-in edits never mysteriously appear to do nothing!
+ */
+export function buildMountedInterfaceSections(
+  artifact: CompiledMountArtifact,
+  callSiteArgs: Record<string, unknown>,
+  isDrilledIn: boolean,
+  tokenSwatches: InspectorTokenSwatch[] = [],
+): InspectorSection[] {
+  const params = artifact.interface.params ?? [];
+  if (params.length === 0) return [];
+  const controls: InspectorControlSpec[] = [];
+
+  for (const p of params) {
+    const hasCallSiteOverride = Object.prototype.hasOwnProperty.call(callSiteArgs, p.name);
+    const val = hasCallSiteOverride ? callSiteArgs[p.name] : p.default;
+    const label =
+      typeof p.constraints?.['label'] === 'string'
+        ? (p.constraints['label'] as string)
+        : humanizePropName(p.name);
+    const id = `${isDrilledIn ? PC_PROP_PREFIX : PC_ARG_PREFIX}${p.name}`;
+    const provenance: InspectorControlProvenance | undefined = isDrilledIn
+      ? hasCallSiteOverride
+        ? { label: 'Overridden at call site', kind: 'override', resettable: true }
+        : { label: 'Default', kind: 'default', resettable: false }
+      : hasCallSiteOverride
+        ? { label: 'Override', kind: 'override', resettable: true }
+        : { label: 'Default', kind: 'default', resettable: false };
+
+    if (p.paramType === 'color' || typeof p.constraints?.['role'] === 'string') {
+      controls.push({
+        id,
+        label,
+        kind: 'color',
+        value: typeof val === 'string' ? val : '#ffffff',
+        tokenSwatches: tokenSwatches.length > 0 ? tokenSwatches : undefined,
+        provenance,
+      });
+    } else if (p.paramType === 'bool' || p.paramType === 'boolean') {
+      controls.push({
+        id,
+        label,
+        kind: 'toggle',
+        value: Boolean(val),
+        provenance,
+      });
+    } else if (p.paramType === 'number') {
+      const range = Array.isArray(p.constraints?.['range'])
+        ? (p.constraints!['range'] as number[])
+        : null;
+      const min = range && typeof range[0] === 'number' ? range[0] : 0;
+      const max = range && typeof range[1] === 'number' ? range[1] : 100;
+      const step = typeof p.constraints?.['step'] === 'number' ? (p.constraints['step'] as number) : 0.01;
+      controls.push({
+        id,
+        label,
+        kind: 'slider',
+        value: typeof val === 'number' ? val : min,
+        min,
+        max,
+        step,
+        provenance,
+      });
+    } else {
+      controls.push({
+        id,
+        label,
+        kind: 'text',
+        value: val == null ? '' : String(val),
+        provenance,
+      });
+    }
+  }
+
+  const category = artifact.capabilities.categoryLabel ?? artifact.targetId;
+  return [
+    {
+      id: `mount-interface:${artifact.artifactKey.componentName}`,
+      title: isDrilledIn
+        ? `${artifact.artifactKey.componentName} · ${category}`
+        : `Mounted ${category} · ${artifact.artifactKey.componentName}`,
+      scope: isDrilledIn ? 'scene' : 'entity',
+      controls,
+    },
+  ];
 }

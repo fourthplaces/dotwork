@@ -71,7 +71,8 @@ pub use index::{
 };
 pub use infer::{
     infer_component_interface, infer_graph_interface, infer_type_from_expr,
-    infer_workspace_graph_interface, is_target_compatible, ComponentInterface, ComponentUsage,
+    infer_workspace_graph_interface, infer_workspace_graph_interface_with_mounts,
+    is_target_compatible, ComponentInterface, ComponentUsage,
     GraphInterface, InferredDocVariant, InferredDriver, InferredNamedNode, InferredProp,
     InferredSlot, InferredToken, InferredTransition, InferredType, InferredVariant,
     PropConstraints, PropUsage, TokenDependent, TypeOrigin,

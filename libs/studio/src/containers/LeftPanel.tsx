@@ -100,6 +100,7 @@ export function LeftPanel(
     return out;
   }, [props.pcSearchSymbols, storePcProjectIndex]);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
+  const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
   const stageRects = useDotwork((s) => s.stage.rects);
   const pcTree = useDotwork((s) => s.session.pcTree);
 
@@ -125,6 +126,7 @@ export function LeftPanel(
         selectedEntityId,
         focusedEntityId,
         activeSceneIndex,
+        mountedArtifacts,
       });
     }
     const fallback = buildFallbackSceneLayers(entities, engineScenes, activeSceneIndex);
@@ -134,11 +136,36 @@ export function LeftPanel(
       defaultCollapsedIds: [],
       canvases: [],
     };
-  }, [pcTree, pcInterface, entities, selectedEntityId, focusedEntityId, activeSceneIndex, engineScenes]);
+  }, [
+    pcTree,
+    pcInterface,
+    entities,
+    selectedEntityId,
+    focusedEntityId,
+    activeSceneIndex,
+    engineScenes,
+    mountedArtifacts,
+  ]);
+
+  const activeTargetForPalette = project?.targetId ?? pcTree?.target ?? null;
+  const activeTargetCaps = activeTargetForPalette
+    ? props.engineRegistry?.get(activeTargetForPalette)?.capabilities
+    : undefined;
+  const acceptsChildTargets = activeTargetCaps?.supportsChildMounts
+    ? activeTargetCaps.composition?.acceptsChildTargets?.length
+      ? activeTargetCaps.composition.acceptsChildTargets
+      : props.engineRegistry
+          ?.capabilities()
+          .filter(
+            (c) =>
+              c.targetId !== activeTargetForPalette && Boolean(c.composition?.mountable),
+          )
+          .map((c) => c.targetId)
+    : undefined;
 
   const availableComponents = useMemo(
-    () => listAvailableComponents(pcTree, pcInterface),
-    [pcTree, pcInterface],
+    () => listAvailableComponents(pcTree, pcInterface, acceptsChildTargets),
+    [pcTree, pcInterface, acceptsChildTargets],
   );
 
   // In full Interactive Preview Mode, hide the Left sidebar completely (including reveal pills)

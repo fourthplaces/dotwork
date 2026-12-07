@@ -10,9 +10,9 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use dotwork_export::{
-    bundle_from_module_dir, bundle_from_skin_source_with_remix,
-    compile as compile_bundle, web_player, Artwork, BuildOptions, Container, ExportError,
-    PackedBundle, Remix, Runners, SlotFill,
+    bundle_for_book, bundle_from_module_dir, bundle_from_skin_source_with_remix,
+    compile as compile_bundle, typescript, web_player, write_atomic, Artwork, BuildOptions,
+    Container, ExportError, PackedBundle, Remix, Runners, SlotFill,
 };
 use dotwork_schema::skin::SKIN_FILE;
 use dotwork_schema::Platform;
@@ -80,20 +80,49 @@ pub fn load_or_compile_bundle(
     if is_pc_file {
         let graph = paperclip::PcGraph::load_fs(input_path)
             .map_err(|e| format!("failed to load {}: {e}", input_path.display()))?;
+        let target = graph
+            .entry_doc()
+            .map(|d| d.effective_target().to_string())
+            .unwrap_or_else(|_| "html".to_string());
+        let dir = input_path.parent().unwrap_or(Path::new("."));
+        let options = BuildOptions { platforms, ..BuildOptions::default() };
+
+        if target == "dotwork/brushwork" {
+            let lowered = dotwork_paperclip::lower_book(&graph, None).map_err(|e| {
+                format!("failed to lower {} as dotwork/brushwork: {e}", input_path.display())
+            })?;
+            let stem = input_path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or("brushwork");
+            let packed = bundle_for_book(&lowered, &sanitize_artwork_stem(stem), &options)
+                .map_err(|e| format!("brushwork bundle build failed: {e}"))?;
+            return Ok(packed);
+        }
+
+        if target != "dotwork/skin" {
+            return Err(format!(
+                "{} targets \"{target}\", not a standalone .dotwork skin or brushwork book (use `--target react` for `target html`).",
+                input_path.display()
+            ));
+        }
+
         let lowered = dotwork_paperclip::lower_skin(&graph, None)
             .map_err(|e| format!("failed to lower {} as dotwork/skin: {e}", input_path.display()))?;
-        let skin_json = serde_json::to_vec(&lowered)
+        let (virtual_skin, remapped) = dotwork_paperclip::prepare_virtual_skin_entries(dir, &lowered);
+        let skin_json = serde_json::to_vec(&virtual_skin)
             .map_err(|e| format!("serialize lowered skin: {e}"))?;
-        let dir = input_path.parent().unwrap_or(Path::new("."));
         let virtual_skin_path = dir.join(SKIN_FILE);
         let spices = discover_spices(dir, spices_arg);
-        let options = BuildOptions { platforms, ..BuildOptions::default() };
         let read = |path: &Path| {
             if path == virtual_skin_path {
                 Ok(skin_json.clone())
             } else {
-                std::fs::read(path)
-                    .map_err(|e| ExportError::Io { path: path.to_path_buf(), message: e.to_string() })
+                let target_path = remapped.get(path).map(PathBuf::as_path).unwrap_or(path);
+                std::fs::read(target_path).map_err(|e| ExportError::Io {
+                    path: target_path.to_path_buf(),
+                    message: e.to_string(),
+                })
             }
         };
         let (packed, _) = bundle_from_skin_source_with_remix(
@@ -206,10 +235,126 @@ pub fn discover_player_js(explicit: Option<&Path>, start_dir: &Path) -> Result<P
     ))
 }
 
+fn collect_html_mounted_files(node: &paperclip_html::HtmlNode, out: &mut Vec<(String, String)>) {
+    match node {
+        paperclip_html::HtmlNode::MountedTarget {
+            source_file,
+            component_name,
+            ..
+        } => {
+            if !out.iter().any(|(f, c)| f == source_file && c == component_name) {
+                out.push((source_file.clone(), component_name.clone()));
+            }
+        }
+        paperclip_html::HtmlNode::Element { children, .. } => {
+            for ch in children {
+                collect_html_mounted_files(ch, out);
+            }
+        }
+        paperclip_html::HtmlNode::SlotStart { .. }
+        | paperclip_html::HtmlNode::SlotEnd { .. }
+        | paperclip_html::HtmlNode::Text { .. } => {}
+    }
+}
+
+fn execute_react_export(args: &ExportArgs) -> Result<Value, String> {
+    if args.inputs.is_empty() {
+        return Err("React export needs at least one `target html` `.pc` input.".to_string());
+    }
+    std::fs::create_dir_all(&args.to)
+        .map_err(|e| format!("create output dir {}: {e}", args.to.display()))?;
+
+    let mut written_files: Vec<String> = Vec::new();
+    let mut compiled_bundles: Vec<String> = Vec::new();
+
+    for input_path in &args.inputs {
+        let graph = paperclip::PcGraph::load_fs(input_path)
+            .map_err(|e| format!("failed to load {}: {e}", input_path.display()))?;
+        let lowered = paperclip_html::lower_html_css(&graph)
+            .map_err(|e| format!("failed to lower {}: {e}", input_path.display()))?;
+        let mc = dotwork_paperclip::dotwork_mount_codegen_for_graph(&graph);
+
+        let stem = sanitize_artwork_stem(
+            args.name
+                .as_deref()
+                .filter(|_| args.inputs.len() == 1)
+                .or_else(|| input_path.file_stem().and_then(OsStr::to_str))
+                .unwrap_or("component"),
+        );
+        let css_name = format!("{stem}.css");
+        let tsx_name = format!("{stem}.tsx");
+        let tsx = paperclip_html::emit_react_tsx_with(&lowered, &format!("./{css_name}"), &mc);
+
+        let css_path = args.to.join(&css_name);
+        let tsx_path = args.to.join(&tsx_name);
+        write_atomic(&css_path, lowered.css.as_bytes())
+            .map_err(|e| format!("write {}: {e}", css_path.display()))?;
+        write_atomic(&tsx_path, tsx.as_bytes())
+            .map_err(|e| format!("write {}: {e}", tsx_path.display()))?;
+        written_files.push(tsx_name);
+        written_files.push(css_name);
+
+        // Compile every cross-target child `.pc` mounted by this HTML file into a sibling `.dotwork` + `.d.ts`!
+        let mut mounts = Vec::new();
+        for comp in &lowered.components {
+            collect_html_mounted_files(&comp.root, &mut mounts);
+        }
+        for (_, frame_node) in &lowered.frames {
+            collect_html_mounted_files(frame_node, &mut mounts);
+        }
+        for (source_file, component_name) in mounts {
+            let child_path = PathBuf::from(&source_file);
+            if !child_path.is_file() {
+                continue;
+            }
+            let child_stem = sanitize_artwork_stem(
+                child_path
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or(&component_name),
+            );
+            let bundle_file = format!("{child_stem}.dotwork");
+            if compiled_bundles.contains(&bundle_file) {
+                continue;
+            }
+            let packed = load_or_compile_bundle(
+                &child_path,
+                vec![Platform::Web],
+                args.spices.as_deref(),
+                &args.remix,
+            )?;
+            let out_bundle = args.to.join(&bundle_file);
+            packed
+                .write_file(&out_bundle, args.container)
+                .map_err(|e| format!("write {}: {e}", out_bundle.display()))?;
+            compiled_bundles.push(bundle_file.clone());
+            written_files.push(bundle_file);
+
+            if let Ok(dts) = typescript(&packed.bundle, &component_name) {
+                let dts_name = format!("{child_stem}.dotwork.d.ts");
+                let dts_path = args.to.join(&dts_name);
+                let _ = write_atomic(&dts_path, dts.as_bytes());
+                written_files.push(dts_name);
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "target": "react",
+        "to": args.to.display().to_string(),
+        "files": written_files,
+        "bundles": compiled_bundles,
+    }))
+}
+
 pub fn execute_export(args: &ExportArgs) -> Result<Value, String> {
+    if args.target == "react" {
+        return execute_react_export(args);
+    }
     if args.target != "web" {
         return Err(format!(
-            "Unsupported export target \"{}\". Currently supported: web.",
+            "Unsupported export target \"{}\". Currently supported: web, react.",
             args.target
         ));
     }

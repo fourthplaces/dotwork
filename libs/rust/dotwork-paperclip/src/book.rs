@@ -9,6 +9,7 @@ use dotwork_schema::book::{
     BookBackplate, BookDocument, BookEntity, BookHold, BookScene, ChangeTransition,
     NodeTransitionConfig, PhaseTransitionKind, PhaseTransitionOverride, WindMode,
 };
+use dotwork_schema::document::{ParamTarget, PublicInterface, PublicParam, PublicRole};
 use dotwork_schema::keyed::KeyedList;
 use serde_json::{Map, Value};
 
@@ -88,6 +89,7 @@ pub fn lower_book_with_source_map(
     let mut book_name = Some(book_comp.name.clone());
     let mut book_title_explicit: Option<String> = None;
     let mut book_change: Option<String> = None;
+    let mut book_transparent = false;
     let mut changes_map: Map<String, Value> = Map::new();
 
     // Collect local/namespaced `transition <name> { ... }` presets into `book.changes`
@@ -114,6 +116,11 @@ pub fn lower_book_with_source_map(
                         changes_map.entry(cname.clone()).or_insert(obj);
                     }
                     book_change = Some(cname);
+                }
+            }
+            "transparent" => {
+                if let Expr::Bool(b) = resolved {
+                    book_transparent = b;
                 }
             }
             _ => {}
@@ -257,6 +264,9 @@ pub fn lower_book_with_source_map(
     if let Some(t) = book_title_explicit {
         unknown.insert("title".to_string(), Value::String(t));
     }
+    if book_transparent {
+        unknown.insert("transparent".to_string(), Value::Bool(true));
+    }
     for style in &render.styles {
         if style.variant_combos.is_empty() {
             for (k, v) in graph.flatten_style_block(&graph.entry, style) {
@@ -277,6 +287,124 @@ pub fn lower_book_with_source_map(
         );
     }
 
+    // Lower root `Book` component `prop`s (and their `role`, `range`, `step`, `label` constraints)
+    // into `BookDocument.interface` + `roleDefaults` / `tokenBindings` so Brushwork exposes a real
+    // PublicInterface for Studio Mount Inspector and `@dotwork/player` live theme roles!
+    let mut pub_params: Vec<PublicParam> = Vec::new();
+    let mut pub_roles: BTreeMap<String, PublicRole> = BTreeMap::new();
+    let mut role_defaults: Map<String, Value> = Map::new();
+    let mut token_bindings: Map<String, Value> = Map::new();
+
+    for (ns, prop) in book_comp.all_props() {
+        let hidden = prop
+            .constraint("hidden")
+            .and_then(|e| match e {
+                Expr::Bool(b) => Some(*b),
+                _ => None,
+            })
+            .unwrap_or(false);
+        if hidden {
+            continue;
+        }
+        let id = prop
+            .constraint("bind")
+            .and_then(Expr::as_str_like)
+            .map(str::to_string)
+            .unwrap_or_else(|| match ns {
+                Some(ns_name) => format!("{ns_name}.{}", prop.name),
+                None => prop.name.clone(),
+            });
+        let label = prop
+            .constraint("label")
+            .and_then(Expr::as_str_like)
+            .map(str::to_string);
+        let default_val = prop.default.as_ref().map(|d| {
+            let resolved = graph.resolve_expr(&graph.entry, d);
+            expr_to_json_value(&resolved)
+        });
+
+        let mut p_extra = Map::new();
+        if let Some(ref dv) = default_val {
+            p_extra.insert("default".to_string(), dv.clone());
+        }
+        if let Some(ref ty) = prop.prop_type {
+            p_extra.insert("type".to_string(), Value::String(ty.clone()));
+        } else if let Some(Value::String(s)) = default_val.as_ref() {
+            if s.starts_with('#') {
+                p_extra.insert("type".to_string(), Value::String("color".to_string()));
+            }
+        } else if matches!(default_val, Some(Value::Number(_))) {
+            p_extra.insert("type".to_string(), Value::String("number".to_string()));
+        }
+        if let Some(Expr::Range { min: lo, max: hi }) = prop.constraint("range") {
+            p_extra.insert("min".to_string(), serde_json::json!(lo));
+            p_extra.insert("max".to_string(), serde_json::json!(hi));
+        }
+        if let Some(Expr::Number(step)) = prop.constraint("step") {
+            p_extra.insert("step".to_string(), serde_json::json!(step));
+        }
+        if let Some(Expr::Range { min: slo, max: shi }) = prop.constraint("sweet") {
+            p_extra.insert("sweet".to_string(), serde_json::json!([slo, shi]));
+        }
+
+        let target = ParamTarget {
+            node: "book".to_string(),
+            param: id.clone(),
+            unknown: Map::new(),
+        };
+        pub_params.push(PublicParam {
+            id: id.clone(),
+            label,
+            target: target.clone(),
+            unknown: p_extra,
+        });
+
+        if let Some(role_name) = prop.constraint("role").and_then(Expr::as_str_like) {
+            let entry = pub_roles
+                .entry(role_name.to_string())
+                .or_insert_with(|| PublicRole {
+                    role: role_name.to_string(),
+                    targets: Vec::new(),
+                    unknown: Map::new(),
+                });
+            entry.targets.push(target);
+            if let Some(Value::String(hex)) = default_val.as_ref() {
+                role_defaults.insert(role_name.to_string(), Value::String(hex.clone()));
+                palette
+                    .entry(role_name.to_string())
+                    .or_insert_with(|| Value::String(hex.clone()));
+            }
+            if let Some(def_expr) = prop.default.as_ref() {
+                let maybe_tok = match def_expr {
+                    Expr::Var(rp) | Expr::Reference(rp) => graph
+                        .resolve_token_canonical(&graph.entry, rp)
+                        .map(|(_, cid, _)| cid),
+                    _ => None,
+                };
+                if let Some(cid) = maybe_tok {
+                    token_bindings.insert(role_name.to_string(), Value::String(cid));
+                }
+            }
+        }
+    }
+
+    if !role_defaults.is_empty() {
+        unknown.insert("roleDefaults".to_string(), Value::Object(role_defaults));
+    }
+    if !token_bindings.is_empty() {
+        unknown.insert("tokenBindings".to_string(), Value::Object(token_bindings));
+    }
+
+    let interface = if pub_params.is_empty() && pub_roles.is_empty() {
+        None
+    } else {
+        Some(PublicInterface {
+            params: pub_params,
+            roles: pub_roles.into_values().collect(),
+            ..PublicInterface::default()
+        })
+    };
+
     let book = BookDocument {
         name: book_name,
         palette: if palette.is_empty() {
@@ -284,6 +412,7 @@ pub fn lower_book_with_source_map(
         } else {
             Some(palette)
         },
+        interface,
         entities: KeyedList(entities),
         scenes,
         backplates: if backplates.is_empty() {

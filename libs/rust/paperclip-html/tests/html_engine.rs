@@ -117,6 +117,7 @@ public component Card {
             react_import: "@acme/player".to_string(),
             react_component: "AcmeCanvas".to_string(),
             html_tag: "acme-canvas".to_string(),
+            ..MountCodegen::default()
         },
     );
     assert!(custom_tsx.contains("import { AcmeCanvas } from \"@acme/player\";"));
@@ -138,8 +139,10 @@ public component Card {
     )));
     assert!(patches.iter().any(|p| matches!(
         p,
-        HtmlPatch::UpdateMount { params, variants, .. }
-            if params.get("lines") == Some(&serde_json::json!(220))
+        HtmlPatch::UpdateMount { virt_id, params, bindings, variants, .. }
+            if !virt_id.is_empty()
+            && params.get("flow.lines") == Some(&serde_json::json!(220))
+            && bindings.contains_key("flow.lines")
             && variants.get("glow") == Some(&true)
     )));
     assert!(!patches.iter().any(|p| matches!(p, HtmlPatch::ReplaceNode { .. })));
@@ -890,4 +893,159 @@ public component Screen {
     let f2 = paperclip::format_source(&f1, "tokens.pc").expect("fmt2");
     assert_eq!(f1, f2);
     assert!(f1.contains("public font \"JetBrains Mono\""), "{f1}");
+}
+
+#[test]
+fn mount_virt_ids_disambiguate_duplicates_and_preserve_host_prop_and_token_bindings() {
+    let theme_pc = r##"
+public token ink = #f3f2ed
+public token surface = #0c0e14
+public variant light
+token variant light {
+  ink: #14161c
+  surface: #f7f5f0
+}
+"##;
+    let density_pc = r##"
+public token gap = 16px
+public variant light
+token variant light {
+  gap: 8px
+}
+"##;
+    let art_pc = r##"
+target acme/canvas
+import "./theme.pc" as theme
+public component ArtSurface {
+  prop flow = 0.25
+  prop ink = theme.ink { role: ink }
+  variant calm
+  render Layer root {}
+}
+"##;
+    let page_pc = r##"
+target html
+import "./theme.pc" as theme
+import "./density.pc" as density
+import "./art.pc" as art
+
+public component DualStage {
+  prop flow = 0.42
+  variant focused
+  render section root {
+    style {
+      background: theme.surface
+      gap: density.gap
+    }
+    style variant theme.light {
+      color: theme.ink
+    }
+    style variant density.light {
+      padding: 4px
+    }
+    art.ArtSurface left(flow: flow, ink: theme.ink, calm: true)
+    art.ArtSurface right(flow: 0.9, ink: theme.ink, calm: false)
+  }
+}
+"##;
+    let loader = MemoryFileLoader::default()
+        .with_file("theme.pc", theme_pc)
+        .with_file("density.pc", density_pc)
+        .with_file("art.pc", art_pc)
+        .with_file("page.pc", page_pc);
+
+    let graph = PcGraph::load("page.pc", &loader).expect("load graph");
+    let out = lower_html_css(&graph).expect("lower html");
+
+    // 1. Two mounts of the same component receive distinct instance virt_ids
+    let paperclip_html::HtmlNode::Element { children, .. } = &out.components[0].root else {
+        panic!("expected root element");
+    };
+    let (left_virt, right_virt) = match (&children[0], &children[1]) {
+        (
+            paperclip_html::HtmlNode::MountedTarget {
+                virt_id: lv,
+                bindings: lb,
+                pins: lp,
+                ..
+            },
+            paperclip_html::HtmlNode::MountedTarget {
+                virt_id: rv,
+                bindings: rb,
+                pins: rp,
+                ..
+            },
+        ) => {
+            assert!(!lv.is_empty() && !rv.is_empty());
+            assert_ne!(lv, rv, "duplicate mounts must have distinct virt_ids");
+            // HostProp is never stringified into literal "flow"
+            assert_eq!(
+                lb.get("flow"),
+                Some(&paperclip_engine::BindingSource::HostProp {
+                    prop: "flow".to_string(),
+                    fallback: serde_json::json!(0.42),
+                })
+            );
+            // Token binding carries canonical token id (zero CSS var syntax)
+            assert_eq!(
+                lb.get("ink"),
+                Some(&paperclip_engine::BindingSource::Token {
+                    id: "ink".to_string(),
+                    fallback: serde_json::json!("#f3f2ed"),
+                })
+            );
+            assert_eq!(
+                rb.get("flow"),
+                Some(&paperclip_engine::BindingSource::Literal {
+                    value: serde_json::json!(0.9),
+                })
+            );
+            assert_eq!(lp.get("calm"), Some(&paperclip_engine::VariantPin::On { active: true }));
+            assert_eq!(rp.get("calm"), Some(&paperclip_engine::VariantPin::On { active: false }));
+            (lv.clone(), rv.clone())
+        }
+        other => panic!("expected two MountedTarget children, got {other:?}"),
+    };
+
+    // 2. RenderedNode IDs use distinct instance virt_ids
+    let tree = build_html_rendered_tree(&out);
+    assert_eq!(tree[0].children[0].id, left_virt);
+    assert_eq!(tree[0].children[1].id, right_virt);
+
+    // 3. Colliding document variants (`theme.light` vs `density.light`) emit distinct selectors!
+    assert!(
+        out.css.contains("[data-pc-variant~=\"theme_light\"]"),
+        "expected collision-free theme_light selector:\n{}",
+        out.css
+    );
+    assert!(
+        out.css.contains("[data-pc-variant~=\"density_light\"]"),
+        "expected collision-free density_light selector:\n{}",
+        out.css
+    );
+
+    // 4. Passing a parent local variant identifier to a child boolean variant emits a hard diagnostic
+    let bad_page = page_pc.replace("calm: true", "calm: focused");
+    let bad_loader = MemoryFileLoader::default()
+        .with_file("theme.pc", theme_pc)
+        .with_file("density.pc", density_pc)
+        .with_file("art.pc", art_pc)
+        .with_file("page.pc", &bad_page);
+    let bad_graph = PcGraph::load("page.pc", &bad_loader).expect("load bad graph");
+    let mut reg = paperclip::TargetSchemaRegistry::default();
+    reg.register(paperclip_html::html_target_schema());
+    reg.register(paperclip::TargetSchema {
+        id: "acme/canvas".to_string(),
+        label: "Acme".to_string(),
+        description: String::new(),
+        allow_unknown_elements: true,
+        supports_child_mounts: false,
+        elements: Vec::new(),
+        triggers: Vec::new(),
+    });
+    let diags = paperclip::validate_graph(&bad_graph, &reg);
+    assert!(
+        diags.iter().any(|d| d.code == "pc.invalid_variant_value" && d.severity == paperclip::DiagnosticSeverity::Error),
+        "expected pc.invalid_variant_value error for `calm: focused`, got: {diags:?}"
+    );
 }

@@ -1,11 +1,14 @@
 //! [`PaperclipTargetEngine`] implementations for Dotwork's two first-party rendering engines:
 //! `dotwork/skin` (GPU WGSL shader skins) and `dotwork/brushwork` (painterly particle books).
 
+use std::collections::BTreeMap;
+
 use paperclip::{PcGraph, TargetSchema};
 use paperclip_engine::{
-    ClockModel, ComponentPreviewPolicy, EngineCapabilities, EngineCompileOutput,
-    EngineCompositionCapabilities, EngineInteractionCapabilities, EngineModeSpec, EngineRegistry,
-    EngineSurfaceKind, PaperclipTargetEngine, RenderedNode,
+    default_mount_interface, ClockModel, ComponentPreviewPolicy, EngineCapabilities,
+    EngineCompileOutput, EngineCompositionCapabilities, EngineInteractionCapabilities,
+    EngineModeSpec, EngineRegistry, EngineSurfaceKind, MountInterface, PaperclipTargetEngine,
+    RenderedNode,
 };
 use paperclip_html::{HtmlTargetEngine, MountCodegen};
 
@@ -39,7 +42,7 @@ pub fn skin_capabilities() -> EngineCapabilities {
         ],
         interaction: Some(EngineInteractionCapabilities {
             hit_test: true,
-            drill_in: false,
+            drill_in: true,
             geometry_cadence: "static".to_string(),
             measurements: vec![],
             drop_placements: vec!["port".to_string()],
@@ -96,7 +99,7 @@ pub fn brushwork_capabilities() -> EngineCapabilities {
         ],
         interaction: Some(EngineInteractionCapabilities {
             hit_test: true,
-            drill_in: false,
+            drill_in: true,
             geometry_cadence: "per-frame".to_string(),
             measurements: vec!["distance".to_string(), "attachment".to_string()],
             drop_placements: vec!["spatial".to_string(), "attach".to_string()],
@@ -216,7 +219,30 @@ impl PaperclipTargetEngine for SkinTargetEngine {
             capabilities: self.capabilities(),
             nodes,
             payload,
+            mounted_artifacts: BTreeMap::new(),
         })
+    }
+
+    fn mount_interface(
+        &self,
+        graph: &PcGraph,
+        component: &str,
+    ) -> Result<MountInterface, String> {
+        let mut iface = default_mount_interface(graph, component)?;
+        // Skin runtime params are keyed by explicit `bind:` or leaf prop name (`flow.lines` -> `lines`).
+        for p in &mut iface.params {
+            if p.bind.is_none() {
+                if let Some(leaf) = p.name.rsplit('.').next() {
+                    if leaf != p.name {
+                        p.bind = Some(leaf.to_string());
+                    }
+                }
+            }
+        }
+        if let Ok(skin) = lower_skin(graph, None) {
+            iface.scenes = skin.scenes.into_iter().map(|s| s.id).collect();
+        }
+        Ok(iface)
     }
 }
 
@@ -296,17 +322,69 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
             capabilities: self.capabilities(),
             nodes,
             payload,
+            mounted_artifacts: BTreeMap::new(),
         })
+    }
+
+    fn mount_interface(
+        &self,
+        graph: &PcGraph,
+        component: &str,
+    ) -> Result<MountInterface, String> {
+        let mut iface = default_mount_interface(graph, component)?;
+        if let Ok(lowered) = lower_book_with_source_map(graph, None, &serde_json::Map::new()) {
+            iface.scenes = lowered
+                .book
+                .scenes
+                .iter()
+                .enumerate()
+                .map(|(i, s)| s.name.clone().unwrap_or_else(|| format!("scene-{i}")))
+                .collect();
+        }
+        Ok(iface)
     }
 }
 
-/// Dotwork React/HTML mount codegen mapping cross-target mounts to `<DotworkCanvas />`.
+/// Dotwork React/HTML mount codegen mapping cross-target mounts to `<DotworkCanvas />`
+/// (`@dotwork/player/react`) and `<dotwork-canvas>` Web Components.
 pub fn dotwork_mount_codegen() -> MountCodegen {
     MountCodegen {
         react_import: "@dotwork/player/react".to_string(),
         react_component: "DotworkCanvas".to_string(),
         html_tag: "dotwork-canvas".to_string(),
+        bundle_extension: Some(".dotwork".to_string()),
+        role_constraint_key: Some("role".to_string()),
+        per_target: BTreeMap::new(),
+        mount_interfaces: BTreeMap::new(),
     }
+}
+
+/// Build a Dotwork [`MountCodegen`] populated with every child engine's [`MountInterface`]
+/// referenced by `graph` (so `bind` keys, `role` constraints, and `scene` IDs map cleanly without
+/// leaking Dotwork semantics into `paperclip-html`).
+pub fn dotwork_mount_codegen_for_graph(graph: &PcGraph) -> MountCodegen {
+    let mut mc = dotwork_mount_codegen();
+    let reg = dotwork_engine_registry();
+    for (file, doc) in &graph.documents {
+        let target = doc.effective_target();
+        if target == "html" || target == "any" {
+            continue;
+        }
+        let sub_graph = PcGraph {
+            entry: file.clone(),
+            documents: graph.documents.clone(),
+        };
+        for comp in &doc.components {
+            if !comp.is_public {
+                continue;
+            }
+            if let Ok(iface) = reg.mount_interface(&sub_graph, &comp.name) {
+                mc.mount_interfaces
+                    .insert(format!("{file}::{}", comp.name), iface);
+            }
+        }
+    }
+    mc
 }
 
 /// Build an [`EngineRegistry`] populated with `html`, `dotwork/skin`, and `dotwork/brushwork`.

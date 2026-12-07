@@ -1,6 +1,8 @@
 // Paperclip `target html` IR & Patch types (1:1 mirror of `libs/rust/paperclip-html`).
 // Strictly scoped to `@dotwork/html-host` — NEVER leaked into `@dotwork/stage-protocol`.
 
+import type { BindingSource, VariantPin } from '@dotwork/stage-protocol';
+
 export type HtmlFrameBounds = {
   x: number;
   y: number;
@@ -62,12 +64,15 @@ export type HtmlNode =
     }
   | {
       kind: 'mountedTarget';
+      virtId?: string;
       sourceId: string;
       target: string;
       componentName: string;
       sourceFile: string;
       className: string;
       params?: Record<string, unknown>;
+      bindings?: Record<string, BindingSource>;
+      pins?: Record<string, VariantPin>;
       variants?: Record<string, boolean>;
     };
 
@@ -125,8 +130,11 @@ export type HtmlPatch =
   | { op: 'replaceNode'; frame: number; path: number[]; node: HtmlNode }
   | {
       op: 'updateMount';
+      virtId?: string;
       frame: number;
       path: number[];
       params: Record<string, unknown>;
+      bindings?: Record<string, BindingSource>;
+      pins?: Record<string, VariantPin>;
       variants: Record<string, boolean>;
     };

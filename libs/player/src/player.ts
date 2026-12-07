@@ -40,6 +40,8 @@ export interface PlayerOptions {
   pauseWhenOffscreen?: boolean;
   /** Optional debug/inspector hook: stop after rendering the named pass. */
   stopAtPass?: string | null;
+  /** Opt into alpha-transparent canvas compositing (for layering over CSS or another engine). */
+  transparent?: boolean;
 }
 
 export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape> {
@@ -70,6 +72,8 @@ export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape
   setCalm(calm: CalmSetting): void;
   setFit(fit: Fit): void;
   setStopAtPass(passId: string | null): void;
+  /** Re-sample CSS custom-property theme roles from computed styles (for container/variant changes). */
+  refreshTheme(): void;
   requestFrame(): void;
   resize(): void;
   getSnapshot(): PlayerSnapshot;
@@ -296,6 +300,7 @@ class PlayerImpl {
       loaded,
       iface,
       readerWasm: this.opts.readerWasm as never,
+      transparent: this.opts.transparent,
       signal: this.ac.signal,
       emit: (ev) => this.onEngineEvent(ev),
       assetUrl,
@@ -390,14 +395,30 @@ class PlayerImpl {
     this.pushControl({ kind: 'role', role, color: resolveCssColor(color, this.element) });
   }
 
+  refreshTheme() {
+    this.refreshCssVarRoles();
+  }
+
   private ensureThemeObserver() {
     if (this.themeMo || typeof document === 'undefined' || !document.documentElement) return;
     if (typeof MutationObserver !== 'undefined') {
+      const attrs = ['class', 'style', 'data-theme', 'data-color-scheme', 'data-pc-variant'];
       this.themeMo = new MutationObserver(this.onThemeChange);
-      this.themeMo.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
-      });
+      this.themeMo.observe(document.documentElement, { attributes: true, attributeFilter: attrs });
+      // Also observe enclosing ancestors & ShadowRoot host so container-scoped `data-pc-variant`
+      // switches (e.g. Paperclip Shadow DOM or Mothership panels) trigger instant theme refreshes.
+      let cur: Node | null = this.element.parentNode;
+      while (cur) {
+        if (cur instanceof Element && cur !== document.documentElement) {
+          this.themeMo.observe(cur, { attributes: true, attributeFilter: attrs });
+        }
+        if (typeof ShadowRoot !== 'undefined' && cur instanceof ShadowRoot && cur.host) {
+          this.themeMo.observe(cur.host, { attributes: true, attributeFilter: attrs });
+          cur = cur.host.parentNode;
+        } else {
+          cur = cur.parentNode;
+        }
+      }
     }
     if (typeof matchMedia === 'function') {
       this.colorSchemeMq = matchMedia('(prefers-color-scheme: dark)');

@@ -87,6 +87,7 @@ pub fn lower_generic_json(graph: &PcGraph) -> Result<EngineCompileOutput, String
             "frames": frames_json,
             "interface": iface,
         }),
+        mounted_artifacts: std::collections::BTreeMap::new(),
     })
 }
 

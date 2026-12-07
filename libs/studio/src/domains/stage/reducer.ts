@@ -679,6 +679,12 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.pcDiagnostics = event.diagnostics;
       return;
     }
+    case 'stage/mountedArtifactsSynced': {
+      st.mountedArtifacts = event.merge
+        ? { ...st.mountedArtifacts, ...event.artifacts }
+        : { ...event.artifacts };
+      return;
+    }
     case 'ui/docVariantToggled': {
       const name = event.name.trim();
       if (!name) return;

@@ -23,8 +23,8 @@ pub use book::{
     lower_book_with_source_map, LoweredBook,
 };
 pub use engine::{
-    brushwork_capabilities, dotwork_engine_registry, dotwork_mount_codegen, skin_capabilities,
-    BrushworkTargetEngine, SkinTargetEngine,
+    brushwork_capabilities, dotwork_engine_registry, dotwork_mount_codegen,
+    dotwork_mount_codegen_for_graph, skin_capabilities, BrushworkTargetEngine, SkinTargetEngine,
 };
 pub use schema::{brushwork_target_schema, dotwork_schema_registry, skin_target_schema};
 pub use skin::{

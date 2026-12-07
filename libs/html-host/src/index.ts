@@ -16,6 +16,18 @@ export {
   type LiveChildMount,
 } from './patcher.ts';
 export {
+  HtmlMountManager,
+  normalizeCssColorPreservingAlpha,
+  type MountSpec,
+} from './mountManager.ts';
+export {
+  computeElementMatrixToRoot,
+  transformOverlayShape,
+  transformPoint2D,
+  invertPoint2D,
+  type Affine2D,
+} from './interaction.ts';
+export {
   createHtmlPreviewProvider,
   renderHtmlComponentPreviewSvg,
   type HtmlPreviewProviderOptions,

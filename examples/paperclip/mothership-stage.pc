@@ -1,0 +1,100 @@
+target html
+
+import "./mothership-theme.pc" as theme
+import "./currents.pc" as currents
+import "./mothership-bg.pc" as aura
+
+/**
+ * Canonical 3-engine mixed composition showcase:
+ * - Bottom layer: WGSL `dotwork/skin` atmosphere (`currents.Currents`)
+ * - Middle layer: transparent `dotwork/brushwork` painterly aura (`aura.MothershipAura`)
+ * - Top layer: HTML glass HUD with `backdrop-filter` and `mix-blend-mode`
+ * All three engines share `mothership-theme.pc` tokens and global `light` / `ember` variants!
+ * @frame(x: 40, y: 40, width: 960, height: 600)
+ */
+public component MothershipStage {
+  prop title = "Mothership"
+  prop subtitle = "Mixed-engine live composition"
+  prop density = 1.35
+
+  variant compact
+
+  render section stage {
+    style {
+      position: relative
+      width: 960px
+      height: 600px
+      border-radius: 24px
+      overflow: hidden
+      background: var(theme.bg)
+      color: var(theme.ink)
+      font-family: Inter, -apple-system, sans-serif
+    }
+
+    // Layer 1: GPU WGSL Skin atmosphere
+    div skinLayer {
+      style {
+        position: absolute
+        inset: 0
+        z-index: 1
+      }
+      currents.Currents atmosphere(
+        flow.lines: 120,
+        ink.lines: var(theme.accent),
+        cyanWake: true
+      )
+    }
+
+    // Layer 2: Transparent Brushwork painterly layer with live theme roles
+    div auraLayer {
+      style {
+        position: absolute
+        inset: 0
+        z-index: 2
+        mix-blend-mode: screen
+      }
+      aura.MothershipAura brushwork(
+        ink: var(theme.accent),
+        glow: var(theme.glow),
+        density: density
+      )
+    }
+
+    // Layer 3: HTML frosted glass HUD composited cleanly above both GPU canvases
+    div glassHud {
+      style {
+        position: relative
+        z-index: 3
+        margin: 32px
+        padding: 24px 28px
+        max-width: 420px
+        border-radius: 18px
+        background: var(theme.surface)
+        border: 1px solid var(theme.border)
+        backdrop-filter: blur(20px) saturate(140%)
+        display: flex
+        flex-direction: column
+        gap: 8px
+      }
+      style variant compact {
+        padding: 16px 20px
+        max-width: 320px
+      }
+
+      text title as heading {
+        style {
+          font-size: 28px
+          font-weight: 600
+          letter-spacing: -0.02em
+          color: var(theme.ink)
+        }
+      }
+      text subtitle as kicker {
+        style {
+          font-size: 14px
+          color: var(theme.accent)
+        }
+      }
+    }
+  }
+}

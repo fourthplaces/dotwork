@@ -181,6 +181,7 @@ export class WebGpuRenderer {
   private readonly targets = new Map<number, PassTarget>();
   private readonly media = new Map<string, MediaSlot>();
   private configured = false;
+  private transparent = false;
 
   private constructor(
     gpu: SharedGpu,
@@ -208,6 +209,7 @@ export class WebGpuRenderer {
     plan: ArtworkFramePlan,
     canvas: HTMLCanvasElement,
     gpu?: SharedGpu | null,
+    opts?: { transparent?: boolean },
   ): Promise<WebGpuRenderer | null> {
     const shared = gpu ?? (await acquireWebGPU());
     if (!shared || plan.passes.length === 0) return null;
@@ -296,7 +298,9 @@ export class WebGpuRenderer {
         }),
       );
 
-      return new WebGpuRenderer(shared, canvas, context, arenaBuf, arenaBytes, compiled);
+      const renderer = new WebGpuRenderer(shared, canvas, context, arenaBuf, arenaBytes, compiled);
+      renderer.transparent = Boolean(opts?.transparent);
+      return renderer;
     } catch {
       return null;
     }
@@ -333,7 +337,7 @@ export class WebGpuRenderer {
       this.context.configure({
         device: this.gpu.device,
         format: this.gpu.format,
-        alphaMode: 'opaque',
+        alphaMode: this.transparent ? 'premultiplied' : 'opaque',
       });
       this.configured = true;
     }

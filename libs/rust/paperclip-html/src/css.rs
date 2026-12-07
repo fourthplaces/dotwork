@@ -23,6 +23,7 @@ use paperclip::config::FontConfig;
 use paperclip::expand::{make_virt_id, SlotState, MAX_EXPANSION_DEPTH};
 use paperclip::semantic::PcGraph;
 use paperclip::serialize::{format_expr, format_number};
+use paperclip_engine::{BindingSource, MountInterface, VariantPin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -153,13 +154,25 @@ pub enum HtmlNode {
     },
     /// Cross-target mount of another target renderer component directly inside an HTML/React tree.
     MountedTarget {
+        /// Per-instance virtual identity (`make_virt_id`), unique even when the same component
+        /// is mounted multiple times on a single page or inside repeated instances.
+        #[serde(default)]
+        virt_id: String,
         source_id: String,
         target: String,
         component_name: String,
         source_file: String,
         class_name: String,
+        /// Resolved base value snapshot (keyed by canonical `.pc` prop name).
         #[serde(default)]
         params: Map<String, Value>,
+        /// Authoritative engine-neutral argument bindings (`Literal | Token | HostProp`).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        bindings: BTreeMap<String, BindingSource>,
+        /// Authoritative pinned variant states (`On | State`).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pins: BTreeMap<String, VariantPin>,
+        /// Backwards-compatible boolean variant flag snapshot.
         #[serde(default)]
         variants: BTreeMap<String, bool>,
     },
@@ -1165,56 +1178,167 @@ impl<'a> CssLowerCtx<'a> {
 
             // Cross-target mount (any non-html target component mounted inside `html`)
             if target_kind != "html" && target_kind != "any" {
+                let virt_id = make_virt_id(&el.id, &self.instance_stack);
                 let mount_class = scoped_class(&owner_comp.name, &target_comp.name, &el.id);
                 for st in &el.styles {
                     self.emit_style_rule(file, owner_comp, root_class, &mount_class, None, st);
                 }
-                let variant_names: BTreeSet<String> = target_comp
-                    .variants
-                    .iter()
-                    .flat_map(|v| match &v.kind {
-                        VariantKind::Boolean { name, .. } => vec![name.clone()],
-                        VariantKind::Exclusive { states, .. } => states.clone(),
-                    })
-                    .collect();
+                let mut bool_variants: BTreeSet<String> = BTreeSet::new();
+                let mut exclusive_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                let mut exclusive_states: BTreeSet<String> = BTreeSet::new();
+                for v in &target_comp.variants {
+                    match &v.kind {
+                        VariantKind::Boolean { name, .. } => {
+                            bool_variants.insert(name.clone());
+                        }
+                        VariantKind::Exclusive { group, states, .. } => {
+                            exclusive_groups.insert(group.clone(), states.clone());
+                            for st in states {
+                                exclusive_states.insert(st.clone());
+                            }
+                        }
+                    }
+                }
 
-                // Build bind-name map so `flow.lines` lowers to canonical `lines` if `bind` is declared
-                let mut bind_map: BTreeMap<String, String> = BTreeMap::new();
-                for (ns, p) in target_comp.all_props() {
-                    let canonical = p
-                        .constraint("bind")
-                        .and_then(Expr::as_str_like)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| p.name.clone());
-                    bind_map.insert(p.name.clone(), canonical.clone());
+                // Enclosing HTML component props (so `flow: flow` lowers as `BindingSource::HostProp`
+                // instead of being stringified into the literal `"flow"`).
+                let mut owner_prop_defaults: BTreeMap<String, Value> = BTreeMap::new();
+                for (ns, p) in owner_comp.all_props() {
+                    let fallback = p
+                        .default
+                        .as_ref()
+                        .map(|d| expr_to_json_value(&self.graph.resolve_expr(file, d)))
+                        .unwrap_or(Value::Null);
+                    owner_prop_defaults.insert(p.name.clone(), fallback.clone());
                     if let Some(ns_name) = ns {
-                        bind_map.insert(format!("{ns_name}.{}", p.name), canonical);
+                        owner_prop_defaults.insert(format!("{ns_name}.{}", p.name), fallback);
                     }
                 }
 
                 let mut params = Map::new();
+                let mut bindings = BTreeMap::new();
+                let mut pins = BTreeMap::new();
                 let mut variants = BTreeMap::new();
                 for (k, v) in &el.args {
                     let resolved = self.graph.resolve_expr(file, v);
-                    if variant_names.contains(k) {
+                    if bool_variants.contains(k) || exclusive_states.contains(k) {
+                        // Strict boolean literal pin only — never coerce a non-bool expr to `true`!
                         if let Expr::Bool(b) = resolved {
+                            pins.insert(k.clone(), VariantPin::On { active: b });
                             variants.insert(k.clone(), b);
-                        } else {
-                            variants.insert(k.clone(), true);
+                        }
+                    } else if let Some(allowed_states) = exclusive_groups.get(k) {
+                        if let Some(state_str) = resolved.as_str_like() {
+                            if allowed_states.iter().any(|s| s == state_str) {
+                                pins.insert(
+                                    k.clone(),
+                                    VariantPin::State {
+                                        state: state_str.to_string(),
+                                    },
+                                );
+                                variants.insert(state_str.to_string(), true);
+                            }
                         }
                     } else {
-                        let key = bind_map.get(k).cloned().unwrap_or_else(|| k.clone());
-                        params.insert(key, expr_to_json_value(&resolved));
+                        // 1. Host component prop binding? (Bare single ident parses as Keyword or Reference)
+                        let host_prop_ref = match v {
+                            Expr::Keyword(name) => {
+                                let rp = RefPath {
+                                    segments: vec![name.clone()],
+                                };
+                                if owner_prop_defaults.contains_key(name)
+                                    && self.graph.resolve_token_canonical(file, &rp).is_none()
+                                {
+                                    Some(name.clone())
+                                } else {
+                                    None
+                                }
+                            }
+                            Expr::Reference(rp) if rp.segments.len() == 1 => {
+                                let name = &rp.segments[0];
+                                if owner_prop_defaults.contains_key(name)
+                                    && self.graph.resolve_token_canonical(file, rp).is_none()
+                                {
+                                    Some(name.clone())
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(prop_name) = host_prop_ref {
+                            let fallback = if let Some(override_str) = prop_bindings.get(&prop_name) {
+                                if let Some(typed_def) = owner_prop_defaults.get(&prop_name) {
+                                    // Preserve typed JSON value when prop_bindings just carries the default string
+                                    let def_str = match typed_def {
+                                        Value::String(s) => s.clone(),
+                                        other => other.to_string(),
+                                    };
+                                    if override_str == &def_str {
+                                        typed_def.clone()
+                                    } else {
+                                        serde_json::from_str::<Value>(override_str)
+                                            .unwrap_or_else(|_| Value::String(override_str.clone()))
+                                    }
+                                } else {
+                                    serde_json::from_str::<Value>(override_str)
+                                        .unwrap_or_else(|_| Value::String(override_str.clone()))
+                                }
+                            } else {
+                                owner_prop_defaults
+                                    .get(&prop_name)
+                                    .cloned()
+                                    .unwrap_or(Value::Null)
+                            };
+                            params.insert(k.clone(), fallback.clone());
+                            bindings.insert(
+                                k.clone(),
+                                BindingSource::HostProp {
+                                    prop: prop_name,
+                                    fallback,
+                                },
+                            );
+                            continue;
+                        }
+
+                        // 2. Shared canonical token reference (`var(theme.ink)` or `theme.ink`)?
+                        let token_ref = match v {
+                            Expr::Var(rp) | Expr::Reference(rp) => {
+                                self.graph.resolve_token_canonical(file, rp).map(|(_, id, _)| id)
+                            }
+                            _ => None,
+                        };
+                        let resolved_val = expr_to_json_value(&resolved);
+                        params.insert(k.clone(), resolved_val.clone());
+                        if let Some(canonical_id) = token_ref {
+                            bindings.insert(
+                                k.clone(),
+                                BindingSource::Token {
+                                    id: canonical_id,
+                                    fallback: resolved_val,
+                                },
+                            );
+                        } else {
+                            bindings.insert(
+                                k.clone(),
+                                BindingSource::Literal {
+                                    value: resolved_val,
+                                },
+                            );
+                        }
                     }
                 }
 
                 return HtmlNode::MountedTarget {
+                    virt_id,
                     source_id: el.id.clone(),
                     target: target_kind.to_string(),
                     component_name: target_comp.name.clone(),
                     source_file: target_file,
                     class_name: mount_class,
                     params,
+                    bindings,
+                    pins,
                     variants,
                 };
             }
@@ -2280,10 +2404,10 @@ impl<'a> CssLowerCtx<'a> {
     }
 
     fn expand_doc_variant_for_tokens(&self, file: &str, vpath: &RefPath) -> Vec<CssTriggerBranch> {
-        let resolved = self.graph.resolve_doc_variant(file, vpath);
+        let resolved = self.graph.resolve_doc_variant_canonical(file, vpath);
         let canonical_name = resolved
             .as_ref()
-            .map(|(_, dv)| dv.name.as_str())
+            .map(|(_, cid, _)| cid.as_str())
             .unwrap_or_else(|| vpath.segments.last().map(String::as_str).unwrap_or("mode"));
         let attr = format!("[data-pc-variant~=\"{}\"]", sanitize_ident(canonical_name));
         let mut out = vec![CssTriggerBranch {
@@ -2291,7 +2415,7 @@ impl<'a> CssLowerCtx<'a> {
             always_on: false,
             ..CssTriggerBranch::default()
         }];
-        if let Some((owner_file, dv)) = resolved {
+        if let Some((owner_file, _, dv)) = resolved {
             let mut visited = BTreeSet::new();
             for combo in &dv.triggers {
                 out.extend(self.expand_trigger_combo(&owner_file, combo, &mut visited));
@@ -2303,7 +2427,7 @@ impl<'a> CssLowerCtx<'a> {
     /// Expand one variant name into all its CSS DNF activation branches:
     /// - For component-local variants: `.v-<name>` + its local `trigger { ... }` branches.
     /// - For document-level / imported global variants (e.g. `theme.light`, `web.mobile`):
-    ///   `:host([data-pc-variant~="<name>"]) &` + `[data-pc-variant~="<name>"] &` + any triggers!
+    ///   `:host([data-pc-variant~="<canonical_id>"]) &` + `[data-pc-variant~="<canonical_id>"] &` + any triggers!
     fn expand_variant_to_css_branches(
         &self,
         file: &str,
@@ -2319,8 +2443,10 @@ impl<'a> CssLowerCtx<'a> {
             let vpath = RefPath {
                 segments: vname.split('.').map(str::to_string).collect(),
             };
-            if let Some((owner_file, dv)) = self.graph.resolve_doc_variant(file, &vpath) {
-                let clean = sanitize_ident(&dv.name);
+            if let Some((owner_file, canonical_id, dv)) =
+                self.graph.resolve_doc_variant_canonical(file, &vpath)
+            {
+                let clean = sanitize_ident(&canonical_id);
                 let mut out = vec![
                     CssTriggerBranch {
                         ancestors: vec![format!(":host([data-pc-variant~=\"{clean}\"]) &")],
@@ -3044,24 +3170,28 @@ fn render_css(rules: &[CssRule], keyframes: &[String]) -> String {
     out.trim_end().to_string() + "\n"
 }
 
-fn has_mounted_target(node: &HtmlNode) -> bool {
-    match node {
-        HtmlNode::MountedTarget { .. } => true,
-        HtmlNode::Element { children, .. } => children.iter().any(has_mounted_target),
-        HtmlNode::SlotStart { .. } | HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } => false,
-    }
-}
-
 /// Configurable mount element codegen for cross-target components embedded inside HTML/React.
 ///
 /// Defaults to renderer-neutral `<PaperclipMount />` (`@paperclip/mount`) and `<paperclip-mount>`
-/// so `paperclip-html` has zero host-framework coupling. Host adapters (such as `dotwork-paperclip`)
-/// supply their own runtime component/tag via [`emit_react_tsx_with`] / [`emit_html_preview_with`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// so `paperclip-html` has zero host-framework coupling. Host adapters supply their own runtime
+/// component/tag, optional bundle asset extension, per-target overrides, and child-owned
+/// [`MountInterface`] metadata via [`emit_react_tsx_with`] / [`emit_html_preview_with`].
+#[derive(Debug, Clone, PartialEq)]
 pub struct MountCodegen {
     pub react_import: String,
     pub react_component: String,
     pub html_tag: String,
+    /// Optional compiled asset extension (e.g. `".bundle"`) — when set, emits `src={new URL(...)}`
+    /// in React and `src="./<stem><ext>"` in HTML preview.
+    pub bundle_extension: Option<String>,
+    /// Optional `PropDecl.constraints` key whose presence routes a binding into a `roles` map
+    /// (resolved as CSS `var(--<canonical>)` for `BindingSource::Token`).
+    pub role_constraint_key: Option<String>,
+    /// Optional per-target overrides so one HTML file can mix multiple foreign runtimes/widgets.
+    pub per_target: BTreeMap<String, MountCodegen>,
+    /// Child-owned [`MountInterface`] table keyed by `"<source_file>::<component_name>"`
+    /// (provides `bind` key remapping, role tags, and scene names without leaking into HTML).
+    pub mount_interfaces: BTreeMap<String, MountInterface>,
 }
 
 impl Default for MountCodegen {
@@ -3070,12 +3200,27 @@ impl Default for MountCodegen {
             react_import: "@paperclip/mount".to_string(),
             react_component: "PaperclipMount".to_string(),
             html_tag: "paperclip-mount".to_string(),
+            bundle_extension: None,
+            role_constraint_key: None,
+            per_target: BTreeMap::new(),
+            mount_interfaces: BTreeMap::new(),
         }
     }
 }
 
+impl MountCodegen {
+    pub fn resolve_for_target(&self, target: &str) -> &MountCodegen {
+        self.per_target.get(target).unwrap_or(self)
+    }
+
+    pub fn interface_for(&self, source_file: &str, component_name: &str) -> Option<&MountInterface> {
+        let key = format!("{source_file}::{component_name}");
+        self.mount_interfaces.get(&key)
+    }
+}
+
 /// Codegen options for React/TSX output.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReactCodegenOptions {
     pub mount: MountCodegen,
     /// When `false` (default, matching original Paperclip), children inside `slot name { ... }`
@@ -3313,6 +3458,89 @@ fn prune_shadowed_named_nodes(comp: &LoweredComponent, meta: &mut ComponentReact
     meta.named_nodes.retain(|name, _| !reserved.contains(name));
 }
 
+fn collect_mounted_targets_rec(node: &HtmlNode, out: &mut Vec<(String, String, String)>) {
+    match node {
+        HtmlNode::MountedTarget {
+            target,
+            source_file,
+            component_name,
+            ..
+        } => out.push((target.clone(), source_file.clone(), component_name.clone())),
+        HtmlNode::Element { children, .. } => {
+            for ch in children {
+                collect_mounted_targets_rec(ch, out);
+            }
+        }
+        HtmlNode::SlotStart { .. } | HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } => {}
+    }
+}
+
+fn mount_bundle_stem(source_file: &str, component_name: &str) -> String {
+    let raw = std::path::Path::new(source_file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(component_name);
+    let stem: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = stem.trim_matches(|c| c == '.' || c == '-');
+    if trimmed.is_empty() {
+        "mount".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn mount_src_ident(source_file: &str, component_name: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in format!("{source_file}::{component_name}").as_bytes() {
+        h ^= u32::from(*b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("_mount_src_{h:08x}")
+}
+
+fn format_binding_jsx_value(binding: &BindingSource, as_css_var: bool) -> String {
+    match binding {
+        BindingSource::Literal { value } => {
+            serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
+        }
+        BindingSource::Token { id, fallback } => {
+            if as_css_var {
+                let css_var = format!("--{}", sanitize_css_var(id));
+                let expr = format!("var({css_var})");
+                serde_json::to_string(&expr).unwrap_or_else(|_| "\"\"".to_string())
+            } else {
+                serde_json::to_string(fallback).unwrap_or_else(|_| "null".to_string())
+            }
+        }
+        BindingSource::HostProp { prop, fallback } => {
+            let fb = serde_json::to_string(fallback).unwrap_or_else(|_| "undefined".to_string());
+            format!("props.{prop} ?? {fb}")
+        }
+    }
+}
+
+fn format_jsx_obj(entries: &[(String, String)]) -> String {
+    let inner = entries
+        .iter()
+        .map(|(k, v)| {
+            let key = serde_json::to_string(k).unwrap_or_else(|_| format!("\"{k}\""));
+            format!("{key}: {v}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{{ {inner} }}")
+}
+
 /// Full self-hosting React/TSX codegen supporting `Base<Comp>Props`, named-element & composed-component
 /// prop threading, polymorphic `as`, `$$scopeClassName`, named slots, prop-bound dynamic attributes,
 /// dynamic `--pc-*` CSS vars, and inversion-of-control `script(target: "react")` controller HOCs.
@@ -3323,11 +3551,34 @@ pub fn emit_react_tsx_with_options(
 ) -> String {
     let mut out = String::new();
     out.push_str("import React from \"react\";\n");
-    if output.components.iter().any(|c| has_mounted_target(&c.root)) {
-        out.push_str(&format!(
-            "import {{ {} }} from \"{}\";\n",
-            opts.mount.react_component, opts.mount.react_import
-        ));
+    let mut mounted_refs = Vec::new();
+    for comp in &output.components {
+        collect_mounted_targets_rec(&comp.root, &mut mounted_refs);
+    }
+    let mut emitted_mount_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (target, _, _) in &mounted_refs {
+        let mc = opts.mount.resolve_for_target(target);
+        emitted_mount_imports
+            .entry(mc.react_import.clone())
+            .or_default()
+            .insert(mc.react_component.clone());
+    }
+    for (imp_path, names) in &emitted_mount_imports {
+        let joined = names.iter().cloned().collect::<Vec<_>>().join(", ");
+        out.push_str(&format!("import {{ {joined} }} from \"{imp_path}\";\n"));
+    }
+    let mut emitted_bundle_srcs = BTreeSet::new();
+    for (target, source_file, component_name) in &mounted_refs {
+        let mc = opts.mount.resolve_for_target(target);
+        if let Some(ref ext) = mc.bundle_extension {
+            let ident = mount_src_ident(source_file, component_name);
+            if emitted_bundle_srcs.insert(ident.clone()) {
+                let stem = mount_bundle_stem(source_file, component_name);
+                out.push_str(&format!(
+                    "const {ident} = new URL(\"./{stem}{ext}\", import.meta.url).href;\n"
+                ));
+            }
+        }
     }
 
     // Deduplicated React controller script imports
@@ -3679,18 +3930,100 @@ fn write_jsx_node(
         HtmlNode::MountedTarget {
             target,
             component_name,
+            source_file,
             class_name,
             params,
+            bindings,
+            pins,
             variants,
             ..
         } => {
-            let params_json = serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string());
-            let variants_json =
-                serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string());
-            out.push_str(&format!(
-                "{pad}<{} className=\"{class_name}\" target=\"{target}\" design=\"{component_name}\" params={{{params_json}}} variants={{{variants_json}}} />\n",
-                opts.mount.react_component
-            ));
+            let mc = opts.mount.resolve_for_target(target);
+            let iface = opts
+                .mount
+                .interface_for(source_file, component_name)
+                .or_else(|| mc.interface_for(source_file, component_name));
+            let role_key = mc
+                .role_constraint_key
+                .as_deref()
+                .or(opts.mount.role_constraint_key.as_deref());
+
+            let mut param_entries: Vec<(String, String)> = Vec::new();
+            let mut role_entries: Vec<(String, String)> = Vec::new();
+            if !bindings.is_empty() {
+                for (raw_key, binding) in bindings {
+                    let spec = iface.and_then(|mi| {
+                        mi.params.iter().find(|p| {
+                            p.name == *raw_key
+                                || p.name.rsplit('.').next() == Some(raw_key.as_str())
+                        })
+                    });
+                    let maybe_role = role_key.and_then(|rk| {
+                        spec.and_then(|s| s.constraints.get(rk))
+                            .and_then(Value::as_str)
+                    });
+                    if let Some(role_name) = maybe_role {
+                        role_entries.push((
+                            role_name.to_string(),
+                            format_binding_jsx_value(binding, true),
+                        ));
+                    } else {
+                        let bound_key = spec
+                            .and_then(|s| s.bind.clone())
+                            .unwrap_or_else(|| raw_key.clone());
+                        param_entries.push((bound_key, format_binding_jsx_value(binding, false)));
+                    }
+                }
+            } else {
+                for (k, v) in params {
+                    param_entries.push((
+                        k.clone(),
+                        serde_json::to_string(v).unwrap_or_else(|_| "null".to_string()),
+                    ));
+                }
+            }
+
+            if mc.bundle_extension.is_some() {
+                let src_ident = mount_src_ident(source_file, component_name);
+                let mut attrs = vec![
+                    format!("className=\"{class_name}\""),
+                    format!("src={{{src_ident}}}"),
+                ];
+                if !param_entries.is_empty() {
+                    attrs.push(format!("params={{{}}}", format_jsx_obj(&param_entries)));
+                }
+                if !role_entries.is_empty() {
+                    attrs.push(format!("roles={{{}}}", format_jsx_obj(&role_entries)));
+                }
+                // If an active pinned variant matches a declared scene in MountInterface, emit `scene`
+                let pinned_scene = iface.and_then(|mi| {
+                    pins.iter().find_map(|(k, pin)| match pin {
+                        VariantPin::On { active: true } if mi.scenes.iter().any(|s| s == k) => {
+                            Some(k.as_str())
+                        }
+                        VariantPin::State { state } if mi.scenes.iter().any(|s| s == state) => {
+                            Some(state.as_str())
+                        }
+                        _ => None,
+                    })
+                });
+                if let Some(scene_id) = pinned_scene {
+                    attrs.push(format!("scene=\"{scene_id}\""));
+                }
+                out.push_str(&format!("{pad}<{} {} />\n", mc.react_component, attrs.join(" ")));
+            } else {
+                let params_expr = if param_entries.is_empty() {
+                    "{}".to_string()
+                } else {
+                    format_jsx_obj(&param_entries)
+                };
+                let variants_json =
+                    serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string());
+                out.push_str(&format!(
+                    "{pad}<{} className=\"{class_name}\" target=\"{target}\" design=\"{component_name}\" params={{{params_expr}}} variants={{{variants_json}}} />\n",
+                    mc.react_component
+                ));
+            }
         }
     }
 }
@@ -3857,16 +4190,68 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: 
         HtmlNode::MountedTarget {
             target,
             component_name,
+            source_file,
             class_name,
             params,
+            bindings,
+            variants,
             ..
         } => {
-            let params_attr =
-                escape_html(&serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string()));
-            out.push_str(&format!(
-                "<{} class=\"{class_name}\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\"></{}>{nl}",
-                mount.html_tag, mount.html_tag
-            ));
+            let mc = mount.resolve_for_target(target);
+            let iface = mount
+                .interface_for(source_file, component_name)
+                .or_else(|| mc.interface_for(source_file, component_name));
+            let role_key = mc
+                .role_constraint_key
+                .as_deref()
+                .or(mount.role_constraint_key.as_deref());
+
+            if let Some(ref ext) = mc.bundle_extension {
+                let stem = mount_bundle_stem(source_file, component_name);
+                let mut role_pairs = Vec::new();
+                for (raw_key, binding) in bindings {
+                    let spec = iface.and_then(|mi| {
+                        mi.params.iter().find(|p| {
+                            p.name == *raw_key
+                                || p.name.rsplit('.').next() == Some(raw_key.as_str())
+                        })
+                    });
+                    if let Some(role_name) = role_key.and_then(|rk| {
+                        spec.and_then(|s| s.constraints.get(rk))
+                            .and_then(Value::as_str)
+                    }) {
+                        let val_str = match binding {
+                            BindingSource::Token { id, .. } => {
+                                format!("var(--{})", sanitize_css_var(id))
+                            }
+                            BindingSource::Literal { value }
+                            | BindingSource::HostProp { fallback: value, .. } => {
+                                value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string())
+                            }
+                        };
+                        role_pairs.push(format!("{role_name}:{val_str}"));
+                    }
+                }
+                let roles_attr = if role_pairs.is_empty() {
+                    String::new()
+                } else {
+                    format!(" roles=\"{}\"", escape_html(&role_pairs.join(";")))
+                };
+                out.push_str(&format!(
+                    "<{} class=\"{class_name}\" src=\"./{stem}{ext}\"{roles_attr}></{}>{nl}",
+                    mc.html_tag, mc.html_tag
+                ));
+            } else {
+                let params_attr =
+                    escape_html(&serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string()));
+                let variants_attr = escape_html(
+                    &serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string()),
+                );
+                out.push_str(&format!(
+                    "<{} class=\"{class_name}\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\" data-variants=\"{variants_attr}\"></{}>{nl}",
+                    mc.html_tag, mc.html_tag
+                ));
+            }
         }
     }
 }

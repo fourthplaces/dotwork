@@ -705,3 +705,53 @@ fn mcp_bridges_to_remote_http_server_and_merges_local_tools() {
     assert!(status.success());
     server_handle.join().unwrap();
 }
+
+#[test]
+fn compile_brushwork_pc_and_export_mixed_html_react() {
+    let work = scratch("phase1-pc-compile-react");
+
+    // 1. `dotwork compile examples/paperclip/voyage.pc --out ...` produces a brushwork `.dotwork` bundle.
+    let voyage_pc = repo_root().join("examples/paperclip/voyage.pc");
+    let voyage_out = work.join("voyage.dotwork");
+    let (code, res, stderr) = run_json(
+        &[
+            "compile",
+            voyage_pc.to_str().unwrap(),
+            "--out",
+            voyage_out.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
+    assert_eq!(res["ok"], json!(true));
+    assert!(voyage_out.is_file(), "expected {}", voyage_out.display());
+    let voyage_bundle: Value =
+        serde_json::from_slice(&std::fs::read(&voyage_out).unwrap()).expect("valid json bundle");
+    assert_eq!(voyage_bundle["runtimeClass"], json!("brushwork"));
+
+    // 2. `dotwork export examples/paperclip/card.pc --target react --to ...` emits TSX, CSS,
+    //    and sibling `.dotwork` + `.dotwork.d.ts` bundles for mounted children.
+    let card_pc = repo_root().join("examples/paperclip/card.pc");
+    let react_out = work.join("card-react");
+    let (code2, res2, stderr2) = run_json(
+        &[
+            "export",
+            card_pc.to_str().unwrap(),
+            "--target",
+            "react",
+            "--to",
+            react_out.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(code2, 0, "stderr: {stderr2}\nres: {res2}");
+    assert_eq!(res2["ok"], json!(true));
+    assert_eq!(res2["target"], json!("react"));
+    assert!(react_out.join("card.tsx").is_file());
+    assert!(react_out.join("card.css").is_file());
+    assert!(react_out.join("currents.dotwork").is_file());
+    assert!(react_out.join("currents.dotwork.d.ts").is_file());
+    let tsx = std::fs::read_to_string(react_out.join("card.tsx")).unwrap();
+    assert!(tsx.contains("DotworkCanvas"));
+    assert!(tsx.contains("currents.dotwork"));
+}

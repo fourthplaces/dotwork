@@ -1,0 +1,31 @@
+target any
+
+// Shared cross-engine design tokens & document-level global theme variants.
+// Imported by `mothership-stage.pc` (HTML), `mothership-bg.pc` (Brushwork), and WGSL skins.
+public variant light
+public variant ember
+
+public token bg #080b12
+public token surface rgba(16, 22, 36, 0.56)
+public token border rgba(148, 189, 255, 0.18)
+public token ink #f3f7ff
+public token accent #22d3ee
+public token glow #818cf8
+
+token variant light {
+  bg: #f4f7fb
+  surface: rgba(255, 255, 255, 0.72)
+  border: rgba(15, 23, 42, 0.14)
+  ink: #0f172a
+  accent: #0284c7
+  glow: #6366f1
+}
+
+token variant ember {
+  bg: #120908
+  surface: rgba(34, 15, 12, 0.58)
+  border: rgba(251, 146, 60, 0.24)
+  ink: #fff7ed
+  accent: #fb923c
+  glow: #f43f5e
+}

@@ -575,12 +575,26 @@ impl DotworkBundle {
         out
     }
 
+    fn is_book_bundle(&self) -> bool {
+        self.runtime_class == RuntimeClass::Brushwork
+            && self.skin.document.nodes.is_empty()
+            && self
+                .skin
+                .unknown
+                .get("book")
+                .and_then(Value::as_object)
+                .is_some()
+    }
+
     fn node_ids(&self) -> BTreeSet<&str> {
         self.skin.document.nodes.iter().map(|node| node.id.as_str()).collect()
     }
 
     /// `None` when the node exists and its module has that param; otherwise why not.
     fn target_problem(&self, what: &str, target: &ParamTarget) -> Option<String> {
+        if self.is_book_bundle() && target.node == "book" {
+            return None;
+        }
         let Some(node) = self.skin.document.node(&target.node) else {
             return Some(format!("{what} points at node \"{}\", which isn't in the skin.", target.node));
         };
@@ -595,6 +609,19 @@ impl DotworkBundle {
     }
 
     fn graph_problems(&self) -> Vec<String> {
+        if self.is_book_bundle() {
+            let mut out = Vec::new();
+            let has_entities = self
+                .skin
+                .unknown
+                .get("book")
+                .and_then(|b| b.get("entities"))
+                .is_some_and(Value::is_object);
+            if !has_entities {
+                out.push("The brushwork bundle's book has no entities map.".to_string());
+            }
+            return out;
+        }
         let document = &self.skin.document;
         let mut out = duplicates(document.nodes.iter().map(|node| node.id.as_str()), "Node id");
         let ids = self.node_ids();

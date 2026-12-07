@@ -92,6 +92,7 @@ mod json;
 pub mod board;
 pub mod book;
 pub mod bundle;
+pub mod control;
 pub mod document;
 pub mod graph;
 pub mod keyed;
@@ -116,6 +117,7 @@ pub use bundle::{
     RuntimeClass, ShaderTarget, Skin, SkinConfig, SlotInputValue, SlotSpec, StageSpec, TransitionOverride,
     ANDROID_GLSL_PRECISION, DOTWORK_EXTENSION, DOTWORK_FORMAT, DOTWORK_VERSION, POSTER_RUNNER, SHADERS_RUNNER,
 };
+pub use control::{Control, ControlRollMode, ControlSceneTransition, ControlSurface};
 pub use decode::SchemaError;
 pub use document::{
     Annotation, AnnotationAnchor, AnnotationMessage, BundledAsset, Candidate, CanvasPart, CanvasTransition,

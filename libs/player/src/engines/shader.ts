@@ -74,7 +74,9 @@ export const createShaderEngine: CreateEngine = async (ctx: EngineContext) => {
           if (gpu) {
             artwork.openFramePlan(-1, gpu.alignment);
             const candidatePlan = artwork.framePlan();
-            wgpu = await WebGpuRenderer.create(b, candidatePlan, canvas, gpu);
+            wgpu = await WebGpuRenderer.create(b, candidatePlan, canvas, gpu, {
+              transparent: Boolean(ctx.transparent),
+            });
             if (wgpu) {
               framePlan = candidatePlan;
               backend = 'webgpu';
@@ -89,7 +91,7 @@ export const createShaderEngine: CreateEngine = async (ctx: EngineContext) => {
           }
           artwork.openFramePlan(1, 256);
           framePlan = artwork.framePlan();
-          glRenderer = new GraphRenderer(graph, offscreen ? null : canvas);
+          glRenderer = new GraphRenderer(graph, offscreen ? null : canvas, Boolean(ctx.transparent));
           out = glRenderer.isDirect ? null : (canvas.getContext('2d') as Ctx2D);
           backend = 'webgl2';
         }

@@ -80,9 +80,29 @@ import {
 export type MainStageHostOptions = {
   resolvePainting?: PaintingResolver;
   useGpuCard?: boolean;
+  transparent?: boolean;
   behaviorRunner?: BridgeBehaviorRunner;
   getBehaviorInput?: () => BridgeBehaviorInput;
 };
+
+function hexToRgbUnit(hex: string): [number, number, number] | null {
+  const s = hex.trim().replace(/^#/, '');
+  if (s.length === 3) {
+    return [
+      parseInt(s[0]! + s[0]!, 16) / 255,
+      parseInt(s[1]! + s[1]!, 16) / 255,
+      parseInt(s[2]! + s[2]!, 16) / 255,
+    ];
+  }
+  if (s.length === 6 || s.length === 8) {
+    const r = parseInt(s.slice(0, 2), 16);
+    const g = parseInt(s.slice(2, 4), 16);
+    const b = parseInt(s.slice(4, 6), 16);
+    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
+    return [r / 255, g / 255, b / 255];
+  }
+  return null;
+}
 
 interface StyleDelta {
   look?: string;
@@ -769,12 +789,48 @@ export function createMainStageHost(
     slot.canvas = null;
   }
 
+  const roleOverrides = new Map<string, string>();
+  let transparentGround = Boolean(options?.transparent);
+
+  function computeRoleRemapPairs(): Array<[[number, number, number], [number, number, number]]> {
+    if (roleOverrides.size === 0 || !book) return [];
+    const raw = book as Record<string, unknown>;
+    const roleDefaults =
+      (raw['roleDefaults'] && typeof raw['roleDefaults'] === 'object'
+        ? (raw['roleDefaults'] as Record<string, unknown>)
+        : null) ??
+      (book.palette && typeof book.palette === 'object'
+        ? (book.palette as Record<string, unknown>)
+        : null);
+    if (!roleDefaults) return [];
+    const pairs: Array<[[number, number, number], [number, number, number]]> = [];
+    for (const [role, targetHex] of roleOverrides.entries()) {
+      const baseHex = roleDefaults[role];
+      if (typeof baseHex !== 'string') continue;
+      const fromRgb = hexToRgbUnit(baseHex);
+      const toRgb = hexToRgbUnit(targetHex);
+      if (fromRgb && toRgb) pairs.push([fromRgb, toRgb]);
+    }
+    return pairs;
+  }
+
+  function syncRoleRemapsToSurfaces() {
+    const pairs = computeRoleRemapPairs();
+    for (const s of surfaces.values()) {
+      s.painter?.setRoleRemaps?.(pairs);
+    }
+  }
+
   function mountCompiledOntoSurface(slot: ParticleSurfaceSlot) {
     if (!compiled || !slot.canvas || disposed) return;
+    const isTransparent = transparentGround || Boolean((book as Record<string, unknown> | null)?.['transparent']);
     if (!slot.painter) {
       resizeSurfaceBacking(slot);
-      slot.painter = strokePainter(slot.canvas);
+      slot.painter = strokePainter(slot.canvas, { transparent: isTransparent });
+    } else {
+      slot.painter.setTransparent?.(isTransparent);
     }
+    slot.painter.setRoleRemaps?.(computeRoleRemapPairs());
     slot.painter.setBackplates?.(gpuBackplates.length > 0 ? gpuBackplates : null);
     if (useGpuCard && slot.painter.card && typeof slot.painter.card.of === 'function') {
       for (let i = 0; i < compiled.count; i++) {
@@ -2197,6 +2253,63 @@ export function createMainStageHost(
           goToSceneOnSlot(slot, targetIdx, cmd.durationSecs);
         }
         return;
+      }
+      case 'applyControl': {
+        const c = cmd.control;
+        switch (c.kind) {
+          case 'role': {
+            roleOverrides.set(c.role, c.colour);
+            syncRoleRemapsToSurfaces();
+            const slot = getActiveSurface();
+            if (slot) paintSurface(slot);
+            return;
+          }
+          case 'param': {
+            const slot = getActiveSurface();
+            if (slot && c.id in slot.style.knobs && typeof c.value === 'number') {
+              slot.style = {
+                ...slot.style,
+                knobs: { ...slot.style.knobs, [c.id]: c.value },
+              };
+              applyStyleToSurface(slot);
+              paintSurface(slot);
+            }
+            return;
+          }
+          case 'scene': {
+            const slot = getActiveSurface();
+            if (!slot || !book?.scenes) return;
+            const idx = book.scenes.findIndex(
+              (s) => s?.name === c.id || (s as { id?: string } | undefined)?.id === c.id,
+            );
+            if (idx >= 0) {
+              goToSceneOnSlot(slot, idx, c.request?.durationSecs);
+            }
+            return;
+          }
+          case 'cue':
+            send({ kind: 'fireCue', cueId: c.id });
+            return;
+          case 'driver':
+            send({ kind: 'setDriver', driver: c.id, value: c.value });
+            return;
+          case 'playing':
+            send({ kind: 'setPlaying', playing: c.playing });
+            return;
+          case 'calm':
+            send({ kind: 'setCalm', calm: c.calm });
+            return;
+          case 'surface':
+            send({
+              kind: 'resize',
+              width: c.surface.width,
+              height: c.surface.height,
+              dpr: c.surface.backingScale ?? 1,
+            });
+            return;
+          default:
+            return;
+        }
       }
       case 'setControl':
         authoring.setControl?.(cmd.controlId, cmd.value);

@@ -10,9 +10,11 @@ import type { Box } from './geom.ts';
 import type {
   AuthoringEdit,
   CapturedFrameResult,
+  CompiledMountArtifact,
   ComputedNodeState,
   DropSourceKind,
   GizmoSpec,
+  MountControl,
   NodeRect,
   RenderedNode,
 } from './engine.ts';
@@ -482,6 +484,8 @@ export type RendererCommand =
   | { kind: 'setCalm'; calm: boolean }
   | { kind: 'resetSim' }
   | { kind: 'captureOutput'; requestId: string; format: 'png' }
+  | { kind: 'applyControl'; control: MountControl }
+  | { kind: 'updateMountedArtifacts'; artifacts: Record<string, CompiledMountArtifact> }
   | { kind: 'applyPayload'; payload: unknown }
   | { kind: 'applyPatches'; patches: unknown[]; fallbackPayload?: unknown }
   | { kind: 'setVariants'; surfaceId?: SurfaceId; variants: Record<string, boolean> }

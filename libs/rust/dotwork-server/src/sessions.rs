@@ -150,6 +150,9 @@ pub struct Session {
     /// Dropped cleanly on `abort`, idle TTL expiry, or final `commit` so `html_cache` stays pure.
     pub live_html_cache: Option<BTreeMap<String, paperclip_html::HtmlCssOutput>>,
     pub pc_ast_cache: paperclip::ParsedDocCache,
+    /// Incremental dependency index mapping compiled cross-target child artifacts to their
+    /// transitive `.pc` file closures and parent canvases.
+    pub mount_index: crate::engine_policy::MountDependencyIndex,
     /// Ephemeral live-streaming `.pc` buffers keyed by `stream_id` so concurrent agents streaming
     /// the same file never overwrite or commit each other's partial buffers.
     pub streaming_pc_buffers: BTreeMap<String, StreamPcBuffer>,
@@ -209,6 +212,7 @@ pub struct WritePcOutcome {
     pub html_output: Option<paperclip_html::HtmlCssOutput>,
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
+    pub mounted_artifacts_updated: BTreeMap<String, paperclip_engine::CompiledMountArtifact>,
     pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
     pub refactor_suggestions: Vec<paperclip::RefactorSuggestion>,
 }
@@ -1356,6 +1360,7 @@ impl SessionStore {
             html_cache: BTreeMap::new(),
             live_html_cache: None,
             pc_ast_cache: paperclip::ParsedDocCache::new(),
+            mount_index: crate::engine_policy::MountDependencyIndex::default(),
             streaming_pc_buffers: BTreeMap::new(),
             conversations,
             room,
@@ -3406,6 +3411,7 @@ impl SessionStore {
                             html_output: report.html_output,
                             html_patches: report.html_patches,
                             html_patches_by_canvas: report.html_patches_by_canvas,
+                            mounted_artifacts_updated: report.mounted_artifacts_updated,
                             nodes: report.nodes,
                             refactor_suggestions: Vec::new(),
                         })
@@ -3707,6 +3713,7 @@ impl SessionStore {
                     html_output: None,
                     html_patches: None,
                     html_patches_by_canvas: BTreeMap::new(),
+                    mounted_artifacts_updated: BTreeMap::new(),
                     nodes: None,
                     refactor_suggestions: Vec::new(),
                 }),
@@ -4075,50 +4082,56 @@ public component {comp_name} {{\n\
         let graph = paperclip::PcGraph::load_cached(clean, &mem, &mut s.pc_ast_cache)?;
         let reg = session_engine_registry(&engine_files);
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
-        let mut compiled = reg.compile(&graph)?;
-        if compiled.target_id == "html" {
-            let asset_base = match self.http_base() {
-                Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/assets"),
-                None => format!("/api/dotwork/sessions/{session_id}/assets"),
-            };
-            let asset_keys: Vec<String> = s
-                .workspace
-                .bytes_map_under("assets/")
-                .into_keys()
-                .collect();
-            let resolver = paperclip::HttpUrlAssetResolver::new(asset_base, s.project_root.clone())
-                .with_keys(asset_keys);
-            let global_styles: Vec<String> = s
-                .project_global_styles
-                .iter()
-                .map(|entry| {
-                    if paperclip::is_external_or_data_url(entry) {
-                        entry.clone()
-                    } else if let Some(ref root) = s.project_root {
-                        let p = root.join(entry);
-                        std::fs::read_to_string(&p).unwrap_or_else(|_| entry.clone())
-                    } else {
-                        entry.clone()
-                    }
-                })
-                .collect();
-            let opts = paperclip_html::HtmlLowerOptions {
-                asset_resolver: &resolver,
-                extra_fonts: &s.project_fonts,
-                global_styles: &global_styles,
-            };
-            if let Ok(out) = paperclip_html::lower_html_css_with_options(&graph, &opts) {
-                if let Ok(val) = serde_json::to_value(&out) {
-                    compiled.payload = val;
+        let asset_base = match self.http_base() {
+            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/assets"),
+            None => format!("/api/dotwork/sessions/{session_id}/assets"),
+        };
+        let asset_keys: Vec<String> = s
+            .workspace
+            .bytes_map_under("assets/")
+            .into_keys()
+            .collect();
+        let resolver = paperclip::HttpUrlAssetResolver::new(asset_base, s.project_root.clone())
+            .with_keys(asset_keys);
+        let global_styles: Vec<String> = s
+            .project_global_styles
+            .iter()
+            .map(|entry| {
+                if paperclip::is_external_or_data_url(entry) {
+                    entry.clone()
+                } else if let Some(ref root) = s.project_root {
+                    let p = root.join(entry);
+                    std::fs::read_to_string(&p).unwrap_or_else(|_| entry.clone())
+                } else {
+                    entry.clone()
                 }
-                s.html_cache.insert(clean.to_string(), out);
+            })
+            .collect();
+        let compile_ctx = paperclip_engine::EngineCompileContext {
+            asset_resolver: Some(&resolver),
+            extra_fonts: &s.project_fonts,
+            global_styles: &global_styles,
+        };
+        let mut compiled = reg.compile_with_mounts(&graph, &compile_ctx)?;
+        crate::engine_policy::stamp_mount_read_only(
+            &mut compiled.mounted_artifacts,
+            &pc_files,
+            s.project_root.as_deref(),
+        );
+        if compiled.capabilities.supports_child_mounts {
+            if let Ok(html_out) =
+                serde_json::from_value::<paperclip_html::HtmlCssOutput>(compiled.payload.clone())
+            {
+                s.html_cache.insert(clean.to_string(), html_out);
             }
         }
+        s.mount_index.record_canvas_compile(clean, &compiled, &graph);
         Ok(json!({
             "targetId": compiled.target_id,
             "capabilities": compiled.capabilities,
             "nodes": compiled.nodes,
             "payload": compiled.payload,
+            "mountedArtifacts": compiled.mounted_artifacts,
             "diagnostics": diagnostics,
         }))
     }
@@ -4207,18 +4220,49 @@ public component {comp_name} {{\n\
         session_id: &str,
         entry_path: Option<&str>,
     ) -> Result<paperclip::GraphInterface, String> {
-        let (graph, workspace_docs) = {
+        let (graph, workspace_docs, mountable_targets) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let files = s.effective_pc_files();
+            let engine_files = s.workspace.text_map_under("engines/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
             let mut loader = paperclip::MemoryFileLoader::default();
             for (k, v) in &files {
                 loader = loader.with_file(k.clone(), v.clone());
             }
             let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            let entry_target = graph
+                .entry_doc()
+                .map(|d| d.effective_target().to_string())
+                .unwrap_or_else(|_| "any".to_string());
+            let reg = session_engine_registry(&engine_files);
+            let all_caps = reg.capabilities_list();
+            let entry_caps = all_caps.iter().find(|c| c.target_id == entry_target);
+            let mountable_targets: Vec<String> = match entry_caps {
+                Some(cap) if cap.supports_child_mounts => {
+                    let explicit = cap
+                        .composition
+                        .as_ref()
+                        .map(|c| c.accepts_child_targets.clone())
+                        .unwrap_or_default();
+                    if explicit.is_empty() {
+                        // Engine accepts ANY registered mountable target dynamically!
+                        all_caps
+                            .iter()
+                            .filter(|other| {
+                                other.target_id != entry_target
+                                    && other.composition.as_ref().is_some_and(|c| c.mountable)
+                            })
+                            .map(|other| other.target_id.clone())
+                            .collect()
+                    } else {
+                        explicit
+                    }
+                }
+                _ => Vec::new(),
+            };
             let mut workspace_docs = BTreeMap::new();
             for (rel_path, src) in &files {
                 if !rel_path.ends_with(".pc") {
@@ -4230,9 +4274,10 @@ public component {comp_name} {{\n\
                     workspace_docs.insert(rel_path.clone(), doc);
                 }
             }
-            (graph, workspace_docs)
+            (graph, workspace_docs, mountable_targets)
         };
-        paperclip::infer_workspace_graph_interface(&graph, &workspace_docs)
+        let target_refs: Vec<&str> = mountable_targets.iter().map(String::as_str).collect();
+        paperclip::infer_workspace_graph_interface_with_mounts(&graph, &workspace_docs, &target_refs)
     }
 
     /// Build the multi-file semantic index (`PcSemanticIndex`) across ALL `.pc` files in the
@@ -4491,6 +4536,7 @@ public component {comp_name} {{\n\
                 "patchCount": patch_count,
                 "diagnostics": outcome.diagnostics,
                 "htmlPatchesByCanvas": outcome.html_patches_by_canvas,
+                "mountedArtifactsUpdated": outcome.mounted_artifacts_updated,
                 "refactorSuggestions": outcome.refactor_suggestions,
             });
             if include_snapshot {
@@ -4527,13 +4573,23 @@ public component {comp_name} {{\n\
                 if s.streaming_pc_buffers.is_empty() {
                     s.live_html_cache = None;
                 }
-                let payload = if !revert_patches_by_canvas.is_empty() {
+                let mut revert_artifacts = BTreeMap::new();
+                for key in s
+                    .mount_index
+                    .affected_artifact_keys_for_files(&[clean.to_string()])
+                {
+                    if let Some(committed) = s.mount_index.artifacts.get(&key) {
+                        revert_artifacts.insert(key, committed.clone());
+                    }
+                }
+                let payload = if !revert_patches_by_canvas.is_empty() || !revert_artifacts.is_empty() {
                     json!({
                         "path": clean,
                         "aborted": true,
                         "hotReloaded": true,
                         "htmlPatches": first_revert_patches,
                         "htmlPatchesByCanvas": revert_patches_by_canvas,
+                        "mountedArtifactsUpdated": revert_artifacts,
                         "rev": s.rev,
                     })
                 } else {
@@ -4668,41 +4724,62 @@ public component {comp_name} {{\n\
                     candidate_html_entries.push(entry.path.clone());
                 }
             }
-            let html_entries = s.pc_ast_cache.affected_entries_with_overlays(
-                &[clean.to_string()],
-                &candidate_html_entries,
-                &mem,
-                &overlays,
-            );
+                let mut html_entries = s.pc_ast_cache.affected_entries_with_overlays(
+                    &[clean.to_string()],
+                    &candidate_html_entries,
+                    &mem,
+                    &overlays,
+                );
+                for canvas in s.mount_index.affected_canvases_for_files(&[clean.to_string()]) {
+                    if !html_entries.contains(&canvas) {
+                        html_entries.push(canvas);
+                    }
+                }
 
-            // Seed isolated `live_html_cache` lazily from committed `s.html_cache` so streaming
-            // never contaminates the committed baseline!
-            if s.live_html_cache.is_none() {
-                s.live_html_cache = Some(s.html_cache.clone());
-            }
-            let live_cache = s.live_html_cache.as_mut().expect("live_html_cache seeded");
-            let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
-                &mem,
-                &html_entries,
-                live_cache,
-                &mut s.pc_ast_cache,
-                &overlays,
-            );
+                // Seed isolated `live_html_cache` lazily from committed `s.html_cache` so streaming
+                // never contaminates the committed baseline!
+                if s.live_html_cache.is_none() {
+                    s.live_html_cache = Some(s.html_cache.clone());
+                }
+                let live_cache = s.live_html_cache.as_mut().expect("live_html_cache seeded");
+                let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
+                    &mem,
+                    &html_entries,
+                    live_cache,
+                    &mut s.pc_ast_cache,
+                    &overlays,
+                );
+                let workspace_pc_files = s.workspace.text_map_under("pc/");
+                let mounted_artifacts_updated =
+                    crate::workspace_reactors::compile_mounted_artifacts_for_canvases(
+                        &mem,
+                        &html_entries,
+                        &[clean.to_string()],
+                        &mut s.pc_ast_cache,
+                        &overlays,
+                        &engine_files,
+                        &workspace_pc_files,
+                        s.project_root.as_deref(),
+                        None,
+                    );
 
-            let payload = json!({
-                "path": clean,
-                "target": target,
-                "streaming": true,
-                "recovered": recovered,
-                "hotReloaded": !batch.html_outputs_by_canvas.is_empty() || !batch.html_patches_by_canvas.is_empty(),
-                "diagnostics": diagnostics,
-                "htmlOutput": batch.html_output,
-                "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
-                "htmlPatches": batch.html_patches,
-                "htmlPatchesByCanvas": batch.html_patches_by_canvas,
-                "liveEnvelopes": batch.live_envelopes,
-                "rev": s.rev,
-            });
+                let payload = json!({
+                    "path": clean,
+                    "target": target,
+                    "streaming": true,
+                    "recovered": recovered,
+                    "hotReloaded": !batch.html_outputs_by_canvas.is_empty()
+                        || !batch.html_patches_by_canvas.is_empty()
+                        || !mounted_artifacts_updated.is_empty(),
+                    "diagnostics": diagnostics,
+                    "htmlOutput": batch.html_output,
+                    "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
+                    "htmlPatches": batch.html_patches,
+                    "htmlPatchesByCanvas": batch.html_patches_by_canvas,
+                    "mountedArtifactsUpdated": mounted_artifacts_updated,
+                    "liveEnvelopes": batch.live_envelopes,
+                    "rev": s.rev,
+                });
             (s.rev, true, recovered, batch.total_patches, diagnostics, payload)
         };
 
@@ -4901,6 +4978,58 @@ public component {comp_name} {{\n\
             .then(|| paperclip::format_live_screen_map(&obs.focus.live_ui, Some(2_400)))
             .filter(|s| !s.is_empty());
 
+        let mountable_components_compact: Vec<Value> = iface
+            .as_ref()
+            .map(|i| {
+                i.mountable_components
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "name": c.name,
+                            "file": c.file,
+                            "target": c.target,
+                            "importAlias": c.import_alias,
+                            "suggestedImportPath": c.suggested_import_path,
+                            "suggestedImportAlias": c.suggested_import_alias,
+                            "doc": c.doc_text,
+                            "props": c.props.iter().map(|p| json!({
+                                "name": p.name,
+                                "type": p.inferred_type.as_type_name(),
+                                "default": p.default_value,
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let registered_engines_compact: Vec<Value> = {
+            let guard = self.sessions.read().expect("session lock");
+            let engine_files = guard
+                .get(session_id)
+                .map(|s| s.workspace.text_map_under("engines/"))
+                .unwrap_or_default();
+            session_engine_registry(&engine_files)
+                .capabilities_list()
+                .into_iter()
+                .map(|cap| {
+                    json!({
+                        "targetId": cap.target_id,
+                        "label": cap.label,
+                        "categoryLabel": cap.category_label,
+                        "supportsChildMounts": cap.supports_child_mounts,
+                        "mountable": cap.composition.as_ref().is_some_and(|c| c.mountable),
+                        "acceptsChildTargets": cap
+                            .composition
+                            .as_ref()
+                            .map(|c| c.accepts_child_targets.clone())
+                            .unwrap_or_default(),
+                        "drillIn": cap.interaction.as_ref().is_some_and(|i| i.drill_in),
+                    })
+                })
+                .collect()
+        };
+
         let brief = json!({
             "sessionId": session_id,
             "title": obs.snapshot.get("title").cloned().unwrap_or(Value::Null),
@@ -4916,9 +5045,11 @@ public component {comp_name} {{\n\
             "pcOutlineOmittedChars": outline_omitted_chars,
             "pcEntry": iface.as_ref().map(|i| &i.entry),
             "target": iface.as_ref().map(|i| &i.target),
+            "registeredEngines": registered_engines_compact,
             "tokens": tokens_compact,
             "tokensByCategory": tokens_by_category,
             "components": components_compact,
+            "mountableComponents": mountable_components_compact,
             "openThreadCount": open_threads_compact.len(),
             "openThreads": open_threads_compact,
             "codeFiles": code_files,
@@ -7629,7 +7760,7 @@ Available tools (identical to Dotwork MCP):
 2. Finish & reply to user:
 { "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
 
-Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`, call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."#;
+Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`, and when the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."#;
 
         let turn_id = next_room_id("turn");
         // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered
@@ -8458,6 +8589,8 @@ impl Session {
                 html_cache: &mut self.html_cache,
                 pc_ast_cache: &mut self.pc_ast_cache,
                 pc_entries: &mut self.pc_entries,
+                mount_index: &mut self.mount_index,
+                project_root: self.project_root.as_deref(),
                 current_engine: self.engine.as_deref(),
                 rev: self.rev,
                 reason,
@@ -9738,6 +9871,163 @@ mod brushwork_bundle_tests {
             assert!(s.streaming_pc_buffers.is_empty());
             assert_eq!(s.html_cache, committed_before);
         }
+    }
+
+    #[test]
+    fn mixed_engine_compile_with_mounts_and_atomic_child_updates() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Mixed Engine Mount Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let theme_pc = r#"
+target any
+public variant light
+public token accent #22d3ee
+token variant light {
+  accent: #0ea5e9
+}
+"#;
+        let bg_pc = r#"
+target dotwork/brushwork
+import "./theme.pc" as theme
+
+public component BgArtwork {
+  prop ink = theme.accent { role: "ink" }
+  prop density = 1.0 { range: [0.2, 2.0] }
+  render Book(name: "BgArtwork", transparent: true) {
+    Entity(id: "orb", kind: "disc", color: ink)
+    Scene(name: "Base") {
+      Hold(entity: "orb", x: 0.5, y: 0.5, r: 0.2)
+    }
+  }
+}
+"#;
+        let stage_pc = r#"
+target html
+import "./theme.pc" as theme
+import "./bg.pc" as bg
+
+public component Stage {
+  render div {
+    bg.BgArtwork(ink: theme.accent, density: 1.4)
+  }
+}
+"#;
+        store
+            .write_pc_file(&sid, "theme.pc", theme_pc, "designer")
+            .expect("write theme.pc");
+        store
+            .write_pc_file(&sid, "bg.pc", bg_pc, "designer")
+            .expect("write bg.pc");
+        store
+            .write_pc_file(&sid, "stage.pc", stage_pc, "designer")
+            .expect("write stage.pc");
+
+        // 1. `compile_pc_engine` compiles stage.pc + precompiled child artifact atomically.
+        let compiled = store
+            .compile_pc_engine(&sid, "stage.pc")
+            .expect("compile_pc_engine stage.pc");
+        assert_eq!(compiled["targetId"], json!("html"));
+        let mounted = compiled["mountedArtifacts"]
+            .as_object()
+            .expect("mountedArtifacts object");
+        let artifact = mounted
+            .get("bg.pc::BgArtwork")
+            .expect("expected bg.pc::BgArtwork artifact");
+        assert_eq!(artifact["targetId"], json!("dotwork/brushwork"));
+        assert_eq!(artifact["readOnly"], json!(false));
+        assert_eq!(artifact["payload"]["transparent"], json!(true));
+        let token_matrix = artifact["tokenMatrix"]
+            .as_object()
+            .expect("tokenMatrix present");
+        assert!(token_matrix.contains_key(""), "base tokens present");
+        assert!(
+            token_matrix.keys().any(|k| k.ends_with("light")),
+            "canonical doc variant key present: {:?}",
+            token_matrix.keys().collect::<Vec<_>>()
+        );
+
+        // 2. Editing the mounted child `.pc` file refreshes `mounted_artifacts_updated` atomically.
+        let bg_pc_v2 = bg_pc.replace("r: 0.2", "r: 0.35");
+        let outcome = store
+            .write_pc_file(&sid, "bg.pc", &bg_pc_v2, "designer")
+            .expect("edit bg.pc");
+        assert!(outcome.hot_reloaded);
+        assert!(
+            outcome.mounted_artifacts_updated.contains_key("bg.pc::BgArtwork"),
+            "child edit must emit mounted_artifacts_updated atomically"
+        );
+
+        // 3. Streaming a drilled-in child `.pc` edit leaves committed mount_index untouched.
+        let committed_hash = {
+            let g = store.sessions.read().unwrap();
+            g.get(&sid)
+                .unwrap()
+                .mount_index
+                .artifacts
+                .get("bg.pc::BgArtwork")
+                .unwrap()
+                .artifact_key
+                .content_hash
+                .clone()
+        };
+        let bg_stream = bg_pc_v2.replace("r: 0.35", "r: 0.5");
+        let stream_res = store
+            .stream_pc_chunk(&sid, "bg.pc", "replace", &bg_stream, "designer")
+            .expect("stream bg.pc");
+        assert_eq!(stream_res["applied"], json!(true));
+        {
+            let g = store.sessions.read().unwrap();
+            let after_hash = &g
+                .get(&sid)
+                .unwrap()
+                .mount_index
+                .artifacts
+                .get("bg.pc::BgArtwork")
+                .unwrap()
+                .artifact_key
+                .content_hash;
+            assert_eq!(after_hash, &committed_hash);
+        }
+        let _ = store
+            .stream_pc_chunk(&sid, "bg.pc", "abort", "", "designer")
+            .expect("abort bg.pc stream");
+
+        // 4. `pc_interface` surfaces cross-target mountable components separately from inline components,
+        //    and `brief_session` exposes `registeredEngines` + `mountableComponents` for AI discovery!
+        let iface = store
+            .pc_interface(&sid, Some("stage.pc"))
+            .expect("pc_interface stage.pc");
+        assert!(
+            iface.mountable_components.iter().any(|c| c.name == "BgArtwork"),
+            "expected BgArtwork in mountable_components: {:?}",
+            iface.mountable_components.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
+        {
+            let mut g = store.sessions.write().unwrap();
+            if let Some(s) = g.get_mut(&sid) {
+                for ep in &mut s.pc_entries {
+                    ep.active = ep.path == "stage.pc";
+                }
+            }
+        }
+        let (brief, _) = store
+            .brief_session(&sid, None, None)
+            .expect("brief_session");
+        let engines = brief["registeredEngines"]
+            .as_array()
+            .expect("registeredEngines array");
+        assert!(engines.iter().any(|e| e["targetId"] == "html" && e["supportsChildMounts"] == true));
+        assert!(engines.iter().any(|e| e["targetId"] == "dotwork/brushwork" && e["mountable"] == true));
+        let brief_mounts = brief["mountableComponents"]
+            .as_array()
+            .expect("mountableComponents array");
+        assert!(brief_mounts.iter().any(|c| c["name"] == "BgArtwork"));
     }
 
     #[test]

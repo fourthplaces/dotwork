@@ -45,6 +45,11 @@ export interface WgslEngineOptions {
    * page without exhausting browser WebGL2 context limits (~8-16).
    */
   useSharedContext?: boolean;
+  /**
+   * When true, configures WebGL2 with `alpha: true, premultipliedAlpha: true` and clears
+   * transparent `(0, 0, 0, 0)` before drawing so the shader composites cleanly over siblings.
+   */
+  transparent?: boolean;
 }
 
 interface SharedProgramEntry {
@@ -70,7 +75,12 @@ class SharedWgslContextPool {
     this.canvas = document.createElement('canvas');
     this.canvas.width = 512;
     this.canvas.height = 512;
-    const gl = this.canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false });
+    const gl = this.canvas.getContext('webgl2', {
+      preserveDrawingBuffer: true,
+      antialias: false,
+      alpha: true,
+      premultipliedAlpha: true,
+    });
     if (!gl) throw new Error('Shared WebGL2 context unavailable');
     this.gl = gl;
     this.texSource = makeTexture(gl, 0);
@@ -135,6 +145,8 @@ class SharedWgslContextPool {
     // WebGL y=0 is bottom-left while 2D drawImage y=0 is top-left; placing the viewport
     // at (0, poolHeight - rh) aligns the rendered pixels cleanly with (0, 0, rw, rh).
     gl.viewport(0, this.canvas.height - rh, rw, rh);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(entry.program);
 
     if (entry.sourceTexLoc && sourceImg) {
@@ -238,7 +250,12 @@ export function createWgslCanvasEngine(
     };
   }
 
-  const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false });
+  const gl = canvas.getContext('webgl2', {
+    preserveDrawingBuffer: true,
+    antialias: false,
+    alpha: Boolean(options.transparent),
+    premultipliedAlpha: Boolean(options.transparent),
+  });
   if (!gl) throw new Error('WebGL2 unavailable');
 
   const program = gl.createProgram();

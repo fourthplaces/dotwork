@@ -208,11 +208,107 @@ export type EngineCapabilities = {
   supportsBundleExport: boolean;
 };
 
+export type ArtifactKey = {
+  sourceFile: string;
+  componentName: string;
+  contentHash: string;
+};
+
+export type BindingSource =
+  | { kind: 'literal'; value: unknown }
+  | { kind: 'token'; id: string; fallback: unknown }
+  | { kind: 'hostProp'; prop: string; fallback: unknown };
+
+export type VariantPin =
+  | { kind: 'on'; active: boolean }
+  | { kind: 'state'; state: string };
+
+export type MountParamSpec = {
+  name: string;
+  bind?: string;
+  paramType: string;
+  default?: unknown;
+  constraints?: Record<string, unknown>;
+};
+
+export type MountVariantSpec = {
+  name: string;
+  states?: string[];
+  initial?: string;
+};
+
+export type MountInterface = {
+  targetId: string;
+  componentName: string;
+  params?: MountParamSpec[];
+  variants?: MountVariantSpec[];
+  scenes?: string[];
+};
+
+export type CompiledMountArtifact = {
+  artifactKey: ArtifactKey;
+  targetId: string;
+  capabilities: EngineCapabilities;
+  nodes?: RenderedNode[];
+  payload: unknown;
+  interface: MountInterface;
+  tokenMatrix?: Record<string, Record<string, unknown>>;
+  diagnostics?: unknown[];
+  error?: string;
+  readOnly?: boolean;
+};
+
+export type ControlRollMode = 'sweet_only' | 'explore15' | 'full_range';
+
+export type ControlSceneTransition = {
+  durationSecs?: number;
+  curve?: string;
+  mode?: string;
+};
+
+export type ControlSurface = {
+  width: number;
+  height: number;
+  backingScale?: number;
+  mmPerPx?: number | null;
+};
+
+/** 1:1 mirror of `dotwork_schema::control::Control` — single canonical control vocabulary across Studio & Player. */
+export type MountControl =
+  | { kind: 'param'; id: string; value: unknown }
+  | { kind: 'clearParam'; id: string }
+  | { kind: 'role'; role: string; colour: string }
+  | { kind: 'slot'; id: string; value: unknown }
+  | { kind: 'scene'; id: string; request?: ControlSceneTransition }
+  | { kind: 'states'; pins: Array<[string, string]> }
+  | { kind: 'cue'; id: string }
+  | { kind: 'driver'; id: string; value: number }
+  | { kind: 'roll'; seed?: string | null; mode?: ControlRollMode }
+  | { kind: 'playing'; playing: boolean }
+  | { kind: 'calm'; calm: boolean }
+  | { kind: 'surface'; surface: ControlSurface };
+
+export const MOUNT_CONTROL_KINDS: readonly MountControl['kind'][] = [
+  'param',
+  'clearParam',
+  'role',
+  'slot',
+  'scene',
+  'states',
+  'cue',
+  'driver',
+  'roll',
+  'playing',
+  'calm',
+  'surface',
+] as const;
+
 export type EngineCompileOutput = {
   targetId: string;
   capabilities: EngineCapabilities;
   nodes: RenderedNode[];
   payload: unknown;
+  mountedArtifacts?: Record<string, CompiledMountArtifact>;
 };
 
 // ── Pluggable Render Engine Registry ────────────────────────────────────────
@@ -226,10 +322,20 @@ export type RenderEngineHostContext = {
   initialPayload?: unknown;
   /** Optional mount metadata when created as a nested cross-target child inside another engine. */
   mount?: {
+    /** Per-instance virtual ID (`MountedTarget.virtId`) unique across duplicate mounts. */
+    instanceVirtId?: string;
+    artifactKey?: ArtifactKey;
     componentName: string;
     sourceFile: string;
     params?: Record<string, unknown>;
+    bindings?: Record<string, BindingSource>;
+    pins?: Record<string, VariantPin>;
     variants?: Record<string, boolean>;
+    compiledPayload?: unknown;
+    interface?: MountInterface;
+    tokenMatrix?: Record<string, Record<string, unknown>>;
+    transparent?: boolean;
+    clockPolicy?: 'poster' | 'live';
   };
 };
 

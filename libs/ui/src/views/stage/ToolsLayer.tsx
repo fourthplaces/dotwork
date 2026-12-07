@@ -572,6 +572,39 @@ export function ToolsLayer(props: ToolsLayerProps) {
         />
       ) : null}
 
+      {/* Incompatible drop target dimming veil + rejection badge */}
+      {dropTarget && dropTarget.acceptance.status === 'rejected' ? (
+        <div
+          data-testid="incompatible-drop-veil"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'rgba(8, 10, 16, 0.45)',
+            pointerEvents: 'none',
+            zIndex: 25,
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'center',
+            paddingTop: 52,
+          }}
+        >
+          <div
+            style={{
+              padding: '6px 12px',
+              borderRadius: 999,
+              background: 'rgba(127, 29, 29, 0.92)',
+              border: '1px solid rgba(248, 113, 113, 0.45)',
+              color: '#fee2e2',
+              fontSize: 12,
+              fontWeight: 500,
+              boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+            }}
+          >
+            {dropTarget.acceptance.reason}
+          </div>
+        </div>
+      ) : null}
+
       {/* Target-agnostic SVG + badge overlay layer (hover, measurements, slots, drop beams, quads, 60fps tracking) */}
       <OverlayRenderer
         overlays={combinedOverlays}

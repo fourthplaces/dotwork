@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use paperclip_engine::RenderedNode;
+use paperclip_engine::{BindingSource, RenderedNode, VariantPin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -82,9 +82,16 @@ pub enum HtmlPatch {
 
     // ── Cross-target mount patches (preserves live child WebGL/Brushwork!) ─
     UpdateMount {
+        /// Per-instance virtual ID addressing the exact mount instance (stable across sibling inserts).
+        #[serde(default)]
+        virt_id: String,
         frame: usize,
         path: Vec<usize>,
         params: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        bindings: BTreeMap<String, BindingSource>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pins: BTreeMap<String, VariantPin>,
         variants: BTreeMap<String, bool>,
     },
 }
@@ -541,24 +548,30 @@ fn diff_node(
         }
         (
             HtmlNode::MountedTarget {
+                virt_id: pvirt,
                 target: pt,
                 component_name: pcomp,
                 source_file: pfile,
                 class_name: pc,
                 params: pp,
+                bindings: pbind,
+                pins: ppins,
                 variants: pvars,
                 ..
             },
             HtmlNode::MountedTarget {
+                virt_id: nvirt,
                 target: nt,
                 component_name: ncomp,
                 source_file: nfile,
                 class_name: nc,
                 params: np,
+                bindings: nbind,
+                pins: npins,
                 variants: nvars,
                 ..
             },
-        ) if pt == nt && pcomp == ncomp && pfile == nfile => {
+        ) if pvirt == nvirt && pt == nt && pcomp == ncomp && pfile == nfile => {
             if pc != nc {
                 patches.push(HtmlPatch::SetClass {
                     frame,
@@ -566,11 +579,14 @@ fn diff_node(
                     class_name: nc.clone(),
                 });
             }
-            if pp != np || pvars != nvars {
+            if pp != np || pbind != nbind || ppins != npins || pvars != nvars {
                 patches.push(HtmlPatch::UpdateMount {
+                    virt_id: nvirt.clone(),
                     frame,
                     path: path.clone(),
                     params: np.clone(),
+                    bindings: nbind.clone(),
+                    pins: npins.clone(),
                     variants: nvars.clone(),
                 });
             }
@@ -715,19 +731,27 @@ fn build_node(frame: usize, path: &[usize], node: &HtmlNode) -> RenderedNode {
             children: Vec::new(),
         },
         HtmlNode::MountedTarget {
+            virt_id,
             source_id,
             target,
             component_name,
             ..
-        } => RenderedNode {
-            id,
-            source_id: source_id.clone(),
-            instance_id: Some(format!("{target}:{component_name}")),
-            label: format!("{component_name} ({target})"),
-            kind: "mount".to_string(),
-            mount_target: Some(target.clone()),
-            children: Vec::new(),
-        },
+        } => {
+            let instance_key = if virt_id.is_empty() {
+                id
+            } else {
+                virt_id.clone()
+            };
+            RenderedNode {
+                id: instance_key.clone(),
+                source_id: source_id.clone(),
+                instance_id: Some(instance_key),
+                label: format!("{component_name} ({target})"),
+                kind: "mount".to_string(),
+                mount_target: Some(target.clone()),
+                children: Vec::new(),
+            }
+        }
     }
 }
 

@@ -1,4 +1,9 @@
-import type { LayerNode, VariantItem } from '@dotwork/stage-protocol';
+import type {
+  CompiledMountArtifact,
+  LayerNode,
+  RenderedNode,
+  VariantItem,
+} from '@dotwork/stage-protocol';
 import type { LeftComponentDefinition, LeftEntityItem } from '@dotwork/ui';
 import type {
   PcComponentInterface,
@@ -17,27 +22,43 @@ export type AvailableComponentOption = {
   isPublic?: boolean;
   file?: string;
   target?: string;
+  /** True when this component belongs to a different target engine and mounts via `<Mount>`. */
+  isCrossTargetMount?: boolean;
 };
 
 function normalizePcTarget(target?: string | null): string {
   const lower = (target ?? '').trim().toLowerCase();
   if (!lower || lower === 'any' || lower === '*') return 'any';
-  if (lower === 'brushwork' || lower === 'dotwork/brushwork') return 'dotwork/brushwork';
-  if (lower === 'skin' || lower === 'dotwork/skin') return 'dotwork/skin';
   return lower;
 }
 
+function sameTargetId(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (!a.includes('/') && b.endsWith(`/${a}`)) return true;
+  if (!b.includes('/') && a.endsWith(`/${b}`)) return true;
+  return false;
+}
+
 /**
- * Target compatibility guard mirroring Rust `paperclip::is_target_compatible`:
- * returns true when `componentTarget` can be instantiated directly inside `activeTarget`.
+ * Target compatibility guard mirroring Rust `paperclip::is_target_compatible`, extended with
+ * directional `acceptsChildTargets` so cross-target mountable components (e.g. GPU Skins or
+ * Brushwork Books) are discoverable inside engines that support child mounts.
  */
 export function isTargetCompatible(
   activeTarget?: string | null,
   componentTarget?: string | null,
+  acceptsChildTargets?: readonly string[],
 ): boolean {
   const a = normalizePcTarget(activeTarget);
   const c = normalizePcTarget(componentTarget);
-  return a === 'any' || c === 'any' || a === c;
+  if (a === 'any' || c === 'any' || sameTargetId(a, c)) return true;
+  if (acceptsChildTargets && acceptsChildTargets.length > 0) {
+    return acceptsChildTargets.some((t) => {
+      const norm = normalizePcTarget(t);
+      return norm === 'any' || sameTargetId(norm, c);
+    });
+  }
+  return false;
 }
 
 /**
@@ -56,7 +77,10 @@ export function resolveComponentInsertPlan(
   ensureImport: Extract<PcMutationOp, { op: 'ensureImport' }> | null;
   component: PcComponentInterface | null;
 } {
-  const comps = pcInterface?.components ?? [];
+  const comps = [
+    ...(pcInterface?.components ?? []),
+    ...(pcInterface?.mountableComponents ?? []),
+  ];
   const entry = activeEntry ?? pcInterface?.entry ?? null;
   const matched =
     (componentFile
@@ -97,6 +121,8 @@ export type FlattenPcTreeOptions = {
   selectedEntityId: string | null;
   focusedEntityId: string | null;
   activeSceneIndex: number;
+  /** Precompiled cross-target child artifacts so `<Mount>` nodes expand their nested layers inline! */
+  mountedArtifacts?: Record<string, CompiledMountArtifact>;
 };
 
 export type SplitPcLayerTreeResult = {
@@ -183,6 +209,68 @@ function countComponentUsages(nodes: PcLayerNode[]): Map<string, number> {
   };
   walk(nodes);
   return counts;
+}
+
+function findMountedArtifactForNode(
+  node: PcLayerNode,
+  artifacts: Record<string, CompiledMountArtifact> | undefined,
+): CompiledMountArtifact | null {
+  if (!artifacts) return null;
+  const compName = node.componentRef || node.tagType || node.label;
+  if (!compName) return null;
+  for (const artifact of Object.values(artifacts)) {
+    if (artifact.artifactKey.componentName === compName) {
+      return artifact;
+    }
+  }
+  return null;
+}
+
+function projectMountedRenderedNodes(
+  nodes: readonly RenderedNode[],
+  mountId: string,
+  mountTargetLabel: string,
+  startIndent: number,
+  parentId: string,
+  selectedEntityId: string | null,
+  focusedEntityId: string | null,
+  out: LayerNode[],
+): void {
+  for (const rn of nodes) {
+    const childId = `${mountId}::${rn.id}`;
+    const childList = rn.children ?? [];
+    out.push({
+      id: childId,
+      virtId: childId,
+      sourceId: rn.sourceId ?? rn.id,
+      parentId,
+      name: rn.label || rn.id,
+      kind: 'entity',
+      tagType: rn.kind || null,
+      badge: mountTargetLabel,
+      color: null,
+      indent: startIndent,
+      hasChildren: childList.length > 0,
+      hidden: false,
+      selected: selectedEntityId === childId || selectedEntityId === rn.id,
+      focused: focusedEntityId === childId || focusedEntityId === rn.id,
+      toggleable: false,
+      focusable: true,
+      deletable: false,
+    });
+    if (childList.length > 0) {
+      projectMountedRenderedNodes(
+        childList,
+        mountId,
+        mountTargetLabel,
+        startIndent + 1,
+        childId,
+        selectedEntityId,
+        focusedEntityId,
+        out,
+      );
+    }
+  }
 }
 
 function projectNodes(
@@ -277,6 +365,15 @@ function projectNodes(
                 : null
         : null;
 
+    const mountedArtifact =
+      node.kind === 'instance' || node.kind === 'element'
+        ? findMountedArtifactForNode(node, options.mountedArtifacts)
+        : null;
+    const mountedChildNodes = mountedArtifact?.nodes ?? [];
+    const mountCategoryBadge = mountedArtifact
+      ? (mountedArtifact.capabilities.categoryLabel ?? mountedArtifact.targetId)
+      : null;
+
     out.push({
       id,
       virtId: node.virtId,
@@ -287,7 +384,8 @@ function projectNodes(
       tagType: displayTagType,
       badge: isActiveScene
         ? 'Active'
-        : slotBadge ??
+        : mountCategoryBadge ??
+          slotBadge ??
           (insertChildren.length > 0 && node.kind === 'instance'
             ? `${insertChildren.length} slot${insertChildren.length === 1 ? '' : 's'}`
             : null),
@@ -305,7 +403,7 @@ function projectNodes(
       isPublic: Boolean(node.isPublic),
       color: matched?.color ?? null,
       indent: startIndent,
-      hasChildren: children.length > 0,
+      hasChildren: children.length > 0 || mountedChildNodes.length > 0,
       hidden: matched?.hidden ?? false,
       selected: isSelected,
       focused: isFocused,
@@ -328,6 +426,18 @@ function projectNodes(
         allowNameMatch,
         out,
         defaultCollapsedIds,
+      );
+    }
+    if (mountedChildNodes.length > 0 && mountCategoryBadge) {
+      projectMountedRenderedNodes(
+        mountedChildNodes,
+        id,
+        mountCategoryBadge,
+        startIndent + 1,
+        id,
+        options.selectedEntityId,
+        options.focusedEntityId,
+        out,
       );
     }
   }
@@ -682,17 +792,27 @@ export function isDescendantLayer(
   return false;
 }
 
-/** Collect target-compatible reusable Paperclip components from the live AST tree and workspace interface. */
+/** Collect target-compatible (and mountable cross-target) reusable Paperclip components from the live AST tree and workspace interface. */
 export function listAvailableComponents(
   tree: PcLayerTree | null,
   pcInterface: PcGraphInterface | null,
+  acceptsChildTargets?: readonly string[],
 ): AvailableComponentOption[] {
   const activeTarget = tree?.target ?? pcInterface?.target ?? 'any';
   const byName = new Map<string, AvailableComponentOption>();
 
-  for (const comp of pcInterface?.components ?? []) {
-    if (comp.rootTag === 'Book' || comp.rootTag === 'Skin') continue;
-    if (!isTargetCompatible(activeTarget, comp.target)) continue;
+  for (const comp of [
+    ...(pcInterface?.components ?? []),
+    ...(pcInterface?.mountableComponents ?? []),
+  ]) {
+    const sameTarget = isTargetCompatible(activeTarget, comp.target);
+    const mountableCrossTarget =
+      !sameTarget &&
+      Boolean(comp.isPublic) &&
+      (Boolean(pcInterface?.mountableComponents?.includes(comp)) ||
+        isTargetCompatible(activeTarget, comp.target, acceptsChildTargets));
+    if (!sameTarget && !mountableCrossTarget) continue;
+    if (sameTarget && (comp.rootTag === 'Book' || comp.rootTag === 'Skin')) continue;
     const isLocal = Boolean(tree?.entry && comp.file === tree.entry);
     const existing = byName.get(comp.name);
     if (existing && !isLocal) continue;
@@ -705,6 +825,7 @@ export function listAvailableComponents(
       isPublic: comp.isPublic,
       file: comp.file,
       target: comp.target,
+      isCrossTargetMount: mountableCrossTarget,
     });
   }
 

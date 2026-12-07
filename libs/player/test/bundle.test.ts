@@ -133,8 +133,11 @@ describe('bundle.ts', () => {
     assert.equal(normalizeColor('#AABBCC'), '#aabbcc');
   });
 
-  it('normalizeColor strips alpha from 8-digit hex', () => {
-    assert.equal(normalizeColor('#aabbccdd'), '#aabbcc');
+  it('normalizeColor preserves non-opaque alpha on 8-digit hex and rgba()', () => {
+    assert.equal(normalizeColor('#aabbccdd'), '#aabbccdd');
+    assert.equal(normalizeColor('#aabbccff'), '#aabbcc');
+    assert.equal(normalizeColor('rgba(255, 255, 255, 0.5)'), '#ffffff80');
+    assert.equal(normalizeColor('rgba(255, 128, 0, 1)'), '#ff8000');
   });
 
   it('normalizeColor converts rgb()', () => {

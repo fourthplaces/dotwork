@@ -68,10 +68,76 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
     case 'ui/variationPicked':
     case 'ui/newProjectSubmitted': {
       sel.entityId = null;
+      sel.selectedRef = null;
+      sel.scopeStack = [];
       sel.focusedEntityId = null;
       sel.hoveredEntityId = null;
       sel.pinId = null;
       sel.draftPin = null;
+      return;
+    }
+    case 'ui/nodeRefSelected': {
+      sel.selectedRef = event.ref;
+      sel.entityId = event.ref ? (event.ref.virtId ?? event.ref.runtimeId) : null;
+      if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
+        sel.focusedEntityId = null;
+      }
+      sel.pinId = null;
+      sel.draftPin = null;
+      return;
+    }
+    case 'ui/scopePushed': {
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
+      if (
+        !top ||
+        top.instanceVirtId !== event.scope.instanceVirtId ||
+        top.sourceFile !== event.scope.sourceFile
+      ) {
+        sel.scopeStack.push(event.scope);
+      }
+      sel.entityId = null;
+      sel.selectedRef = null;
+      sel.focusedEntityId = null;
+      sel.pinId = null;
+      sel.draftPin = null;
+      return;
+    }
+    case 'ui/scopePopped': {
+      if (sel.scopeStack.length > 1) {
+        const popped = sel.scopeStack.pop();
+        sel.entityId = popped?.instanceVirtId ?? null;
+        sel.selectedRef = null;
+        sel.focusedEntityId = null;
+      }
+      return;
+    }
+    case 'ui/scopeReset': {
+      sel.scopeStack = event.root ? [event.root] : [];
+      return;
+    }
+    case 'ui/scopeRemapped': {
+      const validSet = event.validVirtIds ? new Set(event.validVirtIds) : null;
+      for (let i = 0; i < sel.scopeStack.length; i++) {
+        const sc = sel.scopeStack[i]!;
+        if (!sc.instanceVirtId) continue;
+        const mapped = event.idRemap[sc.instanceVirtId];
+        if (mapped) {
+          sc.instanceVirtId = mapped;
+        }
+        // Auto-pop cleanly if the mounted instance was deleted while drilled in!
+        if (validSet && !validSet.has(sc.instanceVirtId)) {
+          sel.scopeStack.splice(i);
+          sel.entityId = null;
+          sel.selectedRef = null;
+          break;
+        }
+      }
+      if (sel.selectedRef?.virtId && event.idRemap[sel.selectedRef.virtId]) {
+        sel.selectedRef = {
+          ...sel.selectedRef,
+          virtId: event.idRemap[sel.selectedRef.virtId],
+        };
+      }
       return;
     }
     case 'ui/entityHovered': {
@@ -120,9 +186,16 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/entityDeleted': {
-      if (sel.entityId === event.entityId) sel.entityId = null;
+      if (sel.entityId === event.entityId) {
+        sel.entityId = null;
+        sel.selectedRef = null;
+      }
       if (sel.focusedEntityId === event.entityId) sel.focusedEntityId = null;
       if (sel.hoveredEntityId === event.entityId) sel.hoveredEntityId = null;
+      const scopeIdx = sel.scopeStack.findIndex((s) => s.instanceVirtId === event.entityId);
+      if (scopeIdx > 0) {
+        sel.scopeStack.splice(scopeIdx);
+      }
       return;
     }
     case 'ui/pinSelected': {
@@ -209,6 +282,10 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         sel.focusedEntityId = null;
       } else if (sel.entityId) {
         sel.entityId = null;
+        sel.selectedRef = null;
+      } else if (sel.scopeStack.length > 1) {
+        const popped = sel.scopeStack.pop();
+        sel.entityId = popped?.instanceVirtId ?? null;
       }
       return;
     }
@@ -229,6 +306,10 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         sel.focusedEntityId = null;
       } else if (sel.entityId) {
         sel.entityId = null;
+        sel.selectedRef = null;
+      } else if (sel.scopeStack.length > 1) {
+        const popped = sel.scopeStack.pop();
+        sel.entityId = popped?.instanceVirtId ?? null;
       }
       return;
     }

@@ -509,25 +509,44 @@ fn validate_element(
         // Cross-target child mount compatibility check
         if let Some(target_doc) = graph.documents.get(&target_file) {
             let child_target = target_doc.effective_target();
-            if child_target != "any"
-                && child_target != target
-                && !schema.supports_child_mounts
-            {
-                diags.push(Diagnostic {
-                    severity: DiagnosticSeverity::Error,
-                    altitude: DiagnosticAltitude::Target,
-                    file: file.to_string(),
-                    line: el.span.line,
-                    col: el.span.col,
-                    code: "pc.incompatible_child_target".to_string(),
-                    message: format!(
-                        "Cannot mount `{}` (target `{child_target}`) inside target `{target}`.",
-                        target_comp.name
-                    ),
-                    hint: Some(format!(
-                        "Target `{target}` does not support foreign-target child mounts; compose it inside an `html` frame or use a `{target}` component."
-                    )),
-                });
+            if child_target != "any" && child_target != target {
+                if !schema.supports_child_mounts {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: DiagnosticAltitude::Target,
+                        file: file.to_string(),
+                        line: el.span.line,
+                        col: el.span.col,
+                        code: "pc.incompatible_child_target".to_string(),
+                        message: format!(
+                            "Cannot mount `{}` (target `{child_target}`) inside target `{target}`.",
+                            target_comp.name
+                        ),
+                        hint: Some(format!(
+                            "Target `{target}` does not support foreign-target child mounts; compose it inside an `html` frame or use a `{target}` component."
+                        )),
+                    });
+                } else if !el.children.is_empty() {
+                    let mut target_slots = BTreeSet::new();
+                    if let Some(ref render) = target_comp.render {
+                        collect_component_slots(render, &mut target_slots);
+                    }
+                    if target_slots.is_empty() {
+                        diags.push(Diagnostic {
+                            severity: DiagnosticSeverity::Warning,
+                            altitude: DiagnosticAltitude::Component,
+                            file: file.to_string(),
+                            line: el.span.line,
+                            col: el.span.col,
+                            code: "pc.mount_children_ignored".to_string(),
+                            message: format!(
+                                "Cross-target mount `{}` (target `{child_target}`) declares no slots, so its child elements will be ignored.",
+                                target_comp.name
+                            ),
+                            hint: Some("Pass values via named props or style the mount box with `style { ... }`.".to_string()),
+                        });
+                    }
+                }
             }
         }
         validate_component_instance_args(file, el, target_comp, diags);
@@ -1695,6 +1714,8 @@ fn validate_component_instance_args(
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut allowed = BTreeSet::new();
+    let mut prop_names = BTreeSet::new();
+    let mut bool_variants = BTreeSet::new();
     let mut declared_candidates = Vec::new();
     let mut exclusive_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for common in COMMON_INSTANCE_ARGS {
@@ -1702,20 +1723,24 @@ fn validate_component_instance_args(
     }
     for (ns, p) in target_comp.all_props() {
         allowed.insert(p.name.clone());
+        prop_names.insert(p.name.clone());
         declared_candidates.push(p.name.clone());
         if let Some(ns_name) = ns {
             let qualified = format!("{ns_name}.{}", p.name);
             allowed.insert(qualified.clone());
+            prop_names.insert(qualified.clone());
             declared_candidates.push(qualified);
         }
         if let Some(bind) = p.constraint("bind").and_then(Expr::as_str_like) {
             allowed.insert(bind.to_string());
+            prop_names.insert(bind.to_string());
         }
     }
     for v in &target_comp.variants {
         match &v.kind {
             VariantKind::Boolean { name, .. } => {
                 allowed.insert(name.clone());
+                bool_variants.insert(name.clone());
                 declared_candidates.push(name.clone());
             }
             VariantKind::Exclusive { group, states, .. } => {
@@ -1760,6 +1785,26 @@ fn validate_component_instance_args(
                     target_comp.name
                 ),
                 hint: Some(hint),
+            });
+            continue;
+        }
+        // Boolean variants are state predicates pinned with `true` / `false`, not variable expressions.
+        if bool_variants.contains(k) && !prop_names.contains(k) && !matches!(val_expr, Expr::Bool(_)) {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Component,
+                file: file.to_string(),
+                line: el.span.line,
+                col: el.span.col,
+                code: "pc.invalid_variant_value".to_string(),
+                message: format!(
+                    "Variant `{k}` on `{}` expects a boolean literal (`true` or `false`), not an expression.",
+                    target_comp.name
+                ),
+                hint: Some(
+                    "Component variants are state predicates (pin with `true`/`false`). For shared cross-component modes, declare a `public variant` in an untargeted `theme.pc` file; for dynamic values, declare a `prop`."
+                        .to_string(),
+                ),
             });
             continue;
         }

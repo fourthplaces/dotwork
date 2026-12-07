@@ -131,14 +131,11 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
           const first = tMsgs[0];
           const rest = tMsgs.slice(1);
           const anchor = thread.anchor;
-          const pinCoords =
-            anchor.surface === 'html'
-              ? { x: anchor.localUv[0], y: anchor.localUv[1] }
-              : { x: anchor.localUv[0], y: anchor.localUv[1] };
-          const entityId =
-            anchor.surface === 'html'
-              ? anchor.component || anchor.instancePath || null
-              : anchor.entityId ?? null;
+          const pinCoords = { x: anchor.localUv[0], y: anchor.localUv[1] };
+          const isComponentAnchor = 'component' in anchor;
+          const entityId = isComponentAnchor
+            ? anchor.component || anchor.instancePath || null
+            : anchor.entityId ?? null;
           projected.push({
             id: thread.id,
             projectId: event.projectId,
@@ -149,7 +146,11 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
             activeClaim: thread.activeClaim ?? null,
             isRoomBacked: true,
             resolved: thread.status === 'resolved',
-            text: first?.text ?? (anchor.surface === 'html' && anchor.component ? `Comment on ${anchor.component}` : 'Canvas comment'),
+            text:
+              first?.text ??
+              (isComponentAnchor && anchor.component
+                ? `Comment on ${anchor.component}`
+                : 'Canvas comment'),
             at: (first?.atMs ?? thread.createdAtMs) ? new Date(first?.atMs ?? thread.createdAtMs).toISOString() : event.at,
             replies: rest.map((m) => ({
               id: m.id,

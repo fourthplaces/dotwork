@@ -55,6 +55,7 @@ pub mod config;
 pub mod designer;
 pub mod dotproj;
 mod embedded;
+pub mod engine_policy;
 pub mod events;
 pub mod feedback;
 pub mod filmstrip;

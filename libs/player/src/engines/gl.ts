@@ -132,14 +132,15 @@ class GlPool {
   readonly floatTargets: boolean;
   generation = 0;
 
-  constructor(targetCanvas?: HTMLCanvasElement) {
+  constructor(targetCanvas?: HTMLCanvasElement, transparent = false) {
     this.canvas = targetCanvas ?? (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(256, 256) : document.createElement('canvas'));
     const gl = this.canvas.getContext('webgl2', {
       preserveDrawingBuffer: false,
       antialias: false,
       depth: false,
       stencil: false,
-      alpha: !targetCanvas,
+      alpha: transparent || !targetCanvas,
+      premultipliedAlpha: true,
       powerPreference: 'high-performance',
     }) as WebGL2RenderingContext | null;
     if (!gl) throw new DotworkError('webgl-unavailable', 'WebGL2 is unavailable, so this shader skin shows its poster.');
@@ -283,10 +284,14 @@ export class GraphRenderer {
   private frameUboAllocated = false;
   private paramsUboSize = 0;
 
-  constructor(private readonly graph: PassGraph, directCanvas?: HTMLCanvasElement | null) {
+  constructor(
+    private readonly graph: PassGraph,
+    directCanvas?: HTMLCanvasElement | null,
+    transparent = false,
+  ) {
     if (directCanvas && directContexts < MAX_DIRECT_CONTEXTS) {
       try {
-        this.directPool = new GlPool(directCanvas);
+        this.directPool = new GlPool(directCanvas, transparent);
         directContexts++;
         return;
       } catch {

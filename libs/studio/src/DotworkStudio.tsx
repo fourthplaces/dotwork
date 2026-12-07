@@ -83,7 +83,10 @@ import { App } from './containers/App.tsx';
 import { SessionOverlays } from './containers/SessionOverlays.tsx';
 import { DotworkSessionClient } from './session/client.ts';
 import { hostBridgeEngine, type HostBridgeEngineDeps } from './session/hostBridgeEngine.ts';
-import { selectHtmlCanvasCommand } from './session/pcHtmlUpdate.ts';
+import {
+  selectHtmlCanvasCommand,
+  selectMountedArtifactsCommand,
+} from './session/pcHtmlUpdate.ts';
 import {
   findRuntimeIdForPcNode,
   resolveComponentInsertPlan,
@@ -727,6 +730,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                   void sessionClient
                     .compilePcFile(targetPcPath)
                     .then((compiled) => {
+                      if (compiled?.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
+                        hostRef.current?.send({
+                          kind: 'updateMountedArtifacts',
+                          artifacts: compiled.mountedArtifacts,
+                        });
+                        machineRef.current?.dispatch({
+                          type: 'stage/mountedArtifactsSynced',
+                          artifacts: compiled.mountedArtifacts,
+                        });
+                      }
                       if (compiled?.payload) {
                         hostRef.current?.send({ kind: 'applyPayload', payload: compiled.payload });
                       }
@@ -1042,16 +1055,27 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const st = machineRef.current?.getState();
             const iface = st?.stage.pcInterface ?? null;
             const evaluated = st?.stage.pcEvaluatedNode ?? null;
-            const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
+            const parentPcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
+            const scopeStack = st?.selection.scopeStack ?? [];
+            const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+            const editingChildProp = Boolean(activeScope && controlId.startsWith('pc.prop:'));
+            if (editingChildProp && activeScope?.readOnly) {
+              console.warn(`[dotwork] Blocked mutation on read-only external mount "${activeScope.sourceFile}".`);
+              return;
+            }
+            const targetPcPath = editingChildProp && activeScope ? activeScope.sourceFile : parentPcPath;
             const match = findComponentForSelection(iface, evaluated, targetId);
             const op = buildPcControlMutation(controlId, value, {
               elementId: evaluated?.sourceId ?? targetId,
-              componentName: match?.component.name ?? targetId,
+              componentName:
+                editingChildProp && activeScope
+                  ? activeScope.label
+                  : (match?.component.name ?? targetId),
             });
             if (!op) return;
-            const snap = await sessionClient.mutatePc(pcPath, [op]);
+            const snap = await sessionClient.mutatePc(targetPcPath, [op]);
             syncSnapshotRef.current?.(snap);
-            const refreshed = await sessionClient.getPcInterface(pcPath);
+            const refreshed = await sessionClient.getPcInterface(parentPcPath);
             if (refreshed) {
               machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
             }
@@ -1061,14 +1085,24 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const st = machineRef.current?.getState();
             const iface = st?.stage.pcInterface ?? null;
             const evaluated = st?.stage.pcEvaluatedNode ?? null;
-            const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
-            const op = buildPcResetMutation(controlId, {
-              elementId: evaluated?.sourceId ?? targetId,
+            const parentPcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
+            const scopeStack = st?.selection.scopeStack ?? [];
+            const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+            // Resetting an "Overridden at call site" prop while drilled in clears the outer mount's call-site arg!
+            const effectiveControlId =
+              activeScope && controlId.startsWith('pc.prop:')
+                ? `pc.arg:${controlId.slice('pc.prop:'.length)}`
+                : controlId;
+            const outerMountNode = activeScope?.instanceVirtId
+              ? resolvePcNodeByRuntimeId(st?.session.pcTree, activeScope.instanceVirtId)
+              : null;
+            const op = buildPcResetMutation(effectiveControlId, {
+              elementId: outerMountNode?.sourceId ?? evaluated?.sourceId ?? targetId,
             });
             if (!op) return;
-            const snap = await sessionClient.mutatePc(pcPath, [op]);
+            const snap = await sessionClient.mutatePc(parentPcPath, [op]);
             syncSnapshotRef.current?.(snap);
-            const refreshed = await sessionClient.getPcInterface(pcPath);
+            const refreshed = await sessionClient.getPcInterface(parentPcPath);
             if (refreshed) {
               machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
             }
@@ -1590,6 +1624,19 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               ? engineRegistry.get(activeProj.targetId)?.capabilities
               : undefined;
             if (host && (projCaps?.surfaceKind === 'dom' || activeProj.surfaceKind === 'dom')) {
+              const mountCmd = selectMountedArtifactsCommand(payload);
+              if (mountCmd) {
+                machine.dispatch({
+                  type: 'stage/mountedArtifactsSynced',
+                  artifacts: mountCmd.artifacts,
+                  merge: true,
+                });
+                if (dragLockedRef.current) {
+                  bufferedHostCommandsRef.current.push(mountCmd);
+                } else {
+                  host.send(mountCmd);
+                }
+              }
               const cmd = selectHtmlCanvasCommand(payload, activeEntryPath);
               if (cmd) {
                 if (dragLockedRef.current) {
@@ -1892,16 +1939,26 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (ops.length === 0) return;
         const st = machine.getState();
         const activeProj = selectActiveProject(st) ?? projectRef.current;
-        const pcPath =
+        const parentPcPath =
           st.session.pcTree?.entry ??
           st.stage.pcInterface?.entry ??
           activeProj.pcPath ??
           'scene.pc';
+        const scopeStack = st.selection.scopeStack;
+        const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+        if (activeScope?.readOnly) {
+          console.warn(
+            `[dotwork] Blocked layer mutation on read-only external mount "${activeScope.sourceFile}".`,
+          );
+          return;
+        }
+        const pcPath = activeScope?.sourceFile ? activeScope.sourceFile : parentPcPath;
         void sessionClient
           .mutatePc(pcPath, ops, 'designer', label)
           .then((snap) => {
             syncSnapshotRef.current?.(snap);
             if (snap.idRemap) {
+              machine.dispatch({ type: 'ui/scopeRemapped', idRemap: snap.idRemap });
               const curSel = machine.getState().selection.entityId;
               if (curSel && snap.idRemap[curSel]) {
                 machine.dispatch({ type: 'ui/entitySelected', entityId: snap.idRemap[curSel] });
@@ -1909,7 +1966,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             }
             recordRecentEdit({ kind: 'dial', target: label ?? ops[ops.length - 1]!.op });
             void sessionClient
-              .getPcInterface(pcPath)
+              .getPcInterface(parentPcPath)
               .then((iface) => {
                 if (iface) {
                   machine.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
@@ -1937,6 +1994,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           .then((res) => {
             if (!res) return;
             syncSnapshotRef.current?.(res.snapshot);
+            if (res.idRemap) {
+              machine.dispatch({ type: 'ui/scopeRemapped', idRemap: res.idRemap });
+            }
             const curSel = machine.getState().selection.entityId;
             if (curSel && res.idRemap[curSel]) {
               machine.dispatch({ type: 'ui/entitySelected', entityId: res.idRemap[curSel] });
@@ -2221,6 +2281,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (sessionClient && targetCaps?.surfaceKind === 'dom' && initialPcPath) {
           void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
             if (compiled && hostRef.current === created) {
+              if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
+                created.send({
+                  kind: 'updateMountedArtifacts',
+                  artifacts: compiled.mountedArtifacts,
+                });
+                machine.dispatch({
+                  type: 'stage/mountedArtifactsSynced',
+                  artifacts: compiled.mountedArtifacts,
+                });
+              }
               machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
               created.send({ kind: 'applyPayload', payload: compiled.payload });
               if (Array.isArray(compiled.diagnostics)) {
@@ -2444,6 +2514,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               }
               // Arm reactive auto-center + zoom-to-fit BEFORE `applyPayload` so the very first
               // `stage/rectsCaptured` emission centers all artboards cleanly with zero flash.
+              if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
+                hostRef.current?.send({
+                  kind: 'updateMountedArtifacts',
+                  artifacts: compiled.mountedArtifacts,
+                });
+                machine.dispatch({
+                  type: 'stage/mountedArtifactsSynced',
+                  artifacts: compiled.mountedArtifacts,
+                });
+              }
               machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: pendingTarget });
               hostRef.current?.send({ kind: 'applyPayload', payload: compiled.payload });
               if (Array.isArray(compiled.diagnostics)) {

@@ -321,7 +321,12 @@ var SharedWgslContextPool = class {
     this.canvas = document.createElement("canvas");
     this.canvas.width = 512;
     this.canvas.height = 512;
-    const gl = this.canvas.getContext("webgl2", { preserveDrawingBuffer: true, antialias: false });
+    const gl = this.canvas.getContext("webgl2", {
+      preserveDrawingBuffer: true,
+      antialias: false,
+      alpha: true,
+      premultipliedAlpha: true
+    });
     if (!gl) throw new Error("Shared WebGL2 context unavailable");
     this.gl = gl;
     this.texSource = makeTexture(gl, 0);
@@ -372,6 +377,8 @@ var SharedWgslContextPool = class {
       targetCanvas.height = rh;
     }
     gl.viewport(0, this.canvas.height - rh, rw, rh);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(entry.program);
     if (entry.sourceTexLoc && sourceImg) {
       gl.activeTexture(gl.TEXTURE0);
@@ -460,7 +467,12 @@ function createWgslCanvasEngine(canvas, glslEs300Source, options = {}) {
       }
     };
   }
-  const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true, antialias: false });
+  const gl = canvas.getContext("webgl2", {
+    preserveDrawingBuffer: true,
+    antialias: false,
+    alpha: Boolean(options.transparent),
+    premultipliedAlpha: Boolean(options.transparent)
+  });
   if (!gl) throw new Error("WebGL2 unavailable");
   const program = gl.createProgram();
   if (!program) throw new Error("WebGL2 failed to create program");

@@ -311,6 +311,10 @@ pub struct GraphInterface {
     pub doc_variants: Vec<InferredDocVariant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ComponentInterface>,
+    /// Public components from other target engines that can be cross-target mounted inside the
+    /// active entry target (filtered by the host engine's `composition.accepts_child_targets`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mountable_components: Vec<ComponentInterface>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_transitions: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -394,7 +398,7 @@ fn derive_unique_import_alias(file_path: &str, used: &mut BTreeSet<String>) -> S
 }
 
 pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> {
-    infer_graph_interface_inner(graph, None)
+    infer_graph_interface_inner(graph, None, &[])
 }
 
 /// Infer the complete [`GraphInterface`] for `graph.entry` enriched with **all target-compatible
@@ -405,12 +409,35 @@ pub fn infer_workspace_graph_interface(
     graph: &PcGraph,
     workspace_docs: &BTreeMap<String, Document>,
 ) -> Result<GraphInterface, String> {
-    infer_graph_interface_inner(graph, Some(workspace_docs))
+    infer_graph_interface_inner(graph, Some(workspace_docs), &[])
+}
+
+/// Same as [`infer_workspace_graph_interface`], plus populates `mountable_components` with public
+/// cross-target components accepted by `mountable_targets` (from the entry engine's
+/// `EngineCapabilities.composition.accepts_child_targets`).
+pub fn infer_workspace_graph_interface_with_mounts(
+    graph: &PcGraph,
+    workspace_docs: &BTreeMap<String, Document>,
+    mountable_targets: &[&str],
+) -> Result<GraphInterface, String> {
+    infer_graph_interface_inner(graph, Some(workspace_docs), mountable_targets)
+}
+
+fn is_mountable_target(component_target: &str, mountable_targets: &[&str]) -> bool {
+    let comp = normalize_target_id(component_target);
+    if comp == "any" {
+        return false;
+    }
+    mountable_targets.iter().any(|t| {
+        let norm = normalize_target_id(t);
+        norm == "any" || norm == comp
+    })
 }
 
 fn infer_graph_interface_inner(
     graph: &PcGraph,
     workspace_docs: Option<&BTreeMap<String, Document>>,
+    mountable_targets: &[&str],
 ) -> Result<GraphInterface, String> {
     // When workspace_docs are supplied, build a merged PcGraph view so inference resolves tokens,
     // props, slots, and where-used references across EVERY `.pc` file in the project!
@@ -446,6 +473,7 @@ fn infer_graph_interface_inner(
     // 2. Collect local components + imported public components + all workspace-global public components
     //    filtered strictly by `is_target_compatible(&target, comp_target)`.
     let mut components = Vec::new();
+    let mut mountable_components = Vec::new();
     let mut token_dependents: BTreeMap<String, Vec<TokenDependent>> = BTreeMap::new();
     let mut visited_files: BTreeSet<String> = BTreeSet::new();
     visited_files.insert(active_graph.entry.clone());
@@ -475,7 +503,10 @@ fn infer_graph_interface_inner(
             active_graph.resolve_import_doc(&active_graph.entry, &imp.namespace)
         {
             visited_files.insert(imp_file.clone());
-            if !is_target_compatible(&target, imp_doc.effective_target()) {
+            let same_target = is_target_compatible(&target, imp_doc.effective_target());
+            let mountable = !same_target
+                && is_mountable_target(imp_doc.effective_target(), mountable_targets);
+            if !same_target && !mountable {
                 continue;
             }
             for comp in &imp_doc.components {
@@ -490,19 +521,27 @@ fn infer_graph_interface_inner(
                     );
                     ci.suggested_import_path = Some(imp.path.clone());
                     ci.suggested_import_alias = Some(imp.namespace.clone());
-                    components.push(ci);
+                    if same_target {
+                        components.push(ci);
+                    } else {
+                        mountable_components.push(ci);
+                    }
                 }
             }
         }
     }
 
     // Scan remaining unimported workspace `.pc` files for target-compatible global public components
+    // (and cross-target mountable public components when `mountable_targets` is supplied).
     if workspace_docs.is_some() {
         for (doc_file, doc) in &active_graph.documents {
             if visited_files.contains(doc_file) {
                 continue;
             }
-            if !is_target_compatible(&target, doc.effective_target()) {
+            let same_target = is_target_compatible(&target, doc.effective_target());
+            let mountable =
+                !same_target && is_mountable_target(doc.effective_target(), mountable_targets);
+            if !same_target && !mountable {
                 continue;
             }
             let public_comps: Vec<&ComponentDecl> =
@@ -523,7 +562,11 @@ fn infer_graph_interface_inner(
                 );
                 ci.suggested_import_path = Some(rel_path.clone());
                 ci.suggested_import_alias = Some(alias.clone());
-                components.push(ci);
+                if same_target {
+                    components.push(ci);
+                } else {
+                    mountable_components.push(ci);
+                }
             }
         }
     }
@@ -599,6 +642,7 @@ fn infer_graph_interface_inner(
         tokens,
         doc_variants,
         components,
+        mountable_components,
         named_transitions,
         token_dependents,
         component_usages,

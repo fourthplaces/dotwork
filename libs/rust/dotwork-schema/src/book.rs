@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::decode::SchemaError;
+use crate::document::PublicInterface;
 use crate::keyed::KeyedList;
 
 /// A painterly book (`BookDocument`).
@@ -21,6 +22,9 @@ pub struct BookDocument {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palette: Option<Map<String, Value>>,
+    /// Optional public consumer interface (exposed params, color roles, scenes, cues, drivers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<PublicInterface>,
     /// The cast, by id, in the order the book lists them.
     pub entities: KeyedList<BookEntity>,
     pub scenes: Vec<BookScene>,

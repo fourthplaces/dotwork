@@ -2,6 +2,7 @@ import type {
   BoardCanvasItem,
   BookDocument,
   Box,
+  CompiledMountArtifact,
   InspectorSection,
   PersistedBoardSnapshot,
   PlaytestStateSnapshot,
@@ -124,6 +125,8 @@ export type StageState = {
   pcDiagnostics: import('../../session/types.ts').PcDiagnosticItem[];
   /** Active document-level global theme/mode variants (e.g. `['light']`, `['light', 'compact']`). */
   activeDocVariants: string[];
+  /** Compiled cross-target child artifacts keyed by `sourceFile::componentName`. */
+  mountedArtifacts: Record<string, CompiledMountArtifact>;
 };
 
 export const initialStageState: StageState = {
@@ -165,4 +168,5 @@ export const initialStageState: StageState = {
   pcInspectedNode: null,
   pcDiagnostics: [],
   activeDocVariants: [],
+  mountedArtifacts: {},
 };

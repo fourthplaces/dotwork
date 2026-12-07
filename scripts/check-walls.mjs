@@ -131,7 +131,7 @@ for (const f of all) {
     /\.(ts|tsx)$/.test(f.rel)
   ) {
     const targetBranch = f.code.match(
-      /\b(?:engine|targetId|target)\s*[!=]==?\s*['"](?:html|dotwork\/brushwork|dotwork\/skin)['"]/,
+      /\b(?:engine|targetId|target|surface)\s*[!=]==?\s*['"](?:html|dotwork\/brushwork|dotwork\/skin)['"]/,
     );
     if (targetBranch) {
       fail(
@@ -203,6 +203,25 @@ for (const f of all) {
       ]) {
         if (re.test(f.code)) fail(18, f, `pure Paperclip crate references ${label} (HTML/CSS & Dotwork are external outputs)`);
       }
+    }
+  }
+  // Wall 18b: paperclip-html and html-host stay Dotwork-agnostic (no hardcoded "dotwork/*"
+  // target IDs, no dotwork_* crate deps, and no DotworkCanvas leakage).
+  if (f.rel.startsWith('libs/rust/paperclip-html/src/') && !f.rel.includes('/bin/')) {
+    for (const [label, re] of [
+      ['dotwork_*', /\bdotwork_[a-z_]+\b/],
+      ['DotworkCanvas', /\bDotworkCanvas\b/],
+      ['"dotwork/..."', /"dotwork\/[^"]+"/],
+    ]) {
+      if (re.test(f.code)) fail(18, f, `paperclip-html references ${label} (host adapters belong outside paperclip-html)`);
+    }
+  }
+  if (f.rel.startsWith('libs/html-host/src/') && /\.(ts|tsx)$/.test(f.rel)) {
+    for (const [label, re] of [
+      ['dotwork/* target literal', /['"]dotwork\/(?:brushwork|skin)['"]/],
+      ['DotworkCanvas', /\bDotworkCanvas\b/],
+    ]) {
+      if (re.test(f.code)) fail(18, f, `html-host references ${label} (must remain target-agnostic)`);
     }
   }
   // Wall 19: libs/stage-protocol stays target-agnostic (no HTML/CSS IR types) and libs/html-host

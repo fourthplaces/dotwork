@@ -364,16 +364,72 @@ export function guardValue(param: InterfaceParam, value: unknown, allowOutsideSw
   return value;
 }
 
-/** `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`/`rgba()` to lowercase `#rrggbb`; throws on anything else. */
+let _colorCanvasCtx: CanvasRenderingContext2D | null | undefined;
+function getColorCanvasCtx(): CanvasRenderingContext2D | null {
+  if (_colorCanvasCtx !== undefined) return _colorCanvasCtx;
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    _colorCanvasCtx = null;
+    return null;
+  }
+  const c = document.createElement('canvas');
+  c.width = 1;
+  c.height = 1;
+  _colorCanvasCtx = c.getContext('2d', { willReadFrequently: true });
+  return _colorCanvasCtx;
+}
+
+function byteHex(n: number): string {
+  return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+}
+
+/**
+ * Normalize `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`/`rgba()`, or any browser-supported CSS
+ * color (`oklch()`, `hsl()`, `color-mix()`, named colors) into lowercase `#rrggbb` (when opaque)
+ * or `#rrggbbaa` (preserving alpha!). Throws on invalid colors.
+ */
 export function normalizeColor(input: string): string {
   const s = input.trim().toLowerCase();
   let m = /^#([0-9a-f]{3})$/.exec(s);
   if (m) return `#${[...m[1]!].map((c) => c + c).join('')}`;
+  m = /^#([0-9a-f]{4})$/.exec(s);
+  if (m) {
+    const exp = [...m[1]!].map((c) => c + c).join('');
+    return exp.endsWith('ff') ? `#${exp.slice(0, 6)}` : `#${exp}`;
+  }
   m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/.exec(s);
-  if (m) return `#${m[1]}`;
-  m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/.exec(s);
-  if (m) return `#${[m[1], m[2], m[3]].map((x) => Math.round(Math.min(255, Number(x))).toString(16).padStart(2, '0')).join('')}`;
-  throw new RangeError(`"${input}" isn't a colour (use #rrggbb or rgb()).`);
+  if (m) {
+    const a = m[2];
+    return !a || a === 'ff' ? `#${m[1]}` : `#${m[1]}${a}`;
+  }
+  m = /^rgba?\(\s*([\d.]+)(%?)[,\s]+([\d.]+)(%?)[,\s]+([\d.]+)(%?)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/.exec(s);
+  if (m) {
+    const ch = (v: string, pct: string) => (pct ? (Number(v) / 100) * 255 : Number(v));
+    const r = byteHex(ch(m[1]!, m[2]!));
+    const g = byteHex(ch(m[3]!, m[4]!));
+    const b = byteHex(ch(m[5]!, m[6]!));
+    if (m[7] !== undefined) {
+      const aNum = m[8] ? Number(m[7]) / 100 : Number(m[7]);
+      const aByte = Math.max(0, Math.min(255, Math.round(aNum * 255)));
+      if (aByte < 255) return `#${r}${g}${b}${byteHex(aByte)}`;
+    }
+    return `#${r}${g}${b}`;
+  }
+  // Browser fallback for `oklch()`, `hsl()`, `color-mix()`, `light-dark()`, named CSS colors
+  const ctx = getColorCanvasCtx();
+  if (ctx && s.length > 0) {
+    const sentinel = 'rgba(1, 2, 3, 0.004)';
+    ctx.fillStyle = sentinel;
+    const before = ctx.fillStyle;
+    ctx.fillStyle = input.trim();
+    if (ctx.fillStyle !== before || s === 'transparent') {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillRect(0, 0, 1, 1);
+      const px = ctx.getImageData(0, 0, 1, 1).data;
+      const hex = `#${byteHex(px[0]!)}${byteHex(px[1]!)}${byteHex(px[2]!)}`;
+      return px[3]! < 255 ? `${hex}${byteHex(px[3]!)}` : hex;
+    }
+  }
+  throw new RangeError(`"${input}" isn't a colour (use #rrggbb, #rrggbbaa, rgb(), or CSS colour).`);
 }
 
 function pairsToObject(value: unknown): unknown {

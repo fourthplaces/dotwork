@@ -378,6 +378,17 @@ impl PcGraph {
         from_file: &str,
         path: &RefPath,
     ) -> Option<(String, &DocVariantDecl)> {
+        self.resolve_doc_variant_canonical(from_file, path)
+            .map(|(file, _, dv)| (file, dv))
+    }
+
+    /// Resolve a document-level `variant` along with its collision-free canonical identifier
+    /// `(owner_file, canonical_variant_id, &DocVariantDecl)`.
+    pub fn resolve_doc_variant_canonical(
+        &self,
+        from_file: &str,
+        path: &RefPath,
+    ) -> Option<(String, String, &DocVariantDecl)> {
         let segs = path.segments.as_slice();
         if segs.is_empty() {
             return None;
@@ -385,12 +396,70 @@ impl PcGraph {
         if segs.len() >= 2 {
             if let Some((target_file, target_doc)) = self.resolve_import_doc(from_file, &segs[0]) {
                 if let Some(dv) = find_doc_variant_in_doc(target_doc, &segs[1..], true) {
-                    return Some((target_file, dv));
+                    let ns_prefix = &segs[1..segs.len() - 1];
+                    let canonical = self.canonical_doc_variant_id(&target_file, ns_prefix, &dv.name);
+                    return Some((target_file, canonical, dv));
                 }
             }
         }
         let doc = self.documents.get(from_file)?;
-        find_doc_variant_in_doc(doc, segs, false).map(|dv| (from_file.to_string(), dv))
+        find_doc_variant_in_doc(doc, segs, false).map(|dv| {
+            let ns_prefix = &segs[..segs.len() - 1];
+            let canonical = self.canonical_doc_variant_id(from_file, ns_prefix, &dv.name);
+            (from_file.to_string(), canonical, dv)
+        })
+    }
+
+    /// Collision-free canonical identifier for a document-level `variant` declared in `owner_file`.
+    /// Uses `<ns>-<name>` (or `<name>` at top-level) whenever unambiguous across loaded docs, and
+    /// disambiguates with the declaring file stem (and short path hash if stems also collide) when
+    /// multiple files declare the same variant path (e.g. `theme.pc` and `density.pc` both declaring `light`).
+    pub fn canonical_doc_variant_id(
+        &self,
+        owner_file: &str,
+        ns_prefix: &[String],
+        variant_name: &str,
+    ) -> String {
+        let base = if ns_prefix.is_empty() {
+            variant_name.to_string()
+        } else {
+            format!("{}-{variant_name}", ns_prefix.join("-"))
+        };
+        let mut full_segs: Vec<String> = ns_prefix.to_vec();
+        full_segs.push(variant_name.to_string());
+        let mut declarers: Vec<&String> = Vec::new();
+        for (file, doc) in &self.documents {
+            if find_doc_variant_in_doc(doc, &full_segs, false).is_some() {
+                declarers.push(file);
+            }
+        }
+        if declarers.len() <= 1 {
+            return base;
+        }
+        let stem = Path::new(owner_file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("variants");
+        let same_stem_count = declarers
+            .iter()
+            .filter(|f| {
+                Path::new(f.as_str())
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    == Some(stem)
+            })
+            .count();
+        if same_stem_count <= 1 {
+            format!("{stem}-{base}")
+        } else {
+            // Deterministic FNV-1a 32-bit suffix when even file stems collide (e.g. a/theme.pc vs b/theme.pc)
+            let mut h: u32 = 0x811c_9dc5;
+            for b in owner_file.as_bytes() {
+                h ^= u32::from(*b);
+                h = h.wrapping_mul(0x0100_0193);
+            }
+            format!("{stem}-{h:08x}-{base}")
+        }
     }
 
     /// Collect all document-level variants visible from `from_file` (local + public imported).
@@ -542,14 +611,17 @@ impl PcGraph {
             for (owner_file, block) in self.collect_all_token_variants() {
                 let matches = block.variant_combos.iter().any(|and_group| {
                     and_group.iter().all(|vpath| {
-                        let resolved_name = self
-                            .resolve_doc_variant(&owner_file, vpath)
-                            .map(|(_, dv)| dv.name.as_str())
-                            .unwrap_or_else(|| {
-                                vpath.segments.last().map(String::as_str).unwrap_or("")
-                            });
-                        active_variants.contains(resolved_name)
-                            || active_variants.contains(&vpath.display())
+                        if let Some((_, canonical_id, dv)) =
+                            self.resolve_doc_variant_canonical(&owner_file, vpath)
+                        {
+                            active_variants.contains(&canonical_id)
+                                || (canonical_id == dv.name && active_variants.contains(&dv.name))
+                                || active_variants.contains(&vpath.display())
+                        } else {
+                            let fallback = vpath.segments.last().map(String::as_str).unwrap_or("");
+                            active_variants.contains(fallback)
+                                || active_variants.contains(&vpath.display())
+                        }
                     })
                 });
                 if matches {

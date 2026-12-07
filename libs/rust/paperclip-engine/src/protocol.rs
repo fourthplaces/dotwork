@@ -187,6 +187,121 @@ pub struct EngineCapabilities {
     pub supports_bundle_export: bool,
 }
 
+/// Content-addressed identity for a compiled cross-target component artifact (compile dedupe key).
+/// Separate from a mount's per-instance `virt_id` so two mounts of the same component share one
+/// compiled artifact while keeping completely independent runtime state, overrides, and scopes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactKey {
+    pub source_file: String,
+    pub component_name: String,
+    pub content_hash: String,
+}
+
+impl ArtifactKey {
+    pub fn canonical_string(&self) -> String {
+        format!(
+            "{}::{}#{}",
+            self.source_file, self.component_name, self.content_hash
+        )
+    }
+
+    pub fn lookup_key(&self) -> String {
+        format!("{}::{}", self.source_file, self.component_name)
+    }
+}
+
+/// Engine-neutral source of a value passed across a cross-target mount boundary.
+/// Zero CSS `var(--...)` syntax crosses this boundary — canonical token IDs do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BindingSource {
+    /// Static resolved literal (e.g. `148`, `"calm"`, `#ff5a93`).
+    Literal { value: Value },
+    /// Bound to a shared untargeted token by canonical token ID (plus resolved base fallback).
+    Token { id: String, fallback: Value },
+    /// Bound to an enclosing host component `prop` (threaded dynamically at runtime).
+    HostProp { prop: String, fallback: Value },
+}
+
+/// Pinned variant activation passed statically at a cross-target mount call-site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VariantPin {
+    /// Classic boolean variant pin (`cyanWake: true`).
+    On { active: bool },
+    /// Exclusive variant group state pin (`mood: "calm"`).
+    State { state: String },
+}
+
+/// One typed parameter advertised by a child engine's [`MountInterface`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MountParamSpec {
+    /// Canonical `.pc` prop path (`flow.lines`, `density`, `ink.lines`).
+    pub name: String,
+    /// Optional engine-local binding key (`bind` constraint, owned by the child engine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind: Option<String>,
+    /// Inferred or declared type (`number`, `color`, `string`, `bool`, `seed`, etc.).
+    pub param_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    /// Generic Paperclip `PropDecl.constraints` forwarded verbatim (e.g. `role`, `range`, `step`, `label`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub constraints: BTreeMap<String, Value>,
+}
+
+/// One variant advertised by a child engine's [`MountInterface`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MountVariantSpec {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
+}
+
+/// Child-engine-owned public interface for a mountable component.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MountInterface {
+    pub target_id: String,
+    pub component_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<MountParamSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<MountVariantSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<String>,
+}
+
+/// Precompiled cross-target child artifact attached to a parent [`EngineCompileOutput`].
+/// A failed child compile records per-artifact `error` / `diagnostics` without failing the parent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledMountArtifact {
+    pub artifact_key: ArtifactKey,
+    pub target_id: String,
+    pub capabilities: EngineCapabilities,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<RenderedNode>,
+    pub payload: Value,
+    pub interface: MountInterface,
+    /// Resolved canonical token values per active canonical doc variant ID (`""` = base defaults).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub token_matrix: BTreeMap<String, BTreeMap<String, Value>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<paperclip::Diagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// True when the child `.pc` file lives outside the opened writable workspace root
+    /// (e.g. a shared design-system package); Studio blocks source mutations on drill-in.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
 /// Unified compiled payload returned by any `PaperclipTargetEngine`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,4 +310,7 @@ pub struct EngineCompileOutput {
     pub capabilities: EngineCapabilities,
     pub nodes: Vec<RenderedNode>,
     pub payload: Value,
+    /// Cross-target child artifacts compiled alongside this entry (keyed by `ArtifactKey::lookup_key`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mounted_artifacts: BTreeMap<String, CompiledMountArtifact>,
 }

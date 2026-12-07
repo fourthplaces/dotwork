@@ -664,6 +664,22 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           }
           return;
         }
+        case 'ui/scopePushed':
+        case 'ui/scopePopped':
+        case 'ui/scopeReset':
+        case 'ui/scopeRemapped':
+        case 'ui/scopeBackPressed':
+        case 'ui/escapePressed': {
+          const stack = state.selection.scopeStack;
+          const top = stack.length > 1 ? stack[stack.length - 1] : null;
+          const val = top?.instanceVirtId ?? '';
+          if (host.authoring?.setControl) {
+            host.authoring.setControl('activeMountScope', val);
+          } else {
+            host.send({ kind: 'setControl', controlId: 'activeMountScope', value: val });
+          }
+          return;
+        }
       }
     },
     dispose() {

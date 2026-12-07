@@ -511,6 +511,8 @@ export interface PcGraphInterface {
   tokens?: PcInferredToken[];
   docVariants?: PcInferredDocVariant[];
   components?: PcComponentInterface[];
+  /** Cross-target public components mountable inside the active entry target (filtered by engine capabilities). */
+  mountableComponents?: PcComponentInterface[];
   tokenDependents?: Record<string, Array<{ file: string; component: string; targetKind: string; targetName: string }>>;
   componentUsages?: Record<string, PcComponentUsage[]>;
 }

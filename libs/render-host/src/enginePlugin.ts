@@ -37,7 +37,7 @@ export const SKIN_ENGINE_CAPABILITIES: EngineCapabilities = {
   ],
   interaction: {
     hitTest: true,
-    drillIn: false,
+    drillIn: true,
     geometryCadence: 'static',
     measurements: [],
     dropPlacements: ['port'],
@@ -123,11 +123,58 @@ const COMPONENT_MODULE_ALIASES: Record<string, string> = {
   pop: 'pop',
 };
 
-function resolveSkinModuleId(ctx: RenderEngineHostContext, fallbackModuleId: string): string {
-  const payload = ctx.initialPayload as Record<string, unknown> | null | undefined;
-  if (payload && typeof payload['moduleId'] === 'string' && payload['moduleId']) {
-    return payload['moduleId'];
+function extractSkinPayloadMeta(payload: unknown): {
+  moduleId?: string;
+  transparent?: boolean;
+  initialParams?: Record<string, unknown>;
+} {
+  if (!payload || typeof payload !== 'object') return {};
+  const obj = payload as Record<string, unknown>;
+  const out: {
+    moduleId?: string;
+    transparent?: boolean;
+    initialParams?: Record<string, unknown>;
+  } = {};
+  if (typeof obj['moduleId'] === 'string' && obj['moduleId']) {
+    out.moduleId = obj['moduleId'];
   }
+  if (typeof obj['transparent'] === 'boolean') {
+    out.transparent = obj['transparent'];
+  }
+  // Check lowered `dotwork/skin` document (`skin.document.nodes` or `nodes[]`)
+  const doc =
+    (obj['document'] as Record<string, unknown> | undefined) ??
+    ((obj['skin'] as Record<string, unknown> | undefined)?.['document'] as
+      | Record<string, unknown>
+      | undefined) ??
+    obj;
+  const nodes = Array.isArray(doc?.['nodes']) ? (doc['nodes'] as Array<Record<string, unknown>>) : [];
+  if (!out.moduleId && nodes.length > 0) {
+    const firstMod = nodes[0]?.['module'];
+    if (typeof firstMod === 'string' && firstMod) {
+      out.moduleId = firstMod;
+    }
+  }
+  if (nodes.length > 0) {
+    const merged: Record<string, unknown> = {};
+    for (const node of nodes) {
+      const p = node['params'];
+      if (p && typeof p === 'object') {
+        Object.assign(merged, p as Record<string, unknown>);
+      }
+    }
+    if (Object.keys(merged).length > 0) {
+      out.initialParams = merged;
+    }
+  }
+  return out;
+}
+
+function resolveSkinModuleId(ctx: RenderEngineHostContext, fallbackModuleId: string): string {
+  const fromCompiled = extractSkinPayloadMeta(ctx.mount?.compiledPayload);
+  if (fromCompiled.moduleId) return fromCompiled.moduleId;
+  const fromInitial = extractSkinPayloadMeta(ctx.initialPayload);
+  if (fromInitial.moduleId) return fromInitial.moduleId;
   const comp = ctx.mount?.componentName?.toLowerCase().replace(/[^a-z0-9]/g, '');
   if (comp && COMPONENT_MODULE_ALIASES[comp]) {
     return COMPONENT_MODULE_ALIASES[comp];
@@ -169,10 +216,13 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
       };
     },
     createHost(ctx: RenderEngineHostContext): StageHost {
+      const compiledMeta = extractSkinPayloadMeta(ctx.mount?.compiledPayload ?? ctx.initialPayload);
       const moduleId = resolveSkinModuleId(ctx, defaultModuleId);
       const ownedCanvases = new Map<SurfaceId, HTMLCanvasElement>();
       const inner = createRenderBoardHost({
         moduleId,
+        useSharedContext: Boolean(ctx.mount),
+        transparent: Boolean(compiledMeta.transparent),
         ensureWasm: options?.ensureWasm,
         loadModule: options?.loadModule,
       });
@@ -212,6 +262,11 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
         const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
         inner.send({ kind: 'mount', width, height, dpr });
 
+        if (compiledMeta.initialParams) {
+          for (const [k, v] of Object.entries(compiledMeta.initialParams)) {
+            inner.authoring?.setParam?.(k, v);
+          }
+        }
         if (ctx.mount?.params) {
           for (const [k, v] of Object.entries(ctx.mount.params)) {
             inner.authoring?.setParam?.(k, v);
@@ -224,7 +279,15 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
         attachSurfaceElement,
       };
 
-      const captureFrame = async (): Promise<CapturedFrameResult | null> => {
+      const captureFrame = async (opts?: {
+        width?: number;
+        height?: number;
+        format?: 'png' | 'webp' | 'svg';
+        time?: number;
+      }): Promise<CapturedFrameResult | null> => {
+        if (typeof opts?.time === 'number' && Number.isFinite(opts.time)) {
+          inner.send({ kind: 'seek', timeSeconds: opts.time });
+        }
         const first = ownedCanvases.values().next().value;
         if (!first || first.width === 0 || first.height === 0) return null;
         try {
@@ -315,7 +378,18 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
       };
 
       return {
-        send: inner.send,
+        send(command) {
+          if (command.kind === 'applyPayload') {
+            const meta = extractSkinPayloadMeta(command.payload);
+            if (meta.initialParams) {
+              for (const [k, v] of Object.entries(meta.initialParams)) {
+                inner.authoring?.setParam?.(k, v);
+              }
+            }
+            return;
+          }
+          inner.send(command);
+        },
         subscribe: inner.subscribe,
         captureFrame,
         dispose() {

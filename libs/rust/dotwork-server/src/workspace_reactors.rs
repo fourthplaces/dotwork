@@ -14,6 +14,10 @@ use serde_json::{json, Value};
 
 use crate::code_bundler::{bundle_code_entry, BundleTarget, CodeDiagnostic};
 use crate::dotproj::PcEntrypoint;
+use crate::engine_policy::{
+    is_brushwork_target, is_html_target, is_token_only_target, stamp_mount_read_only,
+    MountDependencyIndex, TARGET_ANY, TARGET_BRUSHWORK, TARGET_HTML, TARGET_SKIN,
+};
 use crate::workspace_store::{WorkspaceDocumentStore, WorkspaceReader};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,9 @@ pub struct ReactorReport {
     pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
     /// Updated skin params from a Token File edit (`param_id -> Value`).
     pub skin_param_updates: BTreeMap<String, Value>,
+    /// Recompiled cross-target child artifacts affected by this edit (keyed by `ArtifactKey::lookup_key`).
+    /// Emitted atomically inside the same `pc_updated` envelope as `htmlPatchesByCanvas`.
+    pub mounted_artifacts_updated: BTreeMap<String, paperclip_engine::CompiledMountArtifact>,
     /// Optional engine switch requested by a reactor (e.g. Brushwork `.pc` compiled `book.json`).
     pub inferred_engine: Option<String>,
     /// Generalized engine-blind per-reactor projection envelopes (`reactor_id -> JSON payload`).
@@ -58,6 +65,8 @@ pub struct ReactorContext<'a> {
     pub html_cache: &'a mut BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub pc_ast_cache: &'a mut paperclip::ParsedDocCache,
     pub pc_entries: &'a mut Vec<PcEntrypoint>,
+    pub mount_index: &'a mut MountDependencyIndex,
+    pub project_root: Option<&'a Path>,
     pub current_engine: Option<&'a str>,
     pub rev: u64,
     pub reason: WorkspaceChangeReason,
@@ -324,11 +333,79 @@ pub fn lower_and_diff_html_entries_with_overlays(
     batch
 }
 
+/// Recompile affected cross-target child artifacts for `canvases` via
+/// [`paperclip_engine::EngineRegistry::compile_with_mounts`] using optional streaming overlays.
+///
+/// When `mount_index` is `Some`, updates the committed [`MountDependencyIndex`] and returns only
+/// artifacts whose hash/tokens/read-only/error state changed (or whose transitive file closure
+/// intersects `changed_rels`). When `mount_index` is `None` (ephemeral streaming), returns every
+/// compiled artifact whose source/dependencies intersect `changed_rels` without mutating committed
+/// state.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_mounted_artifacts_for_canvases(
+    mem: &paperclip::MemoryFileLoader,
+    canvases: &[String],
+    changed_rels: &[String],
+    pc_ast_cache: &mut paperclip::ParsedDocCache,
+    overlays: &BTreeMap<String, paperclip::Document>,
+    engine_files: &BTreeMap<String, String>,
+    workspace_pc_files: &BTreeMap<String, String>,
+    project_root: Option<&Path>,
+    mut mount_index: Option<&mut MountDependencyIndex>,
+) -> BTreeMap<String, paperclip_engine::CompiledMountArtifact> {
+    let mut reg = dotwork_paperclip::dotwork_engine_registry();
+    for (path, content) in engine_files {
+        if path.ends_with("schema.json") {
+            let _ = reg.register_json_schema(content);
+        }
+    }
+    let ctx = paperclip_engine::EngineCompileContext::default();
+    let mut updated = BTreeMap::new();
+
+    for canvas_path in canvases {
+        let Ok(graph) = paperclip::PcGraph::load_cached_with_overlays(
+            canvas_path,
+            mem,
+            pc_ast_cache,
+            overlays,
+        ) else {
+            continue;
+        };
+        let Ok(mut compiled) = reg.compile_with_mounts(&graph, &ctx) else {
+            continue;
+        };
+        stamp_mount_read_only(
+            &mut compiled.mounted_artifacts,
+            workspace_pc_files,
+            project_root,
+        );
+        if let Some(ref mut idx) = mount_index {
+            let affected_keys = idx.affected_artifact_keys_for_files(changed_rels);
+            let changed_now = idx.record_canvas_compile(canvas_path, &compiled, &graph);
+            for (k, v) in changed_now {
+                updated.insert(k, v);
+            }
+            for k in affected_keys {
+                if let Some(v) = compiled.mounted_artifacts.get(&k) {
+                    updated.entry(k).or_insert_with(|| v.clone());
+                }
+            }
+        } else {
+            // Ephemeral streaming: emit all mounted artifacts from affected canvases so drilled-in
+            // child slider drags update mounted canvases at 60fps.
+            for (k, v) in compiled.mounted_artifacts {
+                updated.insert(k, v);
+            }
+        }
+    }
+    updated
+}
+
 struct HtmlReactor;
 
 impl WorkspaceReactor for HtmlReactor {
     fn id(&self) -> &str {
-        "html"
+        TARGET_HTML
     }
 
     fn interests(&self, changed_paths: &[String]) -> bool {
@@ -345,12 +422,18 @@ impl WorkspaceReactor for HtmlReactor {
     ) {
         let rels = changed_pc_rel_paths(changed_paths);
         let mem = pc_loader_from_workspace(ctx.workspace);
+        let workspace_pc_files = ctx.workspace.text_map_under("pc/");
+        let engine_files = ctx.workspace.text_map_under("engines/");
 
         let mut candidate_html_entries = Vec::new();
-        let mut primary_target = "any".to_string();
+        let mut primary_target = TARGET_ANY.to_string();
 
         // Prioritize the active HTML canvas first so the user's visible artboard diffs first.
-        for entry in ctx.pc_entries.iter().filter(|e| e.active && e.target == "html") {
+        for entry in ctx
+            .pc_entries
+            .iter()
+            .filter(|e| e.active && is_html_target(&e.target))
+        {
             if !candidate_html_entries.contains(&entry.path) {
                 candidate_html_entries.push(entry.path.clone());
             }
@@ -361,24 +444,30 @@ impl WorkspaceReactor for HtmlReactor {
                 .iter()
                 .find(|e| e.path == *rel)
                 .map(|e| e.target.as_str())
-                .unwrap_or("any");
-            if primary_target == "any" && target != "any" {
+                .unwrap_or(TARGET_ANY);
+            if is_token_only_target(&primary_target) && !is_token_only_target(target) {
                 primary_target = target.to_string();
             }
-            if target == "html" && !candidate_html_entries.contains(rel) {
+            if is_html_target(target) && !candidate_html_entries.contains(rel) {
                 candidate_html_entries.push(rel.clone());
             }
         }
         for entry in ctx.pc_entries.iter() {
-            if entry.target == "html" && !candidate_html_entries.contains(&entry.path) {
+            if is_html_target(&entry.target) && !candidate_html_entries.contains(&entry.path) {
                 candidate_html_entries.push(entry.path.clone());
             }
         }
         // Dependency-pruned fan-out: ONLY re-lower & diff `target html` canvases that are
-        // either directly edited or transitively import one of `rels`!
-        let html_entries = ctx
+        // directly edited, transitively import one of `rels`, or mount an indexed child
+        // artifact whose transitive closure intersects `rels`!
+        let mut html_entries = ctx
             .pc_ast_cache
             .affected_entries(&rels, &candidate_html_entries, &mem);
+        for canvas in ctx.mount_index.affected_canvases_for_files(&rels) {
+            if !html_entries.contains(&canvas) {
+                html_entries.push(canvas);
+            }
+        }
 
         let batch = lower_and_diff_html_entries(
             &mem,
@@ -386,6 +475,21 @@ impl WorkspaceReactor for HtmlReactor {
             ctx.html_cache,
             ctx.pc_ast_cache,
         );
+        let mounted_updated = compile_mounted_artifacts_for_canvases(
+            &mem,
+            &html_entries,
+            &rels,
+            ctx.pc_ast_cache,
+            &BTreeMap::new(),
+            &engine_files,
+            &workspace_pc_files,
+            ctx.project_root,
+            Some(ctx.mount_index),
+        );
+        if !mounted_updated.is_empty() {
+            report.mounted_artifacts_updated = mounted_updated;
+            report.hot_reloaded = true;
+        }
         if !batch.html_outputs_by_canvas.is_empty() || !batch.html_patches_by_canvas.is_empty() {
             let first_canvas = batch
                 .html_patches_by_canvas
@@ -399,6 +503,7 @@ impl WorkspaceReactor for HtmlReactor {
                         "canvas": first_canvas,
                         "patchCount": batch.html_patches_by_canvas.get(first_canvas.as_str()).map_or(0, Vec::len),
                         "affectedCanvases": html_entries.len(),
+                        "mountedArtifactsUpdated": report.mounted_artifacts_updated.len(),
                     }),
                 );
             }
@@ -425,7 +530,7 @@ impl WorkspaceReactor for HtmlReactor {
                             let sh = paperclip_live::content_hash_hex(live_css.as_bytes());
                             report.live_envelopes.push(paperclip_live::LivePatchEnvelope {
                                 protocol_version: paperclip_live::LIVE_PROTOCOL_VERSION,
-                                target: "html".to_string(),
+                                target: TARGET_HTML.to_string(),
                                 file: rel.clone(),
                                 base_rev: 0,
                                 rev: ctx.rev.max(1),
@@ -468,6 +573,7 @@ impl WorkspaceReactor for HtmlReactor {
                     "htmlOutputsByCanvas": report.html_outputs_by_canvas,
                     "htmlPatches": report.html_patches,
                     "htmlPatchesByCanvas": report.html_patches_by_canvas,
+                    "mountedArtifactsUpdated": report.mounted_artifacts_updated,
                     "liveEnvelopes": report.live_envelopes,
                     "rev": ctx.rev,
                 }),
@@ -482,7 +588,7 @@ struct BrushworkReactor;
 
 impl WorkspaceReactor for BrushworkReactor {
     fn id(&self) -> &str {
-        "dotwork/brushwork"
+        TARGET_BRUSHWORK
     }
 
     fn interests(&self, changed_paths: &[String]) -> bool {
@@ -518,18 +624,18 @@ impl WorkspaceReactor for BrushworkReactor {
                 .iter()
                 .find(|e| e.path == *rel)
                 .map(|e| e.target.as_str())
-                .unwrap_or("any");
-            if target == "dotwork/brushwork" {
+                .unwrap_or(TARGET_ANY);
+            if is_brushwork_target(target) {
                 if !brushwork_entries.contains(rel) {
                     brushwork_entries.push(rel.clone());
                 }
-            } else if target == "any" {
+            } else if is_token_only_target(target) {
                 include_all = true;
             }
         }
         if include_all {
             for entry in ctx.pc_entries.iter() {
-                if entry.target == "dotwork/brushwork" && !brushwork_entries.contains(&entry.path) {
+                if is_brushwork_target(&entry.target) && !brushwork_entries.contains(&entry.path) {
                     brushwork_entries.push(entry.path.clone());
                 }
             }
@@ -598,7 +704,7 @@ struct SkinTokenReactor;
 
 impl WorkspaceReactor for SkinTokenReactor {
     fn id(&self) -> &str {
-        "dotwork/skin"
+        TARGET_SKIN
     }
 
     fn interests(&self, changed_paths: &[String]) -> bool {
@@ -621,12 +727,13 @@ impl WorkspaceReactor for SkinTokenReactor {
         let token_rels: Vec<String> = rels
             .into_iter()
             .filter(|rel| {
-                ctx.pc_entries
-                    .iter()
-                    .find(|e| e.path == *rel)
-                    .map(|e| e.target.as_str())
-                    .unwrap_or("any")
-                    == "any"
+                is_token_only_target(
+                    ctx.pc_entries
+                        .iter()
+                        .find(|e| e.path == *rel)
+                        .map(|e| e.target.as_str())
+                        .unwrap_or(TARGET_ANY),
+                )
             })
             .collect();
         if token_rels.is_empty() {
@@ -635,8 +742,8 @@ impl WorkspaceReactor for SkinTokenReactor {
         let active_entry = ctx
             .pc_entries
             .iter()
-            .find(|e| e.active && e.target != "any")
-            .or_else(|| ctx.pc_entries.iter().find(|e| e.target != "any"))
+            .find(|e| e.active && !is_token_only_target(&e.target))
+            .or_else(|| ctx.pc_entries.iter().find(|e| !is_token_only_target(&e.target)))
             .map(|e| e.path.clone());
         let active_iface = active_entry
             .as_deref()

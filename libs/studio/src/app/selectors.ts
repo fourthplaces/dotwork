@@ -21,6 +21,7 @@ import { resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import type { DotworkState } from './state.ts';
 import { getInspectorAdapter } from './inspector.ts';
 import {
+  buildMountedInterfaceSections,
   buildPcInspectorSections,
   enrichSectionsWithTokenSwatches,
   extractColorTokenSwatches,
@@ -314,10 +315,50 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     baseSections = [];
   }
 
+  const tokenSwatches = extractColorTokenSwatches(s.stage.pcInterface);
+
+  // Layer live mounted child engine interface (outer call-site args OR drilled-in component defaults
+  // with "Overridden at call site" provenance badges!).
+  const mountedArtifacts = s.stage.mountedArtifacts ?? {};
+  const scopeStack = s.selection.scopeStack;
+  const activeDrilledScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+  const callSiteArgs: Record<string, unknown> = {};
+  if (s.stage.pcEvaluatedNode?.args) {
+    for (const [k, ev] of Object.entries(s.stage.pcEvaluatedNode.args)) {
+      callSiteArgs[k] = ev?.value;
+    }
+  }
+  let mountSections: InspectorSection[] = [];
+  if (activeDrilledScope?.artifactKey && mountedArtifacts[activeDrilledScope.artifactKey]) {
+    mountSections = buildMountedInterfaceSections(
+      mountedArtifacts[activeDrilledScope.artifactKey]!,
+      callSiteArgs,
+      true,
+      tokenSwatches,
+    );
+  } else if (targetId && Object.keys(mountedArtifacts).length > 0) {
+    const selNode = resolvePcNodeByRuntimeId(s.session.pcTree, targetId);
+    const compName =
+      selNode?.componentRef ??
+      selNode?.tagType ??
+      s.stage.pcEvaluatedNode?.tag ??
+      null;
+    if (compName) {
+      const matched = Object.values(mountedArtifacts).find(
+        (a) => a.artifactKey.componentName === compName,
+      );
+      if (matched) {
+        mountSections = buildMountedInterfaceSections(matched, callSiteArgs, false, tokenSwatches);
+      }
+    }
+  }
+
   // Layer the target-agnostic Paperclip language layer (inferred props + live token swatches + provenance)
-  if (!s.stage.pcInterface) return baseSections;
+  if (!s.stage.pcInterface) {
+    return mountSections.length > 0 ? [...mountSections, ...baseSections] : baseSections;
+  }
   const existingControlIds = new Set<string>();
-  for (const sec of baseSections) {
+  for (const sec of [...mountSections, ...baseSections]) {
     for (const ctrl of sec.controls) {
       existingControlIds.add(ctrl.id);
     }
@@ -327,8 +368,10 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     selectedLabel: selectedRow?.name ?? targetId,
     existingControlIds,
   });
-  const tokenSwatches = extractColorTokenSwatches(s.stage.pcInterface);
-  const merged = pcSections.length > 0 ? [...pcSections, ...baseSections] : baseSections;
+  const merged =
+    mountSections.length > 0 || pcSections.length > 0
+      ? [...mountSections, ...pcSections, ...baseSections]
+      : baseSections;
   return enrichSectionsWithTokenSwatches(merged, tokenSwatches);
 };
 

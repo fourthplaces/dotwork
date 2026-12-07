@@ -21,6 +21,7 @@ export interface DotworkCanvasProps {
   physicalScale?: number | 'auto';
   pauseWhenOffscreen?: boolean;
   stopAtPass?: string | null;
+  transparent?: boolean;
   interactive?: boolean;
   /** Bind scroll progress (`0..1`) directly to the player's driver with zero React re-renders. */
   scrollTarget?: { current: Element | null } | Element | string | 'viewport' | null;
@@ -65,6 +66,7 @@ export function DotworkCanvas(props: DotworkCanvasProps): ReactElement {
       physicalScale: props.physicalScale,
       pauseWhenOffscreen: props.pauseWhenOffscreen,
       stopAtPass: props.stopAtPass,
+      transparent: props.transparent,
       readerWasm: props.readerWasm,
     });
     playerRef.current = player;

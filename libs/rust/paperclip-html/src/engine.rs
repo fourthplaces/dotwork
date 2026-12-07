@@ -1,13 +1,13 @@
 //! [`PaperclipTargetEngine`] implementation for `target html`.
 
-use paperclip::{PcGraph, TargetSchema};
+use paperclip::{NoopAssetResolver, PcGraph, TargetSchema};
 use paperclip_engine::{
-    ClockModel, ComponentPreviewPolicy, EngineCapabilities, EngineCompileOutput,
-    EngineCompositionCapabilities, EngineInteractionCapabilities, EngineModeSpec,
-    EngineSurfaceKind, PaperclipTargetEngine,
+    ClockModel, ComponentPreviewPolicy, EngineCapabilities, EngineCompileContext,
+    EngineCompileOutput, EngineCompositionCapabilities, EngineInteractionCapabilities,
+    EngineModeSpec, EngineSurfaceKind, PaperclipTargetEngine,
 };
 
-use crate::css::lower_html_css;
+use crate::css::{lower_html_css, lower_html_css_with_options, HtmlLowerOptions};
 use crate::diff::build_html_rendered_tree;
 use crate::schema::html_target_schema;
 
@@ -52,11 +52,7 @@ pub fn html_capabilities() -> EngineCapabilities {
         }),
         composition: Some(EngineCompositionCapabilities {
             mountable: true,
-            accepts_child_targets: vec![
-                "html".to_string(),
-                "dotwork/brushwork".to_string(),
-                "dotwork/skin".to_string(),
-            ],
+            accepts_child_targets: Vec::new(),
             intrinsic_aspect: None,
         }),
         preview_policy: Some(ComponentPreviewPolicy {
@@ -106,6 +102,31 @@ impl PaperclipTargetEngine for HtmlTargetEngine {
             capabilities: self.capabilities(),
             nodes,
             payload,
+            mounted_artifacts: std::collections::BTreeMap::new(),
+        })
+    }
+
+    fn compile_with_context(
+        &self,
+        graph: &PcGraph,
+        ctx: &EngineCompileContext<'_>,
+    ) -> Result<EngineCompileOutput, String> {
+        let noop = NoopAssetResolver;
+        let opts = HtmlLowerOptions {
+            asset_resolver: ctx.asset_resolver.unwrap_or(&noop),
+            extra_fonts: ctx.extra_fonts,
+            global_styles: ctx.global_styles,
+        };
+        let out = lower_html_css_with_options(graph, &opts)?;
+        let nodes = build_html_rendered_tree(&out);
+        let payload = serde_json::to_value(&out)
+            .map_err(|e| format!("serialize HtmlCssOutput payload: {e}"))?;
+        Ok(EngineCompileOutput {
+            target_id: "html".to_string(),
+            capabilities: self.capabilities(),
+            nodes,
+            payload,
+            mounted_artifacts: std::collections::BTreeMap::new(),
         })
     }
 }

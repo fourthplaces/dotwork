@@ -81,6 +81,10 @@ const GIVEN = `#version 300 es
   /* (the style it wears: styles.js) */
   uniform float wideBy, still, vary, snap, strength, vivid, tone, rainbow, twinkle, now;
   uniform vec3 low, high, ground;
+  /* (live 60fps theme role colour LUT: remaps procedural dots matching base role anchors) */
+  uniform int roleCount;
+  uniform vec3 roleFrom[8];
+  uniform vec3 roleTo[8];
   out vec4 colour;
   out float lit;
   out vec3 place;
@@ -233,6 +237,26 @@ const RIBBON = `
     /* its colour, as its style has it: how strong, how far onto the style's two colours (by how
        light it was), how far onto a rainbow that lies across the page */
     vec3 c = vec3(r, g, b) / 255.0;
+    if (roleCount > 0) {
+      float bestDist = 10.0;
+      int bestIdx = -1;
+      for (int i = 0; i < 8; i++) {
+        if (i >= roleCount) break;
+        vec3 d = c - roleFrom[i];
+        float dist = sqrt(dot(d * d, vec3(0.299, 0.587, 0.114)));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0 && bestDist < 0.36) {
+        float w = smoothstep(0.36, 0.04, bestDist);
+        float srcL = max(0.05, dot(roleFrom[bestIdx], vec3(0.299, 0.587, 0.114)));
+        float curL = dot(c, vec3(0.299, 0.587, 0.114));
+        float shade = clamp(curL / srcL, 0.45, 1.55);
+        c = mix(c, clamp(roleTo[bestIdx] * shade, 0.0, 1.0), w);
+      }
+    }
     float light = dot(c, vec3(0.299, 0.587, 0.114));
     c = clamp(mix(vec3(light), c, vivid), 0.0, 1.0);
     c = mix(c, mix(low, high, light), tone);
@@ -405,10 +429,16 @@ const PAINT = `#version 300 es
 // pieces would lie over each other at each join, and paint that is partly seen would show darker
 // there.) A drawn-out stroke is a little fainter, not thinner. A dot at rest is a round dot.
 function strokePainter(canvas, told = {}) {
+  const { style: toldStyle, transparent: toldTransparent, ...toldDepth } = told;
+  let transparentGround = Boolean(toldTransparent);
   // (the canvas is asked to keep what was painted: a style may leave a trail of it)
-  const attributes = { antialias: false, alpha: false, preserveDrawingBuffer: true },
+  const attributes = {
+      antialias: false,
+      alpha: transparentGround,
+      premultipliedAlpha: true,
+      preserveDrawingBuffer: true
+    },
     gl = canvas.getContext('webgl2', attributes),
-    { style: toldStyle, ...toldDepth } = told,
     how = toldOver(DEPTH, toldDepth, 'A painter'),
     asDepth = (to, name) => {
       // (where far begins is any number; how far it goes on is more than none; the rest are
@@ -522,13 +552,26 @@ function strokePainter(canvas, told = {}) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS))
       throw new Error(gl.getProgramInfoLog(program));
     const told = Object.fromEntries(
-      ['half_', 'unit', 'wide', 'places', 'halo', 'gbufMode', ...WORN, ...Object.keys(DEPTH), ...names].map(name => [
-        name,
-        gl.getUniformLocation(program, name)
-      ])
+      [
+        'half_',
+        'unit',
+        'wide',
+        'places',
+        'halo',
+        'gbufMode',
+        'roleCount',
+        'roleFrom',
+        'roleTo',
+        ...WORN,
+        ...Object.keys(DEPTH),
+        ...names
+      ].map(name => [name, gl.getUniformLocation(program, name)])
     );
     return { program, told };
   };
+  let roleRemapCount = 0;
+  const roleRemapFrom = new Float32Array(24);
+  const roleRemapTo = new Float32Array(24);
   // What is the same whichever it is given: the canvas at its size, the ground, how wide a stroke
   // is, and how paint lies over paint. It is set at every painting: the card's passes use the
   // same graphics card, and leave it otherwise.
@@ -574,11 +617,24 @@ function strokePainter(canvas, told = {}) {
       : !hasBackplates && style.trail > 0 && !fresh && sameSize;
     if (needsTrailCoat) {
       gl.useProgram(coat.program);
-      gl.uniform4f(coat.colour, ...ground, 1 - style.trail);
+      if (transparentGround) {
+        // Destination-out alpha decay so trails dissolve smoothly to transparent ground
+        gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+        gl.uniform4f(coat.colour, 0, 0, 0, 1 - style.trail);
+      } else {
+        gl.uniform4f(coat.colour, ...ground, 1 - style.trail);
+      }
       gl.bindVertexArray(coat.corners);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (transparentGround) {
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      }
     } else if (!surfaceTarget) {
-      gl.clearColor(...ground, 1);
+      if (transparentGround) {
+        gl.clearColor(0, 0, 0, 0);
+      } else {
+        gl.clearColor(...ground, 1);
+      }
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
 
@@ -606,6 +662,11 @@ function strokePainter(canvas, told = {}) {
     gl.uniform1f(told.unit, drawUnit);
     gl.uniform1f(told.wide, Math.max(LOOK.least, drawUnit / LOOK.across));
     gl.uniform1i(told.places, places);
+    gl.uniform1i(told.roleCount, roleRemapCount);
+    if (roleRemapCount > 0) {
+      gl.uniform3fv(told.roleFrom, roleRemapFrom);
+      gl.uniform3fv(told.roleTo, roleRemapTo);
+    }
     for (const name in DEPTH) gl.uniform1f(told[name], how[name]);
     gl.uniform1f(told.halo, 0);
   }
@@ -834,6 +895,24 @@ function strokePainter(canvas, told = {}) {
     },
     get style() {
       return { ...style };
+    },
+    setRoleRemaps(pairs) {
+      const list = Array.isArray(pairs) ? pairs.slice(0, 8) : [];
+      roleRemapCount = list.length;
+      for (let i = 0; i < list.length; i++) {
+        const [fromRgb, toRgb] = list[i];
+        roleRemapFrom[i * 3] = fromRgb[0];
+        roleRemapFrom[i * 3 + 1] = fromRgb[1];
+        roleRemapFrom[i * 3 + 2] = fromRgb[2];
+        roleRemapTo[i * 3] = toRgb[0];
+        roleRemapTo[i * 3 + 1] = toRgb[1];
+        roleRemapTo[i * 3 + 2] = toRgb[2];
+      }
+      fresh = true;
+    },
+    setTransparent(enabled) {
+      transparentGround = Boolean(enabled);
+      fresh = true;
     },
     get card() {
       return cardOf();
