@@ -6,7 +6,7 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 use native_gpui::tokens::{SystemColor, system_color};
-use native_gpui::{Material, MenuEntry, material, native_label, native_popup, native_root, native_segmented, window_options};
+use native_gpui::{MenuEntry, native_label, native_popup, native_root, native_segmented, window_options};
 use objc2_foundation::{NSString, NSUserDefaults};
 
 use crate::{CAPS, FRAMES};
@@ -54,6 +54,7 @@ pub fn open(cx: &mut App) {
                     })),
                     is_resizable: false,
                     is_minimizable: false,
+                    window_background: gpui::WindowBackgroundAppearance::Opaque,
                     ..window_options()
                 },
                 |_, cx| cx.new(|_| Settings),
@@ -114,9 +115,9 @@ impl Render for Settings {
             div()
                 .relative()
                 .size_full()
-                // The material sizes itself, like Found'er's: wrapped in a div it had no size, and the
-                // transparent window showed through.
-                .child(material("settings-bg", Material::WindowBackground).absolute().inset_0())
+                // Solid, like any settings window: the window-background material blends with what's
+                // behind it.
+                .bg(system_color(SystemColor::WindowBackground))
                 .child(div().absolute().inset_0().p(px(PAD)).child(group(rows))),
         )
     }
