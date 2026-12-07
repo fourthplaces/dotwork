@@ -3,6 +3,7 @@
 //! (Style, Motion, Assist) and a glass playback bar. The canvas is a Dotwork look drawn natively.
 
 mod canvas;
+mod frame_clock;
 mod inspector;
 mod model;
 mod new_canvas;
@@ -14,7 +15,6 @@ mod undo;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
 
 use dotwork_player_ffi::{Curve, SceneTransitionRequest};
 use gpui::{
@@ -115,6 +115,8 @@ struct Project {
     undo: Option<undo::Undo>,
     /// The New Canvas sheet while it's up.
     sheet: Option<native_gpui::surfaces::NativeSheet>,
+    /// Steps the canvases once per screen refresh.
+    clock: Option<frame_clock::Running>,
 }
 
 /// What menu validation needs, mirrored at each render: AppKit asks outside gpui's update.
@@ -133,6 +135,22 @@ thread_local! {
 
 fn is<A: gpui::Action>(action: &dyn gpui::Action) -> bool {
     action.as_any().downcast_ref::<A>().is_some()
+}
+
+/// Each screen refresh: open files sent to the app, then step every canvas.
+fn on_frame(cx: &mut App) {
+    let Some(project) = PROJECT.with_borrow(|p| p.clone()).and_then(|p| p.upgrade()) else { return };
+    let opening = OPENING.with_borrow_mut(std::mem::take);
+    if !opening.is_empty() {
+        project.update(cx, |p, cx| {
+            for path in &opening {
+                p.open_path(path, cx);
+            }
+        });
+    }
+    for stage in project.read(cx).boards.iter().filter_map(|b| b.stage.as_ref()) {
+        stage.borrow_mut().tick();
+    }
 }
 
 thread_local! {
@@ -188,6 +206,10 @@ impl Project {
         }));
         if let Some(manager) = sidebar.window_frame_window().and_then(|w| w.undoManager()) {
             self.undo = Some(undo::Undo::new(manager));
+        }
+        if let Some(view) = sidebar.window_frame_window().and_then(|w| w.contentView()) {
+            let app = cx.to_async();
+            self.clock = Some(frame_clock::start(&view, move || app.update(on_frame)));
         }
         self.sidebar = Some(sidebar);
         self.sync_sidebar();
@@ -1104,6 +1126,7 @@ fn main() {
                     draft: String::new(),
                     undo: None,
                     sheet: None,
+                    clock: None,
                 });
                 PROJECT.with_borrow_mut(|p| *p = Some(project.downgrade()));
                 project
@@ -1111,27 +1134,6 @@ fn main() {
         )
         .unwrap();
 
-        // The canvas's own clock, apart from GPUI's repaints.
-        cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(8)).await;
-                cx.update(|cx| {
-                    let Some(project) = PROJECT.with_borrow(|p| p.clone()).and_then(|p| p.upgrade()) else { return };
-                    let opening = OPENING.with_borrow_mut(std::mem::take);
-                    if !opening.is_empty() {
-                        project.update(cx, |p, cx| {
-                            for path in &opening {
-                                p.open_path(path, cx);
-                            }
-                        });
-                    }
-                    for stage in project.read(cx).boards.iter().filter_map(|b| b.stage.as_ref()) {
-                        stage.borrow_mut().tick();
-                    }
-                });
-            }
-        })
-        .detach();
         cx.activate(true);
     });
 }
