@@ -27,6 +27,8 @@ pub enum Op {
     Param { board: u64, id: String, value: Option<Value> },
     Station { board: u64, station: usize },
     Rename { board: u64, title: String },
+    /// Set several dials back at once; `None` hands a dial back to the station.
+    Dials { board: u64, values: Vec<(String, Option<Value>)> },
 }
 
 thread_local! {

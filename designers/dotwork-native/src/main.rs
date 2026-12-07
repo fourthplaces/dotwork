@@ -2,6 +2,7 @@
 //! toolbar, a sidebar of stations and layers, an edge-to-edge live canvas, a tabbed inspector
 //! (Style, Motion, Assist) and a glass playback bar. The canvas is a Dotwork look drawn natively.
 
+mod assist;
 mod canvas;
 mod frame_clock;
 mod inspector;
@@ -71,7 +72,6 @@ const TABS: &[(&str, &str)] = &[
     ("text.bubble", "Assist"),
 ];
 // Example requests, so written the way a person would type them.
-const SUGGESTIONS: &[&str] = &["Make the motion calmer", "Try three palettes", "Make it feel warmer"];
 
 struct Project {
     /// Every artboard on the plane, in the order they were added. The fields below from
@@ -103,14 +103,11 @@ struct Project {
     calm: bool,
     /// Each state layer's state, in `look.layers` order.
     states: Vec<usize>,
-    ask: Vec<String>,
     /// The project's name. No documents yet, so every project is Untitled.
     name: String,
     /// Inspector column width, and whether its edge is being dragged.
     inspector_width: f32,
     resizing: bool,
-    /// What's typed in the Assist field, so a suggestion can fill it.
-    draft: String,
     /// The window's undo manager, once the window exists.
     undo: Option<undo::Undo>,
     /// The New Canvas sheet while it's up.
@@ -307,6 +304,7 @@ impl Project {
             calm: false,
             drivers: Vec::new(),
             overrides: Default::default(),
+            assist: Default::default(),
         });
         if let Some((bundle, station, overrides)) = source {
             let last = self.boards.len() - 1;
@@ -468,6 +466,11 @@ impl Project {
                 let Some(i) = self.index_of(board) else { return };
                 self.rename(i, title, cx);
             }
+            undo::Op::Dials { board, values } => {
+                let Some(i) = self.index_of(board) else { return };
+                self.select(Some(i), cx);
+                self.set_dials(i, name, values, cx);
+            }
         }
     }
 
@@ -547,6 +550,10 @@ impl Project {
     fn select(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         if index == self.selected || index.is_some_and(|i| i >= self.boards.len()) {
             return;
+        }
+        // A look being tried on the canvas being left goes away.
+        if let Some(old) = self.selected {
+            self.end_preview(old);
         }
         self.save_selected();
         self.selected = index;
@@ -1121,11 +1128,9 @@ fn main() {
                     drivers: Vec::new(),
                     calm: false,
                     states: Vec::new(),
-                    ask: Vec::new(),
                     name: "Untitled".into(),
                     inspector_width: inspector::saved_width(),
                     resizing: false,
-                    draft: String::new(),
                     undo: None,
                     sheet: None,
                     clock: None,

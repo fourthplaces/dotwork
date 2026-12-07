@@ -27,6 +27,8 @@ pub struct Board {
     pub drivers: Vec<f64>,
     /// Dials changed by hand, which hold their value across stations.
     pub overrides: std::collections::HashMap<String, serde_json::Value>,
+    /// Its conversation with Claude and the looks waiting to be tried.
+    pub assist: crate::assist::Assist,
 }
 
 /// Room above each artboard for its title.
