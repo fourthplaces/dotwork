@@ -4277,7 +4277,13 @@ public component {comp_name} {{\n\
             (graph, workspace_docs, mountable_targets)
         };
         let target_refs: Vec<&str> = mountable_targets.iter().map(String::as_str).collect();
-        paperclip::infer_workspace_graph_interface_with_mounts(&graph, &workspace_docs, &target_refs)
+        let schemas = dotwork_paperclip::dotwork_schema_registry();
+        paperclip::infer_workspace_graph_interface_with_schemas(
+            &graph,
+            &workspace_docs,
+            &target_refs,
+            &schemas,
+        )
     }
 
     /// Build the multi-file semantic index (`PcSemanticIndex`) across ALL `.pc` files in the
@@ -4426,7 +4432,8 @@ public component {comp_name} {{\n\
         };
         match graph_opt {
             Some(graph) => {
-                let mut tree = paperclip::project_layer_tree(&graph);
+                let schemas = dotwork_paperclip::dotwork_schema_registry();
+                let mut tree = paperclip::project_layer_tree_with_schemas(&graph, &schemas);
                 tree.revision = rev;
                 Ok(tree)
             }

@@ -61,7 +61,6 @@ import { initialState, type DotworkState } from './app/state.ts';
 import type { DotworkEvent } from './app/events.ts';
 import {
   findStyleSchemaForControl,
-  isRegisteredDocumentRootTag,
   registerEnginePluginMeta,
 } from './app/inspector.ts';
 import { rootReducer } from './app/reducer.ts';
@@ -677,6 +676,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
     }, []);
 
+    const pcScrubQueueRef = useRef<{
+      inFlight: boolean;
+      pending: {
+        targetId: string | null;
+        controlId: string;
+        value: import('@dotwork/stage-protocol').InspectorControlValue;
+      } | null;
+    }>({ inFlight: false, pending: null });
+
     const handleControlDragStateChange = useCallback((controlId: string, dragging: boolean) => {
       if (dragging) {
         draggingControlsRef.current.add(controlId);
@@ -1045,63 +1053,93 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               notifySessionMutated(res.snapshot, 'restored');
             }
           },
-          onPcControlChange: async (targetId, controlId, value) => {
+          onPcControlChange: async (targetId, controlId, value, coalesceKey) => {
             if (!sessionClient) return;
-            const st = machineRef.current?.getState();
-            const iface = st?.stage.pcInterface ?? null;
-            const inspected = st?.stage.pcInspectedNode ?? null;
-            const evaluated = st?.stage.pcEvaluatedNode ?? null;
-            const activeNode = inspected ?? evaluated;
-            const parentPcPath =
-              st?.session.pcTree?.entry ??
-              iface?.entry ??
-              projectRef.current.pcPath ??
-              'brushwork.pc';
-            const scopeStack = st?.selection.scopeStack ?? [];
-            const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
-            const isPropDefControl =
-              controlId.startsWith('pc.prop:') ||
-              controlId.startsWith('pc.optprop:') ||
-              controlId.startsWith('pc.unionprop:');
-            const activeStyleSchema = findStyleSchemaForControl(
-              controlId,
-              activeScope?.targetId ?? iface?.target,
-            );
-            const isEngineStyleControl = Boolean(activeStyleSchema);
-            const editingChildProp = Boolean(activeScope && isPropDefControl);
-            if ((editingChildProp || isEngineStyleControl) && activeScope?.readOnly) {
-              console.warn(`[dotwork] Blocked mutation on read-only external mount "${activeScope.sourceFile}".`);
+            const executePcControlChange = async (
+              tId: string | null,
+              cId: string,
+              val: import('@dotwork/stage-protocol').InspectorControlValue,
+            ) => {
+              const st = machineRef.current?.getState();
+              const iface = st?.stage.pcInterface ?? null;
+              const inspected = st?.stage.pcInspectedNode ?? null;
+              const evaluated = st?.stage.pcEvaluatedNode ?? null;
+              const activeNode = inspected ?? evaluated;
+              const parentPcPath =
+                st?.session.pcTree?.entry ??
+                iface?.entry ??
+                projectRef.current.pcPath ??
+                'brushwork.pc';
+              const scopeStack = st?.selection.scopeStack ?? [];
+              const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+              const isPropDefControl =
+                cId.startsWith('pc.prop:') ||
+                cId.startsWith('pc.optprop:') ||
+                cId.startsWith('pc.unionprop:');
+              const activeStyleSchema = findStyleSchemaForControl(
+                cId,
+                activeScope?.targetId ?? iface?.target,
+              );
+              const isEngineStyleControl = Boolean(activeStyleSchema);
+              const editingChildProp = Boolean(activeScope && isPropDefControl);
+              if ((editingChildProp || isEngineStyleControl) && activeScope?.readOnly) {
+                console.warn(
+                  `[dotwork] Blocked mutation on read-only external mount "${activeScope.sourceFile}".`,
+                );
+                return;
+              }
+              const targetPcPath =
+                (editingChildProp || isEngineStyleControl) && activeScope?.sourceFile
+                  ? activeScope.sourceFile
+                  : parentPcPath;
+              const activeStyleVariants = (st?.stage.playtest?.variants ?? [])
+                .filter((v) => v.active && v.kind === 'flag')
+                .map((v) => v.id);
+              const variantCombo =
+                activeStyleVariants.length > 0
+                  ? activeStyleVariants
+                  : (st?.stage.activeDocVariants ?? []);
+              const match = findComponentForSelection(iface, activeNode, tId);
+              const ops = buildPcControlMutations(cId, val, {
+                elementId: inspected?.sourceId ?? evaluated?.sourceId ?? tId,
+                componentName:
+                  editingChildProp && activeScope
+                    ? activeScope.label
+                    : (match?.component.name ?? tId),
+                iface,
+                node: activeNode,
+                variantCombo,
+                styleSchema: activeStyleSchema,
+              });
+              if (ops.length === 0) return;
+              const snap = await sessionClient.mutatePc(targetPcPath, ops);
+              syncSnapshotRef.current?.(snap);
+              const refreshed = await sessionClient.getPcInterface(parentPcPath);
+              if (refreshed) {
+                machineRef.current?.dispatch({
+                  type: 'stage/pcInterfaceSynced',
+                  pcInterface: refreshed,
+                });
+              }
+            };
+
+            // Coalesce high-frequency scrub / rotary / slider drags so at most 1 mutation is
+            // in flight and the final pointer value ALWAYS commits cleanly with zero out-of-order writes.
+            const queue = pcScrubQueueRef.current;
+            if (coalesceKey && queue.inFlight) {
+              queue.pending = { targetId, controlId, value };
               return;
             }
-            const targetPcPath =
-              (editingChildProp || isEngineStyleControl) && activeScope?.sourceFile
-                ? activeScope.sourceFile
-                : parentPcPath;
-            const activeStyleVariants = (st?.stage.playtest?.variants ?? [])
-              .filter((v) => v.active && v.kind === 'flag')
-              .map((v) => v.id);
-            const variantCombo =
-              activeStyleVariants.length > 0
-                ? activeStyleVariants
-                : (st?.stage.activeDocVariants ?? []);
-            const match = findComponentForSelection(iface, activeNode, targetId);
-            const ops = buildPcControlMutations(controlId, value, {
-              elementId: inspected?.sourceId ?? evaluated?.sourceId ?? targetId,
-              componentName:
-                editingChildProp && activeScope
-                  ? activeScope.label
-                  : (match?.component.name ?? targetId),
-              iface,
-              node: activeNode,
-              variantCombo,
-              styleSchema: activeStyleSchema,
-            });
-            if (ops.length === 0) return;
-            const snap = await sessionClient.mutatePc(targetPcPath, ops);
-            syncSnapshotRef.current?.(snap);
-            const refreshed = await sessionClient.getPcInterface(parentPcPath);
-            if (refreshed) {
-              machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
+            queue.inFlight = true;
+            try {
+              await executePcControlChange(targetId, controlId, value);
+              while (queue.pending) {
+                const next = queue.pending;
+                queue.pending = null;
+                await executePcControlChange(next.targetId, next.controlId, next.value);
+              }
+            } finally {
+              queue.inFlight = false;
             }
           },
           onPcControlReset: async (targetId, controlId) => {
@@ -1166,7 +1204,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const pcPath = iface?.entry ?? projectRef.current.pcPath ?? 'brushwork.pc';
             const comps = iface?.components ?? [];
             const rootComp =
-              comps.find((c) => c.file === pcPath && isRegisteredDocumentRootTag(c.rootTag)) ??
+              comps.find((c) => c.file === pcPath && c.isDocumentRoot) ??
               comps.find((c) => c.file === pcPath && c.isPublic) ??
               comps.find((c) => c.file === pcPath) ??
               comps[0];

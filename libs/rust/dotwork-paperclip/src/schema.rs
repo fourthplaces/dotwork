@@ -1,7 +1,7 @@
 //! Dotwork-specific Paperclip [`TargetSchema`] definitions (`dotwork/skin` and
 //! `dotwork/brushwork`) registered onto [`paperclip::TargetSchemaRegistry`].
 
-use paperclip::{ElementSchema, TargetSchema, TargetSchemaRegistry, TriggerSchema};
+use paperclip::{ElementRole, ElementSchema, TargetSchema, TargetSchemaRegistry, TriggerSchema};
 use paperclip_html::html_target_schema;
 
 /// Build a [`TargetSchemaRegistry`] preloaded with `html` (`paperclip-html`) plus
@@ -27,7 +27,8 @@ pub fn skin_target_schema() -> TargetSchema {
                 "Root skin runtime descriptor",
                 &["temporal", "mixSpace", "mix_space", "runtimeClass", "runtime_class", "sizes", "output", "transparent"],
                 true,
-            ),
+            )
+            .with_role(ElementRole::Document),
             ElementSchema::new(
                 "Pass",
                 "Shader or compute rendering pass",
@@ -66,7 +67,8 @@ pub fn brushwork_target_schema() -> TargetSchema {
         allow_unknown_elements: false,
         supports_child_mounts: false,
         elements: vec![
-            ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title", "change", "transparent"], true),
+            ElementSchema::new("Book", "Root Brushwork storybook", &["name", "title", "change", "transparent"], true)
+                .with_role(ElementRole::Document),
             ElementSchema::new(
                 "Backplate",
                 "Atmospheric backdrop layer behind scenes",
@@ -78,7 +80,8 @@ pub fn brushwork_target_schema() -> TargetSchema {
                 "Beat / scene holding entities (supports `Scene extends base`)",
                 &["name", "bg", "ambient", "wind", "look", "paper", "duration", "change", "wide", "after", "brush"],
                 false,
-            ),
+            )
+            .with_role(ElementRole::Scene),
             ElementSchema::new(
                 "Entity",
                 "Cast entity with forms, procedural or sampled paintings, flows, and arrows",

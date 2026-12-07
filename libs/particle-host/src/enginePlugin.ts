@@ -17,7 +17,9 @@ import {
   type DropZoneSpec,
   type EngineAiManifest,
   type EngineCapabilities,
+  type EngineSelectionManipulator,
   type HitCandidate,
+  type InspectorSection,
   type NodeRef,
   type OverlayPrimitive,
   type RenderEngineHostContext,
@@ -39,7 +41,6 @@ export const BRUSHWORK_ENGINE_CAPABILITIES: EngineCapabilities = {
   surfaceKind: 'canvas',
   defaultEntryFile: 'brushwork.pc',
   defaultElementTag: 'Entity',
-  documentRootTag: 'Book',
   clockModel: 'simulation',
   modes: [
     { id: 'design', label: 'Design', pointer: 'studio', clock: 'paused' },
@@ -311,11 +312,138 @@ export function buildBrushworkToolGestureOps(
   };
 }
 
+function findSliderValue(
+  sections: readonly InspectorSection[],
+  controlId: string,
+): number | null {
+  for (const sec of sections) {
+    for (const ctrl of sec.controls) {
+      if (ctrl.id === controlId && ctrl.kind === 'slider') {
+        return ctrl.value;
+      }
+    }
+  }
+  return null;
+}
+
+function createBrushworkSelectionManipulator(): EngineSelectionManipulator {
+  let moveStart: { x: number; y: number } | null = null;
+  let sizeStart: number | null = null;
+
+  return {
+    describeSelection(ctx) {
+      const x = findSliderValue(ctx.inspectorSections, 'entity.x');
+      const y = findSliderValue(ctx.inspectorSections, 'entity.y');
+      const size = findSliderValue(ctx.inspectorSections, 'entity.size');
+      return {
+        canMove: x !== null && y !== null,
+        canResizeBox: false,
+        canScale: size !== null,
+      };
+    },
+    planTransform(gesture, ctx) {
+      switch (gesture.kind) {
+        case 'move': {
+          const curX = findSliderValue(ctx.inspectorSections, 'entity.x');
+          const curY = findSliderValue(ctx.inspectorSections, 'entity.y');
+          if (curX === null || curY === null) return null;
+          if (gesture.phase === 'start') {
+            moveStart = { x: curX, y: curY };
+            return null;
+          }
+          const base = moveStart ?? { x: curX, y: curY };
+          const denomW = Math.max(120, ctx.stageSize.width * ctx.zoom);
+          const denomH = Math.max(120, ctx.stageSize.height * ctx.zoom);
+          const nextX = Math.max(
+            -0.8,
+            Math.min(0.8, Number((base.x + gesture.dxScreen / denomW).toFixed(3))),
+          );
+          const nextY = Math.max(
+            -0.8,
+            Math.min(0.8, Number((base.y + gesture.dyScreen / denomH).toFixed(3))),
+          );
+          if (gesture.phase === 'end') moveStart = null;
+          return {
+            kind: 'controls',
+            updates: [
+              {
+                targetId: ctx.entityId,
+                controlId: 'entity.x',
+                value: nextX,
+                coalesceKey: `${gesture.coalesceKey}:x`,
+              },
+              {
+                targetId: ctx.entityId,
+                controlId: 'entity.y',
+                value: nextY,
+                coalesceKey: `${gesture.coalesceKey}:y`,
+              },
+            ],
+          };
+        }
+        case 'scale': {
+          const curSize = findSliderValue(ctx.inspectorSections, 'entity.size');
+          if (curSize === null) return null;
+          if (gesture.phase === 'start') {
+            sizeStart = curSize;
+            return null;
+          }
+          const baseSize = sizeStart ?? curSize;
+          const nextSize = Math.max(
+            0.05,
+            Math.min(2.2, Number((baseSize * gesture.scaleRatio).toFixed(2))),
+          );
+          if (gesture.phase === 'end') sizeStart = null;
+          return {
+            kind: 'controls',
+            updates: [
+              {
+                targetId: ctx.entityId,
+                controlId: 'entity.size',
+                value: nextSize,
+                coalesceKey: gesture.coalesceKey,
+              },
+            ],
+          };
+        }
+        case 'nudge': {
+          const curX = findSliderValue(ctx.inspectorSections, 'entity.x');
+          const curY = findSliderValue(ctx.inspectorSections, 'entity.y');
+          if (curX === null || curY === null) return null;
+          const updates: Array<{
+            targetId: string;
+            controlId: string;
+            value: number;
+          }> = [];
+          if (gesture.dxNorm !== 0) {
+            updates.push({
+              targetId: ctx.entityId,
+              controlId: 'entity.x',
+              value: Math.max(-0.8, Math.min(0.8, Number((curX + gesture.dxNorm).toFixed(3)))),
+            });
+          }
+          if (gesture.dyNorm !== 0) {
+            updates.push({
+              targetId: ctx.entityId,
+              controlId: 'entity.y',
+              value: Math.max(-0.8, Math.min(0.8, Number((curY + gesture.dyNorm).toFixed(3)))),
+            });
+          }
+          return updates.length > 0 ? { kind: 'controls', updates } : null;
+        }
+        case 'resizeBox':
+          return null;
+      }
+    },
+  };
+}
+
 export function createBrushworkEnginePlugin(options?: MainStageHostOptions): RenderEnginePlugin {
   return {
     targetId: 'dotwork/brushwork',
     capabilities: BRUSHWORK_ENGINE_CAPABILITIES,
     inspectorAdapter: particleInspectorAdapter as RenderEnginePlugin['inspectorAdapter'],
+    selectionManipulator: createBrushworkSelectionManipulator(),
     canvasTools: BRUSHWORK_CANVAS_TOOLS,
     buildToolGestureOps: buildBrushworkToolGestureOps,
     dropActions: brushworkDropActions,

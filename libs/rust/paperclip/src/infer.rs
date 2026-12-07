@@ -235,6 +235,10 @@ pub struct InferredProp {
     pub default_value: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_token: Option<String>,
+    /// Nested dot-path -> `var(token.path)` refs preserved inside structured record/insets defaults
+    /// (e.g. `{"gap": "var(theme.space03)", "radius": "var(theme.radiusPill)"}`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_token_refs: BTreeMap<String, String>,
     pub required: bool,
     pub constraints: PropConstraints,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -315,6 +319,9 @@ pub struct ComponentInterface {
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_tag: Option<String>,
+    /// True when `root_tag` is declared with `ElementRole::Document` in the target's `TargetSchema`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_document_root: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -491,7 +498,7 @@ fn derive_unique_import_alias(file_path: &str, used: &mut BTreeSet<String>) -> S
 }
 
 pub fn infer_graph_interface(graph: &PcGraph) -> Result<GraphInterface, String> {
-    infer_graph_interface_inner(graph, None, &[])
+    infer_graph_interface_inner(graph, None, &[], None)
 }
 
 /// Infer the complete [`GraphInterface`] for `graph.entry` enriched with **all target-compatible
@@ -502,7 +509,7 @@ pub fn infer_workspace_graph_interface(
     graph: &PcGraph,
     workspace_docs: &BTreeMap<String, Document>,
 ) -> Result<GraphInterface, String> {
-    infer_graph_interface_inner(graph, Some(workspace_docs), &[])
+    infer_graph_interface_inner(graph, Some(workspace_docs), &[], None)
 }
 
 /// Same as [`infer_workspace_graph_interface`], plus populates `mountable_components` with public
@@ -513,7 +520,18 @@ pub fn infer_workspace_graph_interface_with_mounts(
     workspace_docs: &BTreeMap<String, Document>,
     mountable_targets: &[&str],
 ) -> Result<GraphInterface, String> {
-    infer_graph_interface_inner(graph, Some(workspace_docs), mountable_targets)
+    infer_graph_interface_inner(graph, Some(workspace_docs), mountable_targets, None)
+}
+
+/// Same as [`infer_workspace_graph_interface_with_mounts`], plus stamps schema-derived metadata
+/// (such as `is_document_root` from `ElementRole::Document`) using `schemas`.
+pub fn infer_workspace_graph_interface_with_schemas(
+    graph: &PcGraph,
+    workspace_docs: &BTreeMap<String, Document>,
+    mountable_targets: &[&str],
+    schemas: &crate::schema::TargetSchemaRegistry,
+) -> Result<GraphInterface, String> {
+    infer_graph_interface_inner(graph, Some(workspace_docs), mountable_targets, Some(schemas))
 }
 
 fn is_mountable_target(component_target: &str, mountable_targets: &[&str]) -> bool {
@@ -531,6 +549,7 @@ fn infer_graph_interface_inner(
     graph: &PcGraph,
     workspace_docs: Option<&BTreeMap<String, Document>>,
     mountable_targets: &[&str],
+    schemas: Option<&crate::schema::TargetSchemaRegistry>,
 ) -> Result<GraphInterface, String> {
     // When workspace_docs are supplied, build a merged PcGraph view so inference resolves tokens,
     // props, slots, and where-used references across EVERY `.pc` file in the project!
@@ -669,6 +688,14 @@ fn infer_graph_interface_inner(
         .into_iter()
         .map(|(name, _)| name)
         .collect();
+
+    if let Some(reg) = schemas {
+        for c in components.iter_mut().chain(mountable_components.iter_mut()) {
+            if let Some(ref tag) = c.root_tag {
+                c.is_document_root = reg.is_document_root(&c.target, tag);
+            }
+        }
+    }
 
     // 3. Collect where-used reverse references for every component across ALL workspace files
     let mut component_usages: BTreeMap<String, Vec<ComponentUsage>> = BTreeMap::new();
@@ -854,6 +881,10 @@ pub fn infer_component_interface(
 
         let resolved_default = p.default.as_ref().map(|e| graph.resolve_expr(file, e));
         let default_value = resolved_default.as_ref().map(expr_to_json_value);
+        let mut default_token_refs = BTreeMap::new();
+        if let Some(ref def_expr) = p.default {
+            collect_nested_token_refs(def_expr, "", &mut default_token_refs);
+        }
 
         let (inferred_type, type_origin) = resolve_prop_inferred_type(
             graph,
@@ -906,6 +937,7 @@ pub fn infer_component_interface(
             type_origin,
             default_value,
             default_token,
+            default_token_refs,
             required: p.default.is_none() && !p.optional,
             constraints,
             used_in,
@@ -977,6 +1009,7 @@ pub fn infer_component_interface(
         is_public: comp.is_public,
         target,
         root_tag: comp.render.as_ref().map(|r| r.tag.clone()),
+        is_document_root: false,
         root_source_id: comp.render.as_ref().map(|r| r.id.clone()),
         import_alias,
         suggested_import_path: None,
@@ -1236,6 +1269,26 @@ fn walk_child_for_inference(
                 );
             }
         }
+    }
+}
+
+fn collect_nested_token_refs(expr: &Expr, prefix: &str, out: &mut BTreeMap<String, String>) {
+    match expr {
+        Expr::Map(entries) => {
+            for (k, v) in entries {
+                let path = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                if let Some(tok) = extract_token_ref_path(v) {
+                    out.insert(path, format!("var({tok})"));
+                } else {
+                    collect_nested_token_refs(v, &path, out);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

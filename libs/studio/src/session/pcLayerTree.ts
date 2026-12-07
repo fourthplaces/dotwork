@@ -5,7 +5,6 @@ import type {
   VariantItem,
 } from '@dotwork/stage-protocol';
 import type { LeftComponentDefinition, LeftEntityItem } from '@dotwork/ui';
-import { isRegisteredDocumentRootTag } from '../app/inspector.ts';
 import type {
   PcComponentInterface,
   PcGraphInterface,
@@ -181,7 +180,7 @@ function buildUniqueNameMap(entities: LeftEntityItem[]): Map<string, LeftEntityI
 function isDocumentWrapper(node: PcLayerNode): boolean {
   return (
     node.kind === 'component' &&
-    isRegisteredDocumentRootTag(node.tagType) &&
+    Boolean(node.isDocumentRoot) &&
     Boolean(node.children?.some((c) => c.kind === 'scene'))
   );
 }
@@ -866,7 +865,7 @@ export function listAvailableComponents(
       (Boolean(pcInterface?.mountableComponents?.includes(comp)) ||
         isTargetCompatible(activeTarget, comp.target, acceptsChildTargets));
     if (!sameTarget && !mountableCrossTarget) continue;
-    if (sameTarget && isRegisteredDocumentRootTag(comp.rootTag)) continue;
+    if (sameTarget && comp.isDocumentRoot) continue;
     const isLocal = Boolean(tree?.entry && comp.file === tree.entry);
     const existing = byName.get(comp.name);
     if (existing && !isLocal) continue;
@@ -885,7 +884,7 @@ export function listAvailableComponents(
 
   for (const node of tree?.nodes ?? []) {
     if (node.kind !== 'component') continue;
-    if (isRegisteredDocumentRootTag(node.tagType)) continue;
+    if (node.isDocumentRoot) continue;
     const slotCount = collectSlotNames(node).length;
     const existing = byName.get(node.label);
     if (existing) {

@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { brushworkEnginePlugin } from '@dotwork/particle-host';
 import type { InspectorSection } from '@dotwork/stage-protocol';
-import { registerEnginePluginMeta } from '../src/app/inspector.ts';
 import {
   buildComponentPaletteItems,
   buildInsertComponentOp,
@@ -15,8 +13,6 @@ import {
   toPcExpr,
 } from '../src/session/pcInspector.ts';
 import type { PcEvaluatedNode, PcGraphInterface } from '../src/session/types.ts';
-
-registerEnginePluginMeta(brushworkEnginePlugin);
 
 const SAMPLE_INTERFACE: PcGraphInterface = {
   entry: 'brushwork.pc',
@@ -82,6 +78,7 @@ const SAMPLE_INTERFACE: PcGraphInterface = {
       name: 'FindingLight',
       isPublic: true,
       rootTag: 'Book',
+      isDocumentRoot: true,
       rootSourceId: 'FindingLight/Book',
       props: [],
       variants: [],

@@ -1,7 +1,7 @@
 // 100% target-agnostic Paperclip Render Engine protocol & registry — 1:1 TypeScript mirror of
 // `libs/rust/paperclip-engine`. Zero HTML/CSS, zero DOM/React/WebGL dependencies.
 
-import type { Box } from './geom.ts';
+import type { Box, Size } from './geom.ts';
 import type {
   ComponentPreviewPolicy,
   ComponentPreviewProvider,
@@ -11,6 +11,7 @@ import type {
   PcEvaluatedNode,
   PcGraphInterface,
   PcInspectedNode,
+  PcLayerTree,
   PcMutationOp,
 } from './paperclip.ts';
 import type {
@@ -215,11 +216,6 @@ export type EngineCapabilities = {
   defaultEntryFile?: string;
   /** Default primitive container tag when creating a blank component or element (e.g. `div`, `Entity`, `Layer`). */
   defaultElementTag?: string;
-  /**
-   * Optional document-level wrapper tag unwrapped in Layers and excluded from Component inserts.
-   * TODO(ticket): migrate to TargetSchema element `role: "document"` so engines don't advertise tag strings.
-   */
-  documentRootTag?: string;
   clockModel?: ClockModel;
   /** Declarative top-bar Design | Preview mode descriptors (replaces hardcoded engine checks). */
   modes?: readonly EngineModeSpec[];
@@ -449,6 +445,93 @@ export interface EnginePcStyleSchema {
   ) => PcMutationOp[];
 }
 
+export type SelectionManipulatorContext = {
+  entityId: string;
+  entityLabel: string;
+  box: Box;
+  stageSize: Size;
+  zoom: number;
+  inspectorSections: readonly InspectorSection[];
+  pcInterface?: PcGraphInterface | null;
+  pcTree?: PcLayerTree | null;
+};
+
+export type SelectionTransformGesture =
+  | {
+      kind: 'move';
+      dxScreen: number;
+      dyScreen: number;
+      phase: 'start' | 'move' | 'end';
+      startBox: Box;
+      coalesceKey: string;
+    }
+  | {
+      kind: 'resizeBox';
+      nextBox: Box;
+      phase: 'start' | 'move' | 'end';
+    }
+  | {
+      kind: 'scale';
+      scaleRatio: number;
+      phase: 'start' | 'move' | 'end';
+      startBox: Box;
+      coalesceKey: string;
+    }
+  | {
+      kind: 'nudge';
+      dxNorm: number;
+      dyNorm: number;
+    };
+
+export type SelectionTransformPlan =
+  | { kind: 'pcMutate'; ops: PcMutationOp[]; label: string }
+  | {
+      kind: 'controls';
+      updates: Array<{
+        targetId: string;
+        controlId: string;
+        value: InspectorControlValue;
+        coalesceKey?: string;
+      }>;
+    };
+
+export type EngineFrameHeader = {
+  id: string;
+  label: string;
+  box: Box;
+  selected: boolean;
+};
+
+/**
+ * Engine-owned direct canvas manipulation bridge (move, resize, scale, nudge, and artboard frame
+ * headers). Keeps Studio's `Stage` 100% free of engine-specific control IDs (`entity.x/y/size`)
+ * and HTML `@frame` regexes (`frame:N` / `setFrameBounds`).
+ */
+export interface EngineSelectionManipulator {
+  describeSelection: (ctx: SelectionManipulatorContext) => {
+    canMove: boolean;
+    canResizeBox: boolean;
+    canScale: boolean;
+  };
+  planTransform: (
+    gesture: SelectionTransformGesture,
+    ctx: SelectionManipulatorContext,
+  ) => SelectionTransformPlan | null;
+  buildFrameHeaders?: (args: {
+    rects: Record<string, Box>;
+    pcInterface?: PcGraphInterface | null;
+    pcTree?: PcLayerTree | null;
+    selectedEntityId: string | null;
+  }) => EngineFrameHeader[];
+  planFrameHeaderMove?: (args: {
+    frameId: string;
+    nextBox: Box;
+    label: string;
+    pcInterface?: PcGraphInterface | null;
+    pcTree?: PcLayerTree | null;
+  }) => SelectionTransformPlan | null;
+}
+
 export interface RenderEnginePlugin {
   readonly targetId: string;
   readonly capabilities: EngineCapabilities;
@@ -456,6 +539,8 @@ export interface RenderEnginePlugin {
   readonly inspectorAdapter?: InspectorAdapter<unknown>;
   /** Optional engine-owned structured Paperclip style schema (e.g. Layout/Spacing/Fill blocks). */
   readonly pcStyleSchema?: EnginePcStyleSchema;
+  /** Optional engine-owned direct canvas manipulation & frame header provider. */
+  readonly selectionManipulator?: EngineSelectionManipulator;
   /** Declarative canvas toolbar tools contributed by this engine (rendered agnostically by Studio). */
   readonly canvasTools?: readonly CanvasToolSpec[];
   /**

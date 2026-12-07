@@ -25,7 +25,6 @@ pub fn skin_capabilities() -> EngineCapabilities {
         surface_kind: EngineSurfaceKind::Canvas,
         default_entry_file: Some("skin.pc".to_string()),
         default_element_tag: Some("Layer".to_string()),
-        document_root_tag: Some("Skin".to_string()),
         clock_model: ClockModel::Scrubbable,
         modes: vec![
             EngineModeSpec {
@@ -83,7 +82,6 @@ pub fn brushwork_capabilities() -> EngineCapabilities {
         surface_kind: EngineSurfaceKind::Canvas,
         default_entry_file: Some("brushwork.pc".to_string()),
         default_element_tag: Some("Entity".to_string()),
-        document_root_tag: Some("Book".to_string()),
         clock_model: ClockModel::Simulation,
         modes: vec![
             EngineModeSpec {

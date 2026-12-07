@@ -30,7 +30,6 @@ export const SKIN_ENGINE_CAPABILITIES: EngineCapabilities = {
   surfaceKind: 'canvas',
   defaultEntryFile: 'skin.pc',
   defaultElementTag: 'Layer',
-  documentRootTag: 'Skin',
   clockModel: 'scrubbable',
   modes: [
     { id: 'design', label: 'Design', pointer: 'studio', clock: 'paused' },

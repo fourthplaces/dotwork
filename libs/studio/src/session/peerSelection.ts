@@ -22,37 +22,6 @@ export function isDomSurfaceProject(
   return project?.surfaceKind === 'dom';
 }
 
-/** Resolve the AST target ID (`@frame` owner) for a root HTML artboard selection (`frame:N`). */
-export function resolveHtmlFrameTargetId(
-  entityId: string | null | undefined,
-  pcInterface: {
-    entry?: string;
-    components?: ReadonlyArray<{ file?: string; name: string; rootSourceId?: string | null }>;
-  } | null,
-  pcTree: PcLayerTree | null,
-): string | null {
-  if (!entityId) return null;
-  const entryComps = (pcInterface?.components ?? []).filter(
-    (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
-  );
-  const match = /^frame:(\d+)$/.exec(entityId);
-  if (match) {
-    const frameIdx = Number(match[1]);
-    const comp = entryComps[frameIdx];
-    if (comp) return comp.rootSourceId || comp.name;
-    return pcTree?.nodes?.[frameIdx]?.sourceId ?? null;
-  }
-  const topIdx = pcTree?.nodes?.findIndex(
-    (n) => n.virtId === entityId || n.sourceId === entityId,
-  );
-  if (typeof topIdx === 'number' && topIdx >= 0) {
-    const comp = entryComps[topIdx];
-    if (comp) return comp.rootSourceId || comp.name;
-    return pcTree?.nodes?.[topIdx]?.sourceId ?? null;
-  }
-  return null;
-}
-
 /** Deterministic multiplayer collaborator color derived purely from peer ID (identical for humans & AI). */
 export function peerAccentColor(peerId: string): SelectableAccentColor {
   let hash = 2166136261;

@@ -104,6 +104,7 @@ export interface PcInferredProp {
   typeOrigin?: string;
   defaultValue?: unknown;
   defaultToken?: string;
+  defaultTokenRefs?: Record<string, string>;
   constraints?: PcPropConstraints;
   required?: boolean;
 }
@@ -148,6 +149,8 @@ export interface PcComponentInterface {
   label?: string;
   docText?: string;
   rootTag?: string;
+  /** True when `rootTag` is declared with `ElementRole::Document` in the target's `TargetSchema`. */
+  isDocumentRoot?: boolean;
   rootSourceId?: string;
   props?: PcInferredProp[];
   variants?: PcInferredVariant[];
@@ -443,6 +446,8 @@ export interface PcLayerNode {
   inComponent?: boolean;
   hasScript?: boolean;
   isPublic?: boolean;
+  /** True when this component's root element is declared with `ElementRole::Document` in its target schema. */
+  isDocumentRoot?: boolean;
   children?: PcLayerNode[];
 }
 

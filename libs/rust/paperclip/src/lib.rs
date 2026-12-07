@@ -75,10 +75,10 @@ pub use index::{
 pub use infer::{
     infer_component_interface, infer_graph_interface, infer_type_from_expr,
     infer_workspace_graph_interface, infer_workspace_graph_interface_with_mounts,
-    is_target_compatible, type_expr_to_ts_type, ComponentInterface, ComponentUsage,
-    GraphInterface, InferredDocVariant, InferredDriver, InferredNamedNode, InferredProp,
-    InferredSlot, InferredToken, InferredTransition, InferredType, InferredTypeDecl,
-    InferredTypeField, InferredTypeSchema, InferredUnionBranch, InferredVariant,
+    infer_workspace_graph_interface_with_schemas, is_target_compatible, type_expr_to_ts_type,
+    ComponentInterface, ComponentUsage, GraphInterface, InferredDocVariant, InferredDriver,
+    InferredNamedNode, InferredProp, InferredSlot, InferredToken, InferredTransition, InferredType,
+    InferredTypeDecl, InferredTypeField, InferredTypeSchema, InferredUnionBranch, InferredVariant,
     PropConstraints, PropUsage, TokenDependent, TypeOrigin,
 };
 pub use inspect::{
@@ -89,8 +89,8 @@ pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, Muta
 pub use outline::{outline_graph, AstOutline, OutlineOptions};
 pub use parser::{parse_document, parse_document_streaming, ParseError};
 pub use schema::{
-    validate_graph, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, ElementSchema, TargetSchema,
-    TargetSchemaRegistry, TriggerSchema,
+    validate_graph, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, ElementRole, ElementSchema,
+    TargetSchema, TargetSchemaRegistry, TriggerSchema,
 };
 pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, ParsedDocCache, PcGraph};
 pub use serialize::{format_source, serialize_document};
@@ -106,7 +106,9 @@ pub use tokens_export::{
     collect_exported_tokens, export_tokens, format_exported_tokens, ResolvedToken,
     TokenExportFormat, TokenKind,
 };
-pub use tree::{project_layer_tree, PcLayerKind, PcLayerNode, PcLayerTree};
+pub use tree::{
+    project_layer_tree, project_layer_tree_with_schemas, PcLayerKind, PcLayerNode, PcLayerTree,
+};
 pub use typecheck::{
     extract_discriminated_union, is_identifier_safe_tag, is_literal_union, is_prop_derived_variant,
     DiscriminatedUnionInfo, REGISTERED_DESIGNER_CONTROLS,

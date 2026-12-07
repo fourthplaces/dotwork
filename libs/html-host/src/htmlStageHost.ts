@@ -29,6 +29,7 @@ import type {
 } from '@dotwork/stage-protocol';
 import { createHtmlInteractionHost } from './interaction.ts';
 import { htmlPcStyleSchema } from './htmlStyleSchema.ts';
+import { htmlSelectionManipulator } from './selectionManipulator.ts';
 import { HtmlPatchSurface } from './patcher.ts';
 import { createHtmlPreviewProvider } from './previewProvider.ts';
 import type { HtmlCssOutput, HtmlPatch } from './types.ts';
@@ -576,6 +577,7 @@ export const htmlEnginePlugin: RenderEnginePlugin = {
   targetId: 'html',
   capabilities: HTML_ENGINE_CAPABILITIES,
   pcStyleSchema: htmlPcStyleSchema,
+  selectionManipulator: htmlSelectionManipulator,
   canvasTools: HTML_CANVAS_TOOLS,
   buildToolGestureOps: buildHtmlToolGestureOps,
   dropActions: htmlDropActions,

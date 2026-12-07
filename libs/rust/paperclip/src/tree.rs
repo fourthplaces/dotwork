@@ -88,6 +88,9 @@ pub struct PcLayerNode {
     /// True when a Component is exported (`public component`).
     #[serde(default)]
     pub is_public: bool,
+    /// True when this component's root element is declared with `ElementRole::Document` in its target schema.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_document_root: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<PcLayerNode>,
 }
@@ -107,6 +110,21 @@ pub struct PcLayerTree {
 
 /// Project the active entry file of `graph` into a canonical Tier 1 Designer / Layers tree.
 pub fn project_layer_tree(graph: &PcGraph) -> PcLayerTree {
+    project_layer_tree_inner(graph, None)
+}
+
+/// Same as [`project_layer_tree`], plus stamps `is_document_root` from the registered target's `TargetSchema`.
+pub fn project_layer_tree_with_schemas(
+    graph: &PcGraph,
+    schemas: &crate::schema::TargetSchemaRegistry,
+) -> PcLayerTree {
+    project_layer_tree_inner(graph, Some(schemas))
+}
+
+fn project_layer_tree_inner(
+    graph: &PcGraph,
+    schemas: Option<&crate::schema::TargetSchemaRegistry>,
+) -> PcLayerTree {
     let Ok(doc) = graph.entry_doc() else {
         return PcLayerTree {
             entry: graph.entry.clone(),
@@ -116,19 +134,26 @@ pub fn project_layer_tree(graph: &PcGraph) -> PcLayerTree {
         };
     };
 
+    let target_id = doc.effective_target().to_string();
     let mut nodes = Vec::new();
     let mut scene_counter = 0usize;
     let mut cycles = CycleStack::new();
     let root_stack: Vec<String> = Vec::new();
 
     for comp in &doc.components {
-        nodes.push(project_component(
+        let mut node = project_component(
             graph,
             &graph.entry,
             comp,
             &mut scene_counter,
             &mut cycles,
-        ));
+        );
+        if let Some(reg) = schemas {
+            if let Some(ref tag) = node.tag_type {
+                node.is_document_root = reg.is_document_root(&target_id, tag);
+            }
+        }
+        nodes.push(node);
     }
     for frame in &doc.frames {
         nodes.push(project_element(
@@ -252,6 +277,7 @@ fn project_component(
         in_component: false,
         has_script: !comp.scripts.is_empty(),
         is_public: comp.is_public,
+        is_document_root: false,
         children,
     }
 }
@@ -303,6 +329,7 @@ fn project_child(
                 in_component,
                 has_script: false,
                 is_public: false,
+        is_document_root: false,
                 children: Vec::new(),
             }
         }
@@ -328,6 +355,7 @@ fn project_child(
             in_component,
             has_script: false,
             is_public: false,
+        is_document_root: false,
             children: children
                 .iter()
                 .map(|c| {
@@ -366,6 +394,7 @@ fn project_child(
             in_component,
             has_script: false,
             is_public: false,
+        is_document_root: false,
             children: children
                 .iter()
                 .map(|c| {
@@ -434,6 +463,7 @@ fn project_element(
             in_component,
             has_script: false,
             is_public: false,
+        is_document_root: false,
             children,
         };
     }
@@ -491,6 +521,7 @@ fn project_element(
         in_component,
         has_script: false,
         is_public: false,
+        is_document_root: false,
         children: el
             .children
             .iter()
@@ -623,6 +654,7 @@ fn project_instance_children(
             in_component,
             has_script: false,
             is_public: false,
+        is_document_root: false,
             children,
         });
     }
@@ -665,6 +697,7 @@ fn project_instance_children(
                     in_component,
                     has_script: false,
                     is_public: false,
+        is_document_root: false,
                     children: projected,
                 });
             }
@@ -693,8 +726,9 @@ fn format_text_preview(expr: &Expr) -> String {
     let raw = match expr {
         Expr::Str(s) => s.clone(),
         Expr::Reference(r) => format!("{{{}}}", r.display()),
+        Expr::Keyword(k) => format!("{{{k}}}"),
         Expr::Var(r) => format!("var({})", r.display()),
-        other => format!("{other:?}"),
+        other => crate::serialize::format_expr(other),
     };
     let trimmed = raw.trim();
     if trimmed.chars().count() > 28 {

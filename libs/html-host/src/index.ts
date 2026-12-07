@@ -37,6 +37,10 @@ export {
   type HtmlTokenChipBuckets,
 } from './htmlStyleSchema.ts';
 export {
+  htmlSelectionManipulator,
+  resolveHtmlFrameTargetId,
+} from './selectionManipulator.ts';
+export {
   createHtmlPreviewProvider,
   renderHtmlComponentPreviewSvg,
   type HtmlPreviewProviderOptions,

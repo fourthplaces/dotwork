@@ -6,6 +6,8 @@ import type {
   NodeRef,
   Point,
   RenderEngineRegistry,
+  SelectionManipulatorContext,
+  SelectionTransformPlan,
   StageHost,
 } from '@dotwork/stage-protocol';
 import {
@@ -32,7 +34,7 @@ import {
   resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
-import { isDomSurfaceProject, peerAccentColor, resolveHtmlFrameTargetId } from '../session/peerSelection.ts';
+import { isDomSurfaceProject, peerAccentColor } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
@@ -141,11 +143,7 @@ export function Stage(props: {
   const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
   const visiblePins = useDotwork(selectVisiblePins);
 
-  const moveStartRef = useRef<{ x: number; y: number } | null>(null);
-  const resizeStartRef = useRef<number | null>(null);
-  const frameStartBoxRef = useRef<{ x: number; y: number; width: number; height: number } | null>(
-    null,
-  );
+  const transformStartBoxRef = useRef<Box | null>(null);
   const [liveStroke, setLiveStroke] = useState<Array<[number, number]> | null>(null);
   const strokeRef = useRef<Array<[number, number]>>([]);
   const drawingRef = useRef(false);
@@ -177,34 +175,53 @@ export function Stage(props: {
     Math.max(1, stageSize.height),
   );
 
-  const findNumericControl = (controlId: string): number | null => {
-    for (const sec of inspectorSections) {
-      for (const ctrl of sec.controls) {
-        if (ctrl.id === controlId && ctrl.kind === 'slider') {
-          return ctrl.value;
-        }
-      }
-    }
-    return null;
-  };
-
-  const selectedEntityX = selected ? findNumericControl('entity.x') : null;
-  const selectedEntityY = selected ? findNumericControl('entity.y') : null;
-  const selectedEntitySize = selected ? findNumericControl('entity.size') : null;
-  const canMoveSelected = Boolean(selected && selectedEntityX !== null && selectedEntityY !== null);
-  const canResizeSelected = Boolean(selected && selectedEntitySize !== null);
-
   const isSurfaceEngine = isDomSurfaceProject(project);
-  const activeCaps = activeScopeTargetId
-    ? props.engineRegistry?.get(activeScopeTargetId)?.capabilities ?? null
+  const activePlugin = activeScopeTargetId
+    ? props.engineRegistry?.get(activeScopeTargetId) ?? null
     : null;
+  const rootPlugin = project?.targetId
+    ? props.engineRegistry?.get(project.targetId) ?? null
+    : null;
+  const activeCaps = activePlugin?.capabilities ?? null;
+  const activeManipulator = activePlugin?.selectionManipulator ?? rootPlugin?.selectionManipulator ?? null;
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
   const supportsTimelineTools = Boolean(activeCaps?.supportsTimeline);
-  const selectedHtmlFrameTargetId =
-    isSurfaceEngine && selected && props.onPcLayerMutate
-      ? resolveHtmlFrameTargetId(selected.entity.id, pcInterface, pcTree)
-      : null;
+
+  const manipulatorCtx: SelectionManipulatorContext | null = selected
+    ? {
+        entityId: selected.entity.id,
+        entityLabel: selected.entity.name,
+        box: selected.box,
+        stageSize,
+        zoom: transform.z || 1,
+        inspectorSections,
+        pcInterface,
+        pcTree,
+      }
+    : null;
+
+  const selectionCaps =
+    activeManipulator && manipulatorCtx
+      ? activeManipulator.describeSelection(manipulatorCtx)
+      : { canMove: false, canResizeBox: false, canScale: false };
+
+  const commitTransformPlan = (plan: SelectionTransformPlan | null) => {
+    if (!plan) return;
+    if (plan.kind === 'pcMutate') {
+      props.onPcLayerMutate?.(plan.ops, plan.label);
+    } else if (plan.kind === 'controls') {
+      for (const u of plan.updates) {
+        send({
+          type: 'ui/inspectorControlChanged',
+          targetId: u.targetId,
+          controlId: u.controlId,
+          value: u.value,
+          ...(u.coalesceKey ? { coalesceKey: u.coalesceKey } : {}),
+        });
+      }
+    }
+  };
 
   const manifest = (baseBook as { layeredManifest?: LayeredManifest } | null)?.layeredManifest ?? null;
   const manifestLayers = manifest?.layers ?? [];
@@ -298,29 +315,14 @@ export function Stage(props: {
   ]);
 
   const frameHeaders: StageFrameHeader[] = useMemo(() => {
-    if (!isSurfaceEngine) return [];
-    const entryComps = (pcInterface?.components ?? []).filter(
-      (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
-    );
-    const headers: StageFrameHeader[] = [];
-    for (const [id, box] of Object.entries(stageRects)) {
-      const m = /^frame:(\d+)$/.exec(id);
-      if (!m) continue;
-      const idx = Number(m[1]);
-      const comp = entryComps[idx];
-      const treeNode = pcTree?.nodes?.[idx];
-      const label = comp?.name ?? treeNode?.label ?? `Frame ${idx + 1}`;
-      headers.push({
-        id: treeNode?.virtId ?? id,
-        label,
-        box,
-        selected:
-          selectedEntityId === id ||
-          (Boolean(treeNode?.virtId) && selectedEntityId === treeNode!.virtId),
-      });
-    }
-    return headers;
-  }, [isSurfaceEngine, stageRects, pcInterface, pcTree, selectedEntityId]);
+    if (!rootPlugin?.selectionManipulator?.buildFrameHeaders) return [];
+    return rootPlugin.selectionManipulator.buildFrameHeaders({
+      rects: stageRects,
+      pcInterface,
+      pcTree,
+      selectedEntityId,
+    });
+  }, [rootPlugin, stageRects, pcInterface, pcTree, selectedEntityId]);
   const pinItems = visiblePins.map((n, idx) => {
     if (n.anchor && 'component' in n.anchor) {
       const resolved = resolveHtmlPinWorldPosition({
@@ -499,7 +501,7 @@ export function Stage(props: {
                 ? {
                     x: draftPin.x,
                     y: draftPin.y,
-                    ...(isSurfaceEngine && draftPin.worldX != null && draftPin.worldY != null
+                    ...(draftPin.worldX != null && draftPin.worldY != null
                       ? { worldX: draftPin.worldX, worldY: draftPin.worldY }
                       : {}),
                     entityName: draftPin.entityName,
@@ -567,108 +569,46 @@ export function Stage(props: {
               send({ type: 'ui/entitySelected', entityId: frameId })
             }
             onMoveFrame={
-              props.onPcLayerMutate
+              rootPlugin?.selectionManipulator?.planFrameHeaderMove && props.onPcLayerMutate
                 ? (frameId, nextBox, label) => {
-                    const targetId = resolveHtmlFrameTargetId(
+                    const plan = rootPlugin.selectionManipulator!.planFrameHeaderMove!({
                       frameId,
+                      nextBox,
+                      label,
                       pcInterface,
                       pcTree,
-                    );
-                    if (!targetId) return;
-                    props.onPcLayerMutate?.(
-                      {
-                        op: 'setFrameBounds',
-                        targetId,
-                        x: nextBox.x,
-                        y: nextBox.y,
-                        width: nextBox.width,
-                        height: nextBox.height,
-                      },
-                      `Move frame ${label}`,
-                    );
+                    });
+                    commitTransformPlan(plan);
                   }
                 : undefined
             }
             onDragActiveChange={props.onDragActiveChange}
             onDropTargetCommit={props.onDropTargetCommit}
             onMoveSelected={
-              selectedHtmlFrameTargetId && selected && props.onPcLayerMutate
-                ? (dxScreen, dyScreen, phase) => {
-                    if (phase === 'start') {
-                      frameStartBoxRef.current = { ...selected.box };
-                      return;
-                    }
-                    if (phase !== 'end') return;
-                    const base = frameStartBoxRef.current ?? selected.box;
-                    frameStartBoxRef.current = null;
-                    const scale = Math.max(0.1, transform.z || 1);
-                    props.onPcLayerMutate?.(
-                      {
-                        op: 'setFrameBounds',
-                        targetId: selectedHtmlFrameTargetId,
-                        x: Math.round(base.x + dxScreen / scale),
-                        y: Math.round(base.y + dyScreen / scale),
-                        width: Math.max(80, Math.round(base.width)),
-                        height: Math.max(40, Math.round(base.height)),
-                      },
-                      `Move frame ${selected.entity.name}`,
-                    );
-                  }
-                : canMoveSelected && selected
+              activeManipulator && manipulatorCtx && selectionCaps.canMove
                 ? (dxScreen, dyScreen, phase, coalesceKey) => {
                     if (phase === 'start') {
-                      moveStartRef.current = {
-                        x: selectedEntityX ?? 0,
-                        y: selectedEntityY ?? 0,
-                      };
-                      return;
+                      transformStartBoxRef.current = { ...manipulatorCtx.box };
                     }
-                    const base = moveStartRef.current ?? {
-                      x: selectedEntityX ?? 0,
-                      y: selectedEntityY ?? 0,
-                    };
-                    const denomW = Math.max(120, stageSize.width * transform.z);
-                    const denomH = Math.max(120, stageSize.height * transform.z);
-                    const nextX = Math.max(
-                      -0.8,
-                      Math.min(0.8, Number((base.x + dxScreen / denomW).toFixed(3))),
+                    const startBox = transformStartBoxRef.current ?? manipulatorCtx.box;
+                    commitTransformPlan(
+                      activeManipulator.planTransform(
+                        { kind: 'move', dxScreen, dyScreen, phase, startBox, coalesceKey },
+                        manipulatorCtx,
+                      ),
                     );
-                    const nextY = Math.max(
-                      -0.8,
-                      Math.min(0.8, Number((base.y + dyScreen / denomH).toFixed(3))),
-                    );
-                    send({
-                      type: 'ui/inspectorControlChanged',
-                      targetId: selected.entity.id,
-                      controlId: 'entity.x',
-                      value: nextX,
-                      coalesceKey: `${coalesceKey}:x`,
-                    });
-                    send({
-                      type: 'ui/inspectorControlChanged',
-                      targetId: selected.entity.id,
-                      controlId: 'entity.y',
-                      value: nextY,
-                      coalesceKey: `${coalesceKey}:y`,
-                    });
-                    if (phase === 'end') moveStartRef.current = null;
+                    if (phase === 'end') transformStartBoxRef.current = null;
                   }
                 : undefined
             }
             onResizeSelectedBox={
-              selectedHtmlFrameTargetId && selected && props.onPcLayerMutate
+              activeManipulator && manipulatorCtx && selectionCaps.canResizeBox
                 ? (nextBox, phase) => {
-                    if (phase !== 'end') return;
-                    props.onPcLayerMutate?.(
-                      {
-                        op: 'setFrameBounds',
-                        targetId: selectedHtmlFrameTargetId,
-                        x: Math.round(nextBox.x),
-                        y: Math.round(nextBox.y),
-                        width: Math.max(40, Math.round(nextBox.width)),
-                        height: Math.max(24, Math.round(nextBox.height)),
-                      },
-                      `Resize frame ${selected.entity.name}`,
+                    commitTransformPlan(
+                      activeManipulator.planTransform(
+                        { kind: 'resizeBox', nextBox, phase },
+                        manipulatorCtx,
+                      ),
                     );
                   }
                 : undefined
@@ -918,90 +858,31 @@ export function Stage(props: {
               })() : null
             }
             onResizeSelected={
-              selectedHtmlFrameTargetId && selected && props.onPcLayerMutate
-                ? (scaleRatio, phase) => {
-                    if (phase === 'start') {
-                      frameStartBoxRef.current = { ...selected.box };
-                      return;
-                    }
-                    if (phase !== 'end') return;
-                    const base = frameStartBoxRef.current ?? selected.box;
-                    frameStartBoxRef.current = null;
-                    props.onPcLayerMutate?.(
-                      {
-                        op: 'setFrameBounds',
-                        targetId: selectedHtmlFrameTargetId,
-                        x: Math.round(base.x),
-                        y: Math.round(base.y),
-                        width: Math.max(80, Math.round(base.width * scaleRatio)),
-                        height: Math.max(40, Math.round(base.height * scaleRatio)),
-                      },
-                      `Resize frame ${selected.entity.name}`,
-                    );
-                  }
-                : canResizeSelected && selected
+              activeManipulator && manipulatorCtx && selectionCaps.canScale
                 ? (scaleRatio, phase, coalesceKey) => {
                     if (phase === 'start') {
-                      resizeStartRef.current = selectedEntitySize ?? 1.0;
-                      return;
+                      transformStartBoxRef.current = { ...manipulatorCtx.box };
                     }
-                    const baseSize = resizeStartRef.current ?? selectedEntitySize ?? 1.0;
-                    const nextSize = Math.max(
-                      0.05,
-                      Math.min(2.2, Number((baseSize * scaleRatio).toFixed(2))),
+                    const startBox = transformStartBoxRef.current ?? manipulatorCtx.box;
+                    commitTransformPlan(
+                      activeManipulator.planTransform(
+                        { kind: 'scale', scaleRatio, phase, startBox, coalesceKey },
+                        manipulatorCtx,
+                      ),
                     );
-                    send({
-                      type: 'ui/inspectorControlChanged',
-                      targetId: selected.entity.id,
-                      controlId: 'entity.size',
-                      value: nextSize,
-                      coalesceKey,
-                    });
-                    if (phase === 'end') resizeStartRef.current = null;
+                    if (phase === 'end') transformStartBoxRef.current = null;
                   }
                 : undefined
             }
             onNudgeSelected={
-              selectedHtmlFrameTargetId && selected && props.onPcLayerMutate
+              activeManipulator && manipulatorCtx && selectionCaps.canMove
                 ? (dxNorm, dyNorm) => {
-                    props.onPcLayerMutate?.(
-                      {
-                        op: 'setFrameBounds',
-                        targetId: selectedHtmlFrameTargetId,
-                        x: Math.round(selected.box.x + dxNorm * 200),
-                        y: Math.round(selected.box.y + dyNorm * 200),
-                        width: Math.max(80, Math.round(selected.box.width)),
-                        height: Math.max(40, Math.round(selected.box.height)),
-                      },
-                      `Nudge frame ${selected.entity.name}`,
+                    commitTransformPlan(
+                      activeManipulator.planTransform(
+                        { kind: 'nudge', dxNorm, dyNorm },
+                        manipulatorCtx,
+                      ),
                     );
-                  }
-                : canMoveSelected && selected
-                ? (dxNorm, dyNorm) => {
-                    if (dxNorm !== 0) {
-                      const nextX = Math.max(
-                        -0.8,
-                        Math.min(0.8, Number(((selectedEntityX ?? 0) + dxNorm).toFixed(3))),
-                      );
-                      send({
-                        type: 'ui/inspectorControlChanged',
-                        targetId: selected.entity.id,
-                        controlId: 'entity.x',
-                        value: nextX,
-                      });
-                    }
-                    if (dyNorm !== 0) {
-                      const nextY = Math.max(
-                        -0.8,
-                        Math.min(0.8, Number(((selectedEntityY ?? 0) + dyNorm).toFixed(3))),
-                      );
-                      send({
-                        type: 'ui/inspectorControlChanged',
-                        targetId: selected.entity.id,
-                        controlId: 'entity.y',
-                        value: nextY,
-                      });
-                    }
                   }
                 : undefined
             }
@@ -1010,7 +891,7 @@ export function Stage(props: {
             onDraftPinSubmit={(text, isRule) => {
               if (!project || !draftPin) return;
               const anchor =
-                isSurfaceEngine && draftPin.worldX != null && draftPin.worldY != null
+                draftPin.worldX != null && draftPin.worldY != null
                   ? buildHtmlPinAnchor({
                       worldX: draftPin.worldX,
                       worldY: draftPin.worldY,

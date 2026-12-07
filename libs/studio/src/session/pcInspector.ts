@@ -14,7 +14,7 @@ import type {
   InspectorSection,
   InspectorTokenSwatch,
 } from '@dotwork/stage-protocol';
-import { findStyleSchemaForControl, isRegisteredDocumentRootTag } from '../app/inspector.ts';
+import { findStyleSchemaForControl } from '../app/inspector.ts';
 import type {
   PcComponentInterface,
   PcEvaluatedNode,
@@ -114,6 +114,22 @@ function compactRowPrefix(label: string): string {
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+/** Overlay `prop.defaultTokenRefs` (e.g. `{"radius": "var(theme.radiusPill)"}`) onto an unoverridden default record. */
+function overlayDefaultTokenRefs(
+  rec: Record<string, unknown>,
+  prop: PcInferredProp | undefined,
+  isInheritedDefault: boolean,
+): Record<string, unknown> {
+  if (!isInheritedDefault || !prop?.defaultTokenRefs) return rec;
+  const out: Record<string, unknown> = { ...rec };
+  for (const [k, tokRef] of Object.entries(prop.defaultTokenRefs)) {
+    if (!k.includes('.')) {
+      out[k] = tokRef;
+    }
+  }
+  return out;
 }
 
 function isQuadValue(val: unknown): val is InspectorQuadValue {
@@ -975,6 +991,7 @@ export function buildPcInspectorSections(
     }
 
     const evalVal = evaluated?.args?.[prop.name];
+    const isInheritedDefault = !evalVal || evalVal.origin.kind === 'propDefault';
     const rawVal = evalVal !== undefined ? evalVal.value : prop.defaultValue;
     const provenance = describeProvenance(evalVal, match.isInstanceScope);
     const label = prop.constraints?.label ?? prop.label ?? humanizePropName(prop.name);
@@ -988,7 +1005,7 @@ export function buildPcInspectorSections(
       // Structured Record -> dedicated collapsible or Framer-style progressive optional section
       if (schema.kind === 'record') {
         const isActive = isPlainRecord(rawVal);
-        const recVal = isActive ? rawVal : {};
+        const recVal = isActive ? overlayDefaultTokenRefs(rawVal, prop, isInheritedDefault) : {};
         structuredSections.push({
           id: `pc.props.${match.component.name}.${prop.name}`,
           title: label,
@@ -1021,7 +1038,7 @@ export function buildPcInspectorSections(
       // Discriminated Union -> discriminator segmented/select + active branch fields only!
       if (schema.kind === 'discriminatedUnion' && schema.branches.length > 0) {
         const isActive = isPlainRecord(rawVal);
-        const recVal = isActive ? rawVal : {};
+        const recVal = isActive ? overlayDefaultTokenRefs(rawVal, prop, isInheritedDefault) : {};
         const currentTagRaw = recVal[schema.discriminator];
         const activeBranch =
           schema.branches.find((b) => b.tag === currentTagRaw) ?? schema.branches[0]!;
@@ -1074,13 +1091,19 @@ export function buildPcInspectorSections(
 
       // Primitive via TypeSchema
       if (schema.kind === 'primitive') {
+        const effectiveRawVal =
+          schema.primitive === 'insets' && isPlainRecord(rawVal)
+            ? overlayDefaultTokenRefs(rawVal, prop, isInheritedDefault)
+            : isInheritedDefault && prop.defaultToken
+              ? `var(${prop.defaultToken})`
+              : rawVal;
         pushGrouped(
           groupTitle,
           compilePrimitiveToControls({
             id: `${basePrefix}${prop.name}`,
             label,
             primitive: schema.primitive,
-            rawVal,
+            rawVal: effectiveRawVal,
             defaultVal: prop.defaultValue,
             constraints: prop.constraints,
             provenance,
@@ -1158,13 +1181,10 @@ export type ComponentPaletteItem = {
 /** Extract reusable `public component` entries for Studio's generic Left Sidebar Component Palette. */
 export function buildComponentPaletteItems(
   iface: PcGraphInterface | null,
-  documentRootTags?: ReadonlySet<string>,
 ): ComponentPaletteItem[] {
   if (!iface?.components?.length) return [];
-  const isDocRoot = (tag?: string) =>
-    Boolean(tag && (documentRootTags ? documentRootTags.has(tag) : isRegisteredDocumentRootTag(tag)));
   return iface.components
-    .filter((c) => c.isPublic && !isDocRoot(c.rootTag))
+    .filter((c) => c.isPublic && !c.isDocumentRoot)
     .map((c) => ({
       id: `comp:${c.file}:${c.name}`,
       componentName: c.name,
@@ -1301,8 +1321,12 @@ export function buildPcControlMutations(
     if (unwrapped?.kind === 'discriminatedUnion') {
       const branch = unwrapped.branches.find((b) => b.tag === targetTag);
       if (branch) {
-        const curRaw = context.node?.args?.[propName]?.value ?? prop?.defaultValue;
-        const existingRec = isPlainRecord(curRaw) ? curRaw : {};
+        const curEv = context.node?.args?.[propName];
+        const isInherited = !curEv || curEv.origin.kind === 'propDefault';
+        const curRaw = curEv?.value ?? prop?.defaultValue;
+        const existingRec = isPlainRecord(curRaw)
+          ? overlayDefaultTokenRefs(curRaw, prop, isInherited)
+          : {};
         const expr = buildUnionBranchRecordExpr(discriminator, branch, existingRec, iface);
         return [{ op: 'setPropDefault', component: context.componentName, prop: propName, value: expr }];
       }
@@ -1328,8 +1352,12 @@ export function buildPcControlMutations(
     if (unwrapped?.kind === 'discriminatedUnion') {
       const branch = unwrapped.branches.find((b) => b.tag === targetTag);
       if (branch) {
-        const curRaw = context.node?.args?.[argName]?.value ?? prop?.defaultValue;
-        const existingRec = isPlainRecord(curRaw) ? curRaw : {};
+        const curEv = context.node?.args?.[argName];
+        const isInherited = !curEv || curEv.origin.kind === 'propDefault';
+        const curRaw = curEv?.value ?? prop?.defaultValue;
+        const existingRec = isPlainRecord(curRaw)
+          ? overlayDefaultTokenRefs(curRaw, prop, isInherited)
+          : {};
         const expr = buildUnionBranchRecordExpr(discriminator, branch, existingRec, iface);
         return [{ op: 'setElementArg', elementId: context.elementId, arg: argName, value: expr }];
       }
@@ -1365,11 +1393,12 @@ export function buildPcControlMutations(
       argEv?.origin.kind === 'override';
     if (path.length === 1 && !hasLocalInstanceOverride && hint.prop?.typeSchema) {
       const unwrapped = unwrapOptionalSchema(hint.prop.typeSchema, iface).schema;
-      const baseRec = isPlainRecord(curVal)
+      const rawBaseRec = isPlainRecord(curVal)
         ? curVal
         : isPlainRecord(hint.prop.defaultValue)
           ? hint.prop.defaultValue
           : {};
+      const baseRec = overlayDefaultTokenRefs(rawBaseRec, hint.prop, true);
       if (unwrapped.kind === 'record') {
         const entries: Array<[string, PcExpr]> = [];
         for (const f of unwrapped.fields) {

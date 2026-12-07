@@ -72,12 +72,28 @@ pub struct Diagnostic {
     pub hint: Option<String>,
 }
 
+/// Structural role of a target primitive element within a Paperclip document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ElementRole {
+    /// Standard visual or compositional element (default).
+    #[default]
+    Element,
+    /// Document-level root wrapper (unwrapped in Layers, excluded from Component inserts).
+    Document,
+    /// Scene / beat container inside a document root.
+    Scene,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElementSchema {
     pub tag: String,
     #[serde(default)]
     pub description: String,
+    /// Structural role of this element (`element` | `document` | `scene`).
+    #[serde(default)]
+    pub role: ElementRole,
     /// Allowed argument keys on `Tag(k: v)`. Empty means any key is permitted unless `strict_args` is true.
     #[serde(default)]
     pub allowed_args: Vec<String>,
@@ -145,6 +161,16 @@ impl TargetSchemaRegistry {
     pub fn list(&self) -> Vec<&TargetSchema> {
         self.schemas.values().collect()
     }
+
+    /// Returns `true` when `tag` is registered with `ElementRole::Document` in `target`'s schema.
+    pub fn is_document_root(&self, target: &str, tag: &str) -> bool {
+        self.schemas.get(target).is_some_and(|schema| {
+            schema
+                .elements
+                .iter()
+                .any(|el| el.tag == tag && el.role == ElementRole::Document)
+        })
+    }
 }
 
 impl ElementSchema {
@@ -152,10 +178,16 @@ impl ElementSchema {
         Self {
             tag: tag.to_string(),
             description: description.to_string(),
+            role: ElementRole::Element,
             allowed_args: allowed_args.iter().map(|s| (*s).to_string()).collect(),
             strict_args,
             allowed_styles: Vec::new(),
         }
+    }
+
+    pub fn with_role(mut self, role: ElementRole) -> Self {
+        self.role = role;
+        self
     }
 }
 

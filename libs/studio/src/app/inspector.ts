@@ -1,7 +1,7 @@
 // Engine-agnostic inspector & plugin metadata registry.
-// Rendering-engine plugins register their optional document inspector adapter, Paperclip style
-// schema, and document root tag metadata here at startup, keeping Studio selectors, reducers,
-// and UI 100% free of concrete rendering-engine imports or hardcoded tag/prefix checks.
+// Rendering-engine plugins register their optional document inspector adapter and Paperclip style
+// schema here at startup, keeping Studio selectors, reducers, and UI 100% free of concrete
+// rendering-engine imports or hardcoded prefix checks.
 
 import type {
   EnginePcStyleSchema,
@@ -11,7 +11,6 @@ import type {
 
 const adaptersByTarget = new Map<string, InspectorAdapter<unknown>>();
 const styleSchemasByTarget = new Map<string, EnginePcStyleSchema>();
-const documentRootTags = new Set<string>();
 let defaultAdapter: InspectorAdapter<unknown> | null = null;
 
 export function registerInspectorAdapter<T = unknown>(
@@ -26,7 +25,7 @@ export function registerInspectorAdapter<T = unknown>(
   }
 }
 
-/** Register an engine plugin's optional inspector adapter, Paperclip style schema, and document root tag. */
+/** Register an engine plugin's optional inspector adapter and Paperclip style schema. */
 export function registerEnginePluginMeta(
   plugin: RenderEnginePlugin,
   options?: { isDefaultAdapter?: boolean },
@@ -38,9 +37,6 @@ export function registerEnginePluginMeta(
   }
   if (plugin.pcStyleSchema) {
     styleSchemasByTarget.set(plugin.targetId, plugin.pcStyleSchema);
-  }
-  if (plugin.capabilities.documentRootTag) {
-    documentRootTags.add(plugin.capabilities.documentRootTag);
   }
 }
 
@@ -75,13 +71,4 @@ export function findStyleSchemaForControl(
     if (schema.ownsControl(controlId)) return schema;
   }
   return null;
-}
-
-/** Check whether `tag` is registered as a document-level wrapper tag by any registered engine. */
-export function isRegisteredDocumentRootTag(tag?: string | null): boolean {
-  return Boolean(tag && documentRootTags.has(tag));
-}
-
-export function getDocumentRootTags(): ReadonlySet<string> {
-  return documentRootTags;
 }

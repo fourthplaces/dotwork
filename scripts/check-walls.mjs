@@ -149,7 +149,7 @@ for (const f of all) {
       fail(
         20,
         f,
-        `hardcodes engine document root tag (${rootTagCheck[0]}); query registered EngineCapabilities.documentRootTag instead`,
+        `hardcodes engine document root tag (${rootTagCheck[0]}); read TargetSchema-stamped isDocumentRoot instead`,
       );
     }
     const enginePrefixCheck = f.code.match(
@@ -161,6 +161,28 @@ for (const f of all) {
         f,
         `hardcodes engine control prefix (${enginePrefixCheck[0]}); route by ownership or registered EnginePcStyleSchema instead`,
       );
+    }
+    if (f.rel.startsWith('libs/studio/src/containers/')) {
+      const manipLeak = f.code.match(
+        /['"](?:entity\.x|entity\.y|entity\.size)['"]|\bresolveHtmlFrameTargetId\b/,
+      );
+      if (manipLeak) {
+        fail(
+          20,
+          f,
+          `hardcodes engine manipulation detail (${manipLeak[0]}); delegate via RenderEnginePlugin.selectionManipulator instead`,
+        );
+      }
+      if (f.rel === 'libs/studio/src/containers/Stage.tsx') {
+        const stageFrameLeak = f.code.match(/['"]setFrameBounds['"]|\/\^frame:/);
+        if (stageFrameLeak) {
+          fail(
+            20,
+            f,
+            `Stage.tsx hardcodes frame manipulation (${stageFrameLeak[0]}); delegate via RenderEnginePlugin.selectionManipulator instead`,
+          );
+        }
+      }
     }
   }
   // Wall 13: shared libraries cannot depend on any designer, even in build code.
