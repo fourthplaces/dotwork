@@ -7,6 +7,7 @@ mod inspector;
 mod model;
 mod plane;
 mod stage;
+mod undo;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,7 +37,8 @@ actions!(
     dotwork,
     [
         ToggleInspector, TogglePlayback, ShowStyle, ShowMotion, ShowAssist, NextStation, ZoomIn, ZoomOut, ActualSize,
-        ZoomToFit, NewLandscape, NewPortrait, NewSquare, NewTall, DuplicateCanvas, DeleteCanvas
+        ZoomToFit, NewLandscape, NewPortrait, NewSquare, NewTall, DuplicateCanvas, DeleteCanvas, AddComment,
+        ExploreVariations, ExportMovie, ExportGif, ExportImage, ExportWebPage, ExportBundle
     ]
 );
 
@@ -93,6 +95,24 @@ struct Project {
     resizing: bool,
     /// What's typed in the Assist field, so a suggestion can fill it.
     draft: String,
+    /// The window's undo manager, once the window exists.
+    undo: Option<undo::Undo>,
+}
+
+/// What menu validation needs, mirrored at each render: AppKit asks outside gpui's update.
+#[derive(Clone, Copy, Default)]
+struct MenuState {
+    inspector: bool,
+    selection: bool,
+    playing: bool,
+}
+
+thread_local! {
+    static MENU: std::cell::Cell<MenuState> = std::cell::Cell::new(MenuState::default());
+}
+
+fn is<A: gpui::Action>(action: &dyn gpui::Action) -> bool {
+    action.as_any().downcast_ref::<A>().is_some()
 }
 
 thread_local! {
@@ -121,20 +141,27 @@ impl Project {
                 }
             }
         }));
+        if let Some(manager) = sidebar.window_frame_window().and_then(|w| w.undoManager()) {
+            self.undo = Some(undo::Undo::new(manager));
+        }
         self.sidebar = Some(sidebar);
         self.sync_sidebar();
+        cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
         window.set_window_title(&self.name);
     }
 
     /// Rebuild the sidebar from the canvases and show the selection.
     fn sync_sidebar(&self) {
         let Some(sidebar) = &self.sidebar else { return };
-        let boards = self.boards.iter().map(|board| {
+        // The canvas row holds the selection; under it, the station it rests on keeps an accent
+        // icon while the window is key, and the others go grey (`muted`).
+        let boards = self.boards.iter().enumerate().map(|(i, board)| {
+            let active = if Some(i) == self.selected { self.station } else { board.station };
             sidebar_item(format!("board/{}", board.id), board.title.clone()).symbol(board.symbol).children(
                 STATIONS
                     .iter()
                     .enumerate()
-                    .map(|(s, st)| sidebar_item(row_id(board.id, s), st.title).symbol(st.symbol)),
+                    .map(|(s, st)| sidebar_item(row_id(board.id, s), st.title).symbol(st.symbol).muted(s != active)),
             )
         });
         // The project's name heads the sidebar; the window has no other title.
@@ -142,7 +169,7 @@ impl Project {
         match self.selected.map(|i| self.boards[i].id) {
             Some(id) => {
                 sidebar.set_expanded(&format!("board/{id}"), true);
-                sidebar.set_selected(Some(&row_id(id, self.station)));
+                sidebar.set_selected(Some(&format!("board/{id}")));
             }
             None => sidebar.set_selected(None),
         }
@@ -203,6 +230,7 @@ impl Project {
             scroll: 0.0,
             overrides,
         });
+        self.record(if copy.is_some() { "Duplicate Canvas" } else { "Add Canvas" }, undo::Op::Remove(id));
         self.selected = None;
         self.select(Some(self.boards.len() - 1), cx);
         // Show the new canvas: refit while the view hasn't been moved by hand, else refit too,
@@ -214,10 +242,91 @@ impl Project {
 
     fn delete_canvas(&mut self, cx: &mut Context<Self>) {
         let Some(i) = self.selected else { return };
-        self.boards.remove(i);
+        let board = self.remove_board(i, cx);
+        self.record("Delete Canvas", undo::Op::Restore(Box::new(board), i));
+    }
+
+    /// Take the canvas at `i` off the plane, keeping the selection where it can stay.
+    fn remove_board(&mut self, i: usize, cx: &mut Context<Self>) -> Board {
+        self.save_selected();
+        let keep = self.selected.map(|s| self.boards[s].id);
+        let board = self.boards.remove(i);
         self.selected = None;
-        let next = if self.boards.is_empty() { None } else { Some(i.min(self.boards.len() - 1)) };
+        let next = keep
+            .and_then(|id| self.boards.iter().position(|b| b.id == id))
+            .or_else(|| (!self.boards.is_empty()).then(|| i.min(self.boards.len() - 1)));
         self.select(next, cx);
+        self.sync_sidebar();
+        cx.notify();
+        board
+    }
+
+    fn record(&mut self, name: &str, op: undo::Op) {
+        if let Some(u) = &mut self.undo {
+            u.record(name, op);
+        }
+    }
+
+    fn index_of(&self, board: u64) -> Option<usize> {
+        self.boards.iter().position(|b| b.id == board)
+    }
+
+    /// Run an undo step; each arm records its own way back, which AppKit files as Redo.
+    fn apply(&mut self, name: &str, op: undo::Op, cx: &mut Context<Self>) {
+        match op {
+            undo::Op::Remove(id) => {
+                let Some(i) = self.index_of(id) else { return };
+                let board = self.remove_board(i, cx);
+                self.record(name, undo::Op::Restore(Box::new(board), i));
+            }
+            undo::Op::Restore(board, i) => {
+                let (id, i) = (board.id, i.min(self.boards.len()));
+                self.save_selected();
+                self.boards.insert(i, *board);
+                self.selected = None;
+                self.select(Some(i), cx);
+                self.record(name, undo::Op::Remove(id));
+            }
+            undo::Op::Param { board, id, value } => {
+                let Some(i) = self.index_of(board) else { return };
+                self.select(Some(i), cx);
+                let before = self.boards[i].overrides.get(&id).cloned();
+                let mut stage = self.boards[i].stage.borrow_mut();
+                match &value {
+                    Some(v) => {
+                        stage.player.set_param(&id, v.clone()).ok();
+                    }
+                    None => {
+                        stage.player.clear_param(&id).ok();
+                    }
+                }
+                stage.touch();
+                drop(stage);
+                match value {
+                    Some(v) => self.boards[i].overrides.insert(id.clone(), v),
+                    None => self.boards[i].overrides.remove(&id),
+                };
+                if let Some(u) = &mut self.undo {
+                    u.record_param(name, board, &id, before);
+                }
+                cx.notify();
+            }
+            undo::Op::Station { board, station } => {
+                let Some(i) = self.index_of(board) else { return };
+                self.select(Some(i), cx);
+                self.go_to(station, cx);
+            }
+            undo::Op::Rename { board, title } => {
+                let Some(i) = self.index_of(board) else { return };
+                self.rename(i, title, cx);
+            }
+        }
+    }
+
+    fn rename(&mut self, i: usize, title: String, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.boards[i].title, title);
+        let board = self.boards[i].id;
+        self.record("Rename Canvas", undo::Op::Rename { board, title: old });
         self.sync_sidebar();
         cx.notify();
     }
@@ -231,6 +340,11 @@ impl Project {
     }
 
     fn go_to(&mut self, station: usize, cx: &mut Context<Self>) {
+        let Some(i) = self.selected else { return };
+        if station != self.station {
+            let board = self.boards[i].id;
+            self.record("Change Station", undo::Op::Station { board, station: self.station });
+        }
         self.station = station;
         let request = SceneTransitionRequest {
             duration_secs: self.duration,
@@ -244,16 +358,20 @@ impl Project {
         }
         stage.touch();
         drop(stage);
-        if let (Some(s), Some(i)) = (&self.sidebar, self.selected) {
-            s.set_selected(Some(&row_id(self.boards[i].id, station)));
-        }
+        self.sync_sidebar();
         cx.notify();
     }
 
     fn set_param(&mut self, id: &str, value: Value, cx: &mut Context<Self>) {
         let Some(stage) = self.stage.clone() else { return };
         if let Some(i) = self.selected {
-            self.boards[i].overrides.insert(id.to_owned(), value.clone());
+            let before = self.boards[i].overrides.insert(id.to_owned(), value.clone());
+            let label = self.groups.iter().flat_map(|g| &g.dials).find(|d| d.id == id).map_or(id, |d| d.label.as_str());
+            let name = format!("Change {label}");
+            let board = self.boards[i].id;
+            if let Some(u) = &mut self.undo {
+                u.record_param(&name, board, id, before);
+            }
         }
         let mut stage = stage.borrow_mut();
         if let Err(e) = stage.player.set_param(id, value) {
@@ -284,18 +402,10 @@ impl Project {
             Some(new) => {
                 (self.station, self.stirred, self.calm, self.scroll) = (new.station, new.stirred, new.calm, new.scroll);
                 self.stage = Some(new.stage.clone());
-                if let Some(s) = &self.sidebar {
-                    s.set_expanded(&format!("board/{}", new.id), true);
-                    s.set_selected(Some(&row_id(new.id, self.station)));
-                }
             }
-            None => {
-                self.stage = None;
-                if let Some(s) = &self.sidebar {
-                    s.set_selected(None);
-                }
-            }
+            None => self.stage = None,
         }
+        self.sync_sidebar();
         cx.notify();
     }
 
@@ -365,9 +475,10 @@ impl Project {
             ToolbarItem::menu("add", "plus", "Add", add)
                 .tool_tip("Add Canvas")
                 .on_select(|i, _, cx| with_project(cx, move |p, cx| p.add_canvas(i, cx))),
-            ToolbarItem::symbol("comment", "text.bubble", "Comment").tool_tip("Add Comment"),
-            ToolbarItem::symbol("explore", "dice", "Explore").tool_tip("Explore Variations"),
-            ToolbarItem::menu("share", "square.and.arrow.up", "Share", share).tool_tip("Export"),
+            // Not built yet, so dimmed here and in their menus.
+            ToolbarItem::symbol("comment", "text.bubble", "Comment").tool_tip("Add Comment").enabled(false),
+            ToolbarItem::symbol("explore", "dice", "Explore").tool_tip("Explore Variations").enabled(false),
+            ToolbarItem::menu("share", "square.and.arrow.up", "Share", share).tool_tip("Export").enabled(false),
             ToolbarItem::flexible_space(),
             ToolbarItem::group(
                 "inspector",
@@ -426,7 +537,8 @@ impl Project {
             self.view = View::fit(extent(&self.boards), size, (f32::from(top), 62.));
         }
         let screen = [0., 0., size.0, size.1];
-        let accent = system_color(SystemColor::ControlAccent);
+        // Accent while the window is key, like a selection in any Mac list.
+        let accent = system_color(if window.is_window_active() { SystemColor::ControlAccent } else { SystemColor::SecondaryLabel });
 
         let mut out = div()
             .id("plane")
@@ -540,6 +652,7 @@ impl Render for Project {
             self.install(window, cx);
         }
         self.sync_toolbar(window, cx);
+        MENU.set(MenuState { inspector: self.inspector, selection: self.selected.is_some(), playing: self.playing });
         let metrics = cx.try_global::<SidebarMetrics>().copied().unwrap_or_default();
         let this = cx.entity().downgrade();
 
@@ -668,8 +781,53 @@ fn main() {
                 MenuCommand::new("Delete", DeleteCanvas).key("backspace"),
                 MenuCommand::separator(),
                 MenuCommand::new("Next Station", NextStation).key("cmd-]"),
+                MenuCommand::separator(),
+                MenuCommand::new("Add Comment", AddComment),
+                MenuCommand::new("Explore Variations…", ExploreVariations),
             ],
         );
+        extend_menu(
+            MenuSection::File,
+            [
+                MenuCommand::separator(),
+                MenuCommand::submenu(
+                    "Export To",
+                    [
+                        MenuCommand::new("Movie…", ExportMovie),
+                        MenuCommand::new("Animated GIF…", ExportGif),
+                        MenuCommand::new("Image…", ExportImage),
+                        MenuCommand::new("Web Page…", ExportWebPage),
+                        MenuCommand::separator(),
+                        MenuCommand::new("Dotwork Bundle…", ExportBundle),
+                    ],
+                ),
+            ],
+        );
+        // No help pages yet, so no Help item that would open an error.
+        native_gpui::set_menu("Help", []);
+        native_gpui::on_menu_enabled(|a| {
+            let m = MENU.get();
+            if is::<DuplicateCanvas>(a) || is::<DeleteCanvas>(a) || is::<NextStation>(a) {
+                return m.selection;
+            }
+            !(is::<AddComment>(a)
+                || is::<ExploreVariations>(a)
+                || is::<ExportMovie>(a)
+                || is::<ExportGif>(a)
+                || is::<ExportImage>(a)
+                || is::<ExportWebPage>(a)
+                || is::<ExportBundle>(a))
+        });
+        native_gpui::on_menu_title(|a| {
+            let m = MENU.get();
+            if is::<ToggleInspector>(a) {
+                return Some(if m.inspector { "Hide Inspector" } else { "Show Inspector" }.into());
+            }
+            if is::<TogglePlayback>(a) {
+                return Some(if m.playing { "Pause" } else { "Play" }.into());
+            }
+            None
+        });
         cx.on_action(|_: &ZoomIn, cx| with_project(cx, |p, cx| p.zoom_step(true, cx)));
         cx.on_action(|_: &ZoomOut, cx| with_project(cx, |p, cx| p.zoom_step(false, cx)));
         cx.on_action(|_: &ActualSize, cx| with_project(cx, |p, cx| p.actual_size(cx)));
@@ -693,7 +851,7 @@ fn main() {
                 MenuCommand::new("Motion", ShowMotion).key("alt-cmd-2"),
                 MenuCommand::new("Assist", ShowAssist).key("alt-cmd-3"),
                 MenuCommand::separator(),
-                MenuCommand::new("Play/Pause", TogglePlayback).key("space"),
+                MenuCommand::new("Pause", TogglePlayback).key("space"),
                 MenuCommand::separator(),
                 MenuCommand::new("Zoom In", ZoomIn).key("cmd-="),
                 MenuCommand::new("Zoom Out", ZoomOut).key("cmd--"),
@@ -702,6 +860,7 @@ fn main() {
             ],
         );
 
+        undo::install(cx.to_async());
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -737,6 +896,7 @@ fn main() {
                     inspector_width: inspector::saved_width(),
                     resizing: false,
                     draft: String::new(),
+                    undo: None,
                 });
                 PROJECT.with_borrow_mut(|p| *p = Some(project.downgrade()));
                 project

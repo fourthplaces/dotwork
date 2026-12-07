@@ -133,9 +133,9 @@ impl Project {
                             let name = text.trim().to_owned();
                             this.update(cx, |p, cx| {
                                 if let (Some(i), false) = (p.selected, name.is_empty()) {
-                                    p.boards[i].title = name;
-                                    p.sync_sidebar();
-                                    cx.notify();
+                                    if p.boards[i].title != name {
+                                        p.rename(i, name, cx);
+                                    }
                                 }
                             })
                             .ok();

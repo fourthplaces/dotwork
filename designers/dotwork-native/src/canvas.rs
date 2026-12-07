@@ -103,9 +103,10 @@ impl gpui::Element for MetalCanvas {
         let zoom = f64::from(bounds.size.width) / w.max(1.0);
         let mut stage = self.stage.borrow_mut();
         let Some(layer) = layer_of(&view) else { return };
-        if !stage.is_attached() {
-            let ptr = Retained::as_ptr(&layer) as *mut c_void;
-            // The hosted view keeps the layer alive for the window's life.
+        let ptr = Retained::as_ptr(&layer) as *mut c_void;
+        if !stage.is_attached_to(ptr) {
+            // A new view after time off screen means a new layer: attach to it. wgpu's surface
+            // retains the layer it draws into, so the old one can't dangle.
             if let Err(e) = unsafe { stage.attach(ptr) } {
                 eprintln!("canvas: {e}");
                 return;

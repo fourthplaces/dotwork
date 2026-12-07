@@ -20,6 +20,7 @@ native-gpui = { git = "https://github.com/Cafekery/NativeGPUI", rev = "63a384ce8
 wgpu = { version = "29", default-features = false, features = ["metal", "wgsl"] }
 pollster = "0.4"
 objc2 = "0.6"
+block2 = "0.6"
 objc2-app-kit = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-quartz-core = { version = "0.3.2", features = ["CALayer", "CAMetalLayer"] }

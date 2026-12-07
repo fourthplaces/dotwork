@@ -29,6 +29,9 @@ pub struct Stage {
     dirty: bool,
     /// Off-screen artboards hold still: their clock stops and nothing draws.
     pub visible: bool,
+    /// The layer drawn into. A canvas that wasn't painted for a while can come back with a
+    /// fresh view and layer, and then the stage attaches again.
+    layer: *mut c_void,
 }
 
 struct Gpu {
@@ -55,6 +58,7 @@ impl Stage {
             scale: 2.0,
             dirty: true,
             visible: true,
+            layer: std::ptr::null_mut(),
         })
     }
 
@@ -182,6 +186,8 @@ impl Stage {
             entries: &entries,
         });
 
+        self.layer = layer;
+        self.size_pts = (0.0, 0.0);
         self.arena = vec![0; arena_bytes];
         self.gpu = Some(Gpu { surface, device, queue, config, pipeline, bind_group, arena_buf });
         self.last = Instant::now();
@@ -189,8 +195,9 @@ impl Stage {
         Ok(())
     }
 
-    pub fn is_attached(&self) -> bool {
-        self.gpu.is_some()
+    /// Whether the stage draws into `layer` now.
+    pub fn is_attached_to(&self, layer: *mut c_void) -> bool {
+        self.gpu.is_some() && self.layer == layer
     }
 
     /// The canvas's size in points and the screen's pixels per point.
