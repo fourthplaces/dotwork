@@ -21,6 +21,7 @@ import {
 } from '../src/index.ts';
 import type { ModuleManifest } from '../src/playerWasm.ts';
 import { flatParamsFromPass } from '../src/runtime/utils.ts';
+import { PortableGpuWebGL2Runner } from '../src/gpu/index.ts';
 
 function ensureWasm(): Promise<void> {
   const bytes = readFileSync(new URL('../wasm/pkg-player/player_wasm_bg.wasm', import.meta.url));
@@ -144,5 +145,142 @@ describe('@dotwork/render-host', () => {
     assert.equal(typeof host.invokeAction, 'function');
     assert.equal(typeof host.applyDocument, 'function');
     host.dispose();
+  });
+
+  it('T43: PortableGpuWebGL2Runner binds multi-texture sampler uniforms via uniform1i, clears both ping-pong FBOs, and frees partial objects on error', () => {
+    const boundUniforms: Array<[unknown, number]> = [];
+    const clearedFbos: unknown[] = [];
+    const deletedTextures: unknown[] = [];
+    const deletedFbos: unknown[] = [];
+    let activeFbo: unknown = null;
+    let nextId = 1;
+    let failFboComplete = false;
+
+    const mockGl = {
+      VERTEX_SHADER: 0x8b31,
+      FRAGMENT_SHADER: 0x8b30,
+      COMPILE_STATUS: 0x8b81,
+      LINK_STATUS: 0x8b82,
+      ACTIVE_UNIFORMS: 0x8b86,
+      SAMPLER_2D: 0x8b5e,
+      INT_SAMPLER_2D: 0x8dca,
+      UNSIGNED_INT_SAMPLER_2D: 0x8dd2,
+      INVALID_INDEX: 0xffffffff,
+      TEXTURE_2D: 0x0de1,
+      TEXTURE0: 0x84c0,
+      TEXTURE_MIN_FILTER: 0x2801,
+      TEXTURE_MAG_FILTER: 0x2800,
+      TEXTURE_WRAP_S: 0x2802,
+      TEXTURE_WRAP_T: 0x2803,
+      LINEAR: 0x2601,
+      NEAREST: 0x2600,
+      CLAMP_TO_EDGE: 0x812f,
+      REPEAT: 0x2901,
+      RGBA: 0x1908,
+      RGBA8: 0x8058,
+      SRGB8_ALPHA8: 0x8c43,
+      RGBA16F: 0x881a,
+      UNSIGNED_BYTE: 0x1401,
+      HALF_FLOAT: 0x140b,
+      UNIFORM_BUFFER: 0x8a11,
+      DYNAMIC_DRAW: 0x88e8,
+      FRAMEBUFFER: 0x8d40,
+      COLOR_ATTACHMENT0: 0x8ce0,
+      FRAMEBUFFER_COMPLETE: 0x8cd5,
+      COLOR_BUFFER_BIT: 0x4000,
+      TRIANGLES: 0x0004,
+      BLEND: 0x0be2,
+      getExtension: () => ({}),
+      createBuffer: () => ({ id: `buf-${nextId++}` }),
+      deleteBuffer: () => {},
+      createTexture: () => ({ id: `tex-${nextId++}` }),
+      deleteTexture: (t: unknown) => deletedTextures.push(t),
+      createFramebuffer: () => ({ id: `fbo-${nextId++}` }),
+      deleteFramebuffer: (f: unknown) => deletedFbos.push(f),
+      createShader: () => ({ id: `sh-${nextId++}` }),
+      shaderSource: () => {},
+      compileShader: () => {},
+      getShaderParameter: () => true,
+      deleteShader: () => {},
+      createProgram: () => ({ id: `prog-${nextId++}` }),
+      attachShader: () => {},
+      linkProgram: () => {},
+      getProgramParameter: (_p: unknown, pname: number) => (pname === 0x8b86 ? 2 : true),
+      getActiveUniform: (_p: unknown, idx: number) =>
+        idx === 0
+          ? { name: '_group_0_binding_4_fs', type: 0x8b5e }
+          : { name: '_group_0_binding_2_fs', type: 0x8b5e },
+      getUniformLocation: (_p: unknown, name: string) => ({ name }),
+      getUniformBlockIndex: () => 0xffffffff,
+      uniformBlockBinding: () => {},
+      deleteProgram: () => {},
+      createVertexArray: () => ({ id: `vao-${nextId++}` }),
+      bindVertexArray: () => {},
+      deleteVertexArray: () => {},
+      bindTexture: () => {},
+      texParameteri: () => {},
+      texImage2D: () => {},
+      bindFramebuffer: (_t: number, fbo: unknown) => {
+        activeFbo = fbo;
+      },
+      framebufferTexture2D: () => {},
+      checkFramebufferStatus: () => (failFboComplete ? 0x8cd6 : 0x8cd5),
+      bindBuffer: () => {},
+      bufferData: () => {},
+      bindBufferBase: () => {},
+      viewport: () => {},
+      clearColor: () => {},
+      clear: () => {
+        if (activeFbo) clearedFbos.push(activeFbo);
+      },
+      disable: () => {},
+      enable: () => {},
+      useProgram: () => {},
+      activeTexture: () => {},
+      uniform1i: (loc: unknown, unit: number) => boundUniforms.push([loc, unit]),
+      drawArrays: () => {},
+    } as unknown as WebGL2RenderingContext;
+
+    const runner = new PortableGpuWebGL2Runner(mockGl, [
+      {
+        id: 'fb',
+        glslEs300Vs: '#version 300 es\nvoid main(){}',
+        glslEs300Fs: '#version 300 es\nvoid main(){}',
+        glslVertexUboBlocks: [],
+        glslFragmentUboBlocks: [],
+        feedback: true,
+        loadOp: 'load',
+      },
+    ]);
+    runner.setStaticTexture({
+      id: 'grain',
+      width: 1,
+      height: 1,
+      pixels: new Uint8Array([255, 255, 255, 255]),
+    });
+
+    runner.draw(16, 16, { frameUniformBytes: new Uint8Array(16) });
+    assert.deepEqual(
+      boundUniforms,
+      [
+        [{ name: '_group_0_binding_2_fs' }, 0],
+        [{ name: '_group_0_binding_4_fs' }, 1],
+      ],
+      'sampler uniforms must be sorted by binding and bound to units 0 and 1 via uniform1i',
+    );
+
+    clearedFbos.length = 0;
+    runner.clearOffscreen();
+    assert.equal(clearedFbos.length, 2, 'clearOffscreen must clear both ping-pong FBOs');
+
+    // Resize under FBO-incomplete error must free partial texture & framebuffer
+    deletedTextures.length = 0;
+    deletedFbos.length = 0;
+    failFboComplete = true;
+    assert.throws(() => runner.draw(32, 32, { frameUniformBytes: new Uint8Array(16) }));
+    assert.ok(deletedTextures.length >= 3, 'previous + partial textures must be deleted');
+    assert.ok(deletedFbos.length >= 3, 'previous + partial FBOs must be deleted');
+
+    runner.dispose();
   });
 });

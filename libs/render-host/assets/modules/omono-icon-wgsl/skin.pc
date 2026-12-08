@@ -9,23 +9,23 @@ import "./theme.pc" as theme
  */
 public component OmonoIconWgsl {
   namespace palette {
-    prop paper = theme.palette.paper { label: "Badge Ground", sweet: [#f6f2e8, #eef2f8, #edf3ec, #1a1c24], role: paper }
-    prop ink = theme.palette.ink { label: "Primary Ink", sweet: [#1c2030, #1b3b96, #1d4d38, #f4efe4], role: ink }
-    prop accent = theme.palette.accent { label: "Accent Ink", sweet: [#e25232, #3b82f6, #d9822b, #ff48b0, #e9c46a], role: accent }
+    prop paper = theme.palette.paper where { label: "Badge Ground", sweet: [#f6f2e8, #eef2f8, #edf3ec, #1a1c24], role: paper }
+    prop ink = theme.palette.ink where { label: "Primary Ink", sweet: [#1c2030, #1b3b96, #1d4d38, #f4efe4], role: ink }
+    prop accent = theme.palette.accent where { label: "Accent Ink", sweet: [#e25232, #3b82f6, #d9822b, #ff48b0, #e9c46a], role: accent }
   }
   namespace lineTone {
-    prop outline = 1.15 { label: "Ink Outline Weight", range: 0..2.5, step: 0.05, sweet: 0.5..1.8 }
-    prop posterize = 4 { label: "Tone Steps", range: 2..8, step: 1, sweet: 2..5 }
+    prop outline = 1.15 where { label: "Ink Outline Weight", range: 0..2.5, step: 0.05, sweet: 0.5..1.8 }
+    prop posterize = 4 where { label: "Tone Steps", range: 2..8, step: 1, sweet: 2..5 }
   }
   namespace frame {
-    prop cornerRadius = 0.22 { label: "Badge Radius", range: 0..0.48, step: 0.02, sweet: 0.12..0.36 }
+    prop cornerRadius = 0.22 where { label: "Badge Radius", range: 0..0.48, step: 0.02, sweet: 0.12..0.36 }
   }
   namespace texture {
-    prop tooth = 0.45 { label: "Paper Grain", range: 0..1, step: 0.05, sweet: 0.15..0.75 }
-    prop seed: seed = "omono1" { label: "Seed" }
+    prop tooth = 0.45 where { label: "Paper Grain", range: 0..1, step: 0.05, sweet: 0.15..0.75 }
+    prop seed: seed = "omono1" where { label: "Seed" }
   }
   namespace source {
-    prop useMask = true { label: "Use Core ML Mask" }
+    prop useMask = true where { label: "Use Core ML Mask" }
   }
 
   variant blueprint

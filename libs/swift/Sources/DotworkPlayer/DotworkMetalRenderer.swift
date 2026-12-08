@@ -15,6 +15,7 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
     public let planInfo: DotworkFramePlanInfo
 
     private static let maxFramesInFlight = 3
+    private static let maxDecodedTextureDimension = 4096
     private let stateLock = NSLock()
     private let archiveWriteQueue = DispatchQueue(label: "art.dotwork.metal.archive", qos: .utility)
     private let arenaBuffers: [MTLBuffer]
@@ -40,6 +41,7 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
 
     private struct PassTargets {
         var textures: [MTLTexture]
+        var initialized: [Bool]
         var width: Int
         var height: Int
         var readIndex: Int
@@ -204,12 +206,28 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
     }
 
     private func decodeTexture(from data: Data) -> MTLTexture? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
         }
-        let width = cgImage.width
-        let height = cgImage.height
+        let rawImage: CGImage?
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let pw = props[kCGImagePropertyPixelWidth] as? Int,
+           let ph = props[kCGImagePropertyPixelHeight] as? Int,
+           max(pw, ph) > Self.maxDecodedTextureDimension {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Self.maxDecodedTextureDimension,
+            ]
+            rawImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary)
+        } else {
+            rawImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+        guard let cgImage = rawImage else {
+            return nil
+        }
+        let width = min(cgImage.width, Self.maxDecodedTextureDimension)
+        let height = min(cgImage.height, Self.maxDecodedTextureDimension)
         guard width > 0, height > 0 else { return nil }
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -329,10 +347,18 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         }
     }
 
-    private func ensureTarget(forPass index: Int, pass: DotworkPassInfo, width: Int, height: Int) throws -> PassTargets {
+    private func ensureTarget(
+        forPass index: Int,
+        pass: DotworkPassInfo,
+        width: Int,
+        height: Int,
+        commandBuffer: MTLCommandBuffer,
+        resample: Bool
+    ) throws -> PassTargets {
         let w = max(1, width)
         let h = max(1, height)
-        if let existing = passTargets[index], existing.width == w, existing.height == h {
+        let previous = passTargets[index]
+        if let existing = previous, existing.width == w, existing.height == h {
             return existing
         }
         let pixelFormat: MTLPixelFormat = pass.output.format == "rgba16_float" ? .rgba16Float : .rgba8Unorm
@@ -355,7 +381,28 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         for _ in 0..<count {
             textures.append(try makeTex())
         }
-        let created = PassTargets(textures: textures, width: w, height: h, readIndex: 0)
+        var initialized = Array(repeating: false, count: textures.count)
+        if resample,
+           let prev = previous,
+           prev.readIndex < prev.initialized.count,
+           prev.initialized[prev.readIndex],
+           let dstTex = textures.first {
+            let srcTex = prev.textures[prev.readIndex]
+            let copyPso = try copyPipeline(for: dstTex.pixelFormat)
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = dstTex
+            rp.colorAttachments[0].loadAction = .dontCare
+            rp.colorAttachments[0].storeAction = .store
+            if let copyEnc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) {
+                copyEnc.setRenderPipelineState(copyPso)
+                copyEnc.setFragmentTexture(srcTex, index: 0)
+                copyEnc.setFragmentSamplerState(sampler, index: 0)
+                copyEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                copyEnc.endEncoding()
+                initialized[0] = true
+            }
+        }
+        let created = PassTargets(textures: textures, initialized: initialized, width: w, height: h, readIndex: 0)
         passTargets[index] = created
         return created
     }
@@ -409,9 +456,17 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
             } else {
                 let w = passFlags.width_px > 0 ? Int(passFlags.width_px) : max(1, Int(Double(target.width) * info.output.scale))
                 let h = passFlags.height_px > 0 ? Int(passFlags.height_px) : max(1, Int(Double(target.height) * info.output.scale))
-                var targets = try ensureTarget(forPass: idx, pass: info, width: w, height: h)
+                var targets = try ensureTarget(
+                    forPass: idx,
+                    pass: info,
+                    width: w,
+                    height: h,
+                    commandBuffer: commandBuffer,
+                    resample: passFlags.feedback_resample != 0
+                )
                 let writeIdx = targets.textures.count > 1 ? (1 - targets.readIndex) : 0
                 destTex = targets.textures[writeIdx]
+                targets.initialized[writeIdx] = true
                 targets.readIndex = writeIdx
                 passTargets[idx] = targets
             }
@@ -493,7 +548,10 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
     private func resolveInputTexture(input: DotworkPassInput, currentPassIndex: Int, feedbackClear: Bool) -> MTLTexture {
         switch input.source.kind {
         case "pass":
-            if let srcIdx = input.source.passIndex, let t = passTargets[srcIdx] {
+            if let srcIdx = input.source.passIndex,
+               let t = passTargets[srcIdx],
+               t.readIndex < t.initialized.count,
+               t.initialized[t.readIndex] {
                 return t.textures[t.readIndex]
             }
             return clearTexture
@@ -502,7 +560,10 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
                 return clearTexture
             }
             if let t = passTargets[currentPassIndex], t.textures.count > 1 {
-                return t.textures[1 - t.readIndex]
+                let prevIdx = 1 - t.readIndex
+                if prevIdx < t.initialized.count, t.initialized[prevIdx] {
+                    return t.textures[prevIdx]
+                }
             }
             return clearTexture
         case "slot":

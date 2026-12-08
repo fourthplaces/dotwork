@@ -1,4 +1,5 @@
 target any
+
 public namespace palette {
   token ink1 = #e8452c
   token ink2 = #2a5cd8

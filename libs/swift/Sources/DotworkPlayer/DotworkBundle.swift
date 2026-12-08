@@ -184,7 +184,6 @@ public struct DotworkBundle: Sendable {
         let title: String?
         let capabilities: [String]?
         let requiredCapabilities: [String]?
-        let interface: DotworkBrushworkInterface?
         let brushwork: BrushworkSection?
         let portableGpu: PortableGpuSection?
         let scripts: [ScriptSection]?
@@ -214,6 +213,7 @@ public struct DotworkBundle: Sendable {
             let loadOp: String?
             let isFinalPresent: Bool?
             let feedback: Bool?
+            let feedbackFormat: String?
             let scale: Double?
             let instanceLayout: InstanceLayoutSection?
         }
@@ -228,6 +228,10 @@ public struct DotworkBundle: Sendable {
             let format: String
             let offsetBytes: Int
         }
+    }
+
+    private struct BrushworkInterfaceEnvelope: Decodable {
+        let interface: DotworkBrushworkInterface?
     }
 
     private static func parseBundleManifest(
@@ -260,7 +264,7 @@ public struct DotworkBundle: Sendable {
                     blend: blend,
                     loadOp: loadOp,
                     isFinalPresent: p.isFinalPresent ?? false,
-                    feedback: p.feedback ?? false,
+                    feedback: p.feedback ?? (p.feedbackFormat != nil),
                     scale: p.scale ?? 1.0,
                     instanceStrideBytes: p.instanceLayout?.strideBytes ?? (pg.strideBytes ?? 0),
                     instanceAttributes: attrs
@@ -303,7 +307,7 @@ public struct DotworkBundle: Sendable {
             bookData = try? JSONSerialization.data(withJSONObject: inlineBook)
         }
         let iface: DotworkBrushworkInterface?
-        if let explicit = header.interface {
+        if let explicit = (try? JSONDecoder().decode(BrushworkInterfaceEnvelope.self, from: manifest))?.interface {
             iface = DotworkBrushworkInterface(
                 title: explicit.title ?? header.title,
                 scenes: explicit.scenes,
@@ -474,6 +478,11 @@ public struct DotworkBundle: Sendable {
             }
 
             if method == 0 {
+                guard compSize == uncompSize else {
+                    throw DotworkError.invalidBundle(
+                        "STORED ZIP entry \(name) has mismatched compressed (\(compSize)) and uncompressed (\(uncompSize)) sizes."
+                    )
+                }
                 let entryData = Data(bytes[dataStart..<dataEnd])
                 totalDecodedBytes += entryData.count
                 result[name] = entryData

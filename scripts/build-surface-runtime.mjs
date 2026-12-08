@@ -19,7 +19,7 @@ function loadEsbuild() {
   } catch {
     // Fallback 1: resolve through workspace packages that depend on Vite/esbuild.
     for (const pkgJson of [
-      path.join(ROOT, 'designers/dotwork-web/package.json'),
+      path.join(ROOT, 'designers/dotwork-web/app/package.json'),
       path.join(ROOT, 'designers/dotwork-desktop/package.json'),
     ]) {
       if (fs.existsSync(pkgJson)) {

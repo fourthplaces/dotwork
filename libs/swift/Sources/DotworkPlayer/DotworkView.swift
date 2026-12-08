@@ -251,6 +251,51 @@ private struct DotworkRoutedView: View {
 
 // MARK: - Portable GPU Native Metal + JSC Host View
 
+private func dotworkValueToJSONObject(_ value: DotworkValue) -> Any {
+    switch value {
+    case .null: return NSNull()
+    case .bool(let b): return b
+    case .number(let n): return n
+    case .string(let s): return s
+    case .array(let items): return items.map(dotworkValueToJSONObject)
+    case .object(let dict): return dict.mapValues(dotworkValueToJSONObject)
+    }
+}
+
+private func encodePortableGpuDocJSON(
+    config: DotworkViewConfig,
+    pendingCue: String?
+) -> String {
+    var payload: [String: Any] = [:]
+    var paramsDict: [String: Any] = [:]
+    for (k, v) in config.params {
+        paramsDict[k] = dotworkValueToJSONObject(v)
+    }
+    if !paramsDict.isEmpty {
+        payload["params"] = paramsDict
+        for (k, v) in paramsDict where payload[k] == nil {
+            payload[k] = v
+        }
+    }
+    if !config.drivers.isEmpty {
+        payload["drivers"] = config.drivers
+    }
+    if !config.roles.isEmpty {
+        payload["roles"] = config.roles
+    }
+    if let sceneId = config.sceneId {
+        payload["sceneId"] = sceneId
+    }
+    if let cue = pendingCue {
+        payload["cue"] = cue
+    }
+    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+          let str = String(data: data, encoding: .utf8) else {
+        return "{}"
+    }
+    return str
+}
+
 #if os(iOS)
 private struct DotworkPortableGpuRepresentable: UIViewRepresentable {
     let spec: DotworkPortableGpuBundleSpec
@@ -275,6 +320,9 @@ private final class DotworkPortableGpuHostUIView: UIView {
     private var scriptHost: DotworkGpuScriptHost?
     private var displayLink: CADisplayLink?
     private var playing = true
+    private var latestConfig: DotworkViewConfig?
+    private var lastCueNonce: Int = -1
+    private var pendingCueId: String?
 
     init(spec: DotworkPortableGpuBundleSpec) {
         super.init(frame: .zero)
@@ -308,6 +356,7 @@ private final class DotworkPortableGpuHostUIView: UIView {
             displayLink = nil
         } else if renderer != nil {
             ensureDisplayLink()
+            displayLink?.isPaused = !playing
         }
     }
 
@@ -319,6 +368,11 @@ private final class DotworkPortableGpuHostUIView: UIView {
     }
 
     func apply(config: DotworkViewConfig) {
+        latestConfig = config
+        if let cue = config.cueTrigger, cue.nonce != lastCueNonce {
+            lastCueNonce = cue.nonce
+            pendingCueId = cue.id
+        }
         playing = config.playing
         ensureDisplayLink()
         displayLink?.isPaused = !playing
@@ -354,7 +408,9 @@ private final class DotworkPortableGpuHostUIView: UIView {
         guard playing, let renderer, let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
         let w = Double(metalLayer.drawableSize.width)
         let h = Double(metalLayer.drawableSize.height)
-        scriptHost.scheduleStepAsync(width: w, height: h, dpr: Double(metalLayer.contentsScale))
+        let docJSON = latestConfig.map { encodePortableGpuDocJSON(config: $0, pendingCue: pendingCueId) } ?? "{}"
+        pendingCueId = nil
+        scriptHost.scheduleStepAsync(docJSON: docJSON, width: w, height: h, dpr: Double(metalLayer.contentsScale))
         guard let ready = scriptHost.latestReadyFrame(),
               let drawable = metalLayer.nextDrawable(),
               let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
@@ -397,6 +453,9 @@ private final class DotworkPortableGpuHostNSView: NSView {
     private var scriptHost: DotworkGpuScriptHost?
     private var timer: Timer?
     private var playing = true
+    private var latestConfig: DotworkViewConfig?
+    private var lastCueNonce: Int = -1
+    private var pendingCueId: String?
 
     init(spec: DotworkPortableGpuBundleSpec) {
         super.init(frame: .zero)
@@ -427,9 +486,8 @@ private final class DotworkPortableGpuHostNSView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            timer?.invalidate()
-            timer = nil
-        } else if renderer != nil {
+            stopTimer()
+        } else if renderer != nil && playing {
             ensureTimer()
         }
     }
@@ -442,8 +500,22 @@ private final class DotworkPortableGpuHostNSView: NSView {
     }
 
     func apply(config: DotworkViewConfig) {
+        latestConfig = config
+        if let cue = config.cueTrigger, cue.nonce != lastCueNonce {
+            lastCueNonce = cue.nonce
+            pendingCueId = cue.id
+        }
         playing = config.playing
-        ensureTimer()
+        if playing && window != nil && renderer != nil {
+            ensureTimer()
+        } else if !playing {
+            stopTimer()
+        }
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
     }
 
     private func ensureTimer() {
@@ -463,7 +535,9 @@ private final class DotworkPortableGpuHostNSView: NSView {
         guard playing, let renderer, let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
         let w = Double(metalLayer.drawableSize.width)
         let h = Double(metalLayer.drawableSize.height)
-        scriptHost.scheduleStepAsync(width: w, height: h, dpr: Double(metalLayer.contentsScale))
+        let docJSON = latestConfig.map { encodePortableGpuDocJSON(config: $0, pendingCue: pendingCueId) } ?? "{}"
+        pendingCueId = nil
+        scriptHost.scheduleStepAsync(docJSON: docJSON, width: w, height: h, dpr: Double(metalLayer.contentsScale))
         guard let ready = scriptHost.latestReadyFrame(),
               let drawable = metalLayer.nextDrawable(),
               let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
@@ -604,8 +678,10 @@ private final class DotworkHostUIView: UIView {
     @objc private func didBecomeActive() {
         isBackgrounded = false
         lastTimestamp = nil
-        renderer?.session.setPlaying(true)
+        let shouldPlay = latestConfig?.playing ?? true
+        renderer?.session.setPlaying(shouldPlay)
         ensureDisplayLink()
+        displayLink?.isPaused = !shouldPlay
         drawOneFrame(dt: 0)
     }
 

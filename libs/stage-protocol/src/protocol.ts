@@ -15,6 +15,7 @@ import type {
   DropSourceKind,
   EngineExportResult,
   GizmoSpec,
+  InstanceRect,
   MountControl,
   NodeRect,
   RenderedNode,
@@ -349,6 +350,17 @@ export type LayerNode = {
   deletable?: boolean;
   /** True when emitted dynamically by an asset-backed engine (not a `.pc` AST node yet). */
   virtual?: boolean;
+  /** True when this virtual sub-layer currently has declarative `.pc` overrides applied. */
+  modified?: boolean;
+  /** Optional current rotation angle in degrees (used for oriented selection frames). */
+  rotationDeg?: number;
+  /** Optional universal on-canvas manipulation capability toggles for this layer. */
+  transformCaps?: {
+    canMove?: boolean;
+    canResizeBox?: boolean;
+    canScale?: boolean;
+    canRotate?: boolean;
+  };
   /** Optional target-agnostic structured metadata surfaced into AI `focus` context. */
   meta?: Record<string, unknown>;
   normRect?: Box;
@@ -437,6 +449,27 @@ export type AuthoringSnapshot = {
   canRedo: boolean;
 };
 
+export type PlaytestTimelineMarker = {
+  id: string;
+  label: string;
+  /** Marker start timestamp in seconds. */
+  timeSeconds: number;
+  /** Optional segment duration in seconds. */
+  durationSeconds?: number;
+  active?: boolean;
+};
+
+export type PlaytestTimelineSnapshot = {
+  /** Total duration of the scrubbable timeline in seconds. */
+  durationSeconds: number;
+  /** Current playback / scrub position in seconds. */
+  currentTimeSeconds: number;
+  /** Optional composition frame rate for optional frame readout. */
+  fps?: number;
+  /** Optional named timeline markers rendered as clickable ticks on the scrub bar. */
+  markers?: PlaytestTimelineMarker[];
+};
+
 export type PlaytestStateSnapshot = {
   scenes: PlaytestSceneItem[];
   activeSceneIndex: number;
@@ -454,6 +487,8 @@ export type PlaytestStateSnapshot = {
   variantCombos?: VariantComboItem[];
   candidates: PlaytestCandidateItem[];
   previewCandidateId: string | null;
+  /** Optional scrubbable timeline metadata for engines declaring `clockModel: 'scrubbable'`. */
+  timeline?: PlaytestTimelineSnapshot | null;
 };
 
 export type BundleDestination = 'download' | 'embed';
@@ -519,6 +554,7 @@ export type RendererFact =
   | { kind: 'loadProgress'; detail: string; value: number }
   | { kind: 'loadFailed'; message: string }
   | { kind: 'rectsUpdated'; rects: Record<string, Box> }
+  | { kind: 'instanceRectsUpdated'; instanceRects: Record<string, InstanceRect[]> }
   | { kind: 'statsSampled'; fps: number; dotCount: number }
   | { kind: 'framesCaptured'; requestId: string; frames: string[] }
   | { kind: 'cueFired'; cueId: string; source: 'manual' | 'crossing' }
@@ -909,6 +945,7 @@ export type InspectorControlSpec = (
       value: string;
       options: Array<{ value: string; label: string }>;
       rowGroup?: string;
+      provenance?: InspectorControlProvenance;
     }
   | {
       kind: 'image';

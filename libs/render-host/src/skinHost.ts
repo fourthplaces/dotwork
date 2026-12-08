@@ -58,6 +58,7 @@ interface AttachedSurface {
   glRenderer: GraphRenderer | null;
   wgpuRenderer: WebGpuRenderer | null;
   posterEngine: CanvasEngine | null;
+  attachGen: number;
   width: number;
   height: number;
   dpr: number;
@@ -193,6 +194,7 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
   };
 
   const attachGpuToSurface = async (surf: AttachedSurface) => {
+    const gen = ++surf.attachGen;
     if (disposed || !activeBundle || !loadedMod) return;
     if (loadedMod.spec.moduleId === 'poster') {
       if (!surf.posterEngine) {
@@ -209,11 +211,11 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
     if (!surf.wgpuRenderer && !options.preserveDrawingBuffer) {
       try {
         const gpu = await acquireWebGPU();
-        if (gpu && !disposed && surfaces.get(surf.surfaceId) === surf && !surf.wgpuRenderer) {
+        if (gpu && !disposed && surfaces.get(surf.surfaceId) === surf && surf.attachGen === gen && !surf.wgpuRenderer) {
           const created = await WebGpuRenderer.create(activeBundle, framePlan, surf.canvas, gpu, {
             transparent: Boolean(options.transparent),
           });
-          if (disposed || surfaces.get(surf.surfaceId) !== surf) {
+          if (disposed || surfaces.get(surf.surfaceId) !== surf || surf.attachGen !== gen || surf.wgpuRenderer) {
             created?.dispose();
             return;
           }
@@ -225,7 +227,7 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
       }
     }
 
-    if (disposed || surfaces.get(surf.surfaceId) !== surf) return;
+    if (disposed || surfaces.get(surf.surfaceId) !== surf || surf.attachGen !== gen) return;
     if (!surf.wgpuRenderer && !surf.glRenderer) {
       try {
         surf.glRenderer = new GraphRenderer(passGraph, {
@@ -367,11 +369,19 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
 
       if (activeBundle && Object.keys(activeBundle.baked?.shaders ?? {}).length > 0) {
         passGraph = buildGraph(activeBundle);
+        artwork?.free();
+        artwork = null;
+        framePlan = null;
         try {
-          artwork = new PlayerWasmArtwork(JSON.stringify(activeBundle), {
+          const created = new PlayerWasmArtwork(JSON.stringify(activeBundle), {
             capabilities: ['wgsl'],
             sweetGuard: true,
           });
+          if (disposed) {
+            created.free();
+            return;
+          }
+          artwork = created;
           artwork.openFramePlan(-1, 256);
           framePlan = artwork.framePlan();
           for (const [k, v] of Object.entries(paramValues)) {
@@ -383,6 +393,7 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
           pendingParams = {};
           pendingDrivers = {};
         } catch {
+          artwork?.free();
           artwork = null;
           framePlan = null;
         }
@@ -431,6 +442,7 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
       glRenderer: null,
       wgpuRenderer: null,
       posterEngine: null,
+      attachGen: 0,
       width,
       height,
       dpr,
@@ -513,14 +525,18 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
         artwork.free();
         artwork = null;
       }
+      framePlan = null;
+      let nextArtwork: PlayerWasmArtwork | null = null;
       try {
-        artwork = new PlayerWasmArtwork(JSON.stringify(activeBundle), {
+        nextArtwork = new PlayerWasmArtwork(JSON.stringify(activeBundle), {
           capabilities: ['wgsl'],
           sweetGuard: true,
         });
-        artwork.openFramePlan(-1, 256);
-        framePlan = artwork.framePlan();
+        nextArtwork.openFramePlan(-1, 256);
+        framePlan = nextArtwork.framePlan();
+        artwork = nextArtwork;
       } catch {
+        nextArtwork?.free();
         artwork = null;
         framePlan = null;
       }

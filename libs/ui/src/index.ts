@@ -107,6 +107,14 @@ export {
 } from './views/room/ThreadView.tsx';
 export { EntryRichBody, AttachmentBlockChip } from './views/room/ThreadBlocks.tsx';
 export {
+  AttentionOverlay,
+  type AttentionOverlayProps,
+  type AttentionHaloSpec,
+  type AttentionEdgeArrowSpec,
+  type AttentionTourSpec,
+  type AttentionNudgeSpec,
+} from './views/stage/AttentionOverlay.tsx';
+export {
   RightDesignerPanel,
   type RightPanelTab,
   type RightDesignerPanelProps,

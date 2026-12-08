@@ -400,18 +400,7 @@ fn which_swift() -> bool {
 
 #[cfg(target_os = "macos")]
 async fn ensure_compiled_macos_vision_helper() -> Result<PathBuf, String> {
-    let home = std::env::var("HOME").map_err(|_| "HOME env not set".to_string())?;
-    let cache_dir = PathBuf::from(home).join("Library/Caches/Dotwork");
-    tokio::fs::create_dir_all(&cache_dir)
-        .await
-        .map_err(|e| format!("create cache dir: {e}"))?;
-    let bin_path = cache_dir.join("vision-cutout-v2");
-    if bin_path.is_file() {
-        return Ok(bin_path);
-    }
-
-    let swift_src = cache_dir.join("vision-cutout-v2.swift");
-    let code = r#"
+    const CODE: &str = r#"
 import Foundation
 import Vision
 import CoreImage
@@ -451,28 +440,5 @@ do {
     exit(1)
 }
 "#;
-    tokio::fs::write(&swift_src, code)
-        .await
-        .map_err(|e| format!("write Swift Vision helper: {e}"))?;
-    let mut cmd = tokio::process::Command::new("/usr/bin/swiftc");
-    if std::env::var_os("DEVELOPER_DIR").is_none()
-        && std::path::Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
-    {
-        cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
-    }
-    let output = cmd
-        .arg("-O")
-        .arg(&swift_src)
-        .arg("-o")
-        .arg(&bin_path)
-        .output()
-        .await
-        .map_err(|e| format!("compile CoreML Vision helper: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "swiftc failed compiling Vision helper: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(bin_path)
+    crate::native_preview::compile_cached_swift_helper("vision-cutout-v2", CODE, &[]).await
 }

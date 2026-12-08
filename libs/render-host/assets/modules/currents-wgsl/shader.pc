@@ -16,6 +16,6 @@ prop hot3 = var(theme.hot3) { label: "Accent 3" }
 }
 variant calm trigger { tap }
 render Skin(temporal: continuous, mixSpace: oklab) {
-Pass main(kind: wgsl, entry: "shaders/main.wgsl")
+Pass main(kind: wgsl, entry: "shaders/currents.wgsl")
 }
 }

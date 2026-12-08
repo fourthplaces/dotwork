@@ -5,6 +5,7 @@ import {
   resolvePeerSelectionBoxes,
   resolveTargetSelectionBox,
 } from '../../session/peerSelection.ts';
+import { computeSmartFraming } from '../../session/smartFraming.ts';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 
@@ -170,14 +171,20 @@ function frameFollowedPeer(
     stageSize: draft.canvas.size,
   }).find((p) => p.peerId === followId);
   if (resolved) {
-    frameBoxIntoCanvas(
-      draft.canvas,
-      resolved.box,
-      draft.workspace.leftPanelOpen,
-      draft.workspace.rightPanelOpen,
-      draft.workspace.leftPanelWidth,
-      draft.workspace.rightPanelWidth,
-    );
+    const framing = computeSmartFraming({
+      box: resolved.box,
+      viewportSize: draft.canvas.size,
+      currentTransform: draft.canvas.transform,
+      panels: {
+        leftOpen: draft.workspace.leftPanelOpen,
+        rightOpen: draft.workspace.rightPanelOpen,
+        leftWidth: draft.workspace.leftPanelWidth,
+        rightWidth: draft.workspace.rightPanelWidth,
+      },
+    });
+    if (framing.shouldMove) {
+      draft.canvas.transform = framing.targetTransform;
+    }
     return;
   }
   // When following a collaborator who is panning/zooming without a selection box on this page,
@@ -404,25 +411,41 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       }
       return;
     }
+    case 'canvas/transformSet': {
+      cv.transform = {
+        x: Math.round(event.transform.x),
+        y: Math.round(event.transform.y),
+        z: clampZoom(event.transform.z),
+      };
+      return;
+    }
     case 'canvas/targetFocused': {
       const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
       const resolved = resolveTargetSelectionBox({
         rawTarget: event.targetId,
         rects: draft.stage.rects,
+        instanceRects: draft.stage.instanceRects,
+        instanceIndex: event.instanceIndex,
         pcInterface: draft.stage.pcInterface,
         entities: draft.stage.entities,
         isSurfaceEngine: isDomSurfaceProject(proj),
         stageSize: draft.canvas.size,
       });
       if (resolved) {
-        frameBoxIntoCanvas(
-          draft.canvas,
-          resolved.box,
-          draft.workspace.leftPanelOpen,
-          draft.workspace.rightPanelOpen,
-          draft.workspace.leftPanelWidth,
-          draft.workspace.rightPanelWidth,
-        );
+        const framing = computeSmartFraming({
+          box: resolved.box,
+          viewportSize: draft.canvas.size,
+          currentTransform: draft.canvas.transform,
+          panels: {
+            leftOpen: draft.workspace.leftPanelOpen,
+            rightOpen: draft.workspace.rightPanelOpen,
+            leftWidth: draft.workspace.leftPanelWidth,
+            rightWidth: draft.workspace.rightPanelWidth,
+          },
+        });
+        if (framing.shouldMove) {
+          draft.canvas.transform = framing.targetTransform;
+        }
       }
       return;
     }

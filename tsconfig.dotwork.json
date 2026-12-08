@@ -1,5 +1,12 @@
 {
   "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@dotwork/code-runtime": ["./libs/code-runtime/src/index.ts"],
+      "@dotwork/stage-protocol": ["./libs/stage-protocol/src/index.ts"],
+      "@dotwork/engine-kit": ["./libs/code-runtime/src/index.ts"]
+    }
+  },
   "include": [
     "types/**/*.d.ts",
     "libs/stage-protocol/src/**/*.ts",

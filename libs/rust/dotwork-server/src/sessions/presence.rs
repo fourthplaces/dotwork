@@ -333,44 +333,19 @@ impl SessionStore {
         let _ = self.update_presence(session_id, presence, None);
     }
 
-    /// Broadcast a `stage.focus` command so connected Studio viewports select `target_id`
-    /// and glide the user's camera directly onto it (used when an agent answers "show me where X is").
-    pub fn emit_stage_focus(&self, session_id: &str, target_id: &str, label: Option<&str>) {
-        self.emit_stage_focus_with_path(session_id, target_id, label, None);
-    }
+    /// Retired unscoped broadcast helper (replaced by server-scoped `set_channel_pointer` on
+    /// `WorkspaceChannel` so one requester never hijacks unrelated peers' screens).
+    pub fn emit_stage_focus(&self, _session_id: &str, _target_id: &str, _label: Option<&str>) {}
 
     pub fn emit_stage_focus_with_path(
         &self,
-        session_id: &str,
-        target_id: &str,
-        label: Option<&str>,
-        active_pc_path: Option<&str>,
+        _session_id: &str,
+        _target_id: &str,
+        _label: Option<&str>,
+        _active_pc_path: Option<&str>,
     ) {
-        let tid = target_id.trim();
-        if tid.is_empty() || tid.len() > 256 {
-            return;
-        }
-        let pc_path = active_pc_path
-            .and_then(Self::normalize_pc_focus_path)
-            .or_else(|| self.resolve_pc_file_for_target(session_id, tid));
-        let rev = {
-            let guard = self.sessions.read();
-            guard.get(session_id).map(|s| s.rev).unwrap_or(0)
-        };
-        self.emit(
-            session_id,
-            "command_applied",
-            rev,
-            json!({
-                "command": "stage.focus",
-                "origin": "agent",
-                "params": {
-                    "targetId": tid,
-                    "label": label,
-                    "activePcPath": pc_path,
-                },
-            }),
-        );
+        // Intentionally retired: forced cross-peer broadcast violates multiplayer isolation (E6).
+        // Use `set_channel_pointer` so steering is strictly scoped to the asking principal/session.
     }
 
     /// Return the current active collaborator & agent presence list for a session.

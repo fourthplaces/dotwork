@@ -141,6 +141,16 @@ export type PreloadPolicy = 'initial' | 'lazy' | 'all';
 export type RuntimeClass = 'sandboxed-gpu' | 'brushwork' | 'web-frame';
 export type Capability = 'wgsl' | 'brushwork-gpu' | 'brushwork-js' | 'web-frame';
 
+/**
+ * Host trust policy governing execution of optional `behavior.js` scripts bundled in `.dotwork`
+ * archives (matches Apple `DotworkScriptTrustPolicy`). Defaults to `'refuse'` so untrusted
+ * `sandboxed-gpu` / `brushwork` bundles never run arbitrary executable JS in the host page.
+ */
+export type ScriptTrustPolicy =
+  | { mode: 'refuse' }
+  | { mode: 'allow-verified'; sha256: readonly string[] }
+  | { mode: 'allow-all' };
+
 export type CueSource = 'host' | 'crossing' | 'interaction';
 
 export interface CueEvent {

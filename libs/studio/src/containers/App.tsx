@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   HomeLibrary,
   StatusToast,
@@ -78,6 +79,7 @@ export function App(props: {
   const projects = useDotwork((s) => s.workspace.projects);
   const thumbnails = useDotwork((s) => s.workspace.thumbnails);
   const notice = useDotwork((s) => s.store.notice);
+  const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
 
   return (
     <>
@@ -122,6 +124,8 @@ export function App(props: {
               onScrubFilmstripTime={props.onScrubFilmstripTime}
               engineRegistry={props.engineRegistry}
               directPromptFocusNonce={props.directPromptFocusNonce}
+              selectedCanvasToolId={selectedCanvasToolId}
+              onSelectCanvasTool={setSelectedCanvasToolId}
             />
           }
           stage={
@@ -139,6 +143,8 @@ export function App(props: {
               onDragActiveChange={props.onDragActiveChange}
               onDropTargetCommit={props.onDropTargetCommit}
               resolveBlobUrl={props.resolveBlobUrl}
+              selectedCanvasToolId={selectedCanvasToolId}
+              onSelectCanvasTool={setSelectedCanvasToolId}
             />
           }
           leftPanel={

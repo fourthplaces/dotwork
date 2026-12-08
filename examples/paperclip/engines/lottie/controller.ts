@@ -344,6 +344,16 @@ export const lottieController: WebEngineController<LottieEngineState, LottiePrev
     const doc = state.compiled.json;
     const span = Math.max(1, doc.op - doc.ip);
 
+    // Sync marker cue changes triggered externally (e.g. Top Bar cue pills / onFireCue)
+    const desiredMarker =
+      state.runtimeMarkerOverride !== null
+        ? state.runtimeMarkerOverride
+        : state.compiled.playback.marker;
+    if (desiredMarker !== runtime.marker) {
+      runtime.marker = desiredMarker;
+      runtime.elapsedSeconds = 0;
+    }
+
     // Scoped Preview keyboard shortcuts
     if (input.justPressed.has('Space')) {
       runtime.playing = !runtime.playing;

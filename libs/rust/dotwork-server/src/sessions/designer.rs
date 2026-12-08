@@ -1041,7 +1041,8 @@ Respond with STRICT JSON ONLY (no markdown fences) choosing EITHER a tool call O
 Available tools (identical to Dotwork MCP):
 - "dotwork_pc_find": { "query": string, "limit"?: number, "includeTokens"?: boolean } — sub-millisecond semantic search across ALL `.pc` files + live spatial UI (names, `@aka` aliases, doc comments, visual traits, labels, screen regions). Returns `confidence: "exact"|"ambiguous"|"none"` and ready-to-focus `focusTargetId`s!
 - "dotwork_pc_read_component": { "file": string, "component": string } — surgical L2 slice reader returning ONLY that component's `.pc` lines + referenced tokens (15x smaller than reading the whole file)
-- "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing", "focusUser"?: boolean } — highlight a component/frame on canvas; pass `focusUser: true` when the user asks to show/locate/focus a component so Studio selects it and glides their camera directly onto it
+- "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing", "focusUser"?: boolean } — highlight a component/frame on canvas; pass `focusUser: true` when the user asks to show/locate/focus a component so Studio frames and illuminates it
+- "session_point": { "intent"?: "show"|"ambient", "stops": [{ "target": { "kind":"node"|"region"|"layer"|"control"|"file", ... }, "caption"?: string, "preview"?: { "scene"?, "variant"?, "cue"?, "t"? }, "select"?: boolean }] } — point at or walk through 1..12 spots across Canvas nodes/instances, visual regions, Layers rows, or Inspector controls/tokens (returns clickable focusUrl & deepLink)
 - "session_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
 - "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (note: `Expr` values use tagged objects like `{"kind":"string","value":"#f59e0b"}` or `{"kind":"number","value":0.5}`)
 - "project_write_pc": { "path": string, "content": string, "label"?: string } — atomically verifies `.pc` against built-in + custom `engines/*/schema.json` off-screen, publishes it live, AND automatically captures a fresh post-edit live canvas screenshot (attached as Image 2!) when a Studio tab is connected (ALWAYS start line 1 with `target <brief.target>` when `brief.target` is non-empty, since `dotwork_pc_read_component` omits file-level `target` directives; preferred for concise `.pc` scenes and custom engines!)
@@ -1352,6 +1353,7 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                 "pc_mutate" => "dotwork_pc_mutate",
                 "pc_stream" => "dotwork_pc_stream",
                 "select" => "session_select",
+                "point" => "session_point",
                 "read_code" => "dotwork_read_code",
                 "write_code" => "dotwork_write_code",
                 "paint_asset" | "dotwork_paint_asset" => "session_paint_asset",

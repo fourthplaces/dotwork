@@ -81,9 +81,12 @@ public enum DotworkBehaviorCommand: Equatable, Sendable {
 /// instantiated unless the bundle contains `behavior.js`.
 public final class DotworkBehaviorRuntime: @unchecked Sendable {
     private let lock = NSLock()
-    private let vm: JSVirtualMachine
-    private let context: JSContext
+    private let serialQueue: DispatchQueue
+    private let tickDeadlineMs: Double
+    private var vm: JSVirtualMachine?
+    private var context: JSContext?
     private var lastErrorMessage: String?
+    private var quarantined: Bool = false
 
     public var lastError: String? {
         lock.lock()
@@ -91,15 +94,16 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
         return lastErrorMessage
     }
 
-    public init(scriptSource: String) {
-        self.vm = JSVirtualMachine()
-        self.context = JSContext(virtualMachine: vm)
-        self.lastErrorMessage = nil
+    public var isQuarantined: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return quarantined
+    }
 
-        self.context.exceptionHandler = { [weak self] _, exception in
-            guard let self else { return }
-            self.lastErrorMessage = exception?.toString() ?? "Unknown JavaScriptCore exception"
-        }
+    public init(scriptSource: String, tickDeadlineMs: Double = 50.0) {
+        self.serialQueue = DispatchQueue(label: "art.dotwork.behavior-runtime.\(UUID().uuidString)")
+        self.tickDeadlineMs = max(5.0, tickDeadlineMs)
+        self.lastErrorMessage = nil
 
         // Pure JS bridge inside the isolated JSContext: collects commands into plain JSON arrays
         // so crossing the JSC -> Swift boundary never leaks native host capabilities into scripts.
@@ -164,16 +168,18 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
             __actors = actorsJson ? JSON.parse(actorsJson) : [];
           };
 
-          var __exports = (function(window, document, fetch, XMLHttpRequest, WebSocket) {
-            "use strict";
-            \(scriptSource)
-            if (typeof __dotworkBehavior !== "undefined" && __dotworkBehavior) {
-              return (__dotworkBehavior.onTick || __dotworkBehavior.onEvent)
-                ? __dotworkBehavior
-                : (__dotworkBehavior.default || __dotworkBehavior);
-            }
-            return null;
-          })(undefined, undefined, undefined, undefined, undefined);
+          var __exports = null;
+          globalThis.__dwLoadBehavior = function(rawSource) {
+            var fn = new Function(
+              "window",
+              "document",
+              "fetch",
+              "XMLHttpRequest",
+              "WebSocket",
+              "'use strict';\\n" + String(rawSource || "") + "\\nif (typeof __dotworkBehavior !== 'undefined' && __dotworkBehavior) { return (__dotworkBehavior.onTick || __dotworkBehavior.onEvent) ? __dotworkBehavior : (__dotworkBehavior.default || __dotworkBehavior); }\\nreturn null;"
+            );
+            __exports = fn(undefined, undefined, undefined, undefined, undefined);
+          };
 
           globalThis.__dwTick = function(dt, inputJson) {
             if (!__exports || typeof __exports.onTick !== "function") return "[]";
@@ -193,17 +199,44 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
         })();
         """
 
-        _ = self.context.evaluateScript(harness)
+        serialQueue.sync {
+            let newVM = JSVirtualMachine()
+            let ctx = JSContext(virtualMachine: newVM)
+            ctx?.exceptionHandler = { [weak self] _, exception in
+                guard let self else { return }
+                let msg = exception?.toString() ?? "Unknown JavaScriptCore exception"
+                self.quarantineOnQueue(reason: msg)
+            }
+            _ = ctx?.evaluateScript(harness)
+            if !self.isQuarantined,
+               let loadFn = ctx?.objectForKeyedSubscript("__dwLoadBehavior"),
+               !loadFn.isUndefined {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                _ = loadFn.call(withArguments: [scriptSource])
+                let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+                _ = ctx?.evaluateScript("delete globalThis.__dwLoadBehavior;")
+                if !self.isQuarantined && elapsedMs > max(200.0, self.tickDeadlineMs * 4.0) {
+                    self.quarantineOnQueue(reason: String(format: "Behavior init exceeded deadline (%.1f ms); VM quarantined.", elapsedMs))
+                }
+            }
+            if !self.isQuarantined {
+                self.vm = newVM
+                self.context = ctx
+            }
+        }
+    }
+
+    private func quarantineOnQueue(reason: String) {
+        lock.lock()
+        quarantined = true
+        lastErrorMessage = reason
+        lock.unlock()
+        context = nil
+        vm = nil
     }
 
     public func setActorSnapshot(_ actors: [DotworkActorHitRect]) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard lastErrorMessage == nil,
-              let fn = context.objectForKeyedSubscript("__dwSetActors"),
-              !fn.isUndefined else {
-            return
-        }
+        if isQuarantined { return }
         let arr: [[String: Any]] = actors.map {
             ["id": $0.id, "x": $0.x, "y": $0.y, "width": $0.width, "height": $0.height]
         }
@@ -211,17 +244,18 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
               let jsonStr = String(data: data, encoding: .utf8) else {
             return
         }
-        _ = fn.call(withArguments: [jsonStr])
+        serialQueue.sync {
+            guard !self.isQuarantined,
+                  let fn = self.context?.objectForKeyedSubscript("__dwSetActors"),
+                  !fn.isUndefined else {
+                return
+            }
+            _ = fn.call(withArguments: [jsonStr])
+        }
     }
 
     public func tick(dt: Double, input: DotworkBehaviorInput) -> [DotworkBehaviorCommand] {
-        lock.lock()
-        defer { lock.unlock() }
-        guard lastErrorMessage == nil,
-              let fn = context.objectForKeyedSubscript("__dwTick"),
-              !fn.isUndefined else {
-            return []
-        }
+        if isQuarantined { return [] }
         var dict: [String: Any] = [
             "time": input.time,
             "pointerDown": input.pointerDown,
@@ -236,25 +270,49 @@ public final class DotworkBehaviorRuntime: @unchecked Sendable {
               let jsonStr = String(data: jsonData, encoding: .utf8) else {
             return []
         }
-        guard let resultStr = fn.call(withArguments: [dt, jsonStr])?.toString() else {
-            return []
+        return serialQueue.sync {
+            guard !self.isQuarantined,
+                  let fn = self.context?.objectForKeyedSubscript("__dwTick"),
+                  !fn.isUndefined else {
+                return []
+            }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let res = fn.call(withArguments: [dt, jsonStr])?.toString()
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+            if self.isQuarantined { return [] }
+            if elapsedMs > self.tickDeadlineMs {
+                self.quarantineOnQueue(
+                    reason: String(format: "Behavior tick exceeded deadline (%.1f ms > %.1f ms); VM quarantined.", elapsedMs, self.tickDeadlineMs)
+                )
+                return []
+            }
+            guard let resultStr = res else { return [] }
+            return Self.parseCommands(json: resultStr)
         }
-        return Self.parseCommands(json: resultStr)
     }
 
     public func dispatchEvent(_ name: String, payloadJSON: String? = nil) -> [DotworkBehaviorCommand] {
-        lock.lock()
-        defer { lock.unlock() }
-        guard lastErrorMessage == nil,
-              let fn = context.objectForKeyedSubscript("__dwEvent"),
-              !fn.isUndefined else {
-            return []
-        }
+        if isQuarantined { return [] }
         let arg2: Any = payloadJSON ?? NSNull()
-        guard let resultStr = fn.call(withArguments: [name, arg2])?.toString() else {
-            return []
+        return serialQueue.sync {
+            guard !self.isQuarantined,
+                  let fn = self.context?.objectForKeyedSubscript("__dwEvent"),
+                  !fn.isUndefined else {
+                return []
+            }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let res = fn.call(withArguments: [name, arg2])?.toString()
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+            if self.isQuarantined { return [] }
+            if elapsedMs > self.tickDeadlineMs {
+                self.quarantineOnQueue(
+                    reason: String(format: "Behavior event exceeded deadline (%.1f ms > %.1f ms); VM quarantined.", elapsedMs, self.tickDeadlineMs)
+                )
+                return []
+            }
+            guard let resultStr = res else { return [] }
+            return Self.parseCommands(json: resultStr)
         }
-        return Self.parseCommands(json: resultStr)
     }
 
     private static func parseCommands(json: String) -> [DotworkBehaviorCommand] {

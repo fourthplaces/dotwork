@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { RenderEngineRegistry, type Box } from '@dotwork/stage-protocol';
 import {
+  createNativeSelectionManipulator,
   createStreamSurfacePluginFromDescriptor,
   defineNativeSurfacePlugin,
   defineStreamSurfacePlugin,
@@ -289,7 +290,7 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     assert.equal(plugin.capabilities.label, 'Jetpack Compose');
     assert.equal(plugin.capabilities.categoryLabel, 'Android');
 
-    const host = plugin.createHost({ targetId: 'compose' });
+    const host = plugin.createHost({ registry: new RenderEngineRegistry() });
     const container = new MockEl('div');
     container.rect = { left: 0, top: 0, width: 900, height: 1000 };
     // Patch createElement so canvas supports getContext('2d'), focus(), and event payloads
@@ -318,13 +319,17 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
     await new Promise((r) => setTimeout(r, 10));
 
-    assert.ok(wsInstance, 'WebSocket stream should connect');
-    assert.match(wsInstance.url, /width=412&height=915/);
+    const getWs = (): FakeWebSocket => {
+      assert.ok(wsInstance, 'WebSocket stream should connect');
+      return wsInstance;
+    };
+    const ws = getWs();
+    assert.match(ws.url, /width=412&height=915/);
     assert.ok(container.findByAttr('data-device-id', 'pixel'), 'custom Android preset rendered');
     assert.ok(container.findByAttr('data-device-id', 'tablet'), 'custom Tablet preset rendered');
 
     // Simulate hello + live rects + lossless 0x02 PNG frame from runner
-    wsInstance.onmessage?.({
+    ws.onmessage?.({
       data: JSON.stringify({
         type: 'hello',
         target: 'compose',
@@ -334,12 +339,15 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
         height: 915,
       }),
     });
-    wsInstance.onmessage?.({
+    ws.onmessage?.({
       data: JSON.stringify({
         type: 'rects',
         width: 412,
         height: 915,
-        rects: { 'compose-cta': { x: 20, y: 100, width: 200, height: 50 } },
+        rects: {
+          'compose-cta@0': { x: 20, y: 100, width: 200, height: 50, sourceId: 'compose-cta' },
+          'compose-cta@1': { x: 20, y: 220, width: 200, height: 50, sourceId: 'compose-cta' },
+        },
       }),
     });
     const pngPacket = new ArrayBuffer(16);
@@ -347,20 +355,30 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     dv.setUint8(0, 0x02);
     dv.setUint16(4, 824, true);
     dv.setUint16(6, 1830, true);
-    wsInstance.onmessage?.({ data: pngPacket });
+    ws.onmessage?.({ data: pngPacket });
     await new Promise((r) => setTimeout(r, 10));
 
     assert.equal(drawnFrames.length, 1);
     assert.deepEqual(drawnFrames[0], { w: 824, h: 1830 });
 
-    // Live hitTest maps through projected rects
-    const hit = await host.interaction!.hitTest({
+    // Live per-instance hitTest distinguishes repeated instances while mapping to canonical sourceId
+    const hit0 = await host.interaction!.hitTest({
       requestId: 1,
       surfaceId: 'main',
       point: { x: 80, y: 130 },
       intent: 'select',
     });
-    assert.equal(hit.target?.ref.sourceId, 'compose-cta');
+    assert.equal(hit0.target?.ref.runtimeId, 'compose-cta@0');
+    assert.equal(hit0.target?.ref.sourceId, 'compose-cta');
+
+    const hit1 = await host.interaction!.hitTest({
+      requestId: 2,
+      surfaceId: 'main',
+      point: { x: 80, y: 250 },
+      intent: 'select',
+    });
+    assert.equal(hit1.target?.ref.runtimeId, 'compose-cta@1');
+    assert.equal(hit1.target?.ref.sourceId, 'compose-cta');
 
     // Toolbar preset switch sends WS resize (zero reconnect!)
     container.findByAttr('data-device-id', 'tablet')!.dispatch('click');
@@ -383,7 +401,7 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     // Client state preservation + zero-flicker hot-reload:
     // Save runner clientState, trigger applyPayload (first is init, second is hot-reload),
     // verify canvas stays visible (`display: block`) and `restoreState` is sent automatically!
-    wsInstance.onmessage?.({
+    ws.onmessage?.({
       data: JSON.stringify({ type: 'clientState', state: { tab: 'Workouts' } }),
     });
     host.send({ kind: 'applyPayload', payload: {} }); // initial payload sync
@@ -419,4 +437,211 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     (globalThis as Record<string, unknown>).WebSocket = prevWs;
     (globalThis as Record<string, unknown>).createImageBitmap = prevCreateBmp;
   }
+});
+
+test('Wave 1: createNativeSelectionManipulator enables box resize in logical points without locking unchanged axes', () => {
+  const manipulator = createNativeSelectionManipulator(() => ({ x: 0.5, y: 0.5 }));
+  const pcTree = {
+    entry: 'app.pc',
+    target: 'swiftui',
+    nodes: [
+      {
+        virtId: 'card_1',
+        sourceId: 'card_1',
+        kind: 'element' as const,
+        label: 'VStack',
+        children: [
+          {
+            virtId: 'txt_1',
+            sourceId: 'txt_1',
+            kind: 'text' as const,
+            label: '"Hello"',
+          },
+        ],
+      },
+    ],
+  };
+
+  const baseCtx = {
+    entityId: 'card_1',
+    entityLabel: 'PulseCard',
+    box: { x: 10, y: 20, width: 150, height: 60 },
+    stageSize: { width: 800, height: 900 },
+    zoom: 1,
+    inspectorSections: [],
+    pcTree,
+  };
+
+  const desc = manipulator.describeSelection(baseCtx);
+  assert.equal(desc.canResizeBox, true);
+  assert.equal(desc.canMove, false);
+
+  // Mid-drag move phase does not commit premature AST mutations
+  assert.equal(
+    manipulator.planTransform(
+      { kind: 'resizeBox', nextBox: { x: 10, y: 20, width: 180, height: 60 }, phase: 'move' },
+      baseCtx,
+    ),
+    null,
+  );
+
+  // Horizontal-only drag emits width in logical points (180 / 0.5 = 360px) and leaves auto height untouched!
+  const widthOnlyPlan = manipulator.planTransform(
+    { kind: 'resizeBox', nextBox: { x: 10, y: 20, width: 180, height: 60 }, phase: 'end' },
+    baseCtx,
+  );
+  assert.deepEqual(widthOnlyPlan, {
+    kind: 'pcMutate',
+    label: 'Resize PulseCard',
+    ops: [
+      {
+        op: 'setElementStyleDecl',
+        elementId: 'card_1',
+        property: 'width',
+        value: { kind: 'raw', value: '360px' },
+      },
+    ],
+  });
+
+  // Corner drag updates both axes cleanly
+  const bothPlan = manipulator.planTransform(
+    { kind: 'resizeBox', nextBox: { x: 10, y: 20, width: 160, height: 80 }, phase: 'end' },
+    baseCtx,
+  );
+  assert.equal(bothPlan?.kind, 'pcMutate');
+  assert.equal(bothPlan?.kind === 'pcMutate' ? bothPlan.ops.length : 0, 2);
+
+  // Text node does not advertise box resize handles
+  const textDesc = manipulator.describeSelection({ ...baseCtx, entityId: 'txt_1' });
+  assert.equal(textDesc.canResizeBox, false);
+});
+
+test('Wave 2: multi-device All mode renders all presets in parallel and syncs across edits and click-to-focus', async () => {
+  const fetchedUrls: string[] = [];
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    fetchedUrls.push(url);
+    const parsed = new URL(url, 'http://127.0.0.1:8659');
+    const width = Number(parsed.searchParams.get('width') ?? 393);
+    const height = Number(parsed.searchParams.get('height') ?? 852);
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          ok: true,
+          components: ['PulseDashboardScreen'],
+          preview: {
+            pngBase64: 'iVBORw0KGgo=',
+            width,
+            height,
+            scale: 2,
+            colorScheme: (parsed.searchParams.get('colorScheme') as 'dark' | 'light') ?? 'dark',
+            component: 'PulseDashboardScreen',
+            rects: {},
+            cached: true,
+          },
+        };
+      },
+    } as unknown as Response;
+  }) as typeof fetch;
+
+  const plugin = defineStreamSurfacePlugin({
+    targetId: 'swiftui',
+    label: 'SwiftUI Native',
+    resolvePreview: () => ({
+      buildPreviewUrl: ({ width, height, scale, colorScheme }) =>
+        `/api/dotwork/sessions/s1/native-preview/app.pc?width=${width}&height=${height}&scale=${scale}&colorScheme=${colorScheme}`,
+      fetchImpl: fakeFetch,
+    }),
+  });
+
+  // Plugin automatically exposes native selectionManipulator
+  assert.ok(plugin.selectionManipulator, 'stream surface plugin exposes selectionManipulator');
+
+  const host = plugin.createHost({ registry: new RenderEngineRegistry() });
+  const container = new MockEl('div');
+  host.authoring?.attachSurfaceElement?.('root', container as unknown as HTMLElement);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fetchedUrls.length, 1);
+
+  // Click "All" button -> renders all 3 device presets (iPhone, iPad, macOS) in parallel!
+  const allBtn = container.findByAttr('data-device-id', '__all__');
+  assert.ok(allBtn, 'multi-device All button rendered in toolbar');
+  allBtn!.dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+
+  const gallery = container.findByAttr('data-dotwork-native-multidevice', 'true');
+  assert.ok(gallery && gallery.style.display === 'grid', 'multi-device gallery visible');
+  assert.equal(fetchedUrls.length, 4, '3 presets fetched in parallel after initial single fetch');
+  assert.ok(fetchedUrls.some((u) => u.includes('width=393')));
+  assert.ok(fetchedUrls.some((u) => u.includes('width=820')));
+  assert.ok(fetchedUrls.some((u) => u.includes('width=960')));
+
+  // .pc edit (applyPayload) refreshes all 3 presets simultaneously!
+  host.send({ kind: 'applyPayload', payload: {} });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(fetchedUrls.length, 7, 'applyPayload refreshed all 3 presets in lockstep');
+
+  // Click iPad card -> focuses single iPad viewport!
+  const ipadCard = container.findByAttr('data-multi-device-card', 'ipad');
+  assert.ok(ipadCard, 'iPad card present in multi-device gallery');
+  ipadCard!.dispatch('click');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(gallery!.style.display, 'none', 'gallery hides on click-to-focus');
+  assert.ok(fetchedUrls[fetchedUrls.length - 1]!.includes('width=820'));
+
+  host.dispose();
+});
+
+test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed measurement style values', () => {
+  const plugin = createStreamSurfacePluginFromDescriptor(
+    {
+      targetId: 'swiftui',
+      label: 'SwiftUI Native',
+      primitives: {
+        stack: 'VStack',
+        row: 'HStack',
+        text: 'Text',
+        icon: 'Image',
+        iconArgName: 'systemName',
+      },
+    },
+    '/api/dotwork/sessions/s1',
+    'app.pc',
+  );
+  const ctx = { targetId: 'swiftui', parentId: 'el:Main:root' };
+  const baseGesture = {
+    points: [[0.5, 0.5] as const],
+    start: [0.5, 0.5] as const,
+    end: [0.5, 0.5] as const,
+  };
+
+  const textPlan = plugin.buildToolGestureOps?.({ toolId: 'text', ...baseGesture }, ctx);
+  assert.ok(textPlan && textPlan.ops.length >= 2);
+  const textInsert = textPlan!.ops[0] as {
+    op: string;
+    element: { tag: string; span: { line: number; col: number }; children: Array<{ span: { line: number; col: number } }> };
+  };
+  assert.equal(textInsert.op, 'insertChildElement');
+  assert.equal(textInsert.element.tag, 'Text');
+  assert.deepEqual(textInsert.element.span, { start: 0, end: 0, line: 0, col: 0 });
+  assert.deepEqual(textInsert.element.children[0]!.span, { start: 0, end: 0, line: 0, col: 0 });
+  const fontSizeOp = textPlan!.ops.find((o) => (o as { property?: string }).property === 'fontSize') as {
+    value: { kind: string; value: number; unit: string };
+  };
+  assert.deepEqual(fontSizeOp.value, { kind: 'measurement', value: 16, unit: 'px' });
+
+  const iconPlan = plugin.buildToolGestureOps?.({ toolId: 'image', ...baseGesture }, ctx);
+  const iconInsert = iconPlan!.ops[0] as {
+    element: { tag: string; args: Array<[string, { kind: string; value: string }]> };
+  };
+  assert.equal(iconInsert.element.tag, 'Image');
+  assert.deepEqual(iconInsert.element.args, [['systemName', { kind: 'str', value: 'sparkles' }]]);
+
+  const cardPlan = plugin.buildToolGestureOps?.({ toolId: 'frame', ...baseGesture }, ctx);
+  const widthOp = cardPlan!.ops.find((o) => (o as { property?: string }).property === 'width') as {
+    value: { kind: string; value: number; unit: string };
+  };
+  assert.deepEqual(widthOp.value, { kind: 'measurement', value: 100, unit: '%' });
 });

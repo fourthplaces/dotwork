@@ -527,7 +527,8 @@ impl SessionStore {
                     // then flush committed `.pc` files to disk.
                     record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
                     if actor.id != "tool:fs-watch" && actor.id != "p:filesystem" {
-                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed);
+                        let allowed = self.allowed_roots();
+                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed, &allowed);
                     }
 
                     // Run workspace reactors so live Studio tabs receive `pc_updated` HMR patches.
@@ -614,6 +615,7 @@ impl SessionStore {
                             to: Vec::new(),
                             attachments: Vec::new(),
                             blocks: Vec::new(),
+                            author_session_id: Some(session_id.to_string()),
                             reactions: BTreeMap::new(),
                         };
                         let (stored_step, ins_s) = s.room.append_message(step_msg, now_ms);
@@ -647,6 +649,7 @@ impl SessionStore {
                             to: Vec::new(),
                             attachments: Vec::new(),
                             blocks: Vec::new(),
+                            author_session_id: Some(session_id.to_string()),
                             reactions: BTreeMap::new(),
                         };
                         let (stored_rev, ins_r) = s.room.append_message(rev_msg, now_ms);
@@ -1258,7 +1261,8 @@ impl SessionStore {
 
                     record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
                     if actor.id != "tool:fs-watch" && actor.id != "p:filesystem" {
-                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed);
+                        let allowed = self.allowed_roots();
+                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed, &allowed);
                     }
                     let reactor_report = if changed_full_paths.is_empty() {
                         ReactorReport::default()

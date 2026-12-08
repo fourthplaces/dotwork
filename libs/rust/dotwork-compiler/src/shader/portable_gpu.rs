@@ -410,6 +410,9 @@ pub struct CompiledPortableGpuPass {
     pub blend: PortableBlendMode,
     pub load_op: PortableLoadOp,
     pub is_final_present: bool,
+    pub feedback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_format: Option<String>,
     pub wgsl: String,
     pub metal_msl: String,
     pub glsl_es300_vs: String,
@@ -1042,6 +1045,8 @@ pub fn compile_portable_gpu_pass(
         blend: req.blend,
         load_op: req.load_op,
         is_final_present: req.is_final_present,
+        feedback: req.feedback_format.is_some(),
+        feedback_format: req.feedback_format.clone(),
         wgsl: canonical_wgsl,
         metal_msl,
         glsl_es300_vs,
@@ -1280,4 +1285,59 @@ pub fn compile_portable_gpu_engine_dir(
             }
         ],
     }))
+}
+
+#[cfg(test)]
+mod t43_tests {
+    use super::*;
+
+    const MINIMAL_WGSL: &str = r#"
+struct Frame { res: vec2<f32>, time: f32, dt: f32 };
+@group(0) @binding(0) var<uniform> frame: Frame;
+@vertex fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}
+@fragment fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(frame.time, 0.0, 0.0, 1.0);
+}
+"#;
+
+    #[test]
+    fn compiled_portable_gpu_pass_emits_feedback_metadata_for_metal_parity() {
+        let fb_pass = compile_portable_gpu_pass(&PortableGpuPassRequest {
+            id: "wash".to_string(),
+            wgsl_source: MINIMAL_WGSL.to_string(),
+            file: "passes/wash.wgsl".to_string(),
+            blend: PortableBlendMode::PremultipliedAlpha,
+            load_op: PortableLoadOp::Load,
+            is_final_present: false,
+            feedback_format: Some("rgba16float".to_string()),
+            instance_layout: Vec::new(),
+            asset_textures: Vec::new(),
+        })
+        .expect("compile feedback pass");
+        assert!(fb_pass.feedback);
+        assert_eq!(fb_pass.feedback_format.as_deref(), Some("rgba16float"));
+        let fb_json = serde_json::to_value(&fb_pass).unwrap();
+        assert_eq!(fb_json["feedback"], serde_json::json!(true));
+        assert_eq!(fb_json["feedbackFormat"], serde_json::json!("rgba16float"));
+
+        let present_pass = compile_portable_gpu_pass(&PortableGpuPassRequest {
+            id: "present".to_string(),
+            wgsl_source: MINIMAL_WGSL.to_string(),
+            file: "passes/present.wgsl".to_string(),
+            blend: PortableBlendMode::None,
+            load_op: PortableLoadOp::Clear,
+            is_final_present: true,
+            feedback_format: None,
+            instance_layout: Vec::new(),
+            asset_textures: Vec::new(),
+        })
+        .expect("compile present pass");
+        assert!(!present_pass.feedback);
+        assert!(present_pass.feedback_format.is_none());
+        let present_json = serde_json::to_value(&present_pass).unwrap();
+        assert_eq!(present_json["feedback"], serde_json::json!(false));
+        assert!(present_json.get("feedbackFormat").is_none());
+    }
 }

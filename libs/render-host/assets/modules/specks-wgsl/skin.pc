@@ -9,20 +9,20 @@ import "./theme.pc" as theme
  */
 public component SpecksWgsl {
   namespace inks {
-    prop paper = theme.palette.paper { label: "Paper", sweet: [#f4efe4, #ede6d6, #18181c], role: paper }
-    prop ink = theme.palette.ink { label: "Ink", sweet: [#1d3fbb, #e8452c, #007a5e, #f4efe4], role: ink }
-    prop accent = theme.palette.accent { label: "Accent", sweet: [#e8452c, #ff48b0, #f2b632], role: accent }
+    prop paper = theme.palette.paper where { label: "Paper", sweet: [#f4efe4, #ede6d6, #18181c], role: paper }
+    prop ink = theme.palette.ink where { label: "Ink", sweet: [#1d3fbb, #e8452c, #007a5e, #f4efe4], role: ink }
+    prop accent = theme.palette.accent where { label: "Accent", sweet: [#e8452c, #ff48b0, #f2b632], role: accent }
   }
   namespace specks {
-    prop density = 22 { label: "Density", range: 6..60, step: 1, sweet: 14..36 }
-    prop radius = 0.22 { label: "Speck Size", range: 0.05..0.45, step: 0.01, sweet: 0.12..0.34 }
-    prop seed: seed = "a1" { label: "Seed" }
+    prop density = 22 where { label: "Density", range: 6..60, step: 1, sweet: 14..36 }
+    prop radius = 0.22 where { label: "Speck Size", range: 0.05..0.45, step: 0.01, sweet: 0.12..0.34 }
+    prop seed: seed = "a1" where { label: "Seed" }
   }
   namespace paper {
-    prop tooth = 0.65 { label: "Paper Tooth", range: 0..1, step: 0.05, sweet: 0.3..0.9 }
+    prop tooth = 0.65 where { label: "Paper Tooth", range: 0..1, step: 0.05, sweet: 0.3..0.9 }
   }
   namespace motion {
-    prop drift = 0.18 { label: "Drift Speed", range: 0..1, step: 0.02, sweet: 0.05..0.4 }
+    prop drift = 0.18 where { label: "Drift Speed", range: 0..1, step: 0.02, sweet: 0.05..0.4 }
   }
 
   variant cobaltcream

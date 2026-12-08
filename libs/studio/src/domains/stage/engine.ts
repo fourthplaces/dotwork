@@ -264,7 +264,59 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     host.send({ kind: 'setHighlight', entityIds, mode });
   }
 
+  let timelineRafId = 0;
+  let timelineLastTs = 0;
+
+  function stopTimelineRaf() {
+    if (timelineRafId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(timelineRafId);
+    }
+    timelineRafId = 0;
+    timelineLastTs = 0;
+  }
+
+  function syncTimelineLoop(state: DotworkState) {
+    const tl = state.stage.playtest?.timeline;
+    const shouldRun = Boolean(
+      activeHost &&
+        state.stage.timelinePlaying &&
+        !state.workspace.previewMode &&
+        tl &&
+        tl.durationSeconds > 0,
+    );
+    if (!shouldRun) {
+      stopTimelineRaf();
+      return;
+    }
+    if (timelineRafId || typeof requestAnimationFrame !== 'function') return;
+    timelineLastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const tick = (now: number) => {
+      timelineRafId = 0;
+      const cur = getState();
+      const curTl = cur.stage.playtest?.timeline;
+      if (
+        !activeHost ||
+        !cur.stage.timelinePlaying ||
+        cur.workspace.previewMode ||
+        !curTl ||
+        curTl.durationSeconds <= 0
+      ) {
+        timelineLastTs = 0;
+        return;
+      }
+      const dt = Math.min(0.1, Math.max(0, (now - timelineLastTs) / 1000));
+      timelineLastTs = now;
+      const prevTime = cur.stage.timelineTimeSeconds ?? curTl.currentTimeSeconds ?? 0;
+      const next = (prevTime + dt) % curTl.durationSeconds;
+      activeHost.send({ kind: 'seek', timeSeconds: next });
+      dispatch({ type: 'stage/timelineTicked', timeSeconds: next });
+      timelineRafId = requestAnimationFrame(tick);
+    };
+    timelineRafId = requestAnimationFrame(tick);
+  }
+
   function detachHost() {
+    stopTimelineRaf();
     unsubscribeHost?.();
     unsubscribeHost = null;
     activeHost = null;
@@ -308,6 +360,9 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         case 'rectsUpdated':
           dispatch({ type: 'stage/rectsCaptured', rects: fact.rects });
+          return;
+        case 'instanceRectsUpdated':
+          dispatch({ type: 'stage/instanceRectsCaptured', instanceRects: fact.instanceRects });
           return;
         case 'statsSampled':
           // High-frequency 60fps stats bypass the Immer state machine via telemetryBus.
@@ -497,8 +552,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     }
   }
 
-  const initialHost = deps.getStageHost();
-  if (initialHost) attachHost(initialHost);
+  // Defer initial host attachment until `handleEvent` (`reconcileHost()`) or `onStageHostReady`
+  // so discarded React StrictMode render-phase machines never leak live StageHost subscriptions.
   const stopWaitingForHost = deps.onStageHostReady?.((host) => attachHost(host));
 
   return {
@@ -527,6 +582,15 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
 
       if (host && state.stage.playing !== before.stage.playing) {
         host.send({ kind: 'setPlaying', playing: state.stage.playing });
+      }
+
+      if (
+        state.stage.timelinePlaying !== before.stage.timelinePlaying ||
+        state.workspace.previewMode !== before.workspace.previewMode ||
+        state.stage.playtest?.timeline?.durationSeconds !==
+          before.stage.playtest?.timeline?.durationSeconds
+      ) {
+        syncTimelineLoop(state);
       }
 
       if (
@@ -569,6 +633,13 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         case 'ui/cueFired':
           host.send({ kind: 'fireCue', cueId: event.cueId });
+          return;
+        case 'ui/timelineSeeked':
+          stopTimelineRaf();
+          if (event.cueId) {
+            host.send({ kind: 'fireCue', cueId: event.cueId });
+          }
+          host.send({ kind: 'seek', timeSeconds: event.timeSeconds });
           return;
         case 'ui/driverChanged':
           host.send({ kind: 'setDriver', driver: event.driver, value: event.value });

@@ -1,4 +1,4 @@
-import type { DropSource, DropTarget, StageHost } from '@dotwork/stage-protocol';
+import type { DropSource, DropTarget, RenderEnginePlugin, StageHost } from '@dotwork/stage-protocol';
 import type { SaveColorTokenRequest, SaveColorTokenResult } from '@dotwork/ui';
 import type { DotworkEvent } from '../app/events.ts';
 import { selectActiveProject } from '../app/selectors.ts';
@@ -27,6 +27,7 @@ export interface PcActionsDeps {
   getProject: () => ProjectSummary;
   getHost: () => StageHost | null;
   getActiveEngineId: () => string | null | undefined;
+  getEnginePlugin?: (targetId: string) => RenderEnginePlugin | undefined;
   onSelectEngine?: (engineId: string) => void;
   syncSnapshot: (snap: StudioSessionSnapshot) => void;
   recordRecentEdit: (entry: Omit<StudioRecentEdit, 'at'>) => void;
@@ -67,14 +68,38 @@ export function createPcActions(deps: PcActionsDeps) {
           }
         }
         deps.recordRecentEdit({ kind: 'dial', target: label ?? ops[ops.length - 1]!.op });
-        void sessionClient
-          .getPcInterface(parentPcPath)
-          .then((iface) => {
-            if (iface) {
-              deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
-            }
-          })
-          .catch(() => {});
+        const postSt = deps.getState();
+        const rawSelId = postSt.selection.focusedEntityId ?? postSt.selection.entityId ?? null;
+        const resolvedSel =
+          rawSelId && postSt.session.pcTree
+            ? resolvePcNodeByRuntimeId(postSt.session.pcTree, rawSelId, postSt.stage.sceneIndex)
+            : null;
+        const inspectVirtId = resolvedSel?.virtId ?? rawSelId;
+        const activeVariants = Array.from(
+          new Set([
+            ...postSt.stage.activeDocVariants,
+            ...(postSt.stage.playtest?.variants ?? []).filter((v) => v.active).map((v) => v.id),
+          ]),
+        );
+        void Promise.all([
+          sessionClient.getPcInterface(parentPcPath).catch(() => null),
+          inspectVirtId
+            ? sessionClient
+                .inspectPcNode({
+                  entry: parentPcPath,
+                  virtId: inspectVirtId,
+                  activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]).then(([iface, inspected]) => {
+          if (iface) {
+            deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+          }
+          if (inspected) {
+            deps.dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: inspected });
+          }
+        });
       })
       .catch(() => {});
   };
@@ -327,7 +352,7 @@ export function createPcActions(deps: PcActionsDeps) {
     const selId = st.selection.entityId;
     const tree = st.session.pcTree;
     if (!selId || !tree) return false;
-    const target = resolvePcNodeByRuntimeId(tree, selId);
+    const target = resolvePcNodeByRuntimeId(tree, selId, st.stage.sceneIndex);
     if (!target || target.isFallbackPreview || !target.sourceId) return false;
     handlePcLayerMutate({ op: 'deleteNode', nodeId: target.sourceId }, `Delete ${target.label}`);
     deps.dispatch({ type: 'ui/entitySelected', entityId: null });
@@ -340,7 +365,7 @@ export function createPcActions(deps: PcActionsDeps) {
     const selId = st.selection.entityId;
     const tree = st.session.pcTree;
     if (!selId || !tree) return false;
-    const target = resolvePcNodeByRuntimeId(tree, selId);
+    const target = resolvePcNodeByRuntimeId(tree, selId, st.stage.sceneIndex);
     if (!target || target.isFallbackPreview || !target.sourceId) return false;
     handlePcLayerMutate(
       { op: 'duplicateNode', nodeId: target.sourceId },
@@ -427,7 +452,13 @@ export function createPcActions(deps: PcActionsDeps) {
             });
           }
           deps.dispatch({ type: 'ui/canvasAutoFitRequested', target: pendingTarget });
-          deps.getHost()?.send({ kind: 'applyPayload', payload: compiled.payload });
+          const payloadWithPath =
+            compiled.payload &&
+            typeof compiled.payload === 'object' &&
+            !Array.isArray(compiled.payload)
+              ? { ...(compiled.payload as Record<string, unknown>), pcPath: clean }
+              : compiled.payload;
+          deps.getHost()?.send({ kind: 'applyPayload', payload: payloadWithPath });
           if (Array.isArray(compiled.diagnostics)) {
             deps.dispatch({
               type: 'stage/pcDiagnosticsSynced',
@@ -451,7 +482,13 @@ export function createPcActions(deps: PcActionsDeps) {
         .split(/\s+/)
         .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
         .join('') || 'NewPage';
-    const starter = `target html\n\n/**\n * @frame(x: 40, y: 40, width: 640, height: 420)\n */\npublic component ${compName} {\n  render div root {\n    style {\n      display: flex\n      flexDirection: column\n      gap: 12px\n      padding: 24px\n      background: #14161d\n      color: #f4f4f6\n      borderRadius: 12px\n    }\n    div title {\n      style {\n        fontSize: 18px\n        fontWeight: 600\n      }\n      text "${compName}"\n    }\n  }\n}\n`;
+    const st = deps.getState();
+    const activeTarget =
+      st.session.pcTree?.target ?? deps.getProject().targetId ?? 'html';
+    const enginePlugin = deps.getEnginePlugin?.(activeTarget);
+    const starter =
+      enginePlugin?.buildStarterPage?.(compName) ??
+      `target html\n\n/**\n * @frame(x: 40, y: 40, width: 640, height: 420)\n */\npublic component ${compName} {\n  render div root {\n    style {\n      display: flex\n      flexDirection: column\n      gap: 12px\n      padding: 24px\n      background: #14161d\n      color: #f4f4f6\n      borderRadius: 12px\n    }\n    div title {\n      style {\n        fontSize: 18px\n        fontWeight: 600\n      }\n      text "${compName}"\n    }\n  }\n}\n`;
     void sessionClient
       .writePcFile(clean, starter)
       .then((ok) => {

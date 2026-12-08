@@ -194,14 +194,19 @@ export const selectHighlightedBox = (s: DotworkState): { entity: RenderedEntity;
 /** Live collaborator selection boxes in stage pixel space (shared identically by humans and AI). */
 export const selectPeerSelectionBoxes = (s: DotworkState): ResolvedPeerSelection[] => {
   const proj = selectActiveProject(s);
+  const beaconAuthorId = s.session.activeBeacon?.authorId ?? null;
+  const collaborators = beaconAuthorId
+    ? s.session.collaborators.filter((c) => c.id !== beaconAuthorId)
+    : s.session.collaborators;
   return resolvePeerSelectionBoxes({
-    collaborators: s.session.collaborators,
+    collaborators,
     rects: s.stage.rects,
     pcInterface: s.stage.pcInterface,
     entities: s.stage.entities,
     isSurfaceEngine:
       isDomSurfaceProject(proj) || getEngineCapabilities(proj?.targetId)?.rectSpace === 'world-px',
     stageSize: s.canvas.size,
+    localActivePcPath: s.session.activePcPath,
   });
 };
 

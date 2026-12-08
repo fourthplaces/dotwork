@@ -556,6 +556,32 @@ fn find_player_dist_dir() -> Option<PathBuf> {
     candidate.is_dir().then_some(candidate)
 }
 
+fn escape_inline_script_json(raw: &str) -> String {
+    raw.replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+fn escape_inline_script_close(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes
+            .get(i..i + 8)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"</script"))
+        {
+            out.push_str("<\\/script");
+            i += 8;
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Builds a 100% self-contained single-file Portable `.html` page that runs the REAL
 /// `@dotwork/player` (`<dotwork-canvas>`) completely offline via `file://` — zero duplicate
 /// WebGL2 engine code, zero external network requests.
@@ -566,7 +592,7 @@ pub fn encode_portable_html(
     include_controls: bool,
 ) -> Result<Vec<u8>, String> {
     let safe_title = dotwork_compiler::export::player::html_escape(title);
-    let safe_bundle_json = bundle_json.replace("</script", "<\\/script");
+    let safe_bundle_json = escape_inline_script_json(bundle_json);
 
     // Load the built standalone shader player + its WASM so the exported HTML runs offline anywhere.
     let player_assets = find_player_dist_dir().and_then(|dir| {
@@ -580,7 +606,7 @@ pub fn encode_portable_html(
         .unwrap_or_default();
 
     let (player_script, wasm_b64) = match player_assets {
-        Some((js, wasm)) => (js.replace("</script", "<\\/script"), B64.encode(wasm)),
+        Some((js, wasm)) => (escape_inline_script_close(&js), B64.encode(wasm)),
         None => (String::new(), String::new()),
     };
 
@@ -691,7 +717,9 @@ pub fn encode_portable_html(
 </body>
 </html>
 "#,
-        title_json = serde_json::to_string(title).unwrap_or_else(|_| "\"Dotwork\"".to_string()),
+        title_json = escape_inline_script_json(
+            &serde_json::to_string(title).unwrap_or_else(|_| "\"Dotwork\"".to_string()),
+        ),
     );
 
     Ok(html.into_bytes())
@@ -798,5 +826,31 @@ mod tests {
         assert!(text.contains("<dotwork-canvas"));
         assert!(text.contains(r#"{"format":"dotwork"}"#));
         assert!(text.contains("Currents"));
+    }
+
+    #[test]
+    fn portable_html_escapes_script_breakout_in_bundle_and_title() {
+        let evil_title = "Art</SCRIPT><img src=x onerror=alert(1)>\u{2028}";
+        let evil_bundle = r#"{"format":"dotwork","note":"</ScRiPt><script>alert(1)</script>"}"#;
+        let html = encode_portable_html(evil_title, evil_bundle, None, true).expect("html");
+        let text = String::from_utf8(html).unwrap();
+        assert!(
+            !text.to_ascii_lowercase().contains("</script><script>alert(1)"),
+            "bundle JSON must not break out of <script>:\n{text}"
+        );
+        assert!(
+            !text.to_ascii_lowercase().contains("</script><img"),
+            "title JSON must not break out of <script>:\n{text}"
+        );
+        let scripts = text
+            .split("<script id=\"dotwork-bundle\"")
+            .nth(1)
+            .expect("script blocks present");
+        assert!(
+            !scripts.contains('\u{2028}'),
+            "U+2028 line separator must be escaped inside inline script"
+        );
+        assert!(scripts.contains(r#"\u2028"#));
+        assert!(scripts.contains(r#"\u003c/ScRiPt>"#));
     }
 }

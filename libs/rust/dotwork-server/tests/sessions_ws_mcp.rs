@@ -17,6 +17,31 @@ fn currents_dir() -> PathBuf {
     ))
 }
 
+/// Copy the repo's `currents-wgsl` starter into an isolated temp directory (alongside a sibling
+/// `spices/` copy so `discover_spices_dir` resolves `lt::*` imports) so tests that commit `.pc` /
+/// `theme.pc` mutations never clobber git-tracked fixtures or race with sibling tests.
+fn isolated_currents_dir() -> (tempfile::TempDir, PathBuf) {
+    fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) {
+        std::fs::create_dir_all(dst).expect("mkdir isolated currents");
+        for entry in std::fs::read_dir(src).expect("read currents dir") {
+            let entry = entry.expect("entry");
+            let ty = entry.file_type().expect("file_type");
+            let dst_path = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir_all(&entry.path(), &dst_path);
+            } else if ty.is_file() {
+                std::fs::copy(entry.path(), &dst_path).expect("copy fixture file");
+            }
+        }
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let spices_src = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../libs/spices"));
+    copy_dir_all(&spices_src, &tmp.path().join("spices"));
+    let mod_dir = tmp.path().join("currents-wgsl");
+    copy_dir_all(&currents_dir(), &mod_dir);
+    (tmp, mod_dir)
+}
+
 #[tokio::test]
 async fn ws_session_lifecycle_export_import_dotwork_dotproj_and_projects_gallery() {
     let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), false);
@@ -57,11 +82,12 @@ async fn ws_session_lifecycle_export_import_dotwork_dotproj_and_projects_gallery
     assert_eq!(gallery_resp["ok"], true);
     assert!(gallery_resp["projects"].is_array());
 
-    // 2. Open Session from currents-wgsl
+    // 2. Open Session from currents-wgsl (isolated copy so tests never dirty git-tracked fixtures)
+    let (_currents_tmp, _currents_path) = isolated_currents_dir();
     let (sid, initial_rev, _) = store
         .open_session(OpenSessionInput {
             title: Some("Currents Studio".to_string()),
-            source_path: Some(currents_dir()),
+            source_path: Some(_currents_path.clone()),
             ..Default::default()
         })
         .expect("open");
@@ -275,10 +301,11 @@ async fn mcp_live_eyes_motion_filmstrip_locks_and_staged_variations() {
         Some(std::sync::Arc::new(FakeHeadlessRenderer)),
         false,
     );
+    let (_currents_tmp, _currents_path) = isolated_currents_dir();
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
             title: Some("Currents Remote".into()),
-            source_path: Some(currents_dir()),
+            source_path: Some(_currents_path.clone()),
             ..Default::default()
         })
         .expect("open session");
@@ -469,9 +496,10 @@ async fn collaborator_awareness_tracks_humans_and_mcp_agents_silently() {
         AutoVisionProvider::from_env(),
         false,
     );
+    let (_currents_tmp, _currents_path) = isolated_currents_dir();
     let (sid, rev0, _) = store
         .open_session(OpenSessionInput {
-            source_path: Some(currents_dir()),
+            source_path: Some(_currents_path.clone()),
             ..Default::default()
         })
         .expect("open session");
@@ -856,9 +884,10 @@ async fn live_html_pc_compile_and_incremental_patch_stream() {
         AutoVisionProvider::from_env(),
         false,
     );
+    let (_currents_tmp, _currents_path) = isolated_currents_dir();
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
-            source_path: Some(currents_dir()),
+            source_path: Some(_currents_path.clone()),
             ..Default::default()
         })
         .expect("open session");
@@ -926,9 +955,10 @@ async fn project_pc_index_classifies_files_and_fans_out_token_edits() {
         AutoVisionProvider::from_env(),
         false,
     );
+    let (_currents_tmp, _currents_path) = isolated_currents_dir();
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
-            source_path: Some(currents_dir()),
+            source_path: Some(_currents_path.clone()),
             ..Default::default()
         })
         .expect("open session");
@@ -986,9 +1016,10 @@ async fn code_bundling_ai_validate_and_portable_behavior_dotwork_export() {
         AutoVisionProvider::from_env(),
         false,
     );
+    let (_currents_tmp, _currents_path) = isolated_currents_dir();
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
-            source_path: Some(currents_dir()),
+            source_path: Some(_currents_path.clone()),
             ..Default::default()
         })
         .expect("open session");
@@ -1052,9 +1083,10 @@ async fn streaming_pc_chunks_emit_incremental_html_patches_and_update_live_tree(
         AutoVisionProvider::from_env(),
         false,
     );
+    let (_currents_tmp, _currents_path) = isolated_currents_dir();
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
-            source_path: Some(currents_dir()),
+            source_path: Some(_currents_path.clone()),
             ..Default::default()
         })
         .expect("open session");
@@ -1104,9 +1136,10 @@ async fn custom_project_engine_registers_schema_bundles_esm_and_compiles_pc() {
         AutoVisionProvider::from_env(),
         false,
     );
+    let (_currents_tmp, _currents_path) = isolated_currents_dir();
     let (sid, _, _) = store
         .open_session(OpenSessionInput {
-            source_path: Some(currents_dir()),
+            source_path: Some(_currents_path.clone()),
             ..Default::default()
         })
         .expect("open session");
@@ -1865,9 +1898,10 @@ async fn all_render_module_starters_compile_clean_paperclip() {
             "starter {:?} must include both theme.pc and skin.pc",
             dir
         );
+        let (_currents_tmp, _currents_path) = isolated_currents_dir();
         let (sid, _, _) = store
             .open_session(OpenSessionInput {
-                source_path: Some(currents_dir()),
+                source_path: Some(_currents_path.clone()),
                 ..Default::default()
             })
             .unwrap_or_else(|e| panic!("open host session for {:?} failed: {e}", dir));

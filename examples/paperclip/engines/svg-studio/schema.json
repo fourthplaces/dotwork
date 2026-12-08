@@ -4,6 +4,9 @@
   "target": "custom/svg-studio",
   "label": "SVG Vector Studio",
   "surface": "canvas",
+  "runtime": "web-dom",
+  "mountable": true,
+  "embedModes": ["layer"],
   "clockModel": "static",
   "description": "Live SVG vector mark & icon studio with automatic sub-layer decomposition, style modes, .svg drag-and-drop, and SVG / React TSX export.",
   "elements": [
@@ -115,6 +118,7 @@
     {
       "tag": "LayerOverride",
       "doc": "Declarative override bound to a named SVG sub-layer inside SvgCanvas (lazily promoted when edited in Studio).",
+      "hiddenInLayers": true,
       "allowsChildren": false,
       "args": [
         { "name": "match", "label": "Layer", "type": "string", "required": true, "group": "Target" },
@@ -122,7 +126,9 @@
         { "name": "stroke", "label": "Stroke", "type": "color", "group": "Appearance" },
         { "name": "strokeWidth", "label": "Width", "type": "number", "min": 0, "max": 16, "step": 0.25, "unit": "px", "group": "Appearance" },
         { "name": "opacity", "label": "Opacity", "type": "number", "default": 1, "min": 0, "max": 1, "step": 0.05, "group": "Appearance" },
-        { "name": "scale", "label": "Scale", "type": "number", "default": 1, "min": 0.25, "max": 2, "step": 0.05, "group": "Transform" },
+        { "name": "dx", "label": "Offset X", "prefix": "X", "type": "number", "default": 0, "min": -256, "max": 256, "step": 1, "display": "box", "rowGroup": "offset", "group": "Transform" },
+        { "name": "dy", "label": "Offset Y", "prefix": "Y", "type": "number", "default": 0, "min": -256, "max": 256, "step": 1, "display": "box", "rowGroup": "offset", "group": "Transform" },
+        { "name": "scale", "label": "Scale", "type": "number", "default": 1, "min": 0.25, "max": 2.5, "step": 0.05, "group": "Transform" },
         { "name": "rotation", "label": "Rotate", "type": "angle", "default": 0, "min": -180, "max": 180, "step": 1, "unit": "°", "group": "Transform" },
         { "name": "visible", "label": "Visible", "type": "boolean", "default": true, "group": "Target" }
       ]

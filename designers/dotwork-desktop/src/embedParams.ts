@@ -1,3 +1,5 @@
+import { resolveTrustedHttpBase } from '@dotwork/stage-protocol';
+
 export interface EmbedParams {
   openPath: string | null;
   sessionId: string | null;
@@ -47,7 +49,7 @@ export function parseEmbedParams(
   const surface: 'default' | 'isolated' =
     surfaceRaw === 'isolated' || qs.get('sandbox')?.trim() === '1' ? 'isolated' : 'default';
 
-  const explicitServer = qs.get('server')?.trim().replace(/\/+$/, '');
+  const explicitServer = resolveTrustedHttpBase(qs.get('server'), loc?.origin);
   const pathname = loc?.pathname ?? '';
   const studioIdx = pathname.indexOf('/studio');
   const sameOriginStudio =

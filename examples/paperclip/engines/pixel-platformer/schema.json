@@ -11,10 +11,10 @@
       "description": "Root side-scrolling stage defining sky colors, gravity, and world length.",
       "allowedArgs": ["gravity", "skyTop", "skyBottom", "worldWidth"],
       "args": [
-        { "name": "gravity", "type": "number", "min": 600, "max": 2800, "step": 50, "default": 1650, "doc": "Downward gravity (px/s²)" },
-        { "name": "skyTop", "type": "color", "default": "#5c94fc", "doc": "Top sky gradient color" },
-        { "name": "skyBottom", "type": "color", "default": "#a4d4ff", "doc": "Bottom sky gradient color" },
-        { "name": "worldWidth", "type": "number", "min": 960, "max": 4800, "step": 64, "default": 2240, "doc": "Total scrollable level width" }
+        { "name": "skyTop", "label": "Sky Top", "group": "Atmosphere", "type": "color", "default": "#5c94fc", "doc": "Top sky gradient color" },
+        { "name": "skyBottom", "label": "Sky Horizon", "group": "Atmosphere", "type": "color", "default": "#a4d4ff", "doc": "Bottom sky gradient color" },
+        { "name": "gravity", "label": "Gravity", "group": "Physics & World", "type": "number", "min": 600, "max": 2800, "step": 50, "sweetRange": [1400, 1950], "default": 1650, "doc": "Downward gravity (px/s²)" },
+        { "name": "worldWidth", "label": "World Width", "prefix": "W", "group": "Physics & World", "display": "box", "type": "number", "min": 960, "max": 4800, "step": 64, "default": 2240, "unit": "px", "doc": "Total scrollable level width" }
       ],
       "strictArgs": false
     },
@@ -23,11 +23,11 @@
       "description": "Playable retro hero spawn point and movement physics.",
       "allowedArgs": ["x", "y", "speed", "jump", "capColor"],
       "args": [
-        { "name": "x", "type": "number", "min": 16, "max": 2000, "step": 8, "default": 210, "doc": "Spawn X position" },
-        { "name": "y", "type": "number", "min": 16, "max": 400, "step": 8, "default": 280, "doc": "Spawn Y position" },
-        { "name": "speed", "type": "number", "min": 120, "max": 460, "step": 10, "default": 245, "doc": "Horizontal run speed" },
-        { "name": "jump", "type": "number", "min": 320, "max": 900, "step": 10, "default": 600, "doc": "Jump launch impulse" },
-        { "name": "capColor", "type": "color", "default": "#e52521", "doc": "Hero cap & shirt color" }
+        { "name": "x", "label": "X", "prefix": "X", "group": "Spawn", "rowGroup": "pos", "display": "box", "type": "number", "min": 16, "max": 2000, "step": 8, "default": 210, "doc": "Spawn X position" },
+        { "name": "y", "label": "Y", "prefix": "Y", "group": "Spawn", "rowGroup": "pos", "display": "box", "type": "number", "min": 16, "max": 400, "step": 8, "default": 280, "doc": "Spawn Y position" },
+        { "name": "speed", "label": "Run Speed", "group": "Physics", "type": "number", "min": 120, "max": 460, "step": 10, "sweetRange": [200, 300], "default": 245, "doc": "Horizontal run speed" },
+        { "name": "jump", "label": "Jump Force", "group": "Physics", "type": "number", "min": 320, "max": 900, "step": 10, "sweetRange": [520, 680], "default": 600, "doc": "Jump launch impulse" },
+        { "name": "capColor", "label": "Cap Color", "group": "Style", "type": "color", "default": "#e52521", "doc": "Hero cap & shirt color" }
       ],
       "strictArgs": false
     },
@@ -36,11 +36,11 @@
       "description": "Solid ground or floating brick/stone platform.",
       "allowedArgs": ["x", "y", "width", "height", "kind"],
       "args": [
-        { "name": "x", "type": "number", "min": 0, "max": 3200, "step": 8, "default": 0 },
-        { "name": "y", "type": "number", "min": 40, "max": 460, "step": 8, "default": 368 },
-        { "name": "width", "type": "number", "min": 32, "max": 1600, "step": 16, "default": 256 },
-        { "name": "height", "type": "number", "min": 24, "max": 160, "step": 8, "default": 32 },
-        { "name": "kind", "type": "enum", "options": ["ground", "brick", "stone"], "default": "brick" }
+        { "name": "kind", "label": "Material", "group": "Style", "display": "segmented", "type": "enum", "options": ["ground", "brick", "stone"], "default": "brick" },
+        { "name": "x", "label": "X", "prefix": "X", "group": "Layout", "rowGroup": "pos", "display": "box", "type": "number", "min": 0, "max": 3200, "step": 8, "default": 0 },
+        { "name": "y", "label": "Y", "prefix": "Y", "group": "Layout", "rowGroup": "pos", "display": "box", "type": "number", "min": 40, "max": 460, "step": 8, "default": 368 },
+        { "name": "width", "label": "Width", "prefix": "W", "group": "Layout", "rowGroup": "size", "display": "box", "type": "number", "min": 32, "max": 1600, "step": 16, "default": 256 },
+        { "name": "height", "label": "Height", "prefix": "H", "group": "Layout", "rowGroup": "size", "display": "box", "type": "number", "min": 24, "max": 160, "step": 8, "default": 32 }
       ],
       "strictArgs": false
     },
@@ -49,9 +49,9 @@
       "description": "Classic bumpable ? block yielding a coin or Super Mushroom.",
       "allowedArgs": ["x", "y", "reward"],
       "args": [
-        { "name": "x", "type": "number", "min": 0, "max": 3200, "step": 8, "default": 280 },
-        { "name": "y", "type": "number", "min": 40, "max": 360, "step": 8, "default": 240 },
-        { "name": "reward", "type": "enum", "options": ["coin", "mushroom"], "default": "coin" }
+        { "name": "reward", "label": "Reward", "group": "Behavior", "display": "segmented", "type": "enum", "options": ["coin", "mushroom"], "default": "coin" },
+        { "name": "x", "label": "X", "prefix": "X", "group": "Layout", "rowGroup": "pos", "display": "box", "type": "number", "min": 0, "max": 3200, "step": 8, "default": 280 },
+        { "name": "y", "label": "Y", "prefix": "Y", "group": "Layout", "rowGroup": "pos", "display": "box", "type": "number", "min": 40, "max": 360, "step": 8, "default": 240 }
       ],
       "strictArgs": false
     },

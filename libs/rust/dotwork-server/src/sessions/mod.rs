@@ -388,6 +388,7 @@ pub struct SessionStore {
     studio_ui_dir: RwLock<Option<PathBuf>>,
     mcp_clients: Mutex<HashMap<String, String>>,
     mcp_channel_sessions: Mutex<HashMap<(String, String), String>>,
+    surface_host_bindings: Mutex<HashMap<String, String>>,
     avatars: Arc<AvatarStore>,
     blobs: Arc<BlobStore>,
     grants: Arc<ChannelGrantRegistry>,
@@ -437,6 +438,7 @@ impl SessionStore {
             studio_ui_dir: RwLock::new(None),
             mcp_clients: Mutex::new(HashMap::new()),
             mcp_channel_sessions: Mutex::new(HashMap::new()),
+            surface_host_bindings: Mutex::new(HashMap::new()),
             avatars: Arc::new(AvatarStore::new()),
             blobs: Arc::new(BlobStore::new()),
             grants: Arc::new(ChannelGrantRegistry::new()),
@@ -481,13 +483,18 @@ impl SessionStore {
         &self.avatars
     }
 
-    /// Return the workspace's backing directory (`.dotproj` dir) if present on disk, for blob persistence.
+    /// Return the workspace's backing directory (`.dotproj` dir) if present on disk and inside
+    /// `allowed_roots`, for blob persistence.
     pub fn workspace_source_dir(&self, workspace_id: &str) -> Option<PathBuf> {
-        let guard = self.sessions.read();
-        guard
-            .get(workspace_id)
-            .and_then(|s| s.source_path.clone())
-            .filter(|p| p.is_dir())
+        let dir = {
+            let guard = self.sessions.read();
+            guard
+                .get(workspace_id)
+                .and_then(|s| s.source_path.clone())
+                .filter(|p| p.is_dir())
+        }?;
+        self.check_path_allowed(&dir).ok()?;
+        Some(dir)
     }
 
     pub fn security_config(&self) -> ChannelSecurityConfig {
@@ -563,12 +570,70 @@ impl SessionStore {
 
     /// Register a Streamable HTTP MCP session's client display name (from `initialize.params.clientInfo.name`).
     pub fn register_mcp_client(&self, mcp_session_id: String, client_name: String) {
-        self.mcp_clients.lock().insert(mcp_session_id, client_name);
+        const MAX_MCP_CLIENTS: usize = 1024;
+        let mut guard = self.mcp_clients.lock();
+        if !guard.contains_key(&mcp_session_id) && guard.len() >= MAX_MCP_CLIENTS {
+            if let Some(evict_key) = guard.keys().next().cloned() {
+                guard.remove(&evict_key);
+            }
+        }
+        guard.insert(mcp_session_id, client_name);
     }
 
     /// Look up the client display name registered for a Streamable HTTP `Mcp-Session-Id`.
     pub fn mcp_client_name(&self, mcp_session_id: &str) -> Option<String> {
         self.mcp_clients.lock().get(mcp_session_id).cloned()
+    }
+
+    /// Bind an isolated `dw-surface-<token>.localhost` host to a specific open `session_id`
+    /// on initial `/surface/*` load, refusing reuse by a different active session.
+    pub fn bind_surface_host(&self, surface_host: &str, session_id: &str) -> Result<(), String> {
+        const MAX_SURFACE_BINDINGS: usize = 2048;
+        let key = surface_host.trim().to_ascii_lowercase();
+        let mut bindings = self.surface_host_bindings.lock();
+        if let Some(existing_sid) = bindings.get(&key) {
+            if existing_sid != session_id {
+                let still_open = self.sessions.read().contains_key(existing_sid);
+                if still_open {
+                    return Err(
+                        "Isolated surface origin is already bound to another active session."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        if !bindings.contains_key(&key) && bindings.len() >= MAX_SURFACE_BINDINGS {
+            let sessions = self.sessions.read();
+            bindings.retain(|_, sid| sessions.contains_key(sid));
+            if bindings.len() >= MAX_SURFACE_BINDINGS {
+                if let Some(evict) = bindings.keys().next().cloned() {
+                    bindings.remove(&evict);
+                }
+            }
+        }
+        bindings.insert(key, session_id.to_string());
+        Ok(())
+    }
+
+    /// Verify that an isolated `dw-surface-<token>.localhost` host is server-bound to `target_session_id`.
+    /// Works even when `Referrer-Policy: no-referrer` omits the `Referer` header.
+    pub fn check_surface_host_session(
+        &self,
+        surface_host: &str,
+        target_session_id: &str,
+    ) -> Result<(), String> {
+        let key = surface_host.trim().to_ascii_lowercase();
+        let bindings = self.surface_host_bindings.lock();
+        match bindings.get(&key) {
+            Some(bound_sid) if bound_sid == target_session_id => Ok(()),
+            Some(_) => Err(
+                "Isolated surface origin may not read resources from another session.".to_string(),
+            ),
+            None => Err(
+                "Isolated surface origin must load its session surface before reading session resources."
+                    .to_string(),
+            ),
+        }
     }
 
     fn normalize_lexical(path: &Path) -> PathBuf {
@@ -837,6 +902,10 @@ impl SessionStore {
                 .as_ref()
                 .is_some_and(|b| !b.is_empty());
 
+        if let Some(ref src_path) = input.source_path {
+            self.check_path_allowed(src_path)?;
+        }
+
         let id = match input.session_id.clone() {
             Some(want) => {
                 if !valid_session_id(&want) {
@@ -847,17 +916,11 @@ impl SessionStore {
                 if let Ok((rev, snap)) = self.snapshot(&want) {
                     return Ok((want, rev, snap));
                 }
-                if !has_inline_bytes {
-                    if let Some(ref src_path) = input.source_path {
-                        self.check_path_allowed(src_path)?;
-                    }
-                }
                 want
             }
             None => {
                 if !has_inline_bytes {
                     if let Some(ref src_path) = input.source_path {
-                        self.check_path_allowed(src_path)?;
                         if let Some(existing) = self.find_session_by_source_path(src_path) {
                             return Ok(existing);
                         }
@@ -967,10 +1030,15 @@ impl SessionStore {
             designs.push(design);
         } else if let Some(ref src_path) = input.source_path {
             if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("pc") {
-                let graph = paperclip::PcGraph::load_fs(src_path)?;
-                let target_str = graph.entry_doc()?.effective_target().to_string();
                 let src_canon = std::fs::canonicalize(src_path)
                     .unwrap_or_else(|_| src_path.to_path_buf());
+                let roots = self.allowed_roots();
+                let mut loader = paperclip::resolver::PackageFileLoader::for_path(&src_canon);
+                if !roots.is_empty() {
+                    loader = loader.with_allowed_roots(roots);
+                }
+                let graph = paperclip::PcGraph::load(&src_canon.to_string_lossy(), &loader)?;
+                let target_str = graph.entry_doc()?.effective_target().to_string();
                 // Compute common ancestor across entry + all transitive imported `.pc` files so
                 // relative imports (including `../../themes/midnight.pc`) resolve cleanly inside `pc/`.
                 let mut common_root = src_canon
@@ -1252,6 +1320,12 @@ impl SessionStore {
         if removed.is_none() {
             return Err(format!("Session \"{session_id}\" not found."));
         }
+        self.mcp_channel_sessions
+            .lock()
+            .retain(|(sid, _), _| sid != session_id);
+        self.surface_host_bindings
+            .lock()
+            .retain(|_, sid| sid != session_id);
         self.emit(session_id, "session_closed", 0, json!({ "sessionId": session_id }));
         Ok(())
     }
@@ -1327,6 +1401,7 @@ impl Session {
         &self,
         written: &[(String, String)],
         removed: &[String],
+        allowed_roots: &[PathBuf],
     ) {
         if written.is_empty() && removed.is_empty() {
             return;
@@ -1334,6 +1409,18 @@ impl Session {
         let Some(ref sp) = self.source_path else {
             return;
         };
+        let path_allowed = |p: &Path| {
+            if allowed_roots.is_empty() {
+                return true;
+            }
+            let resolved = SessionStore::canonical_or_absolute(p);
+            allowed_roots
+                .iter()
+                .any(|root| resolved.starts_with(&SessionStore::canonical_or_absolute(root)))
+        };
+        if !path_allowed(sp) {
+            return;
+        }
         let is_safe_rel = |rel: &str| {
             let p = Path::new(rel);
             !rel.is_empty()
@@ -1349,13 +1436,22 @@ impl Session {
             } else {
                 sp.clone()
             };
+            if !path_allowed(&base) {
+                return;
+            }
             for (clean, content) in written {
                 if !is_safe_rel(clean) {
                     continue;
                 }
                 let dst = base.join(clean);
+                if !path_allowed(&dst) {
+                    continue;
+                }
                 if let Some(parent) = dst.parent() {
                     let _ = std::fs::create_dir_all(parent);
+                }
+                if !path_allowed(&dst) {
+                    continue;
                 }
                 let _ = std::fs::write(&dst, content.as_bytes());
             }
@@ -1364,6 +1460,9 @@ impl Session {
                     continue;
                 }
                 let dst = base.join(clean);
+                if !path_allowed(&dst) {
+                    continue;
+                }
                 if dst.is_file() {
                     let _ = std::fs::remove_file(&dst);
                 }

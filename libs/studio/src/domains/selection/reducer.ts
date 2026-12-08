@@ -428,6 +428,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         const entityId = sel.entityId || hit?.id || null;
         const entityName = entityId
           ? draft.stage.entities.find((e) => e.id === entityId)?.name ??
+            draft.stage.runtimeLayers.find((l) => l.id === entityId)?.name ??
             resolvePcNodeByRuntimeId(draft.session.pcTree, entityId, draft.stage.sceneIndex)?.label ??
             entityId
           : null;

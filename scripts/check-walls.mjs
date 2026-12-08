@@ -399,8 +399,8 @@ for (const f of all) {
       fail(23, f, 'uses wildcard postMessage(..., "*") in Rust (pin explicit parentOrigin)');
     }
   }
-  // Wall 24: Zero contract-bypass RendererFact casts or wildcard postMessage in @dotwork/code-runtime,
-  // and zero wildcard CanvasBridge literals outside canvasBridge.ts.
+  // Wall 24: Zero contract-bypass RendererFact casts or wildcard postMessage in @dotwork/code-runtime
+  // and designers, and zero wildcard CanvasBridge literals outside canvasBridge.ts.
   if (f.rel.startsWith('libs/code-runtime/src/') && f.rel.endsWith('.ts')) {
     if (/as\s+unknown\s+as\s+RendererFact\b/.test(f.code)) {
       fail(24, f, 'uses contract-bypass cast "as unknown as RendererFact" (add proper variant to RendererFact)');
@@ -410,6 +410,18 @@ for (const f of all) {
     }
     if (/['"]dotwork\.canvas-bridge\//.test(f.code)) {
       fail(24, f, 'hardcodes CanvasBridge channel literal (import CANVAS_BRIDGE_CHANNEL from @dotwork/stage-protocol)');
+    }
+  }
+  if (
+    f.rel.startsWith('designers/') &&
+    !f.rel.includes('/src-tauri/') &&
+    !f.rel.includes('/dist/') &&
+    !f.rel.includes('/dist-embed/') &&
+    !f.rel.includes('/test/') &&
+    /\.(ts|tsx|js|mjs|cjs)$/.test(f.rel)
+  ) {
+    if (/\.postMessage\([\s\S]{0,240}?,\s*['"]\*['"]\s*\)/.test(f.code)) {
+      fail(24, f, 'uses wildcard postMessage(..., "*") in designer shell (pin explicit targetOrigin / parentOrigin)');
     }
   }
   if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('Cargo.toml')) {

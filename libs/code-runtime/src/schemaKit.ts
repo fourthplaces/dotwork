@@ -44,6 +44,8 @@ export interface EngineElementSchema {
   args?: EngineArgSpec[];
   strictArgs?: boolean;
   children?: 'any' | 'none' | string[];
+  /** Hide this backing override/plumbing element from the Layers tree when virtual sub-layers are active. */
+  hiddenInLayers?: boolean;
 }
 
 export interface EngineTriggerSchema {
@@ -297,6 +299,7 @@ export function compileSchemaToControls(
           value,
           options,
           ...(rowGroup ? { rowGroup } : {}),
+          ...(provenance ? { provenance } : {}),
         };
       } else {
         spec = {
@@ -405,10 +408,21 @@ export function compileSchemaToControls(
  */
 export function createSchemaPcStyleSchema(schema: EngineTargetSchema): EnginePcStyleSchema {
   const argKindByName = new Map<string, EngineArgSpec['type']>();
+  const argKindByTag = new Map<string, Map<string, EngineArgSpec['type']>>();
   for (const el of schema.elements ?? []) {
+    const tag = getElementTag(el);
+    let perTag = tag ? argKindByTag.get(tag) : undefined;
+    if (tag && !perTag) {
+      perTag = new Map<string, EngineArgSpec['type']>();
+      argKindByTag.set(tag, perTag);
+    }
     for (const arg of normalizeElementArgs(el)) {
+      const kind = arg.type ?? inferArgTypeFromName(arg.name);
+      if (perTag && !perTag.has(arg.name)) {
+        perTag.set(arg.name, kind);
+      }
       if (!argKindByName.has(arg.name)) {
-        argKindByName.set(arg.name, arg.type ?? inferArgTypeFromName(arg.name));
+        argKindByName.set(arg.name, kind);
       }
     }
   }
@@ -429,12 +443,14 @@ export function createSchemaPcStyleSchema(schema: EngineTargetSchema): EnginePcS
     buildMutations(controlId: string, value: InspectorControlValue, ctx) {
       const argName = controlId.slice('schemaArg.'.length);
       if (!argName) return [];
+      const tag = (ctx.node as { tag?: string } | null | undefined)?.tag;
+      const argKind = (tag ? argKindByTag.get(tag)?.get(argName) : undefined) ?? argKindByName.get(argName);
       return [
         {
           op: 'setElementArg',
           elementId: ctx.elementId,
           arg: argName,
-          value: valueToPcExpr(value, argKindByName.get(argName)),
+          value: valueToPcExpr(value, argKind),
         } as unknown as PcMutationOp,
       ];
     },

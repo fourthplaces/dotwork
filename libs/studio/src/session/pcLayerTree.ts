@@ -982,21 +982,28 @@ export function mergeRuntimeVirtualLayers(
   astLayers: LayerNode[],
   runtimeLayers: LayerNode[],
   selectedEntityId?: string | null,
+  hiddenLayerTags?: readonly string[],
 ): LayerNode[] {
   if (!runtimeLayers || runtimeLayers.length === 0) return astLayers;
+  const hiddenTagSet =
+    hiddenLayerTags && hiddenLayerTags.length > 0
+      ? new Set(hiddenLayerTags.map((t) => t.trim().toLowerCase()).filter(Boolean))
+      : null;
   const existingIds = new Set(astLayers.map((l) => l.id));
+  const seenRuntimeIds = new Set<string>();
   const byParent = new Map<string, LayerNode[]>();
   const orphanVirtuals: LayerNode[] = [];
 
   for (const raw of runtimeLayers) {
-    if (!raw || !raw.id || existingIds.has(raw.id)) continue;
+    if (!raw || !raw.id || existingIds.has(raw.id) || seenRuntimeIds.has(raw.id)) continue;
+    seenRuntimeIds.add(raw.id);
     const item: LayerNode = {
       ...raw,
       virtual: raw.virtual ?? true,
       selected: selectedEntityId ? raw.id === selectedEntityId : Boolean(raw.selected),
     };
     const pid = item.parentId ?? null;
-    if (pid) {
+    if (pid && pid !== item.id) {
       let bucket = byParent.get(pid);
       if (!bucket) {
         bucket = [];
@@ -1011,8 +1018,44 @@ export function mergeRuntimeVirtualLayers(
   if (byParent.size === 0 && orphanVirtuals.length === 0) return astLayers;
 
   const matchedParents = new Set<string>();
+  const emittedVirtualIds = new Set<string>();
   const out: LayerNode[] = [];
+
+  const emitVirtualBranch = (
+    items: LayerNode[],
+    resolvedParentId: string | null,
+    depth: number,
+  ) => {
+    for (const ch of items) {
+      if (emittedVirtualIds.has(ch.id)) continue;
+      emittedVirtualIds.add(ch.id);
+      const nested = byParent.get(ch.id);
+      const hasNested = Boolean(nested && nested.length > 0 && !matchedParents.has(ch.id));
+      out.push({
+        ...ch,
+        parentId: resolvedParentId,
+        indent: depth,
+        ...(hasNested ? { hasChildren: true } : {}),
+      });
+      if (hasNested && nested) {
+        matchedParents.add(ch.id);
+        emitVirtualBranch(nested, ch.id, depth + 1);
+      }
+    }
+  };
+
   for (const row of astLayers) {
+    if (hiddenTagSet && !row.virtual && row.kind === 'element') {
+      const rowTag = (row.tagType ?? row.name ?? '').trim().toLowerCase();
+      const isRowSelected =
+        Boolean(selectedEntityId) &&
+        (row.id === selectedEntityId ||
+          row.sourceId === selectedEntityId ||
+          row.virtId === selectedEntityId);
+      if (!isRowSelected && hiddenTagSet.has(rowTag)) {
+        continue;
+      }
+    }
     const candidateKeys = [row.id, row.sourceId, row.virtId].filter(
       (k): k is string => Boolean(k),
     );
@@ -1029,14 +1072,7 @@ export function mergeRuntimeVirtualLayers(
     if (children && matchedKey) {
       matchedParents.add(matchedKey);
       out.push({ ...row, hasChildren: true });
-      const baseIndent = (row.indent ?? 0) + 1;
-      for (const ch of children) {
-        out.push({
-          ...ch,
-          parentId: row.id,
-          indent: baseIndent + (ch.indent ?? 0),
-        });
-      }
+      emitVirtualBranch(children, row.id, (row.indent ?? 0) + 1);
     } else {
       out.push(row);
     }
@@ -1044,12 +1080,9 @@ export function mergeRuntimeVirtualLayers(
 
   for (const [key, bucket] of byParent.entries()) {
     if (matchedParents.has(key)) continue;
-    for (const ch of bucket) {
-      out.push(ch);
-    }
+    matchedParents.add(key);
+    emitVirtualBranch(bucket, key, 0);
   }
-  for (const ch of orphanVirtuals) {
-    out.push(ch);
-  }
+  emitVirtualBranch(orphanVirtuals, null, 0);
   return out;
 }

@@ -15,7 +15,8 @@ import { isCssVarColor, resolveCssColor } from './scroll.ts';
 import type {
   CalmSetting, CaptureOptions, CueEvent, DotworkConfigShape, DotworkSource,
   DriverInput, DriverSubscribable, Fit, ParamInput, PlayerInterface, PlayerSnapshot,
-  PlayerStateEvent, PreloadPolicy, RenderedFrame, RollMode, SlotInput, TransitionInput,
+  PlayerStateEvent, PreloadPolicy, RenderedFrame, RollMode, ScriptTrustPolicy, SlotInput,
+  TransitionInput,
 } from './types.ts';
 import { DotworkError } from './types.ts';
 import type { CreateEngine, Engine, EngineEvent, EngineSession, FrameSize } from './engines/types.ts';
@@ -42,6 +43,11 @@ export interface PlayerOptions {
   stopAtPass?: string | null;
   /** Opt into alpha-transparent canvas compositing (for layering over CSS or another engine). */
   transparent?: boolean;
+  /**
+   * Trust policy for optional executable `behavior.js` bundled inside a `.dotwork` ZIP.
+   * Defaults to `{ mode: 'refuse' }` (matching Swift `DotworkScriptTrustPolicy`).
+   */
+  scriptTrustPolicy?: ScriptTrustPolicy;
 }
 
 export interface DotworkPlayer<T extends DotworkConfigShape = DotworkConfigShape> {
@@ -107,6 +113,21 @@ const ENGINE_LOADERS: Record<string, EngineLoader> = {
 
 const SUPPORTED = ['wgsl', 'brushwork-gpu', 'web-frame'];
 
+/** Check whether a bundle's `behavior.js` is permitted under the caller's `ScriptTrustPolicy`. */
+export function isBehaviorScriptAllowed(
+  policy: ScriptTrustPolicy | undefined,
+  behaviorJsSha256: string | null,
+): boolean {
+  const effective: ScriptTrustPolicy = policy ?? { mode: 'refuse' };
+  if (effective.mode === 'allow-all') return true;
+  if (effective.mode === 'allow-verified') {
+    if (!behaviorJsSha256) return false;
+    const expected = behaviorJsSha256.toLowerCase();
+    return effective.sha256.some((h) => h.trim().toLowerCase() === expected);
+  }
+  return false;
+}
+
 class PlayerImpl {
   // Public state
   readonly element: HTMLDivElement;
@@ -145,8 +166,10 @@ class PlayerImpl {
   private cssVarRoles = new Map<string, string>();
   private cssWidth = 0;
   private cssHeight = 0;
-  private driverSubs: Array<() => void> = [];
+  private driverSubs = new Map<string, () => void>();
   private driverPolls = new Map<string, () => number>();
+  private assetObjectUrls = new Map<string, string>();
+  private onExternalAbort: (() => void) | null = null;
   private lastPolledDrivers = new Map<string, number>();
   private listeners = new Map<string, Set<Listener<unknown>>>();
   private resolveReady!: (iface: PlayerInterface) => void;
@@ -172,7 +195,14 @@ class PlayerImpl {
     this.pauseWhenOffscreen = opts.pauseWhenOffscreen ?? true;
     this.stopAtPass = opts.stopAtPass ?? null;
     this.ac = new AbortController();
-    if (opts.signal) opts.signal.addEventListener('abort', () => this.dispose(), { once: true });
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        this.ac.abort();
+      } else {
+        this.onExternalAbort = () => this.dispose();
+        opts.signal.addEventListener('abort', this.onExternalAbort, { once: true });
+      }
+    }
 
     this.timeline = new Timeline(
       { playing: this.playing, calm: this.effectiveCalm() },
@@ -215,6 +245,13 @@ class PlayerImpl {
     this.poster = loaded.poster();
 
     if (loaded.behaviorJs) {
+      const policy: ScriptTrustPolicy = this.opts.scriptTrustPolicy ?? { mode: 'refuse' };
+      if (!isBehaviorScriptAllowed(policy, loaded.behaviorJsSha256)) {
+        throw new DotworkError(
+          'integrity',
+          `Refused to execute unverified behavior.js under scriptTrustPolicy "${policy.mode}". Pass scriptTrustPolicy: { mode: 'allow-verified', sha256: [...] } to opt in.`,
+        );
+      }
       this.behaviorRunner = createBehaviorRunner(loaded.behaviorJs);
       if (typeof this.element.addEventListener === 'function') {
         const updatePtr = (ev: PointerEvent) => {
@@ -280,16 +317,16 @@ class PlayerImpl {
     const loader = ENGINE_LOADERS[kind];
     if (!loader) throw new DotworkError('unsupported-runtime', `No engine for "${kind}".`);
 
-    const urls = new Map<string, string>();
     const assetUrl = async (key: string) => {
-      let url = urls.get(key);
+      let url = this.assetObjectUrls.get(key);
       if (!url) {
         const bytes = await loaded.load(key, this.ac.signal);
+        if (this.disposed) return '';
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
         const blob = new Blob([copy.buffer], { type: loaded.assets[key]?.mimeType ?? 'application/octet-stream' });
         url = URL.createObjectURL(blob);
-        urls.set(key, url);
+        this.assetObjectUrls.set(key, url);
       }
       return url;
     };
@@ -517,21 +554,26 @@ class PlayerImpl {
       this.subscribeDriver(id, value as DriverSubscribable);
       return;
     }
+    this.driverSubs.get(id)?.();
+    this.driverSubs.delete(id);
     this.driverPolls.delete(id);
     const num = typeof value === 'boolean' ? (value ? 1 : 0) : value;
     this.pushControl({ kind: 'driver', id, value: num });
   }
 
   private subscribeDriver(id: string, sub: DriverSubscribable) {
+    this.driverSubs.get(id)?.();
+    this.driverSubs.delete(id);
+    this.driverPolls.delete(id);
     const push = (v: number) => this.pushControl({ kind: 'driver', id, value: v });
     push(sub.get());
     if (sub.on) {
       const off = sub.on('change', push);
-      if (typeof off === 'function') this.driverSubs.push(off);
+      if (typeof off === 'function') this.driverSubs.set(id, off);
     } else if (sub.subscribe) {
       const result = sub.subscribe(push);
-      if (typeof result === 'function') this.driverSubs.push(result);
-      else if (result && typeof result.unsubscribe === 'function') this.driverSubs.push(() => result.unsubscribe());
+      if (typeof result === 'function') this.driverSubs.set(id, result);
+      else if (result && typeof result.unsubscribe === 'function') this.driverSubs.set(id, () => result.unsubscribe());
     } else {
       this.driverPolls.set(id, () => sub.get());
     }
@@ -785,7 +827,17 @@ class PlayerImpl {
     this.io?.disconnect();
     this.themeMo?.disconnect();
     this.colorSchemeMq?.removeEventListener?.('change', this.onThemeChange);
-    for (const off of this.driverSubs) off();
+    if (this.opts.signal && this.onExternalAbort) {
+      this.opts.signal.removeEventListener('abort', this.onExternalAbort);
+      this.onExternalAbort = null;
+    }
+    for (const off of this.driverSubs.values()) off();
+    this.driverSubs.clear();
+    this.driverPolls.clear();
+    for (const url of this.assetObjectUrls.values()) {
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }
+    this.assetObjectUrls.clear();
     this.pointerCleanup?.();
     this.pointerCleanup = null;
     this.behaviorRunner?.dispose();

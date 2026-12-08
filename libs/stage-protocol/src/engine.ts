@@ -38,6 +38,15 @@ export type NodeRect = {
   zOrder?: number;
 };
 
+/** Measured pixel bounds for a rendered imported/nested component instance on the stage. */
+export type InstanceRect = {
+  nodeId: string;
+  sourceId: string;
+  componentName?: string;
+  instancePath: string;
+  bounds: Box;
+};
+
 export type RenderedNode = {
   id: string;
   sourceId: string;
@@ -324,6 +333,8 @@ export type EngineCapabilities = {
   };
   /** Thumbnail & hover-preview render policy for bounded Component Library rendering. */
   previewPolicy?: ComponentPreviewPolicy;
+  /** Optional backing override/plumbing element tags hidden from the Layers tree when virtual sub-layers are present. */
+  hiddenLayerTags?: readonly string[];
   supportsNodeRects: boolean;
   supportsComputedProps: boolean;
   supportsVariants: boolean;
@@ -453,6 +464,16 @@ export type EngineCompileOutput = {
 
 // ── Pluggable Render Engine Registry ────────────────────────────────────────
 
+export type EngineAiFixError = {
+  moduleName: string;
+  phase: string;
+  message: string;
+  file?: string;
+  line?: number;
+  column?: number;
+  stack?: string;
+};
+
 export type RenderEngineHostContext = {
   /** Shared registry so host engines (like `html`) can mount child target engines (`dotwork/skin`, etc.). */
   registry: RenderEngineRegistry;
@@ -460,6 +481,11 @@ export type RenderEngineHostContext = {
   signals?: SignalBus;
   /** Optional initial payload (target-specific IR: HtmlCssOutput, Skin, BookDocument, or custom JSON). */
   initialPayload?: unknown;
+  /**
+   * Optional host callback invoked when the user clicks "Fix with AI" on a guarded engine fault
+   * overlay (wired centrally by Studio so both initial loads and HMR reloads get 1-click AI recovery).
+   */
+  onRequestAiFix?: (error: EngineAiFixError) => void;
   /** Optional mount metadata when created as a nested cross-target child inside another engine. */
   mount?: {
     /** Per-instance virtual ID (`MountedTarget.virtId`) unique across duplicate mounts. */
@@ -557,24 +583,34 @@ export type SelectionManipulatorContext = {
   pcTree?: PcLayerTree | null;
 };
 
+export type SelectionGesturePhase = 'start' | 'move' | 'end' | 'cancel';
+
 export type SelectionTransformGesture =
   | {
       kind: 'move';
       dxScreen: number;
       dyScreen: number;
-      phase: 'start' | 'move' | 'end';
+      phase: SelectionGesturePhase;
       startBox: Box;
       coalesceKey: string;
     }
   | {
       kind: 'resizeBox';
       nextBox: Box;
-      phase: 'start' | 'move' | 'end';
+      phase: SelectionGesturePhase;
     }
   | {
       kind: 'scale';
       scaleRatio: number;
-      phase: 'start' | 'move' | 'end';
+      phase: SelectionGesturePhase;
+      startBox: Box;
+      coalesceKey: string;
+    }
+  | {
+      kind: 'rotate';
+      /** Cumulative clockwise angle delta in degrees since gesture start. */
+      deltaDeg: number;
+      phase: SelectionGesturePhase;
       startBox: Box;
       coalesceKey: string;
     }
@@ -618,6 +654,9 @@ export interface EngineSelectionManipulator {
     canMove: boolean;
     canResizeBox: boolean;
     canScale: boolean;
+    canRotate?: boolean;
+    /** Optional current rotation angle (degrees) for rendering an oriented selection box (OBB). */
+    rotationDeg?: number;
   };
   planTransform: (
     gesture: SelectionTransformGesture,
@@ -647,6 +686,8 @@ export interface RenderEnginePlugin {
   readonly pcStyleSchema?: EnginePcStyleSchema;
   /** Optional engine-owned direct canvas manipulation & frame header provider. */
   readonly selectionManipulator?: EngineSelectionManipulator;
+  /** Optional starter `.pc` template builder invoked when Studio creates a new page for this target. */
+  readonly buildStarterPage?: (componentName: string) => string;
   /** Declarative canvas toolbar tools contributed by this engine (rendered agnostically by Studio). */
   readonly canvasTools?: readonly CanvasToolSpec[];
   /**

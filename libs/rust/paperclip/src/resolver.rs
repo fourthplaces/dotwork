@@ -527,6 +527,12 @@ impl PackageFileLoader {
         let raw_resolved = resolve_relative_path(from_file, trimmed);
         let target_path = resolve_local_pc_file(Path::new(&raw_resolved))
             .unwrap_or_else(|| PathBuf::from(&raw_resolved));
+        if self.allowed_roots.is_some() {
+            let check_canon = canonicalize_or_normalize(&target_path);
+            if !self.is_path_allowed(&check_canon) {
+                return None;
+            }
+        }
         let owning_pkg = if target_path.exists() {
             self.owning_package_for_path(&target_path)
         } else {
@@ -613,6 +619,14 @@ impl PackageFileLoader {
 
 impl FileLoader for PackageFileLoader {
     fn load_source(&self, canonical_path: &str) -> Result<String, String> {
+        if self.allowed_roots.is_some() {
+            let canon = canonicalize_or_normalize(Path::new(canonical_path));
+            if !self.is_path_allowed(&canon) {
+                return Err(format!(
+                    "import path `{canonical_path}` is outside allowed workspace roots"
+                ));
+            }
+        }
         fs::read_to_string(canonical_path)
             .map_err(|e| format!("failed to read `{canonical_path}`: {e}"))
     }
@@ -631,6 +645,17 @@ impl FileLoader for PackageFileLoader {
     ) -> Result<String, String> {
         if let Some(target) = self.resolve_import_full(from_file, import_path) {
             return Ok(target.canonical_path);
+        }
+        if self.allowed_roots.is_some() && split_package_specifier(import_path).is_none() {
+            let raw_resolved = resolve_relative_path(from_file, import_path.trim());
+            let target_path = resolve_local_pc_file(Path::new(&raw_resolved))
+                .unwrap_or_else(|| PathBuf::from(&raw_resolved));
+            let check_canon = canonicalize_or_normalize(&target_path);
+            if !self.is_path_allowed(&check_canon) {
+                return Err(format!(
+                    "import `{import_path}` resolves outside allowed workspace roots"
+                ));
+            }
         }
         if let Some((pkg_name, subpath)) = split_package_specifier(import_path) {
             if let Some(pkg) = self.resolve_package(from_file, &pkg_name) {

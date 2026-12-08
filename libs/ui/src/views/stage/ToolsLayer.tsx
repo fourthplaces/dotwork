@@ -15,6 +15,7 @@ import type {
   NodeRef,
   OverlayPrimitive,
   Point,
+  SelectionGesturePhase,
   Size,
   StageInteractionHost,
   Transform,
@@ -24,7 +25,11 @@ function toSurfacePoint(pt: Point, transform: Transform): Point {
   const z = transform.z || 1;
   return { x: (pt.x - transform.x) / z, y: (pt.y - transform.y) / z };
 }
-import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
+import {
+  Selectable,
+  type SelectableAccentColor,
+  type SelectableSnapGuides,
+} from './Selectable.tsx';
 import { OverlayRenderer } from './OverlayRenderer.tsx';
 import { DoodleLayer, type StageDoodleStroke } from './DoodleLayer.tsx';
 import { PinOverlayLayer, type StageDraftPin, type StagePinItem } from './PinOverlayLayer.tsx';
@@ -43,8 +48,10 @@ export type ToolsLayerProps = {
   stageSize: Size;
   transform: Transform;
   placingComment: boolean;
-  selected: { id: string; label: string; box: Box } | null;
+  selected: { id: string; label: string; box: Box; rotationDeg?: number } | null;
   highlighted: { id: string; label: string; box: Box } | null;
+  /** Optional sibling boxes in world coordinates for magnetic edge & center smart-guide snapping. */
+  snapTargets?: readonly Box[];
   /** Engine-owned target-agnostic interaction host (`hitTest`, `measure`, `observeSelection`, `resolveDropTargets`). */
   interaction?: StageInteractionHost | null;
   /** Currently selected scoped NodeRef for drill-in, Option-hover measurements, and 60fps `observeSelection`. */
@@ -92,18 +99,24 @@ export type ToolsLayerProps = {
   onMoveSelected?: (
     dxScreen: number,
     dyScreen: number,
-    phase: 'start' | 'move' | 'end',
+    phase: SelectionGesturePhase,
     coalesceKey: string,
   ) => void;
   onResizeSelected?: (
     scaleRatio: number,
-    phase: 'start' | 'move' | 'end',
+    phase: SelectionGesturePhase,
     coalesceKey: string,
   ) => void;
   /** Exact 8-point independent box resize (corners + edges) for artboards & layout elements. */
   onResizeSelectedBox?: (
     nextBox: Box,
-    phase: 'start' | 'move' | 'end',
+    phase: SelectionGesturePhase,
+    coalesceKey: string,
+  ) => void;
+  /** Outer-corner rotation gesture for rotatable elements / virtual sub-layers. */
+  onRotateSelected?: (
+    deltaDeg: number,
+    phase: SelectionGesturePhase,
     coalesceKey: string,
   ) => void;
   onNudgeSelected?: (dxNorm: number, dyNorm: number) => void;
@@ -139,6 +152,9 @@ export type ToolsLayerProps = {
   activeCanvasToolId?: string;
   /** CSS cursor for the active non-select canvas tool. */
   activeCanvasToolCursor?: string;
+  /** Engine-declared canvas tools whose single-key shortcuts switch the active tool. */
+  canvasToolShortcuts?: ReadonlyArray<{ id: string; shortcut?: string }>;
+  onSelectCanvasTool?: (toolId: string) => void;
   /** Stage-space bounding box of the active drilled-in scope (or full stage when at root). */
   activeScopeBox?: Box | null;
   /** Optional declarative canvas tool statechart mode (T4) gating hover & gesture exclusivity. */
@@ -192,6 +208,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const [measureOverlays, setMeasureOverlays] = useState<OverlayPrimitive[]>([]);
   const [observedOverlays, setObservedOverlays] = useState<OverlayPrimitive[]>([]);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [snapGuides, setSnapGuides] = useState<SelectableSnapGuides | null>(null);
   const [altHeld, setAltHeld] = useState(false);
   const [draggingFrame, setDraggingFrame] = useState<{
     id: string;
@@ -661,9 +678,64 @@ export function ToolsLayer(props: ToolsLayerProps) {
     }
   };
 
+  const abortDoodleStroke = (ev?: ReactPointerEvent<HTMLDivElement>) => {
+    if (!doodleDrawingRef.current) return;
+    if (ev && ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+      try {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+    }
+    doodleDrawingRef.current = false;
+    doodlePtsRef.current = [];
+    doodleTimesRef.current = [];
+    doodleWidthRef.current = 3;
+    setLocalDoodlePts(null);
+    props.onDoodleLiveStroke?.(null);
+  };
+
+  useEffect(() => {
+    if (!isDoodleActive && doodleDrawingRef.current) {
+      abortDoodleStroke();
+    }
+  }, [isDoodleActive]);
+
+  useEffect(() => {
+    const tools = props.canvasToolShortcuts;
+    if (!tools || tools.length <= 1 || !props.onSelectCanvasTool) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toUpperCase();
+      const matched = tools.find((t) => t.shortcut?.toUpperCase() === key);
+      if (matched) {
+        props.onSelectCanvasTool?.(matched.id);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [props.canvasToolShortcuts, props.onSelectCanvasTool]);
+
   const handleDoodlePointerUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (!doodleDrawingRef.current) return;
     ev.stopPropagation();
+    if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+      try {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+    }
     doodleDrawingRef.current = false;
     const pts = doodlePtsRef.current;
     const times = doodleTimesRef.current;
@@ -677,6 +749,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     doodleWidthRef.current = 3;
     setLocalDoodlePts(null);
     props.onDoodleLiveStroke?.(null);
+    if (!isDoodleActive) return;
     if (pts.length >= 2) {
       // Keep every freehand pen stroke 100% faithful to what the user actually drew —
       // never rewrite shapes into synthetic arrows or override the chosen ink color.
@@ -689,6 +762,12 @@ export function ToolsLayer(props: ToolsLayerProps) {
         durationMs: durationMs > 0 ? durationMs : undefined,
       });
     }
+  };
+
+  const handleDoodlePointerCancel = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    if (!doodleDrawingRef.current) return;
+    ev.stopPropagation();
+    abortDoodleStroke(ev);
   };
 
   const allDoodleStrokes: StageDoodleStroke[] = [
@@ -729,6 +808,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
       onPointerDown={isDoodleActive ? handleDoodlePointerDown : handleToolPointerDown}
       onPointerMove={isDoodleActive ? handleDoodlePointerMove : handleToolPointerMove}
       onPointerUp={isDoodleActive ? handleDoodlePointerUp : handleToolPointerUp}
+      onPointerCancel={isDoodleActive ? handleDoodlePointerCancel : undefined}
+      onLostPointerCapture={isDoodleActive ? handleDoodlePointerCancel : undefined}
       onMouseMove={isDoodleActive || isActiveDrawTool ? undefined : handlePointerMove}
       onMouseLeave={isDoodleActive || isActiveDrawTool ? undefined : handlePointerLeave}
       onClick={isDoodleActive || isActiveDrawTool ? (e) => e.stopPropagation() : handleClick}
@@ -1060,19 +1141,48 @@ export function ToolsLayer(props: ToolsLayerProps) {
         );
       })}
 
+      {snapGuides && typeof snapGuides.x === 'number' ? (
+        <div
+          className="dw-snap-guide dw-snap-guide--x"
+          data-testid="snap-guide-x"
+          style={{ left: `${snapGuides.x * props.transform.z + props.transform.x}px` }}
+        />
+      ) : null}
+      {snapGuides && typeof snapGuides.y === 'number' ? (
+        <div
+          className="dw-snap-guide dw-snap-guide--y"
+          data-testid="snap-guide-y"
+          style={{ top: `${snapGuides.y * props.transform.z + props.transform.y}px` }}
+        />
+      ) : null}
+
       {props.selected && observedOverlays.length === 0 ? (
         <Selectable
           label={props.selected.label}
           box={props.selected.box}
+          rotationDeg={props.selected.rotationDeg}
+          snapBounds={
+            props.stageSize.width > 0 && props.stageSize.height > 0
+              ? { x: 0, y: 0, width: props.stageSize.width, height: props.stageSize.height }
+              : null
+          }
+          snapTargets={props.snapTargets}
+          onSnapGuidesChange={setSnapGuides}
           transform={props.transform}
           variant="selected"
           interactive={
             !props.placingComment &&
-            Boolean(props.onMoveSelected || props.onResizeSelected || props.onResizeSelectedBox)
+            Boolean(
+              props.onMoveSelected ||
+                props.onResizeSelected ||
+                props.onResizeSelectedBox ||
+                props.onRotateSelected,
+            )
           }
           onDragMove={props.onMoveSelected}
           onResize={props.onResizeSelected}
           onResizeBox={props.onResizeSelectedBox}
+          onRotate={props.onRotateSelected}
           onNudge={props.onNudgeSelected}
         />
       ) : null}

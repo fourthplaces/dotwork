@@ -11,10 +11,10 @@
       "description": "Deep-space arena configuration and nebula palette.",
       "allowedArgs": ["bgTop", "bgBottom", "starCount", "difficulty"],
       "args": [
-        { "name": "bgTop", "type": "color", "default": "#050714", "doc": "Space Top" },
-        { "name": "bgBottom", "type": "color", "default": "#121b3d", "doc": "Nebula Glow" },
-        { "name": "starCount", "type": "number", "default": 95, "min": 20, "max": 200, "step": 5, "doc": "Stars" },
-        { "name": "difficulty", "type": "number", "default": 1.0, "min": 0.5, "max": 2.5, "step": 0.1, "doc": "Difficulty" }
+        { "name": "bgTop", "label": "Space Top", "group": "Backdrop", "type": "color", "default": "#050714", "doc": "Space Top" },
+        { "name": "bgBottom", "label": "Nebula Glow", "group": "Backdrop", "type": "color", "default": "#121b3d", "doc": "Nebula Glow" },
+        { "name": "starCount", "label": "Star Density", "group": "Gameplay", "type": "number", "default": 95, "min": 20, "max": 200, "step": 5, "doc": "Stars" },
+        { "name": "difficulty", "label": "Difficulty", "group": "Gameplay", "type": "number", "default": 1.0, "min": 0.5, "max": 2.5, "step": 0.1, "sweetRange": [0.8, 1.5], "unit": "×", "doc": "Difficulty" }
       ],
       "strictArgs": false
     },
@@ -23,11 +23,11 @@
       "description": "Player starfighter spawn & tuning.",
       "allowedArgs": ["x", "y", "speed", "fireRate", "hullColor"],
       "args": [
-        { "name": "x", "type": "number", "default": 380, "min": 40, "max": 900, "step": 4, "doc": "Spawn X" },
-        { "name": "y", "type": "number", "default": 365, "min": 40, "max": 520, "step": 4, "doc": "Spawn Y" },
-        { "name": "speed", "type": "number", "default": 320, "min": 140, "max": 520, "step": 10, "doc": "Thrust Speed" },
-        { "name": "fireRate", "type": "number", "default": 8.0, "min": 2, "max": 16, "step": 0.5, "doc": "Fire Rate" },
-        { "name": "hullColor", "type": "color", "default": "#52ffd8", "doc": "Hull Accent" }
+        { "name": "x", "label": "X", "prefix": "X", "group": "Spawn", "rowGroup": "pos", "display": "box", "type": "number", "default": 380, "min": 40, "max": 900, "step": 4, "doc": "Spawn X" },
+        { "name": "y", "label": "Y", "prefix": "Y", "group": "Spawn", "rowGroup": "pos", "display": "box", "type": "number", "default": 365, "min": 40, "max": 520, "step": 4, "doc": "Spawn Y" },
+        { "name": "speed", "label": "Thrust", "group": "Handling", "type": "number", "default": 320, "min": 140, "max": 520, "step": 10, "sweetRange": [260, 380], "doc": "Thrust Speed" },
+        { "name": "fireRate", "label": "Fire Rate", "group": "Handling", "type": "number", "default": 8.0, "min": 2, "max": 16, "step": 0.5, "unit": "/s", "doc": "Fire Rate" },
+        { "name": "hullColor", "label": "Hull Accent", "group": "Style", "type": "color", "default": "#52ffd8", "doc": "Hull Accent" }
       ],
       "strictArgs": false
     },
@@ -36,9 +36,9 @@
       "description": "Drifting faceted space rock that splits when blasted.",
       "allowedArgs": ["x", "y", "radius"],
       "args": [
-        { "name": "x", "type": "number", "default": 180, "min": 0, "max": 900, "step": 4, "doc": "X" },
-        { "name": "y", "type": "number", "default": 120, "min": 0, "max": 500, "step": 4, "doc": "Y" },
-        { "name": "radius", "type": "number", "default": 28, "min": 12, "max": 54, "step": 2, "doc": "Radius" }
+        { "name": "x", "label": "X", "prefix": "X", "group": "Placement", "rowGroup": "pos", "display": "box", "type": "number", "default": 180, "min": 0, "max": 900, "step": 4, "doc": "X" },
+        { "name": "y", "label": "Y", "prefix": "Y", "group": "Placement", "rowGroup": "pos", "display": "box", "type": "number", "default": 120, "min": 0, "max": 500, "step": 4, "doc": "Y" },
+        { "name": "radius", "label": "Radius", "group": "Placement", "type": "number", "default": 28, "min": 12, "max": 54, "step": 2, "unit": "px", "doc": "Radius" }
       ],
       "strictArgs": false
     },
@@ -47,9 +47,9 @@
       "description": "Hostile interceptor drone firing plasma bolts.",
       "allowedArgs": ["x", "y", "tier"],
       "args": [
-        { "name": "x", "type": "number", "default": 420, "min": 0, "max": 900, "step": 4, "doc": "X" },
-        { "name": "y", "type": "number", "default": 120, "min": 0, "max": 480, "step": 4, "doc": "Y" },
-        { "name": "tier", "type": "enum", "options": ["scout", "striker", "boss"], "default": "scout", "doc": "Class" }
+        { "name": "tier", "label": "Class", "group": "Behavior", "display": "segmented", "type": "enum", "options": ["scout", "striker", "boss"], "default": "scout", "doc": "Class" },
+        { "name": "x", "label": "X", "prefix": "X", "group": "Placement", "rowGroup": "pos", "display": "box", "type": "number", "default": 420, "min": 0, "max": 900, "step": 4, "doc": "X" },
+        { "name": "y", "label": "Y", "prefix": "Y", "group": "Placement", "rowGroup": "pos", "display": "box", "type": "number", "default": 120, "min": 0, "max": 480, "step": 4, "doc": "Y" }
       ],
       "strictArgs": false
     },
@@ -58,9 +58,9 @@
       "description": "Collectible orbital power-up beacon.",
       "allowedArgs": ["x", "y", "kind"],
       "args": [
-        { "name": "x", "type": "number", "default": 520, "min": 0, "max": 900, "step": 4, "doc": "X" },
-        { "name": "y", "type": "number", "default": 240, "min": 0, "max": 480, "step": 4, "doc": "Y" },
-        { "name": "kind", "type": "enum", "options": ["triple", "shield", "nova"], "default": "triple", "doc": "Power-Up" }
+        { "name": "kind", "label": "Power-Up", "group": "Behavior", "display": "segmented", "type": "enum", "options": ["triple", "shield", "nova"], "default": "triple", "doc": "Power-Up" },
+        { "name": "x", "label": "X", "prefix": "X", "group": "Placement", "rowGroup": "pos", "display": "box", "type": "number", "default": 520, "min": 0, "max": 900, "step": 4, "doc": "X" },
+        { "name": "y", "label": "Y", "prefix": "Y", "group": "Placement", "rowGroup": "pos", "display": "box", "type": "number", "default": 240, "min": 0, "max": 480, "step": 4, "doc": "Y" }
       ],
       "strictArgs": false
     }

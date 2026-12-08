@@ -1304,3 +1304,75 @@ public component Card {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn t42_html_preview_tsx_and_live_css_neutralize_xss_and_exfiltration() {
+    let pc = r#"target html
+
+public component Hardened {
+    render div {
+        style {
+            content: "</STYLE><script>alert(1)</script>"
+            background-image: url("https://evil.example/leak.png")
+        }
+        script {
+            text "alert('xss')"
+        }
+        a(href: "javascript:alert(1)", onclick: "alert(2)") {
+            text "Literal {braces} & <tag>"
+        }
+        iframe(src: "https://evil.example", srcdoc: "<script>alert(3)</script>") {}
+    }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("hardened.pc", pc);
+    let graph = PcGraph::load("hardened.pc", &loader).expect("load hardened");
+    let out = lower_html_css(&graph).expect("lower html");
+
+    // 1. HTML preview must block <script>/<iframe>, strip onclick/srcdoc/javascript: href,
+    //    and break any case-insensitive </style> inside <style>
+    let html = paperclip_html::emit_html_preview(&out, "Hardened");
+    let body = html.split("<body>").nth(1).expect("<body> present");
+    assert!(!body.contains("<script"), "must not emit <script> in body:\n{body}");
+    assert!(!body.contains("<iframe"), "must not emit <iframe> in body:\n{body}");
+    assert!(!body.contains("onclick="), "must strip onclick attribute:\n{body}");
+    assert!(!body.contains("srcdoc="), "must strip srcdoc attribute:\n{body}");
+    assert!(!body.contains("javascript:"), "must strip javascript: URL:\n{body}");
+    assert!(
+        !html.to_ascii_lowercase().contains("</style><script>"),
+        "must escape </style inside <style>:\n{html}"
+    );
+    assert!(
+        html.contains(r#"<\/style>"#),
+        "expected escaped </style> token in <style>:\n{html}"
+    );
+
+    // 2. React TSX codegen must escape `{` and `}` in static JSX text so arbitrary JS cannot execute
+    let tsx = emit_react_tsx(&out, "./hardened.pc.css");
+    assert!(
+        tsx.contains("Literal &#123;braces&#125; &amp; &lt;tag&gt;"),
+        "expected escaped JSX braces:\n{tsx}"
+    );
+
+    // 3. Live CSS sanitizer must neutralize backslash escapes, CSS comments inside url(),
+    //    and mixed-case / whitespace image-set() while preserving safe data:image/png URIs
+    let sanitized = paperclip_html::sanitize_live_css(
+        r#"
+        .a { background: \75 rl("https://evil.example/a.png"); }
+        .b { background: image-set("https://evil.example/b.png" 1x); }
+        .c { background: -webkit-image-set(Url( "https://evil.example/c.png" ) 1x); }
+        .d { background: url(/*comment*/"https://evil.example/d.png"); }
+        .e { background: image-set("data:image/png;base64,AAAA" 1x); }
+        .f { background: url("data:image/png;base64,BBBB"); }
+        "#,
+    );
+    assert!(!sanitized.contains("evil.example"), "must neutralize external URLs:\n{sanitized}");
+    assert!(
+        sanitized.contains("data:image/png;base64,AAAA"),
+        "must preserve safe data:image/png inside image-set:\n{sanitized}"
+    );
+    assert!(
+        sanitized.contains("data:image/png;base64,BBBB"),
+        "must preserve safe data:image/png URLs:\n{sanitized}"
+    );
+}

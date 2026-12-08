@@ -94,6 +94,7 @@
     {
       "tag": "Layer",
       "description": "Non-destructive transform, visibility, timing, and paint override for a layer inside a loaded Lottie file.",
+      "hiddenInLayers": true,
       "allowedArgs": ["match", "x", "y", "scale", "rotation", "opacity", "visible", "replace", "fill", "stroke", "strokeWidth", "timeOffset"],
       "args": [
         { "name": "match", "group": "Target", "type": "string", "default": "", "placeholder": "Layer name or index", "doc": "Exact or wildcard layer name (or 0-based index like \"0\")" },

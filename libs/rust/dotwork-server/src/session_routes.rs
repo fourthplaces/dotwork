@@ -305,30 +305,118 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/studio", get(studio_redirect))
         .route("/studio/", get(studio_index))
         .route("/studio/{*path}", get(studio_asset))
-        .with_state(store)
-        .layer(axum::middleware::from_fn(surface_host_isolation_middleware))
+        .with_state(store.clone())
+        .layer(axum::middleware::from_fn(move |req, next| {
+            let st = store.clone();
+            surface_host_isolation_middleware(req, next, st)
+        }))
 }
 
 fn extract_host_name(raw: &str) -> String {
     let trimmed = raw.trim();
-    let without_scheme = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed);
-    without_scheme
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
+    if trimmed.contains("://") {
+        crate::config::parse_origin_host(trimmed).unwrap_or_default()
+    } else {
+        crate::config::parse_authority_host(trimmed).unwrap_or_default()
+    }
 }
 
 pub fn is_surface_subdomain_host(host_or_origin: &str) -> bool {
     let host = extract_host_name(host_or_origin);
     host.starts_with("dw-surface-") && host.ends_with(".localhost")
+}
+
+/// Routes intentionally readable without a Dotwork bearer token when `DOTWORK_AUTH_TOKEN` is set.
+pub fn is_public_unauthenticated_route(method: &Method, path: &str) -> bool {
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        return false;
+    }
+    path == "/api/dotwork/health"
+        || path == "/api/dotwork/surface-runtime.js"
+        || path.starts_with("/api/dotwork/avatars/")
+        || path == "/studio"
+        || path == "/studio/"
+        || path.starts_with("/studio/")
+}
+
+fn percent_decode_query_value(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Extract optional `?token=...` query parameter (percent-decoded, used by WS/SSE/iframe requests).
+pub fn extract_query_token(query: Option<&str>) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "token" {
+                let decoded = percent_decode_query_value(v);
+                let trimmed = decoded.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Shared cross-site check: only allow `Sec-Fetch-Site: cross-site` for read-only iframe
+/// navigations to isolated `dw-surface-*.localhost` hosts (and never from a disallowed `Referer`).
+pub(crate) fn is_allowed_cross_site_surface_iframe(
+    method: &Method,
+    path: &str,
+    host: Option<&str>,
+    headers: &HeaderMap,
+    admit_referer: impl FnOnce(&str) -> bool,
+) -> bool {
+    *method == Method::GET
+        && host.is_some_and(is_surface_subdomain_host)
+        && is_read_only_surface_route(method, path)
+        && headers
+            .get(header::HeaderName::from_static("sec-fetch-dest"))
+            .and_then(|v| v.to_str().ok())
+            == Some("iframe")
+        && headers
+            .get(header::HeaderName::from_static("sec-fetch-mode"))
+            .and_then(|v| v.to_str().ok())
+            == Some("navigate")
+        && headers
+            .get(header::REFERER)
+            .and_then(|v| v.to_str().ok())
+            .is_none_or(admit_referer)
+}
+
+/// Shared centralized bearer check invoked by both `routes::guard` and `standalone_security_middleware`.
+pub(crate) fn enforce_request_bearer(
+    sec: &crate::channel::ChannelSecurityConfig,
+    method: &Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+) -> Result<(), String> {
+    if is_public_unauthenticated_route(method, uri.path()) {
+        return Ok(());
+    }
+    let auth_hdr = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let q_tok = extract_query_token(uri.query());
+    sec.verify_bearer(auth_hdr, q_tok.as_deref())
 }
 
 pub fn is_read_only_surface_route(method: &Method, path: &str) -> bool {
@@ -416,26 +504,29 @@ async fn standalone_security_middleware(
         .headers()
         .get(header::HeaderName::from_static("sec-fetch-site"))
         .and_then(|v| v.to_str().ok());
-    if sec_fetch_site == Some("cross-site") {
-        let is_surface_iframe_nav = *request.method() == Method::GET
-            && host_hdr.is_some_and(is_surface_subdomain_host)
-            && is_read_only_surface_route(request.method(), request.uri().path())
-            && request
-                .headers()
-                .get(header::HeaderName::from_static("sec-fetch-dest"))
-                .and_then(|v| v.to_str().ok())
-                == Some("iframe")
-            && request
-                .headers()
-                .get(header::HeaderName::from_static("sec-fetch-mode"))
-                .and_then(|v| v.to_str().ok())
-                == Some("navigate");
-        if !is_surface_iframe_nav {
-            return err_json(
-                StatusCode::FORBIDDEN,
-                "This server refuses cross-site requests.",
-            );
-        }
+    if sec_fetch_site == Some("cross-site")
+        && !is_allowed_cross_site_surface_iframe(
+            request.method(),
+            request.uri().path(),
+            host_hdr,
+            request.headers(),
+            |r| {
+                is_loopback_origin(r)
+                    || sec.allowed_origins.iter().any(|a| r.starts_with(a.as_str()))
+                    || extra_origins
+                        .iter()
+                        .any(|a| a == "*" || r.starts_with(a.as_str()))
+            },
+        )
+    {
+        return err_json(
+            StatusCode::FORBIDDEN,
+            "This server refuses cross-site requests.",
+        );
+    }
+    if let Err(err) = enforce_request_bearer(&sec, request.method(), request.uri(), request.headers())
+    {
+        return err_json(StatusCode::UNAUTHORIZED, err);
     }
     next.run(request).await
 }
@@ -443,13 +534,14 @@ async fn standalone_security_middleware(
 async fn surface_host_isolation_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
+    store: Arc<SessionStore>,
 ) -> Response {
-    let host_is_surface = request
+    let host_header = request
         .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .map(is_surface_subdomain_host)
-        .unwrap_or(false);
+        .map(str::trim);
+    let host_is_surface = host_header.map(is_surface_subdomain_host).unwrap_or(false);
     let origin_header = request
         .headers()
         .get(header::ORIGIN)
@@ -474,8 +566,27 @@ async fn surface_host_isolation_middleware(
                 "Isolated surface origins may only access read-only surface, ESM, asset, and event routes.",
             );
         }
-        // Prevent an isolated surface iframe for session A from reading another open session B.
+        // Server-bound `dw-surface-<token>.localhost` -> `session_id` isolation (immune to
+        // `Referrer-Policy: no-referrer` stripping the `Referer` header).
+        let surface_host = if origin_is_surface {
+            origin_header.map(extract_host_name).unwrap_or_default()
+        } else {
+            host_header.map(extract_host_name).unwrap_or_default()
+        };
         if let Some(target_sid) = extract_session_id_from_path(request.uri().path()) {
+            let is_surface_doc = request
+                .uri()
+                .path()
+                .strip_prefix(&format!("/api/dotwork/sessions/{target_sid}/"))
+                .is_some_and(|tail| tail.starts_with("surface/"));
+            if is_surface_doc {
+                if let Err(msg) = store.bind_surface_host(&surface_host, target_sid) {
+                    return err_json(StatusCode::FORBIDDEN, msg);
+                }
+            } else if let Err(msg) = store.check_surface_host_session(&surface_host, target_sid) {
+                return err_json(StatusCode::FORBIDDEN, msg);
+            }
+            // Defense-in-depth Referer check when present.
             if let Some(referer) = request
                 .headers()
                 .get(header::REFERER)
@@ -530,20 +641,9 @@ async fn cors_middleware(
 }
 
 pub fn is_loopback_origin(origin: &str) -> bool {
-    let Some((scheme, rest)) = origin.trim().split_once("://") else {
+    let Ok(host) = crate::config::parse_origin_host(origin) else {
         return false;
     };
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "tauri") {
-        return false;
-    }
-    let authority = rest.split('/').next().unwrap_or_default();
-    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
-        after_bracket.split(']').next().unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or_default()
-    }
-    .trim_end_matches('.')
-    .to_ascii_lowercase();
     host == "localhost"
         || host == "127.0.0.1"
         || host == "::1"
@@ -1837,7 +1937,7 @@ async fn mcp_rpc(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let sid = incoming_sid.unwrap_or_else(|| {
+        let sid = incoming_sid.clone().unwrap_or_else(|| {
             let n = NEXT_MCP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
             format!("mcp-sess-{n}")
         });
@@ -1852,7 +1952,14 @@ async fn mcp_rpc(
             .and_then(|sid| store.mcp_client_name(sid))
     };
 
-    let reply = mcp::handle_rpc_with_client(store, session_client_name.as_deref(), val).await;
+    let effective_mcp_sid = issued_sid.as_deref().or(incoming_sid.as_deref());
+    let reply = mcp::handle_rpc_with_session(
+        store,
+        session_client_name.as_deref(),
+        effective_mcp_sid,
+        val,
+    )
+    .await;
     let mut resp = ok_json(reply);
     if let Some(sid) = issued_sid {
         if let Ok(hdr) = HeaderValue::from_str(&sid) {
@@ -2455,7 +2562,10 @@ struct NativePreviewQuery {
 }
 
 async fn serve_surface_stream(
-    ws: axum::extract::ws::WebSocketUpgrade,
+    ws: Result<
+        axum::extract::ws::WebSocketUpgrade,
+        axum::extract::ws::rejection::WebSocketUpgradeRejection,
+    >,
     State(store): State<Arc<SessionStore>>,
     Path((id, path)): Path<(String, String)>,
     Query(query): Query<NativePreviewQuery>,
@@ -2485,7 +2595,7 @@ async fn serve_surface_stream(
         scale,
         color_scheme,
     };
-    crate::surface_runner::handle_surface_stream_upgrade(ws, launch).await
+    crate::surface_runner::handle_surface_stream_request(ws.ok(), launch).await
 }
 
 async fn serve_native_preview(

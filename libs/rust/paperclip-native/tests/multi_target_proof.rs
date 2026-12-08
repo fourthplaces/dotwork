@@ -789,3 +789,48 @@ public component AppScreen {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn t42_native_codegen_escapes_strings_and_rejects_invalid_kotlin_package() {
+    let pc = r#"target swiftui
+
+public component InjectionCard {
+    prop label: string = "Hello\n\"world\" $evil"
+    render div {
+        text "Price: $100 \"quoted\"\nline2"
+    }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("card.pc", pc);
+    let graph = PcGraph::load("card.pc", &loader).expect("load card");
+
+    // Swift escapes quotes and newlines inside string literals (no unescaped line break)
+    let swift_out = compile_swiftui(&graph).expect("compile swiftui");
+    assert!(
+        swift_out.swift.contains(r#"Text("Price: $100 \"quoted\"\nline2")"#),
+        "expected escaped Swift string:\n{}",
+        swift_out.swift
+    );
+
+    // Kotlin/Compose escapes `$`, `"`, and `\n` so template injection (`$evil` / `$100`) cannot execute
+    let compose_out = compile_compose(&graph).expect("compile compose");
+    assert!(
+        compose_out.kotlin.contains(r#"Text(text = "Price: \$100 \"quoted\"\nline2")"#),
+        "expected escaped Kotlin string:\n{}",
+        compose_out.kotlin
+    );
+    assert!(
+        compose_out.kotlin.contains(r#"label: String = "Hello\n\"world\" \$evil""#),
+        "expected escaped Kotlin default string:\n{}",
+        compose_out.kotlin
+    );
+
+    // Invalid Kotlin package names (newline / code injection) must be rejected with Err
+    let bad_pkg = paperclip_native::compile_compose_with_options(
+        &graph,
+        &paperclip_native::ComposeOptions {
+            package: "com.example\nimport java.lang.Runtime".to_string(),
+        },
+    );
+    assert!(bad_pkg.is_err(), "expected invalid Kotlin package to fail");
+}

@@ -12,7 +12,11 @@ import {
   generateBridgeToken,
   type SurfaceRunnerDescriptor,
 } from '@dotwork/code-runtime';
-import type { RenderEnginePlugin } from '@dotwork/stage-protocol';
+import {
+  isSafeRelativeEnginePath,
+  resolveTrustedHttpBase,
+  type RenderEnginePlugin,
+} from '@dotwork/stage-protocol';
 import {
   createBrushworkProject,
   createHtmlProject,
@@ -32,7 +36,7 @@ interface ActiveSession {
 
 async function resolveInitialSession(): Promise<ActiveSession> {
   const params = new URLSearchParams(window.location.search);
-  const serverBase = (params.get('server') ?? '').replace(/\/+$/, '');
+  const serverBase = resolveTrustedHttpBase(params.get('server'), window.location.origin) ?? '';
   const requestedSession = params.get('session');
   const openPath = params.get('open');
   const requestedModule = params.get('module');
@@ -118,6 +122,7 @@ async function resolveInitialSession(): Promise<ActiveSession> {
     const enginePlugins: RenderEnginePlugin[] = [];
     for (const relPath of enginePaths) {
       if (!/(?:^|\/)engine\.(?:ts|tsx|js|mjs)$/.test(relPath)) continue;
+      if (!isSafeRelativeEnginePath(relPath)) continue;
       try {
         const plugin = await loadCustomEnginePlugin(
           `${endpoint.replace(/\/$/, '')}/engines-esm/${encodeURI(relPath)}`,

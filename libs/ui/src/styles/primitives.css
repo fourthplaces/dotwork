@@ -3,12 +3,17 @@
   --dw-panel-bg: var(--dw-panel);
   --dw-panel-strong: var(--dw-panelStrong);
   --dw-panel-hover: var(--dw-panelHover);
+  --dw-surface-hover: var(--dw-surfaceHover);
   --dw-border-strong: var(--dw-borderStrong);
   --dw-ink-dim: var(--dw-inkDim);
   --dw-ink-muted: var(--dw-muted);
   --dw-ivory-ink: var(--dw-ivoryInk);
+  --dw-component-ink: var(--dw-componentInk);
   --dw-accent-soft: var(--dw-accentSoft);
+  --dw-accent-soft-hover: var(--dw-accentSoftHover);
   --dw-accent-border: var(--dw-accentBorder);
+  --dw-accent-border-strong: var(--dw-accentBorderStrong);
+  --dw-accent-glow: var(--dw-accentGlow);
 
   --dw-font-display: 'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
   --dw-font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;

@@ -38,7 +38,7 @@ import {
   resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
-import { isDomSurfaceProject, peerAccentColor } from '../session/peerSelection.ts';
+import { isDomSurfaceProject, peerNameColor } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import { filterDoodleStrokesForDoc, type PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend, useStageTelemetry } from '../app/hooks.ts';
@@ -83,6 +83,8 @@ export function Stage(props: {
   onDragActiveChange?: (dragging: boolean) => void;
   onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
   resolveBlobUrl?: (sha256: string) => string;
+  selectedCanvasToolId?: string;
+  onSelectCanvasTool?: (toolId: string) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -133,7 +135,7 @@ export function Stage(props: {
             x: peer.focus!.cursor![0],
             y: peer.focus!.cursor![1],
           },
-          accentColor: peerAccentColor(peer.id),
+          accentColor: peerNameColor(peer.name, peer.id),
           cursorChat: peer.cursorChat ?? null,
         })),
     [collaborators],
@@ -152,7 +154,7 @@ export function Stage(props: {
         name: peer.name,
         point: { x: peer.spotlight!.x, y: peer.spotlight!.y },
         label: peer.spotlight!.label ?? null,
-        accentColor: peerAccentColor(peer.id),
+        accentColor: peerNameColor(peer.name, peer.id),
       }));
   }, [collaborators, localActivePcPath]);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
@@ -200,7 +202,9 @@ export function Stage(props: {
     y: number;
     ref: NodeRef | null;
   } | null>(null);
-  const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
+  const [localCanvasToolId, setLocalCanvasToolId] = useState<string>('select');
+  const selectedCanvasToolId = props.selectedCanvasToolId ?? localCanvasToolId;
+  const setSelectedCanvasToolId = props.onSelectCanvasTool ?? setLocalCanvasToolId;
   const [canvasToolState, setCanvasToolState] = useState(IDLE_CANVAS_TOOL_STATE);
   const dispatchCanvasTool = (event: CanvasToolEvent) =>
     setCanvasToolState((prev) => transitionCanvasToolState(prev, event));
@@ -244,7 +248,7 @@ export function Stage(props: {
   const selectionCaps =
     activeManipulator && manipulatorCtx
       ? activeManipulator.describeSelection(manipulatorCtx)
-      : { canMove: false, canResizeBox: false, canScale: false };
+      : { canMove: false, canResizeBox: false, canScale: false, canRotate: false };
 
   const commitTransformPlan = (plan: SelectionTransformPlan | null) => {
     if (!plan) return;
@@ -554,6 +558,19 @@ export function Stage(props: {
     }));
   }, [pcTree, pcInterface, entityRows, activeSceneIndex, playtest?.variants]);
 
+  const siblingSnapTargets = useMemo<Box[]>(() => {
+    if (!selected) return [];
+    const selId = selected.entity.id;
+    const out: Box[] = [];
+    for (const [id, rect] of Object.entries(stageRects)) {
+      if (id === selId) continue;
+      if (rect.width <= 4 || rect.height <= 4) continue;
+      out.push(rect);
+      if (out.length >= 60) break;
+    }
+    return out;
+  }, [selected, stageRects]);
+
   const effectiveTransform = previewMode ? { x: 0, y: 0, z: 1 } : transform;
 
   const hitTestBoardEntity = (normPoint: { x: number; y: number }): { id: string; name: string } | null => {
@@ -755,6 +772,9 @@ export function Stage(props: {
                     id: selected.entity.id,
                     label: selected.entity.name,
                     box: selected.box,
+                    ...(typeof selectionCaps.rotationDeg === 'number'
+                      ? { rotationDeg: selectionCaps.rotationDeg }
+                      : {}),
                   }
                 : null
             }
@@ -767,6 +787,7 @@ export function Stage(props: {
                   }
                 : null
             }
+            snapTargets={siblingSnapTargets}
             peerSelections={peerSelections}
             peerCursors={peerCursors}
             peerSpotlights={peerSpotlights}
@@ -790,6 +811,8 @@ export function Stage(props: {
             activeCanvasToolCursor={
               activeCanvasTools?.find((t) => t.id === resolvedCanvasToolId)?.cursor
             }
+            canvasToolShortcuts={activeCanvasTools}
+            onSelectCanvasTool={setSelectedCanvasToolId}
             activeScopeBox={(() => {
               const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
               if (activeScope?.instanceVirtId) {
@@ -874,7 +897,7 @@ export function Stage(props: {
                         manipulatorCtx,
                       ),
                     );
-                    if (phase === 'end') transformStartBoxRef.current = null;
+                    if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
                   }
                 : undefined
             }
@@ -1238,7 +1261,24 @@ export function Stage(props: {
                         manipulatorCtx,
                       ),
                     );
-                    if (phase === 'end') transformStartBoxRef.current = null;
+                    if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
+                  }
+                : undefined
+            }
+            onRotateSelected={
+              activeManipulator && manipulatorCtx && selectionCaps.canRotate
+                ? (deltaDeg, phase, coalesceKey) => {
+                    if (phase === 'start') {
+                      transformStartBoxRef.current = { ...manipulatorCtx.box };
+                    }
+                    const startBox = transformStartBoxRef.current ?? manipulatorCtx.box;
+                    commitTransformPlan(
+                      activeManipulator.planTransform(
+                        { kind: 'rotate', deltaDeg, phase, startBox, coalesceKey },
+                        manipulatorCtx,
+                      ),
+                    );
+                    if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
                   }
                 : undefined
             }
@@ -1610,6 +1650,8 @@ export function StageBottomBar(props: {
   onScrubFilmstripTime?: (timeSecs: number) => void;
   engineRegistry?: RenderEngineRegistry;
   directPromptFocusNonce?: number;
+  selectedCanvasToolId?: string;
+  onSelectCanvasTool?: (toolId: string) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -1660,23 +1702,63 @@ export function StageBottomBar(props: {
     if (ent) return ent.name;
     return null;
   }, [activeSceneIndex, entities, pcTree, runtimeLayers, selectedEntityId]);
-
   if (previewMode) return null;
 
   const activeScopeTargetId =
     (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
     project?.targetId ??
     null;
-  const activeCaps = activeScopeTargetId
-    ? props.engineRegistry?.get(activeScopeTargetId)?.capabilities ?? null
+  const activePlugin = activeScopeTargetId
+    ? props.engineRegistry?.get(activeScopeTargetId) ?? null
     : null;
+  const activeCaps = activePlugin?.capabilities ?? null;
+  const activeCanvasTools = activePlugin?.canvasTools;
+  const resolvedCanvasToolId = activeCanvasTools?.some(
+    (t) => t.id === props.selectedCanvasToolId,
+  )
+    ? props.selectedCanvasToolId
+    : activeCanvasTools?.[0]?.id;
+  const setSelectedCanvasToolId = props.onSelectCanvasTool;
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
+  const timelinePlaying = useDotwork((s) => s.stage.timelinePlaying);
+  const timelineTimeSeconds = useDotwork((s) => s.stage.timelineTimeSeconds);
+  const rawScrubTimeline =
+    activeCaps?.clockModel === 'scrubbable' &&
+    playtest?.timeline &&
+    playtest.timeline.durationSeconds > 0
+      ? playtest.timeline
+      : null;
+
+  if (previewMode) return null;
+
+  const scrubTimeline = rawScrubTimeline
+    ? {
+        ...rawScrubTimeline,
+        currentTimeSeconds: timelineTimeSeconds ?? rawScrubTimeline.currentTimeSeconds,
+      }
+    : null;
 
   return (
     <StageChrome
       renderOnly="toolbar"
       playing={playing}
+      timeline={scrubTimeline}
+      timelinePlaying={timelinePlaying}
+      onToggleTimelinePlay={
+        scrubTimeline ? () => send({ type: 'ui/timelinePlayToggled' }) : undefined
+      }
+      onSeekTimeline={
+        scrubTimeline
+          ? (timeSeconds) => send({ type: 'ui/timelineSeeked', timeSeconds })
+          : undefined
+      }
+      onSelectTimelineMarker={
+        scrubTimeline
+          ? (markerId, timeSeconds) =>
+              send({ type: 'ui/timelineSeeked', timeSeconds, cueId: markerId })
+          : undefined
+      }
       placingComment={placingComment}
       doodleActive={doodleMode === 'stroke'}
       doodleColor={doodleColor}
@@ -1708,6 +1790,9 @@ export function StageBottomBar(props: {
       }
       onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
       onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
+      canvasTools={activeCanvasTools}
+      activeCanvasToolId={resolvedCanvasToolId}
+      onSelectCanvasTool={setSelectedCanvasToolId}
       onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
       onScrubFilmstripTime={props.onScrubFilmstripTime}
       onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
@@ -1720,7 +1805,13 @@ export function StageBottomBar(props: {
       onUndo={() => send({ type: 'ui/historyUndone' })}
       onRedo={() => send({ type: 'ui/historyRedone' })}
       onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
-      directPromptTargetLabel={directPromptTargetLabel}
+      directPromptTargetLabel={
+        selectedEntityId
+          ? (entities.find((e) => e.id === selectedEntityId)?.name ??
+            runtimeLayers.find((l) => l.id === selectedEntityId)?.name ??
+            selectedEntityId)
+          : null
+      }
       directPromptBusy={designerTurn !== null}
       directPromptFocusNonce={props.directPromptFocusNonce}
       onSubmitDirectPrompt={

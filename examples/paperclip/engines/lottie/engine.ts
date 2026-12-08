@@ -32,11 +32,13 @@ import {
   clamp,
   compileSceneToLottieDocument,
   decodeBase64Bytes,
+  evalMulti,
   exportLottieJson,
   isLottieShapeTag,
   isLottieTextTag,
   LOTTIE_SHAPE_TAG_TO_KIND,
   makeLottieVirtualLayerId,
+  matchesPattern,
   num,
   packDotLottie,
   parseLottieJson,
@@ -192,7 +194,16 @@ function syncStateFromScene(scene: WebEngineScene, state: LottieEngineState): vo
 
   const key = sceneSignature(scene, state);
   if (key === state.sceneKey) return;
+  const nextPcNodesKey = JSON.stringify(scene.nodes);
+  const pcNodesChanged = state.pcNodesKey !== undefined && state.pcNodesKey !== nextPcNodesKey;
+  state.pcNodesKey = nextPcNodesKey;
   state.sceneKey = key;
+  if (pcNodesChanged) {
+    // Reconcile transient runtime visibility/color caches whenever the `.pc` AST updates
+    // (edits or Cmd+Z Undo) so declarative `<Layer>`/`<ColorSlot>` rules are never shadowed.
+    state.runtimeHiddenLayers = {};
+    state.runtimeColorOverrides = {};
+  }
   state.compiled = compileSceneToLottieDocument(
     scene,
     state.loadedPresets,
@@ -200,6 +211,14 @@ function syncStateFromScene(scene: WebEngineScene, state: LottieEngineState): vo
     state.externalCache,
     state.runtimeSrcOverride,
   );
+  if (Object.keys(state.dragBaseline).length === 0) {
+    state.runtimeLayerTransforms = {};
+  }
+}
+
+function wrapAngle180(deg: number): number {
+  const wrapped = ((((deg + 180) % 360) + 360) % 360) - 180;
+  return Math.round(wrapped * 10) / 10;
 }
 
 function makeSetArgOp(elementId: string, arg: string, value: number): PcMutationOp {
@@ -256,6 +275,58 @@ function findMatchingLayerNode(scene: WebEngineScene, layerName: string): WebEng
     if (str(node.args.match, node.name ?? '') === layerName) return node;
   }
   return null;
+}
+
+function upsertLottieLayerOverride(
+  scene: WebEngineScene,
+  layerName: string,
+  patch: Record<string, string | number | boolean>,
+  mutate: (ops: PcMutationOp[], label?: string) => void,
+  label: string,
+): void {
+  const root = scene.firstTag('Lottie');
+  if (!root) return;
+  const existing = findMatchingLayerNode(scene, layerName);
+  if (existing) {
+    const ops: PcMutationOp[] = Object.entries(patch).map(
+      ([arg, value]) =>
+        ({
+          op: 'setElementArg',
+          elementId: existing.sourceId,
+          arg,
+          value: makePcLiteralExpr(value),
+        }) as unknown as PcMutationOp,
+    );
+    mutate(ops, label);
+    return;
+  }
+  const args: Array<[string, string | number | boolean]> = [
+    ['match', layerName],
+    ...Object.entries(patch),
+  ];
+  mutate([makeInsertElementOp(root.sourceId, 'Layer', args)], label);
+}
+
+function resolveVirtualLayerEffectiveTransform(
+  state: LottieEngineState,
+  layerIndex: number,
+  layerName: string,
+): { x: number; y: number; scale: number; rotation: number } {
+  const doc = state.compiled.json;
+  const rawLayer = doc.layers[layerIndex];
+  const basePos = rawLayer
+    ? evalMulti(rawLayer.ks?.p, state.lastFrame, [doc.w * 0.5, doc.h * 0.5])
+    : [doc.w * 0.5, doc.h * 0.5];
+  const existingOv = state.compiled.layerOverrides.find((o) =>
+    matchesPattern(rawLayer?.nm ?? layerName, o.match, layerIndex),
+  );
+  const liveOv = state.runtimeLayerTransforms[layerName];
+  return {
+    x: liveOv?.x ?? existingOv?.x ?? (basePos[0] ?? doc.w * 0.5),
+    y: liveOv?.y ?? existingOv?.y ?? (basePos[1] ?? doc.h * 0.5),
+    scale: liveOv?.scale ?? existingOv?.scale ?? 1,
+    rotation: liveOv?.rotation ?? existingOv?.rotation ?? 0,
+  };
 }
 
 function findMatchingColorSlotNode(scene: WebEngineScene, match: string): WebEngineNode | null {
@@ -447,6 +518,8 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       layerBounds: {},
       runtimeColorOverrides: {},
       runtimeHiddenLayers: {},
+      runtimeLayerTransforms: {},
+      dragBaseline: {},
       runtimeProgressOverride: null,
       runtimePlayingOverride: null,
       runtimeSpeedOverride: null,
@@ -465,7 +538,10 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
 
   onSeek(timeSeconds, scene, state) {
     syncStateFromScene(scene, state);
-    state.scrubTimeSeconds = Math.max(0, timeSeconds);
+    const clamped = Math.max(0, timeSeconds);
+    state.scrubTimeSeconds = clamped;
+    const dur = Math.max(0.001, state.compiled.durationSeconds);
+    state.runtimeProgressOverride = clamp((clamped % dur) / dur, 0, 1);
   },
 
   onModeChange(_mode, scene, state) {
@@ -481,15 +557,16 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     const compiled = state.compiled;
     const doc = compiled.json;
     const pb = compiled.playback;
+    const effectiveMarker = state.runtimeMarkerOverride !== null ? state.runtimeMarkerOverride : pb.marker;
 
     let frame = doc.ip;
     if (isScrubbed) {
-      // Deterministic Studio Motion Filmstrip or explicit `seek` timestamp
+      // Deterministic Studio Motion Filmstrip or explicit `seek` timestamp (composition-absolute seconds)
       const resolved = resolveFrameForTime(doc, time, {
         speed: pb.speed,
         loopMode: pb.loopMode,
         direction: pb.direction,
-        marker: pb.marker,
+        marker: '',
       });
       frame = resolved.frame;
     } else if (mode === 'preview' && runtime) {
@@ -499,13 +576,13 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
         speed: pb.speed,
         loopMode: pb.loopMode,
         direction: pb.direction,
-        marker: pb.marker,
+        marker: effectiveMarker,
       });
       frame = resolved.frame;
     } else {
       // Design mode: deterministic frame from `progress` prop or driver (0..1)
-      const activeMarker = pb.marker
-        ? (doc.markers ?? []).find((m) => m.cm.toLowerCase() === pb.marker.toLowerCase())
+      const activeMarker = effectiveMarker
+        ? (doc.markers ?? []).find((m) => m.cm.toLowerCase() === effectiveMarker.toLowerCase())
         : undefined;
       const segStart = activeMarker ? clamp(activeMarker.tm, doc.ip, doc.op - 1) : doc.ip;
       const segEnd = activeMarker
@@ -526,6 +603,7 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       mode,
       runtimeColorOverrides: state.runtimeColorOverrides,
       runtimeHiddenLayers: state.runtimeHiddenLayers,
+      runtimeLayerTransforms: state.runtimeLayerTransforms,
       onAssetReady: invalidate,
     });
     state.layerBounds = result.boundsBySourceId;
@@ -580,13 +658,14 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
   },
 
   describeNodeTransform(node: WebEngineNode) {
+    const rotationDeg = num(node.args.rotation, 0);
     if (isLottieShapeTag(node.tag)) {
-      return { canMove: true, canResizeBox: node.tag !== 'Path', canScale: true };
+      return { canMove: true, canResizeBox: node.tag !== 'Path', canScale: true, canRotate: true, rotationDeg };
     }
     if (isLottieTextTag(node.tag) || node.tag === 'Layer') {
-      return { canMove: true, canResizeBox: false, canScale: true };
+      return { canMove: true, canResizeBox: false, canScale: true, canRotate: true, rotationDeg };
     }
-    return { canMove: false, canResizeBox: false, canScale: false };
+    return { canMove: false, canResizeBox: false, canScale: false, canRotate: false };
   },
 
   planNodeTransform(
@@ -598,7 +677,8 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
   ): SelectionTransformPlan | null {
     const isShape = isLottieShapeTag(node.tag);
     const isText = isLottieTextTag(node.tag);
-    if (!isShape && !isText && node.tag !== 'Layer') {
+    const isLayerOverride = node.tag === 'Layer';
+    if (!isShape && !isText && !isLayerOverride) {
       return null;
     }
     const doc = state.compiled.json;
@@ -609,24 +689,28 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       viewport.height,
       state.compiled.playback.fit,
     );
+    const zoom = Math.max(0.1, viewport.zoom ?? 1);
     const invSx = 1 / Math.max(0.01, t.scaleX);
     const invSy = 1 / Math.max(0.01, t.scaleY);
 
     if (gesture.kind === 'move' || gesture.kind === 'nudge') {
-      const screenDx =
+      if (gesture.kind === 'move' && gesture.phase !== 'end') {
+        return null;
+      }
+      const worldDx =
         gesture.kind === 'move'
-          ? gesture.dxScreen
+          ? gesture.dxScreen / zoom
           : typeof gesture.dxPx === 'number'
             ? gesture.dxPx
             : gesture.dxNorm * viewport.width;
-      const screenDy =
+      const worldDy =
         gesture.kind === 'move'
-          ? gesture.dyScreen
+          ? gesture.dyScreen / zoom
           : typeof gesture.dyPx === 'number'
             ? gesture.dyPx
             : gesture.dyNorm * viewport.height;
-      const dx = screenDx * invSx;
-      const dy = screenDy * invSy;
+      const dx = worldDx * invSx;
+      const dy = worldDy * invSy;
       const curX = num(node.args.x, doc.w * 0.5);
       const curY = num(node.args.y, doc.h * 0.5);
       const nextX = clamp(Math.round(curX + dx), -doc.w, doc.w * 2);
@@ -641,7 +725,21 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       };
     }
 
+    if (gesture.kind === 'rotate') {
+      if (gesture.phase !== 'end') return null;
+      const curRot = num(node.args.rotation, 0);
+      const nextRot = wrapAngle180(
+        curRot + (Number.isFinite(gesture.deltaDeg) ? gesture.deltaDeg : 0),
+      );
+      return {
+        kind: 'pcMutate',
+        label: `Rotate ${node.name ?? node.tag}`,
+        ops: [makeSetArgOp(node.sourceId, 'rotation', nextRot)],
+      };
+    }
+
     if (gesture.kind === 'resizeBox' && isShape) {
+      if (gesture.phase !== 'end') return null;
       const nextW = Math.max(12, Math.round(gesture.nextBox.width * invSx));
       const nextH = Math.max(12, Math.round(gesture.nextBox.height * invSy));
       const nextCx = Math.round((gesture.nextBox.x + gesture.nextBox.width * 0.5 - t.offsetX) * invSx);
@@ -653,7 +751,6 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
         makeSetArgOp(node.sourceId, 'y', nextCy),
       ];
       if (
-        shapeKind === 'ring' ||
         shapeKind === 'star' ||
         shapeKind === 'polygon' ||
         shapeKind === 'heart' ||
@@ -673,7 +770,16 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     }
 
     if (gesture.kind === 'scale') {
+      if (gesture.phase !== 'end') return null;
       const ratio = Number.isFinite(gesture.scaleRatio) && gesture.scaleRatio > 0 ? gesture.scaleRatio : 1;
+      if (isLayerOverride) {
+        const curScale = num(node.args.scale, 1);
+        return {
+          kind: 'pcMutate',
+          label: `Scale ${node.name ?? node.tag}`,
+          ops: [makeSetArgOp(node.sourceId, 'scale', clamp(curScale * ratio, 0.05, 4.0))],
+        };
+      }
       if (isText) {
         const curSize = num(node.args.size, 28);
         const nextSize = clamp(Math.round(curSize * ratio), 8, 256);
@@ -695,7 +801,6 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
           };
         }
         if (
-          shapeKind === 'ring' ||
           shapeKind === 'star' ||
           shapeKind === 'polygon' ||
           shapeKind === 'heart' ||
@@ -756,16 +861,26 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     for (const layer of state.compiled.layers) {
       // Skip declarative `.pc` layers (they already live in the AST tree)
       if (layer.sourceId) continue;
-      // Skip layers already promoted to a `<Layer>` override node in `.pc`
-      const mappedId = state.compiled.sourceIdByLayerIndex[layer.index];
-      const vid = makeLottieVirtualLayerId(layer.index, layer.name);
-      if (mappedId && mappedId !== vid) continue;
+      // Skip layers explicitly replaced (`replace: true`) by a declarative `.pc` shape
+      const existingOv = state.compiled.layerOverrides.find((o) =>
+        matchesPattern(layer.name, o.match, layer.index),
+      );
+      if (existingOv?.replace === true) continue;
 
-      const box = state.layerBounds[vid];
+      const vid = makeLottieVirtualLayerId(layer.index, layer.name);
+      const box = state.layerBounds[vid] ?? (existingOv ? state.layerBounds[existingOv.sourceId] : undefined);
       const hidden =
         !layer.visible ||
+        existingOv?.visible === false ||
         Boolean(state.runtimeHiddenLayers[layer.name]) ||
         Boolean(state.runtimeHiddenLayers[String(layer.index)]);
+      const eff = resolveVirtualLayerEffectiveTransform(state, layer.index, layer.name);
+      const liveTx = state.runtimeLayerTransforms[layer.name];
+      const hasOverrides = Boolean(
+        existingOv ||
+          (liveTx && Object.keys(liveTx).length > 0) ||
+          state.runtimeHiddenLayers[layer.name] === true,
+      );
 
       out.push({
         id: vid,
@@ -777,6 +892,13 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
         hidden,
         toggleable: true,
         virtual: true,
+        modified: hasOverrides,
+        rotationDeg: eff.rotation,
+        transformCaps: {
+          canMove: true,
+          canScale: true,
+          canRotate: true,
+        },
         ...(box
           ? {
               normRect: {
@@ -809,11 +931,15 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
   ) {
     const parsed = parseLottieVirtualLayerId(layerId);
     if (!parsed) return;
+    const summary = state.compiled.layers[parsed.index];
     const currentlyHidden =
+      (summary ? !summary.visible : false) ||
       Boolean(state.runtimeHiddenLayers[parsed.name]) ||
       Boolean(state.runtimeHiddenLayers[String(parsed.index)]);
     const nextHidden = !currentlyHidden;
-    state.runtimeHiddenLayers[parsed.name] = nextHidden;
+    delete state.runtimeHiddenLayers[String(parsed.index)];
+    if (nextHidden) state.runtimeHiddenLayers[parsed.name] = true;
+    else delete state.runtimeHiddenLayers[parsed.name];
 
     const root = scene.firstTag('Lottie');
     if (!root) return;
@@ -879,6 +1005,9 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       });
     });
 
+    const eff = resolveVirtualLayerEffectiveTransform(state, summary.index, summary.name);
+    const doc = state.compiled.json;
+
     const sections: InspectorSection[] = [
       {
         id: `lottie.vlayer.${summary.index}`,
@@ -888,6 +1017,54 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
         targetId: layerId,
         summary: `${summary.typeLabel} · f${Math.round(summary.inFrame)}–${Math.round(summary.outFrame)}`,
         controls: layerControls,
+      },
+      {
+        id: `lottie.vlayer.transform.${summary.index}`,
+        title: 'Transform',
+        scope: 'entity',
+        tab: 'design',
+        targetId: layerId,
+        controls: [
+          {
+            kind: 'number',
+            id: 'vlayer.x',
+            label: 'X',
+            prefix: 'X',
+            rowGroup: 'pos',
+            value: Math.round(eff.x * 10) / 10,
+            min: -doc.w,
+            max: doc.w * 2,
+            step: 2,
+          },
+          {
+            kind: 'number',
+            id: 'vlayer.y',
+            label: 'Y',
+            prefix: 'Y',
+            rowGroup: 'pos',
+            value: Math.round(eff.y * 10) / 10,
+            min: -doc.h,
+            max: doc.h * 2,
+            step: 2,
+          },
+          {
+            kind: 'slider',
+            id: 'vlayer.scale',
+            label: 'Scale',
+            value: Math.round(eff.scale * 100) / 100,
+            min: 0.05,
+            max: 4.0,
+            step: 0.05,
+            unit: '×',
+          },
+          {
+            kind: 'angle',
+            id: 'vlayer.rotation',
+            label: 'Rotate',
+            value: Math.round(eff.rotation * 10) / 10,
+            step: 1,
+          },
+        ],
       },
       {
         id: `lottie.vlayer.promote.${summary.index}`,
@@ -928,7 +1105,9 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     const root = scene.firstTag('Lottie');
 
     if (controlId === 'vlayer.visible' && typeof value === 'boolean') {
-      state.runtimeHiddenLayers[summary.name] = !value;
+      delete state.runtimeHiddenLayers[String(parsed.index)];
+      if (!value) state.runtimeHiddenLayers[summary.name] = true;
+      else delete state.runtimeHiddenLayers[summary.name];
       if (root) {
         const existing = findMatchingLayerNode(scene, summary.name);
         if (existing) {
@@ -995,6 +1174,33 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       return true;
     }
 
+    if (
+      (controlId === 'vlayer.x' ||
+        controlId === 'vlayer.y' ||
+        controlId === 'vlayer.scale' ||
+        controlId === 'vlayer.rotation') &&
+      typeof value === 'number' &&
+      Number.isFinite(value)
+    ) {
+      const prop = controlId.slice('vlayer.'.length) as 'x' | 'y' | 'scale' | 'rotation';
+      const nextVal =
+        prop === 'scale'
+          ? Math.round(clamp(value, 0.05, 4.0) * 100) / 100
+          : Math.round(value * 10) / 10;
+      state.runtimeLayerTransforms[summary.name] = {
+        ...(state.runtimeLayerTransforms[summary.name] ?? {}),
+        [prop]: nextVal,
+      };
+      upsertLottieLayerOverride(
+        scene,
+        summary.name,
+        { [prop]: nextVal },
+        mutate,
+        `Update ${summary.name} ${prop}`,
+      );
+      return true;
+    }
+
     if (controlId === 'vlayer.promote' && root) {
       const existing = findMatchingLayerNode(scene, summary.name);
       if (!existing) {
@@ -1056,11 +1262,173 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     return false;
   },
 
+  onLayerTransform(
+    layerId: string,
+    gesture: SelectionTransformGesture,
+    scene: WebEngineScene,
+    state: LottieEngineState,
+    viewport: WebEngineViewport,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ): SelectionTransformPlan | null {
+    const parsed = parseLottieVirtualLayerId(layerId);
+    if (!parsed) return null;
+    const summary = state.compiled.layers[parsed.index];
+    if (!summary) return null;
+
+    const doc = state.compiled.json;
+    const t = computeCompTransform(
+      doc.w,
+      doc.h,
+      viewport.width,
+      viewport.height,
+      state.compiled.playback.fit,
+    );
+    const zoom = Math.max(0.1, viewport.zoom ?? 1);
+    const eff = resolveVirtualLayerEffectiveTransform(state, summary.index, summary.name);
+    const baseKey = layerId;
+
+    const setLive = (patch: { x?: number; y?: number; scale?: number; rotation?: number }) => {
+      state.runtimeLayerTransforms[summary.name] = {
+        ...(state.runtimeLayerTransforms[summary.name] ?? {}),
+        ...patch,
+      };
+    };
+
+    const cancelActiveGesture = () => {
+      delete state.dragBaseline[baseKey];
+      delete state.runtimeLayerTransforms[summary.name];
+    };
+
+    if (gesture.kind === 'move') {
+      if (gesture.phase === 'cancel') {
+        cancelActiveGesture();
+        return null;
+      }
+      if (gesture.phase === 'start' || !state.dragBaseline[baseKey]) {
+        state.dragBaseline[baseKey] = { ...eff };
+      }
+      const base = state.dragBaseline[baseKey]!;
+      const invSx = 1 / Math.max(0.01, t.scaleX * zoom);
+      const invSy = 1 / Math.max(0.01, t.scaleY * zoom);
+      const nextX = clamp(Math.round((base.x + gesture.dxScreen * invSx) * 10) / 10, -doc.w, doc.w * 2);
+      const nextY = clamp(Math.round((base.y + gesture.dyScreen * invSy) * 10) / 10, -doc.h, doc.h * 2);
+      setLive({ x: nextX, y: nextY });
+      if (gesture.phase === 'end') {
+        delete state.dragBaseline[baseKey];
+        upsertLottieLayerOverride(
+          scene,
+          summary.name,
+          { x: nextX, y: nextY },
+          mutate,
+          `Move ${summary.name}`,
+        );
+      }
+      return null;
+    }
+
+    if (gesture.kind === 'scale') {
+      if (gesture.phase === 'cancel') {
+        cancelActiveGesture();
+        return null;
+      }
+      if (gesture.phase === 'start' || !state.dragBaseline[baseKey]) {
+        state.dragBaseline[baseKey] = { ...eff };
+      }
+      const base = state.dragBaseline[baseKey]!;
+      const ratio = Number.isFinite(gesture.scaleRatio) && gesture.scaleRatio > 0 ? gesture.scaleRatio : 1;
+      const nextScale = Math.round(clamp(base.scale * ratio, 0.05, 4.0) * 100) / 100;
+      setLive({ scale: nextScale });
+      if (gesture.phase === 'end') {
+        delete state.dragBaseline[baseKey];
+        upsertLottieLayerOverride(
+          scene,
+          summary.name,
+          { scale: nextScale },
+          mutate,
+          `Scale ${summary.name}`,
+        );
+      }
+      return null;
+    }
+
+    if (gesture.kind === 'rotate') {
+      if (gesture.phase === 'cancel') {
+        cancelActiveGesture();
+        return null;
+      }
+      if (gesture.phase === 'start' || !state.dragBaseline[baseKey]) {
+        state.dragBaseline[baseKey] = { ...eff };
+      }
+      const base = state.dragBaseline[baseKey]!;
+      const nextRotation = wrapAngle180(
+        base.rotation + (Number.isFinite(gesture.deltaDeg) ? gesture.deltaDeg : 0),
+      );
+      setLive({ rotation: nextRotation });
+      if (gesture.phase === 'end') {
+        delete state.dragBaseline[baseKey];
+        upsertLottieLayerOverride(
+          scene,
+          summary.name,
+          { rotation: nextRotation },
+          mutate,
+          `Rotate ${summary.name}`,
+        );
+      }
+      return null;
+    }
+
+    if (gesture.kind === 'nudge') {
+      const dxPx = typeof gesture.dxPx === 'number' ? gesture.dxPx : gesture.dxNorm * viewport.width;
+      const dyPx = typeof gesture.dyPx === 'number' ? gesture.dyPx : gesture.dyNorm * viewport.height;
+      const nextX = clamp(
+        Math.round((eff.x + dxPx / Math.max(0.01, t.scaleX)) * 10) / 10,
+        -doc.w,
+        doc.w * 2,
+      );
+      const nextY = clamp(
+        Math.round((eff.y + dyPx / Math.max(0.01, t.scaleY)) * 10) / 10,
+        -doc.h,
+        doc.h * 2,
+      );
+      setLive({ x: nextX, y: nextY });
+      upsertLottieLayerOverride(
+        scene,
+        summary.name,
+        { x: nextX, y: nextY },
+        mutate,
+        `Nudge ${summary.name}`,
+      );
+      return null;
+    }
+
+    return null;
+  },
+
   getPlaytestState(
     _scene: WebEngineScene,
     state: LottieEngineState,
   ): PlaytestStateSnapshot | null {
+    const doc = state.compiled.json;
+    const fps = Math.max(1, doc.fr || 60);
+    const durationSeconds = Math.max(0.01, state.compiled.durationSeconds || (doc.op - doc.ip) / fps);
+    const currentTimeSeconds =
+      state.scrubTimeSeconds !== null
+        ? clamp(state.scrubTimeSeconds, 0, durationSeconds)
+        : clamp((state.lastFrame - doc.ip) / fps, 0, durationSeconds);
     const markers = state.compiled.markers ?? [];
+    const activeMarker = state.runtimeMarkerOverride ?? state.compiled.playback.marker ?? '';
+    const timeline = {
+      durationSeconds,
+      currentTimeSeconds,
+      fps,
+      markers: markers.map((m) => ({
+        id: m.cm,
+        label: m.cm,
+        timeSeconds: clamp((m.tm - doc.ip) / fps, 0, durationSeconds),
+        durationSeconds: Math.max(0, m.dr / fps),
+        active: activeMarker === m.cm,
+      })),
+    };
     if (markers.length === 0) {
       return {
         scenes: [],
@@ -1073,9 +1441,9 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
         variants: [],
         candidates: [],
         previewCandidateId: null,
+        timeline,
       };
     }
-    const activeMarker = state.runtimeMarkerOverride ?? state.compiled.playback.marker ?? '';
     return {
       scenes: [],
       activeSceneIndex: 0,
@@ -1094,6 +1462,7 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       variants: [],
       candidates: [],
       previewCandidateId: null,
+      timeline,
     };
   },
 
@@ -1124,6 +1493,7 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       lastFrame: state.lastFrame,
       runtimeColorOverrides: { ...state.runtimeColorOverrides },
       runtimeHiddenLayers: { ...state.runtimeHiddenLayers },
+      runtimeLayerTransforms: { ...state.runtimeLayerTransforms },
       runtimeProgressOverride: state.runtimeProgressOverride,
       runtimePlayingOverride: state.runtimePlayingOverride,
       runtimeSpeedOverride: state.runtimeSpeedOverride,
@@ -1145,6 +1515,9 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     if (typeof prev.lastFrame === 'number') state.lastFrame = prev.lastFrame;
     if (prev.runtimeColorOverrides) state.runtimeColorOverrides = { ...prev.runtimeColorOverrides };
     if (prev.runtimeHiddenLayers) state.runtimeHiddenLayers = { ...prev.runtimeHiddenLayers };
+    if (prev.runtimeLayerTransforms) {
+      state.runtimeLayerTransforms = { ...prev.runtimeLayerTransforms };
+    }
     if (prev.runtimeProgressOverride !== undefined) state.runtimeProgressOverride = prev.runtimeProgressOverride;
     if (prev.runtimePlayingOverride !== undefined) state.runtimePlayingOverride = prev.runtimePlayingOverride;
     if (prev.runtimeSpeedOverride !== undefined) state.runtimeSpeedOverride = prev.runtimeSpeedOverride;

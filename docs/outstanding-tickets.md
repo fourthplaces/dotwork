@@ -636,3 +636,361 @@ Enable authoring, consuming, designing, hot-reloading, and publishing reusable P
 
 ### Done when
 A consumer app (like Mothership `apps/desktop`) imports `@mothership/kit/buttons` and `@mothership/kit/theme` directly in `.pc` with zero duplicated kit files, compiles cleanly with plain Vite + `tsc` and `dotwork build`, preserves `override` precedence regardless of CSS order, hot-reloads live on kit edits, surfaces kit components in Studio & `pc-lsp`, and passes `pnpm check:all`.
+
+---
+
+## T38 — Skia Support (CanvasKit Custom Engine + WGSL → SkSL/AGSL Shader Target)
+**Priority:** P2 (Medium) · **Size:** L  
+**Scope:** `engines/skia/`, `libs/rust/dotwork-compiler/src/shader/`, `libs/rust/paperclip-native/src/compose.rs` *(optional follow-up)*
+
+### Goal
+Add first-class Skia support to Dotwork across both **declarative 2D/shader authoring** (previewed live in Studio via CanvasKit WASM and exportable to React Native Skia / Skiko / CanvasKit) and **native fragment-shader compilation** (`WGSL → SkSL / AGSL`) so `dotwork/skin` effects run natively inside Android Jetpack Compose, React Native Skia, and Compose Multiplatform without bloating Dotwork's `< 1 MB` core WASM player.
+
+### Requirements
+- **Track A — `engines/skia/` Custom Engine Plugin (`defineWebEngine` + CanvasKit WASM):**
+  - [ ] Scaffold `engines/skia/` (`schema.json` + `engine.ts`) following `docs/ENGINE_SPEC.md` with zero changes to Rust core or `@dotwork/studio`, keeping CanvasKit WASM strictly isolated outside `@dotwork/render-host`'s `< 1 MB` `pkg-player` bundle.
+  - [ ] Expose declarative Skia primitives in `target custom/skia` (canvas/group transforms, paths, boolean path ops, paints/gradients, blurs & image filters, paragraph typography, and `RuntimeEffect` SkSL shaders) wired to `--dw-*` Paperclip design tokens, `getNodeBounds` hit-testing, direct canvas transforms, and Inspector controls.
+  - [ ] Support live `<Mount>` composition inside `target html` / native `.pc` layouts and engine-provided code preview / export targeting `@shopify/react-native-skia` JSX, CanvasKit, and Compose/Skiko `Canvas`.
+- **Track B — `WGSL → SkSL / AGSL` Shader Backend in `dotwork-compiler`:**
+  - [ ] Add a fragment-only SkSL / AGSL lowering backend alongside the existing MSL / GLSL ES 3.00 / SPIR-V / WGSL outputs in `libs/rust/dotwork-compiler/src/shader/`, with clear compile-time diagnostics for `portable-gpu` features unsupported by SkSL/AGSL (vertex stages, instanced vertex attributes, multi-pass `rgba16float` feedback).
+  - [ ] Emit uniform/param bindings and `RuntimeShader` / `Skia.RuntimeEffect` glue so `dotwork/skin` shaders run natively in Android Jetpack Compose (AGSL), React Native Skia (SkSL), and Compose Multiplatform (Skiko).
+- **Track C — Cross-Backend Verification:**
+  - [ ] Add compiler golden tests for WGSL → SkSL/AGSL output and a sample `.pc` scene verifying live CanvasKit preview parity and clean export.
+
+### Done when
+A designer can author a `target custom/skia` scene in Studio with live CanvasKit preview, token bindings, and direct manipulation, export clean React Native Skia / CanvasKit code, and compile a `dotwork/skin` WGSL shader cleanly to SkSL/AGSL for Android Compose and React Native Skia while keeping `pnpm check:all` green.
+
+---
+
+## T39 — Working-Tree Typecheck Unblock, CI Pipeline Repair & `swiftui-pulse` Recovery *(Landed)*
+**Priority:** P0 · **Size:** S  
+**Scope:** `libs/studio`, `libs/code-runtime`, `.github/workflows/ci.yml`, `examples/paperclip/swiftui-pulse/app.pc`
+
+### Goal
+Restore a green `pnpm check:all` and working GitHub Actions CI immediately by fixing the 11 uncommitted TypeScript compile errors (including a live `ReferenceError` when following a peer), restoring accidental deletions in `swiftui-pulse/app.pc`, and fixing broken Linux/macOS CI steps.
+
+### Requirements
+- **Fix TypeScript compile errors (`pnpm typecheck:dotwork`):**
+  - [x] Replace the 4 dangling `peerAccentColor(followedPeer.id)` calls in `libs/studio/src/containers/SessionOverlays.tsx:823-834,930` with `peerNameColor(followedPeer.name, followedPeer.id)` (fixes live runtime `ReferenceError` when following a collaborator).
+  - [x] Annotate the `flatMap` callback in `libs/studio/src/containers/RightPanel.tsx:348-376` as `(v): VariantItem[] => ...` so `componentVariants` and `mergedVariants` typecheck cleanly.
+  - [x] Remove non-existent `initialSnapshot?.activePcPath` lookups in `libs/studio/src/DotworkStudio.tsx:706,1559` (or source fallback path from typed props/session state).
+  - [x] Remove the impossible `|| n.kind === 'entity'` branch in `libs/studio/src/session/pcLayerTree.ts:558`.
+  - [x] Fix invalid `clockModel: 'realtime'` assignment in `libs/code-runtime/src/nativeSurfaceHost.ts:1132` to a valid `ClockModel` value (`'simulation'`).
+- **Repair GitHub Actions CI (`.github/workflows/ci.yml`):**
+  - [x] Remove the nonexistent `pnpm --filter @dotwork/render-host build:embed` command on line 49.
+  - [x] Add `node scripts/generate-engine-spec.mjs --check` and `node scripts/build-surface-runtime.mjs --check` to `linux-check` so CI matches `check:fast` / `check:dotwork`.
+  - [x] Install dependencies and run `pnpm --filter @dotwork/desktop build` (populating `designers/dotwork-desktop/dist`) before `cargo check` in `macos-swift-tauri`.
+- **Restore accidental deletions in `examples/paperclip/swiftui-pulse/app.pc`:**
+  - [x] Restore `PulseMetricCard`'s header `HStack` (`icon` + `label`), the `"94%"` `readiness` hero text in `PulseDashboardScreen`, and the `"Move"` metric card (`640 kcal`).
+
+### Done when
+`RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all` exits `0`, `swiftui-pulse/app.pc` has zero unused props/missing hero widgets, and both `.github/workflows/ci.yml` jobs pass on a clean checkout.
+
+---
+
+## T40 — Hardened SwiftUI Live Surface Runner (`surface_runner.rs`, `runners/swiftui.rs` & `nativeSurfaceHost.ts`)
+**Priority:** P0 · **Size:** L  
+**Scope:** `libs/rust/dotwork-server/src/{surface_runner.rs,runners/swiftui.rs,session_routes.rs,sessions/pc_live.rs}`, `libs/code-runtime/src/nativeSurfaceHost.ts`
+
+### Goal
+Make the live `Surface::Native` SwiftUI streaming runner memory-safe, process-leak-free, multi-tenant isolated, and locked down to authenticated loopback connections before shipping it.
+
+### Architecture
+- **Separate binary cache from live process ownership:** Share compiled runner binaries on disk by `source_hash` (with single-flight compile coalescing, unique atomic build dirs, and LRU pruning), while scoping live runner processes to `(session_id, pc_path)` (or connection) so independent tabs/sessions never share one `NSWindow` or mutate each other's theme/viewport/input.
+- **Loopback + stdin-bound lifecycle & auth:** Have `NWListener` allocate its own ephemeral loopback port (`127.0.0.1:0`, eliminating the TOCTOU port picker and `0.0.0.0` LAN exposure), pass a per-launch random auth token over `stdin` (never argv/env), watch `stdin` EOF (and `getppid()`) inside the Swift process so it exits immediately if `dotwork-server` crashes/exits, and drain or discard `stderr` so OS pipe buffers never deadlock AppKit/VideoToolbox.
+- **Serialized VideoToolbox & main-thread state:** Guard `_DWH264Encoder` behind a serial queue/lock, drain frames (`VTCompressionSessionCompleteFrames`) and balance callback lifetime before invalidating/deallocating on resize, and keep pointer/modifier/viewport state synchronized.
+
+### Requirements
+- **Security & Auth:**
+  - [ ] Enforce `verify_ws_handshake(&store, &headers, query.token.as_deref())` in `serve_surface_stream` (`session_routes.rs:2457-2489`), blocking unauthenticated upgrades and `Origin: null` cross-site WS hijacking.
+  - [ ] Bind Swift `NWListener` strictly to loopback (`params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: ...)`), verify per-launch bearer/handshake token sent by `surface_runner.rs`, and eliminate `NWEndpoint.Port(rawValue: 0)!` force-unwrap + handle `.failed` listener state immediately.
+  - [ ] Fix `resolve_pc_disk_path` (`sessions/pc_live.rs:1171-1191`) to reject `..`/absolute segments, canonicalize inside `project_root`/`allowed_roots`, and only return `source_path` when it is actually the matching `.pc` file; gate sibling `.swift` controller loading (`runners/swiftui.rs:223-269`) behind explicit workspace opt-in (never scanning `~/Downloads` or arbitrary parent dirs).
+- **Memory & Thread Safety (`runners/swiftui.rs`):**
+  - [ ] Fix `_DWH264Encoder` use-after-free on resize (`lines 473-578, 1028-1032`): call `VTCompressionSessionCompleteFrames`, retain/release callback context safely across VT session teardown, synchronize `lastConfigSent` and `totalEncoded`, and handle encoder recreation errors cleanly without leaving a dead invalidated encoder.
+  - [ ] Synchronize `cachedLogicalHeight` and `activeModifiers` (`lines 887-890, 954, 1018`) across `ioQueue` and main thread.
+  - [ ] Handle clean WebSocket `.close` opcodes (`lines 776-793`) by removing `conn` from `self.connections`, calling `conn.cancel()`, and terminating `receiveLoop`.
+- **Process & Build Lifecycle (`surface_runner.rs` & `runners/swiftui.rs`):**
+  - [ ] Drain or redirect child `stderr` (`Stdio::null()` or async reader task) so pipe fills cannot deadlock the runner.
+  - [ ] Pipe `stdin` from `RunnerBroker` and exit the Swift runner immediately on `stdin` EOF / parent exit; terminate session-owned runners on `close_session` and broker shutdown.
+  - [ ] Replace `build-{short_hash}-{pid}` with an `AtomicU64`-uniqued temp dir + RAII drop guard, coalesce concurrent builds per `short_hash`, cap cached binary count on disk, and add the `DEVELOPER_DIR` fallback (`native_preview.rs:443-447`).
+  - [ ] Eliminate `RunnerBroker::ensure_running` TOCTOU (coalesce in-flight launches per key before spawning), scope live runner keys by session (not `swiftui:<source-hash>` alone), and cancel both WS proxy futures directly inside `tokio::select!` (no detached `tokio::spawn` leak).
+- **Client Stream Resilience (`libs/code-runtime/src/nativeSurfaceHost.ts`):**
+  - [ ] Add a `VideoDecoder` error circuit breaker that falls back (`h264Supported = false`) instead of looping `requestKeyframe` forever (`lines 358-361`).
+  - [ ] Capture `streamGen` before async `createImageBitmap(blob)` (`lines 394-412`) and drop stale frames across reconnects; sync `schemeBtn.textContent` on `setVariants` (`lines 1029-1035`).
+
+### Done when
+Concurrent connections, rapid window resizes, abrupt tab closes, and server SIGTERM/SIGKILL leave zero orphaned runner processes, zero SIGSEGVs/leaks, zero LAN-exposed ports, and isolated per-session SwiftUI surfaces covered by Rust + TS tests.
+
+---
+
+## T41 — Centralized `dotwork-server` Auth, `allowed_roots` & Surface Origin Isolation *(Landed)*
+**Priority:** P0 · **Size:** L  
+**Scope:** `libs/rust/dotwork-server`, `libs/rust/paperclip/src/resolver.rs`, `libs/rust/dotwork-cli/src/mcp_cmd.rs`
+
+### Goal
+Replace opt-in, per-route security checks with structural, centralized enforcement across `dotwork-server` so `DOTWORK_AUTH_TOKEN`, `--root` / `allowed_roots`, cross-session surface isolation, and resource bounds cannot be bypassed by any HTTP, WebSocket, or MCP route.
+
+### Requirements
+- **Centralized Bearer Auth & Host/Origin Validation:**
+  - [x] Enforce `ChannelSecurityConfig::verify_bearer` uniformly in `routes::guard` (`routes.rs`) and `standalone_security_middleware` (`session_routes.rs`), explicitly exempting only `/api/dotwork/health` and intentionally public `GET`/`HEAD` static/avatar assets (`/studio/*`, `/api/dotwork/surface-runtime.js`, `/api/dotwork/avatars/*`).
+  - [x] Harden `ChannelSecurityConfig::validate_host`, `validate_ws_origin`, `ServerConfig::admits_host`/`admits_origin`, and `is_loopback_origin` (`channel.rs`, `config.rs`, `session_routes.rs`): reject missing/empty `Host`, reject empty authorities (`http://`, `https:///evil`), invalid ports, and `@` userinfo / whitespace in authority parsing (`http://localhost:80@evil.com`).
+  - [x] Align `dotwork-cli/src/mcp_cmd.rs` (`DOTWORK_SERVER_TOKEN` → also honor `DOTWORK_AUTH_TOKEN`) and fix bracketed IPv6 `[::1]:8651` authority parsing.
+- **Close All `allowed_roots` Path-Traversal & Disk-Access Bypasses:**
+  - [x] `open_session` (`sessions/mod.rs`): always call `check_path_allowed(src_path)` whenever `input.source_path` is `Some(...)` (even when `has_inline_bytes == true`), and re-verify `allowed_roots` before disk writes/deletes in `persist_pc_changes_to_disk` and `workspace_source_dir` (`BlobStore::put_in_dir`).
+  - [x] Attachment ingestion (`sessions/sources.rs`): enforce `self.check_path_allowed(disk_path)?` on every `disk_path` before reading bytes.
+  - [x] `.pc` imports (`paperclip/src/resolver.rs`, `sessions/mod.rs`): enforce `is_path_allowed` on relative/absolute local imports AND inside `PackageFileLoader::load_source`, and pass `self.allowed_roots()` into single-`.pc` loading instead of unrestricted `PcGraph::load_fs`.
+  - [x] MCP `paperclip_verify` (`mcp.rs`): validate `trajectoryPath` against `store.check_path_allowed`.
+  - [x] `DotprojArchive::from_dir` (`dotproj.rs`): use `entry.file_type()`, refuse symlinks, and enforce max recursion depth (`32`) and total byte cap (`256 MiB`).
+- **True Server-Bound Surface Origin Isolation:**
+  - [x] Replace `Referer`-only checking in `surface_host_isolation_middleware` (`session_routes.rs`, `sessions/mod.rs`) with server-side `dw-surface-<token>.localhost` → `session_id` binding (`bind_surface_host` / `check_surface_host_session`) so session A's surface origin can never fetch session B's `/assets/*`, `/code-esm/*`, `/engines-esm/*`, or `/events` even under `Referrer-Policy: no-referrer`.
+- **Server DoS, Subprocess & Concurrency Hardening:**
+  - [x] Lower `.dotwork` import `ReadLimits` in `sessions/helpers.rs` to server-safe bounds (`64 MiB` entry / `256 MiB` total).
+  - [x] Add subprocess timeouts + kill-on-timeout (`30s` `swiftc`, `15s` preview binary) in `native_preview.rs`.
+  - [x] Serialize cached macOS Swift helper compilation (`vision.rs`, `designer.rs`) via `OnceLock<tokio::sync::Mutex<()>>` + unique temp-file-then-atomic-rename.
+  - [x] Bound `mcp_clients` (`1024`), clean up `mcp_channel_sessions` & `surface_host_bindings` on `close_session`, and wrap `active_exports` (`sessions/export.rs`) in an RAII `ActiveExportGuard` drop guard.
+
+### Done when
+Automated Rust security regression tests verify every bypass above fails closed (`401`/`403`/`Err`), including inline-bytes `open_session`, attachment `disk_path`, local/absolute `.pc` imports, `trajectoryPath`, `no-referrer` cross-session surface fetches, malformed `Host`/`Origin` headers, and oversized `.dotwork` ZIPs.
+
+---
+
+## T42 — Codegen Escaping & Web/Desktop Trust Boundary Hardening *(Landed)*
+**Priority:** P0 · **Size:** L  
+**Scope:** `libs/rust/paperclip-native`, `libs/rust/paperclip-html`, `libs/rust/dotwork-server/src/{native_preview.rs,media_export.rs}`, `libs/html-host`, `libs/player`, `libs/code-runtime/src/behavior.ts`, `designers/dotwork-desktop`, `designers/dotwork-web`, `scripts/check-walls.mjs`
+
+### Goal
+Close every untrusted-input injection and privilege-escalation boundary across multi-target codegen (Swift, Kotlin, HTML/React/Portable HTML), Studio's HTML renderer, `@dotwork/player`'s `behavior.js` runner, and Tauri Desktop's WebView/IPC surface.
+
+### Requirements
+- **Multi-Target Codegen Escaping & Preview Sandboxing:**
+  - [x] `paperclip-native/src/swift.rs`: routed every emitted Swift string literal (union options, discriminator tags, bundle keys) through `escape_swift_str` (`\`, `"`, `\n`, `\r`, `\t`, `\0`) and escaped identifiers; wrapped macOS `native_preview.rs` preview binary execution in `/usr/bin/sandbox-exec` (denying network, process-fork, filesystem writes outside temp dir, and sensitive `$HOME` dotfile reads).
+  - [x] `paperclip-native/src/compose.rs`: added `escape_kotlin_str` (`\`, `"`, `$`, `\n`, `\r`, `\t`, `\0`) everywhere strings are emitted and validated `options.package` / external packages via `is_valid_kotlin_package`.
+  - [x] `paperclip-html/src/css.rs` & `live.rs`: sanitized tags, attribute names/URLs, and `</style` in `emit_html_preview_with`; escaped `{`/`}` in JSX text and `script.src`/`script.name` in `emit_react_tsx`; decoded CSS backslash escapes and blocked `image-set(...)` / `-webkit-image-set(...)` external URLs in `sanitize_live_css`.
+  - [x] `dotwork-server/src/media_export.rs`: escaped `<` → `\u003c` and `\u{2028}`/`\u{2029}` in both `bundle_json` and `title_json` (plus case-insensitive `</script` in `player_script`).
+- **`HtmlPatchSurface` & Preview SVG Sanitization (`libs/html-host`):**
+  - [x] Blocked dangerous tags (`script`, `iframe`, `object`, `embed`, `base`, `meta`, `link`), stripped `on*` / `srcdoc`, and rejected `javascript:`/`vbscript:`/`data:text/html` URLs in both `buildDomNode` and `setAttr`.
+  - [x] Restricted `syncHeadFontsAndStyles` stylesheet links to validated URLs; HTML-escaped `title` in `htmlStageHost.ts` and `]]>` in `previewProvider.ts`; cleaned up `baseStyleEl` on `dispose()` and escaped `targetId` via `CSS.escape()` in `querySelector`.
+- **`@dotwork/player` `behavior.js` Trust Gate & Shadowing:**
+  - [x] Gated `behavior.js` loading (`libs/player/src/container.ts`, `player.ts`, `types.ts`, `index.ts`) behind `ScriptTrustPolicy` (`'refuse' | 'allow-verified' | 'allow-all'`) with SHA-256 verification, defaulting to `{ mode: 'refuse' }` (matching Swift's `DotworkScriptTrustPolicy`) so unverified bundles never execute JS in the host realm.
+  - [x] Expanded shadowed host globals in `libs/code-runtime/src/behavior.ts` (`Function`, `navigator`, `location`, `parent`, `top`, `opener`, `frames`, `indexedDB`, `caches`, `Worker`, `process`, `require`, etc.) and documented the synchronous zero-DOM portability contract (if executing *untrusted* `behavior.js` without hash verification is ever required, add an async Worker/opaque-iframe runner as a follow-up).
+- **Tauri Desktop & Web/Embed Designer Hardening:**
+  - [x] Replaced `"csp": null` in `designers/dotwork-desktop/src-tauri/tauri.conf.json` with a strict CSP (loopback + Tauri protocols + `'wasm-unsafe-eval'`, zero arbitrary remote script/connect origins).
+  - [x] Hardened Tauri IPC (`designers/dotwork-desktop/src-tauri/src/lib.rs`): restricted `gallery_create_from_attachments` `disk_path` to OS-verified `WindowEvent::DragDrop` paths or `projects_dir`, confined `gallery_delete_permanent` and `gallery_save` to canonicalized paths inside `projects_dir` or registered handles (`recents`/`archived`/`initial_open_path`), validated `render_module_id` against `[a-zA-Z0-9_-]+`, and added atomic sequence counters (`dotproj.<pid>.<seq>.tmp`).
+  - [x] Restricted `?server=` in Embed Studio (`embedParams.ts`, `embedTarget.ts`, `EmbedStudioView.tsx`) and Web Designer (`designers/dotwork-web/app/src/main.tsx`) to same-origin or loopback (`127.0.0.1` / `localhost` / `::1` / `*.localhost`) and blocked path traversal in `/engines-esm/*`.
+  - [x] Replaced wildcard `postMessage(..., '*')` in `designers/dotwork-desktop/src/embedTarget.ts` with explicit validated `parentOrigin` / referrer origin and extended Wall 24 in `scripts/check-walls.mjs` to scan `designers/`.
+
+### Done when
+Regression tests confirm Swift/Kotlin/React/HTML codegen neutralizes injection payloads, `HtmlPatchSurface` blocks script/event-handler/CDATA injection, `@dotwork/player` never executes untrusted `behavior.js` in the host window, Tauri builds with strict CSP + bounded IPC, and Wall 24 covers `designers/`.
+
+---
+
+## T43 — Cross-Backend GPU Parity & Resource Hygiene (Metal, WebGPU, WebGL2 & `@dotwork/player`) *(Landed)*
+**Priority:** P1 · **Size:** L  
+**Scope:** `libs/rust/dotwork-compiler/src/shader/portable_gpu.rs`, `libs/swift/Sources/DotworkPlayer/`, `libs/render-host/src/`, `libs/player/src/`
+
+### Goal
+Restore deterministic, leak-free 1:1 visual parity for `portable-gpu` and shader skins across Apple Metal, WebGPU, and WebGL2, and eliminate GPU/WASM/browser resource leaks across `render-host` and `@dotwork/player`.
+
+### Requirements
+- **Compiler ↔ Swift `portable-gpu` Bundle Contract:**
+  - [x] Emitted `feedback: bool` and `feedbackFormat: Option<String>` on `CompiledPortableGpuPass` in `libs/rust/dotwork-compiler/src/shader/portable_gpu.rs` so Apple Metal receives feedback pass metadata.
+  - [x] Made `ManifestHeader` decoding in `libs/swift/Sources/DotworkPlayer/DotworkBundle.swift` resilient to standard `interface` payloads lacking Brushwork `entities` (decodes Brushwork interface separately), honored `feedbackFormat`, and enforced `compSize == uncompSize` on STORED (`method == 0`) ZIP entries.
+- **Swift Metal Rendering & View Lifecycle:**
+  - [x] Fixed uninitialized VRAM reads in `DotworkPortableGpuRenderer.swift` and `DotworkMetalRenderer.swift` via per-texture `initialized` tracking (binding `clearTexture` until written); handled `feedback_resample` via `copyPipeline` on resize and capped `decodeTexture` dimensions at 4096px via `CGImageSourceCreateThumbnailAtIndex`.
+  - [x] Enforced Metal's 16-sampler slot limit (`maxSamplerSlots = 16`), deduplicated `staticTextures` by `spec.id`, and fixed vertex attribute bounds validation to `attr.offsetBytes + attr.format.byteSize <= pass.instanceStrideBytes`.
+  - [x] Wired `config.params`, `config.drivers`, `config.roles`, `config.sceneId`, and `config.cueTrigger` into `DotworkPortableGpuHostUIView` / `DotworkPortableGpuHostNSView` via shared `encodePortableGpuDocJSON`, paused the macOS 60 Hz timer when `!config.playing`, and respected `latestConfig?.playing ?? true` in iOS `DotworkHostUIView.didBecomeActive()`.
+- **WebGPU & WebGL2 Parity + Resource Cleanup:**
+  - [x] `libs/render-host/src/gpu/webgpu.ts`: replaced double-executed `passRes.pipelineOut` on `isFinal && targetObj` with a dedicated fullscreen `PRESENT_COPY_WGSL` blit pipeline presenting `targetObj.views[targetObj.read]` to `swapView`.
+  - [x] `libs/render-host/src/gpu/portableGpu.ts`: reflected and bound every active sampler uniform via `gl.uniform1i(loc, unit)`, cleared both ping-pong FBOs in `clearOffscreen()` (with per-buffer `cleared` tracking + zero `clearTexture`), and freed partial WebGL textures/FBOs/shaders/programs/VAOs/buffers on error paths.
+  - [x] `libs/render-host/src/gpu/gl.ts`: honored `ARTWORK_STATUS.feedbackClear` in `renderArena`, and capped `GlPool.programs` at 64 with LRU eviction calling `gl.deleteProgram`.
+  - [x] `libs/render-host/src/skinHost.ts`: tracked monotonic `attachGen` per surface and freed superseded `PlayerWasmArtwork` and `WebGpuRenderer` instances across concurrent `applyDocument()` / `ensureInitialized()` / `attachGpuToSurface()` calls.
+- **`@dotwork/player` Leak Fixes:**
+  - [x] Revoked `URL.createObjectURL` blobs in `player.ts` and `engines/shader.ts`, tracked/closed owned `ImageBitmap`s and guarded async `setSlot` with `sessionDisposed` in `engines/shader.ts`, deduplicated `driverSubs` by driver `id` and removed `AbortSignal` listener on `dispose()` in `player.ts`, and replaced `container.innerHTML = ''` with `player.element.remove()` in `react.ts`.
+
+### Done when
+A multi-texture feedback `portable-gpu` test bundle renders matching output on Metal (`swift test`), WebGPU, and WebGL2 without double-stepping feedback or sampling `TEXTURE0`/garbage VRAM, and dispose/re-mount stress tests show zero leaked GPU/WASM/blob handles.
+
+---
+
+## T44 — Swift JSC Script Quarantine & `DotworkBrushworkWebView` Zero-Network Isolation *(Landed)*
+**Priority:** P1 · **Size:** M  
+**Scope:** `libs/swift/Sources/DotworkPlayer/{DotworkGpuScriptHost.swift,DotworkBehaviorRuntime.swift}`, `libs/swift/Sources/DotworkBrushworkWeb/DotworkBrushworkWebView.swift`
+
+### Goal
+Ensure untrusted `portable-gpu` and `behavior.js` scripts on Apple platforms cannot break out of the JS harness, freeze `@MainActor` with infinite loops, or make external network requests from `DotworkBrushworkWebView`.
+
+### Requirements
+- [x] Eliminated raw `\(scriptSource)` IIFE string interpolation in `DotworkGpuScriptHost.swift` and `DotworkBehaviorRuntime.swift` via isolated function construction / separate evaluation (`eb7c2e9`).
+- [x] Moved `DotworkBehaviorRuntime` execution off `@MainActor` onto a dedicated serial queue with runaway-script watchdog quarantine (`eb7c2e9`).
+- [x] Added strict `dotwork-bundle:`-only CSP and `webView(_:decidePolicyFor:decisionHandler:)` blocking non-`dotwork-bundle` navigations in `DotworkBrushworkWebView.swift` (`eb7c2e9`).
+
+### Done when
+Swift tests verify an IIFE-breakout payload cannot access harness internals, a runaway script cannot freeze the main thread, and `DotworkBrushworkWebView` blocks external `fetch`/`WebSocket`/navigation attempts.
+
+---
+
+## T45 — Studio & UI State Consistency Pass (Virtual Layers, Variants, Doodle Lifecycle, Component Isolation & Light Theme) *(Landed)*
+**Priority:** P1 · **Size:** M  
+**Scope:** `libs/studio/src/`, `libs/ui/src/`
+
+### Goal
+Fix the functional regressions and visual/theme inconsistencies introduced in the recent Studio/UI wave (virtual layers, component variants, Doodle/Direct AI chrome, component isolation, and Light mode).
+
+### Requirements
+- **Component Isolation & Variants:**
+  - [x] Fix Component Isolation `←` button (`LeftEntitiesPanel.tsx:71-86,876-881`) to deselect any selected inner layer when exiting explicit `editingComponentId` isolation so users aren't trapped into clicking twice.
+  - [x] Make grouped `compVariant:*` toggles mutually exclusive in `RightPanel.tsx:350-358,428-481`, hide/wire Rename properly instead of dispatching a no-op Brushwork op, and pass the variant declaration name (not state name) to `removeVariant`.
+- **Doodle & Escape Statechart Hygiene:**
+  - [x] Guard `selectionReducer`'s `ui/escapePressed` (`selection/reducer.ts:295-315`) on `draft.session.doodleMode !== 'off'` so pressing `Escape` exits Doodle mode without also deselecting the active layer; dismiss `directOpen` in `StageChrome.tsx:85-108,396-402` when pressing `Escape` from the canvas.
+  - [x] Handle `onPointerCancel`, `releasePointerCapture`, and `!isDoodleActive` mid-stroke abort in `ToolsLayer.tsx:594-681,718-735` so ghost strokes and live peer doodles never freeze on screen.
+- **Export Modal, Commands & Multi-Scene Actions:**
+  - [x] Guard `runCompile` in `SessionOverlays.tsx:172-260,778-785` against missing `exportArtifact`/`sessionClient` (no infinite spinner) and reset `codeModal.target` to `'react'` when switching away from a custom-export engine.
+  - [x] Pass `st.stage.sceneIndex` into `resolvePcNodeByRuntimeId` in `deleteSelectedPcNode` and `duplicateSelectedPcNode` (`pcActions.ts:330-343`).
+  - [x] Add `.catch()` handlers to both `compilePcFile` calls in `DotworkStudio.tsx:1538,1562`, wire missing callbacks (`focusDirectPrompt`, `focusFilesSearch`, `centerSelectedInCanvas`, `deleteSelectedPcNode`, `duplicateSelectedPcNode`) in `useImperativeHandle.executeCommand` (`DotworkStudio.tsx:1474-1486`), and switch peer cursors/live doodles in `Stage.tsx:130,149` from `peerAccentColor` to `peerNameColor`.
+- **Virtual Layer Tree Integrity:**
+  - [x] Recursively emit nested virtual descendants and deduplicate runtime layer IDs in `mergeRuntimeVirtualLayers` (`pcLayerTree.ts:981-1055`).
+  - [x] Block AST drag-over/drop onto `layer.virtual` rows (`LeftEntitiesPanel.tsx:1145-1188`), clear `st.runtimeLayers` on page/scene switches (`stage/reducer.ts:193-213`), resolve virtual layer names in Chat chips & draft Comment pins (`RightPanel.tsx:1020-1030`, `selection/reducer.ts:227-231`), and dispatch a real canvas ID instead of synthetic `'ast:root'` on virtual visibility toggles (`LeftEntitiesPanel.tsx:112,1448-1452`).
+- **Light Theme Parity & Dead CSS Cleanup:**
+  - [x] Replace hardcoded light-on-dark hex values (`#e9d5ff`, `#fbcfe8`, `#a7f3d0`, `#ffffff`) in `libs/ui/src/styles/stage.css` and `RightDesignerPanel.tsx:1261,1279` with `--dw-*` theme tokens, and prune obsolete CSS rules (`.dw-direct-pill*`, `.dw-ink-strip`, `.dw-playtest-pills*`, etc.).
+
+### Done when
+Studio unit tests cover nested virtual layers, exclusive `compVariant` toggling, Escape single-layer unwind, and mid-stroke Doodle cancellation; Light & Dark modes pass visual contrast checks across toolbar, chips, and Inspector; `pnpm check:fast` is green.
+
+---
+
+## T46 — Lottie Custom Engine Hardening & `.pc` Override Reconciliation *(Landed)*
+**Priority:** P1 · **Size:** M  
+**Scope:** `examples/paperclip/engines/lottie/`, `libs/code-runtime/src/schemaKit.ts`, `libs/code-runtime/test/lottieEngine.test.ts`
+
+### Goal
+Fix playback cue triggers, Undo/AST override shadowing, `.lottie` ZIP decompression safety, `<Ring>` transforms, export fidelity, and `schemaKit` metadata edge cases in the Lottie custom engine.
+
+### Requirements
+- [x] Fix `onFireCue` marker pills (`engine.ts:485-516,1100-1116`, `controller.ts:115-126,326-383`): resolve `effectiveMarker = state.runtimeMarkerOverride ?? pb.marker` in `render()` and synchronize `runtime.marker` / `runtime.elapsedSeconds` in `lottieController.step` so marker pills work in both Design and Preview modes.
+- [x] Reconcile/clear `runtimeHiddenLayers` (both `name` and `String(index)` keys) and `runtimeColorOverrides` whenever `.pc` updates (or let declarative `<Layer>`/`<ColorSlot>` take precedence in `renderer.ts:569-585,1066-1075`) so Inspector edits and `Cmd+Z` Undo are never permanently shadowed.
+- [x] Fix `unpackDotLottie` / `inflateRawBytes` (`model.ts:717-811`): cancel `reader` and abort `writer` on 32 MiB limit errors (eliminating backpressure deadlock), inflate only `.json` entries, enforce total entry/aggregate byte caps, and verify `dataStart + compSize <= bytes.byteLength`.
+- [x] Fix `<Ring>` resize/scale gestures (`engine.ts:655-711`) to update `width`/`height` consistently with `schema.json` and `model.ts:1102-1103`, and change `rawStart <= 1` to `rawStart < 1` (`model.ts:1700-1701`) so `Marker(start: 1)` doesn't jump to `doc.op`.
+- [x] Bake `<Layer>` transform/paint overrides, `<TextSlot>` overrides, and Solid layer (`ty === 1`) colors in `exportLottieJson` / `packDotLottie` (`model.ts:1889-1946`).
+- [x] Forward `provenance` for `arg.display === 'pills'` and scope `argKindByName` per element tag in `libs/code-runtime/src/schemaKit.ts:292-300,407-414`.
+
+### Done when
+`lottieEngine.test.ts` covers Design+Preview marker cues, virtual-layer hide/recolor + `Cmd+Z` undo, malformed/oversized `.lottie` archives without hanging, `<Ring>` resize, `Marker(start: 1)`, and full override baking on export.
+
+---
+
+## T47 — Low-Severity Edge Cases, LSP Range Safety & Repo Asset/Script Hygiene *(Landed)*
+**Priority:** P2 · **Size:** S  
+**Scope:** `libs/rust/paperclip-lsp/src/workspace.rs`, `libs/rust/dotwork-player-ffi/src/cabi.rs`, `libs/particle-shapes/src/card.js`, `libs/render-host/assets/modules/`, `scripts/build-surface-runtime.mjs`
+
+### Goal
+Clean up the remaining edge-case bugs, FFI micro-guards, build warnings, and stale asset/script paths surfaced during the repo health audit.
+
+### Requirements
+- [x] Normalized inverted incremental edit ranges (`start > end`) in `OpenDocument::apply_range_edit` (`libs/rust/paperclip-lsp/src/workspace.rs`) with unit test coverage.
+- [x] Replaced `LAST_ERROR.with(...)` with `LAST_ERROR.try_with(...)` (with static empty C-string fallback) and added `len > isize::MAX as usize` guards before `slice::from_raw_parts` in `dotwork_player_preflight_json` and `dotwork_player_create_from_json` (`libs/rust/dotwork-player-ffi/src/cabi.rs`).
+- [x] Removed duplicate `get holding()` getter in `libs/particle-shapes/src/card.js`.
+- [x] Fixed `libs/render-host/assets/modules/currents-wgsl/shader.pc:19` (`shaders/main.wgsl` → `shaders/currents.wgsl`).
+- [x] Fixed fallback package path in `scripts/build-surface-runtime.mjs:22` (`designers/dotwork-web/package.json` → `designers/dotwork-web/app/package.json`).
+
+### Done when
+LSP unit tests cover inverted ranges, `@dotwork/player` builds with zero esbuild warnings, `currents-wgsl/shader.pc` resolves its WGSL entry cleanly, and `pnpm check:all` passes.
+
+---
+
+## T48 — Universal Designer Capabilities Protocol (Engine Chrome + Selection Affordances)
+**Priority:** P2 (Pull when triggered by real multi-engine usage) · **Size:** M  
+**Scope:** `libs/stage-protocol/src/{engine.ts,protocol.ts,schema.ts}`, `libs/code-runtime/src/{defineWebEngine.ts,schemaKit.ts}`, `libs/studio/src/containers/{Stage.tsx,RightPanel.tsx}`, `libs/ui/src/views/stage/{ToolsLayer.tsx,StageChrome.tsx}`
+
+### Goal
+Let rendering engines declaratively opt into universal Studio tools, handles, and chrome facets (e.g., on-canvas rotation, corner-radius handles, path editing, inline text editing, 3D orbit, guides/measurements) via concise capability flags + narrow universal contracts — keeping engines DRY and Studio's UX consistent while keeping Paperclip UI (`libs/ui` and `.pc` Studio chrome) 100% universal and engine-agnostic.
+
+### Design Guardrails (Rule of 3 + Universal Paperclip UI)
+- **Two capability scopes:**
+  - **Engine / scope-level capabilities** (`EngineCapabilities`): govern which Studio chrome regions, modes, and viewport interactions exist for the active scope (`activeScopeTargetId`, stretching/shrinking cleanly across cross-target `<Mount>` boundaries).
+  - **Selection / node-level capabilities** (`EngineSelectionManipulator.describeSelection` & `LayerNode.transformCaps`): govern which on-canvas handles and contextual tools activate for the currently selected node (`move`, `resizeBox`, `scale`, `rotate`, `cornerRadius`, `inlineText`, `pathEdit`, etc.).
+- **Rule of 3 litmus test:** Only promote an interaction verb into the universal capability protocol when ≥ 3 distinct engines share the exact same interaction grammar. Engine-specific knobs stay data-driven in `schema.json` (rendered via generic Lego Inspector controls) or `canvasTools`.
+- **No capability lies:** Extend `validateEnginePluginCapabilities()` so every declared capability flag is validated against an actual handler or semantic schema binding.
+- **Trigger to start:** Pull incrementally when actively polishing a real multi-engine workflow (starting with the first concrete missing universal handle, e.g., `canRotate` across `html`, `svg-studio`, and `lottie`) rather than building a speculative taxonomy upfront.
+
+### Requirements
+- [ ] **First vertical slice (e.g., universal `rotate`):**
+  - Extend `describeSelection` / `LayerNode.transformCaps` with `canRotate?: boolean` (and optional `rotationDeg?: number` / pivot) and add `{ kind: 'rotate', angleDeg, deltaDeg, phase, coalesceKey }` to `SelectionTransformGesture`.
+  - Render one universal rotation handle + Shift-15° snapping + live degree HUD readout in `ToolsLayer` (zero engine-specific branching in `libs/ui`).
+- [ ] **Optional zero-code semantic schema bindings (`schema.json` → `schemaKit` / `defineWebEngine`):**
+  - Allow element args in `schema.json` to declare a universal semantic role (e.g. `"semantic": "transform.rotate"`, `transform.x/y/width/height/scale`, `cornerRadius`) so `defineWebEngine` automatically infers transform capabilities, reads live values, and synthesizes canonical `PcMutationOp` mutations with zero per-engine JS boilerplate.
+- [ ] **Truthful capability validation & grouped facets:**
+  - Group engine-level designer capabilities cleanly (transforms, viewport, playback, authoring) and validate parity in `validateEnginePluginCapabilities()`.
+
+### Done when
+At least three distinct engines (e.g., `html`, `svg-studio`, and `lottie`) opt into a shared universal canvas affordance (starting with `rotate`) with zero engine-specific branches in `libs/ui` / Studio chrome, backed by unit tests in `@dotwork/code-runtime` and `@dotwork/studio`, and `pnpm check:all` passes.
+
+---
+
+## T49 — Spatial Pointing Live E2E Verification for `Control`, `Layer`, `Region`, and Ephemeral `PreviewFrame` *(Landed)*
+**Priority:** High (P1) · **Size:** S  
+**Scope:** `libs/studio/src/session/attentionController.ts`, `libs/ui/src/views/panels/{LeftEntitiesPanel.tsx,RightDesignerPanel.tsx}`, `libs/studio/test/attention.test.ts`
+
+### Goal
+Verify and harden the remaining `TargetRef` kinds (`Control`, `Layer`, `Region`) and read-only `PreviewFrame` scrubbing live in Studio (building on the landed `Node`, multi-stop tour, `#hash`, ambient nudge, and Auto-Follow E2E coverage in `feat/spatial-pointing-auto-follow`).
+
+### Requirements
+- [x] **Inspector `Control` target:** Fire `session_point` with `{ kind: "control", id: ... }` and verify the right panel auto-opens to the Design tab, scrolls to `[data-testid="inspector-row-..."]`, and pulses cleanly without mutating the document.
+- [x] **Layers tree `Layer` target:** Fire `session_point` with `{ kind: "layer", id: ... }` (including collapsed nested children) and verify the left panel expands ancestors, scrolls `[data-layer-id="..."]` into view, and pulses the row.
+- [x] **Canvas `Region` pinpoint/box target:** Verify both normalized (`space: "norm"`) and world-pixel (`space: "world"`) 2-tuple `[x, y]` and 4-tuple `[x, y, w, h]` highlights render accurately under zoom/pan and clear cleanly.
+- [x] **Ephemeral `PreviewFrame` (`scene` / `t` / `variant`):** Verify clicking `Show` previews the requested state/timestamp read-only (zero AST/file mutation) and clicking `← Back` restores the exact prior `sceneIndex` and playback state.
+- [x] Add automated regression tests covering any DOM/scroll edge cases uncovered during live verification.
+
+### Done when
+All five `TargetRef` kinds (`node`, `region`, `layer`, `control`, `file`) and `PreviewFrame` pass live end-to-end verification in Studio with zero console errors, zero unintended document mutations, and exact `← Back` restoration.
+
+---
+
+## T50 — OS-Level `dotwork://` Deep-Link Registration & Desktop Window Routing
+**Priority:** High (P1) · **Size:** S  
+**Scope:** `designers/dotwork-desktop/src-tauri/{tauri.conf.json,src/lib.rs}`, `designers/dotwork-desktop/src/App.tsx`, `libs/studio/src/session/attentionController.ts`
+
+### Goal
+Allow clicking `dotwork://session/<id>?...` deep links returned by `session_point` and `session_select` from external terminals (Claude Code, Codex, iTerm, Slack, docs) to focus the running Dotwork Desktop window and steer directly to the target without opening a duplicate instance.
+
+### Requirements
+- [ ] Register the `dotwork://` URL scheme in `designers/dotwork-desktop/src-tauri/tauri.conf.json` (and macOS `Info.plist` bundle config) using Tauri's deep-link / single-instance plugin.
+- [ ] Forward incoming `dotwork://session/<id>?...` URLs from Rust (`open-url` / single-instance callback) to the active Studio webview, focusing the matching session window (or opening the session if not yet mounted).
+- [ ] Route the incoming URL directly into `AttentionController.handleUrlNavigation(url)` so cold links share the exact same smart framing, beacon, and `← Back` restoration path as live MCP pointers.
+- [ ] Add an integration test verifying `dotwork://` parsing + single-instance handoff behavior.
+
+### Done when
+Clicking a `dotwork://session/<id>?node=...` link from macOS Terminal or Claude Code focuses the running Dotwork Desktop window, switches to the target session/file if needed, and illuminates the target beacon with zero reload.
+
+---
+
+## T51 — Clean Up Pre-Existing `pnpm typecheck:dotwork` Errors on `main` *(Landed)*
+**Priority:** Medium (P1) · **Size:** S  
+**Scope:** `libs/studio/src/DotworkStudio.tsx`, `libs/studio/src/session/nativeSurfaceHost.ts`, `libs/studio/test/nativeSurfaceHost.test.ts`
+
+### Goal
+Resolve the 8 pre-existing TypeScript errors present on `main` (`b254a4d`) so `pnpm typecheck:dotwork` returns exit code `0` cleanly and acts as a reliable CI gate.
+
+### Requirements
+- [x] Fixed the pre-existing type mismatches in `libs/studio/src/session/nativeSurfaceHost.ts` and `libs/studio/test/nativeSurfaceHost.test.ts`.
+- [x] Fixed the pre-existing type errors in `libs/studio/src/DotworkStudio.tsx`.
+- [x] Verified `pnpm typecheck:dotwork` exits `0` across the workspace.
+
+### Done when
+`pnpm typecheck:dotwork` exits `0` with zero errors and `pnpm check:fast` passes.
+
+---
+
+## T52 — Native Apple (`SwiftUI` / iPadOS / macOS) Spatial Pointing & `dotwork://` Client Adapter
+**Priority:** Low (P2 — Pull when building the native Apple Designer shell) · **Size:** M  
+**Scope:** `libs/swift/Sources/DotworkPlayer/`, future native SwiftUI Designer shell
+
+### Goal
+Implement the native Apple client projection for the already-shipped platform-agnostic spatial pointing protocol (`VolatilePresenceFrame.pointer` over `WorkspaceChannel` + `dotwork://session/<id>?...` deep links) so macOS, iPadOS, and iOS native Designer apps get identical guided focus, multi-stop tours, and Auto-Follow with zero `WebKit`.
+
+### Requirements
+- [ ] Add Swift `Codable` models mirroring Rust `TargetRef`, `PreviewFrame`, `AttentionStop`, `PointerIntent`, and `PresencePointer`, plus a lossless `dotwork://` URI parser/encoder tested against the shared cross-language fixture vectors.
+- [ ] Implement a native `SurfaceAttentionAdapter` consuming `WorkspaceChannel` `presence_volatile` frames and SwiftUI `onOpenURL` (`dotwork://`) events.
+- [ ] Mirror the headless steering rules (`smartFraming` deadband/clamp/safe-insets, `FollowArbiter` doc-dwell/speaker-hysteresis/frame-0 touch yield, requester-scoped `show` vs. quiet `ambient` nudge pill, `← Back` view restore, and Auto-Follow toggle) in native SwiftUI + Metal overlays.
+
+### Done when
+A native SwiftUI/Metal client decodes live `session_point` pointers over `WorkspaceChannel` and cold `dotwork://` deep links with parity against `@dotwork/studio` (`PF6–PF10`), with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test` passing.

@@ -1,4 +1,10 @@
 import type {
+  ActiveBeaconState,
+  FollowModeState,
+  OffscreenNudge,
+  ViewRestoreSnapshot,
+} from '../../session/attentionTypes.ts';
+import type {
   DoodleStroke,
   ParticipantPresence,
   PcEntryInfo,
@@ -43,6 +49,11 @@ export type SessionSliceState = {
   previewRevision: number;
   collaborators: ParticipantPresence[];
   followingPeerId: string | null;
+  followMode: FollowModeState;
+  activeBeacon: ActiveBeaconState | null;
+  attentionNudge: OffscreenNudge | null;
+  backStack: ViewRestoreSnapshot[];
+  mutedSteeringPeers: string[];
   liveAgentSteps: SessionAgentStepItem[];
   filmstripFrames: SessionFilmstripFrame[];
   filmstripLoading: boolean;
@@ -65,6 +76,11 @@ export const initialSessionState: SessionSliceState = {
   previewRevision: 0,
   collaborators: [],
   followingPeerId: null,
+  followMode: { kind: 'off' },
+  activeBeacon: null,
+  attentionNudge: null,
+  backStack: [],
+  mutedSteeringPeers: [],
   liveAgentSteps: [],
   filmstripFrames: [],
   filmstripLoading: false,

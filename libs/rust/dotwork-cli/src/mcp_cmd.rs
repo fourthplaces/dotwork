@@ -677,21 +677,41 @@ fn http_post_json(url: &str, bearer_token: Option<&str>, payload: &Value) -> Res
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/mcp"),
     };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.contains(']') => {
-            let parsed = p
-                .parse::<u16>()
-                .map_err(|_| format!("Invalid port \"{p}\" in URL \"{url}\"."))?;
-            (h, parsed)
+    let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (v6, rest) = after_bracket
+            .split_once(']')
+            .ok_or_else(|| format!("Invalid IPv6 host in URL \"{url}\"."))?;
+        let parsed_port = if rest.is_empty() {
+            80u16
+        } else if let Some(p) = rest.strip_prefix(':') {
+            p.parse::<u16>()
+                .map_err(|_| format!("Invalid port \"{p}\" in URL \"{url}\"."))?
+        } else {
+            return Err(format!("Invalid authority \"{authority}\" in URL \"{url}\"."));
+        };
+        (v6, parsed_port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => {
+                let parsed = p
+                    .parse::<u16>()
+                    .map_err(|_| format!("Invalid port \"{p}\" in URL \"{url}\"."))?;
+                (h, parsed)
+            }
+            None => (authority, 80u16),
         }
-        _ => (authority, 80u16),
     };
 
-    let addr = format!("{host}:{port}")
+    let dial_target = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let addr = dial_target
         .to_socket_addrs()
-        .map_err(|e| format!("resolve {host}:{port}: {e}"))?
+        .map_err(|e| format!("resolve {dial_target}: {e}"))?
         .next()
-        .ok_or_else(|| format!("no socket address resolved for {host}:{port}"))?;
+        .ok_or_else(|| format!("no socket address resolved for {dial_target}"))?;
 
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| format!("connect {host}:{port}: {e}"))?;
@@ -900,7 +920,12 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
 
     let bearer_token = std::env::var("DOTWORK_SERVER_TOKEN")
         .ok()
-        .filter(|s| !s.trim().is_empty());
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("DOTWORK_AUTH_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
 
     let bridge_cfg = McpBridgeConfig {
         remote_url,

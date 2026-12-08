@@ -26,6 +26,10 @@ import {
 import { formatAgentStepBadge } from './session/agentUi.ts';
 import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import {
+  createStudioAttentionController,
+  type StudioAttentionHandle,
+} from './session/attentionController.ts';
+import {
   createLiveCssOverlayController,
   type LiveCssOverlayController,
 } from './session/pcSelfHostHmr.ts';
@@ -595,11 +599,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
     const syncSnapshotRef = useRef<((snap: StudioSessionSnapshot) => void) | null>(null);
     const channelClientRef = useRef<WorkspaceChannelClient | null>(null);
+    const attentionHandleRef = useRef<StudioAttentionHandle | null>(null);
     const machineDispatchRef = useRef<((ev: DotworkEvent) => void) | null>(null);
     const projectRef = useRef(project);
     projectRef.current = project;
 
     const machine = useMemo(() => {
+      // Discard any host-ready callbacks leaked by a prior React StrictMode throwaway render
+      // so only the active machine's `stageEngine` subscribes to the mounted `StageHost`.
+      hostWaitersRef.current.clear();
       const kept: Stamped<DotworkEvent>[] = [];
 
       const seedState: DotworkState = {
@@ -624,7 +632,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         },
       };
 
-      return createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>({
+      const createdMachine = createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>({
         reducer: rootReducer,
         engines: [
           catalogEngine,
@@ -707,7 +715,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               const pcPath =
                 proj.pcPath ??
                 machineRef.current?.getState().session.activePcPath ??
-                initialSnapshot?.activePcPath ??
                 null;
               if (sessionClient && pcPath && proj.engine === 'particle') {
                 try {
@@ -1060,6 +1067,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             }
           },
           onPcLayerMutate: (ops, label) => {
+            if (machineRef.current !== createdMachine) return;
             handlePcLayerMutateRef.current?.(ops, label);
           },
           onRoomCreateThread: async (req) => {
@@ -1201,6 +1209,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           },
         },
       });
+      return createdMachine;
     }, [project.id, project.renderModuleId, sessionClient, bookLoader, initialSnapshot, shell.machineBump]);
 
     machineRef.current = machine;
@@ -1280,6 +1289,25 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     machineDispatchRef.current = machine.dispatch;
 
+    const requestEngineAiFix = useCallback(
+      (err: import('@dotwork/stage-protocol').EngineAiFixError) => {
+        const curState = machine.getState();
+        const activeProj = selectActiveProject(curState) ?? projectRef.current;
+        const loc = err.file ? ` at ${err.file}${err.line ? `:${err.line}` : ''}` : '';
+        machine.dispatch({ type: 'ui/rightTabSelected', tab: 'chat' });
+        machine.dispatch({
+          type: 'ui/messageSubmitted',
+          projectId: activeProj.id,
+          entityId: null,
+          pinId: null,
+          text: `Fix custom engine error in ${err.moduleName}${loc} (${err.phase}): ${err.message}`,
+          isRule: false,
+          attachments: [],
+        });
+      },
+      [machine],
+    );
+
     // Attach studio live-socket capture, HMR, and staging sync onto the channel owned by `channelEngine`.
     useEffect(() => {
       if (!sessionClient) return;
@@ -1323,6 +1351,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         notifySessionMutated,
         onExportProgress: (prog) => onExportProgressRef.current?.(prog),
         onPresenceChange: (others) => onPresenceChangeRef.current?.(others),
+        onRequestAiFix: requestEngineAiFix,
         selectPcPage: (path, focusTargetId, selectNodeId, opts) => {
           handleSelectPcPageRef.current?.(path, focusTargetId, selectNodeId, opts);
         },
@@ -1331,7 +1360,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       return () => {
         wsCleanup();
       };
-    }, [machine, sessionClient, engineRegistry, signalBus, syncSnapshotIntoMachine, notifySessionMutated]);
+    }, [
+      machine,
+      sessionClient,
+      engineRegistry,
+      signalBus,
+      syncSnapshotIntoMachine,
+      notifySessionMutated,
+      requestEngineAiFix,
+    ]);
 
     const flushBufferedHostCommands = useCallback(() => {
       if (bufferedHostCommandsRef.current.length === 0) return;
@@ -1374,6 +1411,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           getProject: () => projectRef.current,
           getHost: () => hostRef.current,
           getActiveEngineId: () => activeEngineId,
+          getEnginePlugin: (targetId) => engineRegistry.get(targetId),
           onSelectEngine,
           syncSnapshot: (snap) => syncSnapshotRef.current?.(snap),
           recordRecentEdit,
@@ -1469,13 +1507,27 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             },
             toggleShortcuts: () => dispatchShell({ type: 'toggleShortcuts' }),
             createComponentFromSelection,
+            focusFilesSearch: () => dispatchShell({ type: 'bumpFocusFilesSearch' }),
+            focusDirectPrompt: () => dispatchShell({ type: 'bumpDirectPromptFocus' }),
+            centerSelectedInCanvas,
+            deleteSelectedPcNode,
+            duplicateSelectedPcNode,
           });
         },
         listCommands(): CommandListEntry[] {
           return commandRegistry.list(machine.getState(), isMacPlatform);
         },
       }),
-      [commandRegistry, createComponentFromSelection, isMacPlatform, machine, sessionClient],
+      [
+        centerSelectedInCanvas,
+        commandRegistry,
+        createComponentFromSelection,
+        deleteSelectedPcNode,
+        duplicateSelectedPcNode,
+        isMacPlatform,
+        machine,
+        sessionClient,
+      ],
     );
 
     const onCanvasMount = useCallback(
@@ -1507,7 +1559,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           registeredPlugin !== skinEnginePlugin &&
           registeredPlugin !== brushworkEnginePlugin
         ) {
-          const created = engineRegistry.createHost(targetId, { signals: signalBus });
+          const created = engineRegistry.createHost(targetId, {
+            signals: signalBus,
+            onRequestAiFix: requestEngineAiFix,
+          });
           if (created) {
             hostRef.current = created;
             if (created.authoring?.attachCanvasElement) {
@@ -1522,17 +1577,20 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             }
             const initialPcPath = state.session.activePcPath ?? activeProject.pcPath;
             if (sessionClient && initialPcPath) {
-              void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
-                if (compiled && hostRef.current === created) {
-                  created.send({ kind: 'applyPayload', payload: compiled.payload });
-                  if (Array.isArray(compiled.diagnostics)) {
-                    machine.dispatch({
-                      type: 'stage/pcDiagnosticsSynced',
-                      diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                    });
+              void sessionClient
+                .compilePcFile(initialPcPath)
+                .then((compiled) => {
+                  if (compiled && hostRef.current === created) {
+                    created.send({ kind: 'applyPayload', payload: compiled.payload });
+                    if (Array.isArray(compiled.diagnostics)) {
+                      machine.dispatch({
+                        type: 'stage/pcDiagnosticsSynced',
+                        diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                      });
+                    }
                   }
-                }
-              });
+                })
+                .catch(() => {});
             }
           } else {
             hostRef.current = createMainStageHost(canvas);
@@ -1543,31 +1601,33 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           const initialPcPath =
             state.session.activePcPath ??
             activeProject.pcPath ??
-            initialSnapshot?.activePcPath ??
             null;
           if (sessionClient && initialPcPath) {
-            void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
-              if (!compiled || hostRef.current !== created) return;
-              const payload = compiled.payload as BookDocument | null | undefined;
-              if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
-                const branch = selectActiveBranch(machine.getState());
-                machine.dispatch({
-                  type: 'catalog/bookLoaded',
-                  projectId: activeProject.id,
-                  branchId: branch.id,
-                  book: payload,
-                  sceneIndex: activeProject.sceneIndex ?? 0,
-                  suggestedLook: activeProject.defaultLook ?? 'brushed',
-                });
-                created.send({ kind: 'applyPayload', payload });
-              }
-              if (Array.isArray(compiled.diagnostics)) {
-                machine.dispatch({
-                  type: 'stage/pcDiagnosticsSynced',
-                  diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                });
-              }
-            });
+            void sessionClient
+              .compilePcFile(initialPcPath)
+              .then((compiled) => {
+                if (!compiled || hostRef.current !== created) return;
+                const payload = compiled.payload as BookDocument | null | undefined;
+                if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
+                  const branch = selectActiveBranch(machine.getState());
+                  machine.dispatch({
+                    type: 'catalog/bookLoaded',
+                    projectId: activeProject.id,
+                    branchId: branch.id,
+                    book: payload,
+                    sceneIndex: activeProject.sceneIndex ?? 0,
+                    suggestedLook: activeProject.defaultLook ?? 'brushed',
+                  });
+                  created.send({ kind: 'applyPayload', payload });
+                }
+                if (Array.isArray(compiled.diagnostics)) {
+                  machine.dispatch({
+                    type: 'stage/pcDiagnosticsSynced',
+                    diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                  });
+                }
+              })
+              .catch(() => {});
           }
         }
         dispatchShell({ type: 'setActiveHost', host: hostRef.current });
@@ -1594,7 +1654,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
         measure();
       },
-      [machine, engineRegistry, signalBus, sessionClient],
+      [machine, engineRegistry, signalBus, sessionClient, requestEngineAiFix],
     );
 
     const onSurfaceMount = useCallback(
@@ -1613,7 +1673,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const state = machine.getState();
         const activeProject = selectActiveProject(state) ?? projectRef.current;
         const targetId = activeProject.targetId ?? 'html';
-        const created = engineRegistry.createHost(targetId, { signals: signalBus });
+        const created = engineRegistry.createHost(targetId, {
+          signals: signalBus,
+          onRequestAiFix: requestEngineAiFix,
+        });
         if (!created) return;
 
         hostRef.current = created;
@@ -1634,28 +1697,31 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           initialPcPath &&
           (targetCaps?.surfaceKind === 'dom' || targetCaps?.supportsNodeRects)
         ) {
-          void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
-            if (compiled && hostRef.current === created) {
-              if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
-                created.send({
-                  kind: 'updateMountedArtifacts',
-                  artifacts: compiled.mountedArtifacts,
-                });
-                machine.dispatch({
-                  type: 'stage/mountedArtifactsSynced',
-                  artifacts: compiled.mountedArtifacts,
-                });
+          void sessionClient
+            .compilePcFile(initialPcPath)
+            .then((compiled) => {
+              if (compiled && hostRef.current === created) {
+                if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
+                  created.send({
+                    kind: 'updateMountedArtifacts',
+                    artifacts: compiled.mountedArtifacts,
+                  });
+                  machine.dispatch({
+                    type: 'stage/mountedArtifactsSynced',
+                    artifacts: compiled.mountedArtifacts,
+                  });
+                }
+                machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
+                created.send({ kind: 'applyPayload', payload: compiled.payload });
+                if (Array.isArray(compiled.diagnostics)) {
+                  machine.dispatch({
+                    type: 'stage/pcDiagnosticsSynced',
+                    diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                  });
+                }
               }
-              machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
-              created.send({ kind: 'applyPayload', payload: compiled.payload });
-              if (Array.isArray(compiled.diagnostics)) {
-                machine.dispatch({
-                  type: 'stage/pcDiagnosticsSynced',
-                  diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                });
-              }
-            }
-          });
+            })
+            .catch(() => {});
         }
 
         const measureTarget = el.closest('.dw-stage-shell') ?? el;
@@ -1678,7 +1744,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
         measure();
       },
-      [machine, engineRegistry, sessionClient],
+      [machine, engineRegistry, signalBus, sessionClient, requestEngineAiFix],
     );
 
     const onBoardCanvasElement = useCallback((canvasId: string, el: HTMLCanvasElement | null) => {
@@ -1779,6 +1845,65 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       host.send({ kind: 'setPlaying', playing: false });
       host.send({ kind: 'seek', timeSeconds: timeSecs });
     }, []);
+
+    useEffect(() => {
+      const ctrl = createStudioAttentionController({
+        getState: () => machine.getState(),
+        dispatch: (ev) => machine.dispatch(ev),
+        getHost: () => hostRef.current,
+        getMySessionId: () => channelClientRef.current?.currentSessionId ?? null,
+        getMyPrincipalId: () => channelClientRef.current?.currentPrincipalId ?? null,
+        getSessionWorkspaceId: () => sessionIdRef.current,
+        getDraggingControls: () => draggingControlsRef.current,
+        selectPcPage: (path, comp, nodeId, opts) => {
+          handleSelectPcPageRef.current?.(path, comp, nodeId, opts);
+        },
+      });
+      attentionHandleRef.current = ctrl;
+      let prevCollab = machine.getState().session.collaborators;
+      let prevRects = machine.getState().stage.rects;
+      const unsub = machine.subscribe(() => {
+        const st = machine.getState();
+        if (st.session.collaborators !== prevCollab) {
+          prevCollab = st.session.collaborators;
+          ctrl.onCollaboratorsChanged();
+        }
+        if (st.stage.rects !== prevRects) {
+          prevRects = st.stage.rects;
+          ctrl.onRectsCaptured();
+        }
+      });
+      return () => {
+        unsub();
+        ctrl.dispose();
+        if (attentionHandleRef.current === ctrl) {
+          attentionHandleRef.current = null;
+        }
+      };
+    }, [machine]);
+
+    const attentionActions = useMemo(
+      () => ({
+        stepTour: (delta: number) => attentionHandleRef.current?.stepTour(delta),
+        cycleInstance: (delta: number) => attentionHandleRef.current?.cycleInstance(delta),
+        restoreBack: () => attentionHandleRef.current?.restoreBack(),
+        dismissBeacon: () => attentionHandleRef.current?.dismissBeacon(),
+        setBeaconHover: (hovering: boolean) => attentionHandleRef.current?.setBeaconHover(hovering),
+        acceptNudge: () => attentionHandleRef.current?.acceptNudge(),
+        dismissNudge: () => attentionHandleRef.current?.dismissNudge(),
+        mutePeer: (peerId: string) => attentionHandleRef.current?.mutePeer(peerId),
+        centerBeacon: () => {
+          const b = machine.getState().session.activeBeacon;
+          if (!b) return;
+          attentionHandleRef.current?.applyStops(
+            b.stops,
+            { id: b.authorId, name: b.authorName, color: b.authorColor },
+            { stopIndex: b.stopIndex, recordBack: false, forceCenter: true, pointerId: b.id },
+          );
+        },
+      }),
+      [machine],
+    );
 
     const handleSendFeedback = useCallback(
       async (
@@ -1889,6 +2014,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             engineRegistry={engineRegistry}
             onRecordRecentEdit={recordRecentEdit}
             onPcRefactor={sessionClient ? handlePcRefactor : undefined}
+            attention={attentionActions}
           />
         </MachineProvider>
 

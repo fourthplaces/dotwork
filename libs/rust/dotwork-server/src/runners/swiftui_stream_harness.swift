@@ -1,12 +1,12 @@
 import AppKit
-import CoreMedia
 import CoreVideo
 import Foundation
 import Network
 import SwiftUI
-import VideoToolbox
 
 // MARK: - Dotwork Stream Host Hook (timers + hot-reload state preservation)
+// Paired with `SurfaceStreamCore.swift` (`SurfaceWire`, `SurfaceH264Encoder`, `SurfaceWebSocketHub`)
+// from `fourthplaces/shared`.
 public enum DotworkStreamHost {
     public static var onDirty: (() -> Void)?
     public static var onSaveState: (([String: String]) -> Void)?
@@ -23,11 +23,16 @@ public enum DotworkStreamHost {
     }
 }
 
-// MARK: - Bounds Collector
+// MARK: - Per-Instance Bounds Collector (supports repeated component instances cleanly!)
+private struct _DWRectItem: Equatable {
+    let sourceId: String
+    let rect: CGRect
+}
+
 private struct _DWBoundsKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    static var defaultValue: [_DWRectItem] = []
+    static func reduce(value: inout [_DWRectItem], nextValue: () -> [_DWRectItem]) {
+        value.append(contentsOf: nextValue())
     }
 }
 
@@ -37,7 +42,7 @@ extension View {
             GeometryReader { geo in
                 Color.clear.preference(
                     key: _DWBoundsKey.self,
-                    value: [id: geo.frame(in: .named("_dw_root"))]
+                    value: [_DWRectItem(sourceId: id, rect: geo.frame(in: .named("_dw_root")))]
                 )
             }
         )
@@ -84,7 +89,7 @@ private final class _DWRunnerModel: ObservableObject {
     @Published var darkMode: Bool = true
     @Published var logicalWidth: CGFloat = 393
     @Published var logicalHeight: CGFloat = 852
-    var rects: [String: CGRect] = [:]
+    var rects: [_DWRectItem] = []
     var onRectsChanged: (() -> Void)?
 }
 
@@ -117,198 +122,6 @@ private struct _DWRootStageView: View {
             model.onRectsChanged?()
         }
     }
-}
-
-// MARK: - Universal 12-byte Binary Wire Framing
-// 0x01 = VideoConfig (avcC), 0x02 = LosslessPng, 0x03 = H264Chunk (AVCC)
-private func _dwPackVideoConfig(width: UInt16, height: UInt16, profile: UInt8, compat: UInt8, level: UInt8, avcC: Data) -> Data {
-    var out = Data(capacity: 12 + avcC.count)
-    out.append(0x01)
-    out.append(0x00)
-    out.append(0x00)
-    out.append(0x00)
-    var wLE = width.littleEndian
-    var hLE = height.littleEndian
-    withUnsafeBytes(of: &wLE) { out.append(contentsOf: $0) }
-    withUnsafeBytes(of: &hLE) { out.append(contentsOf: $0) }
-    out.append(profile)
-    out.append(compat)
-    out.append(level)
-    out.append(0x00)
-    out.append(avcC)
-    return out
-}
-
-private func _dwPackLosslessPng(width: UInt16, height: UInt16, seq: UInt32, png: Data) -> Data {
-    var out = Data(capacity: 12 + png.count)
-    out.append(0x02)
-    out.append(0x00)
-    out.append(0x00)
-    out.append(0x00)
-    var wLE = width.littleEndian
-    var hLE = height.littleEndian
-    var seqLE = seq.littleEndian
-    withUnsafeBytes(of: &wLE) { out.append(contentsOf: $0) }
-    withUnsafeBytes(of: &hLE) { out.append(contentsOf: $0) }
-    withUnsafeBytes(of: &seqLE) { out.append(contentsOf: $0) }
-    out.append(png)
-    return out
-}
-
-private func _dwPackH264Chunk(isKey: Bool, seq: UInt32, tsUs: UInt32, avccBytes: Data) -> Data {
-    var out = Data(capacity: 12 + avccBytes.count)
-    out.append(0x03)
-    out.append(isKey ? 0x01 : 0x00)
-    out.append(0x00)
-    out.append(0x00)
-    var seqLE = seq.littleEndian
-    var tsLE = tsUs.littleEndian
-    withUnsafeBytes(of: &seqLE) { out.append(contentsOf: $0) }
-    withUnsafeBytes(of: &tsLE) { out.append(contentsOf: $0) }
-    out.append(avccBytes)
-    return out
-}
-
-private func _dwBuildAvcC(sps: Data, pps: Data) -> (avcC: Data, profile: UInt8, compat: UInt8, level: UInt8) {
-    let profile: UInt8 = sps.count > 1 ? sps[1] : 0x42
-    let compat: UInt8 = sps.count > 2 ? sps[2] : 0x00
-    let level: UInt8 = sps.count > 3 ? sps[3] : 0x2a
-    var avcC = Data()
-    avcC.append(1)
-    avcC.append(profile)
-    avcC.append(compat)
-    avcC.append(level)
-    avcC.append(0xFF)
-    avcC.append(0xE1)
-    var spsLenBE = UInt16(sps.count).bigEndian
-    withUnsafeBytes(of: &spsLenBE) { avcC.append(contentsOf: $0) }
-    avcC.append(sps)
-    avcC.append(1)
-    var ppsLenBE = UInt16(pps.count).bigEndian
-    withUnsafeBytes(of: &ppsLenBE) { avcC.append(contentsOf: $0) }
-    avcC.append(pps)
-    return (avcC, profile, compat, level)
-}
-
-// MARK: - VideoToolbox Real-Time H.264 Encoder
-private final class _DWH264Encoder {
-    private var session: VTCompressionSession?
-    let width: Int32
-    let height: Int32
-    private var seq: UInt32 = 0
-    private var lastConfigSent: Data?
-    var onPacket: ((Data) -> Void)?
-    var totalEncoded: Int = 0
-    var totalEncodeMs: Double = 0
-
-    init(width: Int32, height: Int32, fps: Int32 = 60) throws {
-        self.width = width
-        self.height = height
-        var s: VTCompressionSession?
-        let status = VTCompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            width: width,
-            height: height,
-            codecType: kCMVideoCodecType_H264,
-            encoderSpecification: nil,
-            imageBufferAttributes: nil,
-            compressedDataAllocator: nil,
-            outputCallback: { refCon, _, status, _, sampleBuffer in
-                guard let refCon else { return }
-                let enc = Unmanaged<_DWH264Encoder>.fromOpaque(refCon).takeUnretainedValue()
-                enc.handleEncoded(status: status, sampleBuffer: sampleBuffer)
-            },
-            refcon: Unmanaged.passUnretained(self).toOpaque(),
-            compressionSessionOut: &s
-        )
-        guard status == noErr, let session = s else {
-            throw NSError(domain: "DWH264Encoder", code: Int(status))
-        }
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 1 as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: 8_000_000 as CFNumber)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 120 as CFNumber)
-        VTCompressionSessionPrepareToEncodeFrames(session)
-        self.session = session
-    }
-
-    deinit { invalidate() }
-
-    func invalidate() {
-        if let s = session {
-            VTCompressionSessionInvalidate(s)
-            session = nil
-        }
-    }
-
-    func resetConfigFlag() { lastConfigSent = nil }
-
-    func encode(pixelBuffer: CVPixelBuffer, ptsUs: UInt64, forceKey: Bool) {
-        guard let session else { return }
-        let t0 = CFAbsoluteTimeGetCurrent()
-        var props: CFDictionary? = nil
-        if forceKey {
-            props = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary
-        }
-        let pts = CMTime(value: Int64(ptsUs), timescale: 1_000_000)
-        VTCompressionSessionEncodeFrame(
-            session,
-            imageBuffer: pixelBuffer,
-            presentationTimeStamp: pts,
-            duration: CMTime(value: 16_666, timescale: 1_000_000),
-            frameProperties: props,
-            sourceFrameRefcon: nil,
-            infoFlagsOut: nil
-        )
-        totalEncodeMs += (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-    }
-
-    private func handleEncoded(status: OSStatus, sampleBuffer: CMSampleBuffer?) {
-        guard status == noErr, let sampleBuffer else { return }
-        var isKey = false
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
-           let first = attachments.first {
-            isKey = !((first[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
-        }
-        if isKey, let fmt = CMSampleBufferGetFormatDescription(sampleBuffer) {
-            var spsPtr: UnsafePointer<UInt8>?, ppsPtr: UnsafePointer<UInt8>?
-            var spsSize = 0, ppsSize = 0
-            let s1 = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: 0, parameterSetPointerOut: &spsPtr, parameterSetSizeOut: &spsSize, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
-            let s2 = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, parameterSetIndex: 1, parameterSetPointerOut: &ppsPtr, parameterSetSizeOut: &ppsSize, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
-            if s1 == noErr, s2 == noErr, let spsPtr, let ppsPtr, spsSize > 0, ppsSize > 0 {
-                let built = _dwBuildAvcC(sps: Data(bytes: spsPtr, count: spsSize), pps: Data(bytes: ppsPtr, count: ppsSize))
-                let cfg = _dwPackVideoConfig(width: UInt16(width), height: UInt16(height), profile: built.profile, compat: built.compat, level: built.level, avcC: built.avcC)
-                if cfg != lastConfigSent {
-                    lastConfigSent = cfg
-                    onPacket?(cfg)
-                }
-            }
-        }
-        guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
-        let len = CMBlockBufferGetDataLength(block)
-        guard len > 0 else { return }
-        var raw = Data(count: len)
-        let copyStatus = raw.withUnsafeMutableBytes { ptr -> OSStatus in
-            guard let base = ptr.baseAddress else { return -1 }
-            return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: len, destination: base)
-        }
-        guard copyStatus == noErr else { return }
-        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let tsUs: UInt32 = pts.isValid && pts.timescale > 0
-            ? UInt32(truncatingIfNeeded: Int64(Double(pts.value) / Double(pts.timescale) * 1_000_000.0))
-            : 0
-        seq &+= 1
-        totalEncoded += 1
-        onPacket?(_dwPackH264Chunk(isKey: isKey, seq: seq, tsUs: tsUs, avccBytes: raw))
-    }
-}
-
-private func _dwClampEven(_ v: Int) -> Int {
-    let c = max(64, min(4096, v))
-    return c - (c % 2)
 }
 
 private func _dwMakePixelBuffer(width: Int, height: Int) -> CVPixelBuffer {
@@ -357,34 +170,18 @@ private func _dwChecksum(_ pb: CVPixelBuffer) -> UInt64 {
     return hash
 }
 
-private func _dwEncodePng(_ pb: CVPixelBuffer) -> Data? {
-    CVPixelBufferLockBaseAddress(pb, .readOnly)
-    defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
-    let w = CVPixelBufferGetWidth(pb)
-    let h = CVPixelBufferGetHeight(pb)
-    let bpr = CVPixelBufferGetBytesPerRow(pb)
-    let cs = CGColorSpaceCreateDeviceRGB()
-    let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-    guard let base = CVPixelBufferGetBaseAddress(pb),
-          let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: bitmapInfo),
-          let cgImg = ctx.makeImage() else { return nil }
-    let rep = NSBitmapImageRep(cgImage: cgImg)
-    return rep.representation(using: .png, properties: [:])
-}
-
 private final class _DWStreamRunnerServer {
     let model = _DWRunnerModel()
     let components: [String] = [/*__DW_COMPONENT_LIST__*/]
     let hosting: NSHostingView<_DWRootStageView>
     let window: _DWOffscreenWindow
+    let hub = SurfaceWebSocketHub(queueLabel: "dw.swiftui.ws.io")
+    var readyClients = Set<ObjectIdentifier>()
     var scale: CGFloat = 2.0
     var pixelW: Int
     var pixelH: Int
     var pb: CVPixelBuffer
-    var encoder: _DWH264Encoder
-    let ioQueue = DispatchQueue(label: "dw.swiftui.ws.io")
-    var listener: NWListener?
-    var connections: [ObjectIdentifier: NWConnection] = [:]
+    var encoder: SurfaceH264Encoder
     var timer: Timer?
     var cachedWindowNumber: Int = 0
     var cachedLogicalHeight: CGFloat = 852
@@ -406,10 +203,10 @@ private final class _DWStreamRunnerServer {
     var lastStatsPush: CFAbsoluteTime = 0
 
     init(port: UInt16) throws {
-        pixelW = _dwClampEven(Int((model.logicalWidth * scale).rounded()))
-        pixelH = _dwClampEven(Int((model.logicalHeight * scale).rounded()))
+        pixelW = SurfaceWire.clampEven(Int((model.logicalWidth * scale).rounded()))
+        pixelH = SurfaceWire.clampEven(Int((model.logicalHeight * scale).rounded()))
         pb = _dwMakePixelBuffer(width: pixelW, height: pixelH)
-        encoder = try _DWH264Encoder(width: Int32(pixelW), height: Int32(pixelH), fps: 60)
+        encoder = try SurfaceH264Encoder(width: Int32(pixelW), height: Int32(pixelH), fps: 60, bitrate: 8_000_000)
 
         hosting = NSHostingView(rootView: _DWRootStageView(model: model))
         hosting.frame = NSRect(x: 0, y: 0, width: model.logicalWidth, height: model.logicalHeight)
@@ -437,115 +234,45 @@ private final class _DWStreamRunnerServer {
         }
         DotworkStreamHost.onSaveState = { [weak self] state in
             DispatchQueue.main.async {
-                self?.broadcastText(["type": "clientState", "state": state])
+                self?.hub.broadcastText(["type": "clientState", "state": state])
             }
         }
         wireEncoderCallback()
-        try startListener(port: port)
+        wireHubCallbacks()
+        try hub.start(port: port)
         startLoop()
     }
 
     private func wireEncoderCallback() {
         encoder.onPacket = { [weak self] pkt in
+            self?.hub.broadcastBinary(pkt)
+        }
+    }
+
+    private func wireHubCallbacks() {
+        hub.onClientReady = { [weak self] conn in
             DispatchQueue.main.async {
-                self?.broadcastBinary(pkt)
+                guard let self else { return }
+                self.readyClients.insert(ObjectIdentifier(conn))
+                self.sendHello(to: conn)
+                self.sendRects(to: conn)
+                self.encoder.resetConfig()
+                self.sendImmediatePng = true
+                self.wake(duration: 0.45, forceKey: true)
             }
         }
-    }
-
-    private func startListener(port: UInt16) throws {
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        let params = NWParameters(tls: nil, tcp: tcp)
-        let wsOpts = NWProtocolWebSocket.Options()
-        wsOpts.autoReplyPing = true
-        params.defaultProtocolStack.applicationProtocols.insert(wsOpts, at: 0)
-
-        let nwPort = NWEndpoint.Port(rawValue: port)!
-        let listener = try NWListener(using: params, on: nwPort)
-        listener.stateUpdateHandler = { state in
-            if case .ready = state, let actual = listener.port?.rawValue {
-                print("READY port=\(actual)")
-                fflush(stdout)
+        hub.onClientClosed = { [weak self] id in
+            DispatchQueue.main.async {
+                self?.readyClients.remove(id)
             }
         }
-        listener.newConnectionHandler = { [weak self] conn in
-            self?.accept(conn)
-        }
-        listener.start(queue: ioQueue)
-        self.listener = listener
-    }
-
-    private func accept(_ conn: NWConnection) {
-        let id = ObjectIdentifier(conn)
-        DispatchQueue.main.async {
-            self.connections[id] = conn
-        }
-        conn.stateUpdateHandler = { [weak self] st in
-            guard let self else { return }
-            switch st {
-            case .ready:
-                DispatchQueue.main.async {
-                    self.sendHello(to: conn)
-                    self.sendRects(to: conn)
-                    self.encoder.resetConfigFlag()
-                    self.sendImmediatePng = true
-                    self.wake(duration: 0.45, forceKey: true)
-                }
-            case .failed, .cancelled:
-                DispatchQueue.main.async {
-                    self.connections.removeValue(forKey: id)
-                }
-            default:
-                break
-            }
-        }
-        receiveLoop(conn)
-        conn.start(queue: ioQueue)
-    }
-
-    private func receiveLoop(_ conn: NWConnection) {
-        conn.receiveMessage { [weak self] data, ctx, _, err in
-            guard let self else { return }
-            if err != nil {
-                DispatchQueue.main.async {
-                    self.connections.removeValue(forKey: ObjectIdentifier(conn))
-                }
-                conn.cancel()
-                return
-            }
-            if let data, !data.isEmpty,
-               let wsMeta = ctx?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata,
-               wsMeta.opcode == .text {
-                self.handleClientJsonFromIoQueue(data, from: conn)
-            }
-            self.receiveLoop(conn)
+        hub.onClientMessage = { [weak self] data, conn in
+            self?.handleClientJsonFromIoQueue(data, from: conn)
         }
     }
 
-    private func sendText(_ obj: [String: Any], to conn: NWConnection) {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-        let ctx = NWConnection.ContentContext(identifier: "txt", metadata: [meta])
-        conn.send(content: data, contentContext: ctx, isComplete: true, completion: .idempotent)
-    }
-
-    private func broadcastText(_ obj: [String: Any]) {
-        for conn in connections.values {
-            sendText(obj, to: conn)
-        }
-    }
-
-    private func broadcastBinary(_ data: Data) {
-        let meta = NWProtocolWebSocket.Metadata(opcode: .binary)
-        let ctx = NWConnection.ContentContext(identifier: "bin", metadata: [meta])
-        for conn in connections.values {
-            conn.send(content: data, contentContext: ctx, isComplete: true, completion: .idempotent)
-        }
-    }
-
-    private func sendHello(to conn: NWConnection) {
-        sendText([
+    private func helloPayload() -> [String: Any] {
+        var payload: [String: Any] = [
             "type": "hello",
             "target": "swiftui",
             "capabilities": [
@@ -556,23 +283,43 @@ private final class _DWStreamRunnerServer {
             ],
             "components": components,
             "component": model.componentName,
+            "componentLabels": ["DotworkPreviewRoot": "Interactive App"],
             "width": Int(model.logicalWidth),
             "height": Int(model.logicalHeight),
             "pixelWidth": pixelW,
             "pixelHeight": pixelH,
             "scale": Double(scale),
             "colorScheme": model.darkMode ? "dark" : "light",
-        ], to: conn)
+        ]
+        if model.componentName == "DotworkPreviewRoot",
+           let fallback = components.first(where: { $0 != "DotworkPreviewRoot" }) {
+            payload["snapshotComponent"] = fallback
+        }
+        return payload
+    }
+
+    private func sendHello(to conn: NWConnection) {
+        hub.sendText(helloPayload(), to: conn)
     }
 
     private func rectsPayload() -> [String: Any] {
-        var mapped: [String: [String: Double]] = [:]
-        for (k, r) in model.rects {
-            mapped[k] = [
-                "x": Double(r.origin.x),
-                "y": Double(r.origin.y),
-                "width": Double(r.size.width),
-                "height": Double(r.size.height),
+        var counts: [String: Int] = [:]
+        for item in model.rects {
+            counts[item.sourceId, default: 0] += 1
+        }
+        var seen: [String: Int] = [:]
+        var mapped: [String: [String: Any]] = [:]
+        for item in model.rects {
+            let total = counts[item.sourceId] ?? 1
+            let idx = seen[item.sourceId, default: 0]
+            seen[item.sourceId] = idx + 1
+            let key = total > 1 ? "\(item.sourceId)@\(idx)" : item.sourceId
+            mapped[key] = [
+                "x": Double(item.rect.origin.x),
+                "y": Double(item.rect.origin.y),
+                "width": Double(item.rect.size.width),
+                "height": Double(item.rect.size.height),
+                "sourceId": item.sourceId,
             ]
         }
         return [
@@ -585,12 +332,14 @@ private final class _DWStreamRunnerServer {
         ]
     }
 
-    private func sendRects(to conn: NWConnection) { sendText(rectsPayload(), to: conn) }
+    private func sendRects(to conn: NWConnection) {
+        hub.sendText(rectsPayload(), to: conn)
+    }
 
     private func pushStats() {
         let avgCap = totalCaptures > 0 ? totalCaptureMs / Double(totalCaptures) : 0
         let avgEnc = encoder.totalEncoded > 0 ? encoder.totalEncodeMs / Double(encoder.totalEncoded) : 0
-        broadcastText([
+        hub.broadcastText([
             "type": "stats",
             "idle": isIdle,
             "framesEncoded": encoder.totalEncoded,
@@ -728,7 +477,7 @@ private final class _DWStreamRunnerServer {
                 model.componentName = name
                 rectsDirty = true
                 sendImmediatePng = true
-                for c in connections.values { sendHello(to: c) }
+                hub.broadcastText(helloPayload())
                 wake(duration: 0.45, forceKey: true)
             }
 
@@ -742,7 +491,7 @@ private final class _DWStreamRunnerServer {
             }
 
         case "requestKeyframe":
-            encoder.resetConfigFlag()
+            encoder.resetConfig()
             sendImmediatePng = true
             wake(duration: 0.35, forceKey: true)
 
@@ -756,8 +505,8 @@ private final class _DWStreamRunnerServer {
         model.logicalWidth = width
         model.logicalHeight = height
         cachedLogicalHeight = height
-        let newPixelW = _dwClampEven(Int((width * scale).rounded()))
-        let newPixelH = _dwClampEven(Int((height * scale).rounded()))
+        let newPixelW = SurfaceWire.clampEven(Int((width * scale).rounded()))
+        let newPixelH = SurfaceWire.clampEven(Int((height * scale).rounded()))
         hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
         window.setContentSize(NSSize(width: width, height: height))
         hosting.layoutSubtreeIfNeeded()
@@ -766,16 +515,14 @@ private final class _DWStreamRunnerServer {
             pixelH = newPixelH
             pb = _dwMakePixelBuffer(width: pixelW, height: pixelH)
             encoder.invalidate()
-            if let nextEnc = try? _DWH264Encoder(width: Int32(pixelW), height: Int32(pixelH), fps: 60) {
+            if let nextEnc = try? SurfaceH264Encoder(width: Int32(pixelW), height: Int32(pixelH), fps: 60, bitrate: 8_000_000) {
                 encoder = nextEnc
                 wireEncoderCallback()
             }
         }
         rectsDirty = true
         sendImmediatePng = true
-        for conn in connections.values {
-            sendHello(to: conn)
-        }
+        hub.broadcastText(helloPayload())
         wake(duration: 0.5, forceKey: true)
     }
 
@@ -787,7 +534,7 @@ private final class _DWStreamRunnerServer {
     }
 
     private func tick() {
-        guard !connections.isEmpty else { return }
+        guard !readyClients.isEmpty else { return }
         let now = CFAbsoluteTimeGetCurrent()
         if isIdle && now > activeUntil {
             return
@@ -801,13 +548,13 @@ private final class _DWStreamRunnerServer {
 
         if sendImmediatePng {
             sendImmediatePng = false
-            if let png = _dwEncodePng(pb) {
+            if let png = SurfaceWire.encodePixelBufferPng(pb) {
                 pngSeq &+= 1
-                broadcastBinary(_dwPackLosslessPng(width: UInt16(pixelW), height: UInt16(pixelH), seq: pngSeq, png: png))
+                hub.broadcastBinary(SurfaceWire.packLosslessPng(width: UInt16(pixelW), height: UInt16(pixelH), seq: pngSeq, png: png))
             }
             if rectsDirty {
                 rectsDirty = false
-                broadcastText(rectsPayload())
+                hub.broadcastText(rectsPayload())
             }
         }
 
@@ -828,18 +575,18 @@ private final class _DWStreamRunnerServer {
             }
             if rectsDirty {
                 rectsDirty = false
-                broadcastText(rectsPayload())
+                hub.broadcastText(rectsPayload())
             }
         } else {
             stableTicks += 1
             if now > activeUntil && stableTicks >= 8 {
-                if let png = _dwEncodePng(pb) {
+                if let png = SurfaceWire.encodePixelBufferPng(pb) {
                     pngSeq &+= 1
-                    broadcastBinary(_dwPackLosslessPng(width: UInt16(pixelW), height: UInt16(pixelH), seq: pngSeq, png: png))
+                    hub.broadcastBinary(SurfaceWire.packLosslessPng(width: UInt16(pixelW), height: UInt16(pixelH), seq: pngSeq, png: png))
                 }
                 if rectsDirty {
                     rectsDirty = false
-                    broadcastText(rectsPayload())
+                    hub.broadcastText(rectsPayload())
                 }
                 isIdle = true
                 pushStats()

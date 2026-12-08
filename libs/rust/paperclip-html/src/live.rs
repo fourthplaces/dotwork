@@ -13,28 +13,187 @@ use paperclip::live::{content_hash_hex, LiveTarget, LiveTargetOutput};
 use crate::css::{emit_react_tsx, lower_html_css};
 use crate::schema::html_target_schema;
 
-/// Sanitize live-injected CSS against outbound network exfiltration (e.g. external `url(...)`
-/// paired with attribute selectors on logged-in screens, or `@import` directives).
-///
-/// Replaces any external `url(...)` (`http:`, `https:`, `//`, `ftp:`, `javascript:`) with `none`
-/// and drops `@import ...;` statements while preserving local relative assets, `var(...)`,
-/// `calc(...)`, gradients, and all normal CSS declarations.
+/// Decode CSS backslash escape sequences (e.g. `\75 rl` → `url`, `\68 ttps` → `https`, `\@` → `@`)
+/// so obfuscated `@import`, `url(...)`, and `image-set(...)` payloads cannot bypass sanitization.
+fn decode_css_escapes(css: &str) -> String {
+    let chars: Vec<char> = css.chars().collect();
+    let mut out = String::with_capacity(css.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            if chars[i + 1].is_ascii_hexdigit() {
+                let start = i + 1;
+                let mut end = start;
+                while end < chars.len() && end - start < 6 && chars[end].is_ascii_hexdigit() {
+                    end += 1;
+                }
+                let hex: String = chars[start..end].iter().collect();
+                if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                    if let Some(decoded) = char::from_u32(code).filter(|c| *c != '\0') {
+                        out.push(decoded);
+                        i = end;
+                        // CSS syntax consumes one optional trailing whitespace after a hex escape.
+                        if i < chars.len()
+                            && matches!(chars[i], ' ' | '\t' | '\n' | '\r' | '\u{000C}')
+                        {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                }
+            } else if chars[i + 1] != '\n' && chars[i + 1] != '\r' {
+                out.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn is_unsafe_css_url(raw: &str) -> bool {
+    let inner = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim();
+    let lower: String = inner
+        .chars()
+        .filter(|c| !c.is_ascii_control())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("//")
+        || lower.starts_with("ftp:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("data:text/html")
+        || lower.starts_with("data:image/svg")
+}
+
+/// Strip CSS `/* ... */` comments outside quoted string literals so obfuscated payloads like
+/// `url(/*x*/"https://evil.example")` or `image-set(/*x*/"https://...")` cannot slip past
+/// URL inspection.
+fn strip_css_comments(css: &str) -> String {
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                let ch = css[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                if i < bytes.len() {
+                    let next = css[i..].chars().next().unwrap();
+                    out.push(next);
+                    i += next.len_utf8();
+                }
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            let ch = css[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let ch = css[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Inspect the argument body of `image-set(...)` / `-webkit-image-set(...)` for any unsafe
+/// URL inside quoted strings or nested `url(...)` calls (case-insensitive, comma-safe for
+/// `data:image/png;base64,...`).
+fn image_set_has_unsafe_url(inner: &str) -> bool {
+    let bytes = inner.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let q = b;
+            let start = i + 1;
+            i = start;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    break;
+                }
+                i += 1;
+            }
+            let literal = &inner[start..i.min(bytes.len())];
+            if is_unsafe_css_url(literal) {
+                return true;
+            }
+            i = (i + 1).min(bytes.len());
+            continue;
+        }
+        if bytes
+            .get(i..i + 4)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
+        {
+            if let Some(rel_end) = inner[i + 4..].find(')') {
+                let arg = &inner[i + 4..i + 4 + rel_end];
+                if is_unsafe_css_url(arg) {
+                    return true;
+                }
+                i += 4 + rel_end + 1;
+                continue;
+            }
+            return true;
+        }
+        let ch = inner[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+    false
+}
+
+/// Sanitize live-injected CSS against outbound network exfiltration (e.g. external `url(...)`,
+/// `image-set(...)` paired with attribute selectors on logged-in screens, CSS backslash escapes,
+/// comment obfuscation, or `@import` directives).
 pub fn sanitize_live_css(css: &str) -> String {
+    let decoded = strip_css_comments(&decode_css_escapes(css));
+
     // 1. Strip all `@import ...;` directives (whether at line start or mid-line), UTF-8 safely.
-    let mut no_imports = String::with_capacity(css.len());
-    let raw_bytes = css.as_bytes();
+    let mut no_imports = String::with_capacity(decoded.len());
+    let raw_bytes = decoded.as_bytes();
     let mut k = 0;
     while k < raw_bytes.len() {
         if raw_bytes
             .get(k..k + 7)
             .is_some_and(|s| s.eq_ignore_ascii_case(b"@import"))
         {
-            let prev_is_ident = k > 0 && (raw_bytes[k - 1].is_ascii_alphanumeric() || raw_bytes[k - 1] == b'-');
+            let prev_is_ident =
+                k > 0 && (raw_bytes[k - 1].is_ascii_alphanumeric() || raw_bytes[k - 1] == b'-');
             let next_is_ident = raw_bytes
                 .get(k + 7)
                 .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-');
             if !prev_is_ident && !next_is_ident {
-                // Skip through the terminating `;` or newline.
                 k += 7;
                 while k < raw_bytes.len() && raw_bytes[k] != b';' && raw_bytes[k] != b'\n' {
                     k += 1;
@@ -45,34 +204,59 @@ pub fn sanitize_live_css(css: &str) -> String {
                 continue;
             }
         }
-        let ch = css[k..].chars().next().unwrap();
+        let ch = decoded[k..].chars().next().unwrap();
         no_imports.push(ch);
         k += ch.len_utf8();
     }
 
-    // 2. Neutralize external `url(...)` calls case-insensitively (UTF-8 byte-boundary safe)
+    // 2. Neutralize external `url(...)` and `image-set(...)` / `-webkit-image-set(...)` calls.
     let bytes = no_imports.as_bytes();
     let mut out = String::with_capacity(no_imports.len());
     let mut i = 0;
     while i < bytes.len() {
+        // Check `image-set(` or `-webkit-image-set(`
+        let image_set_len = if bytes
+            .get(i..i + 18)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"-webkit-image-set("))
+        {
+            Some(18)
+        } else if bytes
+            .get(i..i + 10)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"image-set("))
+        {
+            Some(10)
+        } else {
+            None
+        };
+        if let Some(prefix_len) = image_set_len {
+            // Find matching closing paren (nested `url(...)` may appear inside `image-set(...)`).
+            let mut depth = 1usize;
+            let mut j = i + prefix_len;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            let inner = &no_imports[i + prefix_len..j.saturating_sub(1)];
+            if image_set_has_unsafe_url(inner) {
+                out.push_str("none");
+            } else {
+                out.push_str(&no_imports[i..j]);
+            }
+            i = j;
+            continue;
+        }
+
         if bytes
             .get(i..i + 4)
             .is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
         {
             if let Some(rel_end) = no_imports[i + 4..].find(')') {
-                let inner = no_imports[i + 4..i + 4 + rel_end]
-                    .trim()
-                    .trim_matches(|c| c == '"' || c == '\'')
-                    .trim();
-                let lower = inner.to_ascii_lowercase();
-                let is_unsafe = lower.starts_with("http://")
-                    || lower.starts_with("https://")
-                    || lower.starts_with("//")
-                    || lower.starts_with("ftp:")
-                    || lower.starts_with("javascript:")
-                    || lower.starts_with("data:text/html")
-                    || lower.starts_with("data:image/svg");
-                if is_unsafe {
+                let inner = &no_imports[i + 4..i + 4 + rel_end];
+                if is_unsafe_css_url(inner) {
                     out.push_str("none");
                 } else {
                     out.push_str(&no_imports[i..=i + 4 + rel_end]);

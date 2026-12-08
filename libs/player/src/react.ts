@@ -89,7 +89,7 @@ export function DotworkCanvas(props: DotworkCanvasProps): ReactElement {
     return () => {
       player.dispose();
       playerRef.current = null;
-      container.innerHTML = '';
+      player.element.remove();
     };
     // Only recreate on src change
     // eslint-disable-next-line react-hooks/exhaustive-deps

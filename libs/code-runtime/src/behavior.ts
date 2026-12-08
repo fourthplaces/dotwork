@@ -24,6 +24,12 @@ interface PortableBehaviorExports {
  * Evaluate a bundled portable `behavior.js` string (`var __dotworkBehavior = ...`) inside a
  * zero-DOM function scope where browser/host globals (`window`, `document`, `fetch`, etc.)
  * are shadowed to `undefined`.
+ *
+ * Security note: lexical shadowing enforces zero-DOM portability across web and iOS JSC,
+ * NOT a hostile-code sandbox in the host JS realm (an untrusted script can still reach
+ * host intrinsics via prototype chains). Callers MUST gate untrusted `.dotwork` bundles
+ * behind an explicit `ScriptTrustPolicy` (refused by default in `@dotwork/player`) before
+ * invoking `createBehaviorRunner`.
  */
 export function createBehaviorRunner(behaviorJs: string): BehaviorRunner {
   let exportsObj: PortableBehaviorExports | null = null;
@@ -34,8 +40,8 @@ export function createBehaviorRunner(behaviorJs: string): BehaviorRunner {
   let disposed = false;
 
   try {
-    // Shadow DOM/network globals so portable scripts remain strictly zero-DOM on web AND iOS JSC
-    const factory = new Function(
+    // Shadow DOM/network/host globals so portable scripts remain strictly zero-DOM on web AND iOS JSC
+    const shadowedGlobals = [
       'window',
       'document',
       'fetch',
@@ -43,20 +49,30 @@ export function createBehaviorRunner(behaviorJs: string): BehaviorRunner {
       'WebSocket',
       'localStorage',
       'sessionStorage',
+      'indexedDB',
+      'caches',
+      'navigator',
+      'location',
+      'parent',
+      'top',
+      'opener',
+      'frames',
+      'importScripts',
+      'Worker',
+      'SharedWorker',
+      'ServiceWorker',
+      'Function',
       'globalThis',
       'self',
+      'process',
+      'require',
+    ] as const;
+    const factory = new Function(
+      ...shadowedGlobals,
       `"use strict";\n${behaviorJs}\nreturn typeof __dotworkBehavior !== "undefined" ? __dotworkBehavior : null;`,
     );
     const result = factory(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
+      ...shadowedGlobals.map(() => undefined),
     ) as PortableBehaviorExports | null;
     exportsObj = result?.onTick || result?.onEvent ? result : (result?.default ?? result);
   } catch (err) {

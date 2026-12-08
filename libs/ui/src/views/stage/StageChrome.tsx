@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { InspectorTokenSwatch } from '@dotwork/stage-protocol';
+import type {
+  CanvasToolSpec,
+  InspectorTokenSwatch,
+  PlaytestTimelineSnapshot,
+} from '@dotwork/stage-protocol';
 import {
   IconComment,
   IconMinus,
@@ -81,6 +85,16 @@ export type StageChromeProps = {
   directPromptBusy?: boolean;
   directPromptFocusNonce?: number;
   onSubmitDirectPrompt?: (text: string) => void;
+  /** Optional declarative canvas drawing/insertion tools provided by the active engine plugin. */
+  canvasTools?: readonly CanvasToolSpec[];
+  activeCanvasToolId?: string;
+  onSelectCanvasTool?: (toolId: string) => void;
+  /** Optional scrubbable timeline snapshot (shown when active engine declares `clockModel: 'scrubbable'`). */
+  timeline?: PlaytestTimelineSnapshot | null;
+  timelinePlaying?: boolean;
+  onToggleTimelinePlay?: () => void;
+  onSeekTimeline?: (timeSeconds: number) => void;
+  onSelectTimelineMarker?: (markerId: string, timeSeconds: number) => void;
 };
 
 export function StageChrome(props: StageChromeProps) {
@@ -90,6 +104,8 @@ export function StageChrome(props: StageChromeProps) {
   const directInputRef = useRef<HTMLInputElement | null>(null);
   const lastFocusNonceRef = useRef(props.directPromptFocusNonce ?? 0);
   const prevDoodleCountRef = useRef(props.doodleStrokeCount ?? 0);
+  const timelineDur = props.timeline?.durationSeconds ?? 0;
+  const activeTimelineTime = props.timeline?.currentTimeSeconds ?? 0;
 
   useEffect(() => {
     const nextNonce = props.directPromptFocusNonce ?? 0;
@@ -119,6 +135,7 @@ export function StageChrome(props: StageChromeProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        e.stopImmediatePropagation?.();
         if (props.doodleActive && directDraft.trim().length > 0) {
           props.onOpenDoodle();
           return;
@@ -502,9 +519,100 @@ export function StageChrome(props: StageChromeProps) {
             </div>
           </form>
         ) : (
+        <>
+        {props.timeline && props.onSeekTimeline && timelineDur > 0 ? (
+          <div
+            className="dw-timeline-pill"
+            role="group"
+            aria-label="Timeline transport"
+            data-testid="stage-timeline-pill"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={`dw-timeline-play${props.timelinePlaying ? ' dw-timeline-play--active' : ''}`}
+              title={props.timelinePlaying ? 'Pause playback' : 'Play timeline'}
+              aria-label={props.timelinePlaying ? 'Pause' : 'Play'}
+              aria-pressed={Boolean(props.timelinePlaying)}
+              data-testid="timeline-play-toggle"
+              onClick={props.onToggleTimelinePlay}
+            >
+              {props.timelinePlaying ? '❚❚' : '▶'}
+            </button>
+            <div className="dw-timeline-track-wrap">
+              <input
+                type="range"
+                className="dw-timeline-scrubber"
+                aria-label="Scrub timeline"
+                data-testid="timeline-scrubber"
+                min={0}
+                max={timelineDur}
+                step={Math.max(0.005, timelineDur / 240)}
+                value={Math.max(0, Math.min(timelineDur, activeTimelineTime))}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  if (!Number.isFinite(next)) return;
+                  props.onSeekTimeline?.(next);
+                }}
+              />
+              {(props.timeline.markers ?? []).map((marker) => {
+                const pct = Math.max(0, Math.min(100, (marker.timeSeconds / timelineDur) * 100));
+                return (
+                  <button
+                    key={marker.id}
+                    type="button"
+                    className={`dw-timeline-tick${marker.active ? ' dw-timeline-tick--active' : ''}`}
+                    style={{ left: `${pct}%` }}
+                    title={`${marker.label} (${marker.timeSeconds.toFixed(2)}s)`}
+                    aria-label={`Jump to marker ${marker.label}`}
+                    data-testid={`timeline-marker-${marker.id}`}
+                    onClick={() => {
+                      if (props.onSelectTimelineMarker) {
+                        props.onSelectTimelineMarker(marker.id, marker.timeSeconds);
+                      } else {
+                        props.onSeekTimeline?.(marker.timeSeconds);
+                      }
+                    }}
+                  />
+                );
+              })}
+            </div>
+            <span className="dw-timeline-readout" data-testid="timeline-readout">
+              {props.timeline.fps
+                ? `f${Math.round(activeTimelineTime * props.timeline.fps)}/${Math.round(timelineDur * props.timeline.fps)}`
+                : `${activeTimelineTime.toFixed(2)}s / ${timelineDur.toFixed(2)}s`}
+            </span>
+          </div>
+        ) : null}
         <StageToolbarPill
           root={{ role: 'toolbar', 'aria-label': 'Canvas tools', 'data-testid': 'stage-toolbar' }}
         >
+          {props.canvasTools && props.canvasTools.length > 1 && props.onSelectCanvasTool ? (
+            <>
+              {props.canvasTools.map((tool) => {
+                const isActive = tool.id === props.activeCanvasToolId;
+                const badge = tool.shortcut || tool.label.slice(0, 1).toUpperCase();
+                return (
+                  <StageToolBtn
+                    key={tool.id}
+                    active={isActive}
+                    root={{
+                      title: tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label,
+                      'aria-label': tool.label,
+                      'aria-pressed': isActive,
+                      'data-testid': `canvas-tool-${tool.id}`,
+                      onClick: () => props.onSelectCanvasTool?.(tool.id),
+                    }}
+                  >
+                    <span style={{ fontSize: '11px', fontWeight: 600, letterSpacing: '0.02em' }}>
+                      {badge}
+                    </span>
+                  </StageToolBtn>
+                );
+              })}
+              <StageToolSep root={{ 'aria-hidden': true }} />
+            </>
+          ) : null}
           {props.onResetSim ? (
             <>
               <StageToolBtn
@@ -602,6 +710,7 @@ export function StageChrome(props: StageChromeProps) {
             </>
           ) : null}
         </StageToolbarPill>
+        </>
         )}
       </div>
       ) : null}

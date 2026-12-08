@@ -123,6 +123,138 @@ export function renderCodeErrorCard(
   container.appendChild(card);
 }
 
+/** Remove any non-destructive canvas fault overlay without disturbing the sibling `<canvas>`. */
+export function clearCanvasErrorOverlay(container: HTMLElement | null | undefined): void {
+  if (!container) return;
+  const existing = container.querySelectorAll?.('[data-dotwork-code-error-overlay="true"]');
+  if (!existing) return;
+  for (const el of Array.from(existing)) {
+    el.remove();
+  }
+}
+
+/**
+ * Render a non-destructive floating fault overlay above a `<canvas>` engine without clearing
+ * or unmounting the underlying `<canvas>` node (preserving HMR & Retry recovery).
+ */
+export function renderCanvasErrorOverlay(
+  container: HTMLElement,
+  err: CodeRuntimeError,
+  opts?: {
+    onRequestAiFix?: (err: CodeRuntimeError) => void;
+    onRetry?: () => void;
+  },
+): void {
+  const doc = container.ownerDocument;
+  clearCanvasErrorOverlay(container);
+
+  const backdrop = doc.createElement('div');
+  backdrop.setAttribute('data-dotwork-code-error-overlay', 'true');
+  backdrop.style.position = 'absolute';
+  backdrop.style.inset = '0';
+  backdrop.style.zIndex = '25';
+  backdrop.style.display = 'flex';
+  backdrop.style.alignItems = 'center';
+  backdrop.style.justifyContent = 'center';
+  backdrop.style.padding = '24px';
+  backdrop.style.background = 'rgba(10, 10, 14, 0.72)';
+  backdrop.style.backdropFilter = 'blur(8px)';
+  backdrop.style.pointerEvents = 'auto';
+
+  const card = doc.createElement('div');
+  card.setAttribute('data-dotwork-code-error', 'true');
+  card.style.maxWidth = '460px';
+  card.style.width = '100%';
+  card.style.padding = '16px 18px';
+  card.style.borderRadius = '12px';
+  card.style.background = 'rgba(26, 14, 20, 0.96)';
+  card.style.border = '1px solid rgba(248, 113, 113, 0.45)';
+  card.style.boxShadow = '0 18px 48px rgba(0, 0, 0, 0.55)';
+  card.style.color = '#ffe4e6';
+  card.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+  card.style.fontSize = '12px';
+  card.style.lineHeight = '1.5';
+  card.style.display = 'flex';
+  card.style.flexDirection = 'column';
+  card.style.gap = '10px';
+
+  const loc = err.file ? { file: err.file, line: err.line, column: err.column } : parseErrorLocation(err.stack);
+  const locStr =
+    loc.file && loc.line !== undefined
+      ? loc.column !== undefined
+        ? `${loc.file}:${loc.line}:${loc.column}`
+        : `${loc.file}:${loc.line}`
+      : loc.file ?? '';
+
+  const heading = doc.createElement('div');
+  heading.style.fontWeight = '600';
+  heading.style.fontSize = '12.5px';
+  if (locStr) {
+    heading.setAttribute('data-dotwork-error-location', locStr);
+    heading.textContent = `Engine Error · ${err.moduleName} (${err.phase}) — ${locStr}`;
+  } else {
+    heading.textContent = `Engine Error · ${err.moduleName} (${err.phase})`;
+  }
+  card.appendChild(heading);
+
+  const msg = doc.createElement('div');
+  msg.style.wordBreak = 'break-word';
+  msg.style.opacity = '0.92';
+  msg.textContent = err.message;
+  card.appendChild(msg);
+
+  if (opts?.onRequestAiFix || opts?.onRetry) {
+    const actions = doc.createElement('div');
+    actions.style.display = 'flex';
+    actions.style.alignItems = 'center';
+    actions.style.gap = '8px';
+    actions.style.marginTop = '2px';
+
+    if (opts.onRequestAiFix) {
+      const fixBtn = doc.createElement('button');
+      fixBtn.type = 'button';
+      fixBtn.setAttribute('data-testid', 'engine-error-fix-ai');
+      fixBtn.textContent = '✦ Fix with AI';
+      fixBtn.style.height = '30px';
+      fixBtn.style.padding = '0 12px';
+      fixBtn.style.borderRadius = '7px';
+      fixBtn.style.border = '1px solid rgba(251, 113, 133, 0.55)';
+      fixBtn.style.background = 'rgba(244, 63, 94, 0.24)';
+      fixBtn.style.color = '#ffffff';
+      fixBtn.style.fontFamily = 'inherit';
+      fixBtn.style.fontSize = '11.5px';
+      fixBtn.style.fontWeight = '600';
+      fixBtn.style.cursor = 'pointer';
+      fixBtn.addEventListener('click', () => opts.onRequestAiFix?.(err));
+      actions.appendChild(fixBtn);
+    }
+
+    if (opts.onRetry) {
+      const retryBtn = doc.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.setAttribute('data-testid', 'engine-error-retry');
+      retryBtn.textContent = 'Retry';
+      retryBtn.style.height = '30px';
+      retryBtn.style.padding = '0 12px';
+      retryBtn.style.borderRadius = '7px';
+      retryBtn.style.border = '1px solid rgba(255, 255, 255, 0.16)';
+      retryBtn.style.background = 'rgba(255, 255, 255, 0.08)';
+      retryBtn.style.color = '#f8fafc';
+      retryBtn.style.fontFamily = 'inherit';
+      retryBtn.style.fontSize = '11.5px';
+      retryBtn.style.fontWeight = '500';
+      retryBtn.style.cursor = 'pointer';
+      retryBtn.addEventListener('click', () => opts.onRetry?.());
+      actions.appendChild(retryBtn);
+    }
+
+    card.appendChild(actions);
+  }
+
+  backdrop.appendChild(card);
+  container.appendChild(backdrop);
+}
+
 /**
  * Mount a backing widget inside a fault-isolated boundary so a broken script
  * renders an inline error card on its own node without crashing the Designer.

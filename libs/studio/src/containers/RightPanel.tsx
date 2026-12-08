@@ -539,16 +539,32 @@ export function RightPanel(props: {
         }
         send({ type: 'ui/variantSaved', label });
       }}
-      onRenameVariant={(variantId, label) => send({ type: 'ui/variantRenamed', variantId, label })}
+      onRenameVariant={
+        selectedComponentInterface
+          ? undefined
+          : (variantId, label) => send({ type: 'ui/variantRenamed', variantId, label })
+      }
       onRemoveVariant={(variantId) => {
         if (selectedComponentInterface && variantId.startsWith('compVariant:') && props.onPcLayerMutate) {
-          const name = variantId.slice('compVariant:'.length);
-          props.onPcLayerMutate(
-            { op: 'removeVariant', component: selectedComponentInterface.name, name },
-            `Remove variant ${name}`,
+          const clicked = variantId.slice('compVariant:'.length);
+          const ownerDecl = (selectedComponentInterface.variants ?? []).find(
+            (v) =>
+              v.name === clicked ||
+              (v.kind === 'exclusive' && Array.isArray(v.states) && v.states.includes(clicked)),
           );
-          if (activeCompVariants.includes(name)) {
-            send({ type: 'ui/componentVariantToggled', name, stack: true });
+          const declName = ownerDecl?.name ?? clicked;
+          props.onPcLayerMutate(
+            { op: 'removeVariant', component: selectedComponentInterface.name, name: declName },
+            `Remove variant ${declName}`,
+          );
+          const toDeactivate =
+            ownerDecl?.kind === 'exclusive' && Array.isArray(ownerDecl.states)
+              ? ownerDecl.states
+              : [declName];
+          for (const activeName of toDeactivate) {
+            if (activeCompVariants.includes(activeName)) {
+              send({ type: 'ui/componentVariantToggled', name: activeName, stack: true });
+            }
           }
           return;
         }

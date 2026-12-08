@@ -437,6 +437,7 @@ function createBrushworkSelectionManipulator(): EngineSelectionManipulator {
           return updates.length > 0 ? { kind: 'controls', updates } : null;
         }
         case 'resizeBox':
+        default:
           return null;
       }
     },

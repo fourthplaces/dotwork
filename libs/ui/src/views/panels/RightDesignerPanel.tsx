@@ -1255,10 +1255,10 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                 padding: '4px 9px',
                 marginBottom: 6,
                 borderRadius: 8,
-                background: 'rgba(110, 231, 183, 0.08)',
-                border: '1px solid rgba(110, 231, 183, 0.24)',
+                background: 'var(--dw-accent-soft)',
+                border: '1px solid var(--dw-accent-border)',
                 fontSize: 11,
-                color: '#a7f3d0',
+                color: 'var(--dw-component-ink)',
               }}
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -1276,7 +1276,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   style={{
                     border: 'none',
                     background: 'transparent',
-                    color: '#a7f3d0',
+                    color: 'var(--dw-component-ink)',
                     fontSize: 11,
                     cursor: 'pointer',
                     padding: '1px 4px',
@@ -1300,12 +1300,12 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                 padding: '5px 9px',
                 marginBottom: 6,
                 borderRadius: 8,
-                background: 'rgba(255,255,255,0.04)',
-                border: '1px solid var(--dw-border, rgba(255,255,255,0.1))',
+                background: 'var(--dw-panel-hover)',
+                border: '1px solid var(--dw-border)',
                 fontSize: 11,
                 color: props.doodlesDimmed
-                  ? 'var(--dw-muted, #94a3b8)'
-                  : 'var(--dw-prose, #e2e8f0)',
+                  ? 'var(--dw-muted)'
+                  : 'var(--dw-prose)',
               }}
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>

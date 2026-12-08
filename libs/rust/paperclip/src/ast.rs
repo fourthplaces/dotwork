@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -785,6 +785,7 @@ pub enum ChildNode {
         value: Expr,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         styles: Vec<StyleBlock>,
+        #[serde(default)]
         span: Span,
     },
     Slot {
@@ -792,6 +793,7 @@ pub enum ChildNode {
         name: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         children: Vec<ChildNode>,
+        #[serde(default)]
         span: Span,
     },
     Insert {
@@ -799,6 +801,7 @@ pub enum ChildNode {
         name: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         children: Vec<ChildNode>,
+        #[serde(default)]
         span: Span,
     },
 }

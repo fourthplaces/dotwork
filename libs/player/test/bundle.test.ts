@@ -18,6 +18,7 @@ import { parseAspect, fitBox, backingSize, mmPerPx, containerStyle, posterStyle 
 import { sha256Hex } from '../src/hash.ts';
 import { bytesToBase64 } from '../src/hash.ts';
 import { isZip, isSafeEntryPath } from '../src/zip.ts';
+import { isBehaviorScriptAllowed } from '../src/player.ts';
 
 // -- helpers ----------------------------------------------------------------
 
@@ -602,5 +603,38 @@ describe('SSR poster aspect-ratio', () => {
     assert.ok(src.includes('effectiveAspect'), 'DotworkCanvas should compute effectiveAspect from poster dimensions');
     assert.ok(src.includes('poster?.width'), 'effectiveAspect should use poster.width');
     assert.ok(src.includes('containerStyle(effectiveAspect)'), 'containerStyle should use effectiveAspect');
+  });
+});
+
+// ===========================================================================
+// T42: behavior.js ScriptTrustPolicy gate
+// ===========================================================================
+
+describe('scriptTrustPolicy', () => {
+  const sampleHash = sha256Hex(new TextEncoder().encode('var __dotworkBehavior = {};'));
+
+  it('defaults to refusing unverified behavior.js', () => {
+    assert.equal(isBehaviorScriptAllowed(undefined, sampleHash), false);
+    assert.equal(isBehaviorScriptAllowed({ mode: 'refuse' }, sampleHash), false);
+  });
+
+  it('allows matching sha256 (case-insensitive) under allow-verified and rejects mismatches', () => {
+    assert.equal(
+      isBehaviorScriptAllowed({ mode: 'allow-verified', sha256: [sampleHash.toUpperCase()] }, sampleHash),
+      true,
+    );
+    assert.equal(
+      isBehaviorScriptAllowed({ mode: 'allow-verified', sha256: ['0'.repeat(64)] }, sampleHash),
+      false,
+    );
+    assert.equal(
+      isBehaviorScriptAllowed({ mode: 'allow-verified', sha256: [sampleHash] }, null),
+      false,
+    );
+  });
+
+  it('allows any script only when explicitly configured with allow-all', () => {
+    assert.equal(isBehaviorScriptAllowed({ mode: 'allow-all' }, sampleHash), true);
+    assert.equal(isBehaviorScriptAllowed({ mode: 'allow-all' }, null), true);
   });
 });

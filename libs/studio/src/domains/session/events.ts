@@ -1,4 +1,10 @@
 import type {
+  ActiveBeaconState,
+  FollowModeState,
+  OffscreenNudge,
+  ViewRestoreSnapshot,
+} from '../../session/attentionTypes.ts';
+import type {
   DoodleStroke,
   ParticipantPresence,
   PcEntryInfo,
@@ -24,6 +30,14 @@ export type SessionDomainEvent =
   | { type: 'session/previewRevisionBumped' }
   | { type: 'session/collaboratorsUpdated'; collaborators: ParticipantPresence[] }
   | { type: 'session/followPeerToggled'; peerId: string | null }
+  | { type: 'session/autoFollowToggled' }
+  | { type: 'session/followResumed' }
+  | { type: 'session/followModeUpdated'; mode: FollowModeState }
+  | { type: 'session/attentionBeaconSet'; beacon: ActiveBeaconState | null }
+  | { type: 'session/attentionNudgeSet'; nudge: OffscreenNudge | null }
+  | { type: 'session/backSnapshotPushed'; snapshot: ViewRestoreSnapshot }
+  | { type: 'session/backSnapshotPopped' }
+  | { type: 'session/steeringPeerMuted'; peerId: string }
   | { type: 'session/agentStepReceived'; step: SessionAgentStepItem }
   | { type: 'session/agentStepsCleared' }
   | { type: 'ui/filmstripCaptureStarted' }

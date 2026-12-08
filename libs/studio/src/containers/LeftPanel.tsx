@@ -125,6 +125,12 @@ export function LeftPanel(
     [playtest?.variants],
   );
 
+  const activeTargetForPalette = project?.targetId ?? pcTree?.target ?? null;
+  const activeTargetCaps = activeTargetForPalette
+    ? props.engineRegistry?.get(activeTargetForPalette)?.capabilities
+    : undefined;
+  const hiddenLayerTags = activeTargetCaps?.hiddenLayerTags;
+
   // Framer-grade split AST projection:
   // - `Layers` tab puts Canvases at indent 0 (unwrapping Book/Skin), active Canvas expanded
   // - `Components` tab lists reusable component definitions with usage/slot badges & drill-in
@@ -143,14 +149,15 @@ export function LeftPanel(
           base.canvasLayers,
           runtimeLayers,
           selectedEntityId,
+          hiddenLayerTags,
         ),
       };
     }
     const fallbackBase = buildFallbackSceneLayers(entities, engineScenes, activeSceneIndex);
     const fallback = fallbackBase
-      ? mergeRuntimeVirtualLayers(fallbackBase, runtimeLayers, selectedEntityId)
+      ? mergeRuntimeVirtualLayers(fallbackBase, runtimeLayers, selectedEntityId, hiddenLayerTags)
       : runtimeLayers.length > 0
-        ? mergeRuntimeVirtualLayers([], runtimeLayers, selectedEntityId)
+        ? mergeRuntimeVirtualLayers([], runtimeLayers, selectedEntityId, hiddenLayerTags)
         : null;
     return {
       canvasLayers: fallback,
@@ -168,12 +175,9 @@ export function LeftPanel(
     engineScenes,
     mountedArtifacts,
     runtimeLayers,
+    hiddenLayerTags,
   ]);
 
-  const activeTargetForPalette = project?.targetId ?? pcTree?.target ?? null;
-  const activeTargetCaps = activeTargetForPalette
-    ? props.engineRegistry?.get(activeTargetForPalette)?.capabilities
-    : undefined;
   const acceptsChildTargets = activeTargetCaps?.supportsChildMounts
     ? activeTargetCaps.composition?.acceptsChildTargets?.length
       ? activeTargetCaps.composition.acceptsChildTargets
@@ -387,6 +391,11 @@ export function LeftPanel(
       : {}),
   };
 
+  const revealedLayerId = useDotwork((s) => {
+    const t = s.session.activeBeacon?.stop.target;
+    return t?.kind === 'layer' ? t.id : null;
+  });
+
   return (
     <LeftEntitiesPanel
       open={open}
@@ -404,6 +413,7 @@ export function LeftPanel(
         null
       }
       onExitComponentIsolation={() => send({ type: 'ui/scopePopped' })}
+      revealedLayerId={revealedLayerId}
       previewProvider={props.previewProvider}
       previewRevision={effectivePreviewRevision}
       previewEnvironmentKey={activeDocVariants.length > 0 ? activeDocVariants.join(' ') : 'dark'}

@@ -1,7 +1,13 @@
 // Pure collaborator canvas-selection box resolver shared by Canvas Follow mode and Stage overlays.
 // Works identically for human peers and AI agents across both HTML DOM and normalized GPU/Brushwork engines.
 
-import { normalizedBoxToStage, type Box, type EngineSurfaceKind, type Size } from '@dotwork/stage-protocol';
+import {
+  normalizedBoxToStage,
+  type Box,
+  type EngineSurfaceKind,
+  type InstanceRect,
+  type Size,
+} from '@dotwork/stage-protocol';
 import type { SelectableAccentColor } from '@dotwork/ui';
 import type { ParticipantPresence, PcLayerTree } from './types.ts';
 
@@ -88,12 +94,17 @@ export type ResolvedTargetBox = {
   entityId: string | null;
   label: string;
   box: Box;
+  instanceIndex?: number;
+  instanceCount?: number;
+  allInstances?: InstanceRect[];
 };
 
-/** Resolve any target identifier (frame ID, component name, sourceId, entity name, or used component) to a pixel Box. */
+/** Resolve any target identifier (frame ID, component name, imported instance, sourceId, or entity) to a pixel Box. */
 export function resolveTargetSelectionBox(params: {
   rawTarget: string;
   rects: Record<string, Box>;
+  instanceRects?: Record<string, InstanceRect[]>;
+  instanceIndex?: number | null;
   pcInterface: {
     entry?: string;
     components?: ReadonlyArray<{ file?: string; name: string; rootSourceId?: string | null }>;
@@ -103,7 +114,16 @@ export function resolveTargetSelectionBox(params: {
   isSurfaceEngine: boolean;
   stageSize: Size;
 }): ResolvedTargetBox | null {
-  const { rawTarget, rects, pcInterface, entities, isSurfaceEngine, stageSize } = params;
+  const {
+    rawTarget,
+    rects,
+    instanceRects,
+    instanceIndex,
+    pcInterface,
+    entities,
+    isSurfaceEngine,
+    stageSize,
+  } = params;
   const entryComps = (pcInterface?.components ?? []).filter(
     (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
   );
@@ -129,6 +149,37 @@ export function resolveTargetSelectionBox(params: {
         matchedEntityId = fk;
         displayTarget = entryComps[idx]!.name;
       }
+    }
+  }
+
+  // Exact imported component instance & nested named element resolution (`E9` / `PF7`)
+  if (!rectKey && instanceRects) {
+    const directList = instanceRects[rawTarget];
+    const matchedKey =
+      directList && directList.length > 0
+        ? rawTarget
+        : Object.keys(instanceRects).find(
+            (k) => k.toLowerCase() === rawTarget.toLowerCase() && (instanceRects[k]?.length ?? 0) > 0,
+          );
+    const list = matchedKey ? instanceRects[matchedKey] : undefined;
+    if (list && list.length > 0) {
+      const clampedIdx =
+        typeof instanceIndex === 'number' && instanceIndex >= 0
+          ? instanceIndex % list.length
+          : 0;
+      const picked = list[clampedIdx]!;
+      const pixelBox: Box = isSurfaceEngine
+        ? { ...picked.bounds }
+        : normalizedBoxToStage(picked.bounds, stageSize);
+      return {
+        rectKey: picked.nodeId,
+        entityId: picked.nodeId,
+        label: picked.componentName ?? matchedKey ?? rawTarget,
+        box: pixelBox,
+        instanceIndex: clampedIdx,
+        instanceCount: list.length,
+        allInstances: list,
+      };
     }
   }
 

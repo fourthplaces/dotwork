@@ -493,6 +493,16 @@
   margin-right: 2px;
 }
 
+.dw-layer-modified-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--dw-accent, #818cf8);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--dw-accent, #818cf8) 65%, transparent);
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
 .dw-entity-dot {
   width: 8px;
   height: 8px;

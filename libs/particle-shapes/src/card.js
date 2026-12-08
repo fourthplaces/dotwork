@@ -139,9 +139,6 @@ function createCard(gl) {
     get changesKept() {
       return [...made.keys()].filter(one => !scenes(one) && !holds(one)).length;
     },
-    get holding() {
-      return kit.holding;
-    }
   };
 }
 

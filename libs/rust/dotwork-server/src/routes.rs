@@ -116,14 +116,14 @@ fn refuse(config: &ServerConfig, method: &Method, uri: &Uri, headers: &HeaderMap
             ));
         }
     }
-    let is_surface_iframe_nav = *method == Method::GET
-        && host.is_some_and(crate::session_routes::is_surface_subdomain_host)
-        && crate::session_routes::is_read_only_surface_route(method, uri.path())
-        && header_text(headers, header::HeaderName::from_static("sec-fetch-dest")) == Some("iframe")
-        && header_text(headers, header::HeaderName::from_static("sec-fetch-mode")) == Some("navigate")
-        && header_text(headers, header::REFERER).is_none_or(|r| config.admits_origin(r));
     if header_text(headers, header::HeaderName::from_static("sec-fetch-site")) == Some("cross-site")
-        && !is_surface_iframe_nav
+        && !crate::session_routes::is_allowed_cross_site_surface_iframe(
+            method,
+            uri.path(),
+            host,
+            headers,
+            |r| config.admits_origin(r),
+        )
     {
         return Some(json_error(
             StatusCode::FORBIDDEN,
@@ -179,7 +179,18 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
 
     let mut response = match refuse(&app.config, request.method(), request.uri(), request.headers()) {
         Some(refused) => refused,
-        None => next.run(request).await,
+        None => {
+            let sec = app.sessions.security_config();
+            match crate::session_routes::enforce_request_bearer(
+                &sec,
+                request.method(),
+                request.uri(),
+                request.headers(),
+            ) {
+                Err(err) => json_error(StatusCode::UNAUTHORIZED, "unauthorized", err),
+                Ok(()) => next.run(request).await,
+            }
+        }
     };
     let headers = response.headers_mut();
     attach_cors(headers, allowed_origin);
@@ -291,5 +302,50 @@ mod tests {
             ("content-type", "application/json"),
         ]);
         assert!(refuse(&config, &Method::POST, &tx_uri, &tx_headers).is_some());
+    }
+
+    #[tokio::test]
+    async fn main_router_guard_enforces_bearer_token_and_keeps_health_public() {
+        let app = App::new(Arc::new(ServerConfig::default()), Arc::new(AtomicU64::new(0)));
+        app.sessions().set_security_config(crate::channel::ChannelSecurityConfig {
+            bearer_token: Some("routes-secret-41".into()),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router(app)).await;
+        });
+
+        let client = reqwest::Client::new();
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/api/dotwork/health"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/api/dotwork/sessions"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/api/dotwork/sessions"))
+                .header("Authorization", "Bearer routes-secret-41")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        srv.abort();
     }
 }

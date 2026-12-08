@@ -74,6 +74,26 @@ const GPU_TEX_USAGE_COPY_DST = 0x0002;
 const GPU_TEX_USAGE_TEXTURE_BINDING = 0x0004;
 const GPU_TEX_USAGE_RENDER_ATTACHMENT = 0x0010;
 
+const PRESENT_COPY_WGSL = /* wgsl */ `
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+@vertex fn vs_copy(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pos = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  var uv = array<vec2<f32>, 3>(vec2<f32>(0.0, 1.0), vec2<f32>(2.0, 1.0), vec2<f32>(0.0, -1.0));
+  var out: VsOut;
+  out.pos = vec4<f32>(pos[vid], 0.0, 1.0);
+  out.uv = uv[vid];
+  return out;
+}
+@group(0) @binding(0) var srcTex: texture_2d<f32>;
+@group(0) @binding(1) var srcSamp: sampler;
+@fragment fn fs_copy(in: VsOut) -> @location(0) vec4<f32> {
+  return textureSample(srcTex, srcSamp, in.uv);
+}
+`;
+
 export interface SharedGpu {
   device: WgpuDevice;
   format: string;
@@ -189,6 +209,7 @@ export class WebGpuRenderer {
   private readonly arenaBuf: WgpuBuffer;
   private readonly arenaBytes: number;
   private readonly passes: PassResources[];
+  private readonly presentPipeline: WgpuPipeline;
   private readonly targets = new Map<number, PassTarget>();
   private readonly media = new Map<string, MediaSlot>();
   private configured = false;
@@ -201,6 +222,7 @@ export class WebGpuRenderer {
     arenaBuf: WgpuBuffer,
     arenaBytes: number,
     passes: PassResources[],
+    presentPipeline: WgpuPipeline,
   ) {
     this.gpu = gpu;
     this.canvas = canvas;
@@ -208,6 +230,7 @@ export class WebGpuRenderer {
     this.arenaBuf = arenaBuf;
     this.arenaBytes = arenaBytes;
     this.passes = passes;
+    this.presentPipeline = presentPipeline;
   }
 
   /**
@@ -315,6 +338,18 @@ export class WebGpuRenderer {
         }),
       );
 
+      const copyModule = device.createShaderModule({ code: PRESENT_COPY_WGSL });
+      const presentPipeline = await device.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: copyModule, entryPoint: 'vs_copy' },
+        fragment: {
+          module: copyModule,
+          entryPoint: 'fs_copy',
+          targets: [{ format: shared.format }],
+        },
+        primitive: { topology: 'triangle-list' },
+      });
+
       // Acquire canvas WebGPU context ONLY after all pipelines compile so a shader error
       // never locks the `<canvas>` to `'webgpu'` and breaks WebGL2/2D fallback.
       const context = canvas.getContext('webgpu') as WgpuCanvasContext | null;
@@ -323,7 +358,15 @@ export class WebGpuRenderer {
         return null;
       }
 
-      const renderer = new WebGpuRenderer(shared, canvas, context, arenaBuf, arenaBytes, compiled);
+      const renderer = new WebGpuRenderer(
+        shared,
+        canvas,
+        context,
+        arenaBuf,
+        arenaBytes,
+        compiled,
+        presentPipeline,
+      );
       renderer.transparent = Boolean(opts?.transparent);
       return renderer;
     } catch {
@@ -425,6 +468,15 @@ export class WebGpuRenderer {
       if (targetObj) {
         targetObj.read = (1 - targetObj.read) as 0 | 1;
         if (isFinal) {
+          // Present the just-rendered feedback target via a dedicated fullscreen copy/blit
+          // pipeline instead of re-executing the stateful fragment shader a second time.
+          const copyBindGroup = this.gpu.device.createBindGroup({
+            layout: this.presentPipeline.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: targetObj.views[targetObj.read] },
+              { binding: 1, resource: this.gpu.sampler },
+            ],
+          });
           const presentPass = encoder.beginRenderPass({
             colorAttachments: [
               {
@@ -435,11 +487,8 @@ export class WebGpuRenderer {
               },
             ],
           });
-          presentPass.setPipeline(passRes.pipelineOut);
-          presentPass.setBindGroup(
-            0,
-            passRes.staticBindGroup ?? this.makeDynamicBindGroup(passRes, passRes.pipelineOut, idx, feedbackClear),
-          );
+          presentPass.setPipeline(this.presentPipeline);
+          presentPass.setBindGroup(0, copyBindGroup);
           presentPass.draw(3);
           presentPass.end();
         }

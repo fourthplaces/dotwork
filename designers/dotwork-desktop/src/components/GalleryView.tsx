@@ -183,31 +183,51 @@ export function GalleryView(props: { isTauriEnv: boolean }): React.ReactElement 
                 </button>
               ) : null
             ) : (
-              <button
-                type="button"
-                className="desk-btn-primary"
-                onClick={() =>
-                  send({
-                    type: 'ui/projectCreateRequested',
-                    title: `Untitled ${projects.length + 1}`,
-                    starter: 'blank',
-                  })
-                }
-              >
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 12 12"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  aria-hidden="true"
+              <>
+                {(info?.appStarters ?? []).map((starter) => (
+                  <button
+                    key={starter.id}
+                    type="button"
+                    className="desk-btn-ghost"
+                    title={starter.description}
+                    data-testid={`gallery-starter-${starter.id}`}
+                    onClick={() =>
+                      send({
+                        type: 'ui/projectCreateRequested',
+                        title: `${starter.categoryBadge} App ${projects.length + 1}`,
+                        starter: starter.id,
+                      })
+                    }
+                  >
+                    <span>{starter.shortLabel}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="desk-btn-primary"
+                  onClick={() =>
+                    send({
+                      type: 'ui/projectCreateRequested',
+                      title: `Untitled ${projects.length + 1}`,
+                      starter: 'blank',
+                    })
+                  }
                 >
-                  <path d="M6 2v8M2 6h8" />
-                </svg>
-                <span>New Project</span>
-              </button>
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 2v8M2 6h8" />
+                  </svg>
+                  <span>New Project</span>
+                </button>
+              </>
             )}
           </div>
         </div>

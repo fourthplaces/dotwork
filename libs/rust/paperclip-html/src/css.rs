@@ -4586,7 +4586,9 @@ pub fn emit_react_tsx_with_options(
                 .or_insert_with(|| format!("_script_{next_idx}"))
                 .clone();
             if next_idx == script_aliases.len() - 1 {
-                out.push_str(&format!("import * as {alias} from \"{import_path}\";\n"));
+                let safe_path =
+                    serde_json::to_string(&import_path).unwrap_or_else(|_| "\"\"".to_string());
+                out.push_str(&format!("import * as {alias} from {safe_path};\n"));
             }
         }
     }
@@ -4883,8 +4885,14 @@ pub fn emit_react_tsx_with_options(
                 .map(String::as_str)
                 .unwrap_or("_script_0");
             let fn_name = script.name.as_deref().unwrap_or(&comp.name);
+            let member_access = if is_safe_js_ident(fn_name) {
+                format!("{alias}.{fn_name}")
+            } else {
+                let key = serde_json::to_string(fn_name).unwrap_or_else(|_| "\"default\"".to_string());
+                format!("{alias}[{key}]")
+            };
             out.push_str(&format!(
-                "{export_kw}const {} = React.memo({alias}.{fn_name}(_{}));\n",
+                "{export_kw}const {} = React.memo({member_access}(_{}));\n",
                 comp.name, comp.name
             ));
             out.push_str(&format!(
@@ -5140,7 +5148,7 @@ fn write_jsx_node(
                     )
                 }
             } else {
-                escape_html(value)
+                escape_jsx_text(value)
             };
             if let Some(cls) = class_name {
                 out.push_str(&format!("{pad}<span className=\"{cls}\">{content}</span>\n"));
@@ -5356,19 +5364,19 @@ pub fn emit_html_preview_with(
     for font in &output.fonts {
         if let Some(ref rule) = font.css_rule {
             if !output.css.contains(rule.as_str()) {
-                out.push_str(rule);
+                out.push_str(&escape_style_text(rule));
                 out.push('\n');
             }
         }
     }
     for gs in &output.global_styles {
         if !is_external_or_data_url(gs) {
-            out.push_str(gs);
+            out.push_str(&escape_style_text(gs));
             out.push('\n');
         }
     }
     out.push_str("    body { margin: 0; background: #0a0a0c; color: #f5f5f7; font-family: system-ui, sans-serif; padding: 32px; display: flex; flex-wrap: wrap; gap: 24px; }\n");
-    out.push_str(&output.css);
+    out.push_str(&escape_style_text(&output.css));
     out.push_str("  </style>\n</head>\n<body>\n");
     if output.frames.is_empty() {
         for comp in &output.components {
@@ -5395,8 +5403,14 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: 
             children,
             ..
         } => {
-            out.push_str(&format!("<{tag} class=\"{class_name}\""));
+            if is_dangerous_html_tag(tag) || !is_safe_html_tag_name(tag) {
+                return;
+            }
+            out.push_str(&format!("<{tag} class=\"{}\"", escape_html(class_name)));
             for (k, v) in attrs {
+                if !is_safe_html_attr_name(k) || is_dangerous_html_attr(k, v) {
+                    continue;
+                }
                 out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
             }
             out.push('>');
@@ -5503,6 +5517,93 @@ fn escape_html(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+fn escape_jsx_text(s: &str) -> String {
+    escape_html(s)
+        .replace('{', "&#123;")
+        .replace('}', "&#125;")
+}
+
+fn is_safe_js_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_' || first == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn is_dangerous_html_tag(tag: &str) -> bool {
+    matches!(
+        tag.to_ascii_lowercase().as_str(),
+        "script" | "iframe" | "object" | "embed" | "base" | "meta" | "link" | "style"
+    )
+}
+
+fn is_safe_html_tag_name(tag: &str) -> bool {
+    let mut chars = tag.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ':')
+}
+
+fn is_safe_html_attr_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ':')
+}
+
+fn is_dangerous_html_attr(name: &str, value: &str) -> bool {
+    let lower_name = name.to_ascii_lowercase();
+    if lower_name.starts_with("on") {
+        return true;
+    }
+    if matches!(
+        lower_name.as_str(),
+        "href" | "src" | "action" | "formaction" | "xlink:href" | "poster" | "srcdoc"
+    ) {
+        if lower_name == "srcdoc" {
+            return true;
+        }
+        let cleaned: String = value
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if cleaned.starts_with("javascript:")
+            || cleaned.starts_with("vbscript:")
+            || cleaned.starts_with("data:text/html")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn escape_style_text(css: &str) -> String {
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes
+            .get(i..i + 7)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"</style"))
+        {
+            out.push_str("<\\/style");
+            i += 7;
+            continue;
+        }
+        let ch = css[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 #[cfg(test)]
