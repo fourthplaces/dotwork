@@ -1069,7 +1069,7 @@
 
 .dw-zoom-step:hover {
   color: var(--dw-ink);
-  background: rgba(236, 235, 230, 0.09);
+  background: var(--dw-panel-hover);
 }
 
 .dw-zoom-pct {
@@ -1087,7 +1087,7 @@
 
 .dw-zoom-pct:hover {
   color: var(--dw-ink);
-  background: rgba(236, 235, 230, 0.09);
+  background: var(--dw-panel-hover);
 }
 
 .dw-zoom-pct.dw-tool-btn--active,
@@ -1555,9 +1555,9 @@
   height: 22px;
   padding: 0 8px;
   border-radius: 6px;
-  background: rgba(139, 92, 246, 0.14);
-  border: 1px solid rgba(167, 139, 250, 0.28);
-  color: #e9d5ff;
+  background: var(--dw-accent-soft);
+  border: 1px solid var(--dw-accent-border);
+  color: var(--dw-component-ink);
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
@@ -1568,13 +1568,13 @@
 }
 
 .dw-direct-spark {
-  color: #c4b5fd;
+  color: var(--dw-accent);
   font-size: 11px;
 }
 
 .dw-direct-meta {
   font-weight: 500;
-  color: rgba(233, 213, 255, 0.72);
+  color: var(--dw-muted);
   font-size: 10px;
 }
 
@@ -1638,12 +1638,12 @@
 
 .dw-direct-pin-btn:hover {
   color: var(--dw-ink);
-  background: rgba(236, 235, 230, 0.09);
+  background: var(--dw-panel-hover);
 }
 
 .dw-direct-pin-btn--active {
-  background: rgba(236, 235, 230, 0.14);
-  border-color: var(--dw-border-strong);
+  background: var(--dw-accent-soft);
+  border-color: var(--dw-accent-border);
   color: var(--dw-ink);
 }
 
@@ -1652,14 +1652,15 @@
   padding: 0 2px;
   border: none;
   background: transparent;
-  color: rgba(233, 213, 255, 0.72);
+  color: var(--dw-muted);
   font-size: 11px;
   line-height: 1;
   cursor: pointer;
+  transition: color 110ms ease;
 }
 
 .dw-direct-chip-clear:hover {
-  color: #ffffff;
+  color: var(--dw-ink);
 }
 
 .dw-ink-strip {
@@ -1740,7 +1741,7 @@
   height: 28px;
   border-radius: 7px;
   border: none;
-  background: rgba(236, 235, 230, 0.08);
+  background: var(--dw-panel-hover);
   color: var(--dw-muted);
   font-size: 11px;
   cursor: pointer;
@@ -1749,7 +1750,7 @@
 
 .dw-pin-mode-cancel:hover {
   color: var(--dw-ink);
-  background: rgba(236, 235, 230, 0.15);
+  background: var(--dw-surface-hover);
 }
 
 /* ── Top Bar Compact State / Marker Switcher (aligned to 30px / 7px StageModeBtn geometry) ── */
@@ -1761,8 +1762,8 @@
   padding: 0 10px;
   border-radius: 7px;
   border: 1px solid transparent;
-  background: rgba(139, 92, 246, 0.14);
-  color: #e9d5ff;
+  background: var(--dw-accent-soft);
+  color: var(--dw-component-ink);
   font-size: 11.5px;
   font-weight: 560;
   cursor: pointer;
@@ -1772,19 +1773,19 @@
 
 .dw-top-state-btn:hover,
 .dw-top-state-btn--open {
-  background: rgba(139, 92, 246, 0.24);
-  border-color: rgba(167, 139, 250, 0.38);
+  background: var(--dw-accent-soft-hover);
+  border-color: var(--dw-accent-border);
 }
 
 .dw-top-state-btn--flash {
-  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.4);
+  box-shadow: 0 0 0 2px var(--dw-accent-border);
 }
 
 .dw-top-state-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #a78bfa;
+  background: var(--dw-accent);
   flex-shrink: 0;
 }
 
@@ -1804,7 +1805,7 @@
   border: 1px solid var(--dw-border-strong);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1828,12 +1829,12 @@
 }
 
 .dw-top-state-item:hover {
-  background: rgba(236, 235, 230, 0.08);
+  background: var(--dw-panel-hover);
   color: var(--dw-ink);
 }
 
 .dw-top-state-item--active {
-  background: rgba(139, 92, 246, 0.2);
+  background: var(--dw-accent-soft-hover);
   color: var(--dw-ink);
   font-weight: 600;
 }
@@ -1846,7 +1847,7 @@
 }
 
 .dw-top-state-item--active .dw-top-state-item-dot {
-  background: #a78bfa;
+  background: var(--dw-accent);
 }
 
 /* ── Bottom Solitary Morphing Island (Exact 42px/12px & 30px/7px Design Language Match) ── */
@@ -1860,8 +1861,8 @@
   padding: 0;
   border-radius: 7px;
   border: 1px solid transparent;
-  background: rgba(139, 92, 246, 0.14);
-  color: #c4b5fd;
+  background: var(--dw-accent-soft);
+  color: var(--dw-accent);
   font-size: 13px;
   line-height: 1;
   cursor: pointer;
@@ -1870,9 +1871,9 @@
 }
 
 .dw-morph-trigger:hover {
-  background: rgba(139, 92, 246, 0.26);
-  border-color: rgba(167, 139, 250, 0.42);
-  color: #e9d5ff;
+  background: var(--dw-accent-soft-hover);
+  border-color: var(--dw-accent-border);
+  color: var(--dw-component-ink);
 }
 
 .dw-morph-trigger-dot {
@@ -1900,13 +1901,13 @@
   border: 1px solid var(--dw-border-strong);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.32);
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .dw-morph-island:focus-within {
-  border-color: rgba(167, 139, 250, 0.56);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(139, 92, 246, 0.24);
+  border-color: var(--dw-accent-border-strong);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.36), 0 0 0 1px var(--dw-accent-glow);
 }
 
 .dw-morph-island-top {
@@ -1930,7 +1931,7 @@
   height: 22px;
   padding: 0 7px;
   border-radius: 6px;
-  background: rgba(236, 235, 230, 0.06);
+  background: var(--dw-panel-hover);
   border: 1px solid var(--dw-border);
   color: var(--dw-prose);
   font-size: 11px;
@@ -1963,7 +1964,7 @@
   padding: 0 7px;
   border-radius: 6px;
   border: none;
-  background: rgba(236, 235, 230, 0.06);
+  background: var(--dw-panel-hover);
   color: var(--dw-muted);
   font-size: 10.5px;
   font-weight: 550;
@@ -1972,7 +1973,7 @@
 }
 
 .dw-morph-close:hover {
-  background: rgba(236, 235, 230, 0.14);
+  background: var(--dw-surface-hover);
   color: var(--dw-ink);
 }
 

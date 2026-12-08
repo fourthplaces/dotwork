@@ -1,0 +1,23 @@
+target custom/svg-studio
+
+import "../../themes/midnight.pc" as theme
+
+/**
+ * SVG Vector Studio — Proves Dotwork's universal Lego Inspector, virtual sub-layers,
+ * style-mode state switcher, .svg drag-and-drop, and SVG/React export with zero core changes.
+ * @frame(x: 40, y: 40, width: 560, height: 560)
+ */
+public component SvgStudioShowcase {
+  render SvgCanvas stage(
+    src: "spark-mark",
+    styleMode: "default",
+    strokeWidth: 2.25,
+    lineCap: "round",
+    accent: var(theme.hot2),
+    background: var(theme.surface),
+    width: 256,
+    height: 256,
+    padding: 28,
+    showGrid: true
+  )
+}

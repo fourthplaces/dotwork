@@ -1390,6 +1390,7 @@ export function StageBottomBar(props: {
       hasDoodleStrokes={docDoodleStrokes.length > 0}
       doodleStrokeCount={docDoodleStrokes.length}
       onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
+      onUndoDoodle={() => send({ type: 'ui/doodleUndoRequested' })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
       sketchingPath={doodleMode === 'arrow'}
       hasGesturePath={docDoodleStrokes.some((st) => st.kind === 'arrow')}
@@ -1430,7 +1431,8 @@ export function StageBottomBar(props: {
       directPromptFocusNonce={props.directPromptFocusNonce}
       onSubmitDirectPrompt={
         project
-          ? (text) =>
+          ? (text) => {
+              send({ type: 'ui/rightTabSelected', tab: 'chat' });
               send({
                 type: 'ui/messageSubmitted',
                 projectId: project.id,

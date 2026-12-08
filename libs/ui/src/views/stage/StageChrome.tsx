@@ -43,6 +43,7 @@ export type StageChromeProps = {
   hasDoodleStrokes?: boolean;
   doodleStrokeCount?: number;
   onDoodleColorChange?: (color: string) => void;
+  onUndoDoodle?: () => void;
   onClearDoodles?: () => void;
   sketchingPath?: boolean;
   hasGesturePath?: boolean;
@@ -99,29 +100,59 @@ export function StageChrome(props: StageChromeProps) {
     }
   }, [props.directPromptFocusNonce]);
 
-  // As soon as the user finishes sketching a doodle stroke, surface the AI Director bar
-  // so annotating & sending the doodle feels like one continuous gesture.
+  // As soon as the user finishes sketching a doodle stroke, surface & focus the AI Director input
+  // so sketching + typing an annotation feels like one continuous gesture (while pen stays active).
   useEffect(() => {
     const count = props.doodleStrokeCount ?? 0;
     if (props.doodleActive && count > prevDoodleCountRef.current && props.onSubmitDirectPrompt) {
       setDirectOpen(true);
+      setTimeout(() => directInputRef.current?.focus(), 0);
     }
     prevDoodleCountRef.current = count;
   }, [props.doodleActive, props.doodleStrokeCount, props.onSubmitDirectPrompt]);
 
-  // Collapse the Morphing Island cleanly on Escape from anywhere (even when focus is on a toolbar button).
+  // Global keyboard polish while the Morphing Island or Doodle pen is active:
+  // - Escape collapses cleanly in one press when draft is empty (or exits pen first if draft has text).
+  // - Mod+Z undoes the last doodle stroke when actively sketching with an empty prompt input.
   useEffect(() => {
     if (!directOpen && !props.doodleActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      setDirectOpen(false);
-      if (props.doodleActive) {
-        props.onOpenDoodle();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (props.doodleActive && directDraft.trim().length > 0) {
+          props.onOpenDoodle();
+          return;
+        }
+        setDirectOpen(false);
+        if (props.doodleActive) {
+          props.onOpenDoodle();
+        }
+        return;
+      }
+      if (
+        props.doodleActive &&
+        props.onUndoDoodle &&
+        (props.doodleStrokeCount ?? 0) > 0 &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'z' &&
+        directDraft.length === 0
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onUndoDoodle();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [directOpen, props.doodleActive, props.onOpenDoodle]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    directOpen,
+    directDraft,
+    props.doodleActive,
+    props.doodleStrokeCount,
+    props.onOpenDoodle,
+    props.onUndoDoodle,
+  ]);
 
   const submitDirect = () => {
     const text = directDraft.trim();
@@ -291,12 +322,27 @@ export function StageChrome(props: StageChromeProps) {
                     <span>
                       {props.doodleStrokeCount} {props.doodleStrokeCount === 1 ? 'doodle' : 'doodles'}
                     </span>
+                    {props.onUndoDoodle ? (
+                      <button
+                        type="button"
+                        className="dw-direct-chip-clear"
+                        data-testid="doodle-undo-btn"
+                        title="Undo last stroke (⌘Z)"
+                        aria-label="Undo last doodle stroke"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onUndoDoodle?.();
+                        }}
+                      >
+                        ↩
+                      </button>
+                    ) : null}
                     {props.onClearDoodles ? (
                       <button
                         type="button"
                         className="dw-direct-chip-clear"
                         data-testid="doodle-clear-btn"
-                        title="Clear doodles"
+                        title="Clear all doodles"
                         aria-label="Clear doodles"
                         onClick={(e) => {
                           e.stopPropagation();

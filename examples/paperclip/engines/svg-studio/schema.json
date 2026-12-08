@@ -1,0 +1,131 @@
+{
+  "$schema": "https://dotwork.dev/schemas/target-schema.v1.json",
+  "id": "custom/svg-studio",
+  "target": "custom/svg-studio",
+  "label": "SVG Vector Studio",
+  "surface": "canvas",
+  "clockModel": "static",
+  "description": "Live SVG vector mark & icon studio with automatic sub-layer decomposition, style modes, .svg drag-and-drop, and SVG / React TSX export.",
+  "elements": [
+    {
+      "tag": "SvgCanvas",
+      "doc": "Primary SVG vector artboard. Renders a built-in vector mark, an imported .svg file, or declarative LayerOverride children.",
+      "allowsChildren": true,
+      "args": [
+        {
+          "name": "src",
+          "label": "Artwork",
+          "type": "enum",
+          "default": "spark-mark",
+          "options": ["spark-mark", "aperture-lens", "orbit-badge", "pulse-grid"],
+          "group": "Artwork",
+          "doc": "Built-in vector preset ID, data:image/svg+xml URL, or raw SVG markup."
+        },
+        {
+          "name": "styleMode",
+          "label": "Mode",
+          "type": "enum",
+          "default": "default",
+          "options": ["default", "outline", "duotone", "mono"],
+          "display": "segmented",
+          "group": "Artwork",
+          "doc": "Visual rendering mode applied across all vector sub-layers."
+        },
+        {
+          "name": "strokeWidth",
+          "label": "Stroke",
+          "type": "number",
+          "default": 2.25,
+          "min": 0.5,
+          "max": 8,
+          "step": 0.25,
+          "sweetRange": [1.5, 3.25],
+          "unit": "px",
+          "group": "Stroke & Color"
+        },
+        {
+          "name": "lineCap",
+          "label": "Line Cap",
+          "type": "enum",
+          "default": "round",
+          "options": ["round", "square", "butt"],
+          "display": "segmented",
+          "group": "Stroke & Color"
+        },
+        {
+          "name": "accent",
+          "label": "Accent",
+          "type": "color",
+          "default": "#818cf8",
+          "group": "Stroke & Color"
+        },
+        {
+          "name": "background",
+          "label": "Background",
+          "type": "color",
+          "default": "#11121a",
+          "group": "Stroke & Color"
+        },
+        {
+          "name": "width",
+          "label": "Width",
+          "prefix": "W",
+          "type": "number",
+          "default": 256,
+          "min": 24,
+          "max": 1024,
+          "step": 8,
+          "display": "box",
+          "rowGroup": "size",
+          "group": "ViewBox"
+        },
+        {
+          "name": "height",
+          "label": "Height",
+          "prefix": "H",
+          "type": "number",
+          "default": 256,
+          "min": 24,
+          "max": 1024,
+          "step": 8,
+          "display": "box",
+          "rowGroup": "size",
+          "group": "ViewBox"
+        },
+        {
+          "name": "padding",
+          "label": "Padding",
+          "type": "number",
+          "default": 28,
+          "min": 0,
+          "max": 96,
+          "step": 2,
+          "unit": "px",
+          "group": "ViewBox"
+        },
+        {
+          "name": "showGrid",
+          "label": "Pixel Grid",
+          "type": "boolean",
+          "default": true,
+          "group": "ViewBox"
+        }
+      ]
+    },
+    {
+      "tag": "LayerOverride",
+      "doc": "Declarative override bound to a named SVG sub-layer inside SvgCanvas (lazily promoted when edited in Studio).",
+      "allowsChildren": false,
+      "args": [
+        { "name": "match", "label": "Layer", "type": "string", "required": true, "group": "Target" },
+        { "name": "fill", "label": "Fill", "type": "color", "group": "Appearance" },
+        { "name": "stroke", "label": "Stroke", "type": "color", "group": "Appearance" },
+        { "name": "strokeWidth", "label": "Width", "type": "number", "min": 0, "max": 16, "step": 0.25, "unit": "px", "group": "Appearance" },
+        { "name": "opacity", "label": "Opacity", "type": "number", "default": 1, "min": 0, "max": 1, "step": 0.05, "group": "Appearance" },
+        { "name": "scale", "label": "Scale", "type": "number", "default": 1, "min": 0.25, "max": 2, "step": 0.05, "group": "Transform" },
+        { "name": "rotation", "label": "Rotate", "type": "angle", "default": 0, "min": -180, "max": 180, "step": 1, "unit": "°", "group": "Transform" },
+        { "name": "visible", "label": "Visible", "type": "boolean", "default": true, "group": "Target" }
+      ]
+    }
+  ]
+}

@@ -182,6 +182,17 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
           for (const m of tMsgs) {
             const msgAt = m.atMs ? new Date(m.atMs).toISOString() : event.at;
             if (m.actor.kind === 'human') {
+              const prevProjected = projected[projected.length - 1];
+              const prevAtMs = prevProjected ? Date.parse(prevProjected.at) : 0;
+              const curAtMs = m.atMs ?? Date.parse(msgAt);
+              const isRapidEcho =
+                prevProjected &&
+                !prevProjected.pin &&
+                prevProjected.isRoomBacked &&
+                prevProjected.replies.length === 0 &&
+                prevProjected.text.trim() === m.text.trim() &&
+                Math.abs(curAtMs - prevAtMs) < 5000;
+              if (isRapidEcho) continue;
               projected.push({
                 id: m.id,
                 projectId: event.projectId,

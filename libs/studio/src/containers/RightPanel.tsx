@@ -144,6 +144,8 @@ export function RightPanel(props: {
   const doodleColor = useDotwork((s) => s.session.doodleColor);
   const doodlesDimmed = useDotwork((s) => s.session.doodlesDimmed);
   const activePcPath = useDotwork((s) => s.session.activePcPath);
+  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
+  const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
   const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
   const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
@@ -858,11 +860,12 @@ export function RightPanel(props: {
         scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity'
           ? scopeTitle
           : selectedEntityId
-            ? pcInspectedNode &&
+            ? runtimeLayers.find((l) => l.id === selectedEntityId)?.name ??
+              (pcInspectedNode &&
               (pcInspectedNode.sourceId === selectedEntityId ||
                 pcInspectedNode.virtId === selectedEntityId)
-              ? pcInspectedNode.name || pcInspectedNode.tag || selectedEntityId
-              : selectedEntityId
+                ? pcInspectedNode.name || pcInspectedNode.tag || selectedEntityId
+                : selectedEntityId)
             : null
       }
       onClearSelectedLayer={() => send({ type: 'ui/nodeRefSelected', ref: null })}

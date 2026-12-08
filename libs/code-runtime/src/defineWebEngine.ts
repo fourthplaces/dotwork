@@ -41,6 +41,7 @@ import type {
   SurfaceId,
 } from '@dotwork/stage-protocol';
 import {
+  compileSchemaToControls,
   createSchemaPcStyleSchema,
   getSchemaTargetId,
   synthesizeAiManifest,
@@ -812,11 +813,43 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         emit({ kind: 'layersSynced', surfaceId: 'main', layers });
       };
 
+      const findPrimarySchemaNode = (): WebEngineNode | null => {
+        if (!spec.schema?.elements?.length || scene.nodes.length === 0) return null;
+        const schemaTags = new Set(
+          spec.schema.elements
+            .map((e) => e.tag ?? e.name ?? '')
+            .filter(Boolean),
+        );
+        const walk = (nodes: readonly WebEngineNode[]): WebEngineNode | null => {
+          for (const n of nodes) {
+            if (schemaTags.has(n.tag)) return n;
+            if (n.children.length > 0) {
+              const hit = walk(n.children);
+              if (hit) return hit;
+            }
+          }
+          return null;
+        };
+        return walk(scene.nodes);
+      };
+
+      const buildInspectorSectionsForCurrentSelection = (): InspectorSection[] => {
+        if (selectedLayerId && spec.onInspectLayer) {
+          const virtualSections = spec.onInspectLayer(selectedLayerId, scene, state);
+          if (virtualSections.length > 0) return virtualSections;
+        }
+        if (!selectedLayerId && spec.schema) {
+          const primary = findPrimarySchemaNode();
+          if (primary) {
+            return compileSchemaToControls(spec.schema, primary.tag, primary.args);
+          }
+        }
+        return [];
+      };
+
       const emitInspectorForSelection = (force = false) => {
-        if (!spec.onInspectLayer || disposed) return;
-        const sections = selectedLayerId
-          ? spec.onInspectLayer(selectedLayerId, scene, state)
-          : [];
+        if ((!spec.onInspectLayer && !spec.schema) || disposed) return;
+        const sections = buildInspectorSectionsForCurrentSelection();
         let sig = '';
         try {
           sig = JSON.stringify(sections);
@@ -1060,18 +1093,34 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               emitRects();
             }
           : undefined,
-        setControl: spec.onLayerControl
-          ? (controlId: string, value: InspectorControlValue, targetEntityId?: string | null) => {
-              const target = targetEntityId ?? selectedLayerId;
-              if (!target) return;
-              const handled = spec.onLayerControl!(target, controlId, value, scene, state, mutate);
-              if (handled !== false) {
-                renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
-                emitRects();
-                emitInspectorForSelection(true);
+        setControl:
+          spec.onLayerControl || spec.schema
+            ? (controlId: string, value: InspectorControlValue, targetEntityId?: string | null) => {
+                const target = targetEntityId ?? selectedLayerId;
+                if (target && spec.onLayerControl) {
+                  const handled = spec.onLayerControl(target, controlId, value, scene, state, mutate);
+                  if (handled !== false) {
+                    renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+                    emitRects();
+                    emitInspectorForSelection(true);
+                    return;
+                  }
+                }
+                if (controlId.startsWith('schemaArg.') && spec.schema) {
+                  const primary = findPrimarySchemaNode();
+                  if (primary?.sourceId) {
+                    const argName = controlId.slice('schemaArg.'.length);
+                    mutate(
+                      [{ op: 'setArg', targetId: primary.sourceId, name: argName, value }],
+                      `Set ${argName}`,
+                    );
+                    renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+                    emitRects();
+                    emitInspectorForSelection(true);
+                  }
+                }
               }
-            }
-          : undefined,
+            : undefined,
         getGizmos: spec.getGizmos
           ? (nodeId: string) => spec.getGizmos!(nodeId, scene, state)
           : undefined,
@@ -1295,6 +1344,12 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               const playtest = spec.getPlaytestState(scene, state);
               if (playtest) {
                 listener({ kind: 'playtestSynced', playtest });
+              }
+            }
+            if (spec.onInspectLayer || spec.schema) {
+              const sections = buildInspectorSectionsForCurrentSelection();
+              if (sections.length > 0) {
+                listener({ kind: 'inspectorUpdated', sections });
               }
             }
           }

@@ -180,19 +180,55 @@ export function buildStudioFocus(
     ...(Object.keys(s.stage.rects).length > 0 ? { rects: s.stage.rects } : {}),
     ...(s.stage.progressText && !s.stage.loading ? { runtimeErrors: [s.stage.progressText] } : {}),
     ...(() => {
+      if (s.session.doodlesDimmed) return {};
       const docStrokes = filterDoodleStrokesForDoc(
         s.session.doodleStrokes,
         s.session.activePcPath,
-      );
-      const lastArrow = [...docStrokes].reverse().find((st) => st.kind === 'arrow' && st.points.length >= 2);
-      if (!lastArrow) return {};
+      ).filter((st) => st.points.length >= 2);
+      if (docStrokes.length === 0) return {};
       const w = Math.max(1, s.canvas.size.width);
       const h = Math.max(1, s.canvas.size.height);
-      const normPts: Array<[number, number]> = lastArrow.points.map(([x, y]) => [
-        Math.max(0, Math.min(1, x / w)),
-        Math.max(0, Math.min(1, y / h)),
-      ]);
-      return { gesturePath: normPts };
+      const normPoint = ([x, y]: [number, number]): [number, number] => [
+        Math.round(Math.max(0, Math.min(1, x / w)) * 1000) / 1000,
+        Math.round(Math.max(0, Math.min(1, y / h)) * 1000) / 1000,
+      ];
+      const downsample = (pts: Array<[number, number]>, maxPts = 24): Array<[number, number]> => {
+        if (pts.length <= maxPts) return pts;
+        const out: Array<[number, number]> = [];
+        const step = (pts.length - 1) / (maxPts - 1);
+        for (let i = 0; i < maxPts; i += 1) {
+          out.push(pts[Math.round(i * step)]!);
+        }
+        return out;
+      };
+      const doodles = docStrokes.slice(-16).map((st) => {
+        const normPts = downsample(st.points).map(normPoint);
+        let minX = 1;
+        let minY = 1;
+        let maxX = 0;
+        let maxY = 0;
+        for (const [nx, ny] of normPts) {
+          if (nx < minX) minX = nx;
+          if (ny < minY) minY = ny;
+          if (nx > maxX) maxX = nx;
+          if (ny > maxY) maxY = ny;
+        }
+        return {
+          id: st.id,
+          color: st.color,
+          width: st.width,
+          ...(st.targetLabel ? { targetLabel: st.targetLabel } : {}),
+          bbox: {
+            x: minX,
+            y: minY,
+            width: Math.round(Math.max(0, maxX - minX) * 1000) / 1000,
+            height: Math.round(Math.max(0, maxY - minY) * 1000) / 1000,
+          },
+          points: normPts,
+        };
+      });
+      const latest = doodles[doodles.length - 1]!;
+      return { doodles, gesturePath: latest.points };
     })(),
     ...(recentEdits.length > 0 ? { recentEdits: recentEdits.slice(-12) } : {}),
     ...(() => {

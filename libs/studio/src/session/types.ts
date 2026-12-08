@@ -519,6 +519,15 @@ export interface StudioFocus {
   /** World-space canvas pointer `[x, y]` for live multiplayer cursor following. */
   cursor?: [number, number] | null;
   gesturePath?: Array<[number, number]>;
+  /** Active freehand canvas doodles (normalized 0..1 coordinates + bounding box) for AI spatial understanding. */
+  doodles?: Array<{
+    id: string;
+    color: string;
+    width: number;
+    targetLabel?: string | null;
+    bbox: { x: number; y: number; width: number; height: number };
+    points: Array<[number, number]>;
+  }>;
   lockedParams: string[];
   layers: Array<Record<string, unknown>>;
   controls: Array<Record<string, unknown>>;

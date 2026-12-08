@@ -151,3 +151,38 @@ test('peerNameColor derives deterministic, distinct hex colors from participant 
   const colors = new Set(names.map((n) => peerNameColor(n).chipBg));
   assert.equal(colors.size, names.length, 'distinct collaborator names should map to distinct hues');
 });
+
+test('buildStudioFocus exports all active freehand doodle strokes (normalized + bbox) and hides them when dimmed', () => {
+  const state = structuredClone(initialState);
+  state.canvas.size = { width: 1000, height: 500 };
+  state.session.activePcPath = 'examples/paperclip/engines/lottie/scene.pc';
+  state.session.doodleStrokes = [
+    {
+      id: 'd1',
+      kind: 'stroke',
+      authorId: 'u1',
+      authorName: 'Craig',
+      color: '#6ee7b7',
+      width: 3,
+      document: 'examples/paperclip/engines/lottie/scene.pc',
+      points: [
+        [100, 100],
+        [500, 250],
+      ],
+      createdAtMs: 1,
+    },
+  ];
+  const focus = buildStudioFocus(state);
+  assert.equal(focus.doodles?.length, 1);
+  assert.equal(focus.doodles?.[0]?.color, '#6ee7b7');
+  assert.deepEqual(focus.doodles?.[0]?.bbox, { x: 0.1, y: 0.2, width: 0.4, height: 0.3 });
+  assert.deepEqual(focus.gesturePath, [
+    [0.1, 0.2],
+    [0.5, 0.5],
+  ]);
+
+  // Once dimmed after an AI turn fulfills the sketch, doodles are omitted from active AI focus
+  state.session.doodlesDimmed = true;
+  const dimmedFocus = buildStudioFocus(state);
+  assert.equal(dimmedFocus.doodles, undefined);
+});
