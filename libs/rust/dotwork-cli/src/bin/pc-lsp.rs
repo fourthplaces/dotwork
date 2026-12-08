@@ -1,10 +1,13 @@
-//! `pc-lsp`: Paperclip v2 Language Server Protocol binary (stdio JSON-RPC 2.0).
+//! `pc-lsp`: Paperclip v2 Language Server Protocol binary (stdio JSON-RPC 2.0),
+//! preloaded with all first-party Dotwork & Paperclip target schemas (`html`, `swiftui`,
+//! `compose`, `dotwork/skin`, `dotwork/brushwork`) plus automatic project `engines/*/schema.json` discovery.
 
 #![forbid(unsafe_code)]
 
 use std::io::{self, BufReader, BufWriter};
 use std::process::ExitCode;
 
+use dotwork_paperclip::dotwork_schema_registry;
 use paperclip_lsp::LspServer;
 
 fn main() -> ExitCode {
@@ -15,7 +18,10 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--help" | "-h" => {
-                println!("pc-lsp {} — Paperclip v2 Language Server (stdio JSON-RPC 2.0)", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "pc-lsp {} — Paperclip v2 Language Server (stdio JSON-RPC 2.0)",
+                    env!("CARGO_PKG_VERSION")
+                );
                 println!("Usage: pc-lsp [--stdio] [--version] [--help]");
                 return ExitCode::SUCCESS;
             }
@@ -30,7 +36,7 @@ fn main() -> ExitCode {
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = BufWriter::new(stdout.lock());
-    let mut server = LspServer::new();
+    let mut server = LspServer::with_registry(dotwork_schema_registry());
 
     match server.run_stdio(&mut reader, &mut writer) {
         Ok(code) => ExitCode::from(code),

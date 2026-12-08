@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use paperclip::{validate_graph, PcGraph, TargetSchemaRegistry};
-use paperclip_live::{content_hash_hex, LiveTarget, LiveTargetOutput};
+use paperclip::live::{content_hash_hex, LiveTarget, LiveTargetOutput};
 
 use crate::css::{emit_react_tsx, lower_html_css};
 use crate::schema::html_target_schema;
@@ -128,7 +128,7 @@ impl LiveTarget for HtmlLiveTarget {
 mod tests {
     use super::*;
     use paperclip::MemoryFileLoader;
-    use paperclip_live::{LiveSession, PatchTier};
+    use paperclip::live::{LiveSession, PatchTier};
 
     #[test]
     fn sanitize_live_css_strips_external_urls_and_imports_while_preserving_valid_css() {

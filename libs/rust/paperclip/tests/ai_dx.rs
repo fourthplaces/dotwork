@@ -26,6 +26,7 @@ fn html_test_registry() -> TargetSchemaRegistry {
         ],
         triggers: vec![TriggerSchema::new("css-pseudo", "\":hover\"", "Pseudo-class")],
         reserved_props: vec![],
+        ..Default::default()
     });
     reg.register(TargetSchema {
         id: "acme/stage".to_string(),
@@ -39,6 +40,7 @@ fn html_test_registry() -> TargetSchemaRegistry {
         ],
         triggers: vec![],
         reserved_props: vec![],
+        ..Default::default()
     });
     reg
 }

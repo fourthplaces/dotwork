@@ -243,6 +243,7 @@ mod tests {
             ],
             triggers: vec![],
             reserved_props: vec![],
+            ..Default::default()
         });
         let diags = validate_graph(&graph, &reg);
         let errors: Vec<_> = diags

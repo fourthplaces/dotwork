@@ -6,3 +6,9 @@ tokens_entry = "pc/tokens.pc"
 name = "ios"
 emit = ["swiftui", "tokens:swift"]
 out_dir = "Sources/SwiftUIShowcase/Generated"
+
+[[paperclip.targets]]
+name = "android"
+emit = ["compose"]
+package = "com.dotwork.showcase"
+out_dir = "GeneratedCompose"

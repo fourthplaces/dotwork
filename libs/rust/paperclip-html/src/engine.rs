@@ -1,7 +1,7 @@
 //! [`PaperclipTargetEngine`] implementation for `target html`.
 
 use paperclip::{NoopAssetResolver, PcGraph, TargetSchema};
-use paperclip_engine::{
+use paperclip::engine::{
     ClockModel, ComponentPreviewPolicy, EngineCapabilities, EngineCompileContext,
     EngineCompileOutput, EngineCompositionCapabilities, EngineInteractionCapabilities,
     EngineModeSpec, EngineSurfaceKind, PaperclipTargetEngine,
@@ -116,6 +116,7 @@ impl PaperclipTargetEngine for HtmlTargetEngine {
             asset_resolver: ctx.asset_resolver.unwrap_or(&noop),
             extra_fonts: ctx.extra_fonts,
             global_styles: ctx.global_styles,
+            ..HtmlLowerOptions::default()
         };
         let out = lower_html_css_with_options(graph, &opts)?;
         let nodes = build_html_rendered_tree(&out);

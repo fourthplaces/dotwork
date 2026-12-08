@@ -41,3 +41,9 @@ public struct ShowcaseCard: View {
     }
 }
 
+#if DEBUG
+#Preview("ShowcaseCard") {
+    ShowcaseCard()
+}
+#endif
+

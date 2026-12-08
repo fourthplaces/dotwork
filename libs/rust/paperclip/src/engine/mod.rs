@@ -6,7 +6,6 @@
 //! zero wgpu, zero DOM). Every concrete target (`paperclip-html`, `dotwork-paperclip`, or
 //! custom third-party renderers) plugs into [`EngineRegistry`].
 
-#![forbid(unsafe_code)]
 
 pub mod generic;
 pub mod protocol;

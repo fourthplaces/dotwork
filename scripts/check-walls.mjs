@@ -246,16 +246,12 @@ for (const f of all) {
   if (f.rel === 'libs/rust/dotwork-wasm/Cargo.toml' && /^\s*dotwork-player-ffi\b/m.test(f.text)) {
     fail(15, f, 'dotwork-wasm depends on dotwork-player-ffi (must depend on dotwork-runtime directly)');
   }
-  // Wall 18: libs/rust/paperclip, libs/rust/paperclip-engine, and libs/rust/paperclip-live stay 100% target-agnostic
-  // (zero Dotwork dependencies AND zero HTML/CSS output types like CssRule/HtmlNode/HtmlPatch/DotworkCanvas).
-  if (
-    f.rel.startsWith('libs/rust/paperclip/') ||
-    f.rel.startsWith('libs/rust/paperclip-engine/') ||
-    f.rel.startsWith('libs/rust/paperclip-live/')
-  ) {
+  // Wall 18: libs/rust/paperclip stays 100% target-agnostic (collapsed paperclip+engine+live;
+  // zero Dotwork dependencies AND zero HTML/CSS output types like CssRule/HtmlNode/HtmlPatch/DotworkCanvas).
+  if (f.rel.startsWith('libs/rust/paperclip/')) {
     if (f.rel.endsWith('Cargo.toml')) {
       for (const bad of ['dotwork-', 'paperclip-html', 'wgpu', 'winit', 'tokio']) {
-        if (new RegExp(`^\\s*${bad}[a-z-]*\\s*=`, 'm').test(f.text)) {
+        if (new RegExp(`^\\s*${bad}[a-z-]*(?:\\.workspace)?\\s*=`, 'm').test(f.text)) {
           fail(18, f, `pure Paperclip crate depends on ${bad} (CSS/Dotwork must stay external target plugins)`);
         }
       }
@@ -268,6 +264,20 @@ for (const f of all) {
         ['HtmlPatch', /\bHtmlPatch\b/],
       ]) {
         if (re.test(f.code)) fail(18, f, `pure Paperclip crate references ${label} (HTML/CSS & Dotwork are external outputs)`);
+      }
+    }
+  }
+  // Wall 18c: libs/rust/paperclip-lsp is a pure Dotwork-agnostic library (TargetSchemaRegistry is
+  // injected by host binaries like `dotwork-cli`'s `pc-lsp`).
+  if (f.rel.startsWith('libs/rust/paperclip-lsp/')) {
+    if (f.rel.endsWith('Cargo.toml')) {
+      if (/^\s*dotwork-[a-z-]*(?:\.workspace)?\s*=/m.test(f.text)) {
+        fail(18, f, 'paperclip-lsp depends on a dotwork-* crate (must stay pure; inject TargetSchemaRegistry from host)');
+      }
+    } else if (f.rel.endsWith('.rs') && f.rel.includes('/src/') && !f.rel.endsWith('/studio_grpc.rs')) {
+      // TODO(wave-3A): remove studio_grpc.rs carve-out once gRPC is retired for /ws
+      if (/\bdotwork_[a-z_]+\b/.test(f.code)) {
+        fail(18, f, 'paperclip-lsp src references dotwork_* (must stay Dotwork-agnostic)');
       }
     }
   }

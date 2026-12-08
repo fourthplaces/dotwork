@@ -1,12 +1,15 @@
 //! [`TargetSchema`] definition for `target html`.
 
-use paperclip::{ElementSchema, TargetSchema, TriggerSchema};
+use paperclip::{ElementSchema, EmbedMode, TargetRuntimeKind, TargetSchema, TriggerSchema};
 
 pub fn html_target_schema() -> TargetSchema {
     TargetSchema {
         id: "html".to_string(),
         label: "HTML / CSS / React".to_string(),
         description: "Explicit zero-cascade DOM + CSS with DNF variant triggers, physical spring linear() easings, scroll blends, and cross-target component mounts.".to_string(),
+        runtime: TargetRuntimeKind::NativeUi,
+        mountable: true,
+        embed_modes: vec![EmbedMode::Layer, EmbedMode::Overlay],
         allow_unknown_elements: true,
         supports_child_mounts: true,
         elements: vec![
@@ -39,5 +42,6 @@ pub fn html_target_schema() -> TargetSchema {
             "key".to_string(),
             "$$scopeClassName".to_string(),
         ],
+        ..Default::default()
     }
 }

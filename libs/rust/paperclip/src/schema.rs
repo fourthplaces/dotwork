@@ -85,7 +85,93 @@ pub enum ElementRole {
     Scene,
 }
 
+fn default_arg_type() -> String {
+    "string".to_string()
+}
+
+/// Typed argument specification declared in a target/engine `schema.json`.
+/// Auto-derives Inspector controls, LSP hover/completions, default gizmos, and `engine.d.ts`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArgSpec {
+    pub name: String,
+    #[serde(default = "default_arg_type", rename = "type")]
+    pub arg_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Optional gizmo/layout role (`"x" | "y" | "size" | "color" | "text"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Execution runtime tier declared by a target or engine plugin in `schema.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TargetRuntimeKind {
+    /// First-party native UI host target (`html`, `swiftui`, `compose`).
+    #[default]
+    NativeUi,
+    /// Cross-platform GPU engine (`dotwork/skin`, `custom/*` portable-gpu: Metal + WebGPU + WebGL2, zero WebKit).
+    PortableGpu,
+    /// Browser-only DOM/Canvas2D/WebGL engine (`custom/*` web-dom, `dotwork/brushwork` web).
+    WebDom,
+    /// Native-SDK-backed platform adapter (e.g. Lottie, Rive, Video, Maps, 3D).
+    PlatformAdapter,
+}
+
+/// How a target engine can compose with parent/child targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EmbedMode {
+    /// Mounts as a child surface (`<DotworkCanvas>` on Web, `DotworkView` on SwiftUI/Compose).
+    Layer,
+    /// Renders into a zero-copy linear `rgba16float` offscreen texture piped into a parent GPU pass.
+    Texture,
+    /// Hosts crisp native UI overlays (`html`/`swiftui`/`compose`) over projected anchor rects.
+    Overlay,
+}
+
+/// How a mounted engine arbitrates pointer/touch/Pencil input against surrounding scroll containers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PointerMode {
+    #[default]
+    Passthrough,
+    Interactive,
+    Capture,
+}
+
+/// Per-platform native view mapping for `platform-adapter` plugins (Lottie, Rive, Video, 3D).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAdapterBinding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+}
+
+/// Single-source per-instance vertex attribute layout field for `portable-gpu` engines.
+/// Generates WGSL struct, zero-alloc TS `Float32Array` writer, Metal `MTLVertexDescriptor`, and WebGL2 pointers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceFieldSpec {
+    pub name: String,
+    /// Common-subset vertex format (`"f32" | "f32x2" | "f32x3" | "f32x4" | "unorm8x4" | "u32"`).
+    pub format: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElementSchema {
     pub tag: String,
@@ -97,6 +183,9 @@ pub struct ElementSchema {
     /// Allowed argument keys on `Tag(k: v)`. Empty means any key is permitted unless `strict_args` is true.
     #[serde(default)]
     pub allowed_args: Vec<String>,
+    /// Rich typed argument specs (preferred over bare `allowed_args` strings for custom/built-in engines).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<ArgSpec>,
     #[serde(default)]
     pub strict_args: bool,
     /// Allowed `style { k: v }` keys (empty = open/unconstrained).
@@ -112,12 +201,36 @@ pub struct TriggerSchema {
     pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetSchema {
     pub id: String,
     pub label: String,
     pub description: String,
+    /// Execution runtime tier (`native-ui` | `portable-gpu` | `web-dom` | `platform-adapter`).
+    #[serde(default)]
+    pub runtime: TargetRuntimeKind,
+    /// Whether components authored for this target can be mounted inside compatible parent targets.
+    #[serde(default)]
+    pub mountable: bool,
+    /// Supported cross-target composition modes (`layer`, `texture`, `overlay`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embed_modes: Vec<EmbedMode>,
+    /// Pointer arbitration policy when mounted inside a scrollable page or ScrollView.
+    #[serde(default)]
+    pub pointer_mode: PointerMode,
+    /// Named signals this engine consumes from the shared `SignalBus`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals_in: Vec<String>,
+    /// Named signals this engine emits onto the shared `SignalBus`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals_out: Vec<String>,
+    /// Optional native bindings per platform (`"web"`, `"swiftui"`, `"compose"`) for `platform-adapter` engines.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub platform_bindings: BTreeMap<String, PlatformAdapterBinding>,
+    /// Single-source per-instance vertex buffer layout for `portable-gpu` engines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instance_layout: Vec<InstanceFieldSpec>,
     #[serde(default)]
     pub allow_unknown_elements: bool,
     /// Whether this target can mount components authored for a different target engine.
@@ -171,6 +284,59 @@ impl TargetSchemaRegistry {
                 .any(|el| el.tag == tag && el.role == ElementRole::Document)
         })
     }
+
+    /// Compile-time cross-engine composability check (§3.H compatibility matrix).
+    /// Returns `Ok(())` when `child_target` may be mounted inside `parent_target`, or `Err(hint)`
+    /// with an actionable explanation when the pairing is incompatible (e.g. `web-dom` in `swiftui`).
+    pub fn check_mount_compatibility(
+        &self,
+        parent_target: &str,
+        child_target: &str,
+    ) -> Result<(), String> {
+        if parent_target == child_target || child_target == "any" {
+            return Ok(());
+        }
+        let Some(parent) = self.schemas.get(parent_target) else {
+            return Ok(());
+        };
+        if !parent.supports_child_mounts {
+            return Err(format!(
+                "Target `{parent_target}` does not support foreign-target child mounts; compose `{child_target}` inside a mount-capable host or use a `{parent_target}` component."
+            ));
+        }
+        let Some(child) = self.schemas.get(child_target) else {
+            return Ok(());
+        };
+        // Native UI targets cannot cross-mount each other (e.g. swiftui inside html, html inside swiftui).
+        if parent.runtime == TargetRuntimeKind::NativeUi
+            && child.runtime == TargetRuntimeKind::NativeUi
+        {
+            return Err(format!(
+                "Native UI target `{child_target}` cannot mount inside `{parent_target}`; share tokens/types in `target any` and author a `{parent_target}` component."
+            ));
+        }
+        // Web-only (`web-dom`) engines cannot mount inside non-HTML native UI targets (swiftui / compose).
+        if parent.runtime == TargetRuntimeKind::NativeUi
+            && parent_target != "html"
+            && child.runtime == TargetRuntimeKind::WebDom
+        {
+            return Err(format!(
+                "Target `{child_target}` is `web-dom` only and cannot mount inside `{parent_target}` (zero WKWebView policy). Convert it to `portable-gpu` or provide a `{parent_target}` platform-adapter binding."
+            ));
+        }
+        // Platform-adapter engines require an explicit platform binding for the parent target.
+        if child.runtime == TargetRuntimeKind::PlatformAdapter
+            && parent.runtime == TargetRuntimeKind::NativeUi
+        {
+            let key = if parent_target == "html" { "web" } else { parent_target };
+            if !child.platform_bindings.is_empty() && !child.platform_bindings.contains_key(key) {
+                return Err(format!(
+                    "Platform-adapter target `{child_target}` has no `{key}` binding in schema.json for `{parent_target}`."
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ElementSchema {
@@ -180,6 +346,7 @@ impl ElementSchema {
             description: description.to_string(),
             role: ElementRole::Element,
             allowed_args: allowed_args.iter().map(|s| (*s).to_string()).collect(),
+            args: Vec::new(),
             strict_args,
             allowed_styles: Vec::new(),
         }
@@ -188,6 +355,21 @@ impl ElementSchema {
     pub fn with_role(mut self, role: ElementRole) -> Self {
         self.role = role;
         self
+    }
+
+    /// All accepted argument names combining `allowed_args` and typed `args`.
+    pub fn all_arg_names(&self) -> Vec<String> {
+        let mut names = self.allowed_args.clone();
+        for spec in &self.args {
+            if !names.iter().any(|n| n == &spec.name) {
+                names.push(spec.name.clone());
+            }
+        }
+        names
+    }
+
+    pub fn accepts_arg(&self, key: &str) -> bool {
+        self.allowed_args.iter().any(|a| a == key) || self.args.iter().any(|a| a.name == key)
     }
 }
 
@@ -236,6 +418,16 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
             continue;
         }
         let Some(schema) = registry.get(target) else {
+            let registered: Vec<String> = registry.list().iter().map(|s| s.id.clone()).collect();
+            let dym = did_you_mean_suffix(target, &registered);
+            let avail = if registered.is_empty() {
+                "Register a TargetSchema for this custom renderer to enable full validation.".to_string()
+            } else {
+                format!(
+                    "Registered targets: {}. Register a schema.json under engines/<name>/ for custom renderers.",
+                    format_available_list(&registered, MAX_SUGGESTION_CANDIDATES)
+                )
+            };
             diags.push(Diagnostic {
                 severity: DiagnosticSeverity::Warning,
                 altitude: DiagnosticAltitude::Target,
@@ -243,8 +435,8 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                 line: 1,
                 col: 1,
                 code: "pc.unknown_target".to_string(),
-                message: format!("Unregistered target `{target}` (no schema registered)."),
-                hint: Some("Register a TargetSchema for this custom renderer to enable full validation.".to_string()),
+                message: format!("Unregistered target `{target}` (no schema registered).{dym}"),
+                hint: Some(avail),
             });
             continue;
         };
@@ -362,6 +554,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                     doc,
                     render,
                     schema,
+                    registry,
                     &declared_variants,
                     &known_prefixes,
                     &mut used_imports,
@@ -388,6 +581,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                 doc,
                 frame,
                 schema,
+                registry,
                 &BTreeSet::new(),
                 &known_prefixes,
                 &mut used_imports,
@@ -535,6 +729,7 @@ fn validate_element(
     doc: &Document,
     el: &ElementNode,
     schema: &TargetSchema,
+    registry: &TargetSchemaRegistry,
     declared_variants: &BTreeSet<String>,
     known_prefixes: &BTreeSet<String>,
     used_imports: &mut BTreeSet<String>,
@@ -568,7 +763,7 @@ fn validate_element(
         if let Some(target_doc) = graph.documents.get(&target_file) {
             let child_target = target_doc.effective_target();
             if child_target != "any" && child_target != target {
-                if !schema.supports_child_mounts {
+                if let Err(hint) = registry.check_mount_compatibility(target, child_target) {
                     diags.push(Diagnostic {
                         severity: DiagnosticSeverity::Error,
                         altitude: DiagnosticAltitude::Target,
@@ -580,9 +775,7 @@ fn validate_element(
                             "Cannot mount `{}` (target `{child_target}`) inside target `{target}`.",
                             target_comp.name
                         ),
-                        hint: Some(format!(
-                            "Target `{target}` does not support foreign-target child mounts; compose it inside an `html` frame or use a `{target}` component."
-                        )),
+                        hint: Some(hint),
                     });
                 } else if !el.children.is_empty() {
                     let mut target_slots = BTreeSet::new();
@@ -702,9 +895,10 @@ fn validate_element(
         }
     } else if let Some(elem_schema) = schema.elements.iter().find(|e| e.tag == el.tag) {
         if elem_schema.strict_args {
+            let allowed = elem_schema.all_arg_names();
             for (k, _) in &el.args {
-                if !elem_schema.allowed_args.iter().any(|a| a == k) {
-                    let dym = did_you_mean_suffix(k, &elem_schema.allowed_args);
+                if !elem_schema.accepts_arg(k) {
+                    let dym = did_you_mean_suffix(k, &allowed);
                     diags.push(Diagnostic {
                         severity: DiagnosticSeverity::Error,
                         altitude: DiagnosticAltitude::Component,
@@ -716,10 +910,7 @@ fn validate_element(
                             "`{}` in target `{}` does not accept argument `{k}`.{dym}",
                             el.tag, schema.id
                         ),
-                        hint: Some(format!(
-                            "Allowed arguments: {}",
-                            elem_schema.allowed_args.join(", ")
-                        )),
+                        hint: Some(format!("Allowed arguments: {}", allowed.join(", "))),
                     });
                 }
             }
@@ -808,6 +999,7 @@ fn validate_element(
                     doc,
                     child_el,
                     schema,
+                    registry,
                     declared_variants,
                     known_prefixes,
                     used_imports,
@@ -837,6 +1029,7 @@ fn validate_element(
                             doc,
                             nel,
                             schema,
+                            registry,
                             declared_variants,
                             known_prefixes,
                             used_imports,

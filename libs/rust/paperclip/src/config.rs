@@ -129,6 +129,9 @@ pub struct PaperclipProjectConfig {
     pub watch: Vec<String>,
     #[serde(default, alias = "tokens_entry", skip_serializing_if = "Option::is_none")]
     pub tokens_entry: Option<String>,
+    /// Optional readable CSS custom property prefix (e.g. `"dw"` -> `--dw-surface`).
+    #[serde(default, alias = "token_prefix", skip_serializing_if = "Option::is_none")]
+    pub token_prefix: Option<String>,
     #[serde(default = "default_paperclip_target")]
     pub target: String,
     #[serde(default, alias = "emit_dts")]
@@ -150,6 +153,7 @@ impl Default for PaperclipProjectConfig {
             entries: Vec::new(),
             watch: Vec::new(),
             tokens_entry: None,
+            token_prefix: None,
             target: default_paperclip_target(),
             emit_dts: false,
             fonts: Vec::new(),
@@ -348,6 +352,9 @@ impl DotworkProjectConfig {
                         ActiveTable::Paperclip => match key {
                             "tokens_entry" | "tokensEntry" => {
                                 self.paperclip.tokens_entry = parse_opt_string(&val);
+                            }
+                            "token_prefix" | "tokenPrefix" => {
+                                self.paperclip.token_prefix = parse_opt_string(&val);
                             }
                             "target" => {
                                 if let Some(s) = parse_opt_string(&val) {

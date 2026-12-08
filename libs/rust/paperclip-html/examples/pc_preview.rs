@@ -26,6 +26,8 @@ fn main() {
         asset_resolver: &resolver,
         extra_fonts: &cfg.paperclip.fonts,
         global_styles: &global_styles,
+        token_prefix: cfg.paperclip.token_prefix.as_deref(),
+        emit_imported_tokens: true,
     };
     let out = lower_html_css_with_options(&graph, &opts).expect("lower");
     let html = emit_html_preview(&out, "preview");

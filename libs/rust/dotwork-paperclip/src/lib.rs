@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub use paperclip;
-pub use paperclip_engine;
+pub use paperclip::engine as paperclip_engine;
 pub use paperclip_html;
 pub use paperclip_native;
 
@@ -25,7 +25,8 @@ pub use book::{
 };
 pub use engine::{
     brushwork_capabilities, dotwork_engine_registry, dotwork_mount_codegen,
-    dotwork_mount_codegen_for_graph, skin_capabilities, BrushworkTargetEngine, SkinTargetEngine,
+    dotwork_mount_codegen_for_graph, dotwork_mount_codegen_for_graph_with_schemas,
+    skin_capabilities, BrushworkTargetEngine, SkinTargetEngine,
 };
 pub use schema::{brushwork_target_schema, dotwork_schema_registry, skin_target_schema};
 pub use skin::{

@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use paperclip::{
+use crate::{
     ast::{expr_to_json_value, ChildNode, ElementNode, VariantKind},
     AssetResolver, FontConfig, PcGraph, TargetSchema, TargetSchemaRegistry,
 };
 use serde_json::Value;
 
-use crate::generic::lower_generic_json;
-use crate::protocol::{
+use crate::engine::generic::lower_generic_json;
+use crate::engine::protocol::{
     ArtifactKey, CompiledMountArtifact, EngineCapabilities, EngineCompileOutput, MountInterface,
     MountParamSpec, MountVariantSpec,
 };
@@ -51,7 +51,7 @@ pub trait PaperclipTargetEngine: Send + Sync {
     }
 }
 
-/// Default engine-neutral [`MountInterface`] extractor built directly from `paperclip::ast`.
+/// Default engine-neutral [`MountInterface`] extractor built directly from `crate::ast`.
 pub fn default_mount_interface(
     graph: &PcGraph,
     component_name: &str,
@@ -149,7 +149,7 @@ fn hash_artifact_docs(graph: &PcGraph, entry: &str) -> String {
     feed(entry.as_bytes());
     for (file, doc) in &graph.documents {
         feed(file.as_bytes());
-        feed(paperclip::serialize_document(doc).as_bytes());
+        feed(crate::serialize_document(doc).as_bytes());
     }
     format!("{h:016x}")
 }
@@ -379,7 +379,7 @@ impl EngineRegistry {
                 content_hash,
             };
             let lookup = artifact_key.lookup_key();
-            let diags = paperclip::validate_graph(&child_graph, &schema_reg);
+            let diags = crate::validate_graph(&child_graph, &schema_reg);
             let token_matrix = build_token_matrix(&child_graph);
             let child_target = child_graph
                 .entry_doc()

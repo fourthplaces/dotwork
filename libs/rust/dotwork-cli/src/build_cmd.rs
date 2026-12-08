@@ -14,15 +14,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use dotwork_paperclip::dotwork_schema_registry;
+use dotwork_paperclip::{dotwork_mount_codegen_for_graph_with_schemas, dotwork_schema_registry};
 use paperclip::lower::to_pascal_case;
 use paperclip::{
-    export_tokens, validate_graph, DiagnosticSeverity, DotworkProjectConfig, FsAssetResolver,
-    FsFileLoader, ParsedDocCache, PcGraph, TargetEmitConfig, TokenExportFormat,
+    export_tokens, is_external_or_data_url, validate_graph, DiagnosticSeverity,
+    DotworkProjectConfig, FsAssetResolver, FsFileLoader, ParsedDocCache, PcGraph, TargetEmitConfig,
+    TargetRuntimeKind, TargetSchemaRegistry, TokenExportFormat,
 };
 use paperclip_html::{
-    emit_html_preview, emit_react_dts, emit_react_tsx, lower_html_css_with_options,
-    render_fonts_css, HtmlLowerOptions,
+    emit_html_preview, emit_react_dts, emit_react_tsx_with_options, lower_html_css_with_options,
+    render_fonts_css, HtmlLowerOptions, ReactCodegenOptions,
 };
 use paperclip_native::{compile_compose_with_options, compile_swiftui, ComposeOptions};
 use serde_json::{json, Value};
@@ -253,8 +254,11 @@ fn run_build_once(
         }]
     };
 
-    // Load & validate every `.pc` graph once via the shared AST cache.
-    let registry = dotwork_schema_registry();
+    // Load & validate every `.pc` graph once via the shared AST cache (including project-local
+    // `engines/*/schema.json` custom engine schemas).
+    let mut registry = dotwork_schema_registry();
+    load_project_engine_schemas(&project_cfg.root_dir, &mut registry);
+    let global_styles = resolve_global_styles(&project_cfg);
     let mut graphs: Vec<(PathBuf, PcGraph)> = Vec::with_capacity(files.len());
     let mut validation_errors: Vec<String> = Vec::new();
 
@@ -377,13 +381,18 @@ fn run_build_once(
                 }
             }
 
-            // Skip non-portable GPU/Brushwork files for UI codegen targets
-            if matches!(entry_target, "dotwork/skin" | "dotwork/brushwork") {
-                continue;
+            // Skip non-UI GPU/engine/adapter targets (built-in or `engines/*` custom) for UI codegen
+            if let Some(schema) = registry.get(entry_target) {
+                if matches!(
+                    schema.runtime,
+                    TargetRuntimeKind::PortableGpu | TargetRuntimeKind::PlatformAdapter
+                ) {
+                    continue;
+                }
             }
 
-            // 2. Web / React / CSS / HTML lowering
-            if needs_web_lower {
+            // 2. Web / React / CSS / HTML lowering (strict target routing: only `html` or `any`)
+            if needs_web_lower && matches!(entry_target, "html" | "any") {
                 let base_out = output_base_path(&project_cfg, target_cfg, pc_path);
                 let file_name = Path::new(&base_out)
                     .file_name()
@@ -391,14 +400,28 @@ fn run_build_once(
                     .unwrap_or("component.pc");
                 let asset_resolver =
                     FsAssetResolver::new(&project_cfg.root_dir, effective_assets.clone());
-                let empty_globals: Vec<String> = Vec::new();
                 let lower_opts = HtmlLowerOptions {
                     asset_resolver: &asset_resolver,
                     extra_fonts: &project_cfg.paperclip.fonts,
-                    global_styles: &empty_globals,
+                    global_styles: &global_styles,
+                    token_prefix: project_cfg.paperclip.token_prefix.as_deref(),
+                    emit_imported_tokens: want_html && !want_tsx,
                 };
                 match lower_html_css_with_options(graph, &lower_opts) {
                     Ok(lowered) => {
+                        for (asset_rel, bytes) in &lowered.emitted_assets {
+                            let asset_abs = project_cfg.resolve_path(asset_rel);
+                            record_bytes_artifact(
+                                &asset_abs,
+                                bytes,
+                                &target_name,
+                                "asset",
+                                check_only,
+                                &mut emitted_reports,
+                                &mut drifted,
+                                &mut compile_errors,
+                            );
+                        }
                         let mut css_content = lowered.css.clone();
                         if is_tokens_entry
                             && !lowered.fonts.is_empty()
@@ -434,7 +457,13 @@ fn run_build_once(
                         }
                         if want_tsx {
                             let css_import = format!("./{file_name}.css");
-                            let tsx = emit_react_tsx(&lowered, &css_import);
+                            let react_opts = ReactCodegenOptions {
+                                mount: dotwork_mount_codegen_for_graph_with_schemas(
+                                    graph, &registry,
+                                ),
+                                ..ReactCodegenOptions::default()
+                            };
+                            let tsx = emit_react_tsx_with_options(&lowered, &css_import, &react_opts);
                             record_artifact(
                                 &PathBuf::from(format!("{base_out}.tsx")),
                                 &tsx,
@@ -487,7 +516,7 @@ fn run_build_once(
                 || entry_doc.namespaces.iter().any(|ns| !ns.types.is_empty());
 
             // 3. Apple SwiftUI (Swift 6)
-            if want_swiftui && has_code_decls {
+            if want_swiftui && has_code_decls && matches!(entry_target, "swiftui" | "any" | "html") {
                 match compile_swiftui(graph) {
                     Ok(out) => {
                         let out_path =
@@ -508,7 +537,7 @@ fn run_build_once(
             }
 
             // 4. Android Jetpack Compose (Kotlin)
-            if want_compose && has_code_decls {
+            if want_compose && has_code_decls && matches!(entry_target, "compose" | "any" | "html") {
                 let opts = ComposeOptions {
                     package: target_cfg
                         .package
@@ -764,4 +793,82 @@ fn token_output_path(
     } else {
         pc_path.with_file_name(filename)
     }
+}
+
+fn load_project_engine_schemas(root: &Path, registry: &mut TargetSchemaRegistry) {
+    let engines_dir = root.join("engines");
+    let Ok(entries) = fs::read_dir(&engines_dir) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|ent| ent.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        let schema_path = dir.join("schema.json");
+        if let Ok(raw) = fs::read_to_string(&schema_path) {
+            let _ = registry.register_json(&raw);
+        }
+    }
+}
+
+fn resolve_global_styles(cfg: &DotworkProjectConfig) -> Vec<String> {
+    cfg.paperclip
+        .global_styles
+        .iter()
+        .map(|entry| {
+            if is_external_or_data_url(entry) {
+                entry.clone()
+            } else {
+                let p = cfg.resolve_path(entry);
+                fs::read_to_string(&p).unwrap_or_else(|_| entry.clone())
+            }
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_bytes_artifact(
+    path: &Path,
+    bytes: &[u8],
+    target_name: &str,
+    kind: &str,
+    check_only: bool,
+    emitted_reports: &mut Vec<Value>,
+    drifted: &mut Vec<String>,
+    compile_errors: &mut Vec<String>,
+) {
+    let existing = fs::read(path).ok();
+    let unchanged = existing.as_deref() == Some(bytes);
+    if check_only {
+        if !unchanged {
+            drifted.push(path.display().to_string());
+        }
+        emitted_reports.push(json!({
+            "target": target_name,
+            "kind": kind,
+            "path": path.display().to_string(),
+            "changed": !unchanged,
+        }));
+        return;
+    }
+    if !unchanged {
+        if let Some(parent) = path.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                compile_errors.push(format!("create_dir_all {}: {e}", parent.display()));
+                return;
+            }
+        }
+        if let Err(e) = fs::write(path, bytes) {
+            compile_errors.push(format!("write {}: {e}", path.display()));
+            return;
+        }
+    }
+    emitted_reports.push(json!({
+        "target": target_name,
+        "kind": kind,
+        "path": path.display().to_string(),
+        "changed": !unchanged,
+    }));
 }

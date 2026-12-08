@@ -1,7 +1,10 @@
 //! Dotwork-specific Paperclip [`TargetSchema`] definitions (`dotwork/skin` and
 //! `dotwork/brushwork`) registered onto [`paperclip::TargetSchemaRegistry`].
 
-use paperclip::{ElementRole, ElementSchema, TargetSchema, TargetSchemaRegistry, TriggerSchema};
+use paperclip::{
+    ElementRole, ElementSchema, EmbedMode, PointerMode, TargetRuntimeKind, TargetSchema,
+    TargetSchemaRegistry, TriggerSchema,
+};
 use paperclip_html::html_target_schema;
 use paperclip_native::{compose_schema, swiftui_schema};
 
@@ -23,8 +26,12 @@ pub fn skin_target_schema() -> TargetSchema {
         id: "dotwork/skin".to_string(),
         label: "Dotwork GPU Skin".to_string(),
         description: "Portable GPU shader skin compiled to WGSL, Metal MSL, GLSL ES 300, and SPIR-V (.dotwork).".to_string(),
+        runtime: TargetRuntimeKind::PortableGpu,
+        mountable: true,
+        embed_modes: vec![EmbedMode::Layer, EmbedMode::Texture, EmbedMode::Overlay],
+        pointer_mode: PointerMode::Passthrough,
         allow_unknown_elements: false,
-        supports_child_mounts: false,
+        supports_child_mounts: true,
         elements: vec![
             ElementSchema::new(
                 "Skin",
@@ -60,6 +67,7 @@ pub fn skin_target_schema() -> TargetSchema {
             TriggerSchema::new("default-on", "true", "Variant active by default"),
         ],
         reserved_props: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -68,6 +76,10 @@ pub fn brushwork_target_schema() -> TargetSchema {
         id: "dotwork/brushwork".to_string(),
         label: "Dotwork Brushwork".to_string(),
         description: "Painterly particle storybooks with 3D entities, sampled/decomposed paintings, flows, arrows, and wind transitions.".to_string(),
+        runtime: TargetRuntimeKind::WebDom,
+        mountable: true,
+        embed_modes: vec![EmbedMode::Layer],
+        pointer_mode: PointerMode::Interactive,
         allow_unknown_elements: false,
         supports_child_mounts: false,
         elements: vec![
@@ -152,5 +164,6 @@ pub fn brushwork_target_schema() -> TargetSchema {
             TriggerSchema::new("default-on", "true", "Variant active by default"),
         ],
         reserved_props: Vec::new(),
+        ..Default::default()
     }
 }

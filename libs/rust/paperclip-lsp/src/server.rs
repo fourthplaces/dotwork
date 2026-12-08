@@ -37,8 +37,12 @@ impl Default for LspServer {
 
 impl LspServer {
     pub fn new() -> Self {
+        Self::with_registry(paperclip::TargetSchemaRegistry::new())
+    }
+
+    pub fn with_registry(registry: paperclip::TargetSchemaRegistry) -> Self {
         Self {
-            workspace: Workspace::new(),
+            workspace: Workspace::with_registry(registry),
             studio: None,
             shutdown_requested: false,
             should_exit: false,

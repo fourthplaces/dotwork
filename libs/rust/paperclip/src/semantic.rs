@@ -593,7 +593,7 @@ impl PcGraph {
     /// (imported dependencies first, entry document last).
     pub fn collect_canonical_tokens(&self) -> Vec<(String, String, Expr)> {
         let mut out = Vec::new();
-        let mut seen = BTreeSet::new();
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
         for (file, doc) in &self.documents {
             if file == &self.entry {
                 continue;
@@ -611,13 +611,13 @@ impl PcGraph {
         file: &str,
         doc: &Document,
         require_public: bool,
-        seen: &mut BTreeSet<String>,
+        seen: &mut BTreeSet<(String, String)>,
         out: &mut Vec<(String, String, Expr)>,
     ) {
         for tok in &doc.tokens {
             if !require_public || tok.is_public {
                 let var_name = self.canonical_token_css_var(file, &[], &tok.name);
-                if seen.insert(var_name.clone()) {
+                if seen.insert((file.to_string(), var_name.clone())) {
                     out.push((file.to_string(), var_name, self.resolve_expr(file, &tok.value)));
                 }
             }
@@ -642,13 +642,13 @@ impl PcGraph {
         ns: &NamespaceDecl,
         prefix: &[String],
         require_public: bool,
-        seen: &mut BTreeSet<String>,
+        seen: &mut BTreeSet<(String, String)>,
         out: &mut Vec<(String, String, Expr)>,
     ) {
         for tok in &ns.tokens {
             if !require_public || tok.is_public {
                 let var_name = self.canonical_token_css_var(file, prefix, &tok.name);
-                if seen.insert(var_name.clone()) {
+                if seen.insert((file.to_string(), var_name.clone())) {
                     out.push((file.to_string(), var_name, self.resolve_expr(file, &tok.value)));
                 }
             }

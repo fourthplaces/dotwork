@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use paperclip::{semantic::normalize_path, PcGraph};
-use paperclip_engine::{CompiledMountArtifact, EngineCompileOutput};
+use paperclip::engine::{CompiledMountArtifact, EngineCompileOutput};
 
 pub const TARGET_HTML: &str = "html";
 pub const TARGET_SKIN: &str = "dotwork/skin";

@@ -27,6 +27,7 @@ fn test_registry() -> TargetSchemaRegistry {
             "ref".to_string(),
             "key".to_string(),
         ],
+        ..Default::default()
     });
     reg
 }

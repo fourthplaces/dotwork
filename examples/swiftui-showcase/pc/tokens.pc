@@ -1,4 +1,4 @@
-target html
+target any
 
 public token bg #0f1117
 public token surface #171a22

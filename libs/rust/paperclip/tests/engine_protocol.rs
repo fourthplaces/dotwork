@@ -1,5 +1,5 @@
 use paperclip::{validate_graph, MemoryFileLoader, PcGraph};
-use paperclip_engine::EngineRegistry;
+use paperclip::engine::EngineRegistry;
 
 #[test]
 fn zero_rust_custom_target_compiles_via_generic_json_registry() {

@@ -1296,6 +1296,7 @@ fn build_permissive_registry(graph: &PcGraph) -> TargetSchemaRegistry {
                     elements: Vec::new(),
                     triggers: Vec::new(),
                     reserved_props: Vec::new(),
+                    ..Default::default()
                 });
             }
         }

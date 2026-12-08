@@ -152,3 +152,12 @@ test('wall 21 rejects useEffect in non-allowlisted libs/ui views and allows pure
   });
   assert.equal(good.status, 0, good.output);
 });
+
+test('wall 18c keeps libs/rust/paperclip-lsp free of dotwork-* deps and references', () => {
+  const run = check({
+    'libs/rust/paperclip-lsp/Cargo.toml': '[dependencies]\ndotwork-paperclip.workspace = true\n',
+    'libs/rust/paperclip-lsp/src/bad.rs': 'use dotwork_paperclip::dotwork_schema_registry;\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.equal((run.output.match(/wall 18 /g) ?? []).length, 2, run.output);
+});

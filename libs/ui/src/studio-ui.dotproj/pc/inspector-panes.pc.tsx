@@ -1,4 +1,5 @@
 import React from "react";
+import "./tokens.pc.css";
 import "./inspector-panes.pc.css";
 import * as kit from "./inspector-controls.pc.tsx";
 

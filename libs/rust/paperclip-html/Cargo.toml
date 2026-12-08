@@ -9,7 +9,5 @@ description = "HTML/CSS/React target output and VDOM/CSSOM differ for Paperclip 
 
 [dependencies]
 paperclip.workspace = true
-paperclip-engine.workspace = true
-paperclip-live.workspace = true
 serde.workspace = true
 serde_json.workspace = true

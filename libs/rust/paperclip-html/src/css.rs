@@ -23,7 +23,7 @@ use paperclip::config::FontConfig;
 use paperclip::expand::{make_virt_id, SlotState, MAX_EXPANSION_DEPTH};
 use paperclip::semantic::PcGraph;
 use paperclip::serialize::{format_expr, format_number};
-use paperclip_engine::{BindingSource, MountInterface, VariantPin};
+use paperclip::engine::{BindingSource, MountInterface, VariantPin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -245,6 +245,13 @@ pub struct HtmlLowerOptions<'a> {
     pub extra_fonts: &'a [FontConfig],
     /// Project-level global stylesheet URLs or inline CSS paths.
     pub global_styles: &'a [String],
+    /// Optional readable CSS custom property prefix (e.g. `Some("dw")` -> `--dw-surface`).
+    pub token_prefix: Option<&'a str>,
+    /// When `true` (default, for self-contained Shadow DOM / live previews), emit `:root` and
+    /// `token variant` rules for all transitively imported tokens. When `false` (multi-file
+    /// React/CSS builds), only emit `:root` rules for tokens defined by the entry file and let
+    /// React codegen emit `import "./tokens.pc.css";` for imported token files.
+    pub emit_imported_tokens: bool,
 }
 
 static NOOP_ASSET_RESOLVER: NoopAssetResolver = NoopAssetResolver;
@@ -255,7 +262,19 @@ impl Default for HtmlLowerOptions<'static> {
             asset_resolver: &NOOP_ASSET_RESOLVER,
             extra_fonts: &[],
             global_styles: &[],
+            token_prefix: None,
+            emit_imported_tokens: true,
         }
+    }
+}
+
+/// Format a canonical token CSS custom property name (without leading `--`), applying an
+/// optional readable prefix (e.g. `format_token_css_var(Some("dw"), "surface")` -> `"dw-surface"`).
+pub fn format_token_css_var(prefix: Option<&str>, canonical_var: &str) -> String {
+    let base = sanitize_css_var(canonical_var);
+    match prefix.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => format!("{}-{base}", sanitize_css_var(p)),
+        None => base,
     }
 }
 
@@ -287,6 +306,12 @@ pub struct HtmlCssOutput {
     /// Non-inlined assets to emit to disk when compiling with a file-emitting [`AssetResolver`].
     #[serde(skip)]
     pub emitted_assets: Vec<(String, Vec<u8>)>,
+    /// True when `:root` rules for imported token files were omitted so TSX emits CSS imports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external_token_imports: bool,
+    /// Configured readable CSS token prefix (e.g. `Some("dw")`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_prefix: Option<String>,
 }
 
 pub fn lower_html_css(graph: &PcGraph) -> Result<HtmlCssOutput, String> {
@@ -308,6 +333,8 @@ pub fn lower_html_css_with_options(
     let mut ctx = CssLowerCtx {
         graph,
         asset_resolver: options.asset_resolver,
+        token_prefix: options.token_prefix,
+        emit_imported_tokens: options.emit_imported_tokens,
         emitted_assets: Vec::new(),
         emitted_asset_paths: BTreeSet::new(),
         rules: Vec::new(),
@@ -349,23 +376,35 @@ pub fn lower_html_css_with_options(
 
     // Emit `:root` CSS custom properties using canonical file-owned token names so global
     // `token variant` overrides switch every consumer regardless of local import aliases.
+    // Cross-file CSS custom property collisions are a hard build error.
     let canonical_tokens = graph.collect_canonical_tokens();
     if !canonical_tokens.is_empty() {
         let mut decls = Vec::new();
-        let mut seen = BTreeSet::new();
-        for (_, var_key_raw, v) in canonical_tokens {
-            let var_key = format!("--{}", sanitize_css_var(&var_key_raw));
-            if seen.insert(var_key.clone()) {
+        let mut seen_owners: BTreeMap<String, String> = BTreeMap::new();
+        for (owner_file, var_key_raw, v) in canonical_tokens {
+            let var_key = format!("--{}", format_token_css_var(options.token_prefix, &var_key_raw));
+            if let Some(prev_owner) = seen_owners.get(&var_key) {
+                if prev_owner != &owner_file {
+                    return Err(format!(
+                        "CSS token variable collision `{var_key}` defined in both `{prev_owner}` and `{owner_file}` (use a namespace or distinct token names)"
+                    ));
+                }
+                continue;
+            }
+            seen_owners.insert(var_key.clone(), owner_file.clone());
+            if options.emit_imported_tokens || owner_file == graph.entry {
                 decls.push((var_key, format_css_value(&v)));
             }
         }
-        ctx.rules.push(CssRule {
-            selector: ":root".to_string(),
-            media: None,
-            container: None,
-            supports: None,
-            declarations: decls,
-        });
+        if !decls.is_empty() {
+            ctx.rules.push(CssRule {
+                selector: ":root".to_string(),
+                media: None,
+                container: None,
+                supports: None,
+                declarations: decls,
+            });
+        }
     }
 
     // Emit global `token variant <combo> { ... }` CSS override rules (manual `data-pc-variant`
@@ -389,7 +428,12 @@ pub fn lower_html_css_with_options(
             if let Some(ref def) = p.default {
                 let resolved_eval = graph.resolve_expr(&graph.entry, def);
                 resolved_prop_eval_defaults.insert(p.name.clone(), resolved_eval.clone());
-                let resolved_ts = resolve_expr_preserving_token_vars(graph, &graph.entry, def);
+                let resolved_ts = resolve_expr_preserving_token_vars(
+                    graph,
+                    &graph.entry,
+                    def,
+                    options.token_prefix,
+                );
                 resolved_prop_defaults.insert(p.name.clone(), resolved_ts);
                 let val_str = format_prop_css_value(&resolved_eval);
                 default_props.insert(p.name.clone(), val_str.clone());
@@ -560,14 +604,20 @@ pub fn lower_html_css_with_options(
     let mut public_tokens = Vec::new();
     for tok in &doc.tokens {
         if tok.is_public {
-            public_tokens.push((tok.name.clone(), format!("--{}", sanitize_css_var(&tok.name))));
+            public_tokens.push((
+                tok.name.clone(),
+                format!("--{}", format_token_css_var(options.token_prefix, &tok.name)),
+            ));
         }
     }
     for ns in &doc.namespaces {
         for tok in &ns.tokens {
             if tok.is_public {
                 let full = format!("{}_{}", sanitize_ident(&ns.name), sanitize_ident(&tok.name));
-                let var = format!("--{}", sanitize_css_var(&format!("{}-{}", ns.name, tok.name)));
+                let var = format!(
+                    "--{}",
+                    format_token_css_var(options.token_prefix, &format!("{}-{}", ns.name, tok.name))
+                );
                 public_tokens.push((full, var));
             }
         }
@@ -720,7 +770,7 @@ pub fn lower_html_css_with_options(
         for tok in &doc.tokens {
             collect_tok_card(
                 tok.name.clone(),
-                sanitize_css_var(&tok.name),
+                format_token_css_var(options.token_prefix, &tok.name),
                 &tok.value,
                 &tok.id,
             );
@@ -729,7 +779,7 @@ pub fn lower_html_css_with_options(
             for tok in &ns.tokens {
                 collect_tok_card(
                     format!("{}.{}", ns.name, tok.name),
-                    sanitize_css_var(&format!("{}-{}", ns.name, tok.name)),
+                    format_token_css_var(options.token_prefix, &format!("{}-{}", ns.name, tok.name)),
                     &tok.value,
                     &tok.id,
                 );
@@ -846,6 +896,8 @@ pub fn lower_html_css_with_options(
         keyframes: ctx.keyframes,
         css,
         emitted_assets: ctx.emitted_assets,
+        external_token_imports: !options.emit_imported_tokens,
+        token_prefix: options.token_prefix.map(str::to_string),
     })
 }
 
@@ -950,6 +1002,8 @@ impl CssTriggerBranch {
 struct CssLowerCtx<'a> {
     graph: &'a PcGraph,
     asset_resolver: &'a dyn AssetResolver,
+    token_prefix: Option<&'a str>,
+    emit_imported_tokens: bool,
     emitted_assets: Vec<(String, Vec<u8>)>,
     emitted_asset_paths: BTreeSet<String>,
     rules: Vec<CssRule>,
@@ -964,6 +1018,9 @@ struct CssLowerCtx<'a> {
 }
 
 impl<'a> CssLowerCtx<'a> {
+    fn token_css_var(&self, canonical_var: &str) -> String {
+        format_token_css_var(self.token_prefix, canonical_var)
+    }
     fn resolve_asset_href(&mut self, from_file: &str, raw_ref: &str) -> Option<String> {
         let resolved = self.asset_resolver.resolve_asset(from_file, raw_ref)?;
         if let Some((out_path, bytes)) = resolved.emitted {
@@ -1305,36 +1362,49 @@ fn flatten_map_prop_strings(prefix: &str, expr: &Expr, out: &mut BTreeMap<String
 /// Resolve an expression for TypeScript prop emission while preserving token references as
 /// reactive CSS custom properties (`"var(--theme-accent)"`) so Dark/Light `token variant`
 /// switching stays live even inside nested typed record props!
-fn resolve_expr_preserving_token_vars(graph: &PcGraph, file: &str, expr: &Expr) -> Expr {
+fn resolve_expr_preserving_token_vars(
+    graph: &PcGraph,
+    file: &str,
+    expr: &Expr,
+    token_prefix: Option<&str>,
+) -> Expr {
     match expr {
         Expr::Var(path) | Expr::Reference(path) => {
             if let Some((_, canonical_var, _)) = graph.resolve_token_canonical(file, path) {
-                return Expr::Str(format!("var(--{})", sanitize_css_var(&canonical_var)));
+                return Expr::Str(format!(
+                    "var(--{})",
+                    format_token_css_var(token_prefix, &canonical_var)
+                ));
             }
             graph.resolve_expr(file, expr)
         }
         Expr::Map(entries) => Expr::Map(
             entries
                 .iter()
-                .map(|(k, v)| (k.clone(), resolve_expr_preserving_token_vars(graph, file, v)))
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        resolve_expr_preserving_token_vars(graph, file, v, token_prefix),
+                    )
+                })
                 .collect(),
         ),
         Expr::List(items) => Expr::List(
             items
                 .iter()
-                .map(|i| resolve_expr_preserving_token_vars(graph, file, i))
+                .map(|i| resolve_expr_preserving_token_vars(graph, file, i, token_prefix))
                 .collect(),
         ),
         Expr::Spaced(items) => Expr::Spaced(
             items
                 .iter()
-                .map(|i| resolve_expr_preserving_token_vars(graph, file, i))
+                .map(|i| resolve_expr_preserving_token_vars(graph, file, i, token_prefix))
                 .collect(),
         ),
         Expr::Comma(items) => Expr::Comma(
             items
                 .iter()
-                .map(|i| resolve_expr_preserving_token_vars(graph, file, i))
+                .map(|i| resolve_expr_preserving_token_vars(graph, file, i, token_prefix))
                 .collect(),
         ),
         other => graph.resolve_expr(file, other),
@@ -1892,7 +1962,12 @@ impl<'a> CssLowerCtx<'a> {
                             }
                             let resolved = self.graph.resolve_expr(file, v);
                             static_args.insert(k.clone(), expr_to_plain_text(&resolved));
-                            let resolved_ts = resolve_expr_preserving_token_vars(self.graph, file, v);
+                            let resolved_ts = resolve_expr_preserving_token_vars(
+                                self.graph,
+                                file,
+                                v,
+                                self.token_prefix,
+                            );
                             static_expr_args.insert(k.clone(), resolved_ts);
                         }
                         *react_instance = Some(ReactComponentCall {
@@ -2409,7 +2484,7 @@ impl<'a> CssLowerCtx<'a> {
             };
             let var_name = if let Some(ref path) = token_ref_path {
                 if let Some((_, canonical_var, _)) = self.graph.resolve_token_canonical(from_file, path) {
-                    Some(canonical_var)
+                    Some(self.token_css_var(&canonical_var))
                 } else if let Some((prop_name, sub_path)) =
                     match_component_prop_path(owner_comp, &decl.value)
                 {
@@ -2471,7 +2546,7 @@ impl<'a> CssLowerCtx<'a> {
                     let resolved = self.graph.resolve_expr(from_file, expr);
                     return Expr::Raw(format!(
                         "var(--{}, {})",
-                        sanitize_css_var(&canonical_var),
+                        self.token_css_var(&canonical_var),
                         format_css_value(&resolved)
                     ));
                 }
@@ -2494,7 +2569,7 @@ impl<'a> CssLowerCtx<'a> {
                     let resolved = self.graph.resolve_expr(from_file, expr);
                     return Expr::Raw(format!(
                         "var(--{}, {})",
-                        sanitize_css_var(&canonical_var),
+                        self.token_css_var(&canonical_var),
                         format_css_value(&resolved)
                     ));
                 }
@@ -2700,6 +2775,9 @@ impl<'a> CssLowerCtx<'a> {
     fn emit_token_variant_rules(&mut self) {
         let blocks = self.graph.collect_all_token_variants();
         for (owner_file, block) in blocks {
+            if !self.emit_imported_tokens && owner_file != self.graph.entry {
+                continue;
+            }
             let mut declarations: Vec<(String, String)> = Vec::new();
             for ov in &block.overrides {
                 if let Some((_, canonical_var, _)) =
@@ -2713,7 +2791,7 @@ impl<'a> CssLowerCtx<'a> {
                                 let fallback = self.graph.resolve_expr(&owner_file, &ov.value);
                                 format!(
                                     "var(--{}, {})",
-                                    sanitize_css_var(&ref_var),
+                                    self.token_css_var(&ref_var),
                                     format_css_value(&fallback)
                                 )
                             } else {
@@ -2728,7 +2806,7 @@ impl<'a> CssLowerCtx<'a> {
                                 let fallback = self.graph.resolve_expr(&owner_file, &ov.value);
                                 format!(
                                     "var(--{}, {})",
-                                    sanitize_css_var(&ref_var),
+                                    self.token_css_var(&ref_var),
                                     format_css_value(&fallback)
                                 )
                             } else {
@@ -2737,7 +2815,7 @@ impl<'a> CssLowerCtx<'a> {
                         }
                         _ => format_css_value(&self.graph.resolve_expr(&owner_file, &ov.value)),
                     };
-                    declarations.push((format!("--{}", sanitize_css_var(&canonical_var)), val_css));
+                    declarations.push((format!("--{}", self.token_css_var(&canonical_var)), val_css));
                 }
             }
             if declarations.is_empty() {
@@ -4372,6 +4450,18 @@ pub fn emit_react_tsx_with_options(
                 .clone();
             if next_idx == script_aliases.len() - 1 {
                 out.push_str(&format!("import * as {alias} from \"{import_path}\";\n"));
+            }
+        }
+    }
+
+    if output.external_token_imports {
+        let mut emitted_token_css = BTreeSet::new();
+        for imp in &output.imports {
+            if imp.has_tokens && imp.path.ends_with(".pc") {
+                let tok_css = format!("{}.css", imp.path);
+                if emitted_token_css.insert(tok_css.clone()) {
+                    out.push_str(&format!("import \"{tok_css}\";\n"));
+                }
             }
         }
     }

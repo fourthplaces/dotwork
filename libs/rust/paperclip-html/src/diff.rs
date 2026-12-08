@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use paperclip_engine::{BindingSource, RenderedNode, VariantPin};
+use paperclip::engine::{BindingSource, RenderedNode, VariantPin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 

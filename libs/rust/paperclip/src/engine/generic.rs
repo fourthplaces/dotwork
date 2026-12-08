@@ -1,16 +1,16 @@
 //! Zero-Rust generic JSON target lowerer for custom / third-party rendering engines.
 //!
-//! Any renderer that registers a JSON [`paperclip::TargetSchema`] (e.g. `three/scene`,
+//! Any renderer that registers a JSON [`crate::TargetSchema`] (e.g. `three/scene`,
 //! `rive/artboard`, `custom/canvas`) automatically gets a clean, token-resolved JSON IR +
 //! [`RenderedNode`] provenance tree without writing a single line of Rust.
 
-use paperclip::{
+use crate::{
     ast::{expr_to_json_value, ChildNode, ElementNode, Expr},
     PcGraph,
 };
 use serde_json::{json, Map, Value};
 
-use crate::protocol::{EngineCapabilities, EngineCompileOutput, RenderedNode};
+use crate::engine::protocol::{EngineCapabilities, EngineCompileOutput, RenderedNode};
 
 /// Lower any custom-target `.pc` graph into a clean, token-resolved JSON IR and
 /// [`RenderedNode`] provenance tree.
@@ -61,7 +61,7 @@ pub fn lower_generic_json(graph: &PcGraph) -> Result<EngineCompileOutput, String
         nodes.push(build_generic_node(&format!("frame:{fi}"), frame));
     }
 
-    let iface = paperclip::infer_graph_interface(graph)?;
+    let iface = crate::infer_graph_interface(graph)?;
     let has_drivers = iface.components.iter().any(|c| !c.drivers.is_empty());
 
     let capabilities = EngineCapabilities {

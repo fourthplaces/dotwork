@@ -46,13 +46,13 @@ pub struct ReactorReport {
     pub html_outputs_by_canvas: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
-    pub live_envelopes: Vec<paperclip_live::LivePatchEnvelope>,
-    pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
+    pub live_envelopes: Vec<paperclip::live::LivePatchEnvelope>,
+    pub nodes: Option<Vec<paperclip::engine::RenderedNode>>,
     /// Updated skin params from a Token File edit (`param_id -> Value`).
     pub skin_param_updates: BTreeMap<String, Value>,
     /// Recompiled cross-target child artifacts affected by this edit (keyed by `ArtifactKey::lookup_key`).
     /// Emitted atomically inside the same `pc_updated` envelope as `htmlPatchesByCanvas`.
-    pub mounted_artifacts_updated: BTreeMap<String, paperclip_engine::CompiledMountArtifact>,
+    pub mounted_artifacts_updated: BTreeMap<String, paperclip::engine::CompiledMountArtifact>,
     /// Optional engine switch requested by a reactor (e.g. Brushwork `.pc` compiled `book.json`).
     pub inferred_engine: Option<String>,
     /// Generalized engine-blind per-reactor projection envelopes (`reactor_id -> JSON payload`).
@@ -211,8 +211,8 @@ pub struct HtmlDiffBatch {
     pub html_outputs_by_canvas: BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
-    pub live_envelopes: Vec<paperclip_live::LivePatchEnvelope>,
-    pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
+    pub live_envelopes: Vec<paperclip::live::LivePatchEnvelope>,
+    pub nodes: Option<Vec<paperclip::engine::RenderedNode>>,
     pub total_patches: usize,
 }
 
@@ -262,23 +262,23 @@ pub fn lower_and_diff_html_entries_with_overlays(
                     .unwrap_or("component.pc");
                 let css_import = format!("./{file_name}.css");
                 let next_tsx = paperclip_html::emit_react_tsx(&next_out, &css_import);
-                let next_sf = paperclip_live::content_hash_hex(next_tsx.as_bytes());
+                let next_sf = paperclip::live::content_hash_hex(next_tsx.as_bytes());
                 let live_css = paperclip_html::sanitize_live_css(&next_out.css);
-                let style_hash = paperclip_live::content_hash_hex(live_css.as_bytes());
+                let style_hash = paperclip::live::content_hash_hex(live_css.as_bytes());
 
                 let (had_cached, tier) = if let Some(prev_out) = html_cache.get(html_path) {
                     let prev_tsx = paperclip_html::emit_react_tsx(prev_out, &css_import);
-                    let prev_sf = paperclip_live::content_hash_hex(prev_tsx.as_bytes());
+                    let prev_sf = paperclip::live::content_hash_hex(prev_tsx.as_bytes());
                     let prev_css = paperclip_html::sanitize_live_css(&prev_out.css);
-                    let prev_sh = paperclip_live::content_hash_hex(prev_css.as_bytes());
+                    let prev_sh = paperclip::live::content_hash_hex(prev_css.as_bytes());
                     let tier = if prev_sf == next_sf {
                         if prev_sh == style_hash {
-                            paperclip_live::PatchTier::NoOp
+                            paperclip::live::PatchTier::NoOp
                         } else {
-                            paperclip_live::PatchTier::StyleOnly
+                            paperclip::live::PatchTier::StyleOnly
                         }
                     } else {
-                        paperclip_live::PatchTier::Structural
+                        paperclip::live::PatchTier::Structural
                     };
 
                     let patches = paperclip_html::diff_html(prev_out, &next_out);
@@ -291,12 +291,12 @@ pub fn lower_and_diff_html_entries_with_overlays(
                         .insert(html_path.clone(), patches);
                     (true, tier)
                 } else {
-                    (false, paperclip_live::PatchTier::Structural)
+                    (false, paperclip::live::PatchTier::Structural)
                 };
 
-                if tier != paperclip_live::PatchTier::NoOp {
-                    batch.live_envelopes.push(paperclip_live::LivePatchEnvelope {
-                        protocol_version: paperclip_live::LIVE_PROTOCOL_VERSION,
+                if tier != paperclip::live::PatchTier::NoOp {
+                    batch.live_envelopes.push(paperclip::live::LivePatchEnvelope {
+                        protocol_version: paperclip::live::LIVE_PROTOCOL_VERSION,
                         target: "html".to_string(),
                         file: html_path.clone(),
                         base_rev: 0,
@@ -334,7 +334,7 @@ pub fn lower_and_diff_html_entries_with_overlays(
 }
 
 /// Recompile affected cross-target child artifacts for `canvases` via
-/// [`paperclip_engine::EngineRegistry::compile_with_mounts`] using optional streaming overlays.
+/// [`paperclip::engine::EngineRegistry::compile_with_mounts`] using optional streaming overlays.
 ///
 /// When `mount_index` is `Some`, updates the committed [`MountDependencyIndex`] and returns only
 /// artifacts whose hash/tokens/read-only/error state changed (or whose transitive file closure
@@ -352,14 +352,14 @@ pub fn compile_mounted_artifacts_for_canvases(
     workspace_pc_files: &BTreeMap<String, String>,
     project_root: Option<&Path>,
     mut mount_index: Option<&mut MountDependencyIndex>,
-) -> BTreeMap<String, paperclip_engine::CompiledMountArtifact> {
+) -> BTreeMap<String, paperclip::engine::CompiledMountArtifact> {
     let mut reg = dotwork_paperclip::dotwork_engine_registry();
     for (path, content) in engine_files {
         if path.ends_with("schema.json") {
             let _ = reg.register_json_schema(content);
         }
     }
-    let ctx = paperclip_engine::EngineCompileContext::default();
+    let ctx = paperclip::engine::EngineCompileContext::default();
     let mut updated = BTreeMap::new();
 
     for canvas_path in canvases {
@@ -527,15 +527,15 @@ impl WorkspaceReactor for HtmlReactor {
                     if let Ok(tok_out) = paperclip_html::lower_html_css(&graph) {
                         let live_css = paperclip_html::sanitize_live_css(&tok_out.css);
                         if !live_css.trim().is_empty() {
-                            let sh = paperclip_live::content_hash_hex(live_css.as_bytes());
-                            report.live_envelopes.push(paperclip_live::LivePatchEnvelope {
-                                protocol_version: paperclip_live::LIVE_PROTOCOL_VERSION,
+                            let sh = paperclip::live::content_hash_hex(live_css.as_bytes());
+                            report.live_envelopes.push(paperclip::live::LivePatchEnvelope {
+                                protocol_version: paperclip::live::LIVE_PROTOCOL_VERSION,
                                 target: TARGET_HTML.to_string(),
                                 file: rel.clone(),
                                 base_rev: 0,
                                 rev: ctx.rev.max(1),
                                 actor_id: Some("dotwork-server".to_string()),
-                                tier: paperclip_live::PatchTier::StyleOnly,
+                                tier: paperclip::live::PatchTier::StyleOnly,
                                 structural_fingerprint: String::new(),
                                 style_hash: sh,
                                 style_payload: Some(live_css),

@@ -1,16 +1,21 @@
 use std::fs;
-use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
+use paperclip::TargetSchemaRegistry;
+use paperclip_html::html_target_schema;
 use paperclip_lsp::protocol::{
-    read_message, write_message, CodeLens, ColorInformation, ColorPresentation, CompletionItem,
-    DocumentSymbol, Hover, Location, LspColor, Position, PrepareRenameResponse, TextEdit,
-    WorkspaceEdit,
+    CodeLens, ColorInformation, ColorPresentation, CompletionItem, DocumentSymbol, Hover, Location,
+    LspColor, Position, PrepareRenameResponse, TextEdit, WorkspaceEdit,
 };
 use paperclip_lsp::text_index::{path_to_uri, uri_to_path, LineIndex};
 use paperclip_lsp::LspServer;
 use serde_json::{json, Value};
+
+fn new_test_server() -> LspServer {
+    let mut registry = TargetSchemaRegistry::new();
+    registry.register(html_target_schema());
+    LspServer::with_registry(registry)
+}
 
 fn repo_root() -> PathBuf {
     // CARGO_MANIFEST_DIR = `<repo>/libs/rust/paperclip-lsp`
@@ -103,114 +108,60 @@ fn apply_edits(original: &str, edits: &[TextEdit]) -> String {
 }
 
 #[test]
-fn lifecycle_and_stdio_framing_against_pc_lsp_binary() {
-    let bin = env!("CARGO_BIN_EXE_pc-lsp");
-    let root = repo_root();
-    let card_path = root.join("examples/paperclip/card.pc");
-    let card_uri = path_to_uri(&card_path.to_string_lossy());
-    let card_text = fs::read_to_string(&card_path).expect("read card.pc");
-
-    let mut child = Command::new(bin)
-        .arg("--stdio")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn pc-lsp");
-
-    let mut writer = BufWriter::new(child.stdin.take().unwrap());
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-
-    // 1. initialize
-    write_message(
-        &mut writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "rootUri": path_to_uri(&root.to_string_lossy()),
-                "capabilities": {}
-            }
-        }),
+fn discovers_project_local_engine_schemas_without_dotwork_dependency() {
+    let tmp = std::env::temp_dir().join("pc_lsp_dynamic_engine_schema_test");
+    let _ = fs::remove_dir_all(&tmp);
+    let engine_dir = tmp.join("engines/watercolor-sim");
+    fs::create_dir_all(&engine_dir).unwrap();
+    fs::write(
+        engine_dir.join("schema.json"),
+        r#"{
+  "target": "custom/watercolor-sim",
+  "runtimeKind": "portable_gpu",
+  "embedModes": ["layer", "texture"],
+  "elements": [
+    {
+      "name": "WatercolorCanvas",
+      "doc": "Fluid watercolor simulation surface",
+      "args": [
+        { "name": "wetness", "type": "number", "doc": "Wetness 0..1" },
+        { "name": "pigment", "type": "color", "doc": "Base pigment color" }
+      ],
+      "children": "none"
+    }
+  ]
+}"#,
     )
     .unwrap();
-    let init_msg = read_message(&mut reader).unwrap().expect("init response");
-    assert_eq!(init_msg["id"], 1);
-    assert_eq!(init_msg["result"]["serverInfo"]["name"], "pc-lsp");
-    assert_eq!(init_msg["result"]["capabilities"]["colorProvider"], true);
-    assert_eq!(
-        init_msg["result"]["capabilities"]["documentFormattingProvider"],
-        true
+
+    let pc_path = tmp.join("painting.pc");
+    fs::write(
+        &pc_path,
+        r#"target custom/watercolor-sim
+
+public component Study {
+  render WatercolorCanvas(wetness: 0.75, pigment: #204080)
+}
+"#,
+    )
+    .unwrap();
+
+    let mut server = new_test_server();
+    init_server(&mut server, &tmp);
+    let (_uri, _text, notifs) = open_file(&mut server, &pc_path);
+    let diags = notifs[0]["params"]["diagnostics"].as_array().unwrap();
+    let errors: Vec<&Value> = diags.iter().filter(|d| d["severity"] == 1).collect();
+    assert!(
+        errors.is_empty(),
+        "expected zero errors for discovered engine target, got: {errors:?}"
     );
-
-    // 2. initialized + didOpen -> receive publishDiagnostics
-    write_message(
-        &mut writer,
-        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-    )
-    .unwrap();
-    write_message(
-        &mut writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "method": "textDocument/didOpen",
-            "params": {
-                "textDocument": {
-                    "uri": card_uri,
-                    "languageId": "paperclip",
-                    "version": 1,
-                    "text": card_text
-                }
-            }
-        }),
-    )
-    .unwrap();
-    let diag_notif = read_message(&mut reader).unwrap().expect("diagnostics notification");
-    assert_eq!(diag_notif["method"], "textDocument/publishDiagnostics");
-    assert_eq!(diag_notif["params"]["uri"], card_uri);
-
-    // 3. documentSymbol
-    write_message(
-        &mut writer,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "textDocument/documentSymbol",
-            "params": { "textDocument": { "uri": card_uri } }
-        }),
-    )
-    .unwrap();
-    let sym_resp = read_message(&mut reader).unwrap().expect("documentSymbol resp");
-    assert_eq!(sym_resp["id"], 2);
-    let syms: Vec<DocumentSymbol> = serde_json::from_value(sym_resp["result"].clone()).unwrap();
-    assert!(syms.iter().any(|s| s.name == "HeroCard"));
-
-    // 4. shutdown + exit -> clean exit code 0
-    write_message(
-        &mut writer,
-        &json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null }),
-    )
-    .unwrap();
-    let shutdown_resp = read_message(&mut reader).unwrap().expect("shutdown resp");
-    assert_eq!(shutdown_resp["id"], 3);
-    assert!(shutdown_resp["result"].is_null());
-
-    write_message(
-        &mut writer,
-        &json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
-    )
-    .unwrap();
-    drop(writer);
-
-    let status = child.wait().expect("wait pc-lsp");
-    assert!(status.success(), "expected exit 0, got {status:?}");
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn diagnostics_parse_and_semantic_live_overlay() {
     let root = repo_root();
-    let mut server = LspServer::new();
+    let mut server = new_test_server();
     init_server(&mut server, &root);
 
     // Valid real files should have zero errors
@@ -318,7 +269,7 @@ fn diagnostics_parse_and_semantic_live_overlay() {
 #[test]
 fn completions_tokens_mixins_props_variants_and_css() {
     let root = repo_root();
-    let mut server = LspServer::new();
+    let mut server = new_test_server();
     init_server(&mut server, &root);
 
     let card_path = root.join("examples/paperclip/card.pc");
@@ -463,7 +414,7 @@ fn completions_tokens_mixins_props_variants_and_css() {
 #[test]
 fn document_colors_and_presentations_for_hex_rgba_and_tokens() {
     let root = repo_root();
-    let mut server = LspServer::new();
+    let mut server = new_test_server();
     init_server(&mut server, &root);
 
     // 1. Hex literals in midnight.pc
@@ -540,7 +491,7 @@ fn document_colors_and_presentations_for_hex_rgba_and_tokens() {
 #[test]
 fn hover_and_goto_definition_across_files() {
     let root = repo_root();
-    let mut server = LspServer::new();
+    let mut server = new_test_server();
     init_server(&mut server, &root);
 
     let card_path = root.join("examples/paperclip/card.pc");
@@ -719,7 +670,7 @@ HeroCard(primary: true)
     fs::write(&styles_path, styles_src).unwrap();
     fs::write(&card_path, card_src).unwrap();
 
-    let mut server = LspServer::new();
+    let mut server = new_test_server();
     init_server(&mut server, &tmp);
     let (card_uri, _, _) = open_file(&mut server, &card_path);
     let tokens_uri = path_to_uri(&tokens_path.to_string_lossy());
@@ -839,7 +790,7 @@ HeroCard(primary: true)
 
 #[test]
 fn formatting_matches_pc_fmt_exact_parity() {
-    let mut server = LspServer::new();
+    let mut server = new_test_server();
     let root = repo_root();
     init_server(&mut server, &root);
 
@@ -904,7 +855,7 @@ fn formatting_matches_pc_fmt_exact_parity() {
 #[test]
 fn document_symbols_and_studio_codelenses() {
     let root = repo_root();
-    let mut server = LspServer::new();
+    let mut server = new_test_server();
     init_server(&mut server, &root);
 
     let card_path = root.join("examples/paperclip/card.pc");
@@ -963,7 +914,7 @@ fn document_symbols_and_studio_codelenses() {
 #[test]
 fn type_system_hover_definition_completions_and_symbols() {
     let root = repo_root();
-    let mut server = LspServer::new();
+    let mut server = new_test_server();
     init_server(&mut server, &root);
     let showcase_path = root.join("libs/ui/src/studio-ui.dotproj/pc/typed-showcase.pc");
     let (uri, text, _) = open_file(&mut server, &showcase_path);
@@ -1168,7 +1119,7 @@ public component Card {
 "#;
     std::fs::write(&card_path, card_src).unwrap();
 
-    let mut server = LspServer::new();
+    let mut server = new_test_server();
     init_server(&mut server, &tmp);
     let (card_uri, _, _) = open_file(&mut server, &card_path);
 

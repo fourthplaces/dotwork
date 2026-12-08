@@ -5,21 +5,19 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Language Server Protocol (LSP) server (`pc-lsp`) for Paperclip v2 (`.pc`) files: live diagnostics, completions, color swatches, hover, go-to-definition, cross-file rename, formatting, symbols, and Studio CodeLenses."
-
-[[bin]]
-name = "pc-lsp"
-path = "src/main.rs"
+description = "Pure, target-agnostic Language Server Protocol (LSP) library for Paperclip v2 (`.pc`) files with injected TargetSchemaRegistry and automatic project `engines/*/schema.json` discovery."
 
 [dependencies]
 paperclip.workspace = true
-dotwork-paperclip.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tonic = "0.12"
 prost = "0.13"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+
+[dev-dependencies]
+paperclip-html.workspace = true
 
 [build-dependencies]
 tonic-build = "0.12"

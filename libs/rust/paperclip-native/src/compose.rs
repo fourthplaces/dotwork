@@ -412,6 +412,19 @@ impl<'a> ComposeCtx<'a> {
         let root_typo = ResolvedTypography::default();
         self.emit_element(file, comp, render, 1, &root_typo, out);
         out.push_str("}\n\n");
+
+        let can_zero_arg_preview = comp
+            .all_props()
+            .into_iter()
+            .all(|(_, p)| p.optional || p.default.is_some());
+        if comp.is_public && can_zero_arg_preview {
+            self.extra_imports
+                .borrow_mut()
+                .insert("androidx.compose.ui.tooling.preview.Preview");
+            out.push_str(&format!(
+                "@Preview(showBackground = true)\n@Composable\nprivate fun {name}Preview() {{\n    {name}()\n}}\n\n"
+            ));
+        }
     }
 
     fn emit_element(
@@ -426,10 +439,34 @@ impl<'a> ComposeCtx<'a> {
         let pad = "    ".repeat(indent);
         let merged_typo = parent_typo.merged_with(&extract_typography(self.graph, file, &el.styles));
 
-        if let Some((_, target_comp)) =
+        if let Some((target_file, target_comp)) =
             self.graph
                 .resolve_component(file, el.namespace.as_deref(), &el.tag)
         {
+            // Cross-target GPU/engine mount (e.g. `dotwork/skin` or `custom/*` portable-gpu)
+            if let Some(target_doc) = self.graph.documents.get(&target_file) {
+                let child_target = target_doc.effective_target();
+                if !matches!(child_target, "any" | "compose" | "html" | "swiftui") {
+                    let bundle_stem = std::path::Path::new(&target_file)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&target_comp.name);
+                    let mut entries = Vec::new();
+                    for (k, v) in &el.args {
+                        let val = self.kotlin_expr(file, v, None);
+                        entries.push(format!("\"{k}\" to {val}"));
+                    }
+                    if entries.is_empty() {
+                        out.push_str(&format!("{pad}DotworkView(bundleName = \"{bundle_stem}\")\n"));
+                    } else {
+                        out.push_str(&format!(
+                            "{pad}DotworkView(bundleName = \"{bundle_stem}\", params = mapOf({}))\n",
+                            entries.join(", ")
+                        ));
+                    }
+                    return;
+                }
+            }
             let target_name = pascal_case(&target_comp.name);
             let target_props: BTreeMap<String, Option<TypeExpr>> = target_comp
                 .all_props()
@@ -472,8 +509,13 @@ impl<'a> ComposeCtx<'a> {
             for (tag, arm_type_name) in arm_types {
                 out.push_str(&format!("{pad}    is {arm_type_name} -> {{\n"));
                 let container = if tag == "grid" { "Column" } else { "Row" };
+                let arrangement = if container == "Column" {
+                    "verticalArrangement"
+                } else {
+                    "horizontalArrangement"
+                };
                 out.push_str(&format!(
-                    "{pad}        {container}(horizontalArrangement = Arrangement.spacedBy({union_prop}.gap)) {{\n"
+                    "{pad}        {container}({arrangement} = Arrangement.spacedBy({union_prop}.gap)) {{\n"
                 ));
                 for c in &el.children {
                     self.emit_child(file, comp, c, indent + 3, &merged_typo, out);
@@ -505,9 +547,7 @@ impl<'a> ComposeCtx<'a> {
         if let Some(w) = self.kotlin_layered_style_expr(file, comp, el, &["width"], PrimitiveType::Length, "0.dp") {
             mod_chain.push_str(&format!(".width({w})"));
         }
-        if let Some(p) = self.kotlin_layered_style_expr(file, comp, el, &["padding"], PrimitiveType::Insets, "PaddingValues(0.dp)") {
-            mod_chain.push_str(&format!(".padding({p})"));
-        }
+        // In Jetpack Compose, modifier order is outer-to-inner: clip -> background -> border -> padding -> alpha.
         if let Some(r) = self.kotlin_layered_style_expr(file, comp, el, &["borderRadius", "border-radius"], PrimitiveType::Length, "0.dp") {
             mod_chain.push_str(&format!(".clip(RoundedCornerShape({r}))"));
         }
@@ -519,6 +559,9 @@ impl<'a> ComposeCtx<'a> {
         });
         if has_border && comp.all_props().iter().any(|(_, p)| p.name == "border") {
             mod_chain.push_str(".let { m -> border?.let { b -> m.border(b.width, b.color) } ?: m }");
+        }
+        if let Some(p) = self.kotlin_layered_style_expr(file, comp, el, &["padding"], PrimitiveType::Insets, "PaddingValues(0.dp)") {
+            mod_chain.push_str(&format!(".padding({p})"));
         }
         if let Some(op) = self.kotlin_layered_style_expr(file, comp, el, &["opacity"], PrimitiveType::Number, "1f") {
             mod_chain.push_str(&format!(".alpha({op})"));
@@ -982,8 +1025,17 @@ fn kotlin_token_type_and_literal(expr: &Expr, ty: Option<&TypeExpr>) -> (&'stati
         Expr::FunctionCall { name, .. } if name == "rgba" || name == "rgb" => {
             ("Color", kotlin_color_literal(expr))
         }
-        Expr::Measurement { value, unit } if unit == "deg" => {
+        Expr::Measurement { value, unit } if matches!(unit.as_str(), "deg" | "rad" | "turn") => {
             ("Float", format!("{}f", format_num(*value)))
+        }
+        Expr::Measurement { value, unit } if unit == "ms" => {
+            ("Int", format!("{}", value.round() as i64))
+        }
+        Expr::Measurement { value, unit } if unit == "s" => {
+            ("Int", format!("{}", (value * 1000.0).round() as i64))
+        }
+        Expr::Measurement { value, unit } if unit == "sp" => {
+            ("TextUnit", format!("{}.sp", format_num(*value)))
         }
         Expr::Measurement { value, .. } => ("Dp", format!("{}.dp", format_num(*value))),
         Expr::Number(n) => ("Float", format!("{}f", format_num(*n))),

@@ -6,12 +6,11 @@
 //!
 //! Knows **nothing** about HTML, CSS, React, SwiftUI, Compose, sockets, or the filesystem.
 
-#![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use paperclip::semantic::normalize_path;
-use paperclip::{Diagnostic, FileLoader, ParsedDocCache, PcGraph};
+use crate::semantic::normalize_path;
+use crate::{Diagnostic, FileLoader, ParsedDocCache, PcGraph};
 use serde::{Deserialize, Serialize};
 
 pub const LIVE_PROTOCOL_VERSION: u32 = 1;
@@ -401,7 +400,7 @@ impl<T: LiveTarget> LiveSession<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paperclip::MemoryFileLoader;
+    use crate::MemoryFileLoader;
 
     /// Minimal target-agnostic test compiler that hashes component structure separately from styles/tokens.
     struct MockTarget;
@@ -422,18 +421,18 @@ mod tests {
             for c in &doc.components {
                 structural.push_str(&format!("comp:{}:{};", c.name, c.props.len()));
                 if let Some(ref r) = c.render {
-                    fn walk_el(el: &paperclip::ElementNode, out: &mut String) {
+                    fn walk_el(el: &crate::ElementNode, out: &mut String) {
                         out.push_str(&format!("el:{}:{};", el.tag, el.id));
                         for ch in &el.children {
                             match ch {
-                                paperclip::ChildNode::Element(sub) => walk_el(sub, out),
-                                paperclip::ChildNode::Text { value, .. } => {
+                                crate::ChildNode::Element(sub) => walk_el(sub, out),
+                                crate::ChildNode::Text { value, .. } => {
                                     out.push_str(&format!("txt:{value:?};"));
                                 }
-                                paperclip::ChildNode::Slot { name, .. } => {
+                                crate::ChildNode::Slot { name, .. } => {
                                     out.push_str(&format!("slot:{name};"));
                                 }
-                                paperclip::ChildNode::Insert { name, .. } => {
+                                crate::ChildNode::Insert { name, .. } => {
                                     out.push_str(&format!("ins:{name};"));
                                 }
                             }

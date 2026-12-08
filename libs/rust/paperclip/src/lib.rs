@@ -13,12 +13,14 @@ pub mod assets;
 pub mod ast;
 pub mod config;
 pub mod doc_diff;
+pub mod engine;
 pub mod eval;
 pub mod expand;
 pub mod graph_mutate;
 pub mod index;
 pub mod infer;
 pub mod inspect;
+pub mod live;
 pub mod lower;
 pub mod mutate;
 pub mod outline;
@@ -91,8 +93,9 @@ pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, Muta
 pub use outline::{outline_graph, AstOutline, OutlineOptions};
 pub use parser::{parse_document, parse_document_streaming, ParseError};
 pub use schema::{
-    validate_graph, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, ElementRole, ElementSchema,
-    TargetSchema, TargetSchemaRegistry, TriggerSchema,
+    validate_graph, ArgSpec, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, ElementRole,
+    ElementSchema, EmbedMode, InstanceFieldSpec, PlatformAdapterBinding, PointerMode,
+    TargetRuntimeKind, TargetSchema, TargetSchemaRegistry, TriggerSchema,
 };
 pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, ParsedDocCache, PcGraph};
 pub use serialize::{format_source, serialize_document};

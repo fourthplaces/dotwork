@@ -663,6 +663,7 @@ dependencies = [
  "image",
  "paperclip",
  "paperclip-html",
+ "paperclip-lsp",
  "paperclip-native",
  "serde_json",
 ]
@@ -708,7 +709,6 @@ dependencies = [
  "dotwork-compiler",
  "dotwork-runtime",
  "paperclip",
- "paperclip-engine",
  "paperclip-html",
  "paperclip-native",
  "serde",
@@ -748,9 +748,7 @@ dependencies = [
  "image",
  "live-view",
  "paperclip",
- "paperclip-engine",
  "paperclip-html",
- "paperclip-live",
  "paperclip-lsp",
  "prost",
  "reqwest",
@@ -2108,27 +2106,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "paperclip-engine"
-version = "0.1.0"
-dependencies = [
- "paperclip",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "paperclip-html"
-version = "0.1.0"
-dependencies = [
- "paperclip",
- "paperclip-engine",
- "paperclip-live",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "paperclip-live"
 version = "0.1.0"
 dependencies = [
  "paperclip",
@@ -2140,8 +2118,8 @@ dependencies = [
 name = "paperclip-lsp"
 version = "0.1.0"
 dependencies = [
- "dotwork-paperclip",
  "paperclip",
+ "paperclip-html",
  "prost",
  "serde",
  "serde_json",

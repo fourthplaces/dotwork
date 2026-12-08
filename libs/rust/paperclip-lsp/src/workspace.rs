@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dotwork_paperclip::dotwork_schema_registry;
 use paperclip::{
     parse_document, parse_document_streaming, Document, FileLoader, ParseError, ParsedDocCache,
     PcGraph, TargetSchemaRegistry,
@@ -93,10 +92,14 @@ impl Default for Workspace {
 
 impl Workspace {
     pub fn new() -> Self {
+        Self::with_registry(TargetSchemaRegistry::new())
+    }
+
+    pub fn with_registry(registry: TargetSchemaRegistry) -> Self {
         Self {
             open_docs: BTreeMap::new(),
             workspace_roots: Vec::new(),
-            registry: dotwork_schema_registry(),
+            registry,
             cache: ParsedDocCache::new(),
         }
     }
@@ -104,7 +107,23 @@ impl Workspace {
     pub fn add_root(&mut self, root: PathBuf) {
         let norm = PathBuf::from(normalize_path(&root.to_string_lossy()));
         if !self.workspace_roots.contains(&norm) {
+            self.load_engine_schemas_under(&norm);
             self.workspace_roots.push(norm);
+        }
+    }
+
+    /// Discover project-local engine plugin schemas under `<root>/engines/*/schema.json`
+    /// so custom vibe-coded engines immediately get full LSP validation, hover, and completions.
+    pub fn load_engine_schemas_under(&mut self, root: &Path) {
+        let engines_dir = root.join("engines");
+        let Ok(entries) = fs::read_dir(&engines_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let schema_path = entry.path().join("schema.json");
+            if let Ok(raw) = fs::read_to_string(&schema_path) {
+                let _ = self.registry.register_json(&raw);
+            }
         }
     }
 

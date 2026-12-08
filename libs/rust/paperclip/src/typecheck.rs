@@ -1106,7 +1106,12 @@ fn check_expr_matches_primitive(
             _ => Err("expected `angle` (e.g. `45deg`)".to_string()),
         },
         PrimitiveType::Insets => match expr {
-            Expr::Number(_) | Expr::Measurement { .. } => Ok(()),
+            Expr::Number(_) => Ok(()),
+            Expr::Measurement { unit, .. }
+                if !matches!(unit.as_str(), "deg" | "rad" | "turn" | "s" | "ms") =>
+            {
+                Ok(())
+            }
             Expr::Spaced(items) if (1..=4).contains(&items.len()) => {
                 for item in items {
                     if let Some(resolved) = resolve_token_if_var(graph, expr_file, item) {
@@ -1122,9 +1127,21 @@ fn check_expr_matches_primitive(
             }
             Expr::Map(entries) => {
                 for (k, v) in entries {
-                    if !matches!(k.as_str(), "top" | "right" | "bottom" | "left") {
+                    if !matches!(
+                        k.as_str(),
+                        "top"
+                            | "right"
+                            | "bottom"
+                            | "left"
+                            | "leading"
+                            | "trailing"
+                            | "x"
+                            | "y"
+                            | "horizontal"
+                            | "vertical"
+                    ) {
                         return Err(format!(
-                            "unknown insets side `{k}` (expected top/right/bottom/left)"
+                            "unknown insets side `{k}` (expected top/right/bottom/left/leading/trailing/x/y)"
                         ));
                     }
                     if let Some(resolved) = resolve_token_if_var(graph, expr_file, v) {
@@ -1139,7 +1156,7 @@ fn check_expr_matches_primitive(
                 Ok(())
             }
             _ => Err(
-                "expected `insets` (e.g. `12px`, `8px 12px`, or `{ top: 8px, ... }`)".to_string(),
+                "expected `insets` (e.g. `12px`, `8px 12px`, or `{ leading: 8px, top: 4px }`)".to_string(),
             ),
         },
         PrimitiveType::Vec2 => match expr {

@@ -535,3 +535,120 @@ public component PromoBanner {
         );
     }
 }
+
+#[test]
+fn wave2_compose_fixes_and_cross_target_gpu_mounts() {
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register(paperclip_native::swiftui_schema());
+    reg.register(paperclip_native::compose_schema());
+    reg.register(paperclip::TargetSchema {
+        id: "custom/watercolor".to_string(),
+        label: "Watercolor".to_string(),
+        description: "Portable GPU watercolor engine".to_string(),
+        runtime: paperclip::TargetRuntimeKind::PortableGpu,
+        mountable: true,
+        embed_modes: vec![paperclip::EmbedMode::Layer, paperclip::EmbedMode::Texture],
+        elements: vec![paperclip::ElementSchema::new("Canvas", "Watercolor canvas", &["wetness"], false)],
+        ..Default::default()
+    });
+    reg.register(paperclip::TargetSchema {
+        id: "custom/dom-widget".to_string(),
+        label: "DOM Widget".to_string(),
+        description: "Browser-only DOM widget".to_string(),
+        runtime: paperclip::TargetRuntimeKind::WebDom,
+        mountable: true,
+        elements: vec![paperclip::ElementSchema::new("Root", "DOM root", &[], false)],
+        ..Default::default()
+    });
+
+    // 1. Cross-target mount matrix: portable-gpu allowed in swiftui/compose; web-dom rejected!
+    assert!(reg.check_mount_compatibility("swiftui", "custom/watercolor").is_ok());
+    assert!(reg.check_mount_compatibility("compose", "custom/watercolor").is_ok());
+    let web_err = reg
+        .check_mount_compatibility("swiftui", "custom/dom-widget")
+        .expect_err("web-dom must be rejected inside swiftui");
+    assert!(web_err.contains("web-dom"), "expected clear web-dom error: {web_err}");
+
+    // 2. Real graph mounting `custom/watercolor` inside `swiftui` and `compose` emits DotworkView!
+    let mut loader = MemoryFileLoader::default();
+    loader.files.insert(
+        "watercolor.pc".to_string(),
+        r#"target custom/watercolor
+public component Scene {
+    prop wetness: number = 0.7
+    render Canvas(wetness: 0.7)
+}
+"#
+        .to_string(),
+    );
+    loader.files.insert(
+        "hero_swift.pc".to_string(),
+        r#"target swiftui
+import "./watercolor.pc" as Watercolor
+
+public component HeroCard {
+    render ZStack {
+        Watercolor.Scene(wetness: 0.8)
+        Text { text "Hello" }
+    }
+}
+"#
+        .to_string(),
+    );
+    loader.files.insert(
+        "hero_compose.pc".to_string(),
+        r#"target compose
+import "./watercolor.pc" as Watercolor
+
+public token animMs 400ms
+
+public component HeroCard {
+    render Box {
+        style {
+            border-radius: 12px
+            background: #112233
+            padding: 16px
+        }
+        Watercolor.Scene(wetness: 0.8)
+        Text { text "Hello" }
+    }
+}
+"#
+        .to_string(),
+    );
+
+    let swift_graph = PcGraph::load("hero_swift.pc", &loader).expect("load swift graph");
+    let swift_diags = validate_graph(&swift_graph, &reg);
+    assert!(
+        swift_diags.iter().all(|d| d.severity != DiagnosticSeverity::Error),
+        "unexpected swift diagnostics: {swift_diags:#?}"
+    );
+    let swift_out = compile_swiftui(&swift_graph).expect("compile swift mount");
+    assert!(
+        swift_out.swift.contains(r#"DotworkView(bundle: .module("watercolor"), params: ["wetness": 0.8])"#),
+        "expected pure Metal DotworkView in SwiftUI:\n{}",
+        swift_out.swift
+    );
+
+    let compose_graph = PcGraph::load("hero_compose.pc", &loader).expect("load compose graph");
+    let compose_out = compile_compose(&compose_graph).expect("compile compose mount");
+    assert!(
+        compose_out.kotlin.contains(r#"DotworkView(bundleName = "watercolor", params = mapOf("wetness" to 0.8f))"#),
+        "expected DotworkView in Compose:\n{}",
+        compose_out.kotlin
+    );
+    // Modifier order: .clip() + .background() MUST appear BEFORE .padding() in Jetpack Compose!
+    let bg_idx = compose_out.kotlin.find(".background(").expect("background modifier");
+    let pad_idx = compose_out.kotlin.find(".padding(").expect("padding modifier");
+    assert!(
+        bg_idx < pad_idx,
+        "Compose .background() must precede .padding() for inner padding:\n{}",
+        compose_out.kotlin
+    );
+    // Duration token 400ms must emit Int `400`, NOT `400.dp`!
+    assert!(
+        !compose_out.kotlin.contains("400.dp"),
+        "400ms duration must NEVER emit 400.dp:\n{}",
+        compose_out.kotlin
+    );
+}

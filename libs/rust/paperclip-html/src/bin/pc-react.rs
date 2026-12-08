@@ -14,7 +14,7 @@ use paperclip_html::{
     emit_html_preview, emit_react_dts, emit_react_tsx, lower_html_css_with_options,
     render_fonts_css, HtmlLowerOptions,
 };
-use paperclip_live::content_hash_hex;
+use paperclip::live::content_hash_hex;
 use serde::Serialize;
 
 fn collect_pc_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -317,6 +317,8 @@ fn main() {
             asset_resolver: &resolver,
             extra_fonts: &project_cfg.paperclip.fonts,
             global_styles: &global_styles,
+            token_prefix: project_cfg.paperclip.token_prefix.as_deref(),
+            emit_imported_tokens: want_html && !want_tsx,
         };
 
         let mut main_css_chunks: Vec<String> = Vec::new();

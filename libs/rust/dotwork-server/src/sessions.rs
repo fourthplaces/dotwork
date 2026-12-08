@@ -232,8 +232,8 @@ pub struct WritePcOutcome {
     pub html_output: Option<paperclip_html::HtmlCssOutput>,
     pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
     pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
-    pub mounted_artifacts_updated: BTreeMap<String, paperclip_engine::CompiledMountArtifact>,
-    pub nodes: Option<Vec<paperclip_engine::RenderedNode>>,
+    pub mounted_artifacts_updated: BTreeMap<String, paperclip::engine::CompiledMountArtifact>,
+    pub nodes: Option<Vec<paperclip::engine::RenderedNode>>,
     pub refactor_suggestions: Vec<paperclip::RefactorSuggestion>,
 }
 
@@ -4022,7 +4022,7 @@ impl SessionStore {
         let pc_files = s.effective_pc_files();
         let engine_files = s.workspace.text_map_under("engines/");
         let reg = session_engine_registry(&engine_files);
-        let caps_by_target: BTreeMap<String, paperclip_engine::EngineCapabilities> = reg
+        let caps_by_target: BTreeMap<String, paperclip::engine::EngineCapabilities> = reg
             .capabilities_list()
             .into_iter()
             .map(|c| (c.target_id.clone(), c))
@@ -4385,7 +4385,7 @@ public component {comp_name} {{\n\
                 }
             })
             .collect();
-        let compile_ctx = paperclip_engine::EngineCompileContext {
+        let compile_ctx = paperclip::engine::EngineCompileContext {
             asset_resolver: Some(&resolver),
             extra_fonts: &s.project_fonts,
             global_styles: &global_styles,
@@ -9348,7 +9348,7 @@ fn normalize_engine_path(raw: &str) -> Result<String, String> {
 
 fn session_engine_registry(
     engine_files: &BTreeMap<String, String>,
-) -> paperclip_engine::EngineRegistry {
+) -> paperclip::engine::EngineRegistry {
     let mut reg = dotwork_paperclip::dotwork_engine_registry();
     for (path, content) in engine_files {
         if path.ends_with("schema.json") {

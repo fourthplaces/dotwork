@@ -542,6 +542,16 @@ impl<'a> SwiftCtx<'a> {
             }
             out.push_str("            )\n        }\n    }\n}\n\n");
         }
+
+        let can_zero_arg_preview = comp
+            .all_props()
+            .into_iter()
+            .all(|(_, p)| p.optional || p.default.is_some());
+        if comp.is_public && can_zero_arg_preview {
+            out.push_str(&format!(
+                "#if DEBUG\n#Preview(\"{name}\") {{\n    {name}()\n}}\n#endif\n\n"
+            ));
+        }
     }
 
     fn emit_child_view(
@@ -590,11 +600,35 @@ impl<'a> SwiftCtx<'a> {
     ) {
         let pad = "    ".repeat(indent);
 
-        // Component instantiation (`SmartCard(...)`)?
+        // Component instantiation (`SmartCard(...)` or cross-target `DotworkView` mount)?
         if let Some((target_file, target_comp)) =
             self.graph
                 .resolve_component(file, el.namespace.as_deref(), &el.tag)
         {
+            // Cross-target GPU/engine mount (e.g. `dotwork/skin` or `custom/*` portable-gpu -> pure Metal DotworkView)
+            if let Some(target_doc) = self.graph.documents.get(&target_file) {
+                let child_target = target_doc.effective_target();
+                if !matches!(child_target, "any" | "swiftui" | "html" | "compose") {
+                    let bundle_stem = std::path::Path::new(&target_file)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&target_comp.name);
+                    let mut entries = Vec::new();
+                    for (k, v) in &el.args {
+                        let val = self.swift_expr_for_type(file, v, None);
+                        entries.push(format!("\"{k}\": {val}"));
+                    }
+                    if entries.is_empty() {
+                        out.push_str(&format!("{pad}DotworkView(bundle: .module(\"{bundle_stem}\"))\n"));
+                    } else {
+                        out.push_str(&format!(
+                            "{pad}DotworkView(bundle: .module(\"{bundle_stem}\"), params: [{}])\n",
+                            entries.join(", ")
+                        ));
+                    }
+                    return;
+                }
+            }
             let target_name = sanitize_swift_type_name(&target_comp.name);
             let target_props: BTreeMap<String, Option<TypeExpr>> = target_comp
                 .all_props()

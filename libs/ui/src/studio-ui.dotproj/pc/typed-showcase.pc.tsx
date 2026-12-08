@@ -1,4 +1,5 @@
 import React from "react";
+import "./tokens.pc.css";
 import "./typed-showcase.pc.css";
 
 export type PcLength = number | string;

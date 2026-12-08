@@ -1,5 +1,5 @@
 use paperclip::{validate_graph, MemoryFileLoader, PcGraph};
-use paperclip_engine::EngineRegistry;
+use paperclip::engine::EngineRegistry;
 use paperclip_html::{
     build_html_rendered_tree, diff_html, emit_react_dts, emit_react_tsx, emit_react_tsx_with,
     emit_react_tsx_with_options, lower_html_css, HtmlPatch, HtmlTargetEngine, MountCodegen,
@@ -859,6 +859,7 @@ public component Screen {
         asset_resolver: &resolver,
         extra_fonts: &extra_fonts,
         global_styles: &["* { box-sizing: border-box; }".to_string()],
+        ..paperclip_html::HtmlLowerOptions::default()
     };
 
     let out = paperclip_html::lower_html_css_with_options(&graph, &opts).expect("lower");
@@ -981,7 +982,7 @@ public component DualStage {
             // HostProp is never stringified into literal "flow"
             assert_eq!(
                 lb.get("flow"),
-                Some(&paperclip_engine::BindingSource::HostProp {
+                Some(&paperclip::engine::BindingSource::HostProp {
                     prop: "flow".to_string(),
                     fallback: serde_json::json!(0.42),
                 })
@@ -989,19 +990,19 @@ public component DualStage {
             // Token binding carries canonical token id (zero CSS var syntax)
             assert_eq!(
                 lb.get("ink"),
-                Some(&paperclip_engine::BindingSource::Token {
+                Some(&paperclip::engine::BindingSource::Token {
                     id: "ink".to_string(),
                     fallback: serde_json::json!("#f3f2ed"),
                 })
             );
             assert_eq!(
                 rb.get("flow"),
-                Some(&paperclip_engine::BindingSource::Literal {
+                Some(&paperclip::engine::BindingSource::Literal {
                     value: serde_json::json!(0.9),
                 })
             );
-            assert_eq!(lp.get("calm"), Some(&paperclip_engine::VariantPin::On { active: true }));
-            assert_eq!(rp.get("calm"), Some(&paperclip_engine::VariantPin::On { active: false }));
+            assert_eq!(lp.get("calm"), Some(&paperclip::engine::VariantPin::On { active: true }));
+            assert_eq!(rp.get("calm"), Some(&paperclip::engine::VariantPin::On { active: false }));
             (lv.clone(), rv.clone())
         }
         other => panic!("expected two MountedTarget children, got {other:?}"),
@@ -1043,6 +1044,7 @@ public component DualStage {
         elements: Vec::new(),
         triggers: Vec::new(),
         reserved_props: Vec::new(),
+        ..Default::default()
     });
     let diags = paperclip::validate_graph(&bad_graph, &reg);
     assert!(
@@ -1217,4 +1219,87 @@ public component ArticleCard {
     assert!(out.css.contains("-webkit-line-clamp: 2;"), "{}", out.css);
     assert!(out.css.contains("overflow: hidden;"), "{}", out.css);
     assert!(out.css.contains("font-size: 24px;"), "{}", out.css);
+}
+
+#[test]
+fn wave2_readable_token_prefix_single_root_and_collision_error() {
+    let loader = MemoryFileLoader::default()
+        .with_file(
+            "tokens.pc",
+            r#"
+target any
+public variant light
+public token accent = #818cf8
+token variant light {
+  accent: #4f46e5
+}
+"#,
+        )
+        .with_file(
+            "card.pc",
+            r#"
+target html
+import "./tokens.pc" as theme
+public component Card {
+  render div root {
+    style { color: theme.accent }
+  }
+}
+"#,
+        );
+    let tok_graph = PcGraph::load("tokens.pc", &loader).expect("load tokens");
+    let card_graph = PcGraph::load("card.pc", &loader).expect("load card");
+
+    let build_opts = paperclip_html::HtmlLowerOptions {
+        token_prefix: Some("dw"),
+        emit_imported_tokens: false,
+        ..paperclip_html::HtmlLowerOptions::default()
+    };
+
+    // 1. Token file emits `:root` + variant rules with `--dw-` prefix and exports `var(--dw-accent)`
+    let tok_out =
+        paperclip_html::lower_html_css_with_options(&tok_graph, &build_opts).expect("lower tokens");
+    assert!(tok_out.css.contains("--dw-accent: #818cf8;"), "{}", tok_out.css);
+    assert!(tok_out.css.contains("--dw-accent: #4f46e5;"), "{}", tok_out.css);
+    let tok_tsx = emit_react_tsx(&tok_out, "./tokens.pc.css");
+    assert!(
+        tok_tsx.contains("export const accent = \"var(--dw-accent)\";"),
+        "{tok_tsx}"
+    );
+
+    // 2. Consumer file omits duplicate `:root`, references `var(--dw-accent, #818cf8)`,
+    //    and emits `import "./tokens.pc.css";` in TSX!
+    let card_out =
+        paperclip_html::lower_html_css_with_options(&card_graph, &build_opts).expect("lower card");
+    assert!(
+        !card_out.css.contains(":root {"),
+        "consumer should not duplicate :root:\n{}",
+        card_out.css
+    );
+    assert!(
+        card_out.css.contains("color: var(--dw-accent, #818cf8);"),
+        "{}",
+        card_out.css
+    );
+    let card_tsx = emit_react_tsx(&card_out, "./card.pc.css");
+    assert!(
+        card_tsx.contains("import \"./tokens.pc.css\";"),
+        "expected token CSS import:\n{card_tsx}"
+    );
+
+    // 3. Cross-file CSS token collision (`dir1/tokens.pc` vs `dir2/tokens.pc`) is a hard build error
+    let collision_loader = MemoryFileLoader::default()
+        .with_file("dir1/tokens.pc", "public token accent = #111111\n")
+        .with_file("dir2/tokens.pc", "public token accent = #222222\n")
+        .with_file(
+            "c.pc",
+            "target html\nimport \"./dir1/tokens.pc\" as a\nimport \"./dir2/tokens.pc\" as b\npublic component X { render div { style { color: a.accent } } }\n",
+        );
+    let col_graph = PcGraph::load("c.pc", &collision_loader).expect("load col");
+    let err = paperclip_html::lower_html_css_with_options(&col_graph, &build_opts)
+        .expect_err("expected cross-file CSS token collision error");
+    assert!(
+        err.contains("CSS token variable collision `--dw-tokens-accent`"),
+        "unexpected error: {err}"
+    );
 }

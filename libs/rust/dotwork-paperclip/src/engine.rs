@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 
 use paperclip::{PcGraph, TargetSchema};
-use paperclip_engine::{
+use paperclip::engine::{
     default_mount_interface, ClockModel, ComponentPreviewPolicy, EngineCapabilities,
     EngineCompileOutput, EngineCompositionCapabilities, EngineInteractionCapabilities,
-    EngineModeSpec, EngineRegistry, EngineSurfaceKind, MountInterface, MountSizing,
+    EngineModeSpec, EngineRegistry, EngineSurfaceKind, MountInterface, MountParamSpec, MountSizing,
     PaperclipTargetEngine, RenderedNode,
 };
 use paperclip_html::{HtmlTargetEngine, MountCodegen};
@@ -403,14 +403,22 @@ pub fn dotwork_mount_codegen() -> MountCodegen {
 }
 
 /// Build a Dotwork [`MountCodegen`] populated with every child engine's [`MountInterface`]
-/// referenced by `graph` (so `bind` keys, `role` constraints, and `scene` IDs map cleanly without
-/// leaking Dotwork semantics into `paperclip-html`).
+/// referenced by `graph` — supporting both built-in engines (`dotwork/skin`, `dotwork/brushwork`)
+/// and ANY custom engine plugin registered in `schemas` (`engines/*/schema.json`).
 pub fn dotwork_mount_codegen_for_graph(graph: &PcGraph) -> MountCodegen {
+    let schemas = crate::dotwork_schema_registry();
+    dotwork_mount_codegen_for_graph_with_schemas(graph, &schemas)
+}
+
+pub fn dotwork_mount_codegen_for_graph_with_schemas(
+    graph: &PcGraph,
+    schemas: &paperclip::TargetSchemaRegistry,
+) -> MountCodegen {
     let mut mc = dotwork_mount_codegen();
     let reg = dotwork_engine_registry();
     for (file, doc) in &graph.documents {
         let target = doc.effective_target();
-        if target == "html" || target == "any" {
+        if matches!(target, "html" | "any" | "swiftui" | "compose") {
             continue;
         }
         let sub_graph = PcGraph {
@@ -425,6 +433,34 @@ pub fn dotwork_mount_codegen_for_graph(graph: &PcGraph) -> MountCodegen {
             if let Ok(iface) = reg.mount_interface(&sub_graph, &comp.name) {
                 mc.mount_interfaces
                     .insert(format!("{file}::{}", comp.name), iface);
+            } else if schemas.get(target).is_some() {
+                // Schema-driven MountInterface for custom engines (`custom/*` portable-gpu / web-dom / platform-adapter)
+                let params = comp
+                    .all_props()
+                    .into_iter()
+                    .map(|(_, p)| MountParamSpec {
+                        name: p.name.clone(),
+                        bind: Some(p.name.clone()),
+                        param_type: p
+                            .type_expr
+                            .as_ref()
+                            .map(|t| format!("{t:?}").to_ascii_lowercase())
+                            .unwrap_or_else(|| "any".to_string()),
+                        default: p.default.as_ref().map(paperclip::expr_to_json_value),
+                        constraints: BTreeMap::new(),
+                    })
+                    .collect();
+                mc.mount_interfaces.insert(
+                    format!("{file}::{}", comp.name),
+                    MountInterface {
+                        target_id: target.to_string(),
+                        component_name: comp.name.clone(),
+                        sizing: None,
+                        params,
+                        variants: Vec::new(),
+                        scenes: Vec::new(),
+                    },
+                );
             }
         }
     }
