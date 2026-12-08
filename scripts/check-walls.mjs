@@ -12,6 +12,9 @@ const TARGET_ROOTS = [
   'libs/particle-shapes',
   'libs/particle-host',
   'libs/render-host',
+  'libs/player',
+  'libs/code-runtime',
+  'libs/html-host',
   'libs/ui',
   'libs/studio',
   'designers/dotwork-web/app',
@@ -332,22 +335,10 @@ for (const f of all) {
     }
   }
 
-  // Wall 2: libs/machine is generic; immer ONLY in libs/machine
-  if (f.pkgRoot === 'libs/machine') {
-    for (const imp of f.imports) {
-      if (
-        imp.spec.startsWith('@dotwork/') ||
-        imp.target.startsWith('designers/') ||
-        (imp.target.startsWith('libs/') && !imp.target.startsWith('libs/machine/'))
-      ) {
-        fail(2, f, `machine imports ${imp.spec} (must be generic)`);
-      }
-    }
-  } else {
-    for (const imp of f.imports) {
-      if (imp.spec === 'immer') {
-        fail(2, f, 'imports immer outside libs/machine');
-      }
+  // Wall 2: no direct immer imports in dotwork packages (machine state lives in @fourthplaces/machine)
+  for (const imp of f.imports) {
+    if (imp.spec === 'immer') {
+      fail(2, f, 'imports immer directly');
     }
   }
 

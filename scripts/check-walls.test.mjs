@@ -9,7 +9,7 @@ const checker = join(import.meta.dirname, 'check-walls.mjs');
 function check(files) {
   const root = mkdtempSync(join(tmpdir(), 'dotwork-walls-'));
   try {
-    for (const folder of ['libs/machine', 'libs/stage-protocol', 'libs/particle-shapes', 'libs/particle-host', 'libs/render-host', 'libs/ui', 'libs/studio', 'designers/dotwork-web/app']) {
+    for (const folder of ['libs/stage-protocol', 'libs/particle-shapes', 'libs/particle-host', 'libs/render-host', 'libs/player', 'libs/code-runtime', 'libs/html-host', 'libs/ui', 'libs/studio', 'designers/dotwork-web/app']) {
       mkdirSync(join(root, folder), { recursive: true });
     }
     for (const [path, text] of Object.entries(files)) {
@@ -97,7 +97,7 @@ test('moved studio domains still enforce sibling imports, purity and dispatch ow
   const run = check({
     'libs/studio/src/domains/stage/reducer.ts': "import '../canvas/state.ts';\nconst t = Date.now();",
     'libs/studio/src/domains/stage/engine.ts': "dispatch({ type: 'canvas/Changed' });",
-    'libs/particle-shapes/src/bad.js': "import '../../machine/src/index.ts';",
+    'libs/particle-shapes/src/bad.js': "import '../../render-host/src/index.ts';",
   });
   assert.equal(run.status, 1, run.output);
   for (const wall of [1, 6, 7, 12]) assert.match(run.output, new RegExp(`wall ${wall} `));

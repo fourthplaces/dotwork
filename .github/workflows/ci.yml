@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: ""
+
+jobs:
+  linux-check:
+    name: Rust Workspace, Walls & Web Builds (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - uses: dtolnay/rust-toolchain@master
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: libs/rust -> target
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Architecture walls & regression tests
+        run: |
+          node scripts/check-walls.mjs
+          pnpm test:walls
+      - name: Rust workspace tests
+        run: cargo test --manifest-path libs/rust/Cargo.toml --workspace
+      - name: Build paperclip CLI binaries for pc:check
+        run: cargo build --manifest-path libs/rust/Cargo.toml -p paperclip-html --bin pc-react
+      - name: Paperclip codegen check, TypeScript & JS tests
+        run: |
+          pnpm pc:check
+          pnpm typecheck:dotwork
+          pnpm test
+      - name: Build player, web designer & desktop web bundles
+        run: |
+          pnpm --filter @dotwork/player build
+          pnpm --filter @dotwork/render-host build:embed
+          pnpm --filter @dotwork/web-designer build
+          pnpm --filter @dotwork/desktop build:embed
+          pnpm --filter @dotwork/desktop build
+
+  macos-swift-tauri:
+    name: Swift SDK & Tauri Desktop (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - uses: dtolnay/rust-toolchain@master
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            libs/rust -> target
+            designers/dotwork-desktop/src-tauri -> target
+      - name: Check Tauri desktop Rust crate
+        run: cargo check --manifest-path designers/dotwork-desktop/src-tauri/Cargo.toml
+      - name: Run Swift SDK tests (DotworkPlayer + Metal)
+        run: swift test --package-path libs/swift

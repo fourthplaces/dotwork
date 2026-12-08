@@ -1,12 +1,40 @@
 // src/runtime/utils.ts
 var SHADER_LIB_URLS = {
-  "blend.glsl": new URL("../../assets/shader-lib/blend.glsl", document.baseURI).href,
-  "color.glsl": new URL("../../assets/shader-lib/color.glsl", document.baseURI).href,
-  "dither.glsl": new URL("../../assets/shader-lib/dither.glsl", document.baseURI).href,
-  "halftone.glsl": new URL("../../assets/shader-lib/halftone.glsl", document.baseURI).href,
-  "hash.glsl": new URL("../../assets/shader-lib/hash.glsl", document.baseURI).href,
-  "noise.glsl": new URL("../../assets/shader-lib/noise.glsl", document.baseURI).href,
-  "paper.glsl": new URL("../../assets/shader-lib/paper.glsl", document.baseURI).href
+  "blend.glsl": new URL(
+    /* @vite-ignore */
+    "../../assets/shader-lib/blend.glsl",
+    document.baseURI
+  ).href,
+  "color.glsl": new URL(
+    /* @vite-ignore */
+    "../../assets/shader-lib/color.glsl",
+    document.baseURI
+  ).href,
+  "dither.glsl": new URL(
+    /* @vite-ignore */
+    "../../assets/shader-lib/dither.glsl",
+    document.baseURI
+  ).href,
+  "halftone.glsl": new URL(
+    /* @vite-ignore */
+    "../../assets/shader-lib/halftone.glsl",
+    document.baseURI
+  ).href,
+  "hash.glsl": new URL(
+    /* @vite-ignore */
+    "../../assets/shader-lib/hash.glsl",
+    document.baseURI
+  ).href,
+  "noise.glsl": new URL(
+    /* @vite-ignore */
+    "../../assets/shader-lib/noise.glsl",
+    document.baseURI
+  ).href,
+  "paper.glsl": new URL(
+    /* @vite-ignore */
+    "../../assets/shader-lib/paper.glsl",
+    document.baseURI
+  ).href
 };
 var SHADER_LIB_CACHE = /* @__PURE__ */ new Map();
 async function loadShaderLibs(names) {
