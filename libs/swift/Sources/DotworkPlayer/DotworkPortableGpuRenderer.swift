@@ -32,6 +32,15 @@ public enum DotworkInstanceFormat: String, Sendable, Equatable, Codable {
         case .u32: return .uint
         }
     }
+
+    var byteSize: Int {
+        switch self {
+        case .f32, .unorm8x4, .u32: return 4
+        case .f32x2: return 8
+        case .f32x3: return 12
+        case .f32x4: return 16
+        }
+    }
 }
 
 public struct DotworkInstanceAttributeDescriptor: Sendable, Equatable {
@@ -120,6 +129,7 @@ public struct DotworkStaticTextureDescriptor: Sendable {
 public final class DotworkPortableGpuRenderer: @unchecked Sendable {
     public static let instanceBufferIndex = 16
     public static let maxTextureDimension = 2048
+    public static let maxSamplerSlots = 16
 
     public let device: MTLDevice
     public let commandQueue: MTLCommandQueue
@@ -142,16 +152,16 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
 
     private struct OffscreenTarget {
         var textures: [MTLTexture]
+        var initialized: [Bool]
         var width: Int
         var height: Int
         var readIndex: Int
-        var clearedOnce: Bool
     }
 
     private var compiledPasses: [CompiledPortablePass] = []
     private var pipelines: [PipelineKey: MTLRenderPipelineState] = [:]
     private var offscreenTargets: [String: OffscreenTarget] = [:]
-    private var staticTextures: [(texture: MTLTexture, sampler: MTLSamplerState)] = []
+    private var staticTextures: [(id: String, texture: MTLTexture, sampler: MTLSamplerState)] = []
     private var layoutSignature: String = ""
 
     public init(
@@ -230,9 +240,9 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
                             "Pass \"\(pass.id)\" attribute location \(attr.location) out of Metal bounds (0..<31)."
                         )
                     }
-                    guard attr.offsetBytes >= 0 && attr.offsetBytes < pass.instanceStrideBytes else {
+                    guard attr.offsetBytes >= 0 && attr.offsetBytes + attr.format.byteSize <= pass.instanceStrideBytes else {
                         throw DotworkError.shaderCompile(
-                            "Pass \"\(pass.id)\" attribute offset \(attr.offsetBytes) out of stride bounds (\(pass.instanceStrideBytes))."
+                            "Pass \"\(pass.id)\" attribute offset \(attr.offsetBytes) + size \(attr.format.byteSize) exceeds stride bounds (\(pass.instanceStrideBytes))."
                         )
                     }
                     d.attributes[attr.location].format = attr.format.metalVertexFormat
@@ -304,7 +314,11 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
             throw DotworkError.render("Failed to create static sampler for \"\(spec.id)\".")
         }
         stateLock.lock()
-        staticTextures.append((tex, samp))
+        if let existingIdx = staticTextures.firstIndex(where: { $0.id == spec.id }) {
+            staticTextures[existingIdx] = (spec.id, tex, samp)
+        } else {
+            staticTextures.append((spec.id, tex, samp))
+        }
         stateLock.unlock()
     }
 
@@ -367,10 +381,10 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
                 let ph = max(1, Int(Double(target.height) * desc.scale))
                 var off = try ensureOffscreenTargetLocked(id: desc.id, width: pw, height: ph, feedback: desc.feedback)
                 let writeIdx = off.textures.count > 1 ? (1 - off.readIndex) : 0
-                prevFeedbackTex = off.textures[off.readIndex]
+                prevFeedbackTex = off.initialized[off.readIndex] ? off.textures[off.readIndex] : clearTexture
                 destTex = off.textures[writeIdx]
-                loadAction = (desc.loadOp == .load && off.clearedOnce) ? .load : .clear
-                off.clearedOnce = true
+                loadAction = (desc.loadOp == .load && off.initialized[writeIdx]) ? .load : .clear
+                off.initialized[writeIdx] = true
                 off.readIndex = writeIdx
                 offscreenTargets[desc.id] = off
             }
@@ -396,21 +410,23 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
             }
 
             var texSlot = 0
-            if desc.isFinalPresent, let src = lastOffscreenTex {
+            if desc.isFinalPresent, let src = lastOffscreenTex, texSlot < Self.maxSamplerSlots {
                 enc.setFragmentTexture(src, index: texSlot)
                 enc.setFragmentSamplerState(linearClampSampler, index: texSlot)
                 texSlot += 1
-            } else if desc.feedback {
+            } else if desc.feedback, texSlot < Self.maxSamplerSlots {
                 enc.setFragmentTexture(prevFeedbackTex, index: texSlot)
                 enc.setFragmentSamplerState(linearClampSampler, index: texSlot)
                 texSlot += 1
             }
             for item in staticTextures {
+                guard texSlot < Self.maxSamplerSlots else { break }
                 enc.setFragmentTexture(item.texture, index: texSlot)
                 enc.setFragmentSamplerState(item.sampler, index: texSlot)
                 texSlot += 1
             }
             for extTex in externalTextures {
+                guard texSlot < Self.maxSamplerSlots else { break }
                 enc.setFragmentTexture(extTex, index: texSlot)
                 enc.setFragmentSamplerState(linearClampSampler, index: texSlot)
                 texSlot += 1
@@ -501,7 +517,13 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
             }
             textures.append(tex)
         }
-        let created = OffscreenTarget(textures: textures, width: width, height: height, readIndex: 0, clearedOnce: false)
+        let created = OffscreenTarget(
+            textures: textures,
+            initialized: Array(repeating: false, count: textures.count),
+            width: width,
+            height: height,
+            readIndex: 0
+        )
         offscreenTargets[id] = created
         return created
     }

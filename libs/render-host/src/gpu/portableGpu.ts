@@ -71,15 +71,16 @@ interface PassProgramState {
   triIndexBuffer: WebGLBuffer | null;
   firstInstanceLoc: WebGLUniformLocation | null;
   uboBlockNames: string[];
+  samplerLocations: WebGLUniformLocation[];
 }
 
 interface PassFboPair {
   textures: [WebGLTexture, WebGLTexture?];
   fbos: [WebGLFramebuffer, WebGLFramebuffer?];
+  cleared: [boolean, boolean];
   width: number;
   height: number;
   readIndex: number;
-  clearedOnce: boolean;
 }
 
 export interface PortableGpuDrawInput {
@@ -102,6 +103,7 @@ export class PortableGpuWebGL2Runner {
   private staticTextures = new Map<string, WebGLTexture>();
   private frameUbo: WebGLBuffer;
   private paramsUbo: WebGLBuffer;
+  private clearTexture: WebGLTexture;
   private layoutSignature = '';
   private disposed = false;
 
@@ -118,12 +120,29 @@ export class PortableGpuWebGL2Runner {
     }
     const frameUbo = gl.createBuffer();
     const paramsUbo = gl.createBuffer();
-    if (!frameUbo || !paramsUbo) {
+    const clearTex = gl.createTexture();
+    if (!frameUbo || !paramsUbo || !clearTex) {
+      if (frameUbo) gl.deleteBuffer(frameUbo);
+      if (paramsUbo) gl.deleteBuffer(paramsUbo);
+      if (clearTex) gl.deleteTexture(clearTex);
       throw new GpuRendererError('webgl2-init', 'Failed to allocate WebGL2 UBO buffers.');
     }
+    gl.bindTexture(gl.TEXTURE_2D, clearTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    gl.bindTexture(gl.TEXTURE_2D, null);
     this.frameUbo = frameUbo;
     this.paramsUbo = paramsUbo;
-    this.rebuildPasses(passes);
+    this.clearTexture = clearTex;
+    try {
+      this.rebuildPasses(passes);
+    } catch (err) {
+      this.dispose();
+      throw err;
+    }
   }
 
   /**
@@ -204,11 +223,21 @@ export class PortableGpuWebGL2Runner {
     return pair.textures[pair.readIndex] ?? pair.textures[0] ?? null;
   }
 
-  /** Marks all offscreen accumulation targets to clear on the next frame (used when live scene args change). */
+  /** Clears all offscreen accumulation & ping-pong targets (used when live scene args change). */
   clearOffscreen(): void {
+    const { gl } = this;
     for (const pair of this.fbos.values()) {
-      pair.clearedOnce = false;
+      for (let i = 0; i < pair.fbos.length; i++) {
+        const fbo = pair.fbos[i];
+        if (!fbo) continue;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.viewport(0, 0, pair.width, pair.height);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      pair.cleared = [false, false];
     }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   draw(width: number, height: number, input: PortableGpuDrawInput): void {
@@ -254,11 +283,11 @@ export class PortableGpuWebGL2Runner {
       const shouldClear =
         pass.spec.isFinalPresent ||
         (pass.spec.loadOp ?? 'clear') === 'clear' ||
-        (pair !== null && !pair.clearedOnce);
+        (pair !== null && !pair.cleared[writeIdx]);
       if (shouldClear) {
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
-        if (pair) pair.clearedOnce = true;
+        if (pair) pair.cleared[writeIdx] = true;
       }
 
       this.applyBlendMode(pass.spec.blend ?? 'none');
@@ -269,27 +298,29 @@ export class PortableGpuWebGL2Runner {
         gl.uniform1ui(pass.firstInstanceLoc, 0);
       }
 
-      // Bind offscreen/feedback & static/chained textures on deterministic slots 0..N.
-      let unit = 0;
-      if (pass.spec.isFinalPresent && lastOffscreenTex) {
-        gl.activeTexture(gl.TEXTURE0 + unit);
-        gl.bindTexture(gl.TEXTURE_2D, lastOffscreenTex);
-        unit += 1;
-      } else if (pair && pass.spec.feedback) {
-        gl.activeTexture(gl.TEXTURE0 + unit);
-        gl.bindTexture(gl.TEXTURE_2D, pair.textures[pair.readIndex] ?? pair.textures[0]);
-        unit += 1;
-      }
-      for (const tex of this.staticTextures.values()) {
+      // Bind offscreen/feedback & static/chained textures on deterministic slots 0..N
+      // and explicitly bind each active sampler uniform to its matching texture unit!
+      const bindSlot = (unit: number, tex: WebGLTexture) => {
         gl.activeTexture(gl.TEXTURE0 + unit);
         gl.bindTexture(gl.TEXTURE_2D, tex);
-        unit += 1;
+        const loc = pass.samplerLocations[unit];
+        if (loc) gl.uniform1i(loc, unit);
+      };
+      let unit = 0;
+      if (pass.spec.isFinalPresent && lastOffscreenTex) {
+        bindSlot(unit++, lastOffscreenTex);
+      } else if (pair && pass.spec.feedback) {
+        const readTex = pair.cleared[pair.readIndex]
+          ? (pair.textures[pair.readIndex] ?? this.clearTexture)
+          : this.clearTexture;
+        bindSlot(unit++, readTex);
+      }
+      for (const tex of this.staticTextures.values()) {
+        bindSlot(unit++, tex);
       }
       if (input.externalTextures) {
         for (const tex of Object.values(input.externalTextures)) {
-          gl.activeTexture(gl.TEXTURE0 + unit);
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-          unit += 1;
+          bindSlot(unit++, tex);
         }
       }
 
@@ -340,6 +371,7 @@ export class PortableGpuWebGL2Runner {
     this.disposeFbos();
     for (const tex of this.staticTextures.values()) gl.deleteTexture(tex);
     this.staticTextures.clear();
+    gl.deleteTexture(this.clearTexture);
     gl.deleteBuffer(this.frameUbo);
     gl.deleteBuffer(this.paramsUbo);
   }
@@ -391,7 +423,11 @@ export class PortableGpuWebGL2Runner {
     const makePair = () => {
       const tex = gl.createTexture();
       const fbo = gl.createFramebuffer();
-      if (!tex || !fbo) throw new GpuRendererError('webgl2-init', `Failed to create rgba16float target for ${passId}.`);
+      if (!tex || !fbo) {
+        if (tex) gl.deleteTexture(tex);
+        if (fbo) gl.deleteFramebuffer(fbo);
+        throw new GpuRendererError('webgl2-init', `Failed to create rgba16float target for ${passId}.`);
+      }
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -402,24 +438,38 @@ export class PortableGpuWebGL2Runner {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
       if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.deleteFramebuffer(fbo);
+        gl.deleteTexture(tex);
         throw new GpuRendererError(
           'float-rt-unavailable',
           `rgba16float framebuffer incomplete for pass "${passId}" (status=0x${status.toString(16)}).`,
         );
       }
+      gl.viewport(0, 0, width, height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
       return { tex, fbo };
     };
     const first = makePair();
-    const second = pingPong ? makePair() : null;
+    let second: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null = null;
+    try {
+      second = pingPong ? makePair() : null;
+    } catch (err) {
+      gl.deleteFramebuffer(first.fbo);
+      gl.deleteTexture(first.tex);
+      throw err;
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindTexture(gl.TEXTURE_2D, null);
     const created: PassFboPair = {
       textures: second ? [first.tex, second.tex] : [first.tex],
       fbos: second ? [first.fbo, second.fbo] : [first.fbo],
+      cleared: [false, false],
       width,
       height,
       readIndex: 0,
-      clearedOnce: false,
     };
     this.fbos.set(passId, created);
     return created;
@@ -427,97 +477,138 @@ export class PortableGpuWebGL2Runner {
 
   private compilePassState(spec: PortableGpuPassSpec): PassProgramState {
     const { gl } = this;
-    const vs = this.compileShader(gl.VERTEX_SHADER, spec.glslEs300Vs, `${spec.id}:vs`);
-    const fs = this.compileShader(gl.FRAGMENT_SHADER, spec.glslEs300Fs, `${spec.id}:fs`);
-    const program = gl.createProgram();
-    if (!program) throw new GpuRendererError('shader-compile', `Failed to create GL program for ${spec.id}`);
-    gl.attachShader(program, vs);
-    gl.attachShader(program, fs);
-    gl.linkProgram(program);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      const log = gl.getProgramInfoLog(program) ?? 'unknown link error';
-      gl.deleteProgram(program);
-      throw new GpuRendererError('shader-link', `Link failed for pass "${spec.id}": ${log}`);
-    }
-
-    // Bind BOTH per-stage Naga UBO blocks (`*_block_0Vertex` AND `*_block_0Fragment`) to their
-    // matching uniform buffer binding slots!
-    const allUboNames = [...spec.glslVertexUboBlocks, ...spec.glslFragmentUboBlocks];
-    for (const blockName of allUboNames) {
-      const idx = gl.getUniformBlockIndex(program, blockName);
-      if (idx !== gl.INVALID_INDEX) {
-        const slot = /params/i.test(blockName) || /_1(Vertex|Fragment)?$/.test(blockName) ? 1 : 0;
-        gl.uniformBlockBinding(program, idx, slot);
-      }
-    }
-
-    const vao = gl.createVertexArray();
-    if (!vao) throw new GpuRendererError('webgl2-init', `Failed to create VAO for ${spec.id}`);
-    gl.bindVertexArray(vao);
-
+    let vs: WebGLShader | null = null;
+    let fs: WebGLShader | null = null;
+    let program: WebGLProgram | null = null;
+    let vao: WebGLVertexArrayObject | null = null;
     let instanceBuffer: WebGLBuffer | null = null;
-    if (spec.instanceAttributes && spec.instanceAttributes.length > 0 && spec.instanceStrideBytes) {
-      instanceBuffer = gl.createBuffer();
-      if (!instanceBuffer) throw new GpuRendererError('webgl2-init', `Failed to allocate instance VBO for ${spec.id}`);
-      gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-      const stride = spec.instanceStrideBytes;
-      for (const attr of spec.instanceAttributes) {
-        gl.enableVertexAttribArray(attr.location);
-        switch (attr.format) {
-          case 'f32':
-            gl.vertexAttribPointer(attr.location, 1, gl.FLOAT, false, stride, attr.offsetBytes);
-            break;
-          case 'f32x2':
-            gl.vertexAttribPointer(attr.location, 2, gl.FLOAT, false, stride, attr.offsetBytes);
-            break;
-          case 'f32x3':
-            gl.vertexAttribPointer(attr.location, 3, gl.FLOAT, false, stride, attr.offsetBytes);
-            break;
-          case 'f32x4':
-            gl.vertexAttribPointer(attr.location, 4, gl.FLOAT, false, stride, attr.offsetBytes);
-            break;
-          case 'unorm8x4':
-            gl.vertexAttribPointer(attr.location, 4, gl.UNSIGNED_BYTE, true, stride, attr.offsetBytes);
-            break;
-          case 'u32':
-            gl.vertexAttribIPointer(attr.location, 1, gl.UNSIGNED_INT, stride, attr.offsetBytes);
-            break;
-        }
-        gl.vertexAttribDivisor(attr.location, 1);
-      }
-    }
-
     let triVertexBuffer: WebGLBuffer | null = null;
     let triIndexBuffer: WebGLBuffer | null = null;
-    if (spec.drawMode === 'indexed-triangles') {
-      triVertexBuffer = gl.createBuffer();
-      triIndexBuffer = gl.createBuffer();
-      if (triVertexBuffer) {
+    try {
+      vs = this.compileShader(gl.VERTEX_SHADER, spec.glslEs300Vs, `${spec.id}:vs`);
+      fs = this.compileShader(gl.FRAGMENT_SHADER, spec.glslEs300Fs, `${spec.id}:fs`);
+      program = gl.createProgram();
+      if (!program) throw new GpuRendererError('shader-compile', `Failed to create GL program for ${spec.id}`);
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      gl.deleteShader(vs);
+      vs = null;
+      gl.deleteShader(fs);
+      fs = null;
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(program) ?? 'unknown link error';
+        throw new GpuRendererError('shader-link', `Link failed for pass "${spec.id}": ${log}`);
+      }
+
+      // Bind BOTH per-stage Naga UBO blocks (`*_block_0Vertex` AND `*_block_0Fragment`) to their
+      // matching uniform buffer binding slots!
+      const allUboNames = [...spec.glslVertexUboBlocks, ...spec.glslFragmentUboBlocks];
+      for (const blockName of allUboNames) {
+        const idx = gl.getUniformBlockIndex(program, blockName);
+        if (idx !== gl.INVALID_INDEX) {
+          const slot = /params/i.test(blockName) || /_1(Vertex|Fragment)?$/.test(blockName) ? 1 : 0;
+          gl.uniformBlockBinding(program, idx, slot);
+        }
+      }
+
+      // Reflect all active sampler uniforms in deterministic binding order so multi-texture
+      // passes explicitly bind `gl.uniform1i(loc, unit)` instead of all sampling TEXTURE0.
+      const reflectedSamplers: Array<{ key: number; name: string; loc: WebGLUniformLocation }> = [];
+      const activeCount = (gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) as number | null) ?? 0;
+      for (let i = 0; i < activeCount; i++) {
+        const info = gl.getActiveUniform(program, i);
+        if (!info) continue;
+        if (
+          info.type === gl.SAMPLER_2D ||
+          info.type === gl.INT_SAMPLER_2D ||
+          info.type === gl.UNSIGNED_INT_SAMPLER_2D
+        ) {
+          const loc = gl.getUniformLocation(program, info.name);
+          if (!loc) continue;
+          const m = /_group_(\d+)_binding_(\d+)/.exec(info.name);
+          const key = m ? Number(m[1]) * 1000 + Number(m[2]) : Number.MAX_SAFE_INTEGER;
+          reflectedSamplers.push({ key, name: info.name, loc });
+        }
+      }
+      reflectedSamplers.sort((a, b) => a.key - b.key || a.name.localeCompare(b.name));
+      const samplerLocations = reflectedSamplers.map((s) => s.loc);
+
+      vao = gl.createVertexArray();
+      if (!vao) throw new GpuRendererError('webgl2-init', `Failed to create VAO for ${spec.id}`);
+      gl.bindVertexArray(vao);
+
+      if (spec.instanceAttributes && spec.instanceAttributes.length > 0 && spec.instanceStrideBytes) {
+        instanceBuffer = gl.createBuffer();
+        if (!instanceBuffer) throw new GpuRendererError('webgl2-init', `Failed to allocate instance VBO for ${spec.id}`);
+        gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
+        const stride = spec.instanceStrideBytes;
+        for (const attr of spec.instanceAttributes) {
+          gl.enableVertexAttribArray(attr.location);
+          switch (attr.format) {
+            case 'f32':
+              gl.vertexAttribPointer(attr.location, 1, gl.FLOAT, false, stride, attr.offsetBytes);
+              break;
+            case 'f32x2':
+              gl.vertexAttribPointer(attr.location, 2, gl.FLOAT, false, stride, attr.offsetBytes);
+              break;
+            case 'f32x3':
+              gl.vertexAttribPointer(attr.location, 3, gl.FLOAT, false, stride, attr.offsetBytes);
+              break;
+            case 'f32x4':
+              gl.vertexAttribPointer(attr.location, 4, gl.FLOAT, false, stride, attr.offsetBytes);
+              break;
+            case 'unorm8x4':
+              gl.vertexAttribPointer(attr.location, 4, gl.UNSIGNED_BYTE, true, stride, attr.offsetBytes);
+              break;
+            case 'u32':
+              gl.vertexAttribIPointer(attr.location, 1, gl.UNSIGNED_INT, stride, attr.offsetBytes);
+              break;
+          }
+          gl.vertexAttribDivisor(attr.location, 1);
+        }
+      }
+
+      if (spec.drawMode === 'indexed-triangles') {
+        triVertexBuffer = gl.createBuffer();
+        triIndexBuffer = gl.createBuffer();
+        if (!triVertexBuffer || !triIndexBuffer) {
+          throw new GpuRendererError('webgl2-init', `Failed to allocate triangle buffers for ${spec.id}`);
+        }
         gl.bindBuffer(gl.ARRAY_BUFFER, triVertexBuffer);
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
         gl.enableVertexAttribArray(1);
         gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
       }
+
+      gl.bindVertexArray(null);
+      const firstInstanceLoc = spec.glslUsesFirstInstanceUniform
+        ? gl.getUniformLocation(program, 'naga_vs_first_instance')
+        : null;
+
+      return {
+        spec,
+        program,
+        vao,
+        instanceBuffer,
+        triVertexBuffer,
+        triIndexBuffer,
+        firstInstanceLoc,
+        uboBlockNames: allUboNames,
+        samplerLocations,
+      };
+    } catch (err) {
+      gl.bindVertexArray(null);
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      if (triIndexBuffer) gl.deleteBuffer(triIndexBuffer);
+      if (triVertexBuffer) gl.deleteBuffer(triVertexBuffer);
+      if (instanceBuffer) gl.deleteBuffer(instanceBuffer);
+      if (vao) gl.deleteVertexArray(vao);
+      if (program) gl.deleteProgram(program);
+      throw err;
     }
-
-    gl.bindVertexArray(null);
-    const firstInstanceLoc = spec.glslUsesFirstInstanceUniform
-      ? gl.getUniformLocation(program, 'naga_vs_first_instance')
-      : null;
-
-    return {
-      spec,
-      program,
-      vao,
-      instanceBuffer,
-      triVertexBuffer,
-      triIndexBuffer,
-      firstInstanceLoc,
-      uboBlockNames: allUboNames,
-    };
   }
 
   private compileShader(type: number, source: string, label: string): WebGLShader {

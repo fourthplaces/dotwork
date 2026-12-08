@@ -288,6 +288,93 @@ struct DotworkPortableGpuTests {
                     )
                 )
             }
+
+            // 4. Attribute offsetBytes + format.byteSize > strideBytes throws instead of OOB Metal fetch
+            let strideOverflowPass = DotworkPortablePassDescriptor(
+                id: "stride-overflow",
+                metalMsl: WATERCOLOR_WASH_MSL,
+                blend: .none,
+                loadOp: .clear,
+                isFinalPresent: false,
+                feedback: false,
+                scale: 1.0,
+                instanceStrideBytes: 20,
+                instanceAttributes: [
+                    DotworkInstanceAttributeDescriptor(location: 0, format: .f32x4, offsetBytes: 8),
+                ]
+            )
+            #expect(throws: DotworkError.self) {
+                _ = try DotworkPortableGpuRenderer(passes: [strideOverflowPass])
+            }
+        }
+    }
+
+    @Test("T43: Manifest decoding handles standard interface without entities and honors feedbackFormat")
+    func portableGpuManifestDecodingResilientToStandardInterface() throws {
+        let json: [String: Any] = [
+            "format": "dotwork.bundle",
+            "version": 1,
+            "runtimeClass": "portable-gpu",
+            "id": "custom/test-fb",
+            "title": "Test Feedback",
+            "interface": [
+                "params": [["id": "speed", "type": "number", "default": 1.0]],
+            ],
+            "portableGpu": [
+                "maxInstances": 128,
+                "strideBytes": 20,
+                "passes": [
+                    [
+                        "id": "wash",
+                        "metalMsl": WATERCOLOR_WASH_MSL,
+                        "blend": "premultiplied-alpha",
+                        "loadOp": "load",
+                        "isFinalPresent": false,
+                        "feedbackFormat": "rgba16float",
+                    ],
+                    [
+                        "id": "present",
+                        "metalMsl": PRESENT_SRGB_MSL,
+                        "blend": "none",
+                        "loadOp": "clear",
+                        "isFinalPresent": true,
+                    ],
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let bundle = try DotworkBundle(data: data)
+        #expect(bundle.kind == .portableGpu)
+        #expect(bundle.portableGpuSpec?.passes.count == 2)
+        #expect(bundle.portableGpuSpec?.passes[0].feedback == true)
+        #expect(bundle.portableGpuSpec?.passes[1].feedback == false)
+    }
+
+    @Test("T43: STORED ZIP entry with mismatched compressed and uncompressed sizes is rejected")
+    func storedZipMismatchedSizesRejected() throws {
+        // Minimal single-entry STORED ZIP ("a.txt") whose central directory lies about uncompSize (99 != 2).
+        let name = Array("a.txt".utf8)
+        let payload: [UInt8] = [0x41, 0x42]
+        var bytes: [UInt8] = []
+        func u16(_ v: UInt16) { bytes += [UInt8(v & 0xff), UInt8((v >> 8) & 0xff)] }
+        func u32(_ v: UInt32) {
+            bytes += [UInt8(v & 0xff), UInt8((v >> 8) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 24) & 0xff)]
+        }
+        // Local file header
+        bytes += [0x50, 0x4b, 0x03, 0x04]; u16(20); u16(0); u16(0); u16(0); u16(0); u32(0)
+        u32(UInt32(payload.count)); u32(UInt32(payload.count)); u16(UInt16(name.count)); u16(0)
+        bytes += name; bytes += payload
+        let cdOffset = UInt32(bytes.count)
+        // Central directory header with mismatched uncompSize = 99
+        bytes += [0x50, 0x4b, 0x01, 0x02]; u16(20); u16(20); u16(0); u16(0); u16(0); u16(0); u32(0)
+        u32(UInt32(payload.count)); u32(99); u16(UInt16(name.count)); u16(0); u16(0); u16(0); u16(0); u32(0); u32(0)
+        bytes += name
+        let cdSize = UInt32(bytes.count) - cdOffset
+        // End of central directory
+        bytes += [0x50, 0x4b, 0x05, 0x06]; u16(0); u16(0); u16(1); u16(1); u32(cdSize); u32(cdOffset); u16(0)
+
+        #expect(throws: DotworkError.self) {
+            _ = try DotworkBundle(data: Data(bytes))
         }
     }
 }

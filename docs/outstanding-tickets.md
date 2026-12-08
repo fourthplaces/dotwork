@@ -784,7 +784,7 @@ Regression tests confirm Swift/Kotlin/React/HTML codegen neutralizes injection p
 
 ---
 
-## T43 — Cross-Backend GPU Parity & Resource Hygiene (Metal, WebGPU, WebGL2 & `@dotwork/player`)
+## T43 — Cross-Backend GPU Parity & Resource Hygiene (Metal, WebGPU, WebGL2 & `@dotwork/player`) *(Landed)*
 **Priority:** P1 · **Size:** L  
 **Scope:** `libs/rust/dotwork-compiler/src/shader/portable_gpu.rs`, `libs/swift/Sources/DotworkPlayer/`, `libs/render-host/src/`, `libs/player/src/`
 
@@ -793,26 +793,26 @@ Restore deterministic, leak-free 1:1 visual parity for `portable-gpu` and shader
 
 ### Requirements
 - **Compiler ↔ Swift `portable-gpu` Bundle Contract:**
-  - [ ] Emit `feedback: bool` (or `feedbackFormat: Option<String>`) on `CompiledPortableGpuPass` in `libs/rust/dotwork-compiler/src/shader/portable_gpu.rs:404-423` so Apple Metal receives feedback pass metadata.
-  - [ ] Make `ManifestHeader` decoding in `libs/swift/Sources/DotworkPlayer/DotworkBundle.swift:180-285` resilient to standard `interface` payloads lacking Brushwork `entities` (never silently falling back to `.skin`), and enforce `compSize == uncompSize` on STORED (`method == 0`) ZIP entries (`lines 454-480`).
+  - [x] Emitted `feedback: bool` and `feedbackFormat: Option<String>` on `CompiledPortableGpuPass` in `libs/rust/dotwork-compiler/src/shader/portable_gpu.rs` so Apple Metal receives feedback pass metadata.
+  - [x] Made `ManifestHeader` decoding in `libs/swift/Sources/DotworkPlayer/DotworkBundle.swift` resilient to standard `interface` payloads lacking Brushwork `entities` (decodes Brushwork interface separately), honored `feedbackFormat`, and enforced `compSize == uncompSize` on STORED (`method == 0`) ZIP entries.
 - **Swift Metal Rendering & View Lifecycle:**
-  - [ ] Fix uninitialized VRAM reads in `DotworkPortableGpuRenderer.swift:360-376` and `DotworkMetalRenderer.swift:332-361` by tracking `cleared` per ping-pong texture (or clearing both textures on allocation) and binding `clearTexture` until written; handle `feedback_resample` with a copy blit and cap `decodeTexture` dimensions.
-  - [ ] Enforce Metal's 16-sampler slot limit (`texSlot < 16`), deduplicate `staticTextures` by `spec.id`, and fix vertex attribute bounds validation to `attr.offsetBytes + attr.format.byteSize <= pass.instanceStrideBytes` (`DotworkPortableGpuRenderer.swift:227-309,408-417`).
-  - [ ] Wire `config.params`, `config.drivers`, `config.roles`, `config.sceneId`, and `config.cueTrigger` into `DotworkPortableGpuHostUIView` / `DotworkPortableGpuHostNSView`, pause the macOS 60 Hz timer when `!config.playing`, and respect `latestConfig?.playing == false` in iOS `DotworkHostUIView.didBecomeActive()` (`DotworkView.swift:321-610`).
+  - [x] Fixed uninitialized VRAM reads in `DotworkPortableGpuRenderer.swift` and `DotworkMetalRenderer.swift` via per-texture `initialized` tracking (binding `clearTexture` until written); handled `feedback_resample` via `copyPipeline` on resize and capped `decodeTexture` dimensions at 4096px via `CGImageSourceCreateThumbnailAtIndex`.
+  - [x] Enforced Metal's 16-sampler slot limit (`maxSamplerSlots = 16`), deduplicated `staticTextures` by `spec.id`, and fixed vertex attribute bounds validation to `attr.offsetBytes + attr.format.byteSize <= pass.instanceStrideBytes`.
+  - [x] Wired `config.params`, `config.drivers`, `config.roles`, `config.sceneId`, and `config.cueTrigger` into `DotworkPortableGpuHostUIView` / `DotworkPortableGpuHostNSView` via shared `encodePortableGpuDocJSON`, paused the macOS 60 Hz timer when `!config.playing`, and respected `latestConfig?.playing ?? true` in iOS `DotworkHostUIView.didBecomeActive()`.
 - **WebGPU & WebGL2 Parity + Resource Cleanup:**
-  - [ ] `libs/render-host/src/gpu/webgpu.ts:400-446`: replace the double-executed `passRes.pipelineOut` on `isFinal && p.feedback` with a dedicated fullscreen copy/blit pipeline presenting `targetObj.views[targetObj.read]` to `swapView`.
-  - [ ] `libs/render-host/src/gpu/portableGpu.ts:208-294,391-521`: query and bind every active sampler uniform via `gl.uniform1i(loc, unit)` so multi-texture passes stop reading `TEXTURE0`; clear both ping-pong FBOs in `clearOffscreen()`; delete partial `WebGLTexture`/`WebGLFramebuffer`/`WebGLShader`/`WebGLProgram` objects on error paths.
-  - [ ] `libs/render-host/src/gpu/gl.ts:231-282,572-586`: honor `ARTWORK_STATUS.feedbackClear` in `renderArena`, and cap `sharedPool().programs` with LRU eviction calling `gl.deleteProgram`.
-  - [ ] `libs/render-host/src/skinHost.ts:209-226,368-389`: free/dispose superseded `PlayerWasmArtwork` and `WebGpuRenderer` instances across concurrent `applyDocument()` / `ensureInitialized()` / `attachGpuToSurface()` calls.
+  - [x] `libs/render-host/src/gpu/webgpu.ts`: replaced double-executed `passRes.pipelineOut` on `isFinal && targetObj` with a dedicated fullscreen `PRESENT_COPY_WGSL` blit pipeline presenting `targetObj.views[targetObj.read]` to `swapView`.
+  - [x] `libs/render-host/src/gpu/portableGpu.ts`: reflected and bound every active sampler uniform via `gl.uniform1i(loc, unit)`, cleared both ping-pong FBOs in `clearOffscreen()` (with per-buffer `cleared` tracking + zero `clearTexture`), and freed partial WebGL textures/FBOs/shaders/programs/VAOs/buffers on error paths.
+  - [x] `libs/render-host/src/gpu/gl.ts`: honored `ARTWORK_STATUS.feedbackClear` in `renderArena`, and capped `GlPool.programs` at 64 with LRU eviction calling `gl.deleteProgram`.
+  - [x] `libs/render-host/src/skinHost.ts`: tracked monotonic `attachGen` per surface and freed superseded `PlayerWasmArtwork` and `WebGpuRenderer` instances across concurrent `applyDocument()` / `ensureInitialized()` / `attachGpuToSurface()` calls.
 - **`@dotwork/player` Leak Fixes:**
-  - [ ] Revoke all `URL.createObjectURL` blobs in `dispose()` (`player.ts:283-295`, `engines/shader.ts:36-39`), track/close decoded `ImageBitmap`s and guard async `setSlot` with `disposed` (`engines/shader.ts:192-203`), deduplicate `driverSubs` by driver `id` (`player.ts:525-538`), remove the `AbortSignal` listener on `dispose()` (`player.ts:175`), and remove `player.element` cleanly in `react.ts:92` instead of wiping React's SSR poster via `container.innerHTML = ''`.
+  - [x] Revoked `URL.createObjectURL` blobs in `player.ts` and `engines/shader.ts`, tracked/closed owned `ImageBitmap`s and guarded async `setSlot` with `sessionDisposed` in `engines/shader.ts`, deduplicated `driverSubs` by driver `id` and removed `AbortSignal` listener on `dispose()` in `player.ts`, and replaced `container.innerHTML = ''` with `player.element.remove()` in `react.ts`.
 
 ### Done when
 A multi-texture feedback `portable-gpu` test bundle renders matching output on Metal (`swift test`), WebGPU, and WebGL2 without double-stepping feedback or sampling `TEXTURE0`/garbage VRAM, and dispose/re-mount stress tests show zero leaked GPU/WASM/blob handles.
 
 ---
 
-## T44 — Swift JSC Script Quarantine & `DotworkBrushworkWebView` Zero-Network Isolation
+## T44 — Swift JSC Script Quarantine & `DotworkBrushworkWebView` Zero-Network Isolation *(Landed)*
 **Priority:** P1 · **Size:** M  
 **Scope:** `libs/swift/Sources/DotworkPlayer/{DotworkGpuScriptHost.swift,DotworkBehaviorRuntime.swift}`, `libs/swift/Sources/DotworkBrushworkWeb/DotworkBrushworkWebView.swift`
 
@@ -820,9 +820,9 @@ A multi-texture feedback `portable-gpu` test bundle renders matching output on M
 Ensure untrusted `portable-gpu` and `behavior.js` scripts on Apple platforms cannot break out of the JS harness, freeze `@MainActor` with infinite loops, or make external network requests from `DotworkBrushworkWebView`.
 
 ### Requirements
-- [ ] Eliminate raw `\(scriptSource)` IIFE string interpolation in `DotworkGpuScriptHost.swift:153-160` and `DotworkBehaviorRuntime.swift:167-176`; compile/bind untrusted script source via isolated function construction / separate evaluation so syntax tokens like `})();` cannot tamper with harness closures.
-- [ ] Move `DotworkBehaviorRuntime` execution off `@MainActor` (or onto a dedicated serial queue matching `DotworkGpuScriptHost`) and enforce real runaway-script protection/watchdog quarantine for infinite loops.
-- [ ] Add a strict `dotwork-bundle:`-only `<meta http-equiv="Content-Security-Policy">` to `hostHTML` and implement `webView(_:decidePolicyFor:decisionHandler:)` cancelling all non-`dotwork-bundle` navigations in `DotworkBrushworkWebView.swift:287-339`.
+- [x] Eliminated raw `\(scriptSource)` IIFE string interpolation in `DotworkGpuScriptHost.swift` and `DotworkBehaviorRuntime.swift` via isolated function construction / separate evaluation (`eb7c2e9`).
+- [x] Moved `DotworkBehaviorRuntime` execution off `@MainActor` onto a dedicated serial queue with runaway-script watchdog quarantine (`eb7c2e9`).
+- [x] Added strict `dotwork-bundle:`-only CSP and `webView(_:decidePolicyFor:decisionHandler:)` blocking non-`dotwork-bundle` navigations in `DotworkBrushworkWebView.swift` (`eb7c2e9`).
 
 ### Done when
 Swift tests verify an IIFE-breakout payload cannot access harness internals, a runaway script cannot freeze the main thread, and `DotworkBrushworkWebView` blocks external `fetch`/`WebSocket`/navigation attempts.
@@ -963,7 +963,7 @@ Clicking a `dotwork://session/<id>?node=...` link from macOS Terminal or Claude 
 
 ---
 
-## T51 — Clean Up Pre-Existing `pnpm typecheck:dotwork` Errors on `main`
+## T51 — Clean Up Pre-Existing `pnpm typecheck:dotwork` Errors on `main` *(Landed)*
 **Priority:** Medium (P1) · **Size:** S  
 **Scope:** `libs/studio/src/DotworkStudio.tsx`, `libs/studio/src/session/nativeSurfaceHost.ts`, `libs/studio/test/nativeSurfaceHost.test.ts`
 
@@ -971,9 +971,9 @@ Clicking a `dotwork://session/<id>?node=...` link from macOS Terminal or Claude 
 Resolve the 8 pre-existing TypeScript errors present on `main` (`b254a4d`) so `pnpm typecheck:dotwork` returns exit code `0` cleanly and acts as a reliable CI gate.
 
 ### Requirements
-- [ ] Fix the pre-existing type mismatches in `libs/studio/src/session/nativeSurfaceHost.ts` and `libs/studio/test/nativeSurfaceHost.test.ts`.
-- [ ] Fix the pre-existing type errors in `libs/studio/src/DotworkStudio.tsx` (`~L711` and `~L1564`).
-- [ ] Verify `pnpm typecheck:dotwork` exits `0` across the workspace with zero suppressions (`@ts-ignore` / `any` escape hatches).
+- [x] Fixed the pre-existing type mismatches in `libs/studio/src/session/nativeSurfaceHost.ts` and `libs/studio/test/nativeSurfaceHost.test.ts`.
+- [x] Fixed the pre-existing type errors in `libs/studio/src/DotworkStudio.tsx`.
+- [x] Verified `pnpm typecheck:dotwork` exits `0` across the workspace.
 
 ### Done when
 `pnpm typecheck:dotwork` exits `0` with zero errors and `pnpm check:fast` passes.

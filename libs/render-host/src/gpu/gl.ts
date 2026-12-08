@@ -172,6 +172,8 @@ interface Program {
   textures: Map<number, WebGLUniformLocation>;
 }
 
+const MAX_CACHED_PROGRAMS = 64;
+
 class GlPool {
   readonly canvas: HTMLCanvasElement | OffscreenCanvas;
   readonly gl: WebGL2RenderingContext;
@@ -230,7 +232,12 @@ class GlPool {
 
   program(source: string): Program {
     const cached = this.programs.get(source);
-    if (cached) return cached;
+    if (cached) {
+      // LRU refresh: move recently used program to the end of Map iteration order.
+      this.programs.delete(source);
+      this.programs.set(source, cached);
+      return cached;
+    }
     const gl = this.gl;
     const compile = (type: number, text: string) => {
       const shader = gl.createShader(type)!;
@@ -277,6 +284,14 @@ class GlPool {
       if (loc) textures.set(k, loc);
     }
     const entry = { program, frame, params, textures };
+    if (this.programs.size >= MAX_CACHED_PROGRAMS) {
+      const oldestKey = this.programs.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldest = this.programs.get(oldestKey);
+        this.programs.delete(oldestKey);
+        if (oldest) gl.deleteProgram(oldest.program);
+      }
+    }
     this.programs.set(source, entry);
     return entry;
   }
@@ -572,6 +587,8 @@ export class GraphRenderer {
       const statusBase = idx * ARTWORK_STATUS.stride;
       const w = status[statusBase] || Math.max(1, Math.round(W * node.scale));
       const h = status[statusBase + 1] || Math.max(1, Math.round(H * node.scale));
+      const flags = status[statusBase + 2] ?? 0;
+      const feedbackClear = (flags & ARTWORK_STATUS.feedbackClear) !== 0;
       const target = isOut && !node.feedback ? null : this.target(p, node, w, h, isOut);
       gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fbo[1 - target.read] : null);
       gl.viewport(0, target ? 0 : poolH - h, w, h);
@@ -580,7 +597,7 @@ export class GraphRenderer {
       for (const [unit, loc] of prog.textures) {
         const source = node.inputs.find((i) => i.unit === unit)?.source ?? { blank: 'clear' as const };
         gl.activeTexture(gl.TEXTURE0 + unit);
-        gl.bindTexture(gl.TEXTURE_2D, this.textureFor(p, source, node.id));
+        gl.bindTexture(gl.TEXTURE_2D, this.textureFor(p, source, node.id, feedbackClear));
         gl.uniform1i(loc, unit);
       }
 
@@ -654,12 +671,13 @@ export class GraphRenderer {
     return t;
   }
 
-  private textureFor(p: GlPool, source: PassSource, self: string): WebGLTexture {
+  private textureFor(p: GlPool, source: PassSource, self: string, feedbackClear = false): WebGLTexture {
     if ('node' in source) {
       const t = this.targets.get(source.node);
       return t ? t.tex[t.read] : p.clear;
     }
     if ('feedback' in source) {
+      if (feedbackClear) return p.clear;
       const t = this.targets.get(self);
       return t ? t.tex[t.read] : p.clear;
     }

@@ -34,9 +34,14 @@ async function decodeImage(bytes: Uint8Array, mime: string): Promise<LiveMedia> 
   const blob = new Blob([copy.buffer], { type: mime });
   if (typeof createImageBitmap === 'function') return createImageBitmap(blob);
   const img = new Image();
-  img.src = URL.createObjectURL(blob);
-  await img.decode();
-  return img;
+  const objUrl = URL.createObjectURL(blob);
+  try {
+    img.src = objUrl;
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
 }
 
 function patchModulesMap(
@@ -174,11 +179,21 @@ export const createShaderEngine: CreateEngine = async (ctx: EngineContext) => {
       let lastH = -1;
       let lastDpr = -1;
       let eventsPending = true;
+      let sessionDisposed = false;
+      const ownedSlotBitmaps = new Map<string, ImageBitmap>();
+      const closeOwnedSlotBitmap = (slotId: string) => {
+        const prev = ownedSlotBitmaps.get(slotId);
+        if (prev) {
+          prev.close();
+          ownedSlotBitmaps.delete(slotId);
+        }
+      };
 
       const session: EngineSession = {
         element: canvas,
         backend,
         apply(control: Control) {
+          if (sessionDisposed) return;
           eventsPending = true;
           try {
             switch (control.kind) {
@@ -196,12 +211,27 @@ export const createShaderEngine: CreateEngine = async (ctx: EngineContext) => {
                     .load(v.hash, ctx.signal)
                     .then((bytes) => decodeImage(bytes, ctx.loaded.assets[v.hash]!.mimeType))
                     .then(
-                      (img) => session.setMedia!(control.id, img),
-                      (error) => ctx.emit({ type: 'error', error }),
+                      (img) => {
+                        if (sessionDisposed) {
+                          if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) img.close();
+                          return;
+                        }
+                        closeOwnedSlotBitmap(control.id);
+                        if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) {
+                          ownedSlotBitmaps.set(control.id, img);
+                        }
+                        session.setMedia!(control.id, img);
+                      },
+                      (error) => {
+                        if (!sessionDisposed) ctx.emit({ type: 'error', error });
+                      },
                     );
                   break;
                 }
-                if (v.kind === 'clear') session.setMedia!(control.id, null);
+                if (v.kind === 'clear') {
+                  closeOwnedSlotBitmap(control.id);
+                  session.setMedia!(control.id, null);
+                }
                 artwork.setSlotJson(control.id, JSON.stringify(v));
                 break;
               }
@@ -285,6 +315,10 @@ export const createShaderEngine: CreateEngine = async (ctx: EngineContext) => {
           );
         },
         dispose() {
+          if (sessionDisposed) return;
+          sessionDisposed = true;
+          for (const bmp of ownedSlotBitmaps.values()) bmp.close();
+          ownedSlotBitmaps.clear();
           wgpu?.dispose();
           glRenderer?.dispose();
           artwork.free();
