@@ -1,17 +1,16 @@
-//! Encapsulated in-process session server (HTTP/SSE/WS/MCP + `tonic` gRPC) for Rust embedders.
+//! Encapsulated in-process session server (single-port HTTP/WS/SSE/MCP) for Rust embedders.
 //!
 //! Designed for desktop shells (Tauri, native macOS/Windows hosts), CLI tools, and tests that want
-//! a full loopback `dotwork-server` without wiring Tokio runtimes, Axum routers, or Tonic
-//! transport boilerplate themselves.
+//! a full loopback `dotwork-server` without wiring Tokio runtimes or Axum transport boilerplate.
 //!
 //! ```no_run
 //! use dotwork_server::EmbeddedSessionServer;
 //!
 //! let server = EmbeddedSessionServer::from_env().expect("embedded server");
 //! println!("HTTP: {}", server.http_base());
-//! println!("gRPC: {}", server.grpc_addr());
+//! println!("WS:   {}", server.ws_url());
 //! println!("MCP:  {}", server.mcp_url());
-//! // Automatically shuts down both HTTP and gRPC listeners when dropped.
+//! // Automatically shuts down the listener when dropped.
 //! ```
 
 use std::net::SocketAddr;
@@ -24,11 +23,9 @@ use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
-use tokio_stream::wrappers::TcpListenerStream;
 
 use crate::designer::{DesignerCapabilities, LlmDesignerProvider};
 use crate::dotproj::ProjectSourceItem;
-use crate::grpc::GrpcSessionServer;
 use crate::ingest::{AttachmentInput, StyleSuggestionSet, SynthesizedOutput};
 use crate::media_export::{ExportArtifact, ExportRequest};
 use crate::server::StartError;
@@ -37,15 +34,13 @@ use crate::sessions::{OpenSessionInput, ServerCapabilities, SessionStore};
 use crate::vision::{AutoVisionProvider, VisionCapabilities};
 use crate::watch;
 
-/// A running in-process loopback session server exposing HTTP/SSE/WS/MCP and `tonic` gRPC.
+/// A running in-process loopback session server exposing single-port HTTP/WS/SSE/MCP.
 ///
 /// Stopping is automatic on [`Drop`], or explicit via [`EmbeddedSessionServer::stop`].
 pub struct EmbeddedSessionServer {
     store: Arc<SessionStore>,
     http_addr: SocketAddr,
-    grpc_addr: SocketAddr,
     stop_http: Option<oneshot::Sender<()>>,
-    stop_grpc: Option<oneshot::Sender<()>>,
     watcher: Option<watch::Watching>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     runtime: Option<Runtime>,
@@ -58,7 +53,7 @@ impl EmbeddedSessionServer {
         let store = SessionStore::new(
             LlmDesignerProvider::from_env(),
             AutoVisionProvider::from_env(),
-            true,
+            false,
         );
         let port = std::env::var("DOTWORK_SERVER_PORT")
             .ok()
@@ -69,61 +64,41 @@ impl EmbeddedSessionServer {
 
     /// Starts an embedded loopback server backed by an existing [`SessionStore`].
     ///
-    /// Binds ephemeral loopback ports (`127.0.0.1:0`) for both HTTP/WS/SSE/MCP and `tonic` gRPC.
+    /// Binds one ephemeral loopback port (`127.0.0.1:0`) for HTTP/WS/SSE/MCP.
     pub fn spawn_loopback(store: Arc<SessionStore>) -> Result<Self, StartError> {
         Self::spawn_loopback_on_port(store, 0)
     }
 
     /// Starts an embedded loopback server bound to `127.0.0.1:<http_port>` (use `0` for an
-    /// ephemeral port) and an ephemeral gRPC port. Returns [`StartError::InUse`] if `http_port`
-    /// is already taken.
+    /// ephemeral port). Returns [`StartError::InUse`] if `http_port` is already taken.
     pub fn spawn_loopback_on_port(store: Arc<SessionStore>, http_port: u16) -> Result<Self, StartError> {
         let runtime = Runtime::new().map_err(|e| StartError::Io(format!("tokio runtime: {e}")))?;
 
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], http_port));
-        let (http_listener, grpc_listener) = runtime.block_on(async {
-            let http = TcpListener::bind(bind_addr).await.map_err(|e| {
+        let http_listener = runtime.block_on(async {
+            TcpListener::bind(bind_addr).await.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AddrInUse {
                     StartError::InUse(bind_addr)
                 } else {
                     StartError::Io(format!("bind http: {e}"))
                 }
-            })?;
-            let grpc = TcpListener::bind("127.0.0.1:0")
-                .await
-                .map_err(|e| StartError::Io(format!("bind grpc: {e}")))?;
-            Ok::<_, StartError>((http, grpc))
+            })
         })?;
 
         let http_addr = http_listener
             .local_addr()
             .map_err(|e| StartError::Io(format!("http local_addr: {e}")))?;
-        let grpc_addr = grpc_listener
-            .local_addr()
-            .map_err(|e| StartError::Io(format!("grpc local_addr: {e}")))?;
 
         store.set_http_base(format!("http://{http_addr}"));
         store.set_server_mode("embedded");
 
         let (stop_http, http_shutdown) = oneshot::channel::<()>();
-        let (stop_grpc, grpc_shutdown) = oneshot::channel::<()>();
 
         let http_router = standalone_session_router(store.clone());
         let http_task = runtime.spawn(async move {
             let _ = axum::serve(http_listener, http_router)
                 .with_graceful_shutdown(async move {
                     let _ = http_shutdown.await;
-                })
-                .await;
-        });
-
-        let grpc_svc = GrpcSessionServer::new(store.clone()).into_service();
-        let grpc_incoming = TcpListenerStream::new(grpc_listener);
-        let grpc_task = runtime.spawn(async move {
-            let _ = tonic::transport::Server::builder()
-                .add_service(grpc_svc)
-                .serve_with_incoming_shutdown(grpc_incoming, async move {
-                    let _ = grpc_shutdown.await;
                 })
                 .await;
         });
@@ -138,11 +113,9 @@ impl EmbeddedSessionServer {
         Ok(Self {
             store,
             http_addr,
-            grpc_addr,
             stop_http: Some(stop_http),
-            stop_grpc: Some(stop_grpc),
             watcher,
-            tasks: vec![http_task, grpc_task],
+            tasks: vec![http_task],
             runtime: Some(runtime),
         })
     }
@@ -152,7 +125,7 @@ impl EmbeddedSessionServer {
         &self.store
     }
 
-    /// Bound loopback socket address for HTTP/SSE/WS/MCP.
+    /// Bound loopback socket address for HTTP/WS/SSE/MCP.
     pub fn http_addr(&self) -> SocketAddr {
         self.http_addr
     }
@@ -162,9 +135,9 @@ impl EmbeddedSessionServer {
         format!("http://{}", self.http_addr)
     }
 
-    /// Bound loopback socket address for `tonic` gRPC (`DotworkSessionService`).
-    pub fn grpc_addr(&self) -> SocketAddr {
-        self.grpc_addr
+    /// Unified WebSocket bridge URL (e.g. `ws://127.0.0.1:54321/ws`) for Studio & `pc-lsp`.
+    pub fn ws_url(&self) -> String {
+        format!("ws://{}/ws", self.http_addr)
     }
 
     /// Streamable HTTP MCP JSON-RPC endpoint URL.
@@ -177,18 +150,15 @@ impl EmbeddedSessionServer {
         format!("http://{}/api/dotwork/sessions/{session_id}", self.http_addr)
     }
 
-    /// Snapshot of server capabilities (LLM Designer, Vision/CoreML/Qwen, gRPC, MCP).
+    /// Snapshot of server capabilities (LLM Designer, Vision/CoreML/Qwen, MCP).
     pub fn capabilities(&self) -> ServerCapabilities {
         self.store.capabilities()
     }
 
-    /// Gracefully stops both HTTP and gRPC listeners and drains the background runtime.
+    /// Gracefully stops the HTTP/WS listener and drains the background runtime.
     pub fn stop(&mut self) {
         self.watcher.take();
         if let Some(tx) = self.stop_http.take() {
-            let _ = tx.send(());
-        }
-        if let Some(tx) = self.stop_grpc.take() {
             let _ = tx.send(());
         }
         if let Some(runtime) = self.runtime.as_ref() {
@@ -339,10 +309,16 @@ impl SessionBackend {
         }
     }
 
-    pub fn grpc_addr(&self) -> String {
+    pub fn ws_url(&self) -> String {
         match self {
-            Self::Embedded(srv) => srv.grpc_addr().to_string(),
-            Self::Remote { .. } => String::new(),
+            Self::Embedded(srv) => srv.ws_url(),
+            Self::Remote { http_base, .. } => {
+                let ws_base = http_base
+                    .trim_end_matches('/')
+                    .replacen("https://", "wss://", 1)
+                    .replacen("http://", "ws://", 1);
+                format!("{ws_base}/ws")
+            }
         }
     }
 

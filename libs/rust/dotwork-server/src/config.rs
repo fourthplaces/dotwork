@@ -29,8 +29,9 @@ fn has_studio_entry(dir: &std::path::Path) -> bool {
     dir.join("embed.html").is_file() || dir.join("index.html").is_file()
 }
 
-/// Locate built Studio static assets from `DOTWORK_STUDIO_DIR`, `DOTWORK_STUDIO_UI_DIR`,
-/// or this checkout's `designers/dotwork-desktop/dist-embed` / `dist`.
+/// Locate built Studio static assets from `DOTWORK_STUDIO_DIR` or `DOTWORK_STUDIO_UI_DIR`.
+/// Host shells pass their own static bundle directory explicitly so `dotwork-server` stays
+/// 100% decoupled from designer directory layouts.
 pub fn resolve_default_studio_ui_dir() -> Option<PathBuf> {
     for env_key in [STUDIO_DIR_ENV, STUDIO_UI_DIR_ENV] {
         if let Ok(raw) = std::env::var(env_key) {
@@ -40,32 +41,6 @@ pub fn resolve_default_studio_ui_dir() -> Option<PathBuf> {
                 if has_studio_entry(&p) {
                     return absolute(&p).or(Some(p));
                 }
-            }
-        }
-    }
-    let repo_candidates = [
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../designers/dotwork-desktop/dist-embed"
-        )),
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../designers/dotwork-desktop/dist"
-        )),
-    ];
-    for candidate in repo_candidates {
-        if has_studio_entry(&candidate) {
-            return absolute(&candidate).or(Some(candidate));
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        for rel in [
-            "designers/dotwork-desktop/dist-embed",
-            "designers/dotwork-desktop/dist",
-        ] {
-            let candidate = cwd.join(rel);
-            if has_studio_entry(&candidate) {
-                return absolute(&candidate).or(Some(candidate));
             }
         }
     }
@@ -251,8 +226,7 @@ impl ServerConfig {
         Ok(config)
     }
 
-    /// Resolve a Studio UI directory: explicit override, `DOTWORK_STUDIO_DIR` / `DOTWORK_STUDIO_UI_DIR`,
-    /// or this checkout's `designers/dotwork-desktop/dist-embed` / `dist` directory if built.
+    /// Resolve a Studio UI directory: explicit override or `DOTWORK_STUDIO_DIR` / `DOTWORK_STUDIO_UI_DIR`.
     pub fn resolved_ui_dir(&self) -> Option<PathBuf> {
         self.studio_dir.clone().or_else(resolve_default_studio_ui_dir)
     }

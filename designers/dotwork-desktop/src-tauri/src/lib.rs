@@ -292,7 +292,7 @@ fn ensure_starter_projects(dir: &Path, store: &SessionStore, modules_dir: Option
 fn desktop_info(state: State<'_, DesktopState>) -> DesktopInfo {
     DesktopInfo {
         http_base: state.server.http_base(),
-        grpc_addr: state.server.grpc_addr().to_string(),
+        grpc_addr: state.server.ws_url(),
         mcp_url: state.server.mcp_url(),
         projects_dir: display_dir_for(&state.projects_dir.join("x")),
         capabilities: state.server.capabilities(),

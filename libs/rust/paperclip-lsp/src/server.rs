@@ -17,14 +17,14 @@ use crate::protocol::{
     jsonrpc_error, jsonrpc_notification, jsonrpc_response, read_message, write_message, LspColor,
     Position, Range,
 };
-use crate::studio_grpc::{StudioGrpcClient, StudioGrpcConfig};
+use crate::studio_bridge::{StudioBridgeClient, StudioBridgeConfig};
 use crate::symbols::{code_lenses, document_symbols, format_document};
 use crate::text_index::{normalize_path, uri_to_path};
 use crate::workspace::Workspace;
 
 pub struct LspServer {
     pub workspace: Workspace,
-    pub studio: Option<StudioGrpcClient>,
+    pub studio: Option<StudioBridgeClient>,
     pub shutdown_requested: bool,
     pub should_exit: bool,
 }
@@ -50,8 +50,8 @@ impl LspServer {
     }
 
     /// Attach a live Dotwork Studio gRPC client (`StreamPc` + `RefactorPc`).
-    pub fn connect_studio(&mut self, config: StudioGrpcConfig) -> Result<(), String> {
-        self.studio = Some(StudioGrpcClient::new(config)?);
+    pub fn connect_studio(&mut self, config: StudioBridgeConfig) -> Result<(), String> {
+        self.studio = Some(StudioBridgeClient::new(config)?);
         Ok(())
     }
 
@@ -297,7 +297,13 @@ impl LspServer {
     fn configure_studio_from_init(&mut self, params: &Value) {
         let init_opts = params.get("initializationOptions");
         let endpoint = init_opts
-            .and_then(|o| o.get("grpcEndpoint").or_else(|| o.get("grpcAddr")))
+            .and_then(|o| {
+                o.get("wsEndpoint")
+                    .or_else(|| o.get("studioEndpoint"))
+                    .or_else(|| o.get("endpoint"))
+                    .or_else(|| o.get("grpcEndpoint"))
+                    .or_else(|| o.get("grpcAddr"))
+            })
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -316,13 +322,13 @@ impl LspServer {
             .map(PathBuf::from);
 
         let config = if let Some(endpoint) = endpoint {
-            Some(StudioGrpcConfig {
+            Some(StudioBridgeConfig {
                 endpoint,
                 session_id,
                 pc_root,
             })
         } else {
-            StudioGrpcConfig::from_env()
+            StudioBridgeConfig::from_env()
         };
 
         if let Some(cfg) = config {
@@ -332,7 +338,10 @@ impl LspServer {
 
     fn handle_connect_studio(&mut self, params: &Value) -> Result<Value, String> {
         let endpoint = params
-            .get("grpcEndpoint")
+            .get("wsEndpoint")
+            .or_else(|| params.get("studioEndpoint"))
+            .or_else(|| params.get("endpoint"))
+            .or_else(|| params.get("grpcEndpoint"))
             .or_else(|| params.get("grpcAddr"))
             .and_then(Value::as_str)
             .map(str::trim)
@@ -353,7 +362,7 @@ impl LspServer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        self.connect_studio(StudioGrpcConfig {
+        self.connect_studio(StudioBridgeConfig {
             endpoint: endpoint.to_string(),
             session_id,
             pc_root,

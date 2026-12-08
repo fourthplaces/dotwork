@@ -1,6 +1,6 @@
 [package]
 name = "dotwork-server"
-description = "Embeddable Dotwork Session Server (in-process Rust, gRPC via tonic, HTTP/SSE/WS bridge, MCP server, LLM Designer, CoreML/Qwen Vision, and .dotproj archives)."
+description = "Embeddable Dotwork Session Server (in-process Rust, single-port HTTP/WS/SSE/MCP, LLM Designer, CoreML/Qwen Vision, and .dotproj archives)."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.89"
@@ -31,8 +31,6 @@ axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal", "process", "fs"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = "0.3"
-tonic = "0.12"
-prost = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.22"
 sha2 = "0.10"
@@ -40,9 +38,6 @@ live-view = { git = "https://github.com/fourthplaces/shared.git", rev = "bafa699
 zip = { version = "2.6", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tempfile = "3"
-
-[build-dependencies]
-tonic-build = "0.12"
 
 [dev-dependencies]
 tokio-tungstenite = "0.26"

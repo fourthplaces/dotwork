@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "pnpm --filter @dotwork/web-designer dev",
     "dev:desktop": "pnpm --filter @dotwork/desktop build && RUSTC_WRAPPER='' cargo run --manifest-path designers/dotwork-desktop/src-tauri/Cargo.toml",
-    "server": "python3 server/serve.py 8650",
+    "server": "RUSTC_WRAPPER='' cargo run --manifest-path libs/rust/Cargo.toml -p dotwork-server --bin dotwork-serve -- --port 8651",
     "build": "pnpm --filter @dotwork/render-host build:embed && pnpm --filter @dotwork/web-designer build && pnpm --filter @dotwork/desktop build:embed && pnpm --filter @dotwork/desktop build",
     "typecheck": "tsc -p tsconfig.dotwork.json",
     "typecheck:dotwork": "tsc -p tsconfig.dotwork.json",

@@ -268,17 +268,26 @@ for (const f of all) {
     }
   }
   // Wall 18c: libs/rust/paperclip-lsp is a pure Dotwork-agnostic library (TargetSchemaRegistry is
-  // injected by host binaries like `dotwork-cli`'s `pc-lsp`).
+  // injected by host binaries like `dotwork-cli`'s `pc-lsp`). Zero gRPC/tonic/prost in workspace.
   if (f.rel.startsWith('libs/rust/paperclip-lsp/')) {
     if (f.rel.endsWith('Cargo.toml')) {
       if (/^\s*dotwork-[a-z-]*(?:\.workspace)?\s*=/m.test(f.text)) {
         fail(18, f, 'paperclip-lsp depends on a dotwork-* crate (must stay pure; inject TargetSchemaRegistry from host)');
       }
-    } else if (f.rel.endsWith('.rs') && f.rel.includes('/src/') && !f.rel.endsWith('/studio_grpc.rs')) {
-      // TODO(wave-3A): remove studio_grpc.rs carve-out once gRPC is retired for /ws
+    } else if (f.rel.endsWith('.rs') && f.rel.includes('/src/')) {
       if (/\bdotwork_[a-z_]+\b/.test(f.code)) {
         fail(18, f, 'paperclip-lsp src references dotwork_* (must stay Dotwork-agnostic)');
       }
+    }
+  }
+  if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('Cargo.toml')) {
+    if (/^\s*(?:tonic|tonic-build|prost)\s*=/m.test(f.text)) {
+      fail(18, f, 'gRPC/tonic/prost is retired — use the single-port /ws bridge on dotwork-server');
+    }
+  }
+  if (f.rel.startsWith('libs/rust/dotwork-server/src/') && f.rel.endsWith('.rs')) {
+    if (/["'][^"']*designers\/[^"']*["']/.test(f.code)) {
+      fail(13, f, 'dotwork-server hardcodes a designers/ path (host shells must pass UI dirs explicitly)');
     }
   }
   // Wall 18b: paperclip-html and html-host stay Dotwork-agnostic (no hardcoded "dotwork/*"

@@ -1,5 +1,5 @@
 //! End-to-end integration test proving `pc-lsp` (`paperclip-lsp::LspServer`) talks directly to a
-//! live `DotworkSessionService` over HTTP/2 gRPC (`StreamPc` + `RefactorPc`).
+//! live `dotwork-server` over the single-port WebSocket bridge (`stream_pc` + `refactor_pc`).
 
 use dotwork_server::dotproj::{DotprojArchive, PcEntrypoint};
 use dotwork_server::sessions::OpenSessionInput;
@@ -9,7 +9,7 @@ use paperclip_lsp::LspServer;
 use serde_json::json;
 
 #[test]
-fn lsp_streams_did_change_save_close_and_commits_renames_over_live_grpc() {
+fn lsp_streams_did_change_save_close_and_commits_renames_over_live_ws() {
     let tmp = tempfile::tempdir().unwrap();
     let proj_dir = tmp.path().join("demo.dotproj");
 
@@ -55,7 +55,7 @@ fn lsp_streams_did_change_save_close_and_commits_renames_over_live_grpc() {
     let ui_uri = path_to_uri(&ui_abs.to_string_lossy());
     let page_uri = path_to_uri(&page_abs.to_string_lossy());
 
-    let mut lsp = LspServer::new();
+    let mut lsp = LspServer::with_registry(dotwork_paperclip::dotwork_schema_registry());
     let init_out = lsp.handle_message(json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -63,7 +63,7 @@ fn lsp_streams_did_change_save_close_and_commits_renames_over_live_grpc() {
         "params": {
             "rootUri": path_to_uri(&proj_dir.to_string_lossy()),
             "initializationOptions": {
-                "grpcEndpoint": format!("http://{}", server.grpc_addr()),
+                "wsEndpoint": server.ws_url(),
                 "sessionId": sid,
             }
         }

@@ -96,20 +96,15 @@ export default defineConfig({
   server: {
     port: 5185,
     proxy: {
-      // The workspace companion: must come BEFORE '/api' (Vite matches in key order).
       '/api/dotwork': {
         target: `http://127.0.0.1:${Number(process.env.DOTWORK_SERVER_PORT) || DEFAULT_COMPANION_PORT}`,
         ws: true,
       },
-      '/api': 'http://127.0.0.1:8650',
-      '/layered': 'http://127.0.0.1:8650',
-      '/projects': 'http://127.0.0.1:8650',
-      '/references': 'http://127.0.0.1:8650',
-      '/render-embed': 'http://127.0.0.1:8650',
-      '/render-reader': 'http://127.0.0.1:8650',
-      '/shader-lib': 'http://127.0.0.1:8650',
-      '/shapes': 'http://127.0.0.1:8650',
-      '/sources': 'http://127.0.0.1:8650',
+      '/ws': {
+        target: `http://127.0.0.1:${Number(process.env.DOTWORK_SERVER_PORT) || DEFAULT_COMPANION_PORT}`,
+        ws: true,
+      },
+      '/mcp': `http://127.0.0.1:${Number(process.env.DOTWORK_SERVER_PORT) || DEFAULT_COMPANION_PORT}`,
     },
   },
 });

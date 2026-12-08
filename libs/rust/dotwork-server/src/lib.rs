@@ -59,7 +59,6 @@ pub mod engine_policy;
 pub mod events;
 pub mod feedback;
 pub mod filmstrip;
-pub mod grpc;
 pub mod host;
 pub mod ingest;
 pub mod live_views;
@@ -93,7 +92,6 @@ pub use embedded::{EmbeddedSessionServer, SessionBackend};
 pub use events::{Hub, Subscription};
 pub use feedback::{FeedbackEvent, FeedbackItem, FeedbackStatus, FeedbackStore, SubmitFeedbackInput};
 pub use filmstrip::{stitch_contact_sheet, CapturedFrame, MotionMetrics};
-pub use grpc::{GrpcServerConfig, GrpcSessionServer};
 pub use host::{BoardState, CallError, CallRequest, CallReply, StudioHost, ADAPTER_COMMANDS};
 pub use ingest::{
     AttachmentInput, IngestedAttachment, StyleOption, StyleSuggestionSet, SynthesizedOutput,

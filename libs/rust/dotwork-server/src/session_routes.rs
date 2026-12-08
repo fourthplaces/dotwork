@@ -87,6 +87,9 @@ pub fn session_router_with_config(store: Arc<SessionStore>, config: SessionRoute
 /// Session routes without outer guard middleware (for merging into [`crate::routes::router`]).
 pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
     Router::new()
+        .route("/ws", get(bridge_ws))
+        .route("/api/dotwork/sessions/ws", get(bridge_ws))
+        .route("/api/dotwork/projects", get(list_gallery_projects))
         .route("/api/dotwork/sessions", get(list_sessions).post(open_session))
         .route("/api/dotwork/sessions/capabilities", get(capabilities))
         .route("/api/dotwork/schemas", get(list_target_schemas))
@@ -1158,6 +1161,340 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
 
     store.live_bridge().detach_client(&session_id, &participant_id);
     store.remove_presence(&session_id, &participant_id);
+}
+
+async fn bridge_ws(State(store): State<Arc<SessionStore>>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| drive_bridge_ws(socket, store))
+}
+
+async fn drive_bridge_ws(mut socket: WebSocket, store: Arc<SessionStore>) {
+    let mut active_streams: std::collections::HashMap<
+        (String, String, String),
+        crate::reconciler::Actor,
+    > = std::collections::HashMap::new();
+
+    while let Some(msg) = socket.recv().await {
+        let text = match msg {
+            Ok(Message::Text(t)) => t,
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => continue,
+        };
+        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+            let _ = socket
+                .send(Message::Text(
+                    json!({ "type": "error", "ok": false, "error": "invalid JSON frame" })
+                        .to_string()
+                        .into(),
+                ))
+                .await;
+            continue;
+        };
+        let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+        let msg_type = req.get("type").and_then(Value::as_str).unwrap_or("");
+        let reply = match msg_type {
+            "list_sessions" => {
+                let sessions: Vec<Value> = store
+                    .list_sessions()
+                    .into_iter()
+                    .map(|s| {
+                        json!({
+                            "id": s.session_id,
+                            "title": s.title,
+                            "sourcePath": s.source_path,
+                            "rev": s.rev,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "type": "list_sessions_reply",
+                    "id": req_id,
+                    "ok": true,
+                    "sessions": sessions,
+                })
+            }
+            "stream_pc" => {
+                let session_id = req
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let path = req
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mode = req
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("replace")
+                    .to_string();
+                let chunk = req
+                    .get("chunk")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let origin = req
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("lsp");
+                let actor = crate::reconciler::Actor::from_origin(origin);
+                let sid_opt = req
+                    .get("streamId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let base_rev = req
+                    .get("baseRev")
+                    .and_then(Value::as_u64)
+                    .filter(|v| *v > 0);
+                let include_snapshot = req
+                    .get("includeSnapshot")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let store_c = store.clone();
+                let s_id = session_id.clone();
+                let p_c = path.clone();
+                let m_c = mode.clone();
+                let a_c = actor.clone();
+                let sid_c = sid_opt.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    store_c.stream_pc_chunk_with_options(
+                        &s_id,
+                        &p_c,
+                        &m_c,
+                        &chunk,
+                        a_c,
+                        sid_c.as_deref(),
+                        base_rev,
+                        include_snapshot,
+                    )
+                })
+                .await;
+
+                match res {
+                    Ok(Ok(val)) => {
+                        let resolved_stream_id = val
+                            .get("streamId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                sid_opt.unwrap_or_else(|| format!("{}:{}", actor.id, path))
+                            });
+                        let key = (session_id.clone(), path.clone(), resolved_stream_id.clone());
+                        if mode == "commit" || mode == "abort" {
+                            active_streams.remove(&key);
+                        } else {
+                            active_streams.insert(key, actor);
+                        }
+                        json!({
+                            "type": "stream_pc_ack",
+                            "id": req_id,
+                            "ok": true,
+                            "sessionId": session_id,
+                            "streamId": resolved_stream_id,
+                            "path": val.get("path").and_then(Value::as_str).unwrap_or(&path),
+                            "mode": mode,
+                            "rev": val.get("rev").and_then(Value::as_u64).unwrap_or(0),
+                            "applied": val.get("applied").and_then(Value::as_bool).unwrap_or(false),
+                            "hotReloaded": val.get("hotReloaded").and_then(Value::as_bool).unwrap_or(false),
+                            "patchCount": val.get("patchCount").and_then(Value::as_u64).unwrap_or(0),
+                            "diagnostics": val.get("diagnostics").cloned().unwrap_or_else(|| json!([])),
+                            "refactorSuggestions": val.get("refactorSuggestions").cloned().unwrap_or_else(|| json!([])),
+                        })
+                    }
+                    Ok(Err(err)) => json!({
+                        "type": "stream_pc_ack",
+                        "id": req_id,
+                        "ok": false,
+                        "error": err,
+                    }),
+                    Err(e) => json!({
+                        "type": "stream_pc_ack",
+                        "id": req_id,
+                        "ok": false,
+                        "error": e.to_string(),
+                    }),
+                }
+            }
+            "refactor_pc" => {
+                let session_id = req
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let op_val = req.get("op").cloned().unwrap_or(Value::Null);
+                let op_res: Result<paperclip::GraphMutationOp, String> =
+                    serde_json::from_value(op_val).map_err(|e| format!("Invalid op: {e}"));
+                let origin = req
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("lsp");
+                let actor = crate::reconciler::Actor::from_origin(origin);
+                let expected_rev = req
+                    .get("expectedRev")
+                    .and_then(Value::as_u64)
+                    .filter(|v| *v > 0);
+                let dry_run = req.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+                let include_snapshot = req
+                    .get("includeSnapshot")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match op_res {
+                    Err(err) => json!({
+                        "type": "refactor_pc_reply",
+                        "id": req_id,
+                        "ok": false,
+                        "error": err,
+                    }),
+                    Ok(op) => {
+                        let store_c = store.clone();
+                        let s_id = session_id.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            store_c.apply_pc_graph_op_with_options(
+                                &s_id,
+                                op,
+                                actor,
+                                expected_rev,
+                                crate::reconciler::ConflictPolicy::LastWriteWins,
+                                dry_run,
+                                include_snapshot,
+                            )
+                        })
+                        .await;
+                        match res {
+                            Ok(Ok(val)) => json!({
+                                "type": "refactor_pc_reply",
+                                "id": req_id,
+                                "ok": true,
+                                "rev": val.get("rev").and_then(Value::as_u64).unwrap_or(0),
+                                "dryRun": dry_run,
+                                "changedFiles": val.get("changedFiles").cloned().unwrap_or_else(|| json!([])),
+                                "addedFiles": val.get("addedFiles").cloned().unwrap_or_else(|| json!([])),
+                                "removedFiles": val.get("removedFiles").cloned().unwrap_or_else(|| json!([])),
+                            }),
+                            Ok(Err(err)) => json!({
+                                "type": "refactor_pc_reply",
+                                "id": req_id,
+                                "ok": false,
+                                "error": err,
+                            }),
+                            Err(e) => json!({
+                                "type": "refactor_pc_reply",
+                                "id": req_id,
+                                "ok": false,
+                                "error": e.to_string(),
+                            }),
+                        }
+                    }
+                }
+            }
+            _ => {
+                let session_id = req
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let cmd = req.get("command").and_then(Value::as_str).unwrap_or("");
+                let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                let origin = req.get("origin").and_then(Value::as_str).unwrap_or("designer");
+                let expected = req.get("expectedRev").and_then(Value::as_u64);
+                match store.dispatch_command(&session_id, cmd, &params, origin, expected) {
+                    Ok((rev, snapshot)) => json!({ "type": "reply", "id": req_id, "ok": true, "rev": rev, "snapshot": snapshot }),
+                    Err(error) => json!({ "type": "reply", "id": req_id, "ok": false, "error": error }),
+                }
+            }
+        };
+        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+            break;
+        }
+    }
+
+    // Abort any uncommitted ephemeral stream buffers when the LSP/client disconnects cleanly
+    for ((session_id, path, stream_id), actor) in active_streams {
+        let store_c = store.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = store_c.stream_pc_chunk_with_options(
+                &session_id,
+                &path,
+                "abort",
+                "",
+                actor,
+                Some(&stream_id),
+                None,
+                false,
+            );
+        })
+        .await;
+    }
+}
+
+async fn list_gallery_projects(State(store): State<Arc<SessionStore>>) -> Response {
+    let roots = store.allowed_roots();
+    let mut projects: Vec<Value> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for root in &roots {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            let mut paths: Vec<std::path::PathBuf> = entries
+                .filter_map(|e| e.ok().map(|ent| ent.path()))
+                .collect();
+            paths.sort();
+            for p in paths {
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+                let kind = if ext == "dotproj" {
+                    Some("dotproj")
+                } else if ext == "dotwork" {
+                    Some("dotwork")
+                } else if ext == "pc" {
+                    Some("pc")
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    let full = p.display().to_string();
+                    if seen.insert(full.clone()) {
+                        let title = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(name)
+                            .to_string();
+                        projects.push(json!({
+                            "id": full,
+                            "path": full,
+                            "title": title,
+                            "kind": kind,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let sessions: Vec<Value> = store
+        .list_sessions()
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.session_id,
+                "title": s.title,
+                "sourcePath": s.source_path,
+                "rev": s.rev,
+            })
+        })
+        .collect();
+
+    Json(json!({
+        "ok": true,
+        "projects": projects,
+        "sessions": sessions,
+    }))
+    .into_response()
 }
 
 async fn mcp_rpc(

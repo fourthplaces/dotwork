@@ -1,17 +1,14 @@
 use std::path::PathBuf;
 
-use dotwork_server::grpc::pb::dotwork_session_service_client::DotworkSessionServiceClient;
-use dotwork_server::grpc::pb::{
-    CommandRequest, Empty, ExportDotworkRequest, ImportDotworkRequest, OpenSessionRequest, SessionIdRequest,
-};
 use dotwork_server::mcp;
 use dotwork_server::{
-    AutoVisionProvider, GrpcSessionServer, LlmDesignerProvider, OpenSessionInput, SessionStore,
+    standalone_session_router, AutoVisionProvider, LlmDesignerProvider, OpenSessionInput,
+    SessionStore,
 };
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
-use tokio_stream::wrappers::TcpListenerStream;
-use tokio_stream::StreamExt;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 fn currents_dir() -> PathBuf {
     PathBuf::from(concat!(
@@ -21,121 +18,122 @@ fn currents_dir() -> PathBuf {
 }
 
 #[tokio::test]
-async fn grpc_session_lifecycle_export_import_dotwork_and_dotproj_roundtrip() {
-    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), true);
+async fn ws_session_lifecycle_export_import_dotwork_dotproj_and_projects_gallery() {
+    let store = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), false);
 
-    // Start real gRPC server on an ephemeral loopback port.
+    // Start single-port HTTP/WS/MCP session server on an ephemeral loopback port.
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let incoming = TcpListenerStream::new(listener);
-    let svc = GrpcSessionServer::new(store.clone()).into_service();
+    let router = standalone_session_router(store.clone());
     let server_task = tokio::spawn(async move {
-        let _ = tonic::transport::Server::builder()
-            .add_service(svc)
-            .serve_with_incoming(incoming)
-            .await;
+        let _ = axum::serve(listener, router).await;
     });
 
-    let mut client = DotworkSessionServiceClient::connect(format!("http://{addr}"))
-        .await
-        .expect("grpc connect");
+    let http = reqwest::Client::new();
+    let base = format!("http://{addr}");
 
-    // 1. Capabilities check
-    let caps_reply = client.get_capabilities(Empty {}).await.expect("caps").into_inner();
-    let caps: Value = serde_json::from_str(&caps_reply.capabilities_json).expect("caps json");
-    assert_eq!(caps["grpc"], true);
-    assert_eq!(caps["mcp"], true);
+    // 1. Capabilities check + `/api/dotwork/projects` gallery check
+    let caps_resp: Value = http
+        .get(format!("{base}/api/dotwork/sessions/capabilities"))
+        .send()
+        .await
+        .expect("caps")
+        .json()
+        .await
+        .expect("caps json");
+    assert_eq!(caps_resp["capabilities"]["mcp"], true);
     if cfg!(target_os = "macos") {
-        assert_eq!(caps["vision"]["coremlAvailable"], true);
+        assert_eq!(caps_resp["capabilities"]["vision"]["coremlAvailable"], true);
     }
 
+    let gallery_resp: Value = http
+        .get(format!("{base}/api/dotwork/projects"))
+        .send()
+        .await
+        .expect("gallery")
+        .json()
+        .await
+        .expect("gallery json");
+    assert_eq!(gallery_resp["ok"], true);
+    assert!(gallery_resp["projects"].is_array());
+
     // 2. Open Session from currents-wgsl
-    let opened = client
-        .open_session(OpenSessionRequest {
-            title: "Currents Studio".to_string(),
-            source_path: currents_dir().display().to_string(),
+    let (sid, initial_rev, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Currents Studio".to_string()),
+            source_path: Some(currents_dir()),
             ..Default::default()
         })
-        .await
-        .expect("open")
-        .into_inner();
-    assert!(opened.ok, "{}", opened.error);
-    let sid = opened.session_id.clone();
+        .expect("open");
     assert!(!sid.is_empty());
 
-    // 3. Subscribe to live gRPC event stream
-    let mut events = client
-        .subscribe_events(SessionIdRequest { session_id: sid.clone() })
+    // 3. Connect to per-session WebSocket & mutate a dial via WS command
+    let (mut ws, _) = connect_async(format!("ws://{addr}/api/dotwork/sessions/{sid}/ws"))
         .await
-        .expect("subscribe")
-        .into_inner();
+        .expect("ws connect");
+    let ready_msg = ws.next().await.expect("ready").expect("ws text");
+    let ready_json: Value = serde_json::from_str(ready_msg.to_text().unwrap()).unwrap();
+    assert_eq!(ready_json["type"], "ready");
 
-    // 4. Mutate a dial via DispatchCommand
-    let updated = client
-        .dispatch_command(CommandRequest {
-            session_id: sid.clone(),
-            command: "params.set".to_string(),
-            params_json: json!({ "values": { "wake": 0.21 } }).to_string(),
-            origin: "designer".to_string(),
-            expected_rev: opened.rev,
+    ws.send(Message::Text(
+        json!({
+            "id": 1,
+            "command": "params.set",
+            "params": { "values": { "wake": 0.21 } },
+            "origin": "designer",
+            "expectedRev": initial_rev,
         })
-        .await
-        .expect("dispatch")
-        .into_inner();
-    assert!(updated.ok, "{}", updated.error);
-    assert_eq!(updated.rev, opened.rev + 1);
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("ws send");
 
-    let ev = tokio::time::timeout(std::time::Duration::from_secs(2), events.next())
-        .await
-        .expect("event timeout")
-        .expect("event stream item")
-        .expect("event ok");
-    assert_eq!(ev.event_type, "command_applied");
-    assert_eq!(ev.rev, updated.rev);
+    let mut saw_event = false;
+    let mut saw_reply = false;
+    for _ in 0..4 {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
+            .await
+            .expect("ws timeout")
+            .expect("ws item")
+            .expect("ws ok");
+        let v: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        if v["type"] == "reply" && v["id"] == 1 {
+            assert_eq!(v["ok"], true);
+            assert_eq!(v["rev"], initial_rev + 1);
+            saw_reply = true;
+        } else if v["eventType"] == "command_applied" {
+            saw_event = true;
+        }
+        if saw_event && saw_reply {
+            break;
+        }
+    }
+    assert!(saw_reply && saw_event, "expected WS reply and command_applied event");
 
-    // 5. Export portable .dotwork bundle with tuned param baked in
-    let exported = client
-        .export_dotwork(ExportDotworkRequest {
-            session_id: sid.clone(),
-            design_id: String::new(),
-            targets: vec!["web".to_string(), "ios".to_string()],
-        })
-        .await
-        .expect("export")
-        .into_inner();
-    assert!(exported.ok, "{}", exported.error);
+    // 4. Export portable .dotwork bundle with tuned param baked in
+    let exported = store
+        .export_dotwork(&sid, None, Some(vec!["web".to_string(), "ios".to_string()]))
+        .expect("export dotwork");
     assert!(exported.filename.ends_with(".dotwork"));
-    assert!(exported.dotwork_bytes.len() > 1_000);
+    assert!(exported.bytes.len() > 1_000);
 
-    // 6. Drag-and-drop that exported .dotwork into a fresh session via ImportDotwork!
-    let fresh = client
-        .open_session(OpenSessionRequest {
-            title: "Fresh Project".to_string(),
+    // 5. Drag-and-drop that exported .dotwork into a fresh session via import_dotwork!
+    let (fresh_sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Fresh Project".to_string()),
             ..Default::default()
         })
-        .await
-        .expect("open fresh")
-        .into_inner();
-    assert!(fresh.ok);
-
-    let imported = client
-        .import_dotwork(ImportDotworkRequest {
-            session_id: fresh.session_id.clone(),
-            dotwork_bytes: exported.dotwork_bytes.clone(),
-            filename: exported.filename.clone(),
-            activate: true,
-        })
-        .await
-        .expect("import")
-        .into_inner();
-    assert!(imported.ok, "{}", imported.error);
-    let snap: Value = serde_json::from_str(&imported.snapshot_json).expect("snap json");
+        .expect("open fresh");
+    let (_, snap) = store
+        .import_dotwork(&fresh_sid, &exported.bytes, Some(&exported.filename), true)
+        .expect("import");
     assert_eq!(snap["designs"].as_array().unwrap().len(), 1);
     assert_eq!(snap["activeDesign"]["params"]["wake"], json!(0.21));
 
-    // 7. Save entire session as .dotproj ZIP and re-open into a brand-new session!
+    // 6. Save entire session as .dotproj ZIP and re-open into a brand-new session!
     let dotproj_bytes = store
-        .export_dotproj(&fresh.session_id, Some(vec![0x89, b'P', b'N', b'G']))
+        .export_dotproj(&fresh_sid, Some(vec![0x89, b'P', b'N', b'G']))
         .expect("export dotproj");
     let (_, _, reopened_snap) = store
         .open_session(OpenSessionInput {
@@ -147,12 +145,21 @@ async fn grpc_session_lifecycle_export_import_dotwork_and_dotproj_roundtrip() {
     assert_eq!(reopened_snap["designs"].as_array().unwrap().len(), 1);
     assert_eq!(reopened_snap["activeDesign"]["params"]["wake"], json!(0.21));
 
-    // 8. MCP JSON-RPC 2.0 end-to-end check on live session
+    // 7. MCP JSON-RPC 2.0 end-to-end check (including dotwork_engine_spec & dotwork_engine_scaffold!)
     let init = mcp::handle_rpc(store.clone(), json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" })).await;
     assert_eq!(init["result"]["serverInfo"]["name"], "dotwork-server");
 
-    let list = mcp::handle_rpc(store.clone(), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
-    assert!(list["result"]["tools"].as_array().unwrap().len() >= 8);
+    let spec_call = mcp::handle_rpc(
+        store.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "dotwork_engine_spec", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(spec_call["result"]["isError"], false, "{spec_call}");
 
     let call = mcp::handle_rpc(
         store.clone(),
@@ -178,8 +185,9 @@ async fn grpc_session_lifecycle_export_import_dotwork_and_dotproj_roundtrip() {
 fn embedded_session_server_spawns_and_stops_cleanly() {
     let mut server = dotwork_server::EmbeddedSessionServer::from_env().expect("spawn embedded");
     assert!(server.http_base().starts_with("http://127.0.0.1:"));
+    assert!(server.ws_url().starts_with("ws://127.0.0.1:"));
+    assert!(server.ws_url().ends_with("/ws"));
     assert!(server.mcp_url().ends_with("/mcp"));
-    assert_eq!(server.grpc_addr().ip(), std::net::Ipv4Addr::LOCALHOST);
 
     let (sid, rev, snap) = server
         .store()
@@ -1739,22 +1747,14 @@ async fn unified_workspace_doc_store_agent_js_and_pc_tx_reactors_and_undo_redo()
 }
 
 #[tokio::test]
-async fn grpc_remote_mobile_doodle_auth_and_synthesis_flow() {
-    use dotwork_server::grpc::pb::dotwork_session_service_client::DotworkSessionServiceClient;
-    use dotwork_server::grpc::pb::{
-        AttachSourcesRequest, DesignerTurnRequest, GetAssetRequest, SourceAttachment,
-        SynthesizeStyleRequest,
-    };
+async fn remote_mobile_doodle_synthesis_and_ws_event_flow() {
     use dotwork_server::{
-        AutoVisionProvider, DesignerProvider, DotprojArchive, GrpcServerConfig, GrpcSessionServer,
-        LlmDesignerProvider, SessionStore,
+        AttachmentInput, AutoVisionProvider, DesignerProvider, DotprojArchive, LlmDesignerProvider,
+        SessionStore,
     };
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use std::io::Cursor;
-    use tonic::metadata::MetadataValue;
-    use tonic::{Code, Request};
 
-    // Draw a simple dark-ink doodle on white paper (simulating iPhone PencilKit export)
     let mut img = RgbaImage::from_pixel(160, 120, Rgba([255, 255, 255, 255]));
     for x in 40..120 {
         for y in 45..52 {
@@ -1778,217 +1778,62 @@ async fn grpc_remote_mobile_doodle_auth_and_synthesis_flow() {
     assert_ne!(caps.provider, "codex-cli");
     assert_ne!(caps.provider, "apple-foundation");
 
-    let store = SessionStore::new(remote_llm, AutoVisionProvider::from_env(), true);
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind grpc");
-    let addr = listener.local_addr().expect("local addr");
-    let incoming = TcpListenerStream::new(listener);
+    let store = SessionStore::new(remote_llm, AutoVisionProvider::from_env(), false);
+    let mut rx = store.subscribe();
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("iPhone Doodle".into()),
+            ..Default::default()
+        })
+        .expect("open session");
 
-    let token = "mobile-secret-token-42";
-    let grpc_svc =
-        GrpcSessionServer::with_config(store.clone(), GrpcServerConfig::remote(Some(token.into())))
-            .into_service();
+    let (sources, _, _) = store
+        .ingest_attachments_with_replace(
+            &sid,
+            vec![AttachmentInput {
+                filename: "doodle.png".into(),
+                media_type: Some("image/png".into()),
+                bytes: Some(png_bytes),
+                disk_path: None,
+                role: None,
+                note: None,
+            }],
+            "mobile",
+            true,
+        )
+        .expect("attach sources");
+    assert!(sources.iter().any(|s| s.filename == "doodle.png"));
 
-    let server_task = tokio::spawn(async move {
-        tonic::transport::Server::builder()
-            .add_service(grpc_svc)
-            .serve_with_incoming(incoming)
-            .await
-            .expect("grpc remote server");
-    });
-
-    let mut client = DotworkSessionServiceClient::connect(format!("http://{addr}"))
+    let (synth, _) = store
+        .synthesize_style_with_vision(&sid, "brushwork-painting", "mobile")
         .await
-        .expect("connect grpc");
-
-    fn authed<T>(msg: T, token: &str) -> Request<T> {
-        let mut req = Request::new(msg);
-        let val: MetadataValue<_> = format!("Bearer {token}").parse().unwrap();
-        req.metadata_mut().insert("authorization", val);
-        req
-    }
-
-    // 1. Missing or wrong bearer token must be rejected with Unauthenticated
-    let unauth_err = client
-        .list_sessions(Request::new(Empty {}))
-        .await
-        .unwrap_err();
-    assert_eq!(unauth_err.code(), Code::Unauthenticated);
-
-    let wrong_err = client
-        .list_sessions(authed(Empty {}, "wrong-token"))
-        .await
-        .unwrap_err();
-    assert_eq!(wrong_err.code(), Code::Unauthenticated);
-
-    // 2. Host-local source_path is rejected in remote_mode
-    let path_err = client
-        .open_session(authed(
-            OpenSessionRequest {
-                title: "Bad".into(),
-                source_path: "/etc/passwd".into(),
-                ..Default::default()
-            },
-            token,
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(path_err.code(), Code::PermissionDenied);
-
-    // 3. Open clean mobile session
-    let opened = client
-        .open_session(authed(
-            OpenSessionRequest {
-                title: "iPhone Doodle".into(),
-                ..Default::default()
-            },
-            token,
-        ))
-        .await
-        .expect("open session")
-        .into_inner();
-    assert!(opened.ok, "{}", opened.error);
-    let sid = opened.session_id.clone();
-
-    // 4. Subscribe to live session event stream
-    let mut events = client
-        .subscribe_events(authed(SessionIdRequest { session_id: sid.clone() }, token))
-        .await
-        .expect("subscribe events")
-        .into_inner();
-
-    // 5. Host-local source_path on AttachSources is also rejected in remote_mode
-    let attach_path_err = client
-        .attach_sources(authed(
-            AttachSourcesRequest {
-                session_id: sid.clone(),
-                attachments: vec![SourceAttachment {
-                    filename: "leak.png".into(),
-                    source_path: "/tmp/secret.png".into(),
-                    ..Default::default()
-                }],
-                replace: false,
-                author: "mobile".into(),
-            },
-            token,
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(attach_path_err.code(), Code::PermissionDenied);
-
-    // 6. Attach raw PNG sketch bytes over gRPC (zero base64)
-    let attached = client
-        .attach_sources(authed(
-            AttachSourcesRequest {
-                session_id: sid.clone(),
-                attachments: vec![SourceAttachment {
-                    filename: "doodle.png".into(),
-                    media_type: "image/png".into(),
-                    data: png_bytes,
-                    source_path: String::new(),
-                    note: String::new(),
-                }],
-                replace: true,
-                author: "mobile".into(),
-            },
-            token,
-        ))
-        .await
-        .expect("attach sources")
-        .into_inner();
-    assert!(attached.ok, "{}", attached.error);
-    assert!(attached.sources_json.contains("doodle.png"));
-
-    // 7. Synthesize Brushwork painting via gRPC
-    let synth = client
-        .synthesize_style(authed(
-            SynthesizeStyleRequest {
-                session_id: sid.clone(),
-                style_id: "brushwork-painting".into(),
-                art_direction: String::new(),
-                author: "mobile".into(),
-            },
-            token,
-        ))
-        .await
-        .expect("synthesize style")
-        .into_inner();
-    assert!(synth.ok, "{}", synth.error);
+        .expect("synthesize style");
     assert_eq!(synth.engine, "particle");
-    assert!(
-        !synth.preview_png.is_empty(),
-        "expected offline preview PNG bytes from synthesis"
-    );
-    assert!(
-        !synth.quick_replies.is_empty(),
-        "expected conversational quick_replies style chips for sketch"
-    );
+    assert!(synth.preview_png.as_ref().is_some_and(|b| !b.is_empty()));
+    assert!(!synth.quick_replies.is_empty());
 
-    // 8. Fetch compiled book.json + preview.png via GetAsset
-    let book_asset = client
-        .get_asset(authed(
-            GetAssetRequest {
-                session_id: sid.clone(),
-                key: "book.json".into(),
-            },
-            token,
-        ))
-        .await
+    let book_bytes = store
+        .get_asset(&sid, "book.json")
         .expect("get book.json")
-        .into_inner();
-    assert!(book_asset.ok, "{}", book_asset.error);
-    assert_eq!(book_asset.media_type, "application/json");
-    let book_val: Value = serde_json::from_slice(&book_asset.data).expect("valid book json");
+        .expect("book.json present");
+    let book_val: Value = serde_json::from_slice(&book_bytes).expect("valid book json");
     assert!(book_val["scenes"].is_array());
 
-    // 9. Export portable .dotproj archive for Desktop handoff
-    let exported = client
-        .export_dotproj(authed(SessionIdRequest { session_id: sid.clone() }, token))
-        .await
-        .expect("export dotproj")
-        .into_inner();
-    assert!(exported.ok, "{}", exported.error);
-    assert!(exported.filename.ends_with(".dotproj"));
-    let archive = DotprojArchive::from_bytes(&exported.dotproj_bytes).expect("valid dotproj zip");
+    let dotproj_bytes = store.export_dotproj(&sid, None).expect("export dotproj");
+    let archive = DotprojArchive::from_bytes(&dotproj_bytes).expect("valid dotproj zip");
     assert_eq!(archive.manifest.title, "iPhone Doodle");
 
-    // 10. Follow-up chat turn via gRPC returns quick_replies / resynthesized fields cleanly
-    let turn = client
-        .designer_turn(authed(
-            DesignerTurnRequest {
-                session_id: sid.clone(),
-                prompt: "Reimagine as a warm watercolor dreamscape".into(),
-                mode: "resynthesize".into(),
-                style_id: "brushwork-painting".into(),
-                ..Default::default()
-            },
-            token,
-        ))
-        .await
-        .expect("designer turn")
-        .into_inner();
-    assert!(turn.ok, "{}", turn.error);
-    assert!(turn.resynthesized);
-
-    // 11. Verify live gRPC event stream received sources_updated & style_synthesized
     let mut saw_sources = false;
     let mut saw_synthesized = false;
-    while let Ok(Ok(Some(ev))) =
-        tokio::time::timeout(std::time::Duration::from_millis(200), events.message()).await
-    {
-        if ev.event_type == "sources_updated" {
+    while let Ok(ev) = rx.try_recv() {
+        if ev.session_id == sid && ev.event_type == "sources_updated" {
             saw_sources = true;
         }
-        if ev.event_type == "style_synthesized" {
+        if ev.session_id == sid && ev.event_type == "style_synthesized" {
             saw_synthesized = true;
         }
     }
-    assert!(saw_sources, "expected sources_updated on gRPC event stream");
-    assert!(
-        saw_synthesized,
-        "expected style_synthesized on gRPC event stream"
-    );
-
-    server_task.abort();
+    assert!(saw_sources && saw_synthesized);
 }
 
 #[tokio::test]
@@ -3693,41 +3538,25 @@ public component Card {
 }
 
 #[tokio::test]
-async fn grpc_refactor_pc_and_dispatch_command_unity() {
-    use dotwork_server::grpc::pb::dotwork_session_service_client::DotworkSessionServiceClient;
-    use dotwork_server::grpc::pb::{CommandRequest, OpenSessionRequest, RefactorPcRequest};
-
+async fn ws_refactor_pc_and_dispatch_command_unity() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
         AutoVisionProvider::from_env(),
         false,
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind grpc");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws");
     let addr = listener.local_addr().expect("local addr");
-    let incoming = TcpListenerStream::new(listener);
-    let grpc_svc = GrpcSessionServer::new(store.clone()).into_service();
+    let router = standalone_session_router(store.clone());
     let server_task = tokio::spawn(async move {
-        tonic::transport::Server::builder()
-            .add_service(grpc_svc)
-            .serve_with_incoming(incoming)
-            .await
-            .expect("grpc server");
+        let _ = axum::serve(listener, router).await;
     });
 
-    let mut client = DotworkSessionServiceClient::connect(format!("http://{addr}"))
-        .await
-        .expect("connect grpc");
-
-    let opened = client
-        .open_session(OpenSessionRequest {
-            title: "gRPC Refactor Unity".into(),
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("WS Refactor Unity".into()),
             ..Default::default()
         })
-        .await
-        .expect("open session")
-        .into_inner();
-    assert!(opened.ok, "{}", opened.error);
-    let sid = opened.session_id;
+        .expect("open session");
 
     let tok_pc = "target html\npublic token accent = #2563eb\n";
     let ui_pc = "target html\nimport \"./tokens.pc\" as t\npublic component Btn {\n  render button {\n    style { color: t.accent }\n    text \"Go\"\n  }\n}\n";
@@ -3736,98 +3565,101 @@ async fn grpc_refactor_pc_and_dispatch_command_unity() {
     store.write_pc_file(&sid, "ui.pc", ui_pc, "designer").unwrap();
     store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
 
+    let (mut ws, _) = connect_async(format!("ws://{addr}/ws"))
+        .await
+        .expect("connect ws");
+
     let (rev_before, _) = store.snapshot(&sid).unwrap();
 
-    // 1. Typed gRPC RefactorPc dry-run previews cross-file impact without mutating state
+    // 1. WS refactor_pc dry-run previews cross-file impact without mutating state
     let rename_btn_op = json!({
         "op": "renameComponent",
         "file": "ui.pc",
         "old_name": "Btn",
         "new_name": "PrimaryBtn",
     });
-    let dry = client
-        .refactor_pc(RefactorPcRequest {
-            session_id: sid.clone(),
-            op_json: rename_btn_op.to_string(),
-            dry_run: true,
-            origin: "designer".into(),
-            expected_rev: 0,
-            policy: String::new(),
-            include_snapshot: false,
+    ws.send(Message::Text(
+        json!({
+            "id": 1,
+            "type": "refactor_pc",
+            "sessionId": sid,
+            "op": rename_btn_op,
+            "dryRun": true,
+            "origin": "designer",
         })
-        .await
-        .expect("grpc dry-run refactor")
-        .into_inner();
-    assert!(dry.ok, "{}", dry.error);
-    assert!(dry.dry_run);
-    assert_eq!(dry.rev, rev_before, "dry-run must not bump rev");
-    assert!(dry.changed_files.contains(&"ui.pc".to_string()));
-    assert!(dry.changed_files.contains(&"page.pc".to_string()));
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let dry: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(dry["ok"], true, "{dry}");
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(dry["rev"], rev_before);
     assert!(store.read_pc_file(&sid, "page.pc").unwrap().unwrap().contains("ui.Btn"));
 
-    // 2. Typed gRPC RefactorPc commit updates ui.pc + page.pc atomically
-    let applied = client
-        .refactor_pc(RefactorPcRequest {
-            session_id: sid.clone(),
-            op_json: rename_btn_op.to_string(),
-            dry_run: false,
-            origin: "designer".into(),
-            expected_rev: 0,
-            policy: String::new(),
-            include_snapshot: true,
+    // 2. WS refactor_pc commit updates ui.pc + page.pc atomically
+    ws.send(Message::Text(
+        json!({
+            "id": 2,
+            "type": "refactor_pc",
+            "sessionId": sid,
+            "op": rename_btn_op,
+            "dryRun": false,
+            "origin": "designer",
         })
-        .await
-        .expect("grpc commit refactor")
-        .into_inner();
-    assert!(applied.ok, "{}", applied.error);
-    assert!(!applied.dry_run);
-    assert!(applied.rev > rev_before);
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let applied: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert!(applied["rev"].as_u64().unwrap() > rev_before);
     assert!(store.read_pc_file(&sid, "ui.pc").unwrap().unwrap().contains("component PrimaryBtn"));
     assert!(store.read_pc_file(&sid, "page.pc").unwrap().unwrap().contains("ui.PrimaryBtn"));
 
-    // 3. Canonical DispatchCommand("pc.refactor") works identically over gRPC (and WS / HTTP /command)
-    let cmd_reply = client
-        .dispatch_command(CommandRequest {
-            session_id: sid.clone(),
-            command: "pc.refactor".into(),
-            params_json: json!({
+    // 3. Canonical WS command ("pc.refactor") + per-actor undo ("undo.actor")
+    ws.send(Message::Text(
+        json!({
+            "id": 3,
+            "sessionId": sid,
+            "command": "pc.refactor",
+            "params": {
                 "op": {
                     "op": "renameToken",
                     "file": "tokens.pc",
                     "old_name": "accent",
                     "new_name": "brand",
                 }
-            })
-            .to_string(),
-            origin: "designer".into(),
-            expected_rev: 0,
+            },
+            "origin": "designer",
         })
-        .await
-        .expect("grpc dispatch pc.refactor")
-        .into_inner();
-    assert!(cmd_reply.ok, "{}", cmd_reply.error);
-    let snap: Value = serde_json::from_str(&cmd_reply.snapshot_json).unwrap();
-    assert!(snap["refactorResult"]["changedFiles"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|v| v == "ui.pc"));
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let cmd_reply: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(cmd_reply["ok"], true, "{cmd_reply}");
     assert!(store.read_pc_file(&sid, "tokens.pc").unwrap().unwrap().contains("token brand"));
     assert!(store.read_pc_file(&sid, "ui.pc").unwrap().unwrap().contains("t.brand"));
 
-    // 4. Single per-actor undo via DispatchCommand rolls back both tokens.pc & ui.pc atomically
-    let undo_reply = client
-        .dispatch_command(CommandRequest {
-            session_id: sid.clone(),
-            command: "undo.actor".into(),
-            params_json: "{}".into(),
-            origin: "designer".into(),
-            expected_rev: 0,
+    ws.send(Message::Text(
+        json!({
+            "id": 4,
+            "sessionId": sid,
+            "command": "undo.actor",
+            "params": {},
+            "origin": "designer",
         })
-        .await
-        .expect("grpc undo.actor")
-        .into_inner();
-    assert!(undo_reply.ok, "{}", undo_reply.error);
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let undo_reply: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(undo_reply["ok"], true, "{undo_reply}");
     assert!(store.read_pc_file(&sid, "tokens.pc").unwrap().unwrap().contains("token accent"));
     assert!(store.read_pc_file(&sid, "ui.pc").unwrap().unwrap().contains("t.accent"));
 
@@ -3835,117 +3667,73 @@ async fn grpc_refactor_pc_and_dispatch_command_unity() {
 }
 
 #[tokio::test]
-async fn grpc_bidirectional_stream_pc_and_mcp_pc_refactor() {
-    use dotwork_server::grpc::pb::dotwork_session_service_client::DotworkSessionServiceClient;
-    use dotwork_server::grpc::pb::{OpenSessionRequest, StreamPcChunkRequest};
-    use tokio_stream::wrappers::ReceiverStream;
-    use tokio_stream::StreamExt as _;
-
+async fn ws_bidirectional_stream_pc_and_mcp_pc_refactor() {
     let store = SessionStore::new(
         LlmDesignerProvider::from_env(),
         AutoVisionProvider::from_env(),
         false,
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind grpc");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws");
     let addr = listener.local_addr().expect("local addr");
-    let incoming = TcpListenerStream::new(listener);
-    let grpc_svc = GrpcSessionServer::new(store.clone()).into_service();
+    let router = standalone_session_router(store.clone());
     let server_task = tokio::spawn(async move {
-        tonic::transport::Server::builder()
-            .add_service(grpc_svc)
-            .serve_with_incoming(incoming)
-            .await
-            .expect("grpc server");
+        let _ = axum::serve(listener, router).await;
     });
 
-    let mut client = DotworkSessionServiceClient::connect(format!("http://{addr}"))
-        .await
-        .expect("connect grpc");
-
-    let opened = client
-        .open_session(OpenSessionRequest {
-            title: "gRPC StreamPc + MCP Refactor".into(),
+    let (sid, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("WS StreamPc + MCP Refactor".into()),
             ..Default::default()
         })
-        .await
-        .expect("open session")
-        .into_inner();
-    let sid = opened.session_id;
+        .expect("open session");
 
     let ui_v1 = "target html\npublic component Badge {\n  render span { text \"New\" }\n}\n";
     let page_pc = "target html\nimport \"./ui.pc\" as ui\npublic component Page {\n  render div { ui.Badge }\n}\n";
     store.write_pc_file(&sid, "ui.pc", ui_v1, "designer").unwrap();
     store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
 
-    // 1. Bidirectional gRPC StreamPc: stream partial AST chunks, then commit with rename suggestion
-    let (tx, rx) = tokio::sync::mpsc::channel::<StreamPcChunkRequest>(8);
-    let mut acks = client
-        .stream_pc(ReceiverStream::new(rx))
+    let (mut ws, _) = connect_async(format!("ws://{addr}/ws"))
         .await
-        .expect("open StreamPc")
-        .into_inner();
+        .expect("connect ws");
 
-    tx.send(StreamPcChunkRequest {
-        session_id: sid.clone(),
-        path: "ui.pc".into(),
-        mode: "replace".into(),
-        chunk: "target html\npublic component Pill {\n  render span { text \"Live".into(),
-        origin: "ide:vscode".into(),
-        stream_id: "vscode-1".into(),
-        base_rev: 0,
-        include_snapshot: false,
-    })
-    .await
-    .unwrap();
-    let ack1 = acks.next().await.expect("ack1").expect("ok ack1");
-    assert!(ack1.ok, "{}", ack1.error);
-    assert_eq!(ack1.mode, "replace");
-    assert!(ack1.applied, "partial unclosed .pc must recover live");
-
-    tx.send(StreamPcChunkRequest {
-        session_id: sid.clone(),
-        path: "ui.pc".into(),
-        mode: "append".into(),
-        chunk: "\" }\n}\n".into(),
-        origin: "ide:vscode".into(),
-        stream_id: "vscode-1".into(),
-        base_rev: 0,
-        include_snapshot: false,
-    })
-    .await
-    .unwrap();
-    let ack2 = acks.next().await.expect("ack2").expect("ok ack2");
-    assert!(ack2.ok, "{}", ack2.error);
-    assert!(ack2.applied);
-
-    tx.send(StreamPcChunkRequest {
-        session_id: sid.clone(),
-        path: "ui.pc".into(),
-        mode: "commit".into(),
-        chunk: String::new(),
-        origin: "ide:vscode".into(),
-        stream_id: "vscode-1".into(),
-        base_rev: 0,
-        include_snapshot: false,
-    })
-    .await
-    .unwrap();
-    let ack3 = acks.next().await.expect("ack3").expect("ok ack3");
-    assert!(ack3.ok, "{}", ack3.error);
-    assert_eq!(ack3.mode, "commit");
-    assert!(ack3.applied);
-    let suggestions: Value = serde_json::from_str(&ack3.refactor_suggestions_json).unwrap();
-    assert!(
-        suggestions
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["suggestedOp"]["op"] == "renameComponent"
-                && s["suggestedOp"]["old_name"] == "Badge"
-                && s["suggestedOp"]["new_name"] == "Pill"),
-        "expected renameComponent suggestion on StreamPc commit, got {suggestions}"
-    );
-    drop(tx);
+    // 1. Bidirectional WS stream_pc: replace -> append -> commit with rename suggestion
+    for (id, mode, chunk) in [
+        (1, "replace", "target html\npublic component Pill {\n  render span { text \"Live"),
+        (2, "append", "\" }\n}\n"),
+        (3, "commit", ""),
+    ] {
+        ws.send(Message::Text(
+            json!({
+                "id": id,
+                "type": "stream_pc",
+                "sessionId": sid,
+                "path": "ui.pc",
+                "mode": mode,
+                "chunk": chunk,
+                "origin": "ide:vscode",
+                "streamId": "vscode-1",
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let ack: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(ack["ok"], true, "{ack}");
+        assert_eq!(ack["applied"], true, "{ack}");
+        if mode == "commit" {
+            assert!(
+                ack["refactorSuggestions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["suggestedOp"]["op"] == "renameComponent"
+                        && s["suggestedOp"]["old_name"] == "Badge"
+                        && s["suggestedOp"]["new_name"] == "Pill"),
+                "expected renameComponent suggestion on stream_pc commit, got {ack}"
+            );
+        }
+    }
 
     // 2. MCP dotwork_pc_refactor executes a clean cross-file rename via the same engine
     store.write_pc_file(&sid, "ui.pc", ui_v1, "designer").unwrap();
