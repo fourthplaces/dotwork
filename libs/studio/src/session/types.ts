@@ -210,6 +210,14 @@ export interface DoodleStroke {
   color: string;
   width: number;
   points: Array<[number, number]>;
+  /** Relative sample timestamps in ms from stroke start (1:1 with `points`) encoding tempo & easing. */
+  pointTimesMs?: number[];
+  /** Total stroke duration in milliseconds. */
+  durationMs?: number | null;
+  /** Selected layer/component/entity ID bound when this stroke was drawn. */
+  targetId?: string | null;
+  /** Human-readable label of the bound layer/component (e.g. "Wash lagoon"). */
+  targetLabel?: string | null;
   label?: string | null;
   document?: string | null;
   createdAtMs: number;

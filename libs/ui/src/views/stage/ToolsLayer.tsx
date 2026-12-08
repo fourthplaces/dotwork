@@ -166,6 +166,8 @@ export type ToolsLayerProps = {
     color: string;
     width: number;
     points: Array<[number, number]>;
+    pointTimesMs?: number[];
+    durationMs?: number;
   }) => void;
 };
 
@@ -204,6 +206,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const doodleColor = props.doodleColor || '#6ee7b7';
   const [localDoodlePts, setLocalDoodlePts] = useState<Array<[number, number]> | null>(null);
   const doodlePtsRef = useRef<Array<[number, number]>>([]);
+  const doodleTimesRef = useRef<number[]>([]);
+  const doodleStartMsRef = useRef<number>(0);
   const doodleWidthRef = useRef<number>(3);
   const doodleDrawingRef = useRef(false);
   const doodleSeqRef = useRef(0);
@@ -601,7 +605,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
         : 3;
     doodleDrawingRef.current = true;
     doodleSeqRef.current += 1;
+    doodleStartMsRef.current = ev.timeStamp;
     doodlePtsRef.current = [pt];
+    doodleTimesRef.current = [0];
     doodleWidthRef.current = strokeWidth;
     setLocalDoodlePts([pt]);
     props.onDoodleLiveStroke?.({
@@ -628,7 +634,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
     }
     const prev = doodlePtsRef.current[doodlePtsRef.current.length - 1];
     if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= 4) {
+      const dtMs = Math.max(0, Math.round(ev.timeStamp - doodleStartMsRef.current));
       doodlePtsRef.current = [...doodlePtsRef.current, pt];
+      doodleTimesRef.current = [...doodleTimesRef.current, dtMs];
       setLocalDoodlePts(doodlePtsRef.current);
       props.onDoodleLiveStroke?.({
         strokeId: `live-${doodleSeqRef.current}`,
@@ -645,8 +653,14 @@ export function ToolsLayer(props: ToolsLayerProps) {
     ev.stopPropagation();
     doodleDrawingRef.current = false;
     const pts = doodlePtsRef.current;
+    const times = doodleTimesRef.current;
+    const durationMs = Math.max(
+      times[times.length - 1] ?? 0,
+      Math.round(ev.timeStamp - doodleStartMsRef.current),
+    );
     const finalWidth = doodleWidthRef.current;
     doodlePtsRef.current = [];
+    doodleTimesRef.current = [];
     doodleWidthRef.current = 3;
     setLocalDoodlePts(null);
     props.onDoodleLiveStroke?.(null);
@@ -658,6 +672,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
         color: doodleColor,
         width: finalWidth,
         points: pts,
+        pointTimesMs: times.length === pts.length ? times : undefined,
+        durationMs: durationMs > 0 ? durationMs : undefined,
       });
     }
   };
@@ -1101,6 +1117,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
         transform={props.transform}
         pins={props.pins}
         draftPin={props.draftPin}
+        selectedTargetLabel={props.selected?.label ?? null}
+        activeSketchCount={props.doodlesDimmed ? 0 : (props.doodleStrokes?.length ?? 0)}
+        doodleColor={doodleColor}
         onPinClick={props.onPinClick}
         onPinReply={props.onPinReply}
         onPinToggleResolve={props.onPinToggleResolve}

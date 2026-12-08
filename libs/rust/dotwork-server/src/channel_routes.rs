@@ -1096,6 +1096,19 @@ async fn handle_channel_command(
                         "Missing points array `[[x, y], ...]`.".to_string(),
                     )
                 })?;
+            let point_times_ms: Vec<f64> = params
+                .get("pointTimesMs")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let duration_ms = params.get("durationMs").and_then(Value::as_f64);
+            let target_id = params
+                .get("targetId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let target_label = params
+                .get("targetLabel")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             let label = params
                 .get("label")
                 .and_then(Value::as_str)
@@ -1113,6 +1126,10 @@ async fn handle_channel_command(
                     color,
                     width,
                     points,
+                    point_times_ms,
+                    duration_ms,
+                    target_id,
+                    target_label,
                     label,
                     document,
                 )

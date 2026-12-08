@@ -46,6 +46,9 @@ export type PinOverlayLayerProps = {
   transform: Transform;
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
+  selectedTargetLabel?: string | null;
+  activeSketchCount?: number;
+  doodleColor?: string;
   onPinClick: (pinId: string) => void;
   onPinReply?: (pinId: string, text: string) => void;
   onPinToggleResolve?: (pinId: string, nextResolved: boolean) => void;
@@ -264,19 +267,79 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
             </>
           }
           body={
-            <textarea
-              autoFocus
-              value={pinText}
-              placeholder="Describe a note or change here…"
-              onChange={(e) => setPinText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && pinText.trim()) {
-                  e.preventDefault();
-                  props.onDraftPinSubmit(pinText.trim(), false);
-                  setPinText('');
-                }
-              }}
-            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {(props.draftPin.entityName || props.selectedTargetLabel || (props.activeSketchCount ?? 0) > 0) ? (
+                <div
+                  data-testid="pin-context-chips"
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 5,
+                    fontSize: 10.5,
+                    color: 'var(--dw-prose, #cbd5e1)',
+                  }}
+                >
+                  {(props.draftPin.entityName || props.selectedTargetLabel) ? (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        background: 'rgba(110, 231, 183, 0.12)',
+                        border: '1px solid rgba(110, 231, 183, 0.28)',
+                        color: '#a7f3d0',
+                        fontWeight: 550,
+                      }}
+                    >
+                      ◇ {props.draftPin.entityName || props.selectedTargetLabel}
+                    </span>
+                  ) : null}
+                  {(props.activeSketchCount ?? 0) > 0 ? (
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        background: 'rgba(255, 255, 255, 0.06)',
+                        border: '1px solid rgba(255, 255, 255, 0.14)',
+                        color: 'var(--dw-prose, #e2e8f0)',
+                        fontWeight: 500,
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '999px',
+                          background: props.doodleColor || '#f472b6',
+                        }}
+                      />
+                      {props.activeSketchCount}{' '}
+                      {props.activeSketchCount === 1 ? 'sketch stroke' : 'sketch strokes'}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+              <textarea
+                autoFocus
+                value={pinText}
+                placeholder="Describe a note or change here…"
+                onChange={(e) => setPinText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && pinText.trim()) {
+                    e.preventDefault();
+                    props.onDraftPinSubmit(pinText.trim(), false);
+                    setPinText('');
+                  }
+                }}
+              />
+            </div>
           }
           footer={
             <>

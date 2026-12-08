@@ -193,6 +193,9 @@ export type RightDesignerPanelProps = {
   doodleStrokeCount?: number;
   doodleColor?: string;
   doodlesDimmed?: boolean;
+  /** Selected layer/component label surfaced as a removable AI targeting chip above the composer. */
+  selectedLayerLabel?: string | null;
+  onClearSelectedLayer?: () => void;
   onClearDoodles?: () => void;
   onToggleDoodlesDimmed?: () => void;
   canUndoEdit?: boolean;
@@ -1238,6 +1241,51 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
               >
                 <IconClose />
               </button>
+            </div>
+          ) : null}
+
+          {props.selectedLayerLabel && !props.pinnedThreadView ? (
+            <div
+              data-testid="chat-selected-layer-chip"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '4px 9px',
+                marginBottom: 6,
+                borderRadius: 8,
+                background: 'rgba(110, 231, 183, 0.08)',
+                border: '1px solid rgba(110, 231, 183, 0.24)',
+                fontSize: 11,
+                color: '#a7f3d0',
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <span aria-hidden="true">◇</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 550 }}>
+                  Target: {props.selectedLayerLabel}
+                </span>
+              </span>
+              {props.onClearSelectedLayer ? (
+                <button
+                  type="button"
+                  data-testid="chat-clear-layer-btn"
+                  title="Clear layer target (direct whole scene)"
+                  onClick={props.onClearSelectedLayer}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: '#a7f3d0',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    padding: '1px 4px',
+                    borderRadius: 4,
+                  }}
+                >
+                  ✕
+                </button>
+              ) : null}
             </div>
           ) : null}
 

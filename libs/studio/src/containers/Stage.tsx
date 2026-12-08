@@ -174,6 +174,7 @@ export function Stage(props: {
   const transform = useDotwork((s) => s.canvas.transform);
   const placingComment = useDotwork((s) => s.canvas.placingComment);
   const selected = useDotwork(selectSelectedBox);
+  const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
   const highlighted = useDotwork(selectHighlightedBox);
   const inspectorSections = useDotwork(selectInspectorSections);
   const activePinId = useDotwork((s) => s.selection.pinId);
@@ -318,6 +319,19 @@ export function Stage(props: {
 
   const stageRects = useDotwork((s) => s.stage.rects);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const selectedTargetLabel = useMemo(() => {
+    if (!selectedEntityId) return null;
+    if (selected?.entity.name) return selected.entity.name;
+    const row = entityRows.find((r) => r.id === selectedEntityId);
+    if (row?.name) return row.name;
+    if (
+      pcInspectedNode &&
+      (pcInspectedNode.sourceId === selectedEntityId || pcInspectedNode.virtId === selectedEntityId)
+    ) {
+      return pcInspectedNode.name || pcInspectedNode.tag || selectedEntityId;
+    }
+    return selectedEntityId;
+  }, [selectedEntityId, selected?.entity.name, entityRows, pcInspectedNode]);
   const storeSelectedRef = useDotwork((s) => s.selection.selectedRef);
   const selectedRef: NodeRef | null = useMemo(() => {
     if (storeSelectedRef && storeSelectedRef.mountPath.length > 0) {
@@ -1092,6 +1106,10 @@ export function Stage(props: {
                 color: req.color,
                 width: req.width,
                 points: req.points,
+                pointTimesMs: req.pointTimesMs,
+                durationMs: req.durationMs,
+                targetId: selectedEntityId ?? undefined,
+                targetLabel: selectedTargetLabel ?? undefined,
                 docPath: localActivePcPath ?? undefined,
               })
             }

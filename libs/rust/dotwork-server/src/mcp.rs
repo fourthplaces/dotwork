@@ -1437,9 +1437,12 @@ pub async fn dispatch_session_tool(
                 }
             }
             let awareness = store.awareness(&sid).unwrap_or(obs.awareness);
-            let doodle_strokes = store
+            let doodle_strokes: Vec<Value> = store
                 .list_channel_doodle_strokes(&sid, None)
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.to_ai_json())
+                .collect();
             let payload = json!({
                 "sessionId": sid,
                 "liveStudioAttached": obs.live_studio_attached,
@@ -2297,9 +2300,12 @@ pub async fn dispatch_session_tool(
                 _ => None,
             };
             let threads = store.list_room_threads(&sid, status)?;
-            let doodle_strokes = store
+            let doodle_strokes: Vec<Value> = store
                 .list_channel_doodle_strokes(&sid, None)
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.to_ai_json())
+                .collect();
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,

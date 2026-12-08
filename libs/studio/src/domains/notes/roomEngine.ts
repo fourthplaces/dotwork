@@ -71,6 +71,10 @@ export type RoomEngineDeps = {
   onDoodleStrokeCommit?: (req: {
     kind: DoodleStrokeKind;
     points: Array<[number, number]>;
+    pointTimesMs?: number[];
+    durationMs?: number;
+    targetId?: string;
+    targetLabel?: string;
     color?: string;
     width?: number;
     document?: string;
@@ -269,6 +273,10 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
           .onDoodleStrokeCommit({
             kind: event.kind,
             points: event.points,
+            pointTimesMs: event.pointTimesMs,
+            durationMs: event.durationMs,
+            targetId: event.targetId,
+            targetLabel: event.targetLabel,
             color: event.color,
             width: event.width,
             document: event.docPath,

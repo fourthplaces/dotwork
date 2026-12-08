@@ -477,6 +477,10 @@ export class WorkspaceChannelClient {
     strokeId?: string;
     kind: DoodleStrokeKind;
     points: Array<[number, number]>;
+    pointTimesMs?: number[];
+    durationMs?: number;
+    targetId?: string;
+    targetLabel?: string;
     color?: string;
     width?: number;
     label?: string;

@@ -76,6 +76,10 @@ export type NotesEvent =
       type: 'ui/doodleStrokeCommitted';
       kind: DoodleStrokeKind;
       points: Array<[number, number]>;
+      pointTimesMs?: number[];
+      durationMs?: number;
+      targetId?: string;
+      targetLabel?: string;
       color?: string;
       width?: number;
       docPath?: string;

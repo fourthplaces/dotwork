@@ -4,6 +4,7 @@ import { createMachine } from '@fourthplaces/machine';
 import { initialState, type DotworkState } from '../src/app/state.ts';
 import type { DotworkEvent } from '../src/app/events.ts';
 import { rootReducer } from '../src/app/reducer.ts';
+import { roomEngine, type RoomEngineDeps } from '../src/domains/notes/roomEngine.ts';
 import { peerAccentColor } from '../src/session/peerSelection.ts';
 
 function makeMachine() {
@@ -603,5 +604,36 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     m.dispatch({ type: 'session/doodleCleared' });
     assert.equal(m.getState().session.doodleStrokes.length, 0);
     assert.equal(m.getState().session.doodlesDimmed, false);
+  });
+
+  it('forwards stroke tempo pointTimesMs, durationMs, and selected layer target through roomEngine', () => {
+    const committed: Array<Record<string, unknown>> = [];
+    const m = createMachine<DotworkState, DotworkEvent, RoomEngineDeps>({
+      reducer: rootReducer,
+      engines: [roomEngine],
+      initialState,
+      deps: {
+        onDoodleStrokeCommit: async (req) => {
+          committed.push(req as unknown as Record<string, unknown>);
+        },
+      },
+    });
+    m.dispatch({
+      type: 'ui/doodleStrokeCommitted',
+      kind: 'stroke',
+      color: '#f472b6',
+      width: 3,
+      points: [[10, 20], [110, 20], [180, 10]],
+      pointTimesMs: [0, 80, 260],
+      durationMs: 260,
+      targetId: 'lagoon',
+      targetLabel: 'Wash lagoon',
+      docPath: 'scene.pc',
+    });
+    assert.equal(committed.length, 1);
+    assert.deepEqual(committed[0]?.pointTimesMs, [0, 80, 260]);
+    assert.equal(committed[0]?.durationMs, 260);
+    assert.equal(committed[0]?.targetId, 'lagoon');
+    assert.equal(committed[0]?.targetLabel, 'Wash lagoon');
   });
 });

@@ -853,6 +853,10 @@ export function RightPanel(props: {
       doodleStrokeCount={filterDoodleStrokesForDoc(doodleStrokes, activePcPath).length}
       doodleColor={doodleColor}
       doodlesDimmed={doodlesDimmed}
+      selectedLayerLabel={
+        scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity' ? scopeTitle : null
+      }
+      onClearSelectedLayer={() => send({ type: 'ui/scopeBackPressed' })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
       onToggleDoodlesDimmed={() => send({ type: 'ui/doodlesDimmedToggled' })}
       canUndoEdit={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
