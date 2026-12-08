@@ -20,7 +20,7 @@ use dotwork_server::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 struct DesktopState {
     server: SessionBackend,
@@ -28,6 +28,9 @@ struct DesktopState {
     recents_file: PathBuf,
     recents: Mutex<Vec<String>>,
     archived: Mutex<Vec<String>>,
+    /// Canonical paths explicitly dropped onto the native window via OS drag-and-drop.
+    /// Prevents untrusted webview JS from supplying arbitrary disk paths to IPC commands.
+    dropped_paths: Mutex<HashSet<PathBuf>>,
     starter_modules_dir: Option<PathBuf>,
     initial_open_path: Option<String>,
 }
@@ -168,8 +171,19 @@ fn find_starter_thumbnails_dir() -> Option<PathBuf> {
     find_render_assets_subdir("thumbnails")
 }
 
+fn is_valid_render_module_id(mod_id: &str) -> bool {
+    !mod_id.is_empty()
+        && mod_id.len() <= 128
+        && mod_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn fallback_thumbnail_data_url(render_module_id: Option<&str>) -> Option<String> {
     let mod_id = render_module_id?;
+    if !is_valid_render_module_id(mod_id) {
+        return None;
+    }
     let dir = find_starter_thumbnails_dir()?;
     let jpg = dir.join(format!("{mod_id}.jpg"));
     if let Ok(bytes) = std::fs::read(&jpg) {
@@ -180,6 +194,91 @@ fn fallback_thumbnail_data_url(render_module_id: Option<&str>) -> Option<String>
         return Some(format!("data:image/png;base64,{}", B64.encode(bytes)));
     }
     None
+}
+
+static NEXT_SAVE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn write_dotproj_bytes_atomic(dst: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let seq = NEXT_SAVE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dst.with_extension(format!("dotproj.{}.{seq}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, dst).map_err(|e| format!("rename to {}: {e}", dst.display()))?;
+    Ok(())
+}
+
+/// Resolve a path to its canonical form when it exists, or canonical parent + safe file name
+/// when creating a new `.dotproj` inside an existing parent directory.
+fn resolve_canonical_path(p: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = p.canonicalize() {
+        return Some(canon);
+    }
+    let parent = p.parent()?.canonicalize().ok()?;
+    let name = p.file_name()?;
+    let name_str = name.to_str()?;
+    if name_str.is_empty() || name_str == "." || name_str == ".." || name_str.contains('/') || name_str.contains('\\') {
+        return None;
+    }
+    Some(parent.join(name))
+}
+
+fn authorize_dotproj_path(
+    projects_dir: &Path,
+    initial_open_path: Option<&str>,
+    recents: &[String],
+    archived: &[String],
+    raw_path: &str,
+) -> Result<PathBuf, String> {
+    let p = PathBuf::from(raw_path);
+    if p.extension().and_then(OsStr::to_str) != Some(DOTPROJ_EXTENSION) {
+        return Err(format!("Refusing non-.dotproj path: {raw_path}"));
+    }
+    let Some(canon) = resolve_canonical_path(&p) else {
+        return Err(format!("Refusing unresolved .dotproj path: {raw_path}"));
+    };
+    if let Ok(projects_canon) = projects_dir.canonicalize() {
+        if canon.starts_with(&projects_canon) {
+            return Ok(canon);
+        }
+    }
+    if let Some(init) = initial_open_path {
+        if resolve_canonical_path(Path::new(init)).as_ref() == Some(&canon) {
+            return Ok(canon);
+        }
+    }
+    if recents
+        .iter()
+        .any(|r| resolve_canonical_path(Path::new(r)).as_ref() == Some(&canon))
+    {
+        return Ok(canon);
+    }
+    if archived
+        .iter()
+        .any(|a| resolve_canonical_path(Path::new(a)).as_ref() == Some(&canon))
+    {
+        return Ok(canon);
+    }
+    Err(format!(
+        "Refusing .dotproj path outside workspace/registered gallery handles: {raw_path}"
+    ))
+}
+
+/// Confine destructive/write `.dotproj` IPC operations (`gallery_delete_permanent`, `gallery_save`)
+/// to canonicalized paths inside `state.projects_dir` OR already registered in `recents`/`archived`
+/// (or `initial_open_path`). Prevents a compromised webview from deleting or overwriting arbitrary
+/// `.dotproj` files elsewhere on disk.
+fn ensure_authorized_dotproj_path(state: &DesktopState, raw_path: &str) -> Result<PathBuf, String> {
+    let recents = state.recents.lock().expect("recents lock");
+    let archived = state.archived.lock().expect("archived lock");
+    authorize_dotproj_path(
+        &state.projects_dir,
+        state.initial_open_path.as_deref(),
+        &recents,
+        &archived,
+        raw_path,
+    )
 }
 
 fn load_gallery_state(path: &Path) -> RecentsFile {
@@ -412,11 +511,7 @@ fn gallery_restore(state: State<'_, DesktopState>, path: String) -> Result<(), S
 
 #[tauri::command]
 fn gallery_delete_permanent(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
-    let p = PathBuf::from(&path);
-    // Safety check: only delete `.dotproj` project files/directories from disk
-    if p.extension().and_then(OsStr::to_str) != Some(DOTPROJ_EXTENSION) {
-        return Err(format!("Refusing to delete non-.dotproj path: {path}"));
-    }
+    let p = ensure_authorized_dotproj_path(&state, &path)?;
     if p.is_file() {
         std::fs::remove_file(&p).map_err(|e| format!("delete {path}: {e}"))?;
     } else if p.is_dir() {
@@ -424,8 +519,8 @@ fn gallery_delete_permanent(state: State<'_, DesktopState>, path: String) -> Res
     }
     let mut recents = state.recents.lock().expect("recents lock");
     let mut archived = state.archived.lock().expect("archived lock");
-    recents.retain(|x| x != &path);
-    archived.retain(|x| x != &path);
+    recents.retain(|x| x != &path && resolve_canonical_path(Path::new(x)).as_ref() != Some(&p));
+    archived.retain(|x| x != &path && resolve_canonical_path(Path::new(x)).as_ref() != Some(&p));
     save_gallery_state(&state.recents_file, &recents, &archived);
     Ok(())
 }
@@ -687,12 +782,7 @@ fn write_dotproj_atomic(server: &SessionBackend, session_id: &str, path: &str) -
         )?;
         return Ok(());
     }
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp = dst.with_extension(format!("dotproj.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &dst).map_err(|e| format!("rename to {path}: {e}"))?;
+    write_dotproj_bytes_atomic(&dst, &bytes)?;
     Ok(())
 }
 
@@ -702,6 +792,7 @@ fn gallery_create_from_attachments(
     title: Option<String>,
     files: Vec<AttachmentPayload>,
 ) -> Result<CreatedFromMediaReply, String> {
+    let projects_canon = state.projects_dir.canonicalize().ok();
     let mut inputs = Vec::with_capacity(files.len());
     for f in files {
         let bytes = if let Some(b64) = f.data_base64.filter(|s| !s.is_empty()) {
@@ -710,7 +801,28 @@ fn gallery_create_from_attachments(
         } else {
             None
         };
-        let disk_path = f.path.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
+        let disk_path = match f.path.filter(|s| !s.trim().is_empty()) {
+            Some(raw) => {
+                let canon = PathBuf::from(&raw)
+                    .canonicalize()
+                    .map_err(|_| format!("Refusing unreadable attachment path: {raw}"))?;
+                let in_dropped = state
+                    .dropped_paths
+                    .lock()
+                    .expect("dropped_paths lock")
+                    .contains(&canon);
+                let in_projects = projects_canon
+                    .as_ref()
+                    .is_some_and(|root| canon.starts_with(root));
+                if !in_dropped && !in_projects {
+                    return Err(format!(
+                        "Refusing unauthorized disk_path in gallery_create_from_attachments: {raw}"
+                    ));
+                }
+                Some(canon)
+            }
+            None => None,
+        };
         inputs.push(AttachmentInput {
             filename: f.filename,
             bytes,
@@ -869,10 +981,7 @@ fn gallery_save(
         B64.decode(clean).ok()
     });
     let bytes = state.server.export_dotproj(&session_id, preview)?;
-    let dst = PathBuf::from(&path);
-    if dst.extension().and_then(OsStr::to_str) != Some(DOTPROJ_EXTENSION) {
-        return Err(format!("Refusing to save non-.dotproj path: {path}"));
-    }
+    let dst = ensure_authorized_dotproj_path(&state, &path)?;
     if dst.is_dir() {
         let archive = DotprojArchive::from_bytes(&bytes)?;
         let preservation = if explicit.unwrap_or(false) {
@@ -882,15 +991,7 @@ fn gallery_save(
         };
         archive.write_dir_with_options(&dst, preservation)?;
     } else {
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let tmp = dst.with_extension(format!(
-            "dotproj.{}.tmp",
-            std::process::id()
-        ));
-        std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &dst).map_err(|e| format!("rename to {path}: {e}"))?;
+        write_dotproj_bytes_atomic(&dst, &bytes)?;
     }
     record_recent(&state, &path);
     Ok(())
@@ -1056,20 +1157,31 @@ async fn export_session_artifact(
     }))
 }
 
+fn canonicalize_reveal_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') {
+        return Err("Refusing invalid reveal path".to_string());
+    }
+    Path::new(trimmed)
+        .canonicalize()
+        .map_err(|e| format!("Refusing non-existent reveal path {raw}: {e}"))
+}
+
 #[tauri::command]
 fn reveal_in_finder(path: String) -> Result<(), String> {
+    let canon = canonicalize_reveal_path(&path)?;
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
             .arg("-R")
             .arg("--")
-            .arg(&path)
+            .arg(&canon)
             .spawn()
-            .map_err(|e| format!("reveal {path}: {e}"))?;
+            .map_err(|e| format!("reveal {}: {e}", canon.display()))?;
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = path;
+        let _ = canon;
     }
     Ok(())
 }
@@ -1129,12 +1241,27 @@ pub fn run() {
         recents_file,
         recents: Mutex::new(saved_state.paths),
         archived: Mutex::new(saved_state.archived),
+        dropped_paths: Mutex::new(HashSet::new()),
         starter_modules_dir,
         initial_open_path,
     };
 
     tauri::Builder::default()
         .manage(state)
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                let state = window.state::<DesktopState>();
+                let mut dropped = state.dropped_paths.lock().expect("dropped_paths lock");
+                if dropped.len() > 256 {
+                    dropped.clear();
+                }
+                for p in paths {
+                    if let Ok(canon) = p.canonicalize() {
+                        dropped.insert(canon);
+                    }
+                }
+            }
+        })
         .setup(|app| {
             let app_menu = SubmenuBuilder::new(app, "Dotwork Desktop")
                 .item(&PredefinedMenuItem::about(app, None, None)?)
@@ -1271,4 +1398,59 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error running Dotwork Desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_module_id_validation_blocks_path_traversal() {
+        assert!(is_valid_render_module_id("currents-wgsl"));
+        assert!(is_valid_render_module_id("my_mod_01"));
+        assert!(!is_valid_render_module_id(""));
+        assert!(!is_valid_render_module_id("../secrets"));
+        assert!(!is_valid_render_module_id("a/b"));
+        assert!(!is_valid_render_module_id("a\\b"));
+        assert!(!is_valid_render_module_id("foo.jpg"));
+    }
+
+    #[test]
+    fn dotproj_path_authorization_confines_to_projects_dir_and_registered_handles() {
+        let base = std::env::temp_dir().join(format!("dw-desktop-t42-{}", std::process::id()));
+        let projects_dir = base.join("projects");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(&projects_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let inside_proj = projects_dir.join("ok.dotproj");
+        let outside_proj = outside_dir.join("other.dotproj");
+        let registered_proj = outside_dir.join("recent.dotproj");
+        let non_dotproj = projects_dir.join("readme.txt");
+        std::fs::write(&inside_proj, b"zip").unwrap();
+        std::fs::write(&outside_proj, b"zip").unwrap();
+        std::fs::write(&registered_proj, b"zip").unwrap();
+        std::fs::write(&non_dotproj, b"txt").unwrap();
+
+        let recents = vec![registered_proj.to_string_lossy().to_string()];
+
+        // Allowed: inside projects_dir
+        assert!(authorize_dotproj_path(&projects_dir, None, &recents, &[], &inside_proj.to_string_lossy()).is_ok());
+        // Allowed: registered recent handle
+        assert!(authorize_dotproj_path(&projects_dir, None, &recents, &[], &registered_proj.to_string_lossy()).is_ok());
+        // Refused: unregistered outside .dotproj
+        assert!(authorize_dotproj_path(&projects_dir, None, &recents, &[], &outside_proj.to_string_lossy()).is_err());
+        // Refused: traversal escaping projects_dir to outside .dotproj
+        let traversal = projects_dir.join("../outside/other.dotproj");
+        assert!(authorize_dotproj_path(&projects_dir, None, &recents, &[], &traversal.to_string_lossy()).is_err());
+        // Refused: non-.dotproj file even inside projects_dir
+        assert!(authorize_dotproj_path(&projects_dir, None, &recents, &[], &non_dotproj.to_string_lossy()).is_err());
+
+        // Reveal path rejects flag-like non-existent strings & control chars, accepts real file
+        assert!(canonicalize_reveal_path("-a /Applications/Calculator.app").is_err());
+        assert!(canonicalize_reveal_path("bad\npath").is_err());
+        assert!(canonicalize_reveal_path(&inside_proj.to_string_lossy()).is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

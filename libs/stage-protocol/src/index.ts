@@ -9,3 +9,4 @@ export * from './sampler.ts';
 export * from './schema.ts';
 export * from './tokenMatch.ts';
 export * from './toolStatechart.ts';
+export * from './trustedOrigin.ts';

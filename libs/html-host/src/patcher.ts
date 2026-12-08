@@ -10,16 +10,17 @@ import type {
   RenderMode,
 } from '@dotwork/code-runtime';
 import { mountGuardedBackingComponent, renderCodeErrorCard } from '@dotwork/code-runtime';
-import type {
-  Box,
-  CompiledMountArtifact,
-  ComputedNodeState,
-  GpuBudgetManager,
-  InspectorControlValue,
-  InspectorSection,
-  InstanceRect,
-  NodeRect,
-  RenderEngineRegistry,
+import {
+  isLoopbackHost,
+  type Box,
+  type CompiledMountArtifact,
+  type ComputedNodeState,
+  type GpuBudgetManager,
+  type InspectorControlValue,
+  type InspectorSection,
+  type InstanceRect,
+  type NodeRect,
+  type RenderEngineRegistry,
 } from '@dotwork/stage-protocol';
 import { buildHtmlLiveCssPreview, isHtmlStyleControlId } from './htmlStyleSchema.ts';
 import { HtmlMountManager, type LiveChildMount } from './mountManager.ts';
@@ -32,6 +33,125 @@ import type {
   HtmlPatch,
   HtmlSlotState,
 } from './types.ts';
+
+const DANGEROUS_HTML_TAGS = new Set([
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'base',
+  'meta',
+  'link',
+  'style',
+  'foreignobject',
+]);
+
+const URL_ATTR_NAMES = new Set([
+  'href',
+  'src',
+  'action',
+  'formaction',
+  'xlink:href',
+  'poster',
+  'data',
+  'srcset',
+]);
+
+const ACTIVE_SVG_BLOCKED_URL_ATTRS = new Set([
+  'href',
+  'action',
+  'formaction',
+  'xlink:href',
+  'data',
+]);
+
+const TRUSTED_FONT_STYLESHEET_HOSTS = new Set([
+  'fonts.googleapis.com',
+  'fonts.gstatic.com',
+  'use.typekit.net',
+  'rsms.me',
+  'cdn.jsdelivr.net',
+]);
+
+function isUnsafeAttributeUrl(url: string, blockSvgData: boolean): boolean {
+  const cleaned = url.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  if (
+    cleaned.startsWith('javascript:') ||
+    cleaned.startsWith('vbscript:') ||
+    cleaned.startsWith('data:text/html')
+  ) {
+    return true;
+  }
+  if (blockSvgData && cleaned.startsWith('data:image/svg')) {
+    return true;
+  }
+  return false;
+}
+
+function isSafeHtmlAttribute(name: string, value: string): boolean {
+  const lower = name.trim().toLowerCase();
+  if (!lower || lower.startsWith('on') || lower === 'srcdoc') return false;
+  if (URL_ATTR_NAMES.has(lower)) {
+    const blockSvgData = ACTIVE_SVG_BLOCKED_URL_ATTRS.has(lower);
+    if (lower === 'srcset') {
+      for (const candidate of value.split(',')) {
+        const urlTok = candidate.trim().split(/\s+/)[0] ?? '';
+        if (urlTok && isUnsafeAttributeUrl(urlTok, false)) return false;
+      }
+      return true;
+    }
+    if (isUnsafeAttributeUrl(value, blockSvgData)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isSafeHeadStylesheetUrl(href: string, currentOrigin?: string | null): boolean {
+  const cleaned = href.replace(/[\u0000-\u0020]+/g, '');
+  const lower = cleaned.toLowerCase();
+  if (!lower) return false;
+  if (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('vbscript:') ||
+    lower.startsWith('data:text/html') ||
+    lower.startsWith('data:image/svg')
+  ) {
+    return false;
+  }
+  if (
+    (cleaned.startsWith('/') && !cleaned.startsWith('//')) ||
+    lower.startsWith('data:text/css') ||
+    lower.startsWith('data:font/') ||
+    lower.startsWith('data:application/font')
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (isLoopbackHost(host)) return true;
+    const origin =
+      currentOrigin ??
+      (typeof globalThis !== 'undefined' &&
+      typeof (globalThis as { location?: { origin?: string } }).location?.origin === 'string'
+        ? (globalThis as { location?: { origin?: string } }).location!.origin!
+        : null);
+    if (origin && parsed.origin === origin) return true;
+    return parsed.protocol === 'https:' && TRUSTED_FONT_STYLESHEET_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
+
+function cssEscapeAttr(val: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(val);
+  }
+  return val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
 
 const DRAG_INFLATION_BASE_CSS =
   ':host { display: block; box-sizing: border-box; } *, *::before, *::after { box-sizing: border-box; } ' +
@@ -220,6 +340,7 @@ export class HtmlPatchSurface {
   private readonly doc: Document;
   private readonly registry: RenderEngineRegistry;
   private readonly rootEl: HTMLElement;
+  private baseStyleEl: HTMLStyleElement | null = null;
   private readonly tokenStyleEl: HTMLStyleElement;
   private readonly rulesStyleEl: HTMLStyleElement;
   private readonly adoptedTokenSheet: CSSStyleSheet | null = null;
@@ -309,6 +430,7 @@ export class HtmlPatchSurface {
       const baseStyleEl = this.doc.createElement('style');
       baseStyleEl.setAttribute('data-pc-sheet', 'base');
       baseStyleEl.textContent = DRAG_INFLATION_BASE_CSS;
+      this.baseStyleEl = baseStyleEl;
       mountParent.appendChild(baseStyleEl);
       mountParent.appendChild(this.tokenStyleEl);
       mountParent.appendChild(this.rulesStyleEl);
@@ -413,10 +535,11 @@ export class HtmlPatchSurface {
       }
     }
     if (isHtmlStyleControlId(controlId) && targetId) {
+      const escId = cssEscapeAttr(targetId);
       const el =
-        (this.rootEl.querySelector(`[data-pc-virt-id="${targetId}"]`) as HTMLElement | null) ??
-        (this.rootEl.querySelector(`[data-pc-node-id="${targetId}"]`) as HTMLElement | null) ??
-        (this.rootEl.querySelector(`[data-pc-source-id="${targetId}"]`) as HTMLElement | null);
+        (this.rootEl.querySelector(`[data-pc-virt-id="${escId}"]`) as HTMLElement | null) ??
+        (this.rootEl.querySelector(`[data-pc-node-id="${escId}"]`) as HTMLElement | null) ??
+        (this.rootEl.querySelector(`[data-pc-source-id="${escId}"]`) as HTMLElement | null);
       if (el) {
         const decls = buildHtmlLiveCssPreview(controlId, value);
         if (decls.length > 0) {
@@ -539,8 +662,11 @@ export class HtmlPatchSurface {
           const target = this.resolveNode(patch.frame, patch.path);
           if (target && target.nodeType === 1) {
             const el = target as HTMLElement;
-            if (patch.value == null) el.removeAttribute(patch.name);
-            else el.setAttribute(patch.name, patch.value);
+            if (patch.value == null) {
+              el.removeAttribute(patch.name);
+            } else if (isSafeHtmlAttribute(patch.name, patch.value)) {
+              el.setAttribute(patch.name, patch.value);
+            }
           }
           break;
         }
@@ -1135,7 +1261,7 @@ export class HtmlPatchSurface {
     const faceCss: string[] = [];
 
     const mountLink = (href: string) => {
-      if (!href || seenLinks.has(href)) return;
+      if (!href || seenLinks.has(href) || !isSafeHeadStylesheetUrl(href)) return;
       seenLinks.add(href);
       const link = this.doc.createElement('link') as HTMLLinkElement;
       link.rel = 'stylesheet';
@@ -1186,6 +1312,8 @@ export class HtmlPatchSurface {
     this.disposeChildMounts();
     this.frameEls = [];
     this.rootEl.remove();
+    this.baseStyleEl?.remove();
+    this.baseStyleEl = null;
     this.tokenStyleEl.remove();
     this.rulesStyleEl.remove();
   }
@@ -1490,11 +1618,16 @@ export class HtmlPatchSurface {
     switch (node.kind) {
       case 'element': {
         const tagLower = node.tag.toLowerCase();
-        const nextInSvg = inSvg || tagLower === 'svg';
+        const safeTag = DANGEROUS_HTML_TAGS.has(tagLower) ? 'div' : node.tag;
+        const safeTagLower = safeTag.toLowerCase();
+        const nextInSvg = inSvg || safeTagLower === 'svg';
         const el =
           nextInSvg && typeof this.doc.createElementNS === 'function'
-            ? this.doc.createElementNS(SVG_NS, node.tag)
-            : this.doc.createElement(node.tag);
+            ? this.doc.createElementNS(SVG_NS, safeTag)
+            : this.doc.createElement(safeTag);
+        if (DANGEROUS_HTML_TAGS.has(tagLower)) {
+          el.setAttribute('data-pc-blocked-tag', tagLower);
+        }
         el.setAttribute('data-pc-node-id', nodeId);
         el.setAttribute('data-pc-source-id', node.sourceId);
         if (node.virtId) el.setAttribute('data-pc-virt-id', node.virtId);
@@ -1513,10 +1646,12 @@ export class HtmlPatchSurface {
         }
         if (node.attrs) {
           for (const [k, v] of Object.entries(node.attrs)) {
-            el.setAttribute(k, v);
+            if (isSafeHtmlAttribute(k, v)) {
+              el.setAttribute(k, v);
+            }
           }
         }
-        const childInSvg = nextInSvg && tagLower !== 'foreignobject';
+        const childInSvg = nextInSvg && safeTagLower !== 'foreignobject';
         (node.children ?? []).forEach((ch, idx) => {
           el.appendChild(this.buildDomNode(frameIndex, [...path, idx], ch, childInSvg));
         });

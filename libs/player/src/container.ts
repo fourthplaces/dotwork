@@ -193,6 +193,7 @@ export class LoadedDotwork {
     readonly url: string | null = null,
     private readonly chunksSync: ((path: string) => Uint8Array) | null = null,
     readonly behaviorJs: string | null = null,
+    readonly behaviorJsSha256: string | null = null,
   ) {
     this.plan = loadingPlan(bundle);
   }
@@ -396,12 +397,15 @@ export function openBytes(bytes: Uint8Array, opts: OpenOptions & { url?: string 
     const bundle = parseManifest(zip.read(BUNDLE_ENTRY), max);
     checkManifest(bundle);
     let behaviorJs: string | null = null;
+    let behaviorJsSha256: string | null = null;
     const behaviorEntry = zip.entries.get(BEHAVIOR_ENTRY);
     if (behaviorEntry) {
       if (behaviorEntry.size > max) {
         throw new DotworkError('invalid-bundle', `${BEHAVIOR_ENTRY} is ${behaviorEntry.size} bytes; this reader takes at most ${max}.`);
       }
-      behaviorJs = new TextDecoder('utf-8', { fatal: true }).decode(zip.read(BEHAVIOR_ENTRY));
+      const rawBehaviorBytes = zip.read(BEHAVIOR_ENTRY);
+      behaviorJsSha256 = sha256Hex(rawBehaviorBytes);
+      behaviorJs = new TextDecoder('utf-8', { fatal: true }).decode(rawBehaviorBytes);
     }
     return new LoadedDotwork(
       bundle,
@@ -410,6 +414,7 @@ export function openBytes(bytes: Uint8Array, opts: OpenOptions & { url?: string 
       opts.url ?? null,
       (path) => zip.read(path),
       behaviorJs,
+      behaviorJsSha256,
     );
   }
   const bundle = parseManifest(bytes, max);

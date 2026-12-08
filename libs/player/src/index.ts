@@ -9,7 +9,7 @@ export {
   type ParamInput, type SlotInput,
   type TypedParams, type TypedRoles, type TypedSlots, type TypedStates, type TypedDrivers,
   type DriverSubscribable, type DriverInput, type TransitionInput,
-  type RollMode, type Fit, type CalmSetting, type PreloadPolicy,
+  type RollMode, type Fit, type CalmSetting, type PreloadPolicy, type ScriptTrustPolicy,
   type RuntimeClass, type Capability, type CueSource, type CueEvent, type PlayerStateEvent,
   DotworkError, type DotworkErrorCode,
   type InterfaceParam, type InterfaceSlot, type InterfaceLayer, type PlayerInterface,

@@ -48,4 +48,21 @@ describe('parseEmbedParams', () => {
     assert.equal(canvasOnly.surface, 'isolated');
     assert.equal(parseEmbedParams('?sandbox=1').surface, 'isolated');
   });
+
+  it('rejects untrusted remote ?server= overrides and falls back to derived base', () => {
+    const evil = parseEmbedParams('?session=s1&server=https://evil.example:8651', {
+      origin: 'http://127.0.0.1:8651',
+      pathname: '/studio/',
+    });
+    assert.equal(evil.server, 'http://127.0.0.1:8651');
+
+    const evilCreds = parseEmbedParams('?server=http://user:pass@127.0.0.1:8651');
+    assert.equal(evilCreds.server, 'http://127.0.0.1:8651');
+
+    const sameOrigin = parseEmbedParams('?server=https://studio.tailnet.ts.net/proxy', {
+      origin: 'https://studio.tailnet.ts.net',
+      pathname: '/proxy/studio/',
+    });
+    assert.equal(sameOrigin.server, 'https://studio.tailnet.ts.net/proxy');
+  });
 });

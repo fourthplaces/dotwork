@@ -450,6 +450,34 @@ pub(crate) async fn compile_cached_swift_helper(
 }
 
 #[cfg(target_os = "macos")]
+fn build_preview_sandbox_profile(tmp_dir: &Path) -> String {
+    let escape = |p: &Path| -> String {
+        p.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    let tmp_canon = tmp_dir.canonicalize().unwrap_or_else(|_| tmp_dir.to_path_buf());
+    let mut profile = format!(
+        "(version 1)\n\
+         (allow default)\n\
+         (deny network*)\n\
+         (deny process-fork)\n\
+         (deny file-write*)\n\
+         (allow file-write* (subpath \"{}\") (literal \"/dev/null\"))\n",
+        escape(&tmp_canon)
+    );
+    if let Ok(home) = std::env::var("HOME") {
+        let home_path = PathBuf::from(home);
+        for sensitive in [".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc"] {
+            let p = home_path.join(sensitive);
+            let canon = p.canonicalize().unwrap_or(p);
+            profile.push_str(&format!("(deny file-read* (subpath \"{}\"))\n", escape(&canon)));
+        }
+    }
+    profile
+}
+
+#[cfg(target_os = "macos")]
 fn run_command_with_timeout(
     cmd: &mut Command,
     timeout: std::time::Duration,
@@ -614,7 +642,15 @@ pub fn render_swiftui_native_preview(
         }
 
         let t_render = Instant::now();
-        let mut run_cmd = Command::new(&bin_path);
+        let mut run_cmd = if Path::new("/usr/bin/sandbox-exec").is_file() {
+            let mut c = Command::new("/usr/bin/sandbox-exec");
+            c.arg("-p")
+                .arg(build_preview_sandbox_profile(tmp.path()))
+                .arg(&bin_path);
+            c
+        } else {
+            Command::new(&bin_path)
+        };
         let run_out = run_command_with_timeout(
             &mut run_cmd,
             std::time::Duration::from_secs(15),

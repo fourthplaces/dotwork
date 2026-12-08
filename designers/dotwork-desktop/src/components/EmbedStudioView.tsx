@@ -7,7 +7,7 @@ import {
   loadCustomEnginePlugin,
   type SurfaceRunnerDescriptor,
 } from '@dotwork/code-runtime';
-import type { RenderEnginePlugin } from '@dotwork/stage-protocol';
+import { isSafeRelativeEnginePath, type RenderEnginePlugin } from '@dotwork/stage-protocol';
 import { DotworkStudio, type StudioSessionSnapshot } from '@dotwork/studio';
 import {
   COMPACT_CANVAS_BREAKPOINT_PX,
@@ -251,9 +251,10 @@ export function EmbedStudioView(): React.ReactElement {
             };
             const customList = engBody?.engines?.customEngines ?? [];
             for (const item of customList) {
-              if (!item.entryPath) continue;
+              if (!isSafeRelativeEnginePath(item.entryPath)) continue;
+              const entryPath = item.entryPath!;
               try {
-                const esmUrl = `${endpoint}/engines-esm/${encodeURI(item.entryPath)}`;
+                const esmUrl = `${endpoint}/engines-esm/${encodeURI(entryPath)}`;
                 const plugin = await loadCustomEnginePlugin(esmUrl);
                 customPlugins.push(plugin);
               } catch (err) {

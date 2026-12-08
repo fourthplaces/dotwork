@@ -28,7 +28,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost; script-src 'self' 'wasm-unsafe-eval' blob: http://127.0.0.1:* http://localhost:* http://*.localhost:*; style-src 'self' 'unsafe-inline' blob: http://127.0.0.1:* http://localhost:* http://*.localhost:*; img-src 'self' data: blob: asset: https://asset.localhost http://127.0.0.1:* http://localhost:* http://*.localhost:*; media-src 'self' data: blob: asset: https://asset.localhost http://127.0.0.1:* http://localhost:* http://*.localhost:*; font-src 'self' data: blob: http://127.0.0.1:* http://localhost:* http://*.localhost:*; connect-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost blob: data: http://127.0.0.1:* http://localhost:* http://*.localhost:* ws://127.0.0.1:* ws://localhost:* ws://*.localhost:*; worker-src 'self' blob:; frame-src 'self' http://127.0.0.1:* http://localhost:* http://*.localhost:*; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {

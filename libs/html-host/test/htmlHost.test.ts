@@ -9,6 +9,7 @@ import {
   type HtmlCssOutput,
   type HtmlPatch,
 } from '../src/index.ts';
+import { isSafeHeadStylesheetUrl } from '../src/patcher.ts';
 
 // Minimal zero-dependency DOM mock for Node unit tests of HtmlPatchSurface
 class MockNode {
@@ -674,4 +675,113 @@ test('HtmlStageHost setControl docVariant toggles data-pc-variant on host and st
   host.authoring?.setControl?.('docVariants', '');
   assert.equal(container.getAttribute('data-pc-variant'), null);
   host.dispose();
+});
+
+test('T42: HtmlPatchSurface blocks dangerous tags/attrs/URLs and cleans up baseStyleEl on dispose', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+  const surface = new HtmlPatchSurface(container, { registry, useShadowDom: false });
+  surface.renderInitial({
+    components: [
+      {
+        name: 'Hardened',
+        isPublic: true,
+        variants: [],
+        rootClass: '_pc_Hardened',
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'div',
+          className: '_pc_Hardened',
+          attrs: { onclick: 'alert(1)', 'data-ok': 'yes' },
+          children: [
+            {
+              kind: 'element',
+              sourceId: 'bad-script',
+              tag: 'script',
+              className: '_pc_script',
+              children: [{ kind: 'text', sourceId: 't1', value: 'alert(1)' }],
+            },
+            {
+              kind: 'element',
+              sourceId: 'bad-link',
+              tag: 'a',
+              className: '_pc_a',
+              attrs: { href: 'javascript:alert(1)', title: 'Safe' },
+              children: [],
+            },
+            {
+              kind: 'element',
+              sourceId: 'bad-style',
+              tag: 'style',
+              className: '_pc_style',
+              children: [{ kind: 'text', sourceId: 't2', value: 'body{background:url(https://evil.example)}' }],
+            },
+            {
+              kind: 'element',
+              sourceId: 'bad-img',
+              tag: 'img',
+              className: '_pc_img',
+              attrs: { srcset: 'https://ok.example/a.png 1x, javascript:alert(1) 2x' },
+              children: [],
+            },
+          ],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  });
+
+  const rootHost = (container as unknown as MockElement).childNodes.find(
+    (n): n is MockElement =>
+      n instanceof MockElement && n.getAttribute('data-pc-stage-root') === 'true',
+  )!;
+  const frameEl = rootHost.childNodes[0] as MockElement;
+  const rootEl = frameEl.childNodes[0] as MockElement;
+  assert.equal(rootEl.getAttribute('onclick'), null, 'onclick must be stripped');
+  assert.equal(rootEl.getAttribute('data-ok'), 'yes', 'safe data-* attr preserved');
+
+  const blockedEl = rootEl.childNodes[0] as MockElement;
+  assert.equal(blockedEl.tagName, 'DIV', '<script> must be replaced with inert <div>');
+  assert.equal(blockedEl.getAttribute('data-pc-blocked-tag'), 'script');
+
+  const linkEl = rootEl.childNodes[1] as MockElement;
+  assert.equal(linkEl.getAttribute('href'), null, 'javascript: href must be blocked');
+  assert.equal(linkEl.getAttribute('title'), 'Safe');
+
+  const blockedStyleEl = rootEl.childNodes[2] as MockElement;
+  assert.equal(blockedStyleEl.tagName, 'DIV', '<style> must be replaced with inert <div>');
+  assert.equal(blockedStyleEl.getAttribute('data-pc-blocked-tag'), 'style');
+
+  const imgEl = rootEl.childNodes[3] as MockElement;
+  assert.equal(imgEl.getAttribute('srcset'), null, 'javascript: inside srcset must be blocked');
+
+  // setAttr patch must enforce the same guard (including data:image/svg on href)
+  surface.applyPatches([
+    { op: 'setAttr', frame: 0, path: [1], name: 'onclick', value: 'alert(2)' },
+    { op: 'setAttr', frame: 0, path: [1], name: 'href', value: 'javascript:alert(3)' },
+    { op: 'setAttr', frame: 0, path: [1], name: 'href', value: 'data:image/svg+xml,<svg/>' },
+    { op: 'setAttr', frame: 0, path: [1], name: 'href', value: 'https://example.com' },
+  ]);
+  assert.equal(linkEl.getAttribute('onclick'), null);
+  assert.equal(linkEl.getAttribute('href'), 'https://example.com');
+
+  // Head stylesheet allowlist blocks arbitrary remote origins and allows loopback/same-origin/font CDNs
+  assert.equal(isSafeHeadStylesheetUrl('https://evil.example/track.css', 'http://127.0.0.1:8651'), false);
+  assert.equal(isSafeHeadStylesheetUrl('//evil.example/track.css', 'http://127.0.0.1:8651'), false);
+  assert.equal(isSafeHeadStylesheetUrl('https://fonts.googleapis.com/css2?family=Inter', 'http://127.0.0.1:8651'), true);
+  assert.equal(isSafeHeadStylesheetUrl('http://127.0.0.1:8651/fonts.css', 'http://127.0.0.1:8651'), true);
+  assert.equal(isSafeHeadStylesheetUrl('/local-fonts.css', 'http://127.0.0.1:8651'), true);
+  assert.equal(isSafeHeadStylesheetUrl('data:text/css,body{}', 'http://127.0.0.1:8651'), true);
+
+  surface.dispose();
+  assert.equal(
+    (container as unknown as MockElement).childNodes.length,
+    0,
+    'dispose() must remove baseStyleEl, styleEl, and stageEl',
+  );
 });

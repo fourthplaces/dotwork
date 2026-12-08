@@ -493,7 +493,12 @@ export function createHtmlStageHost(
     const width = Math.max(64, Math.round(opts?.width ?? 640));
     const height = Math.max(64, Math.round(opts?.height ?? 400));
     const css = (latestPayload.css ?? '').replace(/</g, '&lt;');
-    const title = latestPayload.components[0]?.name ?? 'HTML Canvas';
+    const rawTitle = latestPayload.components[0]?.name ?? 'HTML Canvas';
+    const title = rawTitle
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="width:100%;height:100%;background:#0a0a0d;color:#f3f2ed;font-family:Inter,-apple-system,sans-serif;padding:16px;box-sizing:border-box;"><style>${css}</style><div>${title}</div></div></foreignObject></svg>`;
     const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     return { dataUrl, width, height, format: 'svg' };

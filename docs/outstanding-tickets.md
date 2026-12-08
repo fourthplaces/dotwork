@@ -754,7 +754,7 @@ Automated Rust security regression tests verify every bypass above fails closed 
 
 ---
 
-## T42 — Codegen Escaping & Web/Desktop Trust Boundary Hardening
+## T42 — Codegen Escaping & Web/Desktop Trust Boundary Hardening *(Landed)*
 **Priority:** P0 · **Size:** L  
 **Scope:** `libs/rust/paperclip-native`, `libs/rust/paperclip-html`, `libs/rust/dotwork-server/src/{native_preview.rs,media_export.rs}`, `libs/html-host`, `libs/player`, `libs/code-runtime/src/behavior.ts`, `designers/dotwork-desktop`, `designers/dotwork-web`, `scripts/check-walls.mjs`
 
@@ -763,21 +763,21 @@ Close every untrusted-input injection and privilege-escalation boundary across m
 
 ### Requirements
 - **Multi-Target Codegen Escaping & Preview Sandboxing:**
-  - [ ] `paperclip-native/src/swift.rs:308-441,719-725`: route every emitted Swift string literal (union options, discriminator tags, bundle keys) through a complete `escape_swift_str` (`\`, `"`, `\n`, `\r`, `\0`, `\(`) and validate emitted identifiers; run `native_preview.rs` preview binaries inside a restrictive macOS `sandbox-exec` profile (deny network, deny filesystem outside temp dir).
-  - [ ] `paperclip-native/src/compose.rs:205-1132`: add `escape_kotlin_str` (`\`, `"`, `$`, `\n`, `\r`, `\t`, `\0`) everywhere strings are emitted and validate `options.package` as strict dot-separated Kotlin identifiers.
-  - [ ] `paperclip-html/src/css.rs:4527-5444` & `live.rs:22-89`: sanitize tags, attribute names/URLs, and `</style` in `emit_html_preview_with`; escape `{`/`}` in JSX text and `script.src`/`script.name` in `emit_react_tsx`; decode CSS backslash escapes and block `image-set(...)` external URLs in `sanitize_live_css`.
-  - [ ] `dotwork-server/src/media_export.rs:569,669,694`: escape `<` → `\u003c` (and `\u{2028}`/`\u{2029}`) in both `bundle_json` and `title_json` inside `<script type="module">`.
+  - [x] `paperclip-native/src/swift.rs`: routed every emitted Swift string literal (union options, discriminator tags, bundle keys) through `escape_swift_str` (`\`, `"`, `\n`, `\r`, `\t`, `\0`) and escaped identifiers; wrapped macOS `native_preview.rs` preview binary execution in `/usr/bin/sandbox-exec` (denying network, process-fork, filesystem writes outside temp dir, and sensitive `$HOME` dotfile reads).
+  - [x] `paperclip-native/src/compose.rs`: added `escape_kotlin_str` (`\`, `"`, `$`, `\n`, `\r`, `\t`, `\0`) everywhere strings are emitted and validated `options.package` / external packages via `is_valid_kotlin_package`.
+  - [x] `paperclip-html/src/css.rs` & `live.rs`: sanitized tags, attribute names/URLs, and `</style` in `emit_html_preview_with`; escaped `{`/`}` in JSX text and `script.src`/`script.name` in `emit_react_tsx`; decoded CSS backslash escapes and blocked `image-set(...)` / `-webkit-image-set(...)` external URLs in `sanitize_live_css`.
+  - [x] `dotwork-server/src/media_export.rs`: escaped `<` → `\u003c` and `\u{2028}`/`\u{2029}` in both `bundle_json` and `title_json` (plus case-insensitive `</script` in `player_script`).
 - **`HtmlPatchSurface` & Preview SVG Sanitization (`libs/html-host`):**
-  - [ ] Block dangerous tags (`script`, `iframe`, `object`, `embed`, `base`, `meta`, `link`), strip `on*` event handlers, and reject `javascript:`/`vbscript:`/`data:text/html` URLs in both `buildDomNode` and `setAttr` (`patcher.ts:537-545,1432-1460`).
-  - [ ] Restrict `syncHeadFontsAndStyles` (`patcher.ts:1078-1108`) to validated font URLs / `@font-face` rules; escape `title` in `htmlStageHost.ts:495-496` and `]]>` in `previewProvider.ts:99-117`; clean up `baseStyleEl` on `dispose()` (`patcher.ts:308-314,1119-1132`) and use `CSS.escape()` in `querySelector` (`patcher.ts:416-418,969-970`).
-- **`@dotwork/player` `behavior.js` Isolation:**
-  - [ ] Gate `behavior.js` loading (`libs/player/src/container.ts:348-405`, `player.ts:217-218`) behind an explicit host trust policy + manifest SHA-256 hash (matching Swift's `DotworkScriptTrustPolicy`), refusing unverified executable assets on `sandboxed-gpu`/`brushwork` bundles by default.
-  - [ ] Execute untrusted `behavior.js` inside an opaque-origin `<iframe sandbox="allow-scripts">` or isolated Web Worker instead of `new Function` in the host realm (`libs/code-runtime/src/behavior.ts:38-60`).
+  - [x] Blocked dangerous tags (`script`, `iframe`, `object`, `embed`, `base`, `meta`, `link`), stripped `on*` / `srcdoc`, and rejected `javascript:`/`vbscript:`/`data:text/html` URLs in both `buildDomNode` and `setAttr`.
+  - [x] Restricted `syncHeadFontsAndStyles` stylesheet links to validated URLs; HTML-escaped `title` in `htmlStageHost.ts` and `]]>` in `previewProvider.ts`; cleaned up `baseStyleEl` on `dispose()` and escaped `targetId` via `CSS.escape()` in `querySelector`.
+- **`@dotwork/player` `behavior.js` Trust Gate & Shadowing:**
+  - [x] Gated `behavior.js` loading (`libs/player/src/container.ts`, `player.ts`, `types.ts`, `index.ts`) behind `ScriptTrustPolicy` (`'refuse' | 'allow-verified' | 'allow-all'`) with SHA-256 verification, defaulting to `{ mode: 'refuse' }` (matching Swift's `DotworkScriptTrustPolicy`) so unverified bundles never execute JS in the host realm.
+  - [x] Expanded shadowed host globals in `libs/code-runtime/src/behavior.ts` (`Function`, `navigator`, `location`, `parent`, `top`, `opener`, `frames`, `indexedDB`, `caches`, `Worker`, `process`, `require`, etc.) and documented the synchronous zero-DOM portability contract (if executing *untrusted* `behavior.js` without hash verification is ever required, add an async Worker/opaque-iframe runner as a follow-up).
 - **Tauri Desktop & Web/Embed Designer Hardening:**
-  - [ ] Replace `"csp": null` in `designers/dotwork-desktop/src-tauri/tauri.conf.json:30-32` with a strict CSP.
-  - [ ] Harden Tauri IPC (`designers/dotwork-desktop/src-tauri/src/lib.rs`): disallow arbitrary JS-supplied `disk_path` in `gallery_create_from_attachments` (`lines 700-724`), confine `gallery_delete_permanent` (`lines 414-431`) and `gallery_save` (`lines 860-897`) to canonicalized paths inside `projects_dir` or registered handles, validate `render_module_id` against `[a-zA-Z0-9_-]+` in `fallback_thumbnail_data_url` (`lines 171-183`), and include an atomic counter/UUID in save temp filenames (`dotproj.<pid>.<seq>.tmp`).
-  - [ ] Restrict `?server=` in Embed Studio (`embedParams.ts:50-58`, `EmbedStudioView.tsx:245-257`) and Web Designer (`designers/dotwork-web/app/src/main.tsx:34,118-126`) to same-origin or loopback (`127.0.0.1` / `localhost`) before dynamically importing `/engines-esm/*`.
-  - [ ] Replace wildcard `postMessage(..., '*')` in `designers/dotwork-desktop/src/embedTarget.ts:71` with explicit target origin validation and extend Wall 24 in `scripts/check-walls.mjs` to scan `designers/`.
+  - [x] Replaced `"csp": null` in `designers/dotwork-desktop/src-tauri/tauri.conf.json` with a strict CSP (loopback + Tauri protocols + `'wasm-unsafe-eval'`, zero arbitrary remote script/connect origins).
+  - [x] Hardened Tauri IPC (`designers/dotwork-desktop/src-tauri/src/lib.rs`): restricted `gallery_create_from_attachments` `disk_path` to OS-verified `WindowEvent::DragDrop` paths or `projects_dir`, confined `gallery_delete_permanent` and `gallery_save` to canonicalized paths inside `projects_dir` or registered handles (`recents`/`archived`/`initial_open_path`), validated `render_module_id` against `[a-zA-Z0-9_-]+`, and added atomic sequence counters (`dotproj.<pid>.<seq>.tmp`).
+  - [x] Restricted `?server=` in Embed Studio (`embedParams.ts`, `embedTarget.ts`, `EmbedStudioView.tsx`) and Web Designer (`designers/dotwork-web/app/src/main.tsx`) to same-origin or loopback (`127.0.0.1` / `localhost` / `::1` / `*.localhost`) and blocked path traversal in `/engines-esm/*`.
+  - [x] Replaced wildcard `postMessage(..., '*')` in `designers/dotwork-desktop/src/embedTarget.ts` with explicit validated `parentOrigin` / referrer origin and extended Wall 24 in `scripts/check-walls.mjs` to scan `designers/`.
 
 ### Done when
 Regression tests confirm Swift/Kotlin/React/HTML codegen neutralizes injection payloads, `HtmlPatchSurface` blocks script/event-handler/CDATA injection, `@dotwork/player` never executes untrusted `behavior.js` in the host window, Tauri builds with strict CSP + bounded IPC, and Wall 24 covers `designers/`.

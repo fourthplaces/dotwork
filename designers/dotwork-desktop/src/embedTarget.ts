@@ -1,3 +1,5 @@
+import { resolveTrustedHttpBase, resolveTrustedOrigin } from '@dotwork/stage-protocol';
+
 /**
  * What the single-session Studio page (`embed.html`) shows, read from its query string:
  *
@@ -15,6 +17,7 @@
  */
 export interface EmbedTarget {
   server: string;
+  parentOrigin: string | null;
   sessionId: string | null;
   openPath: string | null;
   layout: 'slim' | 'full';
@@ -36,7 +39,11 @@ export function readEmbedTarget(search: string, origin: string, pathname: string
   const studioIdx = pathname.indexOf('/studio');
   const servedByServer = /^https?:/.test(origin) && studioIdx >= 0;
   const derivedBase = servedByServer ? `${origin}${pathname.slice(0, studioIdx)}` : DEFAULT_SERVER;
-  const server = (text('server') ?? derivedBase).replace(/\/+$/, '');
+  const explicitServer = resolveTrustedHttpBase(text('server'), origin);
+  const server = (explicitServer ?? derivedBase).replace(/\/+$/, '');
+  const parentOrigin =
+    resolveTrustedOrigin(text('parentOrigin'), origin) ??
+    resolveTrustedOrigin(origin, origin);
   const embed = text('embed');
   const rawViewport = text('viewport');
   const viewport: 'auto' | 'mobile' | 'desktop' =
@@ -47,6 +54,7 @@ export function readEmbedTarget(search: string, origin: string, pathname: string
         : 'auto';
   return {
     server,
+    parentOrigin,
     sessionId: text('session'),
     openPath: text('open'),
     layout: text('layout') === 'full' ? 'full' : 'slim',
@@ -68,5 +76,15 @@ export function postContext(target: EmbedTarget, label: string, data: unknown, w
   const handlers = (win as unknown as { webkit?: { messageHandlers?: Record<string, { postMessage(m: unknown): void }> } })
     .webkit?.messageHandlers;
   if (target.hostHandler) handlers?.[target.hostHandler]?.postMessage(message);
-  if (win.parent && win.parent !== win) win.parent.postMessage({ source: 'dotwork', ...message }, '*');
+  if (win.parent && win.parent !== win) {
+    const currentOrigin = typeof win.location?.origin === 'string' ? win.location.origin : null;
+    const refOrigin =
+      typeof win.document?.referrer === 'string'
+        ? resolveTrustedOrigin(win.document.referrer, currentOrigin)
+        : null;
+    const targetOrigin = target.parentOrigin ?? refOrigin;
+    if (targetOrigin) {
+      win.parent.postMessage({ source: 'dotwork', ...message }, targetOrigin);
+    }
+  }
 }

@@ -99,7 +99,8 @@ export function renderHtmlComponentPreviewSvg(
   const rulesCss = (output.rules ?? [])
     .map((r) => formatCssRuleText(r, false))
     .join('\n')
-    .replace(/<\/style/gi, '<\\/style');
+    .replace(/<\/style/gi, '<\\/style')
+    .replace(/\]\]>/g, ']]]]><![CDATA[>');
 
   const variantAttr =
     opts.docVariants && opts.docVariants.length > 0
