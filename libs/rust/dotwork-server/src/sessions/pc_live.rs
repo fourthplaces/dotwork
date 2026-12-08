@@ -1214,6 +1214,58 @@ public component {comp_name} {{\n\
             global_styles: &global_styles,
         };
         let mut compiled = reg.compile_with_mounts(&graph, &compile_ctx)?;
+        // Hydrate session dot-paintings (`assets/book.json` + `assets/paintings/*.json`)
+        // into Brushwork payloads so AI-painted assets (`dotwork_paint_asset`) render live!
+        {
+            let mut session_paintings = serde_json::Map::new();
+            if let Some(book_bytes) = s.workspace.read_bytes("assets/book.json") {
+                if let Ok(book_val) = serde_json::from_slice::<Value>(&book_bytes) {
+                    if let Some(map) = book_val.get("paintings").and_then(Value::as_object) {
+                        for (k, v) in map {
+                            session_paintings.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+            for (rel, bytes) in s.workspace.bytes_map_under("assets/paintings/") {
+                let key = rel
+                    .trim_start_matches('/')
+                    .strip_suffix(".json")
+                    .unwrap_or(&rel)
+                    .to_string();
+                if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                    session_paintings.insert(key, val);
+                }
+            }
+            if !session_paintings.is_empty() {
+                if compiled.target_id == "dotwork/brushwork" {
+                    if let Some(obj) = compiled.payload.as_object_mut() {
+                        let entry = obj
+                            .entry("paintings".to_string())
+                            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                        if let Some(target_map) = entry.as_object_mut() {
+                            for (k, v) in &session_paintings {
+                                target_map.entry(k.clone()).or_insert_with(|| v.clone());
+                            }
+                        }
+                    }
+                }
+                for art in compiled.mounted_artifacts.values_mut() {
+                    if art.target_id == "dotwork/brushwork" {
+                        if let Some(obj) = art.payload.as_object_mut() {
+                            let entry = obj
+                                .entry("paintings".to_string())
+                                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                            if let Some(target_map) = entry.as_object_mut() {
+                                for (k, v) in &session_paintings {
+                                    target_map.entry(k.clone()).or_insert_with(|| v.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         crate::engine_policy::stamp_mount_read_only(
             &mut compiled.mounted_artifacts,
             &pc_files,

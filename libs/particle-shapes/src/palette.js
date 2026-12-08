@@ -22,8 +22,15 @@ const ROUNDS = 8;
 //   names      for each painted colour, as it is written: the name of the shared colour that
 //              stands for it
 function paletteOf(paintings, many) {
-  const written = [...new Set(paintings.flatMap(painting => painting.palette))],
-    painted = written.map(rgbOf);
+  const written = [
+    ...new Set(
+      (Array.isArray(paintings) ? paintings : []).flatMap(painting =>
+        painting && Array.isArray(painting.palette) ? painting.palette : []
+      )
+    )
+  ];
+  if (written.length === 0) written.push('#ffffff');
+  const painted = written.map(rgbOf);
   // They begin as far from one another as can be found ...
   let shared = [painted[0]];
   while (shared.length < Math.min(many, painted.length)) {

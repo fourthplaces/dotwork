@@ -641,7 +641,17 @@ export function createMainStageHost(
   function paintingNamed(name: string): unknown {
     const inline = (book as { paintings?: Record<string, unknown> } | null)?.paintings?.[name];
     if (inline) return inline;
-    return resolvePainting(name);
+    const resolved = resolvePainting(name);
+    if (resolved) return resolved;
+    // Safe fallback dot painting so a missing/unresolved asset never crashes the stage.
+    return {
+      width: 100,
+      height: 100,
+      palette: ['#fbbf24', '#fde68a', '#ffffff'],
+      x: [0, 0.18, -0.18, 0, 0, 0.12, -0.12, 0.12, -0.12],
+      y: [0, 0, 0, 0.18, -0.18, 0.12, 0.12, -0.12, -0.12],
+      c: [2, 1, 1, 1, 1, 0, 0, 0, 0],
+    };
   }
 
   function getActiveSurface(): ParticleSurfaceSlot | null {
