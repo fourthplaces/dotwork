@@ -192,6 +192,7 @@ test('Component Workshop scope lifecycle, exclusive/stacked variants, and collis
 
 test('selectInspectorSections suppresses Book-level dials inside Component Workshop', () => {
   registerInspectorAdapter('test/workshop-adapter', {
+    engineId: 'test/workshop-adapter',
     inspect: () => [
       {
         id: 'book-look',

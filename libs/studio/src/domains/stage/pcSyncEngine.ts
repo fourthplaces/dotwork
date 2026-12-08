@@ -106,7 +106,18 @@ export const stageSessionSyncEngine: EngineCreator<
       inspectVirtId && state.session.pcTree
         ? resolvePcNodeByRuntimeId(state.session.pcTree, inspectVirtId, state.stage.sceneIndex)
         : null;
-    const existsInTree = !inspectVirtId || !state.session.pcTree || Boolean(resolvedNode);
+    // Dotted `virtId`s (`<instId>.<shadowChildId>`) represent deep-selected shadow descendants
+    // inside a component instance; allow Tier 2 inspection whenever the owning instance exists in `pcTree`.
+    const shadowOwnerNode =
+      !resolvedNode && inspectVirtId && inspectVirtId.includes('.') && state.session.pcTree
+        ? resolvePcNodeByRuntimeId(
+            state.session.pcTree,
+            inspectVirtId.split('.')[0]!,
+            state.stage.sceneIndex,
+          )
+        : null;
+    const existsInTree =
+      !inspectVirtId || !state.session.pcTree || Boolean(resolvedNode) || Boolean(shadowOwnerNode);
     const canonicalVirtId = resolvedNode?.virtId ?? inspectVirtId;
     if (!entry || !canonicalVirtId || !existsInTree) {
       if (lastEvalKey !== '') {
