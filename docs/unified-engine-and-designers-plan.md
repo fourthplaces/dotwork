@@ -7,6 +7,7 @@
 > - [skin-dsl-and-springs.md](skin-dsl-and-springs.md) — Canonical 6-primitive `dotwork.skin/v1` IR, compiler-generated `FrameUniforms` (`y_sign`) + std140 `Params`, executable multi-pass/feedback DAG, and analytic O(1) velocity-preserving springs.
 > - [studio-host-and-swift-ffi.md](studio-host-and-swift-ffi.md) — Lean `DotworkPlayer` / `DotworkCompiler` Swift FFI split and portable `DotworkStudio` HTTP/WS host.
 > - [dotwork-transitions-and-natural-motion.md](dotwork-transitions-and-natural-motion.md) — Natural motion philosophy and `Node → States → Enter / Change / Exit` cascade.
+> - [multiplayer-studio-blueprint.md](multiplayer-studio-blueprint.md) — Zero-agent Multiplayer Studio & Headless Designer architecture (Workspace Channels, Participants, Follow Mode, Select → Edit Knobs, Unified Threads, MCP Participant Adapter, and L1–L6 Collision Litmus Tests).
 
 ---
 
