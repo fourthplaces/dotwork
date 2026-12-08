@@ -1,0 +1,14 @@
+[paperclip]
+dirs = ["pc"]
+tokens_entry = "pc/tokens.pc"
+
+[[paperclip.targets]]
+name = "ios"
+emit = ["swiftui", "tokens:swift"]
+out_dir = "Sources/SwiftUIArcadeLib/Generated"
+
+[[paperclip.targets]]
+name = "android"
+emit = ["compose"]
+package = "com.dotwork.arcade"
+out_dir = "GeneratedCompose"

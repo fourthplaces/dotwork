@@ -219,6 +219,7 @@ fn render_html_node_safe(out: &mut String, node: &HtmlNode) {
         HtmlNode::MountedTarget {
             target,
             component_name,
+            source_file,
             source_id,
             virt_id,
             class_name,
@@ -226,10 +227,11 @@ fn render_html_node_safe(out: &mut String, node: &HtmlNode) {
         } => {
             let effective_virt = if virt_id.is_empty() { source_id } else { virt_id };
             out.push_str(&format!(
-                "<div class=\"{}\" data-pc-mount=\"{}\" data-pc-target=\"{}\" data-pc-virt-id=\"{}\" data-pc-source-id=\"{}\" data-pc-id=\"{}\"></div>",
+                "<div class=\"{}\" data-pc-mount=\"{}\" data-pc-target=\"{}\" data-pc-source-file=\"{}\" data-pc-virt-id=\"{}\" data-pc-source-id=\"{}\" data-pc-id=\"{}\"></div>",
                 escape_html(class_name),
                 escape_html(component_name),
                 escape_html(target),
+                escape_html(source_file),
                 escape_html(effective_virt),
                 escape_html(source_id),
                 escape_html(source_id),
@@ -244,6 +246,7 @@ pub struct SurfaceRenderOptions<'a> {
     pub initial_mode: Option<&'a str>,
     pub parent_origin: Option<&'a str>,
     pub bridge_token: Option<&'a str>,
+    pub engine_entries: std::collections::BTreeMap<String, String>,
 }
 
 /// Render an XSS-hardened, isolated `Surface::Web` HTML shell for any compiled `.pc` entry.
@@ -340,6 +343,8 @@ pub fn render_surface_html(
         "targetId": target_id,
         "initialMode": explicit_mode,
         "engineEntryPath": engine_entry_path,
+        "engineEntries": opts.engine_entries,
+        "mountedArtifacts": compiled.get("mountedArtifacts").cloned().unwrap_or(Value::Null),
         "initialPayload": if target_id == "html" { Value::Null } else { compiled.get("payload").cloned().unwrap_or(Value::Null) },
         "scripts": scripts_meta,
         "parentOrigin": opts.parent_origin,
@@ -363,7 +368,7 @@ pub fn render_surface_html(
     html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; color: #f5f5f7; font-family: system-ui, -apple-system, sans-serif; }}
     #dw-surface-root {{ {root_style} }}
     #dw-surface-root canvas {{ width: 100%; height: 100%; display: block; }}
-    #dw-standalone-hud {{ position: fixed; top: 12px; right: 12px; z-index: 50; display: none; align-items: center; gap: 6px; padding: 5px 8px 5px 12px; border-radius: 999px; background: rgba(12, 16, 28, 0.84); border: 1px solid rgba(255,255,255,0.14); backdrop-filter: blur(8px); font-size: 12px; color: #f5f5f7; }}
+    #dw-standalone-hud {{ position: fixed; bottom: 14px; right: 14px; z-index: 50; display: none; align-items: center; gap: 6px; padding: 5px 8px 5px 12px; border-radius: 999px; background: rgba(12, 16, 28, 0.88); border: 1px solid rgba(255,255,255,0.16); backdrop-filter: blur(8px); font-size: 12px; color: #f5f5f7; }}
     #dw-standalone-hud button {{ appearance: none; border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.08); color: #fff; border-radius: 999px; padding: 3px 10px; cursor: pointer; font-size: 12px; }}
     #dw-standalone-hud button:hover {{ background: rgba(255,255,255,0.18); }}
     #dw-surface-error {{ position: fixed; inset: 16px; display: none; padding: 16px; border-radius: 12px; background: rgba(28, 12, 16, 0.94); border: 1px solid #ff5c7a; color: #ffd7df; font-family: ui-monospace, monospace; font-size: 13px; white-space: pre-wrap; overflow: auto; z-index: 60; }}
@@ -438,6 +443,7 @@ mod tests {
                 initial_mode: Some("preview"),
                 parent_origin: Some("http://localhost:5185"),
                 bridge_token: Some("tok-abc"),
+                ..Default::default()
             },
         );
         assert!(html.contains("/api/dotwork/surface-runtime.js"));

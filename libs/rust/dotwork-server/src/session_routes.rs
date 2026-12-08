@@ -2237,6 +2237,7 @@ async fn serve_session_surface(
         initial_mode: query.mode.as_deref(),
         parent_origin: query.parent_origin.as_deref(),
         bridge_token: query.token.as_deref(),
+        ..Default::default()
     };
     let (status, html) = match store.render_session_surface_html(&id, &path, &opts) {
         Ok(doc) => (StatusCode::OK, doc),

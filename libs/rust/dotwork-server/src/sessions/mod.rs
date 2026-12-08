@@ -993,6 +993,63 @@ impl SessionStore {
                     active: true,
                 });
 
+                // Always seed sibling `code/` and sibling/ancestor `engines/` for EVERY `.pc` session
+                // so HTML SPAs with `script(src: "./code/*.ts")` AND cross-target `<Mount>` child engines
+                // hydrate seamlessly regardless of the entry file's target!
+                if let Some(src_dir) = src_canon.parent() {
+                    let code_root = src_dir.join("code");
+                    if code_root.is_dir() {
+                        let mut stack = vec![code_root.clone()];
+                        while let Some(dir) = stack.pop() {
+                            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                            for entry in rd.flatten() {
+                                let p = entry.path();
+                                if p.is_dir() {
+                                    stack.push(p);
+                                } else if p.is_file() {
+                                    if let Ok(rel) = p.strip_prefix(&code_root) {
+                                        let key = rel.to_string_lossy().replace('\\', "/");
+                                        if let Ok(text) = std::fs::read_to_string(&p) {
+                                            code_files.entry(key).or_insert(text);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut candidate_engines_roots: Vec<PathBuf> = Vec::new();
+                for anc in src_canon.ancestors().take(4) {
+                    if anc.file_name().and_then(OsStr::to_str) == Some("engines") && anc.is_dir() {
+                        candidate_engines_roots.push(anc.to_path_buf());
+                        break;
+                    }
+                    let sub = anc.join("engines");
+                    if sub.is_dir() {
+                        candidate_engines_roots.push(sub);
+                        break;
+                    }
+                }
+                for eng_root in candidate_engines_roots {
+                    let mut stack = vec![eng_root.clone()];
+                    while let Some(dir) = stack.pop() {
+                        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            if p.is_dir() {
+                                stack.push(p);
+                            } else if p.is_file() {
+                                if let Ok(rel) = p.strip_prefix(&eng_root) {
+                                    let key = rel.to_string_lossy().replace('\\', "/");
+                                    if let Ok(text) = std::fs::read_to_string(&p) {
+                                        engine_files.entry(key).or_insert(text);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if target_str == "dotwork/brushwork" {
                     let book = dotwork_paperclip::lower_book(&graph, None)?;
                     if input.title.is_none() {
@@ -1030,44 +1087,11 @@ impl SessionStore {
                     active_design_id = design.id.clone();
                     designs.push(design);
                 } else {
-                    // Custom rendering engine target (e.g. `target custom/watercolor`):
-                    // seed the sibling or ancestor `engines/<name>/` directory into `engines/`.
                     if input.title.is_none() {
                         title = stem_id;
                     }
                     if engine.is_none() {
                         engine = Some(target_str.clone());
-                    }
-                    let mut candidate_engines_roots: Vec<PathBuf> = Vec::new();
-                    for anc in src_canon.ancestors().take(4) {
-                        if anc.file_name().and_then(OsStr::to_str) == Some("engines") && anc.is_dir() {
-                            candidate_engines_roots.push(anc.to_path_buf());
-                            break;
-                        }
-                        let sub = anc.join("engines");
-                        if sub.is_dir() {
-                            candidate_engines_roots.push(sub);
-                            break;
-                        }
-                    }
-                    for eng_root in candidate_engines_roots {
-                        let mut stack = vec![eng_root.clone()];
-                        while let Some(dir) = stack.pop() {
-                            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-                            for entry in rd.flatten() {
-                                let p = entry.path();
-                                if p.is_dir() {
-                                    stack.push(p);
-                                } else if p.is_file() {
-                                    if let Ok(rel) = p.strip_prefix(&eng_root) {
-                                        let key = rel.to_string_lossy().replace('\\', "/");
-                                        if let Ok(text) = std::fs::read_to_string(&p) {
-                                            engine_files.entry(key).or_insert(text);
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             } else {

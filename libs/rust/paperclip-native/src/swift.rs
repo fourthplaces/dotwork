@@ -845,7 +845,13 @@ impl<'a> SwiftCtx<'a> {
             out.push_str(&format!("\n{pad}.padding({expr_s})"));
         }
 
-        if let Some(w) = self.swift_layered_style_expr(
+        let width_is_full_pct = matches!(
+            collect_style_property_layers(el, &["width"]).0,
+            Some(Expr::Measurement { value, unit }) if (*value - 100.0).abs() < f64::EPSILON && unit == "%"
+        );
+        if width_is_full_pct {
+            out.push_str(&format!("\n{pad}.frame(maxWidth: .infinity, alignment: .leading)"));
+        } else if let Some(w) = self.swift_layered_style_expr(
             file,
             comp,
             el,

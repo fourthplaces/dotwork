@@ -30,12 +30,23 @@ export interface SurfaceScriptMeta {
   name?: string | null;
 }
 
+export interface MountedArtifactBootstrap {
+  targetId?: string;
+  payload?: unknown;
+  artifactKey?: {
+    sourceFile?: string;
+    componentName?: string;
+  };
+}
+
 export interface DotworkSurfaceBootConfig {
   sessionId: string;
   entryPath: string;
   targetId: string;
   initialMode?: 'design' | 'preview';
   engineEntryPath?: string | null;
+  engineEntries?: Record<string, string> | null;
+  mountedArtifacts?: Record<string, MountedArtifactBootstrap> | null;
   initialPayload?: unknown;
   scripts?: SurfaceScriptMeta[];
   parentOrigin?: string | null;
@@ -109,8 +120,18 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
   let currentVariants: Record<string, boolean> = {};
   let controllerGen = 0;
   let engineBootGen = 0;
+  let mountHydrateGen = 0;
   const localRegistry = new RenderEngineRegistry();
   const mountedHtmlControllers: MountedHtmlController[] = [];
+  const mountedChildHosts: Array<{
+    el: HTMLElement;
+    targetId: string;
+    componentName: string;
+    host: StageHost;
+  }> = [];
+  let mountedArtifactsMap: Record<string, MountedArtifactBootstrap> = {
+    ...(boot.mountedArtifacts ?? {}),
+  };
 
   const rootEl = typeof document !== 'undefined' ? document.getElementById('dw-surface-root') : null;
   const initialHtmlMarkup = boot.targetId === 'html' && rootEl ? rootEl.innerHTML : '';
@@ -194,7 +215,11 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
   const syncHtmlControllers = async () => {
     if (disposed || boot.targetId !== 'html' || !rootEl) return;
     if (mode !== 'preview') {
-      unmountHtmlControllers(true);
+      const hadControllers = mountedHtmlControllers.length > 0;
+      unmountHtmlControllers(hadControllers);
+      if (hadControllers) {
+        await hydrateMountedTargets(false);
+      }
       emitHtmlRects();
       return;
     }
@@ -409,12 +434,111 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     }
   };
 
+  const disposeMountedChildHosts = () => {
+    mountHydrateGen += 1;
+    while (mountedChildHosts.length > 0) {
+      const entry = mountedChildHosts.pop();
+      try {
+        entry?.host.dispose();
+      } catch {
+        // Ignore teardown faults
+      }
+    }
+  };
+
+  const findArtifactPayload = (targetId: string, componentName: string, sourceFile?: string | null): unknown => {
+    for (const art of Object.values(mountedArtifactsMap)) {
+      if (!art) continue;
+      if (art.targetId === targetId) {
+        const nameMatch = !componentName || art.artifactKey?.componentName === componentName;
+        const fileMatch = !sourceFile || !art.artifactKey?.sourceFile || art.artifactKey.sourceFile === sourceFile;
+        if (nameMatch && fileMatch) return art.payload ?? null;
+      }
+    }
+    for (const art of Object.values(mountedArtifactsMap)) {
+      if (art?.targetId === targetId) return art.payload ?? null;
+    }
+    return null;
+  };
+
+  const hydrateMountedTargets = async (preserveState = false) => {
+    if (disposed || boot.targetId !== 'html' || !rootEl) return;
+    const mountEls = Array.from(rootEl.querySelectorAll<HTMLElement>('[data-pc-mount][data-pc-target]'));
+    if (mountEls.length === 0) return;
+
+    const savedByKey = new Map<string, unknown>();
+    if (preserveState) {
+      for (const m of mountedChildHosts) {
+        const snap = captureEngineSnapshot(m.host);
+        if (snap !== undefined) savedByKey.set(`${m.targetId}:${m.componentName}`, snap);
+      }
+    }
+    disposeMountedChildHosts();
+    const gen = ++mountHydrateGen;
+    const entries = boot.engineEntries ?? {};
+
+    for (const el of mountEls) {
+      const targetId = el.getAttribute('data-pc-target') ?? '';
+      const componentName = el.getAttribute('data-pc-mount') ?? '';
+      const sourceFile = el.getAttribute('data-pc-source-file');
+      const entryPath = entries[targetId];
+      if (!entryPath) continue;
+      try {
+        const encodedEntry = encodePathSegments(entryPath);
+        const url = `/api/dotwork/sessions/${encodeURIComponent(boot.sessionId)}/engines-esm/${encodedEntry}?v=${Date.now()}`;
+        const mod = (await import(/* @vite-ignore */ url)) as {
+          default?: RenderEnginePlugin;
+          engine?: RenderEnginePlugin;
+          plugin?: RenderEnginePlugin;
+        };
+        if (disposed || gen !== mountHydrateGen) return;
+        const rawPlugin = mod.default ?? mod.engine ?? mod.plugin;
+        if (!rawPlugin || typeof rawPlugin.createHost !== 'function') continue;
+        const guarded = guardEnginePlugin(rawPlugin, {
+          sourceFile: `engines/${entryPath}`,
+          onError: (e) =>
+            showError(
+              { message: e.message, file: e.file, line: e.line, column: e.column, stack: e.stack },
+              false,
+            ),
+        });
+        const childPayload = findArtifactPayload(targetId, componentName, sourceFile);
+        const childHost = guarded.createHost({
+          registry: localRegistry,
+          initialPayload: childPayload,
+        });
+        if (disposed || gen !== mountHydrateGen) {
+          childHost.dispose();
+          return;
+        }
+        childHost.authoring?.attachSurfaceElement?.(`mount:${componentName}`, el);
+        const prevSnap = savedByKey.get(`${targetId}:${componentName}`);
+        if (prevSnap !== undefined) {
+          restoreEngineSnapshot(childHost, prevSnap);
+        }
+        childHost.send({ kind: 'setMode', mode });
+        childHost.send({ kind: 'setPlaying', playing: !paused });
+        mountedChildHosts.push({ el, targetId, componentName, host: childHost });
+      } catch (err) {
+        showError(
+          { message: err instanceof Error ? err.message : String(err), file: entryPath },
+          false,
+        );
+      }
+    }
+    emitHtmlRects();
+  };
+
   // --- Exhaustive CanvasBridge Studio -> Surface Dispatcher ---
   const applyMode = (nextMode: 'design' | 'preview', nextPaused?: boolean) => {
     mode = nextMode;
     paused = nextPaused !== undefined ? nextPaused : mode !== 'preview';
     syncStandaloneHud();
     if (boot.targetId === 'html') {
+      for (const child of mountedChildHosts) {
+        child.host.send({ kind: 'setMode', mode });
+        child.host.send({ kind: 'setPlaying', playing: !paused });
+      }
       void syncHtmlControllers();
     } else if (activeHost) {
       activeHost.send({ kind: 'setMode', mode });
@@ -436,6 +560,9 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
         paused = msg.paused;
         if (activeHost) {
           activeHost.send({ kind: 'setPlaying', playing: !paused });
+        }
+        for (const child of mountedChildHosts) {
+          child.host.send({ kind: 'setPlaying', playing: !paused });
         }
         return;
       }
@@ -490,7 +617,9 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
       case 'reset': {
         if (boot.targetId === 'html') {
           unmountHtmlControllers(true);
-          if (mode === 'preview') void syncHtmlControllers();
+          void hydrateMountedTargets(false).then(() => {
+            if (mode === 'preview') void syncHtmlControllers();
+          });
           emitHtmlRects();
         } else if (activeHost) {
           activeHost.send({ kind: 'resetSim' });
@@ -572,6 +701,17 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
   };
   const onResize = () => {
     if (boot.targetId === 'html') {
+      for (const child of mountedChildHosts) {
+        const r = child.el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          child.host.send({
+            kind: 'resize',
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+            dpr: window.devicePixelRatio || 1,
+          });
+        }
+      }
       emitHtmlRects();
     } else if (activeHost && typeof window !== 'undefined') {
       activeHost.send({
@@ -652,11 +792,15 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
                 }
               })
               .catch(() => {});
-          } else if (kind === 'engine_updated' && boot.targetId !== 'html') {
-            void bootCustomEngine(lastPayload, true);
+          } else if (kind === 'engine_updated') {
+            if (boot.targetId !== 'html') {
+              void bootCustomEngine(lastPayload, true);
+            } else {
+              void hydrateMountedTargets(true);
+            }
           } else if (kind === 'code_updated' && boot.targetId === 'html' && mode === 'preview') {
             unmountHtmlControllers(true);
-            void syncHtmlControllers();
+            void hydrateMountedTargets(true).then(() => void syncHtmlControllers());
           }
         } catch {
           // Ignore malformed SSE frames
@@ -671,8 +815,10 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
   // Initial boot: announce bridge ready immediately so Studio can recover even a failed first boot
   postToParent({ type: 'ready', capabilities: { supportsHotPatch: true } });
   if (boot.targetId === 'html') {
-    void syncHtmlControllers();
-    emitHtmlRects();
+    void hydrateMountedTargets(false).then(() => {
+      void syncHtmlControllers();
+      emitHtmlRects();
+    });
   } else {
     void bootCustomEngine(lastPayload, false);
   }
@@ -697,6 +843,7 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
         if (origConsole[level]) console[level] = origConsole[level]!;
       }
       unmountHtmlControllers(false);
+      disposeMountedChildHosts();
       activeHost?.dispose();
       activeHost = null;
     },

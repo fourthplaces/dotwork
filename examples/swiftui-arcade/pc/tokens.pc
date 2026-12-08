@@ -1,0 +1,18 @@
+// Pure untargeted design tokens compiled simultaneously to Swift 6 (`swiftui` + `tokens:swift`)
+// and Kotlin Jetpack Compose (`compose`) via `dotwork build`.
+
+public token bg            = #070a14
+public token surface       = #0e1424
+public token surfaceRaised = #151e34
+public token border        = #233052
+public token ink           = #f1f5f9
+public token muted         = #94a3b8
+public token accent        = #52ffd8
+public token accentViolet  = #a78bfa
+public token warm          = #ffd93d
+public token danger        = #ff5c7a
+public token spaceSm       = 8px
+public token spaceMd       = 14px
+public token spaceLg       = 20px
+public token radiusMd      = 12px
+public token radiusLg      = 18px

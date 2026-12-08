@@ -1,0 +1,55 @@
+{
+  "id": "custom/star-drifter",
+  "label": "Star Drifter Arcade",
+  "runtime": "web",
+  "elements": [
+    {
+      "tag": "Arena",
+      "description": "Deep-space arena configuration and nebula palette.",
+      "args": [
+        { "name": "bgTop", "kind": "color", "default": "#050714", "label": "Space Top" },
+        { "name": "bgBottom", "kind": "color", "default": "#111936", "label": "Nebula Glow" },
+        { "name": "starCount", "kind": "number", "default": 90, "min": 20, "max": 200, "step": 5, "label": "Stars" },
+        { "name": "difficulty", "kind": "number", "default": 1.0, "min": 0.5, "max": 2.5, "step": 0.1, "label": "Difficulty" }
+      ]
+    },
+    {
+      "tag": "Ship",
+      "description": "Player starfighter spawn & tuning.",
+      "args": [
+        { "name": "x", "kind": "number", "default": 360, "min": 40, "max": 900, "step": 4, "label": "X" },
+        { "name": "y", "kind": "number", "default": 320, "min": 40, "max": 520, "step": 4, "label": "Y" },
+        { "name": "speed", "kind": "number", "default": 310, "min": 140, "max": 520, "step": 10, "label": "Thrust Speed" },
+        { "name": "fireRate", "kind": "number", "default": 7.5, "min": 2, "max": 16, "step": 0.5, "label": "Fire Rate" },
+        { "name": "hullColor", "kind": "color", "default": "#52ffd8", "label": "Hull Accent" }
+      ]
+    },
+    {
+      "tag": "Asteroid",
+      "description": "Drifting faceted space rock that splits when blasted.",
+      "args": [
+        { "name": "x", "kind": "number", "default": 180, "min": 0, "max": 900, "step": 4, "label": "X" },
+        { "name": "y", "kind": "number", "default": 110, "min": 0, "max": 500, "step": 4, "label": "Y" },
+        { "name": "radius", "kind": "number", "default": 28, "min": 12, "max": 54, "step": 2, "label": "Radius" }
+      ]
+    },
+    {
+      "tag": "Drone",
+      "description": "Hostile interceptor drone firing plasma bolts.",
+      "args": [
+        { "name": "x", "kind": "number", "default": 540, "min": 0, "max": 900, "step": 4, "label": "X" },
+        { "name": "y", "kind": "number", "default": 120, "min": 0, "max": 480, "step": 4, "label": "Y" },
+        { "name": "tier", "kind": "enum", "values": ["scout", "striker", "boss"], "default": "scout", "label": "Class" }
+      ]
+    },
+    {
+      "tag": "Beacon",
+      "description": "Collectible orbital power-up beacon.",
+      "args": [
+        { "name": "x", "kind": "number", "default": 360, "min": 0, "max": 900, "step": 4, "label": "X" },
+        { "name": "y", "kind": "number", "default": 170, "min": 0, "max": 480, "step": 4, "label": "Y" },
+        { "name": "kind", "kind": "enum", "values": ["triple", "shield", "nova"], "default": "triple", "label": "Power-Up" }
+      ]
+    }
+  ]
+}

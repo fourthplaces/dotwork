@@ -1226,34 +1226,32 @@ public component {comp_name} {{\n\
             .get("targetId")
             .and_then(Value::as_str)
             .unwrap_or("html");
+        let mut engine_entries = BTreeMap::new();
+        if let Ok(v) = self.list_engine_files(session_id) {
+            if let Some(arr) = v.get("customEngines").and_then(Value::as_array) {
+                for item in arr {
+                    if let (Some(tid), Some(entry)) = (
+                        item.get("targetId").and_then(Value::as_str),
+                        item.get("entryPath").and_then(Value::as_str),
+                    ) {
+                        engine_entries.insert(tid.to_string(), entry.to_string());
+                    }
+                }
+            }
+        }
         let engine_entry = if target_id != "html" {
-            self.list_engine_files(session_id)
-                .ok()
-                .and_then(|v| {
-                    v.get("customEngines")
-                        .and_then(Value::as_array)
-                        .and_then(|arr| {
-                            arr.iter().find_map(|item| {
-                                let tid = item.get("targetId").and_then(Value::as_str)?;
-                                if tid == target_id {
-                                    item.get("entryPath")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_string)
-                                } else {
-                                    None
-                                }
-                            })
-                        })
-                })
+            engine_entries.get(target_id).cloned()
         } else {
             None
         };
+        let mut enriched_opts = opts.clone();
+        enriched_opts.engine_entries = engine_entries;
         Ok(crate::surface_html::render_surface_html(
             session_id,
             pc_path,
             &compiled,
             engine_entry.as_deref(),
-            opts,
+            &enriched_opts,
         ))
     }
 

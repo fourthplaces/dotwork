@@ -1,0 +1,206 @@
+target html
+
+import "./tokens.pc" as theme
+
+public style HeadingText {
+  font-size: 16px
+  font-weight: 700
+  color: theme.ink
+}
+
+public style MicroLabel {
+  font-size: 11px
+  font-weight: 700
+  color: theme.muted
+}
+
+public style StatNumber {
+  font-size: 20px
+  font-weight: 700
+  color: theme.accent
+}
+
+public component ArcadeHeaderBar {
+  prop title: string = "STAR DRIFTER"
+  prop edition: string = "NATIVE SWIFTUI · DOTWORK"
+  prop scoreText: string = "000000"
+  prop waveText: string = "WAVE 1"
+
+  render div header {
+    style {
+      display: flex
+      flex-direction: row
+      align-items: center
+      justify-content: space-between
+      gap: 16px
+      padding: theme.spaceMd
+      background: theme.surface
+      border-radius: theme.radiusMd
+    }
+    div brandCol {
+      style {
+        display: flex
+        flex-direction: column
+        gap: 2px
+      }
+      text title {
+        style extends HeadingText {}
+      }
+      text edition {
+        style extends MicroLabel {
+          color: theme.accent
+        }
+      }
+    }
+    div scoreCol {
+      style {
+        display: flex
+        flex-direction: row
+        align-items: center
+        gap: 12px
+      }
+      text waveText {
+        style {
+          font-size: 13px
+          font-weight: 700
+          color: theme.accentViolet
+        }
+      }
+      text scoreText {
+        style extends StatNumber {}
+      }
+    }
+  }
+}
+
+public component TelemetryMetricCard {
+  prop label: string = "HULL INTEGRITY"
+  prop value: string = "5 / 5"
+  prop sublabel: string = "NOMINAL"
+
+  render div card {
+    style {
+      width: 100%
+      display: flex
+      flex-direction: column
+      gap: 4px
+      padding: theme.spaceMd
+      background: theme.surface
+      border-radius: theme.radiusMd
+    }
+    text label {
+      style extends MicroLabel {}
+    }
+    text value {
+      style extends StatNumber {}
+    }
+    text sublabel {
+      style {
+        font-size: 11px
+        font-weight: 600
+        color: theme.muted
+      }
+    }
+  }
+}
+
+public component MissionBriefCard {
+  prop name: string = "Nebula Run"
+  prop summary: string = "Balanced sector with asteroid belt and scout drones."
+  prop badge: string = "SECTOR 01"
+
+  variant selected
+
+  render div card {
+    style {
+      width: 100%
+      display: flex
+      flex-direction: column
+      gap: 6px
+      padding: theme.spaceMd
+      background: theme.surface
+      border-radius: theme.radiusMd
+    }
+    style variant selected {
+      background: theme.surfaceRaised
+    }
+    text badge {
+      style {
+        font-size: 10px
+        font-weight: 700
+        color: theme.accent
+      }
+    }
+    text name {
+      style extends HeadingText {}
+    }
+    text summary {
+      style {
+        font-size: 12px
+        color: theme.muted
+        line-clamp: 2
+      }
+    }
+  }
+}
+
+public component LeaderboardEntryRow {
+  prop rank: string = "#1"
+  prop pilot: string = "NOVA-01"
+  prop sector: string = "Dreadnought Boss"
+  prop score: string = "024800"
+
+  variant highlighted
+
+  render div row {
+    style {
+      width: 100%
+      display: flex
+      flex-direction: row
+      align-items: center
+      justify-content: space-between
+      gap: 12px
+      padding: theme.spaceMd
+      background: theme.surface
+      border-radius: theme.radiusMd
+    }
+    style variant highlighted {
+      background: theme.surfaceRaised
+    }
+    div leftGroup {
+      style {
+        display: flex
+        flex-direction: row
+        align-items: center
+        gap: 10px
+      }
+      text rank {
+        style {
+          font-size: 13px
+          font-weight: 700
+          color: theme.warm
+        }
+      }
+      text pilot {
+        style {
+          font-size: 14px
+          font-weight: 700
+          color: theme.ink
+        }
+      }
+      text sector {
+        style {
+          font-size: 12px
+          color: theme.muted
+        }
+      }
+    }
+    text score {
+      style {
+        font-size: 14px
+        font-weight: 700
+        color: theme.accent
+      }
+    }
+  }
+}

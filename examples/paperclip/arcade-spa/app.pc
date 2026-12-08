@@ -1,0 +1,847 @@
+target html
+
+import "./tokens.pc" as theme
+import "../engines/star-drifter/scene.pc" as game
+
+/**
+ * Star Drifter Arcade — Kitchen-Sink Multi-View SPA + Playable 60fps Space Game.
+ * Pure declarative layout, tokens, variants, and cross-target `<Mount>` in `.pc`;
+ * interactive tabs, L0 theme switcher, ship loadout, and live leaderboard hydrate
+ * cleanly in Preview mode via `./code/arcade-spa.ts` (zero logic in `.pc`).
+ * @frame(x: 24, y: 24, width: 1120, height: 680)
+ */
+public component ArcadeApp {
+  script(src: "./code/arcade-spa.ts", target: "web", name: "ArcadeSpa")
+
+  prop brand = "STAR DRIFTER" { label: "Arcade Title" }
+  prop edition = "ARCADE OS · v2" { label: "Edition Badge" }
+
+  render section shell(id: "spa-shell") {
+    style {
+      width: 1120px
+      height: 680px
+      display: flex
+      flex-direction: column
+      background: var(theme.bg)
+      color: var(theme.ink)
+      border-radius: var(theme.radiusLg)
+      border: 1px solid var(theme.border)
+      overflow: hidden
+      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+      box-sizing: border-box
+    }
+
+    // Top Navigation Bar
+    header topBar {
+      style {
+        height: 58px
+        padding: 0 20px
+        display: flex
+        align-items: center
+        justify-content: space-between
+        background: var(theme.surface)
+        border-bottom: 1px solid var(theme.border)
+        flex-shrink: 0
+      }
+
+      div brandGroup {
+        style {
+          display: flex
+          align-items: center
+          gap: 10px
+        }
+        div brandDot {
+          style {
+            width: 10px
+            height: 10px
+            border-radius: 999px
+            background: var(theme.accent)
+          }
+        }
+        text brand as brandTitle {
+          style {
+            font-size: 15px
+            font-weight: 800
+            letter-spacing: 0.08em
+            color: var(theme.ink)
+          }
+        }
+        span editionTag {
+          style {
+            font-size: 10px
+            font-weight: 700
+            letter-spacing: 0.06em
+            padding: 3px 8px
+            border-radius: 999px
+            background: var(theme.surfaceAlt)
+            border: 1px solid var(theme.border)
+            color: var(theme.accent)
+          }
+          text edition
+        }
+      }
+
+      nav navTabs {
+        style {
+          display: flex
+          align-items: center
+          gap: 6px
+          padding: 4px
+          border-radius: 999px
+          background: var(theme.bg)
+          border: 1px solid var(theme.border)
+        }
+        button tabPlay(id: "spa-tab-play", type: "button") {
+          style {
+            padding: 6px 14px
+            border-radius: 999px
+            border: none
+            background: var(theme.accent)
+            color: #060913
+            font-size: 12px
+            font-weight: 700
+            cursor: pointer
+          }
+          text "Play Arena"
+        }
+        button tabLab(id: "spa-tab-lab", type: "button") {
+          style {
+            padding: 6px 14px
+            border-radius: 999px
+            border: none
+            background: transparent
+            color: var(theme.muted)
+            font-size: 12px
+            font-weight: 600
+            cursor: pointer
+          }
+          text "Ship Lab"
+        }
+        button tabBoard(id: "spa-tab-leaderboard", type: "button") {
+          style {
+            padding: 6px 14px
+            border-radius: 999px
+            border: none
+            background: transparent
+            color: var(theme.muted)
+            font-size: 12px
+            font-weight: 600
+            cursor: pointer
+          }
+          text "Leaderboard"
+        }
+        button tabSettings(id: "spa-tab-settings", type: "button") {
+          style {
+            padding: 6px 14px
+            border-radius: 999px
+            border: none
+            background: transparent
+            color: var(theme.muted)
+            font-size: 12px
+            font-weight: 600
+            cursor: pointer
+          }
+          text "Settings"
+        }
+      }
+
+      div topRightTelemetry {
+        style {
+          display: flex
+          align-items: center
+          gap: 10px
+        }
+        div scoreBadge {
+          style {
+            padding: 5px 12px
+            border-radius: 10px
+            background: var(theme.surfaceAlt)
+            border: 1px solid var(theme.border)
+            display: flex
+            align-items: center
+            gap: 6px
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace
+          }
+          span scoreLbl {
+            style {
+              font-size: 10px
+              color: var(theme.muted)
+            }
+            text "SCORE"
+          }
+          span scoreVal(id: "spa-hud-score") {
+            style {
+              font-size: 13px
+              font-weight: 700
+              color: var(theme.accent)
+            }
+            text "000000"
+          }
+        }
+        div waveBadge {
+          style {
+            padding: 5px 10px
+            border-radius: 10px
+            background: var(theme.surfaceAlt)
+            border: 1px solid var(theme.border)
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace
+            font-size: 12px
+            font-weight: 700
+            color: var(theme.accent2)
+          }
+          span waveVal(id: "spa-hud-wave") {
+            text "W1"
+          }
+        }
+      }
+    }
+
+    // Workspace Split: Sidebar + Active SPA Screen
+    div bodyGrid {
+      style {
+        flex: 1
+        display: flex
+        min-height: 0
+      }
+
+      // Left Mission & Telemetry Sidebar
+      aside sidebar {
+        style {
+          width: 268px
+          padding: 16px
+          display: flex
+          flex-direction: column
+          gap: 14px
+          background: var(theme.surface)
+          border-right: 1px solid var(theme.border)
+          box-sizing: border-box
+          flex-shrink: 0
+        }
+
+        div missionHeader {
+          style {
+            font-size: 11px
+            font-weight: 700
+            letter-spacing: 0.08em
+            color: var(theme.muted)
+            text-transform: uppercase
+          }
+          text "Missions"
+        }
+
+        div missionList {
+          style {
+            display: flex
+            flex-direction: column
+            gap: 8px
+          }
+          button missionNebula(id: "spa-mission-nebula", type: "button") {
+            style {
+              text-align: left
+              padding: 10px 12px
+              border-radius: var(theme.radiusMd)
+              background: var(theme.surfaceAlt)
+              border: 1px solid var(theme.accent)
+              color: var(theme.ink)
+              cursor: pointer
+              display: flex
+              flex-direction: column
+              gap: 3px
+            }
+            span m1Title {
+              style {
+                font-size: 13px
+                font-weight: 700
+              }
+              text "Nebula Run"
+            }
+            span m1Sub {
+              style {
+                font-size: 11px
+                color: var(theme.muted)
+              }
+              text "Balanced sector · Authored .pc layout"
+            }
+          }
+          button missionAsteroids(id: "spa-mission-asteroids", type: "button") {
+            style {
+              text-align: left
+              padding: 10px 12px
+              border-radius: var(theme.radiusMd)
+              background: var(theme.bg)
+              border: 1px solid var(theme.border)
+              color: var(theme.ink)
+              cursor: pointer
+              display: flex
+              flex-direction: column
+              gap: 3px
+            }
+            span m2Title {
+              style {
+                font-size: 13px
+                font-weight: 700
+              }
+              text "Asteroid Gauntlet"
+            }
+            span m2Sub {
+              style {
+                font-size: 11px
+                color: var(theme.muted)
+              }
+              text "Dense splitting rocks · High combo"
+            }
+          }
+          button missionBoss(id: "spa-mission-boss", type: "button") {
+            style {
+              text-align: left
+              padding: 10px 12px
+              border-radius: var(theme.radiusMd)
+              background: var(theme.bg)
+              border: 1px solid var(theme.border)
+              color: var(theme.ink)
+              cursor: pointer
+              display: flex
+              flex-direction: column
+              gap: 3px
+            }
+            span m3Title {
+              style {
+                font-size: 13px
+                font-weight: 700
+              }
+              text "Dreadnought Boss"
+            }
+            span m3Sub {
+              style {
+                font-size: 11px
+                color: var(theme.muted)
+              }
+              text "Immediate capital ship encounter"
+            }
+          }
+        }
+
+        // Live Ship Telemetry Card
+        div telemetryCard {
+          style {
+            padding: 12px
+            border-radius: var(theme.radiusMd)
+            background: var(theme.bg)
+            border: 1px solid var(theme.border)
+            display: flex
+            flex-direction: column
+            gap: 8px
+          }
+          div telTitle {
+            style {
+              font-size: 11px
+              font-weight: 700
+              letter-spacing: 0.08em
+              color: var(theme.muted)
+              text-transform: uppercase
+            }
+            text "Live Ship Telemetry"
+          }
+          div hullRow {
+            style {
+              display: flex
+              justify-content: space-between
+              font-size: 12px
+            }
+            span hullLbl {
+              style { color: var(theme.muted) }
+              text "Hull Integrity"
+            }
+            span hullVal(id: "spa-hud-hull") {
+              style {
+                font-weight: 700
+                color: var(theme.accent)
+                font-family: ui-monospace, monospace
+              }
+              text "5 / 5"
+            }
+          }
+          div comboRow {
+            style {
+              display: flex
+              justify-content: space-between
+              font-size: 12px
+            }
+            span comboLbl {
+              style { color: var(theme.muted) }
+              text "Combo Multiplier"
+            }
+            span comboVal(id: "spa-hud-combo") {
+              style {
+                font-weight: 700
+                color: var(theme.warm)
+                font-family: ui-monospace, monospace
+              }
+              text "1×"
+            }
+          }
+          div novaRow {
+            style {
+              display: flex
+              justify-content: space-between
+              font-size: 12px
+            }
+            span novaLbl {
+              style { color: var(theme.muted) }
+              text "Nova Pulse"
+            }
+            span novaVal(id: "spa-hud-nova") {
+              style {
+                font-weight: 700
+                color: var(theme.accent2)
+                font-family: ui-monospace, monospace
+              }
+              text "50%"
+            }
+          }
+        }
+
+        div quickActions {
+          style {
+            margin-top: auto
+            display: flex
+            flex-direction: column
+            gap: 8px
+          }
+          button novaBtn(id: "spa-btn-nova", type: "button") {
+            style {
+              padding: 9px 12px
+              border-radius: 10px
+              border: 1px solid var(theme.accent2)
+              background: var(theme.surfaceAlt)
+              color: var(theme.accent2)
+              font-size: 12px
+              font-weight: 700
+              cursor: pointer
+            }
+            text "Fire Nova Pulse [E]"
+          }
+          button restartBtn(id: "spa-btn-restart", type: "button") {
+            style {
+              padding: 9px 12px
+              border-radius: 10px
+              border: 1px solid var(theme.border)
+              background: var(theme.bg)
+              color: var(theme.ink)
+              font-size: 12px
+              font-weight: 600
+              cursor: pointer
+            }
+            text "Restart Mission [R]"
+          }
+        }
+      }
+
+      // Right Main Content Area (4 SPA Screens)
+      main stageArea {
+        style {
+          flex: 1
+          padding: 18px
+          display: flex
+          flex-direction: column
+          min-width: 0
+          min-height: 0
+          position: relative
+        }
+
+        // Screen 1: Play Arena (Cross-Target Mounted 60fps Game!)
+        div viewPlay(id: "spa-view-play") {
+          style {
+            flex: 1
+            display: flex
+            flex-direction: column
+            gap: 12px
+            min-height: 0
+          }
+          div cabinetFrame {
+            style {
+              flex: 1
+              position: relative
+              border-radius: var(theme.radiusLg)
+              overflow: hidden
+              border: 1px solid var(theme.border)
+              background: #050714
+              min-height: 460px
+            }
+            game.StarDrifter arena {
+              style {
+                width: 100%
+                height: 100%
+              }
+            }
+          }
+          div controlsStrip {
+            style {
+              display: flex
+              align-items: center
+              justify-content: space-between
+              padding: 10px 14px
+              border-radius: var(theme.radiusMd)
+              background: var(theme.surface)
+              border: 1px solid var(theme.border)
+              font-size: 12px
+              color: var(theme.muted)
+            }
+            span controlsHint {
+              text "Move: WASD / Arrows  ·  Fire: Space  ·  Dash: Shift  ·  Nova: E  ·  Reset: R"
+            }
+            span statusPill(id: "spa-status-pill") {
+              style {
+                font-weight: 700
+                color: var(theme.accent)
+              }
+              text "CROSS-TARGET MOUNT LIVE"
+            }
+          }
+        }
+
+        // Screen 2: Ship Lab (Live Hull Color + Tuning)
+        div viewLab(id: "spa-view-lab") {
+          style {
+            display: none
+            flex-direction: column
+            gap: 16px
+            padding: 8px 4px
+          }
+          h2 labTitle {
+            style {
+              margin: 0
+              font-size: 20px
+              font-weight: 800
+            }
+            text "Viper Starfighter Loadout Lab"
+          }
+          div swatchCard {
+            style {
+              padding: 16px
+              border-radius: var(theme.radiusMd)
+              background: var(theme.surface)
+              border: 1px solid var(theme.border)
+              display: flex
+              flex-direction: column
+              gap: 12px
+            }
+            span swatchLbl {
+              style {
+                font-size: 12px
+                font-weight: 700
+                color: var(theme.muted)
+              }
+              text "Hull Neon Accent (Updates Live Game Immediately)"
+            }
+            div swatchRow {
+              style {
+                display: flex
+                gap: 10px
+              }
+              button hullMint(id: "spa-hull-mint", type: "button") {
+                style {
+                  padding: 8px 14px
+                  border-radius: 10px
+                  border: 1px solid var(theme.accent)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.accent)
+                  font-weight: 700
+                  cursor: pointer
+                }
+                text "Mint Cyan"
+              }
+              button hullPink(id: "spa-hull-pink", type: "button") {
+                style {
+                  padding: 8px 14px
+                  border-radius: 10px
+                  border: 1px solid var(theme.danger)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.danger)
+                  font-weight: 700
+                  cursor: pointer
+                }
+                text "Plasma Rose"
+              }
+              button hullGold(id: "spa-hull-gold", type: "button") {
+                style {
+                  padding: 8px 14px
+                  border-radius: 10px
+                  border: 1px solid var(theme.warm)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.warm)
+                  font-weight: 700
+                  cursor: pointer
+                }
+                text "Solar Gold"
+              }
+              button hullViolet(id: "spa-hull-violet", type: "button") {
+                style {
+                  padding: 8px 14px
+                  border-radius: 10px
+                  border: 1px solid var(theme.accent2)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.accent2)
+                  font-weight: 700
+                  cursor: pointer
+                }
+                text "Nebula Violet"
+              }
+            }
+          }
+          div tuningCard {
+            style {
+              padding: 16px
+              border-radius: var(theme.radiusMd)
+              background: var(theme.surface)
+              border: 1px solid var(theme.border)
+              display: flex
+              flex-direction: column
+              gap: 12px
+            }
+            span tuningLbl {
+              style {
+                font-size: 12px
+                font-weight: 700
+                color: var(theme.muted)
+              }
+              text "Flight Profile Preset"
+            }
+            div presetRow {
+              style {
+                display: flex
+                gap: 10px
+              }
+              button presetBalanced(id: "spa-preset-balanced", type: "button") {
+                style {
+                  padding: 10px 14px
+                  border-radius: 10px
+                  border: 1px solid var(theme.accent)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.ink)
+                  font-weight: 600
+                  cursor: pointer
+                }
+                text "Balanced (1.0× Speed · 1.0× Fire)"
+              }
+              button presetInterceptor(id: "spa-preset-interceptor", type: "button") {
+                style {
+                  padding: 10px 14px
+                  border-radius: 10px
+                  border: 1px solid var(theme.border)
+                  background: var(theme.bg)
+                  color: var(theme.ink)
+                  font-weight: 600
+                  cursor: pointer
+                }
+                text "Interceptor (1.35× Speed · 1.2× Fire)"
+              }
+              button presetGunship(id: "spa-preset-gunship", type: "button") {
+                style {
+                  padding: 10px 14px
+                  border-radius: 10px
+                  border: 1px solid var(theme.border)
+                  background: var(theme.bg)
+                  color: var(theme.ink)
+                  font-weight: 600
+                  cursor: pointer
+                }
+                text "Overclocked Cannon (0.9× Speed · 1.6× Fire)"
+              }
+            }
+            span labFeedback(id: "spa-lab-feedback") {
+              style {
+                font-size: 12px
+                color: var(theme.accent)
+              }
+              text "Active: Mint Cyan · Balanced flight profile"
+            }
+          }
+        }
+
+        // Screen 3: Leaderboard
+        div viewLeaderboard(id: "spa-view-leaderboard") {
+          style {
+            display: none
+            flex-direction: column
+            gap: 14px
+            padding: 8px 4px
+          }
+          h2 boardTitle {
+            style {
+              margin: 0
+              font-size: 20px
+              font-weight: 800
+            }
+            text "Sector Hall of Fame"
+          }
+          div boardList(id: "spa-leaderboard-rows") {
+            style {
+              display: flex
+              flex-direction: column
+              gap: 8px
+            }
+            div row1 {
+              style {
+                padding: 12px 16px
+                border-radius: var(theme.radiusMd)
+                background: var(theme.surface)
+                border: 1px solid var(theme.accent)
+                display: flex
+                justify-content: space-between
+                font-family: ui-monospace, monospace
+                font-size: 13px
+              }
+              span r1Left { text "#1  NOVA-01  ·  Dreadnought Boss" }
+              span r1Right {
+                style { color: var(theme.accent); font-weight: 700 }
+                text "024800"
+              }
+            }
+            div row2 {
+              style {
+                padding: 12px 16px
+                border-radius: var(theme.radiusMd)
+                background: var(theme.surface)
+                border: 1px solid var(theme.border)
+                display: flex
+                justify-content: space-between
+                font-family: ui-monospace, monospace
+                font-size: 13px
+              }
+              span r2Left { text "#2  KESTREL  ·  Asteroid Gauntlet" }
+              span r2Right {
+                style { color: var(theme.warm); font-weight: 700 }
+                text "016450"
+              }
+            }
+            div row3 {
+              style {
+                padding: 12px 16px
+                border-radius: var(theme.radiusMd)
+                background: var(theme.surface)
+                border: 1px solid var(theme.border)
+                display: flex
+                justify-content: space-between
+                font-family: ui-monospace, monospace
+                font-size: 13px
+              }
+              span r3Left { text "#3  ORION-X  ·  Nebula Run" }
+              span r3Right {
+                style { color: var(theme.muted); font-weight: 700 }
+                text "009200"
+              }
+            }
+          }
+        }
+
+        // Screen 4: Settings (L0 Live CSS Token Theme Switcher!)
+        div viewSettings(id: "spa-view-settings") {
+          style {
+            display: none
+            flex-direction: column
+            gap: 16px
+            padding: 8px 4px
+          }
+          h2 settingsTitle {
+            style {
+              margin: 0
+              font-size: 20px
+              font-weight: 800
+            }
+            text "Arcade System Settings (L0 Instant Token Patching)"
+          }
+          div themeCard {
+            style {
+              padding: 16px
+              border-radius: var(theme.radiusMd)
+              background: var(theme.surface)
+              border: 1px solid var(theme.border)
+              display: flex
+              flex-direction: column
+              gap: 12px
+            }
+            span themeLbl {
+              style {
+                font-size: 12px
+                font-weight: 700
+                color: var(theme.muted)
+              }
+              text "Design Token Theme (0ms L0 CSS Variable Swap)"
+            }
+            div themeRow {
+              style {
+                display: flex
+                gap: 10px
+              }
+              button themeMidnight(id: "spa-theme-midnight", type: "button") {
+                style {
+                  padding: 9px 16px
+                  border-radius: 10px
+                  border: 1px solid var(theme.accent)
+                  background: var(theme.surface)
+                  color: var(theme.accent)
+                  font-weight: 700
+                  cursor: pointer
+                }
+                text "Midnight Neon"
+              }
+              button themeSolar(id: "spa-theme-solar", type: "button") {
+                style {
+                  padding: 9px 16px
+                  border-radius: 10px
+                  border: 1px solid #f59e0b
+                  background: #1c130d
+                  color: #fbbf24
+                  font-weight: 700
+                  cursor: pointer
+                }
+                text "Solar Flare"
+              }
+              button themeCyber(id: "spa-theme-cyber", type: "button") {
+                style {
+                  padding: 9px 16px
+                  border-radius: 10px
+                  border: 1px solid #f472b6
+                  background: #180c24
+                  color: #f472b6
+                  font-weight: 700
+                  cursor: pointer
+                }
+                text "Cyber Magenta"
+              }
+            }
+          }
+          div toggleCard {
+            style {
+              padding: 16px
+              border-radius: var(theme.radiusMd)
+              background: var(theme.surface)
+              border: 1px solid var(theme.border)
+              display: flex
+              align-items: center
+              justify-content: space-between
+            }
+            span shakeLbl {
+              style { font-size: 13px; font-weight: 600 }
+              text "Camera Impact Shake"
+            }
+            button shakeBtn(id: "spa-toggle-shake", type: "button") {
+              style {
+                padding: 7px 14px
+                border-radius: 999px
+                border: 1px solid var(theme.accent)
+                background: var(theme.surfaceAlt)
+                color: var(theme.accent)
+                font-size: 12px
+                font-weight: 700
+                cursor: pointer
+              }
+              text "Enabled"
+            }
+          }
+        }
+      }
+    }
+  }
+}

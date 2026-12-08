@@ -1,0 +1,24 @@
+target custom/star-drifter
+
+/**
+ * Star Drifter — Neon Space Arcade Arena.
+ * Pure declarative layout in Design mode (hover, select, drag ships/asteroids/drones);
+ * 60fps playable twin-axis shooter with combos, waves, boss dreadnought, and WebAudio SFX in Preview!
+ * @frame(x: 40, y: 40, width: 760, height: 460)
+ */
+public component StarDrifter {
+  render Arena sectorOne(bgTop: "#050714", bgBottom: "#121b3d", starCount: 95, difficulty: 1.0) {
+    Ship viper(x: 380, y: 365, speed: 320, fireRate: 8.0, hullColor: "#52ffd8")
+
+    Asteroid rockLeft(x: 132, y: 124, radius: 30)
+    Asteroid rockMid(x: 360, y: 92, radius: 24)
+    Asteroid rockRight(x: 622, y: 146, radius: 32)
+    Asteroid rockLow(x: 224, y: 230, radius: 20)
+
+    Drone scoutA(x: 240, y: 108, tier: "scout")
+    Drone scoutB(x: 500, y: 108, tier: "scout")
+    Drone strikerLead(x: 380, y: 158, tier: "striker")
+
+    Beacon powerTriple(x: 560, y: 256, kind: "triple")
+  }
+}
