@@ -1393,13 +1393,9 @@ export function Stage(props: {
             onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
             onScrubFilmstripTime={props.onScrubFilmstripTime}
             onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
-            onOpenDoodle={() => {
-        if (isDomSurfaceProject(project)) {
-          send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'off' ? 'stroke' : 'off' });
-        } else {
-          send({ type: 'ui/modalOpened', modal: 'doodle' });
-        }
-      }}
+            onOpenDoodle={() =>
+              send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'off' ? 'stroke' : 'off' })
+            }
             onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
             onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
             onZoomReset={() => send({ type: 'ui/canvasZoomReset' })}
@@ -1493,13 +1489,9 @@ export function StageBottomBar(props: {
       onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
       onScrubFilmstripTime={props.onScrubFilmstripTime}
       onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
-      onOpenDoodle={() => {
-        if (isDomSurfaceProject(project)) {
-          send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'off' ? 'stroke' : 'off' });
-        } else {
-          send({ type: 'ui/modalOpened', modal: 'doodle' });
-        }
-      }}
+      onOpenDoodle={() =>
+        send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'off' ? 'stroke' : 'off' })
+      }
       onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
       onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
       onZoomReset={() => send({ type: 'ui/canvasZoomReset' })}

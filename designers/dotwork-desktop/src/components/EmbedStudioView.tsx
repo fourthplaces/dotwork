@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { loadCustomEnginePlugin } from '@dotwork/code-runtime';
+import type { RenderEnginePlugin } from '@dotwork/stage-protocol';
 import { DotworkStudio, type StudioSessionSnapshot } from '@dotwork/studio';
 import {
   COMPACT_CANVAS_BREAKPOINT_PX,
@@ -17,6 +19,7 @@ interface ResolvedSession {
   endpoint: string;
   snapshot: StudioSessionSnapshot;
   sourcePath: string;
+  customPlugins: RenderEnginePlugin[];
 }
 
 interface SessionListItem {
@@ -219,11 +222,38 @@ export function EmbedStudioView(): React.ReactElement {
         }
 
         if (signal.aborted) return;
+        const customPlugins: RenderEnginePlugin[] = [];
+        try {
+          const engRes = await fetch(`${endpoint}/engines`, { signal });
+          if (engRes.ok) {
+            const engBody = (await engRes.json()) as {
+              ok?: boolean;
+              engines?: { customEngines?: Array<{ targetId?: string; entryPath?: string | null }> };
+            };
+            const customList = engBody?.engines?.customEngines ?? [];
+            for (const item of customList) {
+              if (!item.entryPath) continue;
+              try {
+                const esmUrl = `${endpoint}/engines-esm/${encodeURI(item.entryPath)}`;
+                const plugin = await loadCustomEnginePlugin(esmUrl);
+                customPlugins.push(plugin);
+              } catch (err) {
+                if (typeof console !== 'undefined' && console.warn) {
+                  console.warn('[EmbedStudioView] custom engine load failed:', item.entryPath, err);
+                }
+              }
+            }
+          }
+        } catch {
+          // Custom engine discovery is optional
+        }
+        if (signal.aborted) return;
         setResolved({
           sessionId,
-          endpoint: `${params.server}/api/dotwork/sessions/${encodeURIComponent(sessionId)}`,
+          endpoint,
           snapshot,
           sourcePath: params.openPath || sessionId,
+          customPlugins,
         });
       } catch (err) {
         if (signal.aborted) return;
@@ -256,7 +286,10 @@ export function EmbedStudioView(): React.ReactElement {
   const studioConfig = useMemo(() => {
     if (!resolved) return null;
     const tab = snapshotToTab(resolved);
-    const registry = buildRegistryForSession({}, tab.sessionId);
+    const customMap = resolved.customPlugins.length
+      ? { [tab.sessionId]: resolved.customPlugins }
+      : {};
+    const registry = buildRegistryForSession(customMap, tab.sessionId);
     const project = toStudioProject(tab, registry);
     const activeEngineId = resolveTargetId(tab, registry);
     const engines = registry.list().map((eng) => ({
@@ -315,6 +348,7 @@ export function EmbedStudioView(): React.ReactElement {
           layout={effectiveLayout}
           hideChat={!params.showChat}
           initialRightTab={params.rightTab}
+          enginePlugins={resolved.customPlugins}
           engines={studioConfig.engines}
           activeEngineId={studioConfig.activeEngineId}
           enableSelfHostHmr={isStudioSelfHostPath(studioConfig.tab.path)}
