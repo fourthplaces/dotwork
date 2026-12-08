@@ -1,6 +1,6 @@
 target html
 
-import "./tokens.pc" as theme
+import "../../libs/ui/src/studio-ui.dotproj/pc/tokens.pc" as theme
 
 /**
  * Optional card border specification — compiles to a Framer-style progressive

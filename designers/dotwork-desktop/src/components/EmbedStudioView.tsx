@@ -6,6 +6,7 @@ import {
   parseEmbedParams,
   type EmbedParams,
 } from '../embedParams';
+import { postContext, readEmbedTarget } from '../embedTarget';
 import { buildRegistryForSession, resolveTargetId, toStudioProject } from '../machine/registry';
 import type { OpenedTab } from '../machine/types';
 
@@ -31,13 +32,26 @@ function snapshotToTab(resolved: ResolvedSession): OpenedTab {
     renderModuleId?: string | null;
     activePcPath?: string | null;
     sourcePath?: string | null;
+    pcEntries?: Array<{ target?: unknown; active?: unknown }>;
   };
+  const pcEntries = Array.isArray(snap.pcEntries) ? snap.pcEntries : [];
+  const activeHtmlEntry = pcEntries.some((e) => e?.active === true && e?.target === 'html');
+  const anyActiveEntry = pcEntries.some((e) => e?.active === true);
+  const fallbackHtmlEntry = !anyActiveEntry && pcEntries[0]?.target === 'html';
+  const inferredEngine =
+    (typeof snap.engine === 'string' && snap.engine) ||
+    (snap.renderModuleId
+      ? 'render-module'
+      : activeHtmlEntry || fallbackHtmlEntry
+        ? 'html'
+        : 'particle');
+
   return {
     sessionId: resolved.sessionId,
     endpoint: resolved.endpoint,
     path: resolved.sourcePath || snap.sourcePath || resolved.sessionId,
     title: snap.title || 'Untitled Project',
-    engine: snap.engine ?? '',
+    engine: inferredEngine,
     renderModuleId: snap.renderModuleId ?? null,
     activePcPath: snap.activePcPath ?? undefined,
   };
@@ -49,17 +63,45 @@ function isStudioSelfHostPath(projectPath: string | null | undefined): boolean {
   return norm.endsWith('/libs/ui/src/studio-ui.dotproj');
 }
 
+function waitMs(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Single canonical embedded Studio view shared by `/studio/` (`embed.html`) and
+ * desktop browser fallback mode. Preserves the complete union contract:
+ * - Reverse-proxy `indexOf('/studio')` prefix preservation
+ * - `?session=` 1s polling wait until the session opens
+ * - Combined `?open=&session=` opening under an explicit session ID
+ * - `postContext` (`webkit.messageHandlers[<host>]` + `window.parent.postMessage`) + `data-dw-viewport`
+ * - `pcEntries` fallback engine inference + no-params launcher listing active sessions
+ * - `?chrome=auto|fixed` responsive canvas + `?rightTab=` + `enableSelfHostHmr` + `engines` + `document.title`
+ * - Unified `?chat=1|true|shown|0|false|hidden` contract (defaulting hidden when `?embed=` is present)
+ */
 export function EmbedStudioView(): React.ReactElement {
-  const params = useMemo(
-    () =>
-      parseEmbedParams(
-        typeof window !== 'undefined' ? window.location.search : '',
-        typeof window !== 'undefined'
-          ? { origin: window.location.origin, pathname: window.location.pathname }
-          : null,
-      ),
-    [],
-  );
+  const { params, target } = useMemo(() => {
+    const search = typeof window !== 'undefined' ? window.location.search : '';
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
+    return {
+      params: parseEmbedParams(search, typeof window !== 'undefined' ? { origin, pathname } : null),
+      target: readEmbedTarget(search, origin, pathname),
+    };
+  }, []);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [compactViewport, setCompactViewport] = useState<boolean>(() =>
@@ -67,6 +109,7 @@ export function EmbedStudioView(): React.ReactElement {
   );
   const [resolved, setResolved] = useState<ResolvedSession | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [waitingMessage, setWaitingMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(Boolean(params.openPath || params.sessionId));
   const [retryCount, setRetryCount] = useState(0);
 
@@ -96,75 +139,109 @@ export function EmbedStudioView(): React.ReactElement {
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
   const [pathInput, setPathInput] = useState('');
 
-  const loadSession = useCallback(async () => {
-    if (!params.openPath && !params.sessionId) {
-      setLoading(false);
-      setError(null);
-      try {
-        const res = await fetch(`${params.server}/api/dotwork/sessions`);
-        if (res.ok) {
-          const data = (await res.json()) as { sessions?: SessionListItem[] };
-          setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+  const loadSession = useCallback(
+    async (signal: AbortSignal) => {
+      if (!params.openPath && !params.sessionId) {
+        setLoading(false);
+        setError(null);
+        setWaitingMessage(null);
+        try {
+          const res = await fetch(`${params.server}/api/dotwork/sessions`, { signal });
+          if (res.ok) {
+            const data = (await res.json()) as { sessions?: SessionListItem[] };
+            setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+          }
+        } catch {
+          // Server not reachable yet; launcher still lets the user retry.
         }
-      } catch {
-        // Server not reachable yet; launcher still lets the user retry.
+        return;
       }
-      return;
-    }
 
-    setLoading(true);
-    setError(null);
-    try {
-      if (params.sessionId) {
-        const endpoint = `${params.server}/api/dotwork/sessions/${encodeURIComponent(params.sessionId)}`;
-        const res = await fetch(endpoint);
-        const data = (await res.json()) as {
-          ok?: boolean;
-          error?: string;
-          sessionId?: string;
-          snapshot?: StudioSessionSnapshot;
-        };
-        if (!res.ok || !data.ok || !data.snapshot) {
-          throw new Error(data.error || `Failed to load session ${params.sessionId} (${res.status})`);
+      setLoading(true);
+      setError(null);
+      setWaitingMessage(null);
+      try {
+        let sessionId = params.sessionId;
+        let snapshot: StudioSessionSnapshot | null = null;
+
+        // Combined ?open=&session= (or ?open= alone) opens the project first,
+        // binding to the explicit sessionId when supplied.
+        if (params.openPath) {
+          const res = await fetch(`${params.server}/api/dotwork/sessions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sourcePath: params.openPath,
+              ...(sessionId ? { sessionId } : {}),
+            }),
+            signal,
+          });
+          const data = (await res.json()) as {
+            ok?: boolean;
+            error?: string;
+            sessionId?: string;
+            snapshot?: StudioSessionSnapshot;
+          };
+          if (!res.ok || !data.ok || !data.sessionId) {
+            throw new Error(data.error || `Failed to open ${params.openPath} (${res.status})`);
+          }
+          sessionId = data.sessionId;
+          snapshot = data.snapshot ?? null;
         }
-        setResolved({
-          sessionId: data.sessionId || params.sessionId,
-          endpoint,
-          snapshot: data.snapshot,
-          sourcePath: params.openPath || params.sessionId,
-        });
-      } else if (params.openPath) {
-        const res = await fetch(`${params.server}/api/dotwork/sessions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sourcePath: params.openPath }),
-        });
-        const data = (await res.json()) as {
-          ok?: boolean;
-          error?: string;
-          sessionId?: string;
-          snapshot?: StudioSessionSnapshot;
-        };
-        if (!res.ok || !data.ok || !data.sessionId || !data.snapshot) {
-          throw new Error(data.error || `Failed to open ${params.openPath} (${res.status})`);
+
+        if (!sessionId) {
+          throw new Error('Pass ?session=<id> or ?open=<path>.');
         }
+
+        const endpoint = `${params.server}/api/dotwork/sessions/${encodeURIComponent(sessionId)}`;
+        while (!snapshot) {
+          const res = await fetch(endpoint, { signal });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              ok?: boolean;
+              error?: string;
+              sessionId?: string;
+              snapshot?: StudioSessionSnapshot;
+            };
+            if (data.ok === false) {
+              throw new Error(data.error || `Failed to load session ${sessionId}`);
+            }
+            snapshot = (data.snapshot ?? (data as unknown as StudioSessionSnapshot)) || null;
+            if (data.sessionId) sessionId = data.sessionId;
+            break;
+          }
+          if (res.status !== 404) {
+            const body = (await res.json().catch(() => ({}))) as { error?: string };
+            throw new Error(body.error || `Failed to load session ${sessionId} (${res.status})`);
+          }
+          setWaitingMessage(`Waiting for session “${sessionId}” to open…`);
+          await waitMs(1000, signal);
+        }
+
+        if (signal.aborted) return;
         setResolved({
-          sessionId: data.sessionId,
-          endpoint: `${params.server}/api/dotwork/sessions/${encodeURIComponent(data.sessionId)}`,
-          snapshot: data.snapshot,
-          sourcePath: params.openPath,
+          sessionId,
+          endpoint: `${params.server}/api/dotwork/sessions/${encodeURIComponent(sessionId)}`,
+          snapshot,
+          sourcePath: params.openPath || sessionId,
         });
+      } catch (err) {
+        if (signal.aborted) return;
+        setResolved(null);
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!signal.aborted) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      setResolved(null);
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [params.openPath, params.sessionId, params.server]);
+    },
+    [params.openPath, params.sessionId, params.server],
+  );
 
   useEffect(() => {
-    void loadSession();
+    const ctl = new AbortController();
+    void loadSession(ctl.signal);
+    return () => ctl.abort();
   }, [loadSession, retryCount]);
 
   useEffect(() => {
@@ -193,7 +270,9 @@ export function EmbedStudioView(): React.ReactElement {
     return (
       <div className="desk-embed-status" role="status" aria-live="polite">
         <span className="desk-loader-ring" aria-hidden="true" />
-        <div className="desk-embed-status-title">Connecting to Dotwork session…</div>
+        <div className="desk-embed-status-title">
+          {waitingMessage ?? 'Connecting to Dotwork session…'}
+        </div>
         <div className="desk-embed-status-sub">
           {params.openPath || params.sessionId} ({params.server})
         </div>
@@ -222,7 +301,12 @@ export function EmbedStudioView(): React.ReactElement {
     const effectiveLayout: 'full' | 'slim' | 'canvas' =
       params.chrome === 'auto' && compactViewport ? 'canvas' : params.layout;
     return (
-      <div ref={rootRef} className="desk-embed-root">
+      <div
+        ref={rootRef}
+        className="desk-embed-root desk-studio-frame"
+        data-dw-viewport={target.viewport}
+        style={{ display: 'flex', height: '100%' }}
+      >
         <DotworkStudio
           key={resolved.sessionId}
           project={studioConfig.project}
@@ -234,6 +318,7 @@ export function EmbedStudioView(): React.ReactElement {
           engines={studioConfig.engines}
           activeEngineId={studioConfig.activeEngineId}
           enableSelfHostHmr={isStudioSelfHostPath(studioConfig.tab.path)}
+          onSelectionContext={(ctx) => postContext(target, ctx.label, ctx.data)}
         />
       </div>
     );

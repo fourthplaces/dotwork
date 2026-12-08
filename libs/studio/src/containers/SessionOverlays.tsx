@@ -211,14 +211,14 @@ export function StageTopBar(props: {
                   maxWidth: 210,
                   minWidth: 0,
                   fontSize: 12,
-                  color: 'var(--muted, var(--dw-muted))',
+                  color: 'var(--dw-muted, var(--dw-muted))',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                 }}
               >
                 <span
                   style={{
-                    color: 'var(--ink, var(--dw-ink))',
+                    color: 'var(--dw-ink, var(--dw-ink))',
                     fontWeight: 560,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',

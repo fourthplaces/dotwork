@@ -15,6 +15,8 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
     public let planInfo: DotworkFramePlanInfo
 
     private static let maxFramesInFlight = 3
+    private let stateLock = NSLock()
+    private let archiveWriteQueue = DispatchQueue(label: "art.dotwork.metal.archive", qos: .utility)
     private let arenaBuffers: [MTLBuffer]
     private let inFlightSemaphore: DispatchSemaphore
     private var arenaSlotIndex: Int = 0
@@ -101,6 +103,11 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         compiled.reserveCapacity(plan.passes.count)
         let compileOpts = MTLCompileOptions()
         compileOpts.languageVersion = .version2_4
+        if #available(macOS 15.0, iOS 18.0, *) {
+            compileOpts.mathMode = .safe
+        } else {
+            compileOpts.fastMathEnabled = false
+        }
         for pass in plan.passes {
             guard let msl = pass.metalMsl, !msl.isEmpty else {
                 throw DotworkError.shaderCompile("Pass \"\(pass.id)\" has no compiled metal_msl target.")
@@ -111,9 +118,9 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
             } catch {
                 throw DotworkError.shaderCompile("Pass \"\(pass.id)\" MSL compile failed: \(error.localizedDescription)")
             }
-            guard let vs = lib.makeFunction(name: "vs_main"),
-                  let fs = lib.makeFunction(name: "fs_main") else {
-                throw DotworkError.shaderCompile("Pass \"\(pass.id)\" MSL missing vs_main or fs_main.")
+            guard let vs = Self.resolveFunction(in: lib, preferred: "vs_main", fallbackPrefix: "vs_main_"),
+                  let fs = Self.resolveFunction(in: lib, preferred: "fs_main", fallbackPrefix: "fs_main_") else {
+                throw DotworkError.shaderCompile("Pass \"\(pass.id)\" MSL missing vs_main or fs_main (found: \(lib.functionNames.joined(separator: ", "))).")
             }
             compiled.append(CompiledPass(info: pass, library: lib, vsFunction: vs, fsFunction: fs))
         }
@@ -121,6 +128,16 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
 
         // Preload any bundled image/mask slot textures.
         self.preloadSlotTextures()
+    }
+
+    private static func resolveFunction(in library: MTLLibrary, preferred: String, fallbackPrefix: String) -> MTLFunction? {
+        if let exact = library.makeFunction(name: preferred) {
+            return exact
+        }
+        if let mangled = library.functionNames.first(where: { $0.hasPrefix(fallbackPrefix) }) {
+            return library.makeFunction(name: mangled)
+        }
+        return nil
     }
 
     private static func openBinaryArchive(device: MTLDevice) -> (archive: MTLBinaryArchive?, url: URL?) {
@@ -168,6 +185,8 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
     }
 
     public func setSlotTexture(_ slotId: String, texture: MTLTexture?) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         if let texture {
             slotTextures[slotId] = texture
         } else {
@@ -177,7 +196,9 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
 
     public func setSlotImage(_ slotId: String, imageData: Data) {
         if let tex = decodeTexture(from: imageData) {
+            stateLock.lock()
             slotTextures[slotId] = tex
+            stateLock.unlock()
         }
     }
 
@@ -242,10 +263,29 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         pipelines[key] = pso
         if let archive = binaryArchive, let archiveURL = binaryArchiveURL {
             if (try? archive.addRenderPipelineFunctions(descriptor: desc)) != nil {
-                try? archive.serialize(to: archiveURL)
+                scheduleArchiveSerialization(archive: archive, destinationURL: archiveURL)
             }
         }
         return pso
+    }
+
+    private func scheduleArchiveSerialization(archive: MTLBinaryArchive, destinationURL: URL) {
+        nonisolated(unsafe) let boxedArchive = archive
+        archiveWriteQueue.async {
+            let dir = destinationURL.deletingLastPathComponent()
+            let tmpURL = dir.appendingPathComponent("pipelines.\(UUID().uuidString).tmp.metallib")
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try boxedArchive.serialize(to: tmpURL)
+                if FileManager.default.fileExists(atPath: destinationURL.path) {
+                    _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: tmpURL)
+                } else {
+                    try FileManager.default.moveItem(at: tmpURL, to: destinationURL)
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: tmpURL)
+            }
+        }
     }
 
     private func ensureTarget(forPass index: Int, pass: DotworkPassInfo, width: Int, height: Int) throws -> PassTargets {
@@ -295,6 +335,9 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
                 inFlightSemaphore.signal()
             }
         }
+
+        stateLock.lock()
+        defer { stateLock.unlock() }
 
         let arenaBuffer = arenaBuffers[arenaSlotIndex]
         arenaSlotIndex = (arenaSlotIndex + 1) % arenaBuffers.count

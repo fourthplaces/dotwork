@@ -1,3 +1,4 @@
+import DotworkPlayer
 import Foundation
 import SwiftUI
 import WebKit
@@ -8,29 +9,35 @@ import UIKit
 import AppKit
 #endif
 
-/// Registry allowing host apps to supply a shared minified Brushwork WebGL2 runtime JS bundle
-/// once at app startup (instead of duplicating it inside every `.dotwork` story archive).
-public enum DotworkBrushworkRuntime {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var registeredRuntimeJS: String?
+/// Immutable configuration specifying how `DotworkBrushworkWebView` locates the
+/// Brushwork WebGL2 runtime JavaScript source (no global mutable singletons).
+public struct DotworkBrushworkRuntimeConfiguration: Sendable, Equatable {
+    public let runtimeJS: String?
+    public let resourceName: String
+    public let resourceExtension: String
 
-    public static func registerRuntimeJS(_ source: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        registeredRuntimeJS = source
+    public init(
+        runtimeJS: String? = nil,
+        resourceName: String = "dotwork-brushwork-runtime",
+        resourceExtension: String = "js"
+    ) {
+        self.runtimeJS = runtimeJS
+        self.resourceName = resourceName
+        self.resourceExtension = resourceExtension
     }
 
-    public static func resolveRuntimeJS(bundle: DotworkBundle, appBundle: Bundle = .main) -> String? {
+    /// Resolves the Brushwork runtime JS source in priority order:
+    /// 1. Embedded runtime bundled inside the `.dotwork` archive.
+    /// 2. Explicit `runtimeJS` supplied via this immutable configuration.
+    /// 3. Resource file (`dotwork-brushwork-runtime.js`) in `appBundle`.
+    public func resolveRuntimeJS(bundle: DotworkBundle, appBundle: Bundle = .main) -> String? {
         if let embedded = bundle.brushworkRuntimeJS, !embedded.isEmpty {
             return embedded
         }
-        lock.lock()
-        let registered = registeredRuntimeJS
-        lock.unlock()
-        if let registered, !registered.isEmpty {
-            return registered
+        if let explicit = runtimeJS, !explicit.isEmpty {
+            return explicit
         }
-        if let url = appBundle.url(forResource: "dotwork-brushwork-runtime", withExtension: "js"),
+        if let url = appBundle.url(forResource: resourceName, withExtension: resourceExtension),
            let data = try? Data(contentsOf: url),
            let str = String(data: data, encoding: .utf8) {
             return str
@@ -95,6 +102,128 @@ public enum DotworkBrushworkBridgeCommand: Sendable, Equatable {
     }
 }
 
+/// Optional SwiftUI view for Brushwork `.dotwork` story bundles backed by an isolated,
+/// zero-network `WKWebView` + `WKURLSchemeHandler`. Lives in the separate `DotworkBrushworkWeb`
+/// product so `DotworkPlayer` itself stays 100% pure Metal + `JavaScriptCore` with zero `WebKit`.
+public struct DotworkBrushworkWebView: View {
+    private let bundle: DotworkBundle
+    private let runtimeConfig: DotworkBrushworkRuntimeConfiguration
+    private let resourceBundle: Bundle
+    private var params: [String: DotworkValue] = [:]
+    private var roles: [String: String] = [:]
+    private var drivers: [String: Double] = [:]
+    private var sceneId: String?
+    private var sceneTransition: DotworkTransition?
+    private var cueTrigger: (id: String, nonce: Int)?
+    private var playing: Bool = true
+    private var calm: Bool?
+    private var onCueHandler: (@MainActor (DotworkEvent) -> Void)?
+
+    public init(
+        bundle: DotworkBundle,
+        runtime: DotworkBrushworkRuntimeConfiguration = DotworkBrushworkRuntimeConfiguration(),
+        resourceBundle: Bundle = .main
+    ) {
+        self.bundle = bundle
+        self.runtimeConfig = runtime
+        self.resourceBundle = resourceBundle
+    }
+
+    public func param(_ id: String, _ value: Double) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.params[id] = .number(value)
+        return copy
+    }
+
+    public func param(_ id: String, _ value: String) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.params[id] = .string(value)
+        return copy
+    }
+
+    public func param(_ id: String, _ value: Bool) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.params[id] = .bool(value)
+        return copy
+    }
+
+    public func role(_ role: String, _ hex: String) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.roles[role] = hex
+        return copy
+    }
+
+    public func scene(_ id: String, spring: DotworkSpring = .smooth) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.sceneId = id
+        copy.sceneTransition = .spring(spring)
+        return copy
+    }
+
+    public func scene(_ id: String, transition: DotworkTransition) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.sceneId = id
+        copy.sceneTransition = transition
+        return copy
+    }
+
+    public func driver(_ id: String, _ value: Double) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.drivers[id] = value
+        return copy
+    }
+
+    public func fireCue(_ id: String, nonce: Int) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.cueTrigger = (id, nonce)
+        return copy
+    }
+
+    public func playing(_ isPlaying: Bool) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.playing = isPlaying
+        return copy
+    }
+
+    public func calm(_ isCalm: Bool?) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.calm = isCalm
+        return copy
+    }
+
+    public func onCue(_ handler: @escaping @MainActor (DotworkEvent) -> Void) -> DotworkBrushworkWebView {
+        var copy = self
+        copy.onCueHandler = handler
+        return copy
+    }
+
+    private var config: DotworkViewConfig {
+        DotworkViewConfig(
+            source: .data(Data()),
+            params: params,
+            roles: roles,
+            drivers: drivers,
+            sceneId: sceneId,
+            sceneTransition: sceneTransition,
+            cueTrigger: cueTrigger,
+            playing: playing,
+            calm: calm,
+            allowOutsideSweet: false,
+            stopAtPass: nil,
+            onCue: onCueHandler
+        )
+    }
+
+    public var body: some View {
+        DotworkBrushworkRepresentable(
+            bundle: bundle,
+            runtimeConfig: runtimeConfig,
+            resourceBundle: resourceBundle,
+            config: config
+        )
+    }
+}
+
 /// Shared zero-network `WKURLSchemeHandler` serving a single `.dotwork` Brushwork archive
 /// over `dotwork-bundle://app/...`.
 final class DotworkBrushworkSchemeHandler: NSObject, WKURLSchemeHandler {
@@ -154,7 +283,7 @@ final class DotworkBrushworkSchemeHandler: NSObject, WKURLSchemeHandler {
         return "application/octet-stream"
     }
 
-    private static let hostHTML = """
+    nonisolated static let hostHTML = """
     <!doctype html>
     <html>
     <head>
@@ -174,6 +303,12 @@ final class DotworkBrushworkSchemeHandler: NSObject, WKURLSchemeHandler {
             try { window.webkit?.messageHandlers?.dotwork?.postMessage(msg); } catch (_) {}
           };
           let host = null;
+          let firstFramePosted = false;
+          const notifyFirstFrame = () => {
+            if (firstFramePosted) return;
+            firstFramePosted = true;
+            post({ type: 'firstFrameReady' });
+          };
           const queue = [];
           window.__dotworkReceive = function (cmd) {
             if (!host) { queue.push(cmd); return; }
@@ -190,10 +325,10 @@ final class DotworkBrushworkSchemeHandler: NSObject, WKURLSchemeHandler {
             host = mount(canvas, {
               book,
               onCue: (ev) => post({ type: 'cue', id: ev.id || ev.cueId || '', time: ev.time || 0 }),
-              onFirstFrame: () => post({ type: 'firstFrameReady' }),
+              onFirstFrame: notifyFirstFrame,
             });
             while (queue.length > 0) host.send(queue.shift());
-            post({ type: 'firstFrameReady' });
+            notifyFirstFrame();
           }
           boot().catch((e) => post({ type: 'error', message: String(e) }));
         })();
@@ -223,10 +358,16 @@ private final class DotworkBrushworkMessageBridge: NSObject, WKScriptMessageHand
 #if os(iOS)
 struct DotworkBrushworkRepresentable: UIViewRepresentable {
     let bundle: DotworkBundle
+    let runtimeConfig: DotworkBrushworkRuntimeConfiguration
+    let resourceBundle: Bundle
     let config: DotworkViewConfig
 
     func makeUIView(context: Context) -> DotworkBrushworkHostUIView {
-        let view = DotworkBrushworkHostUIView(bundle: bundle)
+        let view = DotworkBrushworkHostUIView(
+            bundle: bundle,
+            runtimeConfig: runtimeConfig,
+            resourceBundle: resourceBundle
+        )
         view.apply(config: config)
         return view
     }
@@ -248,10 +389,14 @@ final class DotworkBrushworkHostUIView: UIView {
     private var lastPlaying: Bool = true
     private var lastCalm: Bool = false
 
-    init(bundle: DotworkBundle) {
+    init(
+        bundle: DotworkBundle,
+        runtimeConfig: DotworkBrushworkRuntimeConfiguration,
+        resourceBundle: Bundle
+    ) {
         let cfg = WKWebViewConfiguration()
         cfg.allowsInlineMediaPlayback = true
-        let runtimeJS = DotworkBrushworkRuntime.resolveRuntimeJS(bundle: bundle) ?? ""
+        let runtimeJS = runtimeConfig.resolveRuntimeJS(bundle: bundle, appBundle: resourceBundle) ?? ""
         let handler = DotworkBrushworkSchemeHandler(bundle: bundle, runtimeJS: runtimeJS)
         cfg.setURLSchemeHandler(handler, forURLScheme: DotworkBrushworkSchemeHandler.scheme)
         let ucc = WKUserContentController()
@@ -335,10 +480,16 @@ final class DotworkBrushworkHostUIView: UIView {
 #elseif os(macOS)
 struct DotworkBrushworkRepresentable: NSViewRepresentable {
     let bundle: DotworkBundle
+    let runtimeConfig: DotworkBrushworkRuntimeConfiguration
+    let resourceBundle: Bundle
     let config: DotworkViewConfig
 
     func makeNSView(context: Context) -> DotworkBrushworkHostNSView {
-        let view = DotworkBrushworkHostNSView(bundle: bundle)
+        let view = DotworkBrushworkHostNSView(
+            bundle: bundle,
+            runtimeConfig: runtimeConfig,
+            resourceBundle: resourceBundle
+        )
         view.apply(config: config)
         return view
     }
@@ -360,9 +511,13 @@ final class DotworkBrushworkHostNSView: NSView {
     private var lastPlaying: Bool = true
     private var lastCalm: Bool = false
 
-    init(bundle: DotworkBundle) {
+    init(
+        bundle: DotworkBundle,
+        runtimeConfig: DotworkBrushworkRuntimeConfiguration,
+        resourceBundle: Bundle
+    ) {
         let cfg = WKWebViewConfiguration()
-        let runtimeJS = DotworkBrushworkRuntime.resolveRuntimeJS(bundle: bundle) ?? ""
+        let runtimeJS = runtimeConfig.resolveRuntimeJS(bundle: bundle, appBundle: resourceBundle) ?? ""
         let handler = DotworkBrushworkSchemeHandler(bundle: bundle, runtimeJS: runtimeJS)
         cfg.setURLSchemeHandler(handler, forURLScheme: DotworkBrushworkSchemeHandler.scheme)
         let ucc = WKUserContentController()

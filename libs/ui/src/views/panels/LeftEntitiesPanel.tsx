@@ -1446,18 +1446,18 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                 margin: '6px 10px 8px',
                 padding: '8px 10px',
                 borderRadius: 8,
-                border: '1px solid var(--border, #24242c)',
+                border: '1px solid var(--dw-border, #24242c)',
                 background: 'rgba(255, 255, 255, 0.025)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 6,
                 fontSize: 11,
                 lineHeight: 1.45,
-                color: 'var(--muted, #8d8c88)',
+                color: 'var(--dw-muted, #8d8c88)',
               }}
             >
               {editingComponent.docText ? (
-                <div style={{ color: 'var(--prose, #d4d3ce)' }}>{editingComponent.docText}</div>
+                <div style={{ color: 'var(--dw-prose, #d4d3ce)' }}>{editingComponent.docText}</div>
               ) : null}
               {editingComponent.usedIn && editingComponent.usedIn.length > 0 ? (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
@@ -2146,7 +2146,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                   <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.46 }} aria-hidden="true">
                     <path d="M8 1.8 14.2 8 8 14.2 1.8 8 8 1.8Z" />
                   </svg>
-                  <span style={{ fontWeight: 560, fontSize: 12, color: 'var(--ink, var(--dw-prose))' }}>
+                  <span style={{ fontWeight: 560, fontSize: 12, color: 'var(--dw-ink, var(--dw-prose))' }}>
                     {componentDefs.length === 0 ? 'No components yet' : 'No matching components'}
                   </span>
                   <span style={{ fontSize: 11, opacity: 0.72, lineHeight: 1.4 }}>

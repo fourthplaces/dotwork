@@ -916,7 +916,7 @@ fn type_system_hover_definition_completions_and_symbols() {
     let root = repo_root();
     let mut server = new_test_server();
     init_server(&mut server, &root);
-    let showcase_path = root.join("libs/ui/src/studio-ui.dotproj/pc/typed-showcase.pc");
+    let showcase_path = root.join("examples/paperclip/typed-showcase.pc");
     let (uri, text, _) = open_file(&mut server, &showcase_path);
     let index = LineIndex::new(&text);
     let pos_in = |line_needle: &str, token: &str| {

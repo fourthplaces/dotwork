@@ -13,6 +13,10 @@ let package = Package(
             targets: ["DotworkPlayer"]
         ),
         .library(
+            name: "DotworkBrushworkWeb",
+            targets: ["DotworkBrushworkWeb"]
+        ),
+        .library(
             name: "DotworkCompiler",
             targets: ["DotworkCompiler"]
         ),
@@ -36,6 +40,15 @@ let package = Package(
             ]
         ),
         .target(
+            name: "DotworkBrushworkWeb",
+            dependencies: [
+                "DotworkPlayer",
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .target(
             name: "DotworkCompiler",
             dependencies: [
                 "DotworkPlayer",
@@ -51,6 +64,13 @@ let package = Package(
             resources: [
                 .copy("Resources"),
             ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .testTarget(
+            name: "DotworkBrushworkWebTests",
+            dependencies: ["DotworkBrushworkWeb", "DotworkPlayer"],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

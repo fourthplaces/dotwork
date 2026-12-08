@@ -5,8 +5,7 @@
   "description": "Portable Dotwork Studio SDK: gallery-free <DotworkStudio /> canvas component, DotworkSessionClient, and clean project factories.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./host": "./src/host.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "test": "tsx --test test/*.test.ts"

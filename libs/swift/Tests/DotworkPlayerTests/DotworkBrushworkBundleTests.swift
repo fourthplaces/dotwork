@@ -129,18 +129,6 @@ struct DotworkBrushworkBundleTests {
         #expect(bundle.brushworkInterface?.entities.first?.forms == ["main", "lifting"])
     }
 
-    @Test("Serializes Brushwork bridge commands deterministically")
-    func serializeBridgeCommands() {
-        let cmd = DotworkBrushworkBridgeCommand.goToScene(id: "takecare", manner: "bloom")
-        #expect(cmd.toJSONString() == #"{"kind":"goToScene","manner":"bloom","scene":"takecare"}"#)
-
-        let drv = DotworkBrushworkBridgeCommand.setDriver(id: "scroll", value: 0.5)
-        #expect(drv.toJSONString() == #"{"driver":"scroll","kind":"setDriver","value":0.5}"#)
-
-        let cue = DotworkBrushworkBridgeCommand.fireCue(id: "open_door")
-        #expect(cue.toJSONString() == #"{"cueId":"open_door","kind":"fireCue"}"#)
-    }
-
     @Test("Loads canonical dotwork.bundle runtimeClass=brushwork with inline skin.book")
     func loadCanonicalBrushworkBundle() throws {
         let manifest = """

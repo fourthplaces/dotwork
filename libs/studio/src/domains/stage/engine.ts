@@ -5,6 +5,7 @@ import type { EngineCreator } from '@fourthplaces/machine';
 import type { InspectorControlValue, StageHost } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { publishStageTelemetry, resetStageTelemetry } from '../../app/telemetryBus.ts';
 import {
   selectActiveProject,
   selectEntityRows,
@@ -228,6 +229,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     unsubscribeHost = host.subscribe((fact) => {
       switch (fact.kind) {
         case 'bookLoaded':
+          publishStageTelemetry({ dotCount: fact.dotCount });
           dispatch({
             type: 'stage/loaded',
             sceneIndex: fact.sceneIndex,
@@ -247,7 +249,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           dispatch({ type: 'stage/rectsCaptured', rects: fact.rects });
           return;
         case 'statsSampled':
-          dispatch({ type: 'stage/statsSampled', fps: fact.fps, dotCount: fact.dotCount });
+          // High-frequency 60fps stats bypass the Immer state machine via telemetryBus.
+          publishStageTelemetry({ fps: fact.fps, dotCount: fact.dotCount });
           return;
         case 'playtestSynced':
           dispatch({ type: 'stage/playtestSynced', playtest: fact.playtest });
@@ -678,6 +681,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     dispose() {
       stopWaitingForHost?.();
       detachHost();
+      resetStageTelemetry();
     },
   };
 };

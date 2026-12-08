@@ -71,6 +71,7 @@ import {
   findStyleSchemaForControl,
   registerEnginePluginMeta,
 } from './app/inspector.ts';
+import { getStageTelemetrySnapshot } from './app/telemetryBus.ts';
 import { rootReducer } from './app/reducer.ts';
 import { selectActiveProject, selectInspectorSections } from './app/selectors.ts';
 import type { ProjectSummary, RightPanelTab } from './domains/workspace/state.ts';
@@ -262,8 +263,8 @@ function buildStudioFocus(
       zoom: s.canvas.transform.z,
     },
     perf: {
-      fps: s.stage.fps,
-      dotCount: s.stage.dotCount,
+      fps: getStageTelemetrySnapshot().fps || s.stage.fps,
+      dotCount: getStageTelemetrySnapshot().dotCount || s.stage.dotCount,
       entityCount: s.stage.entities.length,
       sceneIndex: s.stage.sceneIndex,
     },

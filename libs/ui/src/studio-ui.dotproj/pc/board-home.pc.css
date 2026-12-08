@@ -1,6 +1,6 @@
 ._pc_HomeLibraryShell_div_b6e20c8a_0 {
-  background: var(--bg, #0a0a0d);
-  color: var(--ink, #f3f2ed);
+  background: var(--dw-bg, #0a0a0d);
+  color: var(--dw-ink, #f3f2ed);
   inset: 0;
   overflow-y: auto;
   padding: 36px 44px 64px 44px;
@@ -9,15 +9,15 @@
 
 ._pc_HomeLibraryHead_header_a3275fce_0 {
   align-items: center;
-  border-bottom: 1px solid var(--border, #24242c);
+  border-bottom: 1px solid var(--dw-border, #24242c);
   display: flex;
   justify-content: space-between;
   margin-bottom: 28px;
-  padding-bottom: var(--space05, 16px);
+  padding-bottom: var(--dw-space05, 16px);
 }
 
 ._pc_HomeLibraryHead_h1_d4d6cef0_0 {
-  color: var(--ink, #f3f2ed);
+  color: var(--dw-ink, #f3f2ed);
   font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.025em;
@@ -27,41 +27,41 @@
 ._pc_HomeLibraryHead_div_aee1053d_0 {
   align-items: center;
   display: inline-flex;
-  gap: var(--space03, 8px);
+  gap: var(--dw-space03, 8px);
 }
 
 ._pc_FilterPillGroup_div_6cfc6480_0 {
   align-items: center;
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
-  background: var(--surface, #121216);
-  border: 1px solid var(--border, #24242c);
+  background: var(--dw-surface, #121216);
+  border: 1px solid var(--dw-border, #24242c);
   display: inline-flex;
-  gap: var(--space01, 2px);
-  padding: var(--space02, 4px);
-  border-radius: var(--radiusPill, 999px);
+  gap: var(--dw-space01, 2px);
+  padding: var(--dw-space02, 4px);
+  border-radius: var(--dw-radiusPill, 999px);
 }
 
 ._pc_FilterPillBtn_button_f2e6d14c_0 {
   background: transparent;
   border: none;
-  color: var(--muted, #8d8c88);
+  color: var(--dw-muted, #8d8c88);
   cursor: pointer;
   font-family: inherit;
-  font-size: var(--textSm, 12px);
+  font-size: var(--dw-textSm, 12px);
   font-weight: 500;
   padding: 6px 13px;
-  border-radius: var(--radiusPill, 999px);
+  border-radius: var(--dw-radiusPill, 999px);
   transition: background 140ms ease, color 140ms ease;
 }
 
 ._pc_FilterPillBtn_button_f2e6d14c_0.v-hovered {
-  color: var(--ink, #f3f2ed);
+  color: var(--dw-ink, #f3f2ed);
 }
 
 ._pc_FilterPillBtn_button_f2e6d14c_0.v-active {
-  background: var(--ink, #f3f2ed);
-  color: var(--bg, #0a0a0d);
+  background: var(--dw-ink, #f3f2ed);
+  color: var(--dw-bg, #0a0a0d);
 }
 
 ._pc_FilterPillBtn_button_f2e6d14c_0.v-disabled {
@@ -70,9 +70,9 @@
 }
 
 ._pc_ProjectCard_button_aa14759c_0 {
-  background: var(--surface, #121216);
-  border: 1px solid var(--border, #24242c);
-  color: var(--ink, #f3f2ed);
+  background: var(--dw-surface, #121216);
+  border: 1px solid var(--dw-border, #24242c);
+  color: var(--dw-ink, #f3f2ed);
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -85,20 +85,20 @@
 }
 
 ._pc_ProjectCard_button_aa14759c_0.v-hovered {
-  background: var(--surfaceHover, #1c1c22);
-  border: 1px solid var(--borderStrong, #343440);
+  background: var(--dw-surfaceHover, #1c1c22);
+  border: 1px solid var(--dw-borderStrong, #343440);
   transform: translate(0, -2px);
 }
 
 ._pc_ProjectCard_button_aa14759c_0.v-opening {
-  border: 1px solid var(--canvasGreen, #6ee7b7);
+  border: 1px solid var(--dw-canvasGreen, #6ee7b7);
   opacity: 0.65;
 }
 
 ._pc_ProjectCard_div_0337d440_0 {
   aspect-ratio: 16 / 10;
   background: rgba(255, 255, 255, 0.03);
-  border-bottom: 1px solid var(--border, #24242c);
+  border-bottom: 1px solid var(--dw-border, #24242c);
   overflow: hidden;
   position: relative;
   width: 100%;
@@ -118,12 +118,12 @@
 ._pc_ProjectCard_div_5684fb28_0 {
   display: flex;
   flex-direction: column;
-  gap: var(--space02, 4px);
-  padding: var(--space05, 16px);
+  gap: var(--dw-space02, 4px);
+  padding: var(--dw-space05, 16px);
 }
 
 ._pc_ProjectCard_span_5f7a3eaa_0 {
-  color: var(--ink, #f3f2ed);
+  color: var(--dw-ink, #f3f2ed);
   font-size: 13.5px;
   font-weight: 500;
   letter-spacing: -0.012em;
@@ -133,7 +133,7 @@
 }
 
 ._pc_ProjectCard_span_a5976558_0 {
-  color: var(--muted, #8d8c88);
+  color: var(--dw-muted, #8d8c88);
   font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -143,20 +143,20 @@
 ._pc_ProjectCard_div_a85abec2_0 {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space02, 4px);
-  margin-top: var(--space02, 4px);
+  gap: var(--dw-space02, 4px);
+  margin-top: var(--dw-space02, 4px);
 }
 
 ._pc_PaletteTile_button_160d7774_0 {
   align-items: center;
   background: transparent;
-  border: 1px solid var(--border, #24242c);
-  color: var(--prose, #d4d3ce);
+  border: 1px solid var(--dw-border, #24242c);
+  color: var(--dw-prose, #d4d3ce);
   cursor: pointer;
   display: flex;
   flex-direction: column;
   font-family: inherit;
-  font-size: var(--textXs, 11.5px);
+  font-size: var(--dw-textXs, 11.5px);
   gap: 6px;
   padding: 10px 6px;
   border-radius: 10px;
@@ -165,12 +165,12 @@
 
 ._pc_PaletteTile_button_160d7774_0.v-hovered {
   background: rgba(255, 255, 255, 0.03);
-  border: 1px solid var(--ink, #f3f2ed);
+  border: 1px solid var(--dw-ink, #f3f2ed);
 }
 
 ._pc_PaletteTile_div_256cc55d_0 {
   border: 1px solid rgba(255, 255, 255, 0.22);
   height: 28px;
-  border-radius: var(--radiusPill, 999px);
+  border-radius: var(--dw-radiusPill, 999px);
   width: 28px;
 }

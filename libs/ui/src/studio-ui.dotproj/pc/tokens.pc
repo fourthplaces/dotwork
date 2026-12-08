@@ -16,6 +16,9 @@ public variant compact
  */
 public token {
   bg: #0a0a0d
+  panel: #0d0f14
+  panelStrong: #12151c
+  panelHover: rgba(236, 235, 230, 0.055)
   surface: #121216
   surfaceHover: #1c1c22
   glass: rgba(16, 16, 20, 0.9)
@@ -23,15 +26,21 @@ public token {
   border: #24242c
   borderStrong: #343440
   ink: #f3f2ed
+  inkDim: rgba(240, 239, 233, 0.56)
   prose: #d4d3ce
   muted: #8d8c88
   faint: #5f5e5a
+  ivory: #f2f0e8
+  ivoryInk: #101217
 
   componentInk: #e9d5ff
   instanceInk: #dfc3ff
   slotBlue: #6095ff
   slotText: #bfdbfe
   canvasGreen: #6ee7b7
+  successInk: #6ee7b7
+  warnInk: #fbbf24
+  danger: #eb6f7c
   dangerInk: #fca5a5
   dangerBg: rgba(224, 92, 92, 0.22)
 
@@ -60,9 +69,14 @@ public token {
   space1: 4px
   space2: 8px
   space3: 12px
+  radiusPanel: 0px
+  radiusRow: 7px
   radiusSm: 5px
   radiusMd: 8px
   radiusPill: 999px
+  leftWidth: 280px
+  rightWidth: 280px
+  inset: 12px
   text2xs: 10px
   textXs: 11.5px
   textSm: 12px
@@ -70,6 +84,9 @@ public token {
 
 token variant light {
   bg: #f4f5f7
+  panel: #ffffff
+  panelStrong: #eef0f4
+  panelHover: rgba(17, 18, 22, 0.055)
   surface: #ffffff
   surfaceHover: #eef0f4
   glass: rgba(255, 255, 255, 0.92)
@@ -77,15 +94,21 @@ token variant light {
   border: #e2e5ec
   borderStrong: #cbd1dc
   ink: #111216
+  inkDim: rgba(17, 18, 22, 0.58)
   prose: #2c2f38
   muted: #5d6270
-  faint: #8c92a2
+  faint: #757b8a
+  ivory: #111216
+  ivoryInk: #f4f5f7
 
   componentInk: #6d28d9
   instanceInk: #7c3aed
   slotBlue: #2563eb
   slotText: #1d4ed8
   canvasGreen: #059669
+  successInk: #059669
+  warnInk: #b45309
+  danger: #dc2626
   dangerInk: #dc2626
   dangerBg: rgba(220, 38, 38, 0.12)
 

@@ -24,6 +24,7 @@ tokens_entry = "libs/ui/src/studio-ui.dotproj/pc/tokens.pc"
 
 # Default compilation target & declaration emission settings.
 target = "react"
+token_prefix = "dw"
 emit_dts = false
 
 [export]

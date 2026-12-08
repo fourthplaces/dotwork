@@ -1,0 +1,51 @@
+import DotworkPlayer
+import Foundation
+import Testing
+@testable import DotworkBrushworkWeb
+
+@Suite("DotworkBrushworkWeb Bridge & Configuration")
+struct DotworkBrushworkWebTests {
+    @Test("Serializes Brushwork bridge commands deterministically")
+    func serializeBridgeCommands() {
+        let cmd = DotworkBrushworkBridgeCommand.goToScene(id: "takecare", manner: "bloom")
+        #expect(cmd.toJSONString() == #"{"kind":"goToScene","manner":"bloom","scene":"takecare"}"#)
+
+        let drv = DotworkBrushworkBridgeCommand.setDriver(id: "scroll", value: 0.5)
+        #expect(drv.toJSONString() == #"{"driver":"scroll","kind":"setDriver","value":0.5}"#)
+
+        let cue = DotworkBrushworkBridgeCommand.fireCue(id: "open_door")
+        #expect(cue.toJSONString() == #"{"cueId":"open_door","kind":"fireCue"}"#)
+    }
+
+    @Test("Resolves Brushwork runtime JS without global mutable singleton")
+    func resolvesExplicitRuntimeJS() throws {
+        let manifest = """
+        {
+          "format": "dotwork.bundle",
+          "version": 1,
+          "runtimeClass": "brushwork",
+          "capabilities": ["brushwork-gpu"],
+          "skinHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "skin": {
+            "document": { "schema": "render-document/v2", "id": "voyage" },
+            "book": { "name": "Voyage", "entities": {}, "scenes": [] }
+          }
+        }
+        """
+        let bundle = try DotworkBundle(data: Data(manifest.utf8))
+        let cfgA = DotworkBrushworkRuntimeConfiguration(runtimeJS: "window.__runtimeA = true;")
+        let cfgB = DotworkBrushworkRuntimeConfiguration(runtimeJS: "window.__runtimeB = true;")
+        #expect(cfgA.resolveRuntimeJS(bundle: bundle) == "window.__runtimeA = true;")
+        #expect(cfgB.resolveRuntimeJS(bundle: bundle) == "window.__runtimeB = true;")
+    }
+
+    @Test("Host HTML guards firstFrameReady against duplicate posting")
+    func hostHTMLDeduplicatesFirstFrame() {
+        let html = DotworkBrushworkSchemeHandler.hostHTML
+        #expect(html.contains("let firstFramePosted = false;"))
+        #expect(html.contains("if (firstFramePosted) return;"))
+        // Ensure literal post({ type: 'firstFrameReady' }) appears only once inside notifyFirstFrame.
+        let occurrences = html.components(separatedBy: "post({ type: 'firstFrameReady' })").count - 1
+        #expect(occurrences == 1)
+    }
+}

@@ -64,7 +64,6 @@ export type StageEvent =
   | { type: 'stage/loadProgress'; detail: string; value: number }
   | { type: 'stage/loadFailed'; said: string }
   | { type: 'stage/rectsCaptured'; rects: Record<string, Box> }
-  | { type: 'stage/statsSampled'; fps: number; dotCount: number }
   | { type: 'stage/playtestSynced'; playtest: PlaytestStateSnapshot }
   | { type: 'stage/inspectorUpdated'; sections: InspectorSection[] }
   | { type: 'stage/boardSynced'; canvases: BoardCanvasItem[]; activeCanvasId: string }

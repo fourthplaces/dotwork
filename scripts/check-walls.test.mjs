@@ -9,7 +9,7 @@ const checker = join(import.meta.dirname, 'check-walls.mjs');
 function check(files) {
   const root = mkdtempSync(join(tmpdir(), 'dotwork-walls-'));
   try {
-    for (const folder of ['libs/stage-protocol', 'libs/particle-shapes', 'libs/particle-host', 'libs/render-host', 'libs/player', 'libs/code-runtime', 'libs/html-host', 'libs/ui', 'libs/studio', 'designers/dotwork-web/app']) {
+    for (const folder of ['libs/stage-protocol', 'libs/particle-shapes', 'libs/particle-host', 'libs/render-host', 'libs/player', 'libs/code-runtime', 'libs/html-host', 'libs/ui', 'libs/studio', 'designers/dotwork-web/app', 'designers/dotwork-desktop']) {
       mkdirSync(join(root, folder), { recursive: true });
     }
     for (const [path, text] of Object.entries(files)) {
@@ -170,4 +170,16 @@ test('wall 19 forbids retired dotwork-studio, StudioHost, pkg-studio, and pkg-re
   });
   assert.equal(run.status, 1, run.output);
   assert.equal((run.output.match(/wall 19 /g) ?? []).length, 3, run.output);
+});
+
+test('wall 5 + wall 15 + wall 19 forbid desktop CSS, desktop /conversations/, and WebKit in DotworkPlayer', () => {
+  const run = check({
+    'designers/dotwork-desktop/src/styles.css': '.desk { color: red; }',
+    'designers/dotwork-desktop/src/chat.ts': 'fetch(`${ep}/conversations/main`);',
+    'libs/swift/Sources/DotworkPlayer/Bad.swift': 'import Foundation\nimport WebKit\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 5 .*designers\/dotwork-desktop\/src\/styles\.css/, run.output);
+  assert.match(run.output, /wall 19 .*designers\/dotwork-desktop\/src\/chat\.ts/, run.output);
+  assert.match(run.output, /wall 15 .*libs\/swift\/Sources\/DotworkPlayer\/Bad\.swift/, run.output);
 });

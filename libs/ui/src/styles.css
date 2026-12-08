@@ -1,5 +1,6 @@
-/* Dotwork Studio UI Styles — domain-organized partials in exact cascade order. */
-@import './tokens.css';
+/* Dotwork Studio UI Styles — single token source (`tokens.pc.css`) + domain partials. */
+@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap');
+@import './studio-ui.dotproj/pc/tokens.pc.css';
 @import './styles/primitives.css';
 @import './styles/stage.css';
 @import './styles/panels-chat.css';

@@ -422,7 +422,7 @@ export function StatesSection(props: StatesSectionProps) {
 
               {groupedVariants.size > 0 ? (
                 <div
-                  style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space02, 4px)' }}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 'var(--dw-space02, 4px)' }}
                   data-testid="variant-groups"
                 >
                   {Array.from(groupedVariants.entries()).map(([groupName, items]) => (
@@ -462,7 +462,7 @@ export function StatesSection(props: StatesSectionProps) {
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 'var(--space01, 2px)',
+                  gap: 'var(--dw-space01, 2px)',
                   maxHeight: 240,
                   overflowY: 'auto',
                 }}
@@ -631,7 +631,7 @@ export function StatesSection(props: StatesSectionProps) {
                 <>
                   <VariantPopoverDivider />
                   <div
-                    style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space02, 4px)' }}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 'var(--dw-space02, 4px)' }}
                     data-testid="variant-combos-list"
                   >
                     <VariantPopoverHead title="Saved combinations" />
@@ -682,7 +682,7 @@ export function StatesSection(props: StatesSectionProps) {
                   <VariantPopoverDivider />
                   {ui.adding ? (
                     <div
-                      style={{ display: 'flex', alignItems: 'center', gap: 'var(--space02, 4px)' }}
+                      style={{ display: 'flex', alignItems: 'center', gap: 'var(--dw-space02, 4px)' }}
                       data-testid="save-variant-form"
                     >
                       <input

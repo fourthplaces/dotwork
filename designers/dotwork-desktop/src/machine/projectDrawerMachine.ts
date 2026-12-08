@@ -4,10 +4,9 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import type { EngineCreator, Recipe } from '@fourthplaces/machine';
-import { RenderEngineRegistry, type NodeRect, type StageHost } from '@dotwork/stage-protocol';
-import { htmlEnginePlugin, type HtmlCssOutput, type HtmlPatch } from '@dotwork/html-host';
-import { skinEnginePlugin } from '@dotwork/render-host';
-import { brushworkEnginePlugin } from '@dotwork/particle-host';
+import type { NodeRect, StageHost } from '@dotwork/stage-protocol';
+import type { HtmlCssOutput, HtmlPatch } from '@dotwork/html-host';
+import { buildRegistryForSession } from './registry';
 import type {
   ConversationMessage,
   HistoryCheckpointItem,
@@ -237,10 +236,7 @@ export const projectDrawerEngine: EngineCreator<
     const tab = deps.getTab();
     const target = selectActivePcTarget(state);
     const container = state.htmlSurfaceMounted ? deps.getHtmlContainer() : null;
-    const registry = new RenderEngineRegistry()
-      .register(htmlEnginePlugin)
-      .register(skinEnginePlugin)
-      .register(brushworkEnginePlugin);
+    const registry = buildRegistryForSession({}, tab.sessionId);
     const targetPlugin = target ? registry.get(target) : undefined;
     const shouldMount =
       state.section === 'pc' &&
@@ -298,13 +294,36 @@ export const projectDrawerEngine: EngineCreator<
   const loadAll = async () => {
     const tab = deps.getTab();
     try {
-      const [srcRes, pcRes, convRes, histRes] = await Promise.all([
+      const [srcRes, pcRes, roomRes, histRes] = await Promise.all([
         fetch(`${tab.endpoint}/sources`).then((r) => r.json()),
         fetch(`${tab.endpoint}/pc`).then((r) => r.json()),
-        fetch(`${tab.endpoint}/conversations/main`).then((r) => r.json()),
+        fetch(`${tab.endpoint}/room/threads/main/messages`).then((r) => r.json()),
         fetch(`${tab.endpoint}/history`).then((r) => r.json()),
       ]);
       if (disposed) return;
+      const roomMessages: ConversationMessage[] | undefined = roomRes.ok
+        ? (Array.isArray(roomRes.messages) ? roomRes.messages : []).map(
+            (m: {
+              id?: string;
+              ts?: number | string;
+              createdAt?: string;
+              text?: string;
+              author?: string | { name?: string; kind?: string };
+              role?: string;
+            }) => ({
+              id: m.id,
+              ts: typeof m.ts === 'string' ? m.ts : m.createdAt ?? String(m.ts ?? ''),
+              role:
+                m.role ??
+                (typeof m.author === 'object' && m.author?.kind === 'agent' ? 'assistant' : 'user'),
+              author:
+                typeof m.author === 'string'
+                  ? m.author
+                  : (m.author?.name ?? (m.role === 'assistant' ? 'Agent' : 'Designer')),
+              text: m.text ?? '',
+            }),
+          )
+        : undefined;
       dispatch({
         type: 'drawer/loaded',
         sources: srcRes.ok ? (srcRes.sources ?? []) : undefined,
@@ -312,7 +331,7 @@ export const projectDrawerEngine: EngineCreator<
         pcEntries: pcRes.ok ? (pcRes.entries ?? []) : undefined,
         pcFiles: pcRes.ok ? (pcRes.files ?? {}) : undefined,
         pcIndex: pcRes.ok ? (pcRes.index ?? null) : undefined,
-        messages: convRes.ok ? (convRes.messages ?? []) : undefined,
+        messages: roomMessages,
         history:
           histRes.ok && histRes.history
             ? {
@@ -466,10 +485,10 @@ export const projectDrawerEngine: EngineCreator<
           if (!trimmed) return;
           void (async () => {
             try {
-              const res = await fetch(`${tab.endpoint}/conversations/main`, {
+              const res = await fetch(`${tab.endpoint}/room/threads/main/messages`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ role: 'user', author: 'Designer', text: trimmed }),
+                body: JSON.stringify({ text: trimmed }),
               }).then((r) => r.json());
               if (disposed || !res.ok) return;
               dispatch({ type: 'drawer/noteAppended' });

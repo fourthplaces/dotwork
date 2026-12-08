@@ -7,7 +7,7 @@ import { ScrollSpring, resolveCssColor, isCssVarColor, openBytes } from '../src/
 import { VERT, buildGraph } from '../src/engines/gl.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const CURRENTS_DOTWORK = resolve(here, '../../swift/Examples/DotworkIOSDemo/Resources/currents.dotwork');
+const CURRENTS_DOTWORK = resolve(here, '../../swift/Tests/DotworkPlayerTests/Resources/currents.dotwork');
 
 describe('ScrollSpring', () => {
   it('converges smoothly without overshoot toward target', () => {

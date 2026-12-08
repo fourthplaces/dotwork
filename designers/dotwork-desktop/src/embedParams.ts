@@ -25,14 +25,16 @@ export function parseEmbedParams(
   const chrome: 'auto' | 'fixed' = chromeRaw === 'fixed' ? 'fixed' : 'auto';
   const rightTabRaw = qs.get('rightTab')?.trim().toLowerCase();
   const chatRaw = qs.get('chat')?.trim().toLowerCase();
-  // In embedded browser mode, built-in Chat is hidden by default so external hosts
-  // can provide their own chat UI. Pass `&chat=1` or `&rightTab=chat` to enable it.
+  const hasEmbedHost = Boolean(qs.get('embed')?.trim());
+  // Unified ?chat= contract: 1|true|shown shows built-in Chat; 0|false|hidden hides it.
+  // Defaults hidden in embedded browser mode (and whenever ?embed=<host> is present),
+  // unless ?rightTab=chat is explicitly requested without ?embed=.
   const showChat =
-    chatRaw === '1' || chatRaw === 'true'
+    chatRaw === '1' || chatRaw === 'true' || chatRaw === 'shown'
       ? true
-      : chatRaw === '0' || chatRaw === 'false'
+      : chatRaw === '0' || chatRaw === 'false' || chatRaw === 'hidden'
         ? false
-        : rightTabRaw === 'chat';
+        : !hasEmbedHost && rightTabRaw === 'chat';
   const rightTab: 'design' | 'properties' | 'chat' =
     showChat && rightTabRaw === 'chat'
       ? 'chat'
@@ -41,11 +43,14 @@ export function parseEmbedParams(
         : 'design';
 
   const explicitServer = qs.get('server')?.trim().replace(/\/+$/, '');
+  const pathname = loc?.pathname ?? '';
+  const studioIdx = pathname.indexOf('/studio');
   const sameOriginStudio =
-    Boolean(loc?.pathname?.startsWith('/studio')) &&
-    Boolean(loc?.origin && /^https?:\/\//i.test(loc.origin));
-  const server =
-    explicitServer || (sameOriginStudio ? loc!.origin!.replace(/\/+$/, '') : DEFAULT_SERVER_BASE);
+    studioIdx >= 0 && Boolean(loc?.origin && /^https?:\/\//i.test(loc.origin));
+  const derivedBase = sameOriginStudio
+    ? `${loc!.origin!.replace(/\/+$/, '')}${pathname.slice(0, studioIdx)}`
+    : DEFAULT_SERVER_BASE;
+  const server = (explicitServer || derivedBase).replace(/\/+$/, '');
 
   return {
     openPath: openRaw,

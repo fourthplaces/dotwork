@@ -40,7 +40,7 @@ import {
 import { isDomSurfaceProject, peerAccentColor } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import type { PcMutationOp } from '../session/types.ts';
-import { useDotwork, useSend } from '../app/hooks.ts';
+import { useDotwork, useSend, useStageTelemetry } from '../app/hooks.ts';
 import {
   selectActiveBranch,
   selectActiveProject,
@@ -114,8 +114,6 @@ export function Stage(props: {
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
   const playing = useDotwork((s) => s.stage.playing);
-  const fps = useDotwork((s) => s.stage.fps);
-  const dotCount = useDotwork((s) => s.stage.dotCount);
   const playtest = useDotwork((s) => s.stage.playtest);
   const canvases = useDotwork((s) => s.stage.canvases);
   const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
@@ -1151,8 +1149,8 @@ export function Stage(props: {
             filmstripFrames={filmstripFrames}
             filmstripLoading={filmstripLoading}
             zoom={transform.z}
-            fps={fps}
-            dotCount={dotCount}
+            fps={0}
+            dotCount={0}
             loadingText={progressText}
             loadingDetail={progressDetail}
             loadingProgress={progressValue}
@@ -1209,8 +1207,7 @@ export function StageBottomBar(props: {
   const activeBranch = useDotwork(selectActiveBranch);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const playing = useDotwork((s) => s.stage.playing);
-  const fps = useDotwork((s) => s.stage.fps);
-  const dotCount = useDotwork((s) => s.stage.dotCount);
+  const { fps, dotCount } = useStageTelemetry();
   const playtest = useDotwork((s) => s.stage.playtest);
   const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
   const authoringCanRedo = useDotwork((s) => s.stage.authoringCanRedo);

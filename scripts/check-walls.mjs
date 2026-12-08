@@ -18,6 +18,7 @@ const TARGET_ROOTS = [
   'libs/ui',
   'libs/studio',
   'designers/dotwork-web/app',
+  'designers/dotwork-desktop',
 ];
 
 for (const folder of TARGET_ROOTS) {
@@ -245,6 +246,21 @@ for (const f of all) {
   }
   if (f.rel === 'libs/rust/dotwork-wasm/Cargo.toml' && /^\s*dotwork-player-ffi\b/m.test(f.text)) {
     fail(15, f, 'dotwork-wasm depends on dotwork-player-ffi (must depend on dotwork-runtime directly)');
+  }
+  // Wall 15b (Wave 5): Swift `DotworkPlayer` stays 100% pure Metal + lazy JavaScriptCore (zero WebKit).
+  if (f.rel.startsWith('libs/swift/Sources/DotworkPlayer/') && f.rel.endsWith('.swift')) {
+    if (/^\s*import\s+WebKit\b/m.test(f.code)) {
+      fail(15, f, 'DotworkPlayer imports WebKit (must stay pure Metal + JSC; WebKit lives in optional DotworkBrushworkWeb)');
+    }
+  }
+  // Wall 5 + Wall 19 (Wave 5): designers/dotwork-desktop stays thin (zero CSS outside libs/ui; room-only chat).
+  if (f.pkgRoot === 'designers/dotwork-desktop' && isSrc(f)) {
+    if (f.rel.endsWith('.css')) {
+      fail(5, f, 'designers/dotwork-desktop has CSS of its own; all styling belongs in libs/ui');
+    }
+    if (/\/conversations\//.test(f.code)) {
+      fail(19, f, 'designers/dotwork-desktop calls retired /conversations/ route (use /room/threads/main/messages)');
+    }
   }
   // Wall 18: libs/rust/paperclip stays 100% target-agnostic (collapsed paperclip+engine+live;
   // zero Dotwork dependencies AND zero HTML/CSS output types like CssRule/HtmlNode/HtmlPatch/DotworkCanvas).

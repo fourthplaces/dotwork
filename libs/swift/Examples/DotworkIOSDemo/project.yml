@@ -13,7 +13,7 @@ targets:
     platform: iOS
     sources:
       - path: Sources
-      - path: Resources
+      - path: ../../Tests/DotworkPlayerTests/Resources/currents.dotwork
         buildPhase: resources
     dependencies:
       # iOS apps link ONLY DotworkPlayer — never DotworkCompiler or Naga.

@@ -374,7 +374,7 @@ function SliderControlRow(props: {
           step: control.step,
           value: localValue,
           style: {
-            background: `linear-gradient(to right, var(--theme-ink, rgba(242, 241, 236, 0.72)) 0%, var(--theme-ink, rgba(242, 241, 236, 0.72)) ${pct}%, var(--theme-borderStrong, rgba(255, 255, 255, 0.14)) ${pct}%, var(--theme-borderStrong, rgba(255, 255, 255, 0.14)) 100%)`,
+            background: `linear-gradient(to right, var(--dw-ink, rgba(242, 241, 236, 0.72)) 0%, var(--dw-ink, rgba(242, 241, 236, 0.72)) ${pct}%, var(--dw-borderStrong, rgba(255, 255, 255, 0.14)) ${pct}%, var(--dw-borderStrong, rgba(255, 255, 255, 0.14)) 100%)`,
           },
           onPointerDown: () => {
             dragSeqRef.current += 1;
@@ -952,8 +952,8 @@ function AlignMatrixControlRow(props: {
           gap: 2,
           padding: 4,
           borderRadius: 7,
-          border: '1px solid var(--border, var(--dw-border))',
-          background: 'var(--surface, var(--dw-surface))',
+          border: '1px solid var(--dw-border, var(--dw-border))',
+          background: 'var(--dw-surface, var(--dw-surface))',
         }}
       >
         {slots.map((v) =>
@@ -978,7 +978,7 @@ function AlignMatrixControlRow(props: {
                   padding: 0,
                   cursor: 'pointer',
                   background: active
-                    ? 'var(--accentSoft, rgba(129, 140, 248, 0.22))'
+                    ? 'var(--dw-accentSoft, rgba(129, 140, 248, 0.22))'
                     : 'transparent',
                 }}
               >
@@ -988,8 +988,8 @@ function AlignMatrixControlRow(props: {
                     height: active ? 7 : 4,
                     borderRadius: 999,
                     background: active
-                      ? 'var(--accent, #818cf8)'
-                      : 'var(--muted, rgba(148, 163, 184, 0.55))',
+                      ? 'var(--dw-accent, #818cf8)'
+                      : 'var(--dw-muted, rgba(148, 163, 184, 0.55))',
                     transition: 'width 100ms ease, height 100ms ease, background 100ms ease',
                   }}
                 />
@@ -1699,8 +1699,8 @@ function QuadControlRow(props: {
             gap: 6,
             padding: 6,
             borderRadius: 8,
-            border: '1px dashed var(--borderStrong, var(--dw-border))',
-            background: 'var(--surface, rgba(128, 128, 128, 0.05))',
+            border: '1px dashed var(--dw-borderStrong, var(--dw-border))',
+            background: 'var(--dw-surface, rgba(128, 128, 128, 0.05))',
           }}
         >
           <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'center' }}>
@@ -1977,11 +1977,11 @@ function StylePresetControlRow(props: {
             padding: '2px 4px',
             borderRadius: 6,
             border: hasActive
-              ? '1px solid var(--accentBorder, var(--dw-accent-border))'
-              : '1px solid var(--border, var(--dw-border))',
+              ? '1px solid var(--dw-accentBorder, var(--dw-accent-border))'
+              : '1px solid var(--dw-border, var(--dw-border))',
             background: hasActive
-              ? 'var(--accentSoft, var(--dw-accent-soft))'
-              : 'var(--surface, var(--dw-surface))',
+              ? 'var(--dw-accentSoft, var(--dw-accent-soft))'
+              : 'var(--dw-surface, var(--dw-surface))',
           }}
         >
           <button
@@ -2016,9 +2016,9 @@ function StylePresetControlRow(props: {
                 fontSize: 10.5,
                 fontWeight: 600,
                 background: hasActive
-                  ? 'var(--accentSoftHover, rgba(129, 140, 248, 0.22))'
-                  : 'var(--surfaceStrong, rgba(128, 128, 128, 0.14))',
-                color: hasActive ? 'var(--accent, #818cf8)' : 'var(--muted, var(--dw-muted))',
+                  ? 'var(--dw-accentSoftHover, rgba(129, 140, 248, 0.22))'
+                  : 'var(--dw-panelStrong, rgba(128, 128, 128, 0.14))',
+                color: hasActive ? 'var(--dw-accent, #818cf8)' : 'var(--dw-muted, var(--dw-muted))',
                 flexShrink: 0,
                 ...(activePreset?.previewStyle
                   ? {
@@ -2039,7 +2039,7 @@ function StylePresetControlRow(props: {
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
                 fontWeight: hasActive ? 560 : 450,
-                color: hasActive ? 'var(--ink, var(--dw-ink))' : 'var(--muted, var(--dw-muted))',
+                color: hasActive ? 'var(--dw-ink, var(--dw-ink))' : 'var(--dw-muted, var(--dw-muted))',
               }}
             >
               {activePreset ? activePreset.label : hasActive ? control.value : 'Custom / None'}
@@ -2085,7 +2085,7 @@ function StylePresetControlRow(props: {
                 borderRadius: 4,
                 border: 'none',
                 background: 'transparent',
-                color: 'var(--muted, var(--dw-muted))',
+                color: 'var(--dw-muted, var(--dw-muted))',
                 cursor: 'pointer',
                 fontSize: 12,
                 lineHeight: 1,
@@ -2108,8 +2108,8 @@ function StylePresetControlRow(props: {
               gap: 4,
               padding: 6,
               borderRadius: 8,
-              border: '1px solid var(--borderStrong, var(--dw-border))',
-              background: 'var(--panelBg, var(--dw-panel-bg, var(--surface)))',
+              border: '1px solid var(--dw-borderStrong, var(--dw-border))',
+              background: 'var(--dw-panel, var(--dw-panel-bg, var(--dw-surface)))',
             }}
           >
             {control.presets.length > 0 ? (
@@ -2135,10 +2135,10 @@ function StylePresetControlRow(props: {
                         padding: '5px 6px',
                         borderRadius: 6,
                         border: isSelected
-                          ? '1px solid var(--accentBorder, var(--dw-accent-border))'
+                          ? '1px solid var(--dw-accentBorder, var(--dw-accent-border))'
                           : '1px solid transparent',
                         background: isSelected
-                          ? 'var(--accentSoft, var(--dw-accent-soft))'
+                          ? 'var(--dw-accentSoft, var(--dw-accent-soft))'
                           : 'transparent',
                         color: 'inherit',
                         cursor: 'pointer',
@@ -2153,8 +2153,8 @@ function StylePresetControlRow(props: {
                           width: 28,
                           height: 24,
                           borderRadius: 5,
-                          background: 'var(--surface, rgba(128, 128, 128, 0.1))',
-                          color: 'var(--ink, var(--dw-ink))',
+                          background: 'var(--dw-surface, rgba(128, 128, 128, 0.1))',
+                          color: 'var(--dw-ink, var(--dw-ink))',
                           fontSize: preset.previewStyle?.fontSize ?? '12px',
                           fontFamily: preset.previewStyle?.fontFamily,
                           fontWeight: preset.previewStyle?.fontWeight ?? 600,
@@ -2170,7 +2170,7 @@ function StylePresetControlRow(props: {
                           style={{
                             fontSize: 11.5,
                             fontWeight: 550,
-                            color: 'var(--ink, var(--dw-ink))',
+                            color: 'var(--dw-ink, var(--dw-ink))',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
@@ -2182,7 +2182,7 @@ function StylePresetControlRow(props: {
                           <span
                             style={{
                               fontSize: 10,
-                              color: 'var(--muted, var(--dw-muted))',
+                              color: 'var(--dw-muted, var(--dw-muted))',
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
                               whiteSpace: 'nowrap',
@@ -2193,7 +2193,7 @@ function StylePresetControlRow(props: {
                         ) : null}
                       </span>
                       {isSelected ? (
-                        <span style={{ fontSize: 11, color: 'var(--accent, #818cf8)', flexShrink: 0 }}>✓</span>
+                        <span style={{ fontSize: 11, color: 'var(--dw-accent, #818cf8)', flexShrink: 0 }}>✓</span>
                       ) : null}
                     </button>
                   );
@@ -2203,7 +2203,7 @@ function StylePresetControlRow(props: {
               <div
                 style={{
                   fontSize: 10.5,
-                  color: 'var(--muted, var(--dw-muted))',
+                  color: 'var(--dw-muted, var(--dw-muted))',
                   padding: '4px 6px',
                 }}
               >
@@ -2219,7 +2219,7 @@ function StylePresetControlRow(props: {
                   gap: 4,
                   paddingTop: 5,
                   marginTop: 2,
-                  borderTop: '1px solid var(--border, var(--dw-border))',
+                  borderTop: '1px solid var(--dw-border, var(--dw-border))',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -2243,10 +2243,10 @@ function StylePresetControlRow(props: {
                       padding: '0 8px',
                       borderRadius: 5,
                       border: isDuplicateName
-                        ? '1px solid var(--dangerInk, #fca5a5)'
-                        : '1px solid var(--border, var(--dw-border))',
-                      background: 'var(--surface, var(--dw-surface))',
-                      color: 'var(--ink, var(--dw-ink))',
+                        ? '1px solid var(--dw-dangerInk, #fca5a5)'
+                        : '1px solid var(--dw-border, var(--dw-border))',
+                      background: 'var(--dw-surface, var(--dw-surface))',
+                      color: 'var(--dw-ink, var(--dw-ink))',
                       fontSize: 11,
                       outline: 'none',
                     }}
@@ -2261,9 +2261,9 @@ function StylePresetControlRow(props: {
                       height: 26,
                       padding: '0 8px',
                       borderRadius: 5,
-                      border: '1px solid var(--accentBorder, var(--dw-accent-border))',
-                      background: 'var(--accentSoft, var(--dw-accent-soft))',
-                      color: 'var(--accent, #818cf8)',
+                      border: '1px solid var(--dw-accentBorder, var(--dw-accent-border))',
+                      background: 'var(--dw-accentSoft, var(--dw-accent-soft))',
+                      color: 'var(--dw-accent, #818cf8)',
                       fontSize: 11,
                       fontWeight: 560,
                       cursor: candidateId && !isDuplicateName ? 'pointer' : 'not-allowed',
@@ -2277,7 +2277,7 @@ function StylePresetControlRow(props: {
                 {isDuplicateName ? (
                   <span
                     role="alert"
-                    style={{ fontSize: 10, color: 'var(--dangerInk, #fca5a5)', paddingLeft: 2 }}
+                    style={{ fontSize: 10, color: 'var(--dw-dangerInk, #fca5a5)', paddingLeft: 2 }}
                   >
                     Style “{candidateId}” already exists.
                   </span>
@@ -2574,11 +2574,11 @@ export function InspectorView(props: InspectorViewProps) {
           borderRadius: 6,
           border:
             diag.severity === 'error'
-              ? '1px solid var(--dangerInk, rgba(244, 63, 94, 0.5))'
+              ? '1px solid var(--dw-dangerInk, rgba(244, 63, 94, 0.5))'
               : '1px solid rgba(245, 158, 11, 0.45)',
           background:
             diag.severity === 'error'
-              ? 'var(--dangerBg, rgba(244, 63, 94, 0.08))'
+              ? 'var(--dw-dangerBg, rgba(244, 63, 94, 0.08))'
               : 'rgba(245, 158, 11, 0.08)',
         }}
       >
@@ -2683,8 +2683,8 @@ export function InspectorView(props: InspectorViewProps) {
                       height: 6,
                       borderRadius: 999,
                       background: hasDiagError
-                        ? 'var(--dangerInk, #f43f5e)'
-                        : 'var(--warnInk, #f59e0b)',
+                        ? 'var(--dw-dangerInk, #f43f5e)'
+                        : 'var(--dw-warnInk, #f59e0b)',
                       display: 'inline-block',
                     }}
                   />
@@ -2753,7 +2753,7 @@ export function InspectorView(props: InspectorViewProps) {
                     gap: 8,
                     paddingTop: 4,
                     marginTop: 2,
-                    borderTop: '1px solid var(--border, var(--dw-border))',
+                    borderTop: '1px solid var(--dw-border, var(--dw-border))',
                   }}
                 >
                   <button
@@ -2772,7 +2772,7 @@ export function InspectorView(props: InspectorViewProps) {
                       padding: '3px 2px',
                       border: 'none',
                       background: 'transparent',
-                      color: 'var(--muted, var(--dw-muted))',
+                      color: 'var(--dw-muted, var(--dw-muted))',
                       fontSize: 11,
                       fontWeight: 520,
                       cursor: 'pointer',
@@ -2810,8 +2810,8 @@ export function InspectorView(props: InspectorViewProps) {
                           height: 5,
                           borderRadius: 999,
                           background: hasTrayError
-                            ? 'var(--dangerInk, #f43f5e)'
-                            : 'var(--accent, #818cf8)',
+                            ? 'var(--dw-dangerInk, #f43f5e)'
+                            : 'var(--dw-accent, #818cf8)',
                           display: 'inline-block',
                         }}
                       />

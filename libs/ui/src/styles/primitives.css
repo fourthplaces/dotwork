@@ -1,3 +1,35 @@
+/* Static typography, z-index layers, and kebab-case aliases over single-source `tokens.pc.css` (`--dw-*`). */
+:root {
+  --dw-panel-bg: var(--dw-panel);
+  --dw-panel-strong: var(--dw-panelStrong);
+  --dw-panel-hover: var(--dw-panelHover);
+  --dw-border-strong: var(--dw-borderStrong);
+  --dw-ink-dim: var(--dw-inkDim);
+  --dw-ink-muted: var(--dw-muted);
+  --dw-ivory-ink: var(--dw-ivoryInk);
+  --dw-accent-soft: var(--dw-accentSoft);
+  --dw-accent-border: var(--dw-accentBorder);
+
+  --dw-font-display: 'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
+  --dw-font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
+  --dw-font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --dw-radius-panel: var(--dw-radiusPanel);
+  --dw-radius-row: var(--dw-radiusRow);
+  --dw-radius-pill: var(--dw-radiusPill);
+
+  --dw-left-width: var(--dw-leftWidth);
+  --dw-right-width: var(--dw-rightWidth);
+
+  --z-canvas: 0;
+  --z-tools: 10;
+  --z-pins: 20;
+  --z-chrome: 30;
+  --z-panels: 40;
+  --z-modals: 50;
+  --z-toast: 60;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }

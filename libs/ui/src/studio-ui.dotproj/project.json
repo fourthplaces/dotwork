@@ -117,13 +117,6 @@
       "target": "html",
       "label": "Property Panes",
       "active": false
-    },
-    {
-      "id": "typed-showcase",
-      "path": "typed-showcase.pc",
-      "target": "html",
-      "label": "Typed Components Showcase",
-      "active": false
     }
   ],
   "conversations": [

@@ -146,6 +146,20 @@ export function useInlineMachine<
   return [state, dispatch, machine] as const;
 }
 
+import {
+  getStageTelemetrySnapshot,
+  subscribeStageTelemetry,
+  type StageTelemetrySnapshot,
+} from './telemetryBus.ts';
+
+export function useStageTelemetry(): StageTelemetrySnapshot {
+  return useSyncExternalStore(
+    subscribeStageTelemetry,
+    getStageTelemetrySnapshot,
+    getStageTelemetrySnapshot,
+  );
+}
+
 /**
  * Pure Immer-backed local `useReducer` (`useRecipe`) with stamped `{ id, at }` events,
  * deep-frozen state, and zero `useEffect`s.

@@ -58,21 +58,21 @@ function highlightCode(code: string, language: string): ReactNode[] {
 
     let color: string | undefined;
     if (tok.startsWith('//') || tok.startsWith('/*')) {
-      color = 'var(--muted, var(--dw-muted, #8b949e))';
+      color = 'var(--dw-muted, var(--dw-muted, #8b949e))';
     } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
       const nextChar = code[lastIndex];
       color =
         isJson && nextChar === ':'
-          ? 'var(--accent, #818cf8)'
-          : 'var(--successInk, #6ee7b7)';
+          ? 'var(--dw-accent, #818cf8)'
+          : 'var(--dw-successInk, #6ee7b7)';
     } else if (tok.startsWith('@')) {
-      color = 'var(--warnInk, #fbbf24)';
+      color = 'var(--dw-warnInk, #fbbf24)';
     } else if (/^\d/.test(tok)) {
-      color = 'var(--warnInk, #f59e0b)';
+      color = 'var(--dw-warnInk, #f59e0b)';
     } else if (!isJson && KEYWORDS.has(tok)) {
-      color = 'var(--accent, #a78bfa)';
+      color = 'var(--dw-accent, #a78bfa)';
     } else if (!isJson && /^[A-Z]/.test(tok)) {
-      color = 'var(--componentInk, #38bdf8)';
+      color = 'var(--dw-componentInk, #38bdf8)';
     }
 
     if (color) {
@@ -192,7 +192,7 @@ export function PcCodeModal(props: {
                 fontWeight: 560,
                 background:
                   errCount > 0 ? 'rgba(244, 63, 94, 0.14)' : 'rgba(245, 158, 11, 0.14)',
-                color: errCount > 0 ? 'var(--dangerInk, #fda4af)' : 'var(--warnInk, #fcd34d)',
+                color: errCount > 0 ? 'var(--dw-dangerInk, #fda4af)' : 'var(--dw-warnInk, #fcd34d)',
               }}
             >
               {errCount > 0 ? `${errCount} err` : ''}
@@ -225,7 +225,7 @@ export function PcCodeModal(props: {
             alignItems: 'center',
             gap: 8,
             fontSize: 11.5,
-            color: 'var(--muted, var(--dw-muted))',
+            color: 'var(--dw-muted, var(--dw-muted))',
           }}
         >
           <label htmlFor="dw-compose-pkg" style={{ fontWeight: 550 }}>
@@ -244,9 +244,9 @@ export function PcCodeModal(props: {
               height: 26,
               padding: '0 8px',
               borderRadius: 6,
-              border: '1px solid var(--border, var(--dw-border))',
-              background: 'var(--surface, var(--dw-surface))',
-              color: 'var(--ink, var(--dw-ink))',
+              border: '1px solid var(--dw-border, var(--dw-border))',
+              background: 'var(--dw-surface, var(--dw-surface))',
+              color: 'var(--dw-ink, var(--dw-ink))',
               fontSize: 11.5,
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
             }}

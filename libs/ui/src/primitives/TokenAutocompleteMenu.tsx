@@ -136,7 +136,7 @@ export function TokenAutocompleteMenu(props: TokenAutocompleteMenuProps) {
             fontWeight: 650,
             letterSpacing: '0.07em',
             textTransform: 'uppercase',
-            color: 'var(--theme-faint, rgba(236,235,230,0.42))',
+            color: 'var(--dw-faint, rgba(236,235,230,0.42))',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -168,8 +168,8 @@ export function TokenAutocompleteMenu(props: TokenAutocompleteMenuProps) {
                 style: {
                   height: 26,
                   padding: '0 8px',
-                  background: isHighlighted ? 'var(--theme-accentSoft, rgba(96,149,255,0.16))' : undefined,
-                  color: isHighlighted ? 'var(--theme-ink, #ecebe6)' : undefined,
+                  background: isHighlighted ? 'var(--dw-accentSoft, rgba(96,149,255,0.16))' : undefined,
+                  color: isHighlighted ? 'var(--dw-ink, #ecebe6)' : undefined,
                 },
                 onMouseEnter: () => onHoverIndex?.(idx),
                 onMouseDown: (e) => {
@@ -200,7 +200,7 @@ export function TokenAutocompleteMenu(props: TokenAutocompleteMenuProps) {
                     gap: 5,
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                     fontSize: 10,
-                    color: 'var(--theme-muted, rgba(236,235,230,0.62))',
+                    color: 'var(--dw-muted, rgba(236,235,230,0.62))',
                     maxWidth: 88,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -208,7 +208,7 @@ export function TokenAutocompleteMenu(props: TokenAutocompleteMenuProps) {
                   }}
                 >
                   <span>{item.value}</span>
-                  {isBound ? <span style={{ color: 'var(--theme-componentInk, #6ee7b7)' }}>✓</span> : null}
+                  {isBound ? <span style={{ color: 'var(--dw-componentInk, #6ee7b7)' }}>✓</span> : null}
                 </span>
               }
             >
@@ -216,7 +216,7 @@ export function TokenAutocompleteMenu(props: TokenAutocompleteMenuProps) {
                 style={{
                   fontSize: 11,
                   fontWeight: isBound ? 600 : 500,
-                  color: isBound ? 'var(--theme-componentInk, #6ee7b7)' : 'inherit',
+                  color: isBound ? 'var(--dw-componentInk, #6ee7b7)' : 'inherit',
                 }}
               >
                 {prefix ? <span style={{ opacity: 0.5 }}>{prefix}.</span> : null}

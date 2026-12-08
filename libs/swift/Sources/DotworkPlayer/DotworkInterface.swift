@@ -330,6 +330,12 @@ public struct DotworkEvent: Codable, Sendable {
     public let type: String
     public let id: String
     public let source: String?
+
+    public init(type: String, id: String, source: String? = nil) {
+        self.type = type
+        self.id = id
+        self.source = source
+    }
 }
 
 public struct DotworkRollResult: Codable, Sendable {

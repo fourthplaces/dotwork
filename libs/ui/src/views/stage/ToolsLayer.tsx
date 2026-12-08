@@ -996,7 +996,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
           }
           footer={
             <>
-              <span style={{ fontSize: 10, color: 'var(--faint, var(--dw-muted))' }}>Enter to pin</span>
+              <span style={{ fontSize: 10, color: 'var(--dw-faint, var(--dw-muted))' }}>Enter to pin</span>
               <PillButton
                 tone="primary"
                 root={{

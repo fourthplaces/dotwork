@@ -2,12 +2,12 @@
   align-items: center;
   -webkit-backdrop-filter: blur(24px);
   backdrop-filter: blur(24px);
-  background: var(--glass, rgba(16, 16, 20, 0.9));
-  border: 1px solid var(--border, #24242c);
+  background: var(--dw-glass, rgba(16, 16, 20, 0.9));
+  border: 1px solid var(--dw-border, #24242c);
   display: inline-flex;
-  gap: var(--space02, 4px);
+  gap: var(--dw-space02, 4px);
   height: 42px;
-  padding: var(--space02, 4px) 6px var(--space02, 4px) 6px;
+  padding: var(--dw-space02, 4px) 6px var(--dw-space02, 4px) 6px;
   pointer-events: auto;
   border-radius: 12px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
@@ -21,7 +21,7 @@
   align-items: center;
   background: transparent;
   border: none;
-  color: var(--prose, #d4d3ce);
+  color: var(--dw-prose, #d4d3ce);
   cursor: pointer;
   display: inline-flex;
   height: 30px;
@@ -38,12 +38,12 @@
 
 ._pc_StageToolBtn_button_32006044_0.v-hovered {
   background: rgba(236, 235, 230, 0.09);
-  color: var(--ink, #f3f2ed);
+  color: var(--dw-ink, #f3f2ed);
 }
 
 ._pc_StageToolBtn_button_32006044_0.v-active {
-  background: var(--ink, #f3f2ed);
-  color: var(--bg, #0a0a0d);
+  background: var(--dw-ink, #f3f2ed);
+  color: var(--dw-bg, #0a0a0d);
 }
 
 ._pc_StageToolBtn_button_32006044_0.v-disabled {
@@ -52,30 +52,30 @@
 }
 
 ._pc_StageToolSep_span_188932bc_0 {
-  background: var(--border, #24242c);
+  background: var(--dw-border, #24242c);
   flex-shrink: 0;
   height: 18px;
-  margin: 0 var(--space02, 4px);
+  margin: 0 var(--dw-space02, 4px);
   width: 1px;
 }
 
 ._pc_StagePresenceGroup_div_7dcef1dd_0 {
   align-items: center;
   display: inline-flex;
-  gap: var(--space02, 4px);
-  padding: 0 var(--space02, 4px);
+  gap: var(--dw-space02, 4px);
+  padding: 0 var(--dw-space02, 4px);
 }
 
 ._pc_StageModeSegmented_div_74eb61ec_0 {
   align-items: center;
   -webkit-backdrop-filter: blur(24px);
   backdrop-filter: blur(24px);
-  background: var(--glass, rgba(16, 16, 20, 0.9));
-  border: 1px solid var(--border, #24242c);
+  background: var(--dw-glass, rgba(16, 16, 20, 0.9));
+  border: 1px solid var(--dw-border, #24242c);
   display: inline-flex;
-  gap: var(--space02, 4px);
+  gap: var(--dw-space02, 4px);
   height: 42px;
-  padding: var(--space02, 4px) 6px var(--space02, 4px) 6px;
+  padding: var(--dw-space02, 4px) 6px var(--dw-space02, 4px) 6px;
   pointer-events: auto;
   border-radius: 12px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
@@ -89,17 +89,17 @@
   align-items: center;
   background: transparent;
   border: none;
-  color: var(--muted, #8d8c88);
+  color: var(--dw-muted, #8d8c88);
   cursor: pointer;
   display: inline-flex;
   font-family: inherit;
-  font-size: var(--textXs, 11.5px);
+  font-size: var(--dw-textXs, 11.5px);
   font-weight: 550;
   letter-spacing: -0.005em;
   gap: 6px;
   height: 30px;
   justify-content: center;
-  padding: 0 var(--space04, 12px);
+  padding: 0 var(--dw-space04, 12px);
   border-radius: 7px;
   transition: background 110ms ease, color 110ms ease;
   white-space: nowrap;
@@ -107,12 +107,12 @@
 
 ._pc_StageModeBtn_button_869db6d1_0.v-hovered, ._pc_StageModeBtn_button_869db6d1_0:hover {
   background: rgba(236, 235, 230, 0.09);
-  color: var(--ink, #f3f2ed);
+  color: var(--dw-ink, #f3f2ed);
 }
 
 ._pc_StageModeBtn_button_869db6d1_0.v-active {
-  background: var(--ink, #f3f2ed);
-  color: var(--bg, #0a0a0d);
+  background: var(--dw-ink, #f3f2ed);
+  color: var(--dw-bg, #0a0a0d);
   font-weight: 600;
 }
 
@@ -120,13 +120,13 @@
   align-items: center;
   -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
-  background: var(--glass, rgba(16, 16, 20, 0.9));
-  border: 1px solid var(--borderStrong, #343440);
+  background: var(--dw-glass, rgba(16, 16, 20, 0.9));
+  border: 1px solid var(--dw-borderStrong, #343440);
   display: inline-flex;
-  gap: var(--space01, 2px);
-  padding: var(--space02, 4px) var(--space03, 8px);
+  gap: var(--dw-space01, 2px);
+  padding: var(--dw-space02, 4px) var(--dw-space03, 8px);
   pointer-events: auto;
-  border-radius: var(--radiusPill, 999px);
+  border-radius: var(--dw-radiusPill, 999px);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 
@@ -138,27 +138,27 @@
   align-items: center;
   background: transparent;
   border: 1px solid transparent;
-  color: var(--muted, #8d8c88);
+  color: var(--dw-muted, #8d8c88);
   cursor: pointer;
   display: inline-flex;
   font-family: inherit;
-  font-size: var(--textXs, 11.5px);
+  font-size: var(--dw-textXs, 11.5px);
   font-weight: 500;
-  gap: var(--space02, 4px);
-  padding: var(--space02, 4px) 10px;
-  border-radius: var(--radiusPill, 999px);
+  gap: var(--dw-space02, 4px);
+  padding: var(--dw-space02, 4px) 10px;
+  border-radius: var(--dw-radiusPill, 999px);
   transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
 ._pc_PipelineStageBtn_button_db2caca4_0.v-hovered {
   background: rgba(255, 255, 255, 0.06);
-  color: var(--ink, #f3f2ed);
+  color: var(--dw-ink, #f3f2ed);
 }
 
 ._pc_PipelineStageBtn_button_db2caca4_0.v-active {
-  background: var(--ink, #f3f2ed);
-  border: 1px solid var(--ink, #f3f2ed);
-  color: var(--bg, #0a0a0d);
+  background: var(--dw-ink, #f3f2ed);
+  border: 1px solid var(--dw-ink, #f3f2ed);
+  color: var(--dw-bg, #0a0a0d);
 }
 
 ._pc_PipelineStageBtn_button_db2caca4_0.v-disabled {

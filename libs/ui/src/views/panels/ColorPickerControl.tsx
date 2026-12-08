@@ -117,9 +117,9 @@ const COMPACT_SELECT_STYLE: React.CSSProperties = {
   height: 24,
   padding: '0 4px',
   borderRadius: 4,
-  border: '1px solid var(--theme-border, rgba(255,255,255,0.1))',
-  background: 'var(--theme-surface, rgba(255,255,255,0.04))',
-  color: 'var(--theme-ink, #ecebe6)',
+  border: '1px solid var(--dw-border, rgba(255,255,255,0.1))',
+  background: 'var(--dw-surface, rgba(255,255,255,0.04))',
+  color: 'var(--dw-ink, #ecebe6)',
   fontSize: 10,
   fontWeight: 600,
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -133,9 +133,9 @@ const COMPACT_ALPHA_STYLE: React.CSSProperties = {
   height: 24,
   padding: '0 5px',
   borderRadius: 4,
-  border: '1px solid var(--theme-border, rgba(255,255,255,0.1))',
+  border: '1px solid var(--dw-border, rgba(255,255,255,0.1))',
   background: 'rgba(255,255,255,0.04)',
-  color: 'var(--theme-ink, #ecebe6)',
+  color: 'var(--dw-ink, #ecebe6)',
   fontSize: 10.5,
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
   fontVariantNumeric: 'tabular-nums',
@@ -671,7 +671,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                   </InspectorSegmentedOption>
                 </InspectorSegmented>
               ) : (
-                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--theme-ink)' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--dw-ink)' }}>
                   {control.label}
                 </span>
               )
@@ -705,7 +705,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                       alignItems: 'center',
                       gap: 3,
                       fontSize: 10,
-                      color: 'var(--theme-muted)',
+                      color: 'var(--dw-muted)',
                     }}
                   >
                     <input
@@ -1086,7 +1086,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                         <div
                           style={{
                             fontSize: 10,
-                            color: 'var(--theme-faint)',
+                            color: 'var(--dw-faint)',
                             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                           }}
                         >
@@ -1099,7 +1099,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                     <div
                       style={{
                         fontSize: 10,
-                        color: 'var(--theme-componentInk, #6ee7b7)',
+                        color: 'var(--dw-componentInk, #6ee7b7)',
                         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                       }}
                     >

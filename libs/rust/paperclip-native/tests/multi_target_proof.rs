@@ -17,7 +17,7 @@ fn real_typed_showcase_compiles_cleanly_to_react_swiftui_and_compose_and_passes_
         .unwrap()
         .parent()
         .unwrap()
-        .join("libs/ui/src/studio-ui.dotproj/pc/typed-showcase.pc");
+        .join("examples/paperclip/typed-showcase.pc");
 
     let graph = PcGraph::load_fs(&pc_file)
         .expect("load real studio-ui.dotproj/pc/typed-showcase.pc");
@@ -193,7 +193,7 @@ fn pc_swift_and_pc_compose_cli_binaries_work_end_to_end() {
         .unwrap()
         .parent()
         .unwrap()
-        .join("libs/ui/src/studio-ui.dotproj/pc/typed-showcase.pc");
+        .join("examples/paperclip/typed-showcase.pc");
 
     let tmp_dir = std::env::temp_dir().join("paperclip_native_cli_test");
     let _ = std::fs::remove_dir_all(&tmp_dir);

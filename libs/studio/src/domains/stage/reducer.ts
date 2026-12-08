@@ -325,11 +325,6 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.rects = event.rects;
       return;
     }
-    case 'stage/statsSampled': {
-      st.fps = event.fps;
-      st.dotCount = event.dotCount;
-      return;
-    }
     case 'stage/playtestSynced': {
       st.playtest = event.playtest;
       st.sceneIndex = event.playtest.activeSceneIndex;

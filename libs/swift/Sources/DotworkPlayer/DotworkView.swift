@@ -155,19 +155,47 @@ public struct DotworkView: View {
     }
 }
 
-struct DotworkViewConfig {
-    let source: DotworkView.Source
-    let params: [String: DotworkValue]
-    let roles: [String: String]
-    let drivers: [String: Double]
-    let sceneId: String?
-    let sceneTransition: DotworkTransition?
-    let cueTrigger: (id: String, nonce: Int)?
-    let playing: Bool
-    let calm: Bool?
-    let allowOutsideSweet: Bool
-    let stopAtPass: String?
-    let onCue: (@MainActor (DotworkEvent) -> Void)?
+public struct DotworkViewConfig {
+    public let source: DotworkView.Source
+    public let params: [String: DotworkValue]
+    public let roles: [String: String]
+    public let drivers: [String: Double]
+    public let sceneId: String?
+    public let sceneTransition: DotworkTransition?
+    public let cueTrigger: (id: String, nonce: Int)?
+    public let playing: Bool
+    public let calm: Bool?
+    public let allowOutsideSweet: Bool
+    public let stopAtPass: String?
+    public let onCue: (@MainActor (DotworkEvent) -> Void)?
+
+    public init(
+        source: DotworkView.Source,
+        params: [String: DotworkValue],
+        roles: [String: String],
+        drivers: [String: Double],
+        sceneId: String?,
+        sceneTransition: DotworkTransition?,
+        cueTrigger: (id: String, nonce: Int)?,
+        playing: Bool,
+        calm: Bool?,
+        allowOutsideSweet: Bool,
+        stopAtPass: String?,
+        onCue: (@MainActor (DotworkEvent) -> Void)?
+    ) {
+        self.source = source
+        self.params = params
+        self.roles = roles
+        self.drivers = drivers
+        self.sceneId = sceneId
+        self.sceneTransition = sceneTransition
+        self.cueTrigger = cueTrigger
+        self.playing = playing
+        self.calm = calm
+        self.allowOutsideSweet = allowOutsideSweet
+        self.stopAtPass = stopAtPass
+        self.onCue = onCue
+    }
 }
 
 private final class BundleRouteCache: ObservableObject {
@@ -194,18 +222,49 @@ private final class BundleRouteCache: ObservableObject {
     }
 }
 
-/// Inspects the bundle's declared capability class (`skin` vs `brushwork`) and routes
-/// transparently to `DotworkMetalRenderer` or `DotworkBrushworkRepresentable` behind the
-/// exact same `DotworkView` SwiftUI API.
+/// Pure-Metal `DotworkView` router. `DotworkPlayer` itself never links `WebKit`;
+/// if a `.brushwork` bundle is passed directly to `DotworkView`, renders its embedded
+/// poster image as a graceful fallback. For interactive Brushwork WebGL2 playback,
+/// import the optional `DotworkBrushworkWeb` product and use `DotworkBrushworkWebView`.
 private struct DotworkRoutedView: View {
     let config: DotworkViewConfig
     @StateObject private var routeCache = BundleRouteCache()
 
     var body: some View {
         if let bwBundle = routeCache.brushworkBundle(for: config.source) {
-            DotworkBrushworkRepresentable(bundle: bwBundle, config: config)
+            DotworkPosterFallbackView(posterData: bwBundle.posterData)
         } else {
             DotworkMetalRepresentable(config: config)
+        }
+    }
+}
+
+private struct DotworkPosterFallbackView: View {
+    let posterData: Data?
+
+    var body: some View {
+        if let data = posterData {
+            #if os(iOS)
+            if let uiImage = UIImage(data: data) {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+                    .clipped()
+            } else {
+                Color.clear
+            }
+            #elseif os(macOS)
+            if let nsImage = NSImage(data: data) {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .scaledToFill()
+                    .clipped()
+            } else {
+                Color.clear
+            }
+            #endif
+        } else {
+            Color.clear
         }
     }
 }

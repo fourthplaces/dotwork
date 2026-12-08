@@ -5,8 +5,16 @@
 // - `DotworkSessionClient` (HTTP/SSE session client for `dotwork-server`)
 // - `createRenderProject`, `createBrushworkProject` (clean project factories)
 // - Public session & trigger DTO types
-//
-// Internal state-machine & domain-engine composition lives under `@dotwork/studio/host`.
+// - Dedicated 60fps stage telemetry bus (`telemetryBus`)
+
+export {
+  publishStageTelemetry,
+  resetStageTelemetry,
+  getStageTelemetrySnapshot,
+  subscribeStageTelemetry,
+  type StageTelemetrySnapshot,
+} from './app/telemetryBus.ts';
+export { useStageTelemetry } from './app/hooks.ts';
 
 export {
   DotworkStudio,

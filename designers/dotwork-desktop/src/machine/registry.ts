@@ -31,19 +31,40 @@ export function inferDropSourceKind(filename: string): DropSourceKind {
   return 'unknown';
 }
 
+let cachedBaseRegistry: RenderEngineRegistry | null = null;
+const customRegistryCache = new WeakMap<RenderEnginePlugin[], RenderEngineRegistry>();
+
+function getBaseRegistry(): RenderEngineRegistry {
+  if (!cachedBaseRegistry) {
+    const reg = new RenderEngineRegistry();
+    reg.register(brushworkEnginePlugin);
+    reg.register(skinEnginePlugin);
+    reg.register(htmlEnginePlugin);
+    cachedBaseRegistry = reg;
+  }
+  return cachedBaseRegistry;
+}
+
 export function buildRegistryForSession(
   customPluginsBySession: Record<string, RenderEnginePlugin[]>,
   sessionId?: string | null,
 ): RenderEngineRegistry {
+  const extras = sessionId ? customPluginsBySession[sessionId] : undefined;
+  if (!extras || extras.length === 0) {
+    return getBaseRegistry();
+  }
+  const cached = customRegistryCache.get(extras);
+  if (cached) {
+    return cached;
+  }
   const reg = new RenderEngineRegistry();
   reg.register(brushworkEnginePlugin);
   reg.register(skinEnginePlugin);
   reg.register(htmlEnginePlugin);
-  if (sessionId) {
-    for (const extra of customPluginsBySession[sessionId] ?? []) {
-      reg.register(extra);
-    }
+  for (const extra of extras) {
+    reg.register(extra);
   }
+  customRegistryCache.set(extras, reg);
   return reg;
 }
 

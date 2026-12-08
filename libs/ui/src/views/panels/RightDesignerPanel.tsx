@@ -596,7 +596,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                     <circle cx="12" cy="12" r="9" />
                     <path d="M12 8v4l2.5 2.5" />
                   </svg>
-                  <span style={{ fontWeight: 560, color: 'var(--ink, var(--dw-prose))' }}>No visual styles</span>
+                  <span style={{ fontWeight: 560, color: 'var(--dw-ink, var(--dw-prose))' }}>No visual styles</span>
                   <span style={{ fontSize: 11, opacity: 0.72, maxWidth: 210, lineHeight: 1.45 }}>
                     No visual style controls for this selection. Check Properties for inputs and parameters.
                   </span>
@@ -628,7 +628,7 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.48, marginBottom: 4 }} aria-hidden="true">
                     <path d="M4 7h16M4 12h10M4 17h13" />
                   </svg>
-                  <span style={{ fontWeight: 560, color: 'var(--ink, var(--dw-prose))' }}>No properties</span>
+                  <span style={{ fontWeight: 560, color: 'var(--dw-ink, var(--dw-prose))' }}>No properties</span>
                   <span style={{ fontSize: 11, opacity: 0.72, maxWidth: 210, lineHeight: 1.45 }}>
                     No component properties, inputs, or attributes on this selection.
                   </span>

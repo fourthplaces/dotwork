@@ -18,9 +18,9 @@ export function NewProjectModal(props: {
           style={{
             padding: '9px 11px',
             borderRadius: 8,
-            background: 'var(--surfaceHover, rgba(255,255,255,0.05))',
-            border: '1px solid var(--border, #24242c)',
-            color: 'var(--ink, #f3f2ed)',
+            background: 'var(--dw-surfaceHover, rgba(255,255,255,0.05))',
+            border: '1px solid var(--dw-border, #24242c)',
+            color: 'var(--dw-ink, #f3f2ed)',
             fontSize: 13,
           }}
         />
