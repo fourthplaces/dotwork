@@ -53,17 +53,9 @@ fn next_id(prefix: &str) -> String {
     format!("{prefix}-{seq}")
 }
 
-fn next_resume_token(session_id: &str, now_ms: u64) -> String {
-    let seq = NEXT_CHANNEL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut hasher = Sha256::new();
-    hasher.update(b"dotwork/session-resume/v1:");
-    hasher.update(session_id.as_bytes());
-    hasher.update(now_ms.to_le_bytes());
-    hasher.update(seq.to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    let digest = hasher.finalize();
-    let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
-    format!("rtok_{hex}")
+fn next_resume_token(_session_id: &str, _now_ms: u64) -> String {
+    collab_guard::random_hex_token("rtok_", 24)
+        .expect("OS CSPRNG unavailable for session resume token")
 }
 
 /// Server-assigned non-colliding participant accent palette.
@@ -604,60 +596,37 @@ impl Default for ChannelSecurityConfig {
 }
 
 impl ChannelSecurityConfig {
+    fn to_guard(&self) -> collab_guard::LocalhostGuard {
+        let bearer = self
+            .bearer_token
+            .as_deref()
+            .and_then(|s| collab_guard::NonEmptySecret::new(s).ok());
+        let mut guard = collab_guard::LocalhostGuard::local_only(bearer);
+        for host in &self.allowed_hosts {
+            guard = guard.allow_host(host);
+        }
+        for origin in &self.allowed_origins {
+            guard = guard.allow_origin(origin);
+        }
+        guard
+    }
+
     /// Reject DNS rebinding by ensuring the HTTP `Host` header matches an allowlisted host.
     pub fn validate_host(&self, host_header: Option<&str>) -> Result<(), String> {
-        let Some(raw) = host_header.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(());
-        };
-        let host_only = if raw.starts_with('[') {
-            raw.find(']')
-                .map(|i| &raw[..=i])
-                .unwrap_or(raw)
-                .to_ascii_lowercase()
-        } else {
-            raw.split(':')
-                .next()
-                .unwrap_or(raw)
-                .trim_end_matches('.')
-                .to_ascii_lowercase()
-        };
-        if self
-            .allowed_hosts
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(&host_only))
-            || host_only.ends_with(".localhost")
-        {
-            Ok(())
-        } else {
-            Err(format!("Rejected disallowed Host header \"{raw}\"."))
-        }
+        self.to_guard()
+            .validate_host(host_header)
+            .map_err(|e| format!("Rejected disallowed Host header: {e}"))
     }
 
     /// Block cross-origin WebSocket hijacks from arbitrary browser tabs.
     /// Non-browser clients omit `Origin` and authenticate via bearer token (when configured).
     pub fn validate_ws_origin(&self, origin_header: Option<&str>) -> Result<(), String> {
-        let Some(origin) = origin_header.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(());
-        };
-        if self
-            .allowed_origins
-            .iter()
-            .any(|allowed| origin.eq_ignore_ascii_case(allowed))
-        {
-            return Ok(());
-        }
-        // Parse scheme://host[:port]
-        let rest = origin
-            .strip_prefix("http://")
-            .or_else(|| origin.strip_prefix("https://"));
-        let Some(authority) = rest.and_then(|r| r.split('/').next()) else {
-            return Err(format!("Rejected cross-origin WebSocket Origin \"{origin}\"."));
-        };
-        self.validate_host(Some(authority))
-            .map_err(|_| format!("Rejected cross-origin WebSocket Origin \"{origin}\"."))
+        self.to_guard()
+            .validate_origin(origin_header)
+            .map_err(|e| format!("Rejected cross-origin WebSocket Origin: {e}"))
     }
 
-    /// Verify optional per-launch bearer token (supplied via `Authorization: Bearer ...` or `?token=...`).
+    /// Verify optional per-launch bearer token (supplied via `Authorization: Bearer ...` or legacy `?token=...`).
     pub fn verify_bearer(
         &self,
         auth_header: Option<&str>,
@@ -666,26 +635,15 @@ impl ChannelSecurityConfig {
         let Some(expected) = self.bearer_token.as_deref() else {
             return Ok(());
         };
-        let presented = auth_header
-            .and_then(|h| h.trim().strip_prefix("Bearer ").or_else(|| h.trim().strip_prefix("bearer ")))
-            .map(str::trim)
+        let presented = collab_guard::LocalhostGuard::extract_bearer(auth_header)
             .or_else(|| query_token.map(str::trim).filter(|s| !s.is_empty()));
         match presented {
-            Some(tok) if constant_time_eq(tok.as_bytes(), expected.as_bytes()) => Ok(()),
+            Some(tok) if collab_guard::constant_time_eq(tok.as_bytes(), expected.as_bytes()) => {
+                Ok(())
+            }
             _ => Err("Unauthorized: missing or invalid Dotwork bearer token.".to_string()),
         }
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -804,44 +762,9 @@ impl ChannelGrantRegistry {
         ttl_ms: u64,
         now_ms: u64,
     ) -> ChannelGrant {
-        static GRANT_SECRET: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
-        let secret = GRANT_SECRET.get_or_init(|| {
-            let mut key = [0u8; 32];
-            #[cfg(unix)]
-            {
-                use std::io::Read;
-                if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-                    if f.read_exact(&mut key).is_ok() {
-                        return key;
-                    }
-                }
-            }
-            let mut h = Sha256::new();
-            h.update(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos().to_le_bytes())
-                    .unwrap_or([0u8; 16]),
-            );
-            h.update(std::process::id().to_le_bytes());
-            let stack_addr = (&key as *const [u8; 32] as usize).to_le_bytes();
-            h.update(stack_addr);
-            key.copy_from_slice(&h.finalize());
-            key
-        });
         let workspace_id = workspace_id.into();
-        let seq = NEXT_CHANNEL_SEQ.fetch_add(1, Ordering::Relaxed);
-        let mut hasher = Sha256::new();
-        hasher.update(b"dotwork/channel-grant/v1:");
-        hasher.update(secret);
-        hasher.update(workspace_id.as_bytes());
-        hasher.update(principal.id.as_bytes());
-        hasher.update(now_ms.to_le_bytes());
-        hasher.update(seq.to_le_bytes());
-        hasher.update(std::process::id().to_le_bytes());
-        let digest = hasher.finalize();
-        let hex: String = digest.iter().take(20).map(|b| format!("{b:02x}")).collect();
-        let token = format!("dwg_{hex}");
+        let token = collab_guard::random_hex_token("dwg_", 24)
+            .expect("OS CSPRNG unavailable for channel grant token");
         let grant = ChannelGrant {
             token: token.clone(),
             workspace_id,

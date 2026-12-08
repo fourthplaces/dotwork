@@ -43,17 +43,16 @@ impl FieldPath {
         self.0.join("/")
     }
 
-    /// Returns `true` if `self` is equal to or an ancestor of `other`.
+    /// Returns `true` iff both paths are non-empty and `self` is equal to or an ancestor of `other`.
     pub fn is_prefix_of(&self, other: &FieldPath) -> bool {
-        if self.0.len() > other.0.len() {
-            return false;
-        }
-        self.0.iter().zip(other.0.iter()).all(|(a, b)| a == b)
+        collab_guard::FieldPath(self.0.clone())
+            .is_prefix_of(&collab_guard::FieldPath(other.0.clone()))
     }
 
-    /// Two field paths conflict iff one is a prefix of the other.
+    /// Two field paths conflict iff both are non-empty and one is a prefix of the other.
     pub fn conflicts_with(&self, other: &FieldPath) -> bool {
-        self.is_prefix_of(other) || other.is_prefix_of(self)
+        collab_guard::FieldPath(self.0.clone())
+            .conflicts_with(&collab_guard::FieldPath(other.0.clone()))
     }
 
     pub fn pc_field(rel_path: &str, op: &paperclip::MutationOp) -> Self {
