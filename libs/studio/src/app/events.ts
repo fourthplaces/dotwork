@@ -12,8 +12,6 @@ import type { StoreEvent } from '../domains/store/events.ts';
 import type { ModalsEvent } from '../domains/modals/events.ts';
 import type { WindowEvent } from '../domains/window/events.ts';
 import type { PipelineEvent } from '../domains/pipeline/events.ts';
-import type { BoardEvent } from '../domains/board/events.ts';
-import type { ArtworkEvent } from '../domains/artwork/events.ts';
 import type { SessionDomainEvent } from '../domains/session/events.ts';
 
 export type DotworkEvent =
@@ -29,6 +27,4 @@ export type DotworkEvent =
   | ModalsEvent
   | WindowEvent
   | PipelineEvent
-  | BoardEvent
-  | ArtworkEvent
   | SessionDomainEvent;

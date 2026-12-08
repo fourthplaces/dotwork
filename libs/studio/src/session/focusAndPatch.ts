@@ -1,0 +1,215 @@
+import type { StageHost } from '@dotwork/stage-protocol';
+import type { DotworkState } from '../app/state.ts';
+import { selectInspectorSections } from '../app/selectors.ts';
+import { getStageTelemetrySnapshot } from '../app/telemetryBus.ts';
+import { captureLivePcScreenMap } from './pcSelfHostHmr.ts';
+import type { DesignerPatch, StudioFocus, StudioRecentEdit } from './types.ts';
+
+export function waitAnimationFrames(count = 2, maxWaitMs = 180): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let remaining = count;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    // Guard against backgrounded/occluded WebView rAF throttling (macOS WKWebView)
+    const timer = setTimeout(finish, maxWaitMs);
+    const step = () => {
+      if (settled) return;
+      remaining -= 1;
+      if (remaining <= 0) finish();
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+export function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+export function captureCanvasPngAsync(canvas: HTMLCanvasElement): Promise<string | null> {
+  if (canvas.width === 0 || canvas.height === 0) return Promise.resolve(null);
+  if (typeof canvas.toBlob === 'function') {
+    return new Promise((resolve) => {
+      try {
+        canvas.toBlob((blob) => {
+          if (!blob) {
+            try {
+              resolve(canvas.toDataURL('image/png'));
+            } catch {
+              resolve(null);
+            }
+            return;
+          }
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            resolve(typeof reader.result === 'string' ? reader.result : null);
+          };
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        }, 'image/png');
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  try {
+    return Promise.resolve(canvas.toDataURL('image/png'));
+  } catch {
+    return Promise.resolve(null);
+  }
+}
+
+export function buildStudioFocus(
+  s: DotworkState,
+  recentEdits: StudioRecentEdit[] = [],
+  extras?: { activePcPath?: string | null; cursor?: [number, number] | null },
+): StudioFocus {
+  const activeCanvas =
+    s.stage.canvases.find((c) => c.id === s.stage.activeCanvasId) ?? s.stage.canvases[0] ?? null;
+  const layers: Array<Record<string, unknown>> = [];
+  let selectedLayerId: string | null = null;
+  let selectedLayerName: string | null = null;
+  for (const c of s.stage.canvases) {
+    for (const l of c.layers ?? []) {
+      if (l.selected) {
+        selectedLayerId = l.id;
+        selectedLayerName = l.name;
+      }
+      layers.push({
+        canvasId: c.id,
+        id: l.id,
+        name: l.name,
+        kind: l.kind,
+        badge: l.badge ?? null,
+        hidden: Boolean(l.hidden),
+        selected: Boolean(l.selected),
+      });
+    }
+  }
+
+  const lockedParams: string[] = [];
+  const controls: Array<Record<string, unknown>> = [];
+  for (const sec of selectInspectorSections(s)) {
+    for (const ctrl of sec.controls) {
+      if ('locked' in ctrl && ctrl.locked) {
+        lockedParams.push(ctrl.id);
+      }
+      controls.push({
+        section: sec.title,
+        id: ctrl.id,
+        label: ctrl.label,
+        kind: ctrl.kind,
+        value: 'value' in ctrl ? ctrl.value : undefined,
+        min: 'min' in ctrl ? ctrl.min : undefined,
+        max: 'max' in ctrl ? ctrl.max : undefined,
+        options: 'options' in ctrl ? ctrl.options : undefined,
+        locked: 'locked' in ctrl ? Boolean(ctrl.locked) : false,
+      });
+    }
+  }
+
+  const activeVariant = s.stage.playtest?.variants?.find((v) => v.active);
+
+  return {
+    activeCanvasId: activeCanvas?.id ?? null,
+    activeCanvasTitle: activeCanvas?.title ?? null,
+    ...(extras?.activePcPath ? { activePcPath: extras.activePcPath } : {}),
+    selectedLayerId,
+    selectedLayerName,
+    selectedEntityId: s.selection.entityId ?? null,
+    focusedEntityId: s.selection.focusedEntityId ?? null,
+    activeTab: s.workspace.rightPanelTab,
+    activeStateLabel: activeVariant?.label ?? null,
+    playback: {
+      playing: s.stage.playing,
+    },
+    pin: s.selection.draftPin
+      ? { x: s.selection.draftPin.x, y: s.selection.draftPin.y }
+      : null,
+    ...(extras?.cursor ? { cursor: extras.cursor } : {}),
+    lockedParams,
+    layers,
+    controls,
+    viewport: {
+      x: s.canvas.transform.x,
+      y: s.canvas.transform.y,
+      width: s.canvas.size.width,
+      height: s.canvas.size.height,
+      zoom: s.canvas.transform.z,
+    },
+    perf: {
+      fps: getStageTelemetrySnapshot().fps || s.stage.fps,
+      dotCount: getStageTelemetrySnapshot().dotCount || s.stage.dotCount,
+      entityCount: s.stage.entities.length,
+      sceneIndex: s.stage.sceneIndex,
+    },
+    ...(Object.keys(s.stage.rects).length > 0 ? { rects: s.stage.rects } : {}),
+    ...(s.stage.progressText && !s.stage.loading ? { runtimeErrors: [s.stage.progressText] } : {}),
+    ...(s.session.gesturePath.length >= 2 ? { gesturePath: s.session.gesturePath } : {}),
+    ...(recentEdits.length > 0 ? { recentEdits: recentEdits.slice(-12) } : {}),
+    ...(() => {
+      const liveUi = captureLivePcScreenMap();
+      return liveUi.length > 0 ? { liveUi } : {};
+    })(),
+  };
+}
+
+export interface PatchPoliteness {
+  lockedParams?: ReadonlySet<string>;
+  draggingControls?: ReadonlySet<string>;
+  heldParams?: Map<string, unknown>;
+}
+
+export function setContainsControl(set: ReadonlySet<string> | undefined, key: string): boolean {
+  if (!set || set.size === 0) return false;
+  if (set.has(key)) return true;
+  const bare = key.includes('.') ? (key.split('.').pop() ?? key) : key;
+  if (set.has(bare)) return true;
+  for (const entry of set) {
+    const entryBare = entry.includes('.') ? (entry.split('.').pop() ?? entry) : entry;
+    if (entryBare === bare) return true;
+  }
+  return false;
+}
+
+export function applyPatchToHost(
+  host: StageHost | null,
+  patch: DesignerPatch | null | undefined,
+  politeness?: PatchPoliteness,
+): void {
+  if (!host || !patch) return;
+  if (patch.setScene && host.authoring?.setControl) {
+    host.authoring.setControl('render.scene', patch.setScene);
+  }
+  if (patch.setRoles && host.authoring?.setControl) {
+    for (const [role, hex] of Object.entries(patch.setRoles)) {
+      const cid = `role.${role}`;
+      if (setContainsControl(politeness?.lockedParams, cid)) continue;
+      host.authoring.setControl(cid, hex);
+    }
+  }
+  if (patch.setParams && host.authoring) {
+    for (const [k, v] of Object.entries(patch.setParams)) {
+      if (setContainsControl(politeness?.lockedParams, k)) {
+        continue;
+      }
+      if (setContainsControl(politeness?.draggingControls, k)) {
+        politeness?.heldParams?.set(k, v);
+        continue;
+      }
+      if ((k.includes('.') || k.includes(':')) && host.authoring.setControl) {
+        host.authoring.setControl(k, v as number | string | boolean);
+      } else {
+        host.authoring.setParam?.(k, v);
+      }
+    }
+  }
+  if (patch.fireCue) {
+    host.send({ kind: 'fireCue', cueId: patch.fireCue });
+  }
+}

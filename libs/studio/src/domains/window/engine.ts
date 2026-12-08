@@ -17,12 +17,7 @@ export type WindowKeyAction =
   | 'ZoomReset'
   | 'ToggleLeftPanel'
   | 'ToggleRightPanel'
-  | 'ToggleAllPanels'
-  | 'ToggleGraph'
-  | 'ToggleDrawer'
-  | 'ShowActivity'
-  | 'ShowLog'
-  | 'Save';
+  | 'ToggleAllPanels';
 
 /** A key handler answers true when it acted, so the browser's own shortcut is held back. */
 export type WindowKeyHandler = (key: { key: WindowKeyAction; isTyping: boolean }) => boolean | void;
@@ -30,8 +25,6 @@ export type WindowKeyHandler = (key: { key: WindowKeyAction; isTyping: boolean }
 export type WindowEngineDeps = {
   setTitle?: (title: string) => void;
   setProjectQuery?: (projectId: string | null) => void;
-  /** `?board=<abs path>` for the open workspace board, look or bundle, so a reload reopens it. */
-  setBoardQuery?: (path: string | null) => void;
   onKey?: (handler: WindowKeyHandler) => () => void;
 };
 
@@ -46,13 +39,6 @@ export function createBrowserWindowDeps(): WindowEngineDeps {
       else url.searchParams.delete('project');
       window.history.replaceState(null, '', url.toString());
     },
-    setBoardQuery: (path) => {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get('board') === path) return;
-      if (path) url.searchParams.set('board', path);
-      else url.searchParams.delete('board');
-      window.history.replaceState(null, '', url.toString());
-    },
     onKey: (handler) => {
       const listener = (e: KeyboardEvent) => {
         const tag = (e.target as HTMLElement | null)?.tagName ?? '';
@@ -61,23 +47,7 @@ export function createBrowserWindowDeps(): WindowEngineDeps {
           tag === 'TEXTAREA' ||
           Boolean((e.target as HTMLElement | null)?.isContentEditable);
         const mod = e.metaKey || e.ctrlKey;
-        // Board shortcuts read e.code: Option changes e.key on macOS (⌥G is ©).
-        const boardKey: WindowKeyAction | null = !mod
-          ? null
-          : e.altKey && !e.shiftKey && e.code === 'KeyG'
-            ? 'ToggleGraph'
-            : e.shiftKey && !e.altKey && e.code === 'KeyY'
-              ? 'ToggleDrawer'
-              : e.altKey && !e.shiftKey && e.code === 'KeyA'
-                ? 'ShowActivity'
-                : e.altKey && !e.shiftKey && e.code === 'KeyL'
-                  ? 'ShowLog'
-                  : !e.altKey && !e.shiftKey && e.code === 'KeyS'
-                    ? 'Save'
-                    : null;
-        if (boardKey) {
-          if (handler({ key: boardKey, isTyping }) === true) e.preventDefault();
-        } else if (e.key === 'Escape') {
+        if (e.key === 'Escape') {
           handler({ key: 'Escape', isTyping });
         } else if (e.key === ' ' && !isTyping && !mod) {
           e.preventDefault();
@@ -122,17 +92,6 @@ export const windowEngine: EngineCreator<DotworkState, DotworkEvent, WindowEngin
   deps,
 ) => {
   const stopKey = deps.onKey?.(({ key }) => {
-    const now = getState();
-    const onBoard = now.workspace.screen === 'board' && now.board.open !== null;
-    if (key === 'ToggleGraph' || key === 'ToggleDrawer' || key === 'ShowActivity' || key === 'ShowLog' || key === 'Save') {
-      if (!onBoard) return false;
-      if (key === 'ToggleGraph') dispatch({ type: 'ui/boardViewToggled' });
-      else if (key === 'ToggleDrawer') dispatch({ type: 'ui/boardDrawerToggled' });
-      else if (key === 'ShowActivity') dispatch({ type: 'ui/boardDrawerTabSelected', tab: 'activity', fromKey: true });
-      else if (key === 'ShowLog') dispatch({ type: 'ui/boardDrawerTabSelected', tab: 'log', fromKey: true });
-      else if (now.board.open?.live) dispatch({ type: 'ui/boardSavePressed' });
-      return true;
-    }
     if (key === 'Escape') dispatch({ type: 'ui/escapePressed' });
     else if (key === 'Space') dispatch({ type: 'ui/playToggled' });
     else if (key === 'DeleteSelected') {
@@ -155,22 +114,16 @@ export const windowEngine: EngineCreator<DotworkState, DotworkEvent, WindowEngin
 
   return {
     handleEvent(_event, state, before) {
-      const boardShown = (s: DotworkState) => s.board.open?.path ?? s.board.opening?.path ?? null;
-      const boardTitle = (s: DotworkState) => s.board.open?.title ?? s.board.opening?.title ?? null;
       if (
         state.workspace.screen !== before.workspace.screen ||
-        state.workspace.openProjectId !== before.workspace.openProjectId ||
-        boardShown(state) !== boardShown(before) ||
-        boardTitle(state) !== boardTitle(before)
+        state.workspace.openProjectId !== before.workspace.openProjectId
       ) {
         const proj = selectActiveProject(state);
-        const onBoard = state.workspace.screen === 'board';
-        const named = onBoard ? boardTitle(state) : state.workspace.screen === 'workspace' ? proj?.title : null;
+        const named = state.workspace.screen === 'workspace' ? proj?.title : null;
         deps.setTitle?.(named ? `${named} — Dotwork` : 'Dotwork');
         deps.setProjectQuery?.(
           state.workspace.screen === 'workspace' ? state.workspace.openProjectId : null,
         );
-        deps.setBoardQuery?.(onBoard ? boardShown(state) : null);
       }
     },
     dispose() {

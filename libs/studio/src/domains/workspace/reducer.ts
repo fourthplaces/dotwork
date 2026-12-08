@@ -12,10 +12,7 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       const openProj = event.projectId
         ? event.projects.find((p) => p.id === event.projectId) ?? null
         : null;
-      if (event.boardPath) {
-        ws.openProjectId = null;
-        ws.screen = 'board';
-      } else if (openProj) {
+      if (openProj) {
         ws.openProjectId = openProj.id;
         ws.screen = 'workspace';
         if (openProj.engine === 'render-module') ws.rightPanelTab = 'design';
@@ -51,17 +48,6 @@ export const workspaceReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       ws.screen = 'home';
       ws.designPopover = null;
       ws.now = event.at;
-      return;
-    }
-    case 'ui/galleryCardOpened': {
-      ws.screen = 'board';
-      ws.openProjectId = null;
-      ws.designPopover = null;
-      ws.now = event.at;
-      return;
-    }
-    case 'board/openFailed': {
-      if (ws.screen === 'board') ws.screen = 'home';
       return;
     }
     case 'catalog/thumbnailReady': {

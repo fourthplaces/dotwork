@@ -125,20 +125,47 @@ fn default_recents_file() -> PathBuf {
     std::env::temp_dir().join("dotwork-desktop-recents.json")
 }
 
+/// Locate bundled assets (`modules` or `thumbnails`) at runtime without `CARGO_MANIFEST_DIR`:
+/// checks `DOTWORK_ASSETS_DIR`, macOS `.app/Contents/Resources/assets/`, sibling `assets/`,
+/// and upward workspace `libs/render-host/assets/` in dev mode.
+fn find_render_assets_subdir(subdir: &str) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("DOTWORK_ASSETS_DIR") {
+        let p = PathBuf::from(explicit).join(subdir);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let macos_res = dir.join("../Resources/assets").join(subdir);
+            if macos_res.is_dir() {
+                return Some(macos_res);
+            }
+            let sibling = dir.join("assets").join(subdir);
+            if sibling.is_dir() {
+                return Some(sibling);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut cur = Some(cwd.as_path());
+        while let Some(dir) = cur {
+            let dev = dir.join("libs/render-host/assets").join(subdir);
+            if dev.is_dir() {
+                return Some(dev);
+            }
+            cur = dir.parent();
+        }
+    }
+    None
+}
+
 fn find_starter_modules_dir() -> Option<PathBuf> {
-    let candidate = PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../libs/render-host/assets/modules"
-    ));
-    candidate.is_dir().then_some(candidate)
+    find_render_assets_subdir("modules")
 }
 
 fn find_starter_thumbnails_dir() -> Option<PathBuf> {
-    let candidate = PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../libs/render-host/assets/thumbnails"
-    ));
-    candidate.is_dir().then_some(candidate)
+    find_render_assets_subdir("thumbnails")
 }
 
 fn fallback_thumbnail_data_url(render_module_id: Option<&str>) -> Option<String> {
@@ -246,29 +273,6 @@ fn seed_starter(
     }
 }
 
-fn infer_render_module_id(id: &str, title: &str) -> Option<String> {
-    let hay = format!("{} {}", id.to_ascii_lowercase(), title.to_ascii_lowercase());
-    if hay.contains("currents") {
-        Some("currents-wgsl".to_string())
-    } else if hay.contains("tide") {
-        Some("tide-wgsl".to_string())
-    } else if hay.contains("specks") {
-        Some("specks-wgsl".to_string())
-    } else if hay.contains("screen") {
-        Some("screen-wgsl".to_string())
-    } else if hay.contains("omono") {
-        Some("omono-icon-wgsl".to_string())
-    } else if hay.contains("riso") {
-        Some("riso-print".to_string())
-    } else if hay.contains("poster") {
-        Some("poster".to_string())
-    } else if hay.contains("pop") {
-        Some("pop".to_string())
-    } else {
-        None
-    }
-}
-
 fn ensure_starter_projects(dir: &Path, store: &SessionStore, modules_dir: Option<&Path>) {
     let _ = std::fs::create_dir_all(dir);
     let has_any = std::fs::read_dir(dir)
@@ -351,27 +355,7 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
             let path_str = path.display().to_string();
             let is_local = path.starts_with(&state.projects_dir);
             let is_archived = archived_set.contains(&path_str);
-            let first_design_id = summary
-                .manifest
-                .designs
-                .first()
-                .map(|d| d.id.as_str())
-                .unwrap_or(&summary.manifest.id);
-            let is_non_wgsl_engine = matches!(
-                summary.manifest.engine.as_deref(),
-                Some("particle") | Some("html")
-            );
-            let render_module_id = summary
-                .manifest
-                .render_module_id
-                .clone()
-                .or_else(|| {
-                    if is_non_wgsl_engine {
-                        None
-                    } else {
-                        infer_render_module_id(first_design_id, &summary.manifest.title)
-                    }
-                });
+            let render_module_id = summary.manifest.render_module_id.clone();
             let preview_data_url = summary
                 .preview_png
                 .as_ref()
@@ -471,23 +455,11 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
         .and_then(|v| v.as_str())
         .unwrap_or("Dotwork Project")
         .to_string();
-    let active_id = snap
-        .get("activeDesignId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
     let raw_engine = snap.get("engine").and_then(|v| v.as_str());
-    let is_non_wgsl_engine = matches!(raw_engine, Some("particle") | Some("html"));
     let render_module_id = snap
         .get("renderModuleId")
         .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .or_else(|| {
-            if is_non_wgsl_engine {
-                None
-            } else {
-                infer_render_module_id(active_id, &title)
-            }
-        });
+        .map(str::to_string);
     let engine = raw_engine
         .map(str::to_string)
         .unwrap_or_else(|| {
@@ -613,13 +585,21 @@ fn gallery_create_from_dotwork(
     let path_str = proj_path.display().to_string();
     record_recent(&state, &path_str);
     let endpoint = state.server.session_endpoint(&session_id);
-    let active_id = snap.get("activeDesignId").and_then(|v| v.as_str()).unwrap_or("");
-    let render_module_id = infer_render_module_id(active_id, &title);
-    let engine = if render_module_id.is_some() {
-        "render-module".to_string()
-    } else {
-        "particle".to_string()
-    };
+    let render_module_id = snap
+        .get("renderModuleId")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let engine = snap
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if render_module_id.is_some() {
+                "render-module".to_string()
+            } else {
+                "particle".to_string()
+            }
+        });
     let active_pc_path = active_pc_path_from_snapshot(&snap);
     Ok(OpenedSession {
         path: path_str,

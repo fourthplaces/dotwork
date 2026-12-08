@@ -1,0 +1,605 @@
+import {
+  captureEngineSnapshot,
+  loadCustomEnginePlugin,
+  restoreEngineSnapshot,
+} from '@dotwork/code-runtime';
+import type { HtmlCssOutput } from '@dotwork/html-host';
+import type {
+  PersistedBoardSnapshot,
+  RenderEngineRegistry,
+  RendererCommand,
+  SignalBus,
+  StageHost,
+} from '@dotwork/stage-protocol';
+import type { DotworkEvent } from '../app/events.ts';
+import { selectActiveProject } from '../app/selectors.ts';
+import type { DotworkState } from '../app/state.ts';
+import type { ProjectSummary } from '../domains/workspace/state.ts';
+import { formatAgentStepBadge } from './agentUi.ts';
+import type { DotworkSessionClient } from './client.ts';
+import {
+  applyPatchToHost,
+  buildStudioFocus,
+  captureCanvasPngAsync,
+  waitAnimationFrames,
+  yieldToMainThread,
+  type PatchPoliteness,
+} from './focusAndPatch.ts';
+import { selectHtmlCanvasCommand, selectMountedArtifactsCommand } from './pcHtmlUpdate.ts';
+import type { LiveCssEnvelope, LiveCssOverlayController } from './pcSelfHostHmr.ts';
+import type {
+  CapturePlan,
+  CapturedFramePayload,
+  ParticipantPresence,
+  PcDiagnosticItem,
+  PcRefactorSuggestion,
+  StudioExportProgress,
+  StudioSessionSnapshot,
+  VariationProposal,
+} from './types.ts';
+
+export interface StudioSessionWsDeps {
+  sessionClient: DotworkSessionClient;
+  getState: () => DotworkState;
+  dispatch: (event: DotworkEvent) => void;
+  getProject: () => ProjectSummary;
+  getHost: () => StageHost | null;
+  setHost: (host: StageHost) => void;
+  getSurfaceElement: () => HTMLElement | null;
+  findActiveCanvas: () => HTMLCanvasElement | null;
+  engineRegistry: RenderEngineRegistry;
+  signalBus: SignalBus;
+  compiledOutputCache: Map<string, HtmlCssOutput>;
+  isDragLocked: () => boolean;
+  pushBufferedCommand: (cmd: RendererCommand) => void;
+  getLiveCssOverlay: () => LiveCssOverlayController | null;
+  getDraggingControls: () => ReadonlySet<string>;
+  getHeldAiParams: () => Map<string, unknown>;
+  getPendingEngineSnapshotMap: () => Map<string, unknown>;
+  getPreviewBaseline: () => PersistedBoardSnapshot | null;
+  setPreviewBaseline: (snap: PersistedBoardSnapshot | null) => void;
+  syncSnapshotIntoMachine: (snap: StudioSessionSnapshot) => void;
+  notifySessionMutated: (
+    snap: StudioSessionSnapshot,
+    reason: 'resynthesized' | 'restored' | 'turn',
+  ) => void;
+  onExportProgress?: (progress: StudioExportProgress) => void;
+  onPresenceChange?: (participants: ParticipantPresence[]) => void;
+  selectPcPage?: (
+    path: string,
+    focusTargetId?: string,
+    selectNodeId?: string,
+    options?: { preserveFollow?: boolean },
+  ) => void;
+}
+
+/**
+ * Attaches the bidirectional `dotwork-server` live WebSocket to a Studio session
+ * (remote capture plans, live MCP parameter/PC edits, custom engine HMR, and staging variations).
+ * Returns a cleanup callback that restores any active variation preview and closes the socket.
+ */
+export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
+  const { sessionClient } = deps;
+
+  const captureCurrentPngAsync = async (): Promise<string | null> => {
+    const candidate = deps.findActiveCanvas();
+    if (candidate) return captureCanvasPngAsync(candidate);
+    const captured = await deps.getHost()?.captureFrame?.({ format: 'png' });
+    if (captured?.dataUrl && captured.dataUrl.startsWith('data:image/png')) {
+      return captured.dataUrl;
+    }
+    return null;
+  };
+
+  const restoreBaseline = () => {
+    const baseline = deps.getPreviewBaseline();
+    const host = deps.getHost();
+    if (baseline && host?.authoring?.hydrateSnapshot) {
+      host.authoring.hydrateSnapshot(baseline);
+      deps.setPreviewBaseline(null);
+    }
+  };
+
+  const handleCaptureRequest = async ({
+    plan,
+    reportProgress,
+  }: {
+    requestId: string;
+    plan: CapturePlan;
+    reportProgress: (completed: number, total: number) => void;
+  }): Promise<CapturedFramePayload[]> => {
+    const host = deps.getHost();
+    if (!host) throw new Error('Stage host not mounted yet.');
+    const savedSnap = deps.getState().stage.renderBoardsByProject[deps.getProject().id] ?? null;
+    const wasPlaying = deps.getState().stage.playing;
+    const frames: CapturedFramePayload[] = [];
+
+    try {
+      if (plan.previewPatch) {
+        applyPatchToHost(host, plan.previewPatch);
+      }
+
+      if (plan.kind === 'single') {
+        if (typeof plan.atSecs === 'number') {
+          host.send({ kind: 'setPlaying', playing: false });
+          host.send({ kind: 'seek', timeSeconds: plan.atSecs });
+        }
+        await waitAnimationFrames(3);
+        const png = await captureCurrentPngAsync();
+        if (png) {
+          frames.push({
+            label: typeof plan.atSecs === 'number' ? `t=${plan.atSecs.toFixed(2)}s` : 'live',
+            pngBase64: png,
+          });
+        }
+        reportProgress(1, 1);
+      } else if (plan.kind === 'filmstrip') {
+        host.send({ kind: 'setPlaying', playing: false });
+        if (plan.fromState && host.authoring?.setControl) {
+          host.authoring.setControl('render.scene', plan.fromState);
+          await waitAnimationFrames(2);
+        }
+        if (plan.toState && host.authoring?.setControl) {
+          host.authoring.setControl('render.scene', plan.toState);
+        }
+        if (plan.cue) {
+          host.send({ kind: 'fireCue', cueId: plan.cue });
+        }
+        const sampleTimes = plan.times.slice(0, 240);
+        const total = sampleTimes.length;
+        const settle = total > 16 ? 2 : 3;
+        for (let i = 0; i < total; i += 1) {
+          const t = sampleTimes[i]!;
+          host.send({ kind: 'seek', timeSeconds: t });
+          await waitAnimationFrames(settle);
+          const png = await captureCurrentPngAsync();
+          if (png) {
+            frames.push({ label: `t=${t.toFixed(2)}s`, pngBase64: png });
+          }
+          reportProgress(i + 1, total);
+          if (i % 4 === 3) {
+            await yieldToMainThread();
+          }
+        }
+      } else if (plan.kind === 'driverSweep') {
+        host.send({ kind: 'setPlaying', playing: false });
+        const samples = plan.samples.slice(0, 8);
+        for (let i = 0; i < samples.length; i += 1) {
+          const val = samples[i]!;
+          host.send({ kind: 'setDriver', driver: plan.driver, value: val });
+          await waitAnimationFrames(3);
+          const png = await captureCurrentPngAsync();
+          if (png) {
+            frames.push({ label: `${plan.driver}=${val.toFixed(2)}`, pngBase64: png });
+          }
+          reportProgress(i + 1, samples.length);
+        }
+      } else if (plan.kind === 'simulateInput') {
+        const steps = (plan.steps ?? []).slice(0, 24);
+        const captureEach = plan.captureAfterEach !== false;
+        const canvasEl = deps.findActiveCanvas();
+        const emitPointer = (
+          type: 'pointermove' | 'pointerdown' | 'pointerup',
+          nx: number,
+          ny: number,
+        ) => {
+          host.send({ kind: 'setDriver', driver: 'pointerX', value: nx });
+          host.send({ kind: 'setDriver', driver: 'pointerY', value: ny });
+          if (type === 'pointerdown' || type === 'pointerup') {
+            host.send({
+              kind: 'setDriver',
+              driver: 'pointerDown',
+              value: type === 'pointerdown',
+            });
+          }
+          if (canvasEl && typeof PointerEvent !== 'undefined') {
+            const rect = canvasEl.getBoundingClientRect();
+            canvasEl.dispatchEvent(
+              new PointerEvent(type, {
+                bubbles: true,
+                clientX: rect.left + nx * rect.width,
+                clientY: rect.top + ny * rect.height,
+                buttons: type === 'pointerdown' ? 1 : 0,
+              }),
+            );
+          }
+        };
+        const waitMs = (ms: number) =>
+          new Promise<void>((resolve) => setTimeout(resolve, Math.min(2000, Math.max(0, ms))));
+
+        for (let i = 0; i < steps.length; i += 1) {
+          const step = steps[i]!;
+          let label: string = step.action;
+          switch (step.action) {
+            case 'pointerMove':
+              emitPointer('pointermove', step.x, step.y);
+              label = `move(${step.x.toFixed(2)},${step.y.toFixed(2)})`;
+              break;
+            case 'pointerDown':
+              emitPointer('pointerdown', step.x, step.y);
+              label = `down(${step.x.toFixed(2)},${step.y.toFixed(2)})`;
+              break;
+            case 'pointerUp':
+              emitPointer('pointerup', step.x, step.y);
+              label = `up(${step.x.toFixed(2)},${step.y.toFixed(2)})`;
+              break;
+            case 'click':
+              emitPointer('pointerdown', step.x, step.y);
+              await waitAnimationFrames(2);
+              emitPointer('pointerup', step.x, step.y);
+              label = `click(${step.x.toFixed(2)},${step.y.toFixed(2)})`;
+              break;
+            case 'drag': {
+              const n = Math.max(2, Math.min(16, step.steps ?? 5));
+              emitPointer('pointerdown', step.fromX, step.fromY);
+              for (let k = 1; k <= n; k += 1) {
+                const t = k / n;
+                emitPointer(
+                  'pointermove',
+                  step.fromX + (step.toX - step.fromX) * t,
+                  step.fromY + (step.toY - step.fromY) * t,
+                );
+                await waitAnimationFrames(1);
+              }
+              emitPointer('pointerup', step.toX, step.toY);
+              label = `drag→(${step.toX.toFixed(2)},${step.toY.toFixed(2)})`;
+              break;
+            }
+            case 'keyPress':
+              if (typeof window !== 'undefined' && typeof KeyboardEvent !== 'undefined') {
+                window.dispatchEvent(new KeyboardEvent('keydown', { key: step.key, bubbles: true }));
+                await waitAnimationFrames(2);
+                window.dispatchEvent(new KeyboardEvent('keyup', { key: step.key, bubbles: true }));
+              }
+              label = `key:${step.key}`;
+              break;
+            case 'setDriver':
+              host.send({ kind: 'setDriver', driver: step.driver, value: step.value });
+              label = `${step.driver}=${step.value.toFixed(2)}`;
+              break;
+            case 'fireCue':
+              host.send({ kind: 'fireCue', cueId: step.cueId });
+              label = `cue:${step.cueId}`;
+              break;
+            case 'wait':
+              await waitMs(step.ms);
+              label = `wait:${step.ms}ms`;
+              break;
+          }
+          if ('holdMs' in step && typeof step.holdMs === 'number' && step.holdMs > 0) {
+            await waitMs(step.holdMs);
+          }
+          await waitAnimationFrames(2);
+          if (captureEach || i === steps.length - 1) {
+            const png = await captureCurrentPngAsync();
+            if (png) frames.push({ label, pngBase64: png });
+          }
+          reportProgress(i + 1, steps.length);
+        }
+      }
+    } finally {
+      if (plan.previewPatch && savedSnap && host.authoring?.hydrateSnapshot) {
+        host.authoring.hydrateSnapshot(savedSnap);
+      }
+      host.send({ kind: 'setPlaying', playing: wasPlaying });
+    }
+
+    return frames;
+  };
+
+  const disconnect = sessionClient.connectLiveSocket({
+    onCaptureRequest: handleCaptureRequest,
+    onExportProgress: (prog) => {
+      deps.onExportProgress?.(prog);
+    },
+    onPresenceChanged: (participants, selfId) => {
+      const others = participants.filter((p) => {
+        if (selfId && p.id === selfId) return false;
+        if (p.id === 'human:local') return false;
+        if (p.kind === 'agent' && p.activity?.status === 'idle') return false;
+        return true;
+      });
+      deps.dispatch({ type: 'session/collaboratorsUpdated', collaborators: others });
+      deps.onPresenceChange?.(others);
+    },
+    onEvent: (ev) => {
+      const payload = ev.payload as Record<string, unknown> | undefined;
+      if (!payload) return;
+
+      if (ev.eventType === 'synthesis_progress') {
+        const label =
+          typeof payload.label === 'string' && payload.label ? payload.label : 'Synthesizing…';
+        const detail = typeof payload.detail === 'string' ? payload.detail : '';
+        const frac =
+          typeof payload.fraction === 'number' && Number.isFinite(payload.fraction)
+            ? payload.fraction
+            : null;
+        deps.dispatch({
+          type: 'stage/synthesisProgress',
+          label,
+          detail,
+          value: frac,
+          done: frac !== null && frac >= 1,
+        });
+        return;
+      }
+
+      if (ev.eventType === 'style_synthesized') {
+        deps.dispatch({
+          type: 'stage/synthesisProgress',
+          label: '',
+          detail: '',
+          value: null,
+          done: true,
+        });
+        void sessionClient
+          .getSnapshot()
+          .then((snap) => {
+            deps.syncSnapshotIntoMachine(snap);
+            deps.notifySessionMutated(snap, 'resynthesized');
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if (ev.eventType === 'project_restored') {
+        void sessionClient
+          .getSnapshot()
+          .then((snap) => {
+            deps.syncSnapshotIntoMachine(snap);
+            deps.notifySessionMutated(snap, 'restored');
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if (ev.eventType === 'sources_updated') {
+        void sessionClient
+          .getSnapshot()
+          .then((snap) => deps.syncSnapshotIntoMachine(snap))
+          .catch(() => {});
+        return;
+      }
+
+      if (ev.eventType === 'engine_updated') {
+        const relPath = typeof payload.path === 'string' ? payload.path : '';
+        const rev = typeof payload.rev === 'number' ? payload.rev : Date.now();
+        const isScript = /\.(?:ts|tsx|js|mjs)$/.test(relPath);
+        const cleanEp = sessionClient.endpoint.replace(/\/$/, '');
+        if (payload.bundleOk !== false && isScript && cleanEp) {
+          const savedSnap = captureEngineSnapshot(deps.getHost());
+          const esmUrl = `${cleanEp}/engines-esm/${encodeURI(relPath)}`;
+          void loadCustomEnginePlugin(esmUrl, {
+            cacheBust: rev,
+            sourceFile: `engines/${relPath}`,
+            onRequestAiFix: (err) => {
+              const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
+              const loc = err.file && err.line ? ` at ${err.file}:${err.line}` : '';
+              deps.dispatch({
+                type: 'ui/messageSubmitted',
+                projectId: activeProj.id,
+                text: `Fix custom engine error in ${err.moduleName}${loc}: ${err.message}`,
+                isRule: false,
+                entityId: null,
+                pinId: null,
+                attachments: [],
+              });
+            },
+          })
+            .then((reloadedPlugin) => {
+              deps.engineRegistry.register(reloadedPlugin);
+              const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
+              const el = deps.getSurfaceElement();
+              if (el && activeProj.targetId === reloadedPlugin.targetId) {
+                deps.getHost()?.dispose();
+                const nextHost = deps.engineRegistry.createHost(reloadedPlugin.targetId, {
+                  signals: deps.signalBus,
+                });
+                if (nextHost) {
+                  deps.setHost(nextHost);
+                  nextHost.authoring?.attachSurfaceElement?.('main', el);
+                  if (savedSnap !== undefined) {
+                    restoreEngineSnapshot(nextHost, savedSnap);
+                  }
+                  const activePc = deps.getState().session.activePcPath ?? activeProj.pcPath;
+                  if (activePc) {
+                    void sessionClient.compilePcFile(activePc).then((compiled) => {
+                      if (compiled && deps.getHost() === nextHost) {
+                        nextHost.send({ kind: 'applyPayload', payload: compiled.payload });
+                      }
+                    });
+                  }
+                }
+              } else if (savedSnap !== undefined) {
+                deps.getPendingEngineSnapshotMap().set(reloadedPlugin.targetId, savedSnap);
+              }
+              deps.dispatch({ type: 'session/previewRevisionBumped' });
+            })
+            .catch(() => {});
+        } else if (payload.schemaUpdated === true) {
+          deps.dispatch({ type: 'session/previewRevisionBumped' });
+        }
+        return;
+      }
+
+      if (ev.eventType === 'pc_updated') {
+        if (Array.isArray(payload.diagnostics)) {
+          deps.dispatch({
+            type: 'stage/pcDiagnosticsSynced',
+            diagnostics: payload.diagnostics as PcDiagnosticItem[],
+          });
+        }
+        if (Array.isArray(payload.refactorSuggestions) && payload.refactorSuggestions.length > 0) {
+          deps.dispatch({
+            type: 'session/refactorSuggestionsReceived',
+            suggestions: payload.refactorSuggestions as PcRefactorSuggestion[],
+          });
+        }
+        const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
+        const activeEntryPath = deps.getState().session.activePcPath ?? activeProj.pcPath;
+        if (payload.streaming !== true) {
+          deps.compiledOutputCache.clear();
+          deps.dispatch({ type: 'session/previewRevisionBumped' });
+          void sessionClient
+            .getPcInterface(activeEntryPath)
+            .then((iface) => {
+              if (iface) deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+            })
+            .catch(() => {});
+        }
+        const host = deps.getHost();
+        const projCaps = activeProj.targetId
+          ? deps.engineRegistry.get(activeProj.targetId)?.capabilities
+          : undefined;
+        if (host && (projCaps?.surfaceKind === 'dom' || activeProj.surfaceKind === 'dom')) {
+          const mountCmd = selectMountedArtifactsCommand(payload);
+          if (mountCmd) {
+            deps.dispatch({
+              type: 'stage/mountedArtifactsSynced',
+              artifacts: mountCmd.artifacts,
+              merge: true,
+            });
+            if (deps.isDragLocked()) {
+              deps.pushBufferedCommand(mountCmd);
+            } else {
+              host.send(mountCmd);
+            }
+          }
+          const cmd = selectHtmlCanvasCommand(payload, activeEntryPath);
+          if (cmd) {
+            if (deps.isDragLocked()) {
+              deps.pushBufferedCommand(cmd);
+            } else {
+              host.send(cmd);
+            }
+          }
+        }
+        const liveOverlay = deps.getLiveCssOverlay();
+        if (liveOverlay && Array.isArray(payload.liveEnvelopes)) {
+          for (const rawEnv of payload.liveEnvelopes) {
+            if (rawEnv && typeof rawEnv === 'object') {
+              liveOverlay.applyEnvelope(rawEnv as LiveCssEnvelope);
+            }
+          }
+        }
+        return;
+      }
+
+      if (ev.eventType === 'agent_step') {
+        const stepNum = typeof payload.step === 'number' ? payload.step : 0;
+        const action = typeof payload.action === 'string' ? payload.action : 'step';
+        const thought = typeof payload.thought === 'string' ? payload.thought : undefined;
+        const ok = payload.ok !== false;
+        const badge = formatAgentStepBadge({
+          step: stepNum,
+          action,
+          thought,
+          ok,
+          result: payload.result,
+        });
+        deps.dispatch({ type: 'session/agentStepReceived', step: badge });
+        return;
+      }
+
+      if (ev.eventType !== 'command_applied') return;
+      const cmd = typeof payload.command === 'string' ? payload.command : '';
+      const origin = typeof payload.origin === 'string' ? payload.origin : '';
+      const p = (payload.params ?? {}) as Record<string, unknown>;
+      if (
+        origin === 'designer' &&
+        cmd !== 'variations.propose' &&
+        cmd !== 'variations.preview' &&
+        cmd !== 'variations.apply' &&
+        cmd !== 'variations.discard'
+      ) {
+        return;
+      }
+
+      const host = deps.getHost();
+      const lockedSet = new Set(buildStudioFocus(deps.getState()).lockedParams);
+      const politeness: PatchPoliteness = {
+        lockedParams: lockedSet,
+        draggingControls: deps.getDraggingControls(),
+        heldParams: deps.getHeldAiParams(),
+      };
+      if (cmd === 'params.set') {
+        const values = (p.values ?? p) as Record<string, unknown>;
+        applyPatchToHost(host, { setParams: values }, politeness);
+      } else if (cmd === 'roles.set') {
+        const roles = (p.roles ?? p) as Record<string, string>;
+        applyPatchToHost(host, { setRoles: roles }, politeness);
+      } else if (cmd === 'trigger.select' && typeof p.trigger === 'string') {
+        applyPatchToHost(host, { setScene: p.trigger }, politeness);
+      } else if (cmd === 'cue.fire' && typeof p.id === 'string') {
+        applyPatchToHost(host, { fireCue: p.id }, politeness);
+      } else if (cmd === 'stage.focus' && typeof p.targetId === 'string') {
+        const focusPath =
+          typeof p.activePcPath === 'string' && p.activePcPath.trim()
+            ? p.activePcPath.trim().replace(/^\/+/, '').replace(/^pc\//, '')
+            : null;
+        if (focusPath && focusPath !== deps.getState().session.activePcPath && deps.selectPcPage) {
+          deps.selectPcPage(focusPath, p.targetId, undefined, { preserveFollow: true });
+        } else {
+          deps.dispatch({
+            type: 'canvas/targetFocused',
+            targetId: p.targetId,
+            select: true,
+          });
+        }
+      } else if (cmd === 'undo') {
+        host?.authoring?.undo?.();
+      } else if (cmd === 'redo') {
+        host?.authoring?.redo?.();
+      } else if (cmd === 'variations.propose') {
+        const raw = Array.isArray(p.variations) ? (p.variations as VariationProposal[]) : [];
+        const normalized = raw.map((v, idx) => ({
+          ...v,
+          id: v.id || `var-${idx + 1}`,
+        }));
+        restoreBaseline();
+        deps.dispatch({
+          type: 'session/stagingUpdated',
+          staging: { proposals: normalized, previewingId: null },
+        });
+      } else if (cmd === 'variations.preview') {
+        const vid = typeof p.variationId === 'string' && p.variationId ? p.variationId : null;
+        const cur = deps.getState().session.staging;
+        if (!vid) {
+          restoreBaseline();
+        } else {
+          const target = cur.proposals.find((item) => item.id === vid);
+          if (target && host) {
+            const baseline = deps.getPreviewBaseline();
+            if (!baseline) {
+              deps.setPreviewBaseline(
+                deps.getState().stage.renderBoardsByProject[deps.getProject().id] ?? null,
+              );
+            } else if (host.authoring?.hydrateSnapshot) {
+              host.authoring.hydrateSnapshot(baseline);
+            }
+            applyPatchToHost(host, target.patch);
+          }
+        }
+        deps.dispatch({ type: 'session/stagingPreviewChanged', previewingId: vid });
+      } else if (cmd === 'variations.apply') {
+        const vid = typeof p.variationId === 'string' ? p.variationId : '';
+        const cur = deps.getState().session.staging;
+        const target = cur.proposals.find((item) => item.id === vid);
+        if (target && host) {
+          restoreBaseline();
+          applyPatchToHost(host, target.patch);
+        }
+        deps.setPreviewBaseline(null);
+        deps.dispatch({ type: 'session/stagingCleared' });
+      } else if (cmd === 'variations.discard') {
+        restoreBaseline();
+        deps.dispatch({ type: 'session/stagingCleared' });
+      }
+    },
+  });
+
+  return () => {
+    restoreBaseline();
+    disconnect();
+  };
+}

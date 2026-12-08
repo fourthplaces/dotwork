@@ -17,21 +17,17 @@ import type {
 } from '@dotwork/stage-protocol';
 import type { PcMutationOp, PcProjectIndex, PcRefactorResult } from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
-import { workspaceCards } from '../domains/board/view.ts';
 import { LeftPanel } from './LeftPanel.tsx';
 import { RightPanel } from './RightPanel.tsx';
 import { StageTopBar } from './SessionOverlays.tsx';
 import { Stage, StageBottomBar } from './Stage.tsx';
 import { Modals } from './Modals.tsx';
-import { BoardScreen } from './Board.tsx';
 
 export function App(props: {
   hideChat?: boolean;
   onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
   onSurfaceMount?: (el: HTMLElement | null) => void;
   onBoardCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
-  onBoardStageElement: (el: HTMLDivElement | null) => void;
-  onArtworkElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
   onBackHome?: () => void;
   hideHome?: boolean;
   engines?: LeftEngineOption[];
@@ -79,11 +75,7 @@ export function App(props: {
   const previewMode = useDotwork((s) => s.workspace.previewMode);
   const projects = useDotwork((s) => s.workspace.projects);
   const thumbnails = useDotwork((s) => s.workspace.thumbnails);
-  const gallery = useDotwork((s) => s.board.gallery);
-  const opening = useDotwork((s) => s.board.opening?.path ?? null);
-  const storeNotice = useDotwork((s) => s.store.notice);
-  const boardNotice = useDotwork((s) => s.board.notice);
-  const notice = boardNotice ?? storeNotice;
+  const notice = useDotwork((s) => s.store.notice);
 
   return (
     <>
@@ -104,14 +96,12 @@ export function App(props: {
               engineBadge: p.engineBadge,
             };
           })}
-          workspace={workspaceCards(gallery)}
-          workspaceOpening={opening}
+          workspace={[]}
+          workspaceOpening={null}
           onOpenProject={(projectId) => send({ type: 'ui/projectOpened', projectId })}
-          onOpenWorkspaceCard={(card) => send({ type: 'ui/galleryCardOpened', path: card.path, kind: card.kind, title: card.title })}
+          onOpenWorkspaceCard={() => {}}
           onNewProject={() => send({ type: 'ui/modalOpened', modal: 'newProject' })}
         />
-      ) : screen === 'board' ? (
-        <BoardScreen onStageElement={props.onBoardStageElement} onArtworkElement={props.onArtworkElement} />
       ) : (
         <StudioWorkspace
           previewMode={previewMode}

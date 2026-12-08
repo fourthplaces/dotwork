@@ -11,7 +11,6 @@ import { initialDesignerState, type DesignerState } from '../domains/designer/st
 import { initialStoreState, type StoreState } from '../domains/store/state.ts';
 import { initialModalsState, type ModalsState } from '../domains/modals/state.ts';
 import { initialPipelineState, type PipelineState } from '../domains/pipeline/state.ts';
-import { initialBoardState, type BoardState } from '../domains/board/state.ts';
 import { initialSessionState, type SessionSliceState } from '../domains/session/state.ts';
 
 export type DotworkState = {
@@ -25,7 +24,6 @@ export type DotworkState = {
   store: StoreState;
   modals: ModalsState;
   pipeline: PipelineState;
-  board: BoardState;
   session: SessionSliceState;
 };
 
@@ -40,6 +38,5 @@ export const initialState: DotworkState = {
   store: initialStoreState,
   modals: initialModalsState,
   pipeline: initialPipelineState,
-  board: initialBoardState,
   session: initialSessionState,
 };

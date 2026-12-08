@@ -43,8 +43,7 @@ export const MIN_SIDEBAR_WIDTH = 220;
 export const MAX_SIDEBAR_WIDTH = 480;
 
 export type WorkspaceState = {
-  /** `board`: a Dotwork board, look, `.dotwork` or other workspace project from the gallery. */
-  screen: 'home' | 'workspace' | 'board';
+  screen: 'home' | 'workspace';
   projects: ProjectSummary[];
   thumbnails: Record<string, string>;
   openProjectId: string | null;
