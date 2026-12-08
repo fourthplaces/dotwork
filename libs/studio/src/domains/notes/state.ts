@@ -60,6 +60,8 @@ export type NoteReply = {
 
 export type NoteItem = {
   id: string;
+  /** Local optimistic `note-*` id before/after reconciliation with a server-minted Room `msg-*` id. */
+  clientNoteId?: string;
   projectId: string;
   entityId?: string | null;
   stage?: string;

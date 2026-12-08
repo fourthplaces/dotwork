@@ -231,10 +231,84 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       }
 
       const projectedIds = new Set(projected.map((n) => n.id));
-      // Keep any in-flight optimistic local items that have not yet echoed back from the Room stream.
-      const pendingLocal = ns.items.filter(
-        (n) => !n.isSeed && !n.isRoomBacked && !projectedIds.has(n.id),
-      );
+      const existingById = new Map<string, NoteItem>();
+      for (const item of ns.items) {
+        existingById.set(item.id, item);
+      }
+
+      const mergeReplyMeta = (target: NoteItem['replies'][number], src: NoteItem['replies'][number]) => {
+        if (!target.agentSteps?.length && src.agentSteps?.length) target.agentSteps = src.agentSteps;
+        if (!target.choices?.length && src.choices?.length) {
+          target.choices = src.choices;
+          if (target.selectedChoiceId == null && src.selectedChoiceId != null) {
+            target.selectedChoiceId = src.selectedChoiceId;
+          }
+        }
+        if (!target.quickReplies?.length && src.quickReplies?.length) {
+          target.quickReplies = src.quickReplies;
+        }
+        if (!target.patchSummary && src.patchSummary) target.patchSummary = src.patchSummary;
+        if (!target.images?.length && src.images?.length) target.images = src.images;
+      };
+
+      // 1. Preserve local-only enrichment (`clientNoteId`, `agentSteps`, `choices`, `attachments`)
+      //    across repeated `notes/roomSynced` snapshots for already-reconciled Room items.
+      for (const item of projected) {
+        const prev = existingById.get(item.id);
+        if (!prev) continue;
+        if (prev.clientNoteId && !item.clientNoteId) item.clientNoteId = prev.clientNoteId;
+        if (!item.attachments?.length && prev.attachments?.length) {
+          item.attachments = prev.attachments;
+        }
+        if (item.replies.length === 0 && prev.replies.length > 0) {
+          // Preserve a locally-completed designer reply (carrying `agentSteps`/`choices`)
+          // if a `roomThreads` sync ticks before `roomMessages` catches up with the agent entry.
+          item.replies = prev.replies.filter((r) => r.id.startsWith('reply-'));
+        } else {
+          for (let i = 0; i < item.replies.length; i += 1) {
+            const prevReply =
+              prev.replies.find((r) => r.id === item.replies[i]!.id) ?? prev.replies[i];
+            if (prevReply) mergeReplyMeta(item.replies[i]!, prevReply);
+          }
+        }
+      }
+
+      // 2. Reconcile in-flight optimistic local Chat items (`note-*`) against server-minted
+      //    Room-backed `main` thread entries (`msg-*`) by normalized prompt text so submitting
+      //    a Chat turn never renders a duplicate prompt/reply pair.
+      const matchedRoomIndices = new Set<number>();
+      const pendingLocal: NoteItem[] = [];
+      for (const local of ns.items) {
+        if (local.isSeed || local.isRoomBacked || projectedIds.has(local.id)) continue;
+        if (!local.pin) {
+          const localText = local.text.trim();
+          const matchIdx = projected.findIndex(
+            (p, idx) =>
+              !matchedRoomIndices.has(idx) &&
+              !p.pin &&
+              p.isRoomBacked &&
+              p.text.trim() === localText,
+          );
+          if (matchIdx !== -1) {
+            matchedRoomIndices.add(matchIdx);
+            const roomItem = projected[matchIdx]!;
+            roomItem.clientNoteId = local.id;
+            if (!roomItem.attachments?.length && local.attachments?.length) {
+              roomItem.attachments = local.attachments;
+            }
+            const localDesignerReply = local.replies.find((r) => r.author === 'designer');
+            const roomDesignerReply = roomItem.replies.find((r) => r.author === 'designer');
+            if (localDesignerReply && roomDesignerReply) {
+              mergeReplyMeta(roomDesignerReply, localDesignerReply);
+            } else if (localDesignerReply && roomItem.replies.length === 0) {
+              roomItem.replies.push(localDesignerReply);
+            }
+            continue;
+          }
+        }
+        pendingLocal.push(local);
+      }
+
       ns.items = [...existingSeeds, ...projected, ...pendingLocal];
       ensureProjectSeed(draft, draft.workspace.openProjectId, event.at);
       return;
@@ -352,9 +426,40 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'designer/turnFinished': {
-      const note = ns.items.find((n) => n.id === event.noteId);
+      const note = ns.items.find(
+        (n) => n.id === event.noteId || n.clientNoteId === event.noteId,
+      );
       if (note) {
-        note.replies.push(event.reply);
+        const incomingText = event.reply.text.trim();
+        const existingReply = note.replies.find(
+          (r) =>
+            r.author === 'designer' &&
+            (r.id === event.reply.id ||
+              (incomingText.length > 0 && r.text.trim() === incomingText) ||
+              (note.isRoomBacked && note.replies.length === 1)),
+        );
+        if (existingReply) {
+          if (!existingReply.agentSteps?.length && event.reply.agentSteps?.length) {
+            existingReply.agentSteps = event.reply.agentSteps;
+          }
+          if (!existingReply.quickReplies?.length && event.reply.quickReplies?.length) {
+            existingReply.quickReplies = event.reply.quickReplies;
+          }
+          if (!existingReply.choices?.length && event.reply.choices?.length) {
+            existingReply.choices = event.reply.choices;
+            if (existingReply.selectedChoiceId == null && event.reply.selectedChoiceId != null) {
+              existingReply.selectedChoiceId = event.reply.selectedChoiceId;
+            }
+          }
+          if (!existingReply.patchSummary && event.reply.patchSummary) {
+            existingReply.patchSummary = event.reply.patchSummary;
+          }
+          if (!existingReply.images?.length && event.reply.images?.length) {
+            existingReply.images = event.reply.images;
+          }
+        } else {
+          note.replies.push(event.reply);
+        }
       }
       return;
     }
