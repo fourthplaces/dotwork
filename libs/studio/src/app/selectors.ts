@@ -193,7 +193,7 @@ export const selectHighlightedBox = (s: DotworkState): { entity: RenderedEntity;
 /** Live collaborator selection boxes in stage pixel space (shared identically by humans and AI). */
 export const selectPeerSelectionBoxes = (s: DotworkState): ResolvedPeerSelection[] => {
   const proj = selectActiveProject(s);
-  const beaconAuthorId = s.session.activeBeacon?.authorPeerId ?? null;
+  const beaconAuthorId = s.session.activeBeacon?.authorId ?? null;
   const collaborators = beaconAuthorId
     ? s.session.collaborators.filter((c) => c.id !== beaconAuthorId)
     : s.session.collaborators;

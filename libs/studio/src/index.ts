@@ -50,6 +50,12 @@ export {
   computeSafeViewportRect,
   computeSmartFraming,
 } from './session/smartFraming.ts';
+export {
+  createStudioAttentionController,
+  type AttentionControllerDeps,
+  type StudioAttentionHandle,
+} from './session/attentionController.ts';
+export { createWebAttentionAdapter } from './session/webAttentionAdapter.ts';
 export type {
   ActiveBeaconState,
   AttentionStop,
@@ -59,6 +65,7 @@ export type {
   PresencePointer,
   PreviewFrame,
   SurfaceAttentionAdapter,
+  SurfaceAttentionHostCallbacks,
   TargetRef,
   ViewRestoreSnapshot,
 } from './session/attentionTypes.ts';

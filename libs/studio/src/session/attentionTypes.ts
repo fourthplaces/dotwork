@@ -123,20 +123,29 @@ export type ViewRestoreSnapshot = {
   } | null;
 };
 
+export interface SurfaceAttentionHostCallbacks {
+  onWindowSeen: () => void;
+  onPointerDown: () => void;
+  onPointerUp: () => void;
+  onWheel: () => void;
+  onUrlNavigation: (url: string) => boolean;
+  onHashChange: (rawHash: string) => void;
+  onTabHandoffHash: (rawHash: string) => void;
+  onBackShortcut: () => boolean;
+  onTourStepShortcut: (delta: -1 | 1) => boolean;
+}
+
 export interface SurfaceAttentionAdapter {
-  revealCanvasTarget(req: {
-    box?: Box | null;
-    point?: [number, number] | null;
-    hiddenGhost?: boolean;
-    caption?: string | null;
-    authorName: string;
-    authorColor: string;
-    instanceIndex?: number;
-    instanceCount?: number;
-  }): void;
-  revealControl(controlId: string, caption?: string | null, authorColor?: string): boolean;
-  revealLayer(layerId: string, caption?: string | null, authorColor?: string): boolean;
-  showOffscreenNudge(nudge: OffscreenNudge): void;
-  isVisibleAndFocused(): boolean;
-  isUserBusy(): boolean;
+  prefersReducedMotion(): boolean;
+  isWindowVisibleAndFocused(): boolean;
+  isTextInputFocused(): boolean;
+  pulseControlRow(candidateIds: readonly string[], accentColor: string): void;
+  pulseLayerRow(layerId: string, accentColor: string): void;
+  animateTransform(
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    durationMs: number,
+    onFrame: (transform: { x: number; y: number; z: number }) => void,
+  ): () => void;
+  mount(callbacks: SurfaceAttentionHostCallbacks): () => void;
 }

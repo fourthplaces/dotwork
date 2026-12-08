@@ -1,6 +1,8 @@
-// Runtime Studio AttentionController: bridges platform-agnostic `PresencePointer`,
-// `#hash` / `dotwork://` URIs, `FollowArbiter`, `computeSmartFraming`, cancellable rAF camera
+// Platform-agnostic Studio AttentionController: orchestrates `PresencePointer`,
+// `#hash` / `dotwork://` URIs, `FollowArbiter`, `computeSmartFraming`, cancellable camera
 // glide, visibility-aware ("Cmd-Tab") beacon expiry, Layers/Inspector pulses, and `<- Back` restore.
+// Zero `window` / `document` / DOM / rAF / BroadcastChannel dependencies — all host glue lives in
+// `SurfaceAttentionAdapter` (`webAttentionAdapter.ts` on Web/Desktop, SwiftUI adapter on Apple).
 
 import { normalizedBoxToStage, type Box, type StageHost } from '@dotwork/stage-protocol';
 import type { DotworkEvent } from '../app/events.ts';
@@ -23,6 +25,10 @@ import {
   resolveTargetSelectionBox,
 } from './peerSelection.ts';
 import { computeSmartFraming, type ViewportTransform } from './smartFraming.ts';
+import {
+  createWebAttentionAdapter,
+  type SurfaceAttentionAdapter,
+} from './webAttentionAdapter.ts';
 
 export interface AttentionControllerDeps {
   getState: () => DotworkState;
@@ -38,6 +44,8 @@ export interface AttentionControllerDeps {
     focusNodeId?: string,
     opts?: { preserveFollow?: boolean },
   ) => void;
+  /** Optional platform adapter override (defaults to `createWebAttentionAdapter`). */
+  adapter?: SurfaceAttentionAdapter;
 }
 
 export interface StudioAttentionHandle {
@@ -70,43 +78,6 @@ export interface StudioAttentionHandle {
 const DEFAULT_SEEN_FADE_MS = 5_500;
 const GLIDE_DURATION_MS = 260;
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  } catch {
-    return false;
-  }
-}
-
-function isWindowVisibleAndFocused(): boolean {
-  if (typeof document === 'undefined') return true;
-  const vis = document.visibilityState === 'visible';
-  const focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-  return vis && focused;
-}
-
-function pulseDomElement(el: Element | null, accentColor: string): boolean {
-  if (!el || !(el instanceof HTMLElement)) return false;
-  try {
-    el.scrollIntoView({
-      block: 'nearest',
-      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-    });
-  } catch {
-    // ignore in non-browser tests
-  }
-  el.style.setProperty('--dw-attention-accent', accentColor);
-  el.classList.remove('dw-attention-target-pulse');
-  // Force reflow so repeat triggers replay the animation
-  void el.offsetWidth;
-  el.classList.add('dw-attention-target-pulse');
-  setTimeout(() => {
-    el.classList.remove('dw-attention-target-pulse');
-  }, 3600);
-  return true;
-}
-
 function normalizePath(p?: string | null): string | null {
   if (!p) return null;
   const c = p.trim().replace(/^\/+/, '').replace(/^pc\//, '');
@@ -115,8 +86,7 @@ function normalizePath(p?: string | null): string | null {
 
 function stopFile(stop: AttentionStop): string | null {
   const t = stop.target;
-  if ('file' in t) return normalizePath(t.file);
-  return null;
+  return 'file' in t ? normalizePath(t.file) : null;
 }
 
 function stopSummaryLabel(stop: AttentionStop): string {
@@ -124,9 +94,7 @@ function stopSummaryLabel(stop: AttentionStop): string {
   const t = stop.target;
   switch (t.kind) {
     case 'node':
-      return t.id;
     case 'layer':
-      return t.id;
     case 'control':
       return t.id;
     case 'region':
@@ -139,12 +107,14 @@ function stopSummaryLabel(stop: AttentionStop): string {
 export function createStudioAttentionController(
   deps: AttentionControllerDeps,
 ): StudioAttentionHandle {
+  const adapter =
+    deps.adapter ?? createWebAttentionAdapter({ workspaceId: deps.getSessionWorkspaceId() });
   const followMem = createFollowArbiterMemory();
   const seenPointerIds = new Set<string>();
   const lastImplicitFocusByPeer = new Map<string, string>();
   let pointerDown = false;
   let beaconHovered = false;
-  let glideRafId: number | null = null;
+  let cancelActiveGlide: (() => void) | null = null;
   let fadeTimer: ReturnType<typeof setTimeout> | null = null;
   let dwellTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingCrossFile: {
@@ -159,28 +129,13 @@ export function createStudioAttentionController(
   let lastBackPushAtMs = 0;
   let disposed = false;
 
-  const isUserBusy = (): boolean => {
-    if (pointerDown) return true;
-    if (deps.getDraggingControls().size > 0) return true;
-    const st = deps.getState();
-    if (st.session.doodleMode !== 'off' && pointerDown) return true;
-    if (typeof document !== 'undefined') {
-      const ae = document.activeElement;
-      if (
-        ae instanceof HTMLInputElement ||
-        ae instanceof HTMLTextAreaElement ||
-        (ae instanceof HTMLElement && ae.isContentEditable)
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
+  const isUserBusy = (): boolean =>
+    pointerDown || deps.getDraggingControls().size > 0 || adapter.isTextInputFocused();
 
   const cancelGlide = () => {
-    if (glideRafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(glideRafId);
-      glideRafId = null;
+    if (cancelActiveGlide) {
+      cancelActiveGlide();
+      cancelActiveGlide = null;
     }
   };
 
@@ -195,8 +150,7 @@ export function createStudioAttentionController(
     cancelGlide();
     const cur = deps.getState().canvas.transform;
     if (
-      prefersReducedMotion() ||
-      typeof requestAnimationFrame !== 'function' ||
+      adapter.prefersReducedMotion() ||
       (Math.abs(cur.x - target.x) < 2 &&
         Math.abs(cur.y - target.y) < 2 &&
         Math.abs(cur.z - target.z) < 0.01)
@@ -204,30 +158,11 @@ export function createStudioAttentionController(
       deps.dispatch({ type: 'canvas/transformSet', transform: target });
       return;
     }
-    const start = { ...cur };
-    const startAt = performance.now();
-    const tick = (now: number) => {
-      if (disposed) {
-        glideRafId = null;
-        return;
+    cancelActiveGlide = adapter.animateTransform(cur, target, GLIDE_DURATION_MS, (transform) => {
+      if (!disposed) {
+        deps.dispatch({ type: 'canvas/transformSet', transform });
       }
-      const rawT = Math.min(1, (now - startAt) / GLIDE_DURATION_MS);
-      const ease = 1 - Math.pow(1 - rawT, 3);
-      deps.dispatch({
-        type: 'canvas/transformSet',
-        transform: {
-          x: start.x + (target.x - start.x) * ease,
-          y: start.y + (target.y - start.y) * ease,
-          z: start.z + (target.z - start.z) * ease,
-        },
-      });
-      if (rawT < 1) {
-        glideRafId = requestAnimationFrame(tick);
-      } else {
-        glideRafId = null;
-      }
-    };
-    glideRafId = requestAnimationFrame(tick);
+    });
   };
 
   const pushBackSnapshot = () => {
@@ -255,7 +190,7 @@ export function createStudioAttentionController(
 
   const armBeaconWithVisibility = (beacon: ActiveBeaconState) => {
     clearFadeTimer();
-    const seen = isWindowVisibleAndFocused();
+    const seen = adapter.isWindowVisibleAndFocused();
     const next: ActiveBeaconState = {
       ...beacon,
       visibilityPhase: seen ? 'visible' : 'armed_unseen',
@@ -274,7 +209,7 @@ export function createStudioAttentionController(
     }
   };
 
-  const revealControlRow = (controlId: string, color: string): boolean => {
+  const revealControlRow = (controlId: string, color: string) => {
     const st = deps.getState();
     if (!st.workspace.rightPanelOpen) {
       deps.dispatch({ type: 'ui/panelToggled', side: 'right' });
@@ -298,35 +233,17 @@ export function createStudioAttentionController(
         break;
       }
     }
-    const attempt = () => {
-      if (typeof document === 'undefined') return false;
-      const el =
-        document.querySelector(`[data-testid="inspector-row-${CSS.escape(resolvedId)}"]`) ??
-        document.querySelector(`[data-testid="inspector-row-${CSS.escape(controlId)}"]`);
-      return pulseDomElement(el, color);
-    };
-    if (!attempt()) {
-      setTimeout(attempt, 80);
-    }
-    return true;
+    adapter.pulseControlRow(
+      resolvedId === controlId ? [controlId] : [resolvedId, controlId],
+      color,
+    );
   };
 
-  const revealLayerRow = (layerId: string, color: string): boolean => {
-    const st = deps.getState();
-    if (!st.workspace.leftPanelOpen) {
+  const revealLayerRow = (layerId: string, color: string) => {
+    if (!deps.getState().workspace.leftPanelOpen) {
       deps.dispatch({ type: 'ui/panelToggled', side: 'left' });
     }
-    const attempt = () => {
-      if (typeof document === 'undefined') return false;
-      const el =
-        document.querySelector(`[data-layer-id="${CSS.escape(layerId)}"]`) ??
-        document.querySelector(`[data-entity-id="${CSS.escape(layerId)}"]`);
-      return pulseDomElement(el, color);
-    };
-    if (!attempt()) {
-      setTimeout(attempt, 80);
-    }
-    return true;
+    adapter.pulseLayerRow(layerId, color);
   };
 
   const applyPreviewHint = (stop: AttentionStop) => {
@@ -363,7 +280,7 @@ export function createStudioAttentionController(
       pushBackSnapshot();
     }
 
-    // Cross-file switch: navigate to the file and finish once rects arrive (`1500ms` guard).
+    // Cross-file switch: navigate to the file and finish once rects arrive (`1800ms` guard).
     if (wantedFile && activeFile && wantedFile !== activeFile) {
       pendingCrossFile = {
         file: wantedFile,
@@ -410,7 +327,6 @@ export function createStudioAttentionController(
         instanceCount = hit.instanceCount ?? 1;
         selectEntityId = hit.entityId;
       } else {
-        // Check if target is a hidden runtime layer (ghost outline, zero doc mutation)
         const hiddenLayer = (st.stage.runtimeLayers ?? []).find(
           (l) =>
             (l.id === t.id || l.name.toLowerCase() === t.id.toLowerCase()) && l.hidden,
@@ -488,6 +404,7 @@ export function createStudioAttentionController(
       }
     }
 
+    const seenNow = adapter.isWindowVisibleAndFocused();
     armBeaconWithVisibility({
       id: `${opts.pointerId}:${clampedIdx}:${instanceIndex}`,
       authorId: author.id,
@@ -496,8 +413,8 @@ export function createStudioAttentionController(
       stop,
       stops,
       stopIndex: clampedIdx,
-      visibilityPhase: isWindowVisibleAndFocused() ? 'visible' : 'armed_unseen',
-      seenAtMs: isWindowVisibleAndFocused() ? Date.now() : null,
+      visibilityPhase: seenNow ? 'visible' : 'armed_unseen',
+      seenAtMs: seenNow ? Date.now() : null,
       ttlMs: opts.ttlMs,
       box: resolvedPoint ? null : resolvedBox,
       point: resolvedPoint,
@@ -518,6 +435,75 @@ export function createStudioAttentionController(
       ttlMs: options?.ttlMs ?? DEFAULT_SEEN_FADE_MS,
       pointerId: options?.pointerId ?? `local-${Date.now()}`,
     });
+  };
+
+  /** Unified FollowArbiter runner shared by explicit `PresencePointer` and implicit edit/selection focus. */
+  const runFollowArbiter = (params: {
+    peerId: string;
+    peerName: string;
+    color: string;
+    document: string | null;
+    stops: AttentionStop[];
+    pointerId: string;
+  }): boolean => {
+    const firstStop = params.stops[0];
+    if (!firstStop) return false;
+    const st = deps.getState();
+    const nowMs = Date.now();
+    const decision = evaluateFollowActivity({
+      mode: st.session.followMode,
+      memory: followMem,
+      sample: { peerId: params.peerId, document: params.document, stop: firstStop, atMs: nowMs },
+      currentDocument: st.session.activePcPath,
+      isUserBusy: isUserBusy(),
+      nowMs,
+    });
+
+    if (decision.kind === 'follow_stop') {
+      deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
+      applyStops(params.stops, { id: params.peerId, name: params.peerName, color: params.color }, {
+        pointerId: params.pointerId,
+        recordBack: true,
+      });
+      return true;
+    }
+    if (decision.kind === 'open_tour') {
+      deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
+      applyStops(decision.stops, { id: params.peerId, name: params.peerName, color: params.color }, {
+        pointerId: params.pointerId,
+        recordBack: true,
+      });
+      return true;
+    }
+    if (decision.kind === 'wait_dwell') {
+      deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
+      if (dwellTimer) clearTimeout(dwellTimer);
+      dwellTimer = setTimeout(() => {
+        if (disposed) return;
+        const cur = deps.getState();
+        const recheck = evaluateFollowActivity({
+          mode: cur.session.followMode,
+          memory: followMem,
+          sample: {
+            peerId: params.peerId,
+            document: params.document,
+            stop: firstStop,
+            atMs: Date.now(),
+          },
+          currentDocument: cur.session.activePcPath,
+          isUserBusy: isUserBusy(),
+          nowMs: Date.now(),
+        });
+        if (recheck.kind === 'follow_stop') {
+          applyStops([recheck.stop], { id: params.peerId, name: params.peerName, color: params.color }, {
+            pointerId: params.pointerId,
+            recordBack: true,
+          });
+        }
+      }, decision.dwellRemainingMs + 25);
+      return true;
+    }
+    return false;
   };
 
   const handlePresencePointer = (peerId: string, peerName: string, pointer: PresencePointer) => {
@@ -568,63 +554,16 @@ export function createStudioAttentionController(
       return;
     }
 
-    // Opt-in Auto-Follow / Peer-Follow via FollowArbiter
-    const decision = evaluateFollowActivity({
-      mode: st.session.followMode,
-      memory: followMem,
-      sample: {
+    if (
+      runFollowArbiter({
         peerId,
+        peerName,
+        color,
         document: stopFile(firstStop),
-        stop: firstStop,
-        atMs: Date.now(),
-      },
-      currentDocument: st.session.activePcPath,
-      isUserBusy: isUserBusy(),
-      nowMs: Date.now(),
-    });
-
-    if (decision.kind === 'follow_stop') {
-      deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
-      applyStops(pointer.stops, { id: peerId, name: peerName, color }, {
+        stops: pointer.stops,
         pointerId: pointer.id,
-        recordBack: true,
-      });
-      return;
-    }
-    if (decision.kind === 'open_tour') {
-      deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
-      applyStops(decision.stops, { id: peerId, name: peerName, color }, {
-        pointerId: pointer.id,
-        recordBack: true,
-      });
-      return;
-    }
-    if (decision.kind === 'wait_dwell') {
-      deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
-      if (dwellTimer) clearTimeout(dwellTimer);
-      dwellTimer = setTimeout(() => {
-        if (disposed) return;
-        const cur = deps.getState();
-        const recheck = evaluateFollowActivity({
-          mode: cur.session.followMode,
-          memory: followMem,
-          sample: {
-            peerId,
-            document: stopFile(firstStop),
-            stop: firstStop,
-            atMs: Date.now(),
-          },
-          currentDocument: cur.session.activePcPath,
-          isUserBusy: isUserBusy(),
-          nowMs: Date.now(),
-        });
-        if (recheck.kind === 'follow_stop') {
-          applyStops([recheck.stop], { id: peerId, name: peerName, color }, {
-            pointerId: pointer.id,
-            recordBack: true,
-          });
-        }
-      }, decision.dwellRemainingMs + 25);
+      })
+    ) {
       return;
     }
 
@@ -658,119 +597,15 @@ export function createStudioAttentionController(
     return true;
   };
 
-  const applyCurrentWindowHash = () => {
-    if (typeof window === 'undefined') return;
-    const raw = window.location.hash || '';
-    if (!raw || raw.length < 2) return;
-    const parsed = parseAttentionParams(raw);
+  const applyRawHash = (rawHash: string, source: 'url-hash' | 'handoff') => {
+    const parsed = parseAttentionParams(rawHash);
     if (!parsed) return;
     applyStops(
       [parsed.stop],
-      { id: 'url-hash', name: parsed.by || 'Link' },
-      { recordBack: true, pointerId: `hash-${parsed.nonce || Date.now()}` },
+      { id: source, name: parsed.by || 'Link' },
+      { recordBack: true, pointerId: `${source}-${parsed.nonce || Date.now()}` },
     );
   };
-
-  // Visibility-aware ("Cmd-Tab") activation listener
-  const handleWindowSeen = () => {
-    if (!isWindowVisibleAndFocused()) return;
-    const cur = deps.getState().session.activeBeacon;
-    if (cur && cur.visibilityPhase === 'armed_unseen') {
-      armBeaconWithVisibility({ ...cur, visibilityPhase: 'visible', seenAtMs: Date.now() });
-    }
-  };
-
-  const handlePointerDown = () => {
-    pointerDown = true;
-    cancelGlide();
-  };
-  const handlePointerUp = () => {
-    pointerDown = false;
-  };
-  const handleWheel = () => {
-    cancelGlide();
-  };
-
-  // Intercept same-origin `/studio/#...` and `dotwork://session/...` links inside Studio (zero reload!)
-  const handleDocumentClick = (e: MouseEvent) => {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    const anchor = target.closest('a[href]');
-    if (!anchor) return;
-    const href = anchor.getAttribute('href') || '';
-    if (!href) return;
-    const isDotworkScheme = /^dotwork:\/\/session\//i.test(href);
-    const isStudioHash =
-      href.startsWith('#') ||
-      (href.includes('/studio/') && href.includes('#'));
-    if (!isDotworkScheme && !isStudioHash) return;
-    if (handleUrlNavigation(href)) {
-      e.preventDefault();
-    }
-  };
-
-  // Optional Web-only BroadcastChannel tab handoff when an external focus link opens a duplicate tab
-  let bc: BroadcastChannel | null = null;
-  if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
-    const wsId = deps.getSessionWorkspaceId();
-    if (wsId) {
-      try {
-        bc = new BroadcastChannel(`dotwork-studio-focus:${wsId}`);
-        bc.onmessage = (evt) => {
-          const data = evt.data as { kind?: string; hash?: string } | null;
-          if (data?.kind === 'handoff' && typeof data.hash === 'string') {
-            bc?.postMessage({ kind: 'claimed' });
-            const parsed = parseAttentionParams(data.hash);
-            if (parsed) {
-              applyStops(
-                [parsed.stop],
-                { id: 'handoff', name: parsed.by || 'Link' },
-                { recordBack: true, pointerId: `handoff-${Date.now()}` },
-              );
-            }
-          }
-        };
-      } catch {
-        bc = null;
-      }
-    }
-  }
-
-  const handleKeyDown = (e: KeyboardEvent) => {
-    if (isUserBusy()) return;
-    // Alt+[ -> Return to previous view (`<- Back`)
-    if (e.altKey && !e.metaKey && !e.ctrlKey && e.key === '[') {
-      if (deps.getState().session.backStack.length > 0) {
-        e.preventDefault();
-        handle.restoreBack();
-      }
-      return;
-    }
-    // ArrowLeft / ArrowRight -> step active multi-stop guided tour (`1 / N`)
-    const beacon = deps.getState().session.activeBeacon;
-    if (beacon && beacon.stops.length > 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        handle.stepTour(1);
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        handle.stepTour(-1);
-      }
-    }
-  };
-
-  if (typeof window !== 'undefined') {
-    window.addEventListener('hashchange', applyCurrentWindowHash);
-    window.addEventListener('focus', handleWindowSeen);
-    document.addEventListener('visibilitychange', handleWindowSeen);
-    window.addEventListener('pointerdown', handlePointerDown, { passive: true });
-    window.addEventListener('pointerup', handlePointerUp, { passive: true });
-    window.addEventListener('wheel', handleWheel, { passive: true });
-    window.addEventListener('keydown', handleKeyDown);
-    document.addEventListener('click', handleDocumentClick, true);
-    // Apply any initial focus hash once Studio has mounted rects
-    setTimeout(applyCurrentWindowHash, 350);
-  }
 
   const handle: StudioAttentionHandle = {
     applyStops,
@@ -803,8 +638,7 @@ export function createStudioAttentionController(
     },
     restoreBack() {
       const st = deps.getState();
-      const stack = st.session.backStack;
-      const snap = stack[stack.length - 1];
+      const snap = st.session.backStack[st.session.backStack.length - 1];
       if (!snap) return;
       deps.dispatch({ type: 'session/backSnapshotPopped' });
       deps.dispatch({ type: 'session/attentionBeaconSet', beacon: null });
@@ -829,8 +663,7 @@ export function createStudioAttentionController(
         if (st.stage.sceneIndex !== snap.previewPlayback.sceneIndex) {
           deps.dispatch({ type: 'ui/sceneTapped', sceneIndex: snap.previewPlayback.sceneIndex });
         }
-        const host = deps.getHost();
-        host?.send({ kind: 'setPlaying', playing: snap.previewPlayback.playing });
+        deps.getHost()?.send({ kind: 'setPlaying', playing: snap.previewPlayback.playing });
       }
       glideToTransform(snap.transform);
     },
@@ -905,49 +738,14 @@ export function createStudioAttentionController(
               target: { kind: 'file', file: doc! },
               ...(peer.activity?.label ? { caption: peer.activity.label } : {}),
             };
-        const decision = evaluateFollowActivity({
-          mode: st.session.followMode,
-          memory: followMem,
-          sample: { peerId: peer.id, document: doc, stop: implicitStop, atMs: Date.now() },
-          currentDocument: st.session.activePcPath,
-          isUserBusy: isUserBusy(),
-          nowMs: Date.now(),
+        runFollowArbiter({
+          peerId: peer.id,
+          peerName: peer.name,
+          color: peerNameColor(peer.name, peer.id).stroke,
+          document: doc,
+          stops: [implicitStop],
+          pointerId: `implicit:${peer.id}:${sig}`,
         });
-        const color = peerNameColor(peer.name, peer.id).stroke;
-        if (decision.kind === 'follow_stop') {
-          deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
-          applyStops([decision.stop], { id: peer.id, name: peer.name, color }, {
-            pointerId: `implicit:${peer.id}:${sig}`,
-            recordBack: true,
-          });
-        } else if (decision.kind === 'open_tour') {
-          deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
-          applyStops(decision.stops, { id: peer.id, name: peer.name, color }, {
-            pointerId: `implicit-tour:${peer.id}:${Date.now()}`,
-            recordBack: true,
-          });
-        } else if (decision.kind === 'wait_dwell') {
-          deps.dispatch({ type: 'session/followModeUpdated', mode: decision.nextMode });
-          if (dwellTimer) clearTimeout(dwellTimer);
-          dwellTimer = setTimeout(() => {
-            if (disposed) return;
-            const cur = deps.getState();
-            const recheck = evaluateFollowActivity({
-              mode: cur.session.followMode,
-              memory: followMem,
-              sample: { peerId: peer.id, document: doc, stop: implicitStop, atMs: Date.now() },
-              currentDocument: cur.session.activePcPath,
-              isUserBusy: isUserBusy(),
-              nowMs: Date.now(),
-            });
-            if (recheck.kind === 'follow_stop') {
-              applyStops([recheck.stop], { id: peer.id, name: peer.name, color }, {
-                pointerId: `implicit:${peer.id}:${sig}`,
-                recordBack: true,
-              });
-            }
-          }, decision.dwellRemainingMs + 25);
-        }
       }
     },
     onRectsCaptured() {
@@ -957,8 +755,7 @@ export function createStudioAttentionController(
         pendingCrossFile = null;
         return;
       }
-      const curFile = normalizePath(deps.getState().session.activePcPath);
-      if (curFile === pend.file) {
+      if (normalizePath(deps.getState().session.activePcPath) === pend.file) {
         pendingCrossFile = null;
         resolveAndPresentStop(pend.stops, pend.stopIndex, pend.author, {
           recordBack: false,
@@ -974,18 +771,42 @@ export function createStudioAttentionController(
       cancelGlide();
       clearFadeTimer();
       if (dwellTimer) clearTimeout(dwellTimer);
-      bc?.close();
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('hashchange', applyCurrentWindowHash);
-        window.removeEventListener('focus', handleWindowSeen);
-        document.removeEventListener('visibilitychange', handleWindowSeen);
-        window.removeEventListener('pointerdown', handlePointerDown);
-        window.removeEventListener('pointerup', handlePointerUp);
-        window.removeEventListener('wheel', handleWheel);
-        window.removeEventListener('keydown', handleKeyDown);
-        document.removeEventListener('click', handleDocumentClick, true);
-      }
+      unmountAdapter();
     },
   };
+
+  const unmountAdapter = adapter.mount({
+    onWindowSeen() {
+      if (!adapter.isWindowVisibleAndFocused()) return;
+      const cur = deps.getState().session.activeBeacon;
+      if (cur && cur.visibilityPhase === 'armed_unseen') {
+        armBeaconWithVisibility({ ...cur, visibilityPhase: 'visible', seenAtMs: Date.now() });
+      }
+    },
+    onPointerDown() {
+      pointerDown = true;
+      cancelGlide();
+    },
+    onPointerUp() {
+      pointerDown = false;
+    },
+    onWheel: cancelGlide,
+    onUrlNavigation: handleUrlNavigation,
+    onHashChange: (rawHash) => applyRawHash(rawHash, 'url-hash'),
+    onTabHandoffHash: (rawHash) => applyRawHash(rawHash, 'handoff'),
+    onBackShortcut() {
+      if (isUserBusy() || deps.getState().session.backStack.length === 0) return false;
+      handle.restoreBack();
+      return true;
+    },
+    onTourStepShortcut(delta) {
+      if (isUserBusy()) return false;
+      const beacon = deps.getState().session.activeBeacon;
+      if (!beacon || beacon.stops.length <= 1) return false;
+      handle.stepTour(delta);
+      return true;
+    },
+  });
+
   return handle;
 }

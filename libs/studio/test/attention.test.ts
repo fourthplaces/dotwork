@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createStudioAttentionController } from '../src/session/attentionController.ts';
+import type {
+  SurfaceAttentionAdapter,
+  SurfaceAttentionHostCallbacks,
+} from '../src/session/attentionTypes.ts';
 import {
   buildDeepLink,
   buildFocusUrl,
@@ -273,9 +278,10 @@ test('PF10: channelEngine preserves pointer across Volatile-before-Durable join 
   // Simulate the exact Two-Lane race observed live:
   // 1) `presence_volatile` with `pointer` arrives 1ms BEFORE `participant_joined`!
   opts.onVolatileEvent?.({
-    type: 'volatile',
+    lane: 'volatile',
+    topic: 'presence',
     eventType: 'presence_volatile',
-    baseRev: 1,
+    rev: 1,
     payload: {
       frame: {
         sessionId: 'sess-mcp-1',
@@ -298,7 +304,9 @@ test('PF10: channelEngine preserves pointer across Volatile-before-Durable join 
 
   // 2) `participant_joined` arrives next with an older/empty presence snapshot
   opts.onDurableEvent?.({
-    type: 'durable',
+    lane: 'durable',
+    topic: 'presence',
+    seq: 2,
     eventType: 'participant_joined',
     rev: 2,
     payload: {
@@ -337,16 +345,24 @@ test('PF10: channelEngine preserves pointer across Volatile-before-Durable join 
   });
   assert.equal(selectPeerSelectionBoxes(m.getState()).length, 1);
 
+  const stop1 = { target: { kind: 'node' as const, id: 'DesktopPreviewArtboard' }, caption: 'Stop 1' };
   m.dispatch({
     type: 'session/attentionBeaconSet',
     beacon: {
       id: 'ptr-race-1',
-      authorPeerId: 'sess-mcp-1',
+      authorId: 'sess-mcp-1',
       authorName: 'Claude Code',
       authorColor: '#7dd3fc',
-      stops: [{ target: { kind: 'node', id: 'DesktopPreviewArtboard' }, caption: 'Stop 1' }],
+      stop: stop1,
+      stops: [stop1],
       stopIndex: 0,
-      resolvedBox: { x: 100, y: 100, width: 300, height: 200 },
+      box: { x: 100, y: 100, width: 300, height: 200 },
+      point: null,
+      document: 'desktop-window.pc',
+      label: 'Stop 1',
+      hiddenGhost: false,
+      instanceIndex: 0,
+      instanceCount: 1,
       visibilityPhase: 'visible',
       seenAtMs: 5000,
       ttlMs: 8000,
@@ -358,5 +374,152 @@ test('PF10: channelEngine preserves pointer across Volatile-before-Durable join 
     'active beacon suppresses duplicate static peer selection outline for the same peer',
   );
 
+  m.dispose();
+});
+
+test('PF11: AttentionController runs 100% headlessly via SurfaceAttentionAdapter (Cmd-Tab, busy lock, Control/Layer pulses, tours, Back restore)', () => {
+  const m = createMachine<DotworkState, DotworkEvent>({
+    reducer: rootReducer,
+    engines: [],
+    initialState,
+    deps: {},
+  });
+
+  m.dispatch({
+    type: 'stage/rectsCaptured',
+    rects: {
+      HeroCard: { x: 400, y: 200, width: 320, height: 180 },
+      FooterBar: { x: 1200, y: 800, width: 480, height: 90 },
+    },
+  });
+
+  let visible = false;
+  let textFocused = false;
+  let mountedCallbacks: SurfaceAttentionHostCallbacks | null = null;
+  let unmounted = false;
+  const pulsedControls: string[][] = [];
+  const pulsedLayers: string[] = [];
+  const animatedTargets: Array<{ x: number; y: number; z: number }> = [];
+
+  const fakeAdapter: SurfaceAttentionAdapter = {
+    prefersReducedMotion: () => false,
+    isWindowVisibleAndFocused: () => visible,
+    isTextInputFocused: () => textFocused,
+    pulseControlRow: (ids) => {
+      pulsedControls.push([...ids]);
+    },
+    pulseLayerRow: (id) => {
+      pulsedLayers.push(id);
+    },
+    animateTransform: (_from, to, _durationMs, onFrame) => {
+      animatedTargets.push(to);
+      onFrame(to);
+      return () => {};
+    },
+    mount: (cbs) => {
+      mountedCallbacks = cbs;
+      return () => {
+        unmounted = true;
+      };
+    },
+  };
+
+  const controller = createStudioAttentionController({
+    getState: () => m.getState(),
+    dispatch: (ev) => m.dispatch(ev),
+    getHost: () => null,
+    getMySessionId: () => 'sess-me',
+    getMyPrincipalId: () => 'p:owner',
+    getSessionWorkspaceId: () => 'ws-1',
+    getDraggingControls: () => new Set<string>(),
+    selectPcPage: () => {},
+    adapter: fakeAdapter,
+  });
+
+  assert.ok(mountedCallbacks, 'adapter.mount called synchronously');
+  const cbs = mountedCallbacks as SurfaceAttentionHostCallbacks;
+
+  // 1) Cmd-Tab visibility-aware arming: window blurred -> beacon arms as `armed_unseen`, then flips `visible` on focus
+  m.dispatch({
+    type: 'session/collaboratorsUpdated',
+    collaborators: [
+      {
+        id: 'sess-claude',
+        name: 'Claude Code',
+        kind: 'agent',
+        pointer: {
+          id: 'ptr-1',
+          intent: 'show',
+          targetSessionId: 'sess-me',
+          atMs: 1000,
+          expiresAtMs: 61000,
+          stops: [
+            { target: { kind: 'node', id: 'HeroCard' }, caption: 'Hero stop' },
+            { target: { kind: 'node', id: 'FooterBar' }, caption: 'Footer stop' },
+          ],
+        },
+      },
+    ],
+  });
+  controller.onCollaboratorsChanged();
+
+  assert.equal(m.getState().session.activeBeacon?.visibilityPhase, 'armed_unseen');
+  assert.equal(m.getState().session.activeBeacon?.label, 'Hero stop');
+  assert.equal(m.getState().session.backStack.length, 1);
+
+  visible = true;
+  cbs.onWindowSeen();
+  assert.equal(m.getState().session.activeBeacon?.visibilityPhase, 'visible');
+
+  // 2) Keyboard tour step advances to Stop 2, and Alt+[ Back shortcut restores pre-tour view
+  assert.equal(cbs.onTourStepShortcut(1), true);
+  assert.equal(m.getState().session.activeBeacon?.stopIndex, 1);
+  assert.equal(m.getState().session.activeBeacon?.label, 'Footer stop');
+  assert.ok(animatedTargets.length >= 2);
+
+  assert.equal(cbs.onBackShortcut(), true);
+  assert.equal(m.getState().session.activeBeacon, null);
+  assert.equal(m.getState().session.backStack.length, 0);
+
+  // 3) User busy (typing in input) downgrades even requester-scoped `show` to quiet `user_busy` nudge
+  textFocused = true;
+  m.dispatch({
+    type: 'session/collaboratorsUpdated',
+    collaborators: [
+      {
+        id: 'sess-claude',
+        name: 'Claude Code',
+        kind: 'agent',
+        pointer: {
+          id: 'ptr-2',
+          intent: 'show',
+          targetSessionId: 'sess-me',
+          atMs: 2000,
+          expiresAtMs: 62000,
+          stops: [{ target: { kind: 'node', id: 'HeroCard' }, caption: 'While typing' }],
+        },
+      },
+    ],
+  });
+  controller.onCollaboratorsChanged();
+  assert.equal(m.getState().session.activeBeacon, null);
+  assert.equal(m.getState().session.attentionNudge?.reason, 'user_busy');
+
+  // 4) Cold `dotwork://` link navigation + Control/Layer pulses delegate cleanly through adapter
+  textFocused = false;
+  assert.equal(
+    cbs.onUrlNavigation('dotwork://session/ws-1?control=padding&caption=Check+padding'),
+    true,
+  );
+  assert.deepEqual(pulsedControls, [['padding']]);
+
+  assert.equal(
+    cbs.onUrlNavigation('dotwork://session/ws-1?layer=HeroCard&caption=Check+layer'),
+    true,
+  );
+  assert.deepEqual(pulsedLayers, ['HeroCard']);
+
+  controller.dispose();
+  assert.equal(unmounted, true);
   m.dispose();
 });
