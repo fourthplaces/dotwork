@@ -826,6 +826,7 @@ test('HtmlPatchSurface CSSOM delete/replace falls back to full sync when browser
         {
           kind: 'element',
           tag: 'div',
+          sourceId: 'n-base',
           className: '_pc_base',
           attrs: {},
           children: [],
@@ -872,7 +873,6 @@ test('HtmlPatchSurface exposes controlMount to backing scripts and fills viewpor
     capabilities: {
       surfaceKind: 'canvas',
       supportsNodeRects: false,
-      supportsLivePreview: true,
       supportsMultiSurface: false,
     },
     createHost: () =>
@@ -895,9 +895,13 @@ test('HtmlPatchSurface exposes controlMount to backing scripts and fills viewpor
     useShadowDom: false,
     initialMountedArtifacts: {
       'brushwork.pc::TheBoatAndTheGull': {
+        artifactKey: { sourceFile: 'brushwork.pc', componentName: 'TheBoatAndTheGull' },
         targetId: 'dotwork/brushwork',
-        componentName: 'TheBoatAndTheGull',
-        sourceFile: 'brushwork.pc',
+        capabilities: {
+          surfaceKind: 'canvas',
+          supportsNodeRects: false,
+          supportsMultiSurface: false,
+        },
         payload: { scenes: [] },
       },
     },

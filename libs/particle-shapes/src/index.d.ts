@@ -27,6 +27,7 @@ export interface CompiledBook {
 
 export interface ShowHandle {
   at(tick: number): CompiledFrame;
+  page?(tick: number): number;
   set(key: string, value: unknown): void;
   tap?(page: number | string | Record<string, unknown>, tick: number, manner?: unknown): unknown;
   letGo(): void;
@@ -94,7 +95,7 @@ export function madeBefore(
 
 export function createShow(
   book: CompiledBook,
-  options?: { page?: number; strokes?: unknown },
+  options?: { page?: number; chance?: number; strokes?: unknown },
 ): ShowHandle;
 
 export function strokePainter(

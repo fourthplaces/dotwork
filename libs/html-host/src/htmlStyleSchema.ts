@@ -300,8 +300,6 @@ function describeStyleProvenance(
       return { label: `Inherited · ${ev.origin.component}`, kind: 'default', resettable: false };
     case 'mixin':
       return { label: `Mixin · ${ev.origin.mixinPath}`, kind: 'mixin', resettable: false };
-    case 'override':
-      return { label: 'Override', kind: 'override', resettable: true };
     case 'baseStyle':
       return { label: 'Local', kind: 'override', resettable: true };
     default:
