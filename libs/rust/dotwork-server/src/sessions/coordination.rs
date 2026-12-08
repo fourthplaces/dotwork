@@ -242,6 +242,14 @@ impl SessionStore {
                                     });
                                 }
                             }
+                            StateOp::WorkspaceText { .. }
+                            | StateOp::WorkspaceBlob { .. }
+                            | StateOp::WorkspaceRemove { .. } => {
+                                return Err(
+                                    "WorkspaceText/Blob/Remove ops are supported via channel reconciler batches."
+                                        .to_string(),
+                                );
+                            }
                         }
                     }
 

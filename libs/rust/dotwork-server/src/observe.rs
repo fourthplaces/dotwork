@@ -309,6 +309,17 @@ pub struct VariationProposal {
     /// multi-pass self-critique polish loop) so Studio keeps the live canvas calm until published.
     #[serde(default)]
     pub private: bool,
+    /// Optional workspace revision against which this draft was authored — checked by
+    /// `SessionReconciler` on `staging.apply` so stale long-running pipelines never silently
+    /// clobber concurrent human edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_rev: Option<u64>,
+    /// Optional thread ID that should receive a server-minted `Revision` Undo entry when applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Optional explicit transaction group ID for atomic multi-file 1-click Undo (`history.revertGroup`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_group_id: Option<String>,
     #[serde(default = "default_status_pending")]
     pub status: String,
     #[serde(default = "default_origin_mcp")]

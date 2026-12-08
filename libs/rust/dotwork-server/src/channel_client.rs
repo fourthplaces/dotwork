@@ -508,9 +508,73 @@ impl ChannelClient {
         self.command("staging.upsertDraft", json!({ "variation": val })).await
     }
 
-    /// Atomically publish a staged variation/draft (`.pc` + `codeWrites` + `assetWrites`) onto the live canvas.
+    /// Off-screen dry-run validating a staged draft's `.pc` + custom engine schemas, blobs, and stale conflicts.
+    pub async fn verify_draft(&self, variation_id: &str) -> Result<Value, String> {
+        self.command("staging.verifyDraft", json!({ "variationId": variation_id }))
+            .await
+    }
+
+    /// List visible staged variations (public proposals + caller's own private drafts).
+    pub async fn list_staging(&self, include_private: bool) -> Result<Value, String> {
+        self.command("staging.list", json!({ "includePrivate": include_private }))
+            .await
+    }
+
+    /// Atomically publish a staged variation/draft (`.pc` + `codeWrites` + `assetWrites`) through
+    /// `SessionReconciler` (returning `Committed | Rejected`), with optional thread Revision card & Undo group.
+    pub async fn apply_draft_with_options(
+        &self,
+        variation_id: &str,
+        thread_id: Option<&str>,
+        tx_group_id: Option<&str>,
+        force: bool,
+    ) -> Result<Value, String> {
+        self.command(
+            "staging.apply",
+            json!({
+                "variationId": variation_id,
+                "threadId": thread_id,
+                "txGroupId": tx_group_id,
+                "force": force,
+            }),
+        )
+        .await
+    }
+
+    /// Atomically publish a staged variation/draft onto the live canvas.
     pub async fn apply_draft(&self, variation_id: &str) -> Result<Value, String> {
-        self.command("staging.apply", json!({ "variationId": variation_id })).await
+        self.apply_draft_with_options(variation_id, None, None, false)
+            .await
+    }
+
+    /// Revert an atomic `txGroupId` (including `.pc`, `code/`, and binary `assetWrites` together).
+    pub async fn revert_group(&self, tx_group_id: &str) -> Result<Value, String> {
+        self.command("history.revertGroup", json!({ "txGroupId": tx_group_id }))
+            .await
+    }
+
+    /// Engine-agnostic Vision ML primitive (CoreML / Qwen cutout or decompose) on a workspace BlobRef.
+    pub async fn media_vision(&self, op: &str, blob_sha256: &str) -> Result<Value, String> {
+        self.command("media.vision", json!({ "op": op, "blobSha256": blob_sha256 }))
+            .await
+    }
+
+    /// Engine-agnostic raster image generation conditioned on optional workspace BlobRefs -> BlobRef.
+    pub async fn media_generate(
+        &self,
+        prompt: &str,
+        reference_blob_shas: &[String],
+        name: Option<&str>,
+    ) -> Result<Value, String> {
+        self.command(
+            "media.generate",
+            json!({
+                "prompt": prompt,
+                "referenceBlobShas": reference_blob_shas,
+                "name": name,
+            }),
+        )
+        .await
     }
 
     /// Upload a safe content-addressed attachment blob scoped to this workspace.

@@ -106,6 +106,19 @@ impl FieldPath {
             "trigger".to_string(),
         ])
     }
+
+    pub fn workspace_file(rel_path: &str) -> Self {
+        let mut segs = vec!["file".to_string()];
+        segs.extend(
+            rel_path
+                .trim()
+                .trim_start_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        );
+        Self::new(segs)
+    }
 }
 
 /// Uniform identity for any participant submitting edits (human, remote peer, AI agent, tool).
@@ -209,6 +222,20 @@ pub enum StateOp {
         #[serde(flatten)]
         op: DesignFieldOp,
     },
+    /// Invertible text file write (e.g. `code/behavior.js`, `engines/<name>/schema.json`, JSON manifests).
+    WorkspaceText {
+        path: String,
+        content: String,
+    },
+    /// Invertible binary asset write referencing a workspace-scoped `BlobStore` `sha256` (e.g. `assets/layer.png`).
+    WorkspaceBlob {
+        path: String,
+        sha256: String,
+    },
+    /// Inverse op removing a newly created text or binary workspace file on selective revert / undo.
+    WorkspaceRemove {
+        path: String,
+    },
 }
 
 impl StateOp {
@@ -216,6 +243,9 @@ impl StateOp {
         match self {
             StateOp::Pc { path, op } => FieldPath::pc_field(path, op),
             StateOp::PcReplace { path, .. } | StateOp::PcRemove { path } => FieldPath::pc_file(path),
+            StateOp::WorkspaceText { path, .. }
+            | StateOp::WorkspaceBlob { path, .. }
+            | StateOp::WorkspaceRemove { path } => FieldPath::workspace_file(path),
             StateOp::Design { design_id, op } => match op {
                 DesignFieldOp::SetParam { key, .. } | DesignFieldOp::RemoveParam { key } => {
                     FieldPath::design_param(design_id, key)

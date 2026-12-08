@@ -1168,88 +1168,110 @@ async fn handle_channel_command(
                 .map_err(map_err)?;
             Ok(json!({ "sources": sources, "suggestions": suggestions }))
         }
+        "media.vision" => {
+            let sha256 = params
+                .get("blobSha256")
+                .or_else(|| params.get("sha256"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing blobSha256.".to_string()))?;
+            let op_str = params.get("op").and_then(Value::as_str).unwrap_or("cutout");
+            let op = crate::vision::VisionOp::parse(op_str);
+            store
+                .run_channel_media_vision(workspace_id, session_id, op, sha256)
+                .await
+                .map_err(map_err)
+        }
+        "media.generate" => {
+            let prompt = params
+                .get("prompt")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing prompt.".to_string()))?;
+            let ref_shas: Vec<String> = params
+                .get("referenceBlobShas")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let name = params.get("name").and_then(Value::as_str);
+            store
+                .run_channel_media_generate(workspace_id, session_id, prompt, &ref_shas, name)
+                .await
+                .map_err(map_err)
+        }
         "staging.list" => {
-            let staging = store.read_staging(workspace_id).map_err(map_err)?;
+            let include_private = params
+                .get("includePrivate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let staging = store
+                .list_channel_staging(workspace_id, session_id, include_private)
+                .map_err(map_err)?;
             Ok(json!({ "staging": staging }))
         }
         "staging.upsertDraft" => {
-            let sess = store
-                .list_channel_roster(workspace_id)
-                .map_err(map_err)?
-                .into_iter()
-                .find(|s| s.session_id == session_id)
-                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
-            crate::channel::authorize_command(
-                sess.principal.policy,
-                crate::channel::WorkspaceCommandKind::DocMutate,
-            )
-            .map_err(map_err)?;
-            let variation = params
+            let raw = params
                 .get("variation")
                 .cloned()
                 .unwrap_or_else(|| params.clone());
-            let (rev, _) = store
-                .dispatch_command(
-                    workspace_id,
-                    "variations.upsert",
-                    &json!({ "variation": variation }),
-                    &sess.principal.id,
-                    None,
-                )
+            let proposal: crate::observe::VariationProposal = serde_json::from_value(raw)
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid variation draft: {e}")))?;
+            let (rev, stored) = store
+                .upsert_channel_draft(workspace_id, session_id, proposal)
                 .map_err(map_err)?;
-            let staging = store.read_staging(workspace_id).map_err(map_err)?;
-            Ok(json!({ "rev": rev, "staging": staging }))
+            Ok(json!({ "rev": rev, "variation": stored }))
         }
-        "staging.apply" => {
-            let sess = store
-                .list_channel_roster(workspace_id)
-                .map_err(map_err)?
-                .into_iter()
-                .find(|s| s.session_id == session_id)
-                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
-            crate::channel::authorize_command(
-                sess.principal.policy,
-                crate::channel::WorkspaceCommandKind::DocMutate,
-            )
-            .map_err(map_err)?;
+        "staging.verifyDraft" => {
             let variation_id = params
                 .get("variationId")
                 .or_else(|| params.get("draftId"))
                 .and_then(Value::as_str)
                 .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing variationId.".to_string()))?;
-            let (rev, _) = store
-                .dispatch_command(
+            store
+                .verify_channel_draft(workspace_id, session_id, variation_id)
+                .map_err(map_err)
+        }
+        "staging.apply" => {
+            let variation_id = params
+                .get("variationId")
+                .or_else(|| params.get("draftId"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing variationId.".to_string()))?;
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let tx_group_id = params
+                .get("txGroupId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let force = params.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let outcome = store
+                .apply_channel_draft(
                     workspace_id,
-                    "variations.apply",
-                    &json!({ "variationId": variation_id }),
-                    &sess.principal.id,
-                    None,
+                    session_id,
+                    variation_id,
+                    thread_id,
+                    tx_group_id,
+                    force,
                 )
                 .map_err(map_err)?;
-            Ok(json!({ "ok": true, "rev": rev, "variationId": variation_id }))
+            serde_json::to_value(outcome)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
         }
         "staging.discard" => {
-            let sess = store
-                .list_channel_roster(workspace_id)
-                .map_err(map_err)?
-                .into_iter()
-                .find(|s| s.session_id == session_id)
-                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
-            crate::channel::authorize_command(
-                sess.principal.policy,
-                crate::channel::WorkspaceCommandKind::DocMutate,
-            )
-            .map_err(map_err)?;
-            let (rev, _) = store
-                .dispatch_command(
-                    workspace_id,
-                    "variations.discard",
-                    &json!({}),
-                    &sess.principal.id,
-                    None,
-                )
+            let variation_id = params
+                .get("variationId")
+                .or_else(|| params.get("draftId"))
+                .and_then(Value::as_str);
+            let (rev, removed) = store
+                .discard_channel_drafts(workspace_id, session_id, variation_id)
                 .map_err(map_err)?;
-            Ok(json!({ "ok": true, "rev": rev }))
+            Ok(json!({ "ok": true, "rev": rev, "removed": removed }))
         }
         other => Err((
             StatusCode::BAD_REQUEST,
@@ -1543,14 +1565,17 @@ pub fn channel_protocol_schema_summary() -> Value {
     commands.insert("doodle.eraseStroke", "Erase a single stroke or motion arrow from the doodle board");
     commands.insert("doodle.clear", "Clear active strokes on the doodle board (optionally per document)");
     commands.insert("doodle.commitToThread", "Bundle active doodle strokes + optional PNG BlobRef into a RoomMessage MessageBlock::Doodle");
+    commands.insert("media.generate", "Engine-agnostic image generation conditioned on optional workspace BlobRefs -> BlobRef");
+    commands.insert("media.vision", "Engine-agnostic Vision ML (CoreML/Qwen cutout or layer decomposition) on a workspace BlobRef -> BlobRefs");
     commands.insert("pipeline.describe", "Discover all built-in AND custom engine (engines/*/schema.json) pipelines and host capabilities");
     commands.insert("pipeline.progress", "Stream live synthesis_progress stage updates for any built-in or custom engine pipeline");
     commands.insert("pipeline.run", "Execute a built-in engine pipeline or return an agent_driven handoff for a custom engine");
     commands.insert("sources.promoteBlob", "Promote a workspace-scoped BlobStore blob into immutable sources/*");
-    commands.insert("staging.list", "Inspect currently staged variations and drafts");
+    commands.insert("staging.list", "Inspect currently staged variations and caller-owned private drafts");
     commands.insert("staging.upsertDraft", "Stage or refine a private/public multi-file draft (.pc + codeWrites + assetWrites)");
-    commands.insert("staging.apply", "Atomically publish a staged variation/draft onto the live workspace");
-    commands.insert("staging.discard", "Discard staged variations and drafts");
+    commands.insert("staging.verifyDraft", "Off-screen dry-run verifying a draft against custom engine schemas, blobs, and stale conflicts");
+    commands.insert("staging.apply", "Atomically publish a staged variation/draft through SessionReconciler with stale-base checks & txGroupId Undo");
+    commands.insert("staging.discard", "Discard caller-owned draft(s) without disturbing other participants' private drafts");
     json!({
         "protocolVersion": crate::channel::CHANNEL_PROTOCOL_VERSION,
         "suspendGraceMs": DEFAULT_SUSPEND_GRACE_MS,

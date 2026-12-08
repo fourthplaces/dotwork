@@ -562,7 +562,7 @@ pub fn tools_list() -> Value {
                     "title": { "type": "string" },
                     "paths": { "type": "array", "items": { "type": "string" }, "description": "Local file paths to attach." },
                     "role": { "type": "string", "enum": ["subject", "style-ref", "motion-ref", "palette-ref", "audio", "note", "unknown"] },
-                    "styleId": { "type": "string", "enum": ["brushwork-storyboard", "brushwork-painting", "brushwork-abstract", "skin-currents", "html-card"] },
+                    "styleId": { "type": "string", "description": "Any styleId from `session_pipelines` (built-in or custom engine)." },
                     "includeImages": { "type": "boolean", "description": "Default true. Includes derived thumbnails/contact sheets as multimodal image blocks." }
                 },
                 "required": ["paths"]
@@ -604,7 +604,7 @@ pub fn tools_list() -> Value {
                 "type": "object",
                 "properties": {
                     "sessionId": { "type": "string" },
-                    "styleId": { "type": "string", "enum": ["brushwork-storyboard", "brushwork-painting", "brushwork-abstract", "skin-currents", "html-card"] }
+                    "styleId": { "type": "string", "description": "Any styleId from `session_pipelines` (built-in or custom engine)." }
                 },
                 "required": ["sessionId", "styleId"]
             }

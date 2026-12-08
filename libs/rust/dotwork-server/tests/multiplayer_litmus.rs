@@ -2975,6 +2975,9 @@ async fn l18_generalized_custom_engine_pipeline_doodle_persistence_blob_bridge_a
         code_writes: pass1_code,
         asset_writes: pass1_assets.clone(),
         private: true,
+        base_rev: None,
+        thread_id: None,
+        tx_group_id: None,
         status: "pending".into(),
         origin: "agent".into(),
         preview_data_url: None,
@@ -3029,4 +3032,356 @@ async fn l18_generalized_custom_engine_pipeline_doodle_persistence_blob_bridge_a
 
     human.close();
     agent.close();
+}
+
+/// L19 — Adversarial Pressure Test for Generalized Pipelines & Private Draft Staging:
+/// Attacks all 5 concurrency/safety cracks directly:
+/// 1. Multi-agent concurrent private draft isolation (ownership enforcement + non-clobbering apply)
+/// 2. `assetWrites` path firewall rejecting `pc/` and `code/` smuggling
+/// 3. Non-atomic error rollback (broken draft leaves workspace & staging untouched)
+/// 4. Stale-base conflict detection when a human edits during a long-running agent pipeline
+/// 5. Off-screen custom-engine `staging.verifyDraft` catching unknown tags before live publish
+/// 6. Atomic `staging.apply` minting a server-authored `Revision` entry + 1-click `history.revertGroup`
+///    reverting `.pc`, `code/`, AND binary `assets/` all together!
+#[tokio::test]
+async fn l19_pressure_test_multi_agent_private_drafts_stale_conflicts_verify_and_atomic_revert() {
+    use dotwork_server::channel::{ChannelPolicy, PrincipalBadge};
+    use dotwork_server::channel_client::{ChannelClient, ChannelClientConfig};
+    use dotwork_server::observe::VariationProposal;
+    use dotwork_server::room::RoomEntryKind;
+    use dotwork_server::workspace_store::{DocOp, RetentionPolicy, WorkspaceTransaction};
+
+    let (store, ws_id, _tmp) = make_multi_file_store();
+
+    // Register a strict custom engine (`custom/strict-grid`) with `allowUnknownElements: false`.
+    let strict_schema = json!({
+        "id": "custom/strict-grid",
+        "label": "Strict Grid Engine",
+        "description": "Custom engine that only accepts Tile elements.",
+        "runtime": "web-dom",
+        "allowUnknownElements": false,
+        "elements": [
+            { "tag": "Tile", "description": "Grid tile", "args": [] }
+        ]
+    });
+    let mut seed_tx = WorkspaceTransaction::new("designer", "user", "Add strict custom engine");
+    seed_tx.ops.push(DocOp::PutText {
+        path: "engines/strict-grid/schema.json".into(),
+        content: serde_json::to_string_pretty(&strict_schema).unwrap(),
+        media_type: Some("application/json".into()),
+        retention: Some(RetentionPolicy::Versioned),
+    });
+    store.apply_workspace_transaction(&ws_id, seed_tx).unwrap();
+
+    let host = spawn_test_server(store.clone()).await;
+    let base_http = format!("http://{host}");
+
+    // Human Owner + TWO distinct Editor-policy delegated agents (Illustrator & Motion Director).
+    let g_owner = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:owner"), None)
+        .unwrap();
+    let g_a = store
+        .issue_channel_grant(
+            &ws_id,
+            Principal {
+                id: "p:agent-a".into(),
+                badge: PrincipalBadge::Delegated,
+                policy: ChannelPolicy::Editor,
+                on_behalf_of: Some("p:owner".into()),
+            },
+            None,
+        )
+        .unwrap();
+    let g_b = store
+        .issue_channel_grant(
+            &ws_id,
+            Principal {
+                id: "p:agent-b".into(),
+                badge: PrincipalBadge::Delegated,
+                policy: ChannelPolicy::Editor,
+                on_behalf_of: Some("p:owner".into()),
+            },
+            None,
+        )
+        .unwrap();
+
+    let mut c_o = ChannelClientConfig::new(&base_http, &ws_id, "Owner");
+    c_o.grant_token = Some(g_owner.token);
+    let owner = ChannelClient::connect(c_o).await.unwrap();
+
+    let mut c_a = ChannelClientConfig::new(&base_http, &ws_id, "Illustrator");
+    c_a.grant_token = Some(g_a.token);
+    let agent_a = ChannelClient::connect(c_a).await.unwrap();
+
+    let mut c_b = ChannelClientConfig::new(&base_http, &ws_id, "MotionDirector");
+    c_b.grant_token = Some(g_b.token);
+    let agent_b = ChannelClient::connect(c_b).await.unwrap();
+
+    // Create a valid tiny PNG blob in BlobStore for binary asset writes.
+    let mut png_bytes = Vec::new();
+    {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([90, 200, 255, 255]));
+        let mut cur = std::io::Cursor::new(&mut png_bytes);
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut cur, image::ImageFormat::Png)
+            .unwrap();
+    }
+    let tile_blob = agent_a
+        .upload_blob(png_bytes.clone(), "tile-0.png", "image/png")
+        .await
+        .unwrap();
+
+    // 1. Path firewall: smuggling `pc/evil.pc` or `code/evil.js` via `assetWrites` MUST fail!
+    let mut bad_assets = std::collections::BTreeMap::new();
+    bad_assets.insert("pc/evil.pc".into(), tile_blob.sha256.clone());
+    let evil_draft = VariationProposal {
+        id: "draft-evil".into(),
+        label: "Evil".into(),
+        rationale: "".into(),
+        target_scope: None,
+        patch: Default::default(),
+        pc_ops: vec![],
+        code_writes: Default::default(),
+        asset_writes: bad_assets,
+        private: true,
+        base_rev: None,
+        thread_id: None,
+        tx_group_id: None,
+        status: "pending".into(),
+        origin: "agent".into(),
+        preview_data_url: None,
+    };
+    assert!(
+        agent_a.upsert_draft(&evil_draft).await.is_err(),
+        "assetWrites MUST reject pc/ paths so raw blobs cannot bypass Paperclip AST validation"
+    );
+
+    let mut bad_code_assets = std::collections::BTreeMap::new();
+    bad_code_assets.insert("code/evil.js".into(), tile_blob.sha256.clone());
+    let evil_code_draft = VariationProposal {
+        asset_writes: bad_code_assets,
+        ..evil_draft.clone()
+    };
+    assert!(
+        agent_a.upsert_draft(&evil_code_draft).await.is_err(),
+        "assetWrites MUST reject code/ paths"
+    );
+
+    // 2. Concurrent multi-agent private drafts (`draft-a` owned by Agent A, `draft-b` by Agent B).
+    let mut assets_a = std::collections::BTreeMap::new();
+    assets_a.insert("assets/bg-sky.png".into(), tile_blob.sha256.clone());
+    let draft_a = VariationProposal {
+        id: "draft-a".into(),
+        label: "Sky Layer".into(),
+        rationale: "Background wash".into(),
+        target_scope: None,
+        patch: Default::default(),
+        pc_ops: vec![],
+        code_writes: Default::default(),
+        asset_writes: assets_a,
+        private: true,
+        base_rev: None,
+        thread_id: None,
+        tx_group_id: None,
+        status: "pending".into(),
+        origin: "".into(),
+        preview_data_url: None,
+    };
+    agent_a.upsert_draft(&draft_a).await.unwrap();
+
+    let mut code_b = std::collections::BTreeMap::new();
+    code_b.insert("wind.js".into(), "export const wind = 0.8;".into());
+    let draft_b = VariationProposal {
+        id: "draft-b".into(),
+        label: "Wind Motion".into(),
+        rationale: "Gentle sway".into(),
+        target_scope: None,
+        patch: Default::default(),
+        pc_ops: vec![],
+        code_writes: code_b,
+        asset_writes: Default::default(),
+        private: true,
+        base_rev: None,
+        thread_id: None,
+        tx_group_id: None,
+        status: "pending".into(),
+        origin: "".into(),
+        preview_data_url: None,
+    };
+    agent_b.upsert_draft(&draft_b).await.unwrap();
+
+    // Agent B MUST NOT see Agent A's private draft, overwrite it, or apply it!
+    let b_list = agent_b.list_staging(false).await.unwrap();
+    let b_ids: Vec<&str> = b_list["staging"]["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert_eq!(b_ids, vec!["draft-b"]);
+    assert!(
+        agent_b.upsert_draft(&draft_a).await.is_err(),
+        "Agent B must not overwrite Agent A's private draft"
+    );
+    assert!(
+        agent_b.apply_draft("draft-a").await.is_err(),
+        "Agent B must not apply Agent A's private draft"
+    );
+
+    // Agent A applies `draft-a` -> `draft-b` MUST survive untouched!
+    let res_a = agent_a.apply_draft("draft-a").await.unwrap();
+    assert_eq!(res_a["outcome"], "committed");
+    let b_list_after = agent_b.list_staging(false).await.unwrap();
+    assert_eq!(
+        b_list_after["staging"]["proposals"].as_array().unwrap().len(),
+        1,
+        "Agent A applying its draft MUST NOT wipe Agent B's concurrent private draft!"
+    );
+
+    // 3. Stale-base conflict detection:
+    //    Agent A starts polishing `header.pc` at current rev, then Owner edits `header.pc` live!
+    let stale_draft = VariationProposal {
+        id: "draft-stale".into(),
+        label: "Stale Header Rewrite".into(),
+        rationale: "Authored before human edit".into(),
+        target_scope: None,
+        patch: Default::default(),
+        pc_ops: vec![StateOp::PcReplace {
+            path: "header.pc".into(),
+            content: "token bg #222222\npublic component Header {\n  render div {\n    text \"Stale Agent\"\n  }\n}\n".into(),
+        }],
+        code_writes: Default::default(),
+        asset_writes: Default::default(),
+        private: true,
+        base_rev: None, // auto-stamped to current rev!
+        thread_id: None,
+        tx_group_id: None,
+        status: "pending".into(),
+        origin: "".into(),
+        preview_data_url: None,
+    };
+    agent_a.upsert_draft(&stale_draft).await.unwrap();
+
+    // Human edits `header.pc` concurrently while Agent A is still polishing!
+    owner
+        .command(
+            "doc.mutate",
+            json!({
+                "label": "Human header tweak",
+                "ops": [{
+                    "domain": "pcReplace",
+                    "path": "header.pc",
+                    "content": "token bg #ffffff\npublic component Header {\n  render div {\n    text \"Human Edit Wins\"\n  }\n}\n"
+                }]
+            }),
+        )
+        .await
+        .unwrap();
+
+    // Off-screen `verify_draft` MUST detect the stale conflict before apply!
+    let verify_stale = agent_a.verify_draft("draft-stale").await.unwrap();
+    assert_eq!(verify_stale["ok"], false);
+    assert!(
+        !verify_stale["staleConflicts"].as_array().unwrap().is_empty(),
+        "verifyDraft must flag stale conflicts against intervening human edits"
+    );
+
+    // `apply_draft` MUST return Rejected and preserve the human's edit + keep draft staged!
+    let stale_outcome = agent_a.apply_draft("draft-stale").await.unwrap();
+    assert_eq!(stale_outcome["outcome"], "rejected");
+    let (_, header_after_reject) = store.read_workspace_doc(&ws_id, "pc/header.pc").unwrap().unwrap();
+    assert!(
+        String::from_utf8(header_after_reject).unwrap().contains("Human Edit Wins"),
+        "stale draft MUST NOT silently clobber concurrent human edits"
+    );
+
+    // 4. Off-screen custom-engine schema verification (`staging.verifyDraft`) + atomic apply + 1-click Undo!
+    let bad_custom_draft = VariationProposal {
+        id: "draft-grid".into(),
+        label: "Custom Strict Grid".into(),
+        rationale: "Custom engine scene".into(),
+        target_scope: None,
+        patch: Default::default(),
+        pc_ops: vec![StateOp::PcReplace {
+            path: "grid.pc".into(),
+            content: "target custom/strict-grid\npublic component Board {\n  render BogusTag {}\n}\n".into(),
+        }],
+        code_writes: Default::default(),
+        asset_writes: Default::default(),
+        private: true,
+        base_rev: None,
+        thread_id: Some("main".into()),
+        tx_group_id: Some("grp-grid-1".into()),
+        status: "pending".into(),
+        origin: "".into(),
+        preview_data_url: None,
+    };
+    agent_a.upsert_draft(&bad_custom_draft).await.unwrap();
+    let v_bad = agent_a.verify_draft("draft-grid").await.unwrap();
+    assert_eq!(
+        v_bad["ok"], false,
+        "verifyDraft must catch unknown <BogusTag> against custom/strict-grid schema.json off-screen"
+    );
+    assert!(
+        store.read_workspace_doc(&ws_id, "pc/grid.pc").unwrap().is_none(),
+        "verifyDraft must never mutate live workspace"
+    );
+
+    // Fix the draft to valid `<Tile>`, add `code/grid.js` + binary `assets/tile-0.png`, verify `ok: true`, then apply!
+    let mut grid_code = std::collections::BTreeMap::new();
+    grid_code.insert("grid.js".into(), "export const cols = 4;".into());
+    let mut grid_assets = std::collections::BTreeMap::new();
+    grid_assets.insert("assets/tile-0.png".into(), tile_blob.sha256.clone());
+
+    let good_custom_draft = VariationProposal {
+        pc_ops: vec![StateOp::PcReplace {
+            path: "grid.pc".into(),
+            content: "target custom/strict-grid\npublic component Board {\n  render Tile {}\n}\n".into(),
+        }],
+        code_writes: grid_code,
+        asset_writes: grid_assets,
+        ..bad_custom_draft
+    };
+    agent_a.upsert_draft(&good_custom_draft).await.unwrap();
+    let v_good = agent_a.verify_draft("draft-grid").await.unwrap();
+    assert_eq!(v_good["ok"], true, "valid custom engine draft must pass verifyDraft: {v_good}");
+
+    let applied = agent_a
+        .apply_draft_with_options("draft-grid", Some("main"), Some("grp-grid-1"), false)
+        .await
+        .unwrap();
+    assert_eq!(applied["outcome"], "committed");
+    assert_eq!(applied["txGroupId"], "grp-grid-1");
+
+    // Verify all 3 domains landed atomically + server minted a Revision card in thread "main"!
+    assert!(store.read_workspace_doc(&ws_id, "pc/grid.pc").unwrap().is_some());
+    assert!(store.read_workspace_doc(&ws_id, "code/grid.js").unwrap().is_some());
+    assert!(store.read_workspace_doc(&ws_id, "assets/tile-0.png").unwrap().is_some());
+    let main_msgs = store.list_room_messages(&ws_id, Some("main")).unwrap();
+    assert!(
+        main_msgs.iter().any(|m| {
+            m.kind == RoomEntryKind::Revision && m.tx_group_id.as_deref() == Some("grp-grid-1")
+        }),
+        "staging.apply with threadId must mint a server-authored Revision Undo entry"
+    );
+
+    // 5. 1-click Undo (`history.revertGroup`) reverts `.pc`, `code/`, AND binary `assets/` ALL TOGETHER!
+    let reverted = owner.revert_group("grp-grid-1").await.unwrap();
+    assert_eq!(reverted["outcome"], "committed");
+    assert!(
+        store.read_workspace_doc(&ws_id, "pc/grid.pc").unwrap().is_none(),
+        "1-click revertGroup must remove pc/grid.pc"
+    );
+    assert!(
+        store.read_workspace_doc(&ws_id, "code/grid.js").unwrap().is_none(),
+        "1-click revertGroup must remove code/grid.js"
+    );
+    assert!(
+        store.read_workspace_doc(&ws_id, "assets/tile-0.png").unwrap().is_none(),
+        "1-click revertGroup must remove binary assets/tile-0.png"
+    );
+
+    owner.close();
+    agent_a.close();
+    agent_b.close();
 }

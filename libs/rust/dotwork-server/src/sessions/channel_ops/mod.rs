@@ -10,6 +10,7 @@ mod doodle;
 mod presence;
 mod reconcile;
 mod room;
+mod staging;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -141,7 +142,10 @@ fn extract_source_ids_from_ops(ops: &[StateOp]) -> (Option<String>, Vec<String>)
                     );
                 }
             }
-            StateOp::Design { .. } => {}
+            StateOp::Design { .. }
+            | StateOp::WorkspaceText { .. }
+            | StateOp::WorkspaceBlob { .. }
+            | StateOp::WorkspaceRemove { .. } => {}
         }
     }
     (first_doc, ids)

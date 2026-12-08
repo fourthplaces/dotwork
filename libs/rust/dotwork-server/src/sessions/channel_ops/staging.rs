@@ -1,0 +1,604 @@
+//! Pressure-tested, engine-agnostic multi-file Draft Staging & Off-Screen Verification:
+//! - `list_channel_staging`: filters `private: true` drafts cleanly by principal ownership.
+//! - `upsert_channel_draft`: enforces rate limits, private draft ownership, upfront path firewalls,
+//!   and stamps `base_rev` without touching any other participant's concurrent drafts.
+//! - `verify_channel_draft`: read-only off-screen dry-run validating `.pc` syntax + custom
+//!   `engines/*/schema.json` target schemas, `codeWrites`, `assetWrites` blobs, and stale conflicts
+//!   with ZERO live workspace mutation.
+//! - `apply_channel_draft`: lowers the entire draft (`patch` + `pcOps` + `codeWrites` + `assetWrites`)
+//!   into canonical `StateOp`s and executes through the ONE `SessionReconciler` kernel — guaranteeing
+//!   all-or-nothing rollback on error, stale-base conflict protection, multi-agent private draft
+//!   isolation, per-actor `txGroupId` Undo/Redo (`history.revertGroup`), and server-minted `Revision` cards.
+
+use super::*;
+use crate::observe::{StagingSet, VariationProposal};
+use crate::reconciler::{DesignFieldOp, StateOp};
+use crate::sessions::channel_ops::reconcile::sanitize_workspace_write_path;
+
+/// Lower a [`VariationProposal`] into canonical, algebraically invertible [`StateOp`]s
+/// after strictly validating every path and `BlobStore` reference upfront (zero partial mutation!).
+fn lower_variation_to_state_ops(
+    store: &SessionStore,
+    workspace_id: &str,
+    s: &Session,
+    proposal: &VariationProposal,
+) -> Result<(Vec<StateOp>, Vec<String>), String> {
+    let mut ops = Vec::new();
+    let mut touched = Vec::new();
+
+    // 1. Design patch ops (respecting locked params)
+    let (patch, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
+    let design_id = s.active_design_id.clone();
+    if !design_id.is_empty() {
+        for (k, v) in &patch.set_params {
+            ops.push(StateOp::Design {
+                design_id: design_id.clone(),
+                op: DesignFieldOp::SetParam {
+                    key: k.clone(),
+                    value: v.clone(),
+                },
+            });
+            touched.push(format!("design/{design_id}/param/{k}"));
+        }
+        for (k, hex) in &patch.set_roles {
+            ops.push(StateOp::Design {
+                design_id: design_id.clone(),
+                op: DesignFieldOp::SetRole {
+                    key: k.clone(),
+                    hex: hex.clone(),
+                },
+            });
+            touched.push(format!("design/{design_id}/role/{k}"));
+        }
+        if let Some(ref sc) = patch.set_scene {
+            ops.push(StateOp::Design {
+                design_id: design_id.clone(),
+                op: DesignFieldOp::SetScene { scene: sc.clone() },
+            });
+            touched.push(format!("design/{design_id}/scene"));
+        }
+        if let Some(ref cue) = patch.fire_cue {
+            ops.push(StateOp::Design {
+                design_id: design_id.clone(),
+                op: DesignFieldOp::SetTrigger {
+                    trigger: cue.clone(),
+                },
+            });
+            touched.push(format!("design/{design_id}/trigger"));
+        }
+    }
+
+    // 2. Paperclip AST / full-file ops
+    for sop in &proposal.pc_ops {
+        match sop {
+            StateOp::Pc { path, .. }
+            | StateOp::PcReplace { path, .. }
+            | StateOp::PcRemove { path } => {
+                let rel = path
+                    .trim()
+                    .trim_start_matches('/')
+                    .trim_start_matches("pc/");
+                if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+                    return Err(format!("Invalid .pc path \"{path}\"."));
+                }
+                touched.push(format!("pc/{rel}"));
+                ops.push(sop.clone());
+            }
+            other => {
+                ops.push(other.clone());
+            }
+        }
+    }
+
+    // 3. Code file writes (`code/...`)
+    for (raw_code_path, content) in &proposal.code_writes {
+        let rel = crate::code_bundler::normalize_code_path(raw_code_path)?;
+        let full = format!("code/{rel}");
+        touched.push(full.clone());
+        ops.push(StateOp::WorkspaceText {
+            path: full,
+            content: content.clone(),
+        });
+    }
+
+    // 4. Binary/asset writes referencing workspace-scoped BlobStore (`pc/` and `code/` strictly forbidden!)
+    for (raw_asset_path, sha256) in &proposal.asset_writes {
+        let clean = sanitize_workspace_write_path(raw_asset_path, false)?;
+        if store
+            .blobs
+            .get_with_dir(workspace_id, sha256, s.source_path.as_deref())
+            .is_none()
+        {
+            return Err(format!(
+                "Draft asset blob \"{sha256}\" for \"{clean}\" not found in workspace."
+            ));
+        }
+        touched.push(clean.clone());
+        ops.push(StateOp::WorkspaceBlob {
+            path: clean,
+            sha256: sha256.clone(),
+        });
+    }
+
+    Ok((ops, touched))
+}
+
+impl SessionStore {
+    /// List visible staged variations for a channel session:
+    /// - Always includes public (`private == false`) proposals.
+    /// - Includes the caller's OWN `private: true` drafts.
+    /// - Only includes OTHER participants' `private: true` drafts when `include_private == true`
+    ///   and the caller has `ChannelPolicy::Owner`.
+    pub fn list_channel_staging(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        include_private: bool,
+    ) -> Result<StagingSet, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(workspace_id)
+            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let sess = s
+            .roster
+            .session_by_id(session_id)
+            .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+        let is_owner = sess.principal.policy == ChannelPolicy::Owner;
+        let proposals: Vec<VariationProposal> = s
+            .staging
+            .proposals
+            .iter()
+            .filter(|p| {
+                !p.private
+                    || p.origin == sess.principal.id
+                    || (include_private && is_owner)
+            })
+            .cloned()
+            .collect();
+        let previewing_id = s
+            .staging
+            .previewing_id
+            .clone()
+            .filter(|id| proposals.iter().any(|p| p.id == *id));
+        Ok(StagingSet {
+            proposals,
+            previewing_id,
+        })
+    }
+
+    /// Stage or refine a single draft/variation in place without disturbing other participants' drafts.
+    pub fn upsert_channel_draft(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        mut proposal: VariationProposal,
+    ) -> Result<(u64, VariationProposal), String> {
+        let now_ms = now_epoch_ms();
+        let (principal_id, policy) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            authorize_command(sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
+            (sess.principal.id.clone(), sess.principal.policy)
+        };
+        self.rate_limiter
+            .lock()
+            .expect("rate_limiter lock")
+            .check_and_record(&principal_id, RateBucketKind::DocMutate, now_ms)?;
+
+        // Upfront path firewall on assetWrites & codeWrites before touching staging state!
+        for raw_asset_path in proposal.asset_writes.keys() {
+            sanitize_workspace_write_path(raw_asset_path, false)?;
+        }
+        for raw_code_path in proposal.code_writes.keys() {
+            crate::code_bundler::normalize_code_path(raw_code_path)?;
+        }
+
+        let (rev, stored, emit_public) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            if proposal.id.trim().is_empty() {
+                proposal.id = format!("draft-{now_ms}-{}", s.staging.proposals.len() + 1);
+            }
+            if let Some(existing) = s.staging.proposals.iter().find(|p| p.id == proposal.id) {
+                if existing.private
+                    && existing.origin != principal_id
+                    && policy != ChannelPolicy::Owner
+                {
+                    return Err(format!(
+                        "Permission denied: private draft \"{}\" belongs to another participant.",
+                        proposal.id
+                    ));
+                }
+                if proposal.base_rev.is_none() {
+                    proposal.base_rev = existing.base_rev;
+                }
+            }
+            if proposal.base_rev.is_none() {
+                proposal.base_rev = Some(s.rev);
+            }
+            proposal.origin = principal_id;
+            proposal.status = "pending".to_string();
+            let (filtered, _) = enforce_locks(&proposal.patch, &s.focus.locked_params);
+            proposal.patch = filtered;
+
+            if let Some(existing) = s.staging.proposals.iter_mut().find(|p| p.id == proposal.id) {
+                *existing = proposal.clone();
+            } else {
+                s.staging.proposals.push(proposal.clone());
+            }
+            let emit_public = !proposal.private;
+            (s.rev, proposal, emit_public)
+        };
+
+        if emit_public {
+            let public_staging = self.list_channel_staging(workspace_id, session_id, false)?;
+            self.emit(
+                workspace_id,
+                "staging_updated",
+                rev,
+                json!({ "staging": public_staging }),
+            );
+        }
+        Ok((rev, stored))
+    }
+
+    /// Off-screen read-only dry-run verifying a staged draft's `.pc` AST & custom `engines/*/schema.json`
+    /// target schemas, `codeWrites`, `assetWrites` blobs, and stale-base conflicts without mutating the live canvas.
+    pub fn verify_channel_draft(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        variation_id: &str,
+    ) -> Result<Value, String> {
+        let now_ms = now_epoch_ms();
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(workspace_id)
+            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let sess = s
+            .roster
+            .session_by_id(session_id)
+            .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+        let proposal = s
+            .staging
+            .find(variation_id)
+            .ok_or_else(|| format!("Unknown staged variation \"{variation_id}\"."))?;
+        if proposal.private
+            && proposal.origin != sess.principal.id
+            && sess.principal.policy != ChannelPolicy::Owner
+        {
+            return Err(format!(
+                "Permission denied: private draft \"{variation_id}\" belongs to another participant."
+            ));
+        }
+
+        let mut diagnostics: Vec<Value> = Vec::new();
+        let (ops, touched) = match lower_variation_to_state_ops(self, workspace_id, s, proposal) {
+            Ok(v) => v,
+            Err(err) => {
+                diagnostics.push(json!({ "severity": "error", "message": err }));
+                return Ok(json!({
+                    "ok": false,
+                    "variationId": variation_id,
+                    "baseRev": proposal.base_rev,
+                    "currentRev": s.rev,
+                    "touchedPaths": [],
+                    "diagnostics": diagnostics,
+                    "staleConflicts": [],
+                }));
+            }
+        };
+
+        // 1. Build the exact same EngineRegistry + TargetSchemaRegistry used by live Studio
+        //    (built-ins + ALL custom `engines/*/schema.json` files in this workspace!).
+        let engine_files = s.workspace.text_map_under("engines/");
+        let reg = session_engine_registry(&engine_files);
+        let schemas = reg.schema_registry();
+
+        // 2. Dry-run every `.pc` op into an isolated in-memory document map and validate with `PcGraph`!
+        let mut pc_sources = s.workspace.text_map_under("pc/");
+        let mut staged_docs: BTreeMap<String, paperclip::Document> = BTreeMap::new();
+        for op in &proposal.pc_ops {
+            match op {
+                StateOp::Pc { path, op: pc_op } => {
+                    let clean = path.trim().trim_start_matches('/').trim_start_matches("pc/");
+                    let doc = match staged_docs.entry(clean.to_string()) {
+                        std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(e) => {
+                            let Some(src) = pc_sources.get(clean) else {
+                                diagnostics.push(json!({
+                                    "severity": "error",
+                                    "file": clean,
+                                    "message": format!("Paperclip file \"pc/{clean}\" not found."),
+                                }));
+                                continue;
+                            };
+                            match paperclip::parse_document(src, clean) {
+                                Ok(d) => e.insert(d),
+                                Err(err) => {
+                                    diagnostics.push(json!({
+                                        "severity": "error",
+                                        "file": clean,
+                                        "message": format!("Parse error: {err}"),
+                                    }));
+                                    continue;
+                                }
+                            }
+                        }
+                    };
+                    if !paperclip::apply_mutation(doc, pc_op) {
+                        diagnostics.push(json!({
+                            "severity": "error",
+                            "file": clean,
+                            "message": "AST mutation failed on target node.",
+                        }));
+                    }
+                }
+                StateOp::PcReplace { path, content } => {
+                    let clean = path.trim().trim_start_matches('/').trim_start_matches("pc/");
+                    match paperclip::parse_document(content, clean) {
+                        Ok(d) => {
+                            staged_docs.insert(clean.to_string(), d);
+                        }
+                        Err(err) => {
+                            diagnostics.push(json!({
+                                "severity": "error",
+                                "file": clean,
+                                "message": format!("Parse error: {err}"),
+                            }));
+                        }
+                    }
+                }
+                StateOp::PcRemove { path } => {
+                    let clean = path.trim().trim_start_matches('/').trim_start_matches("pc/");
+                    staged_docs.remove(clean);
+                    pc_sources.remove(clean);
+                }
+                _ => {}
+            }
+        }
+        for (clean, doc) in &staged_docs {
+            pc_sources.insert(clean.clone(), paperclip::serialize_document(doc));
+        }
+
+        // Validate every modified `.pc` document via `paperclip::PcGraph::load` + `validate_graph`.
+        let mut loader = paperclip::MemoryFileLoader::default();
+        for (rel, src) in &pc_sources {
+            loader = loader.with_file(rel.clone(), src.clone());
+        }
+        for clean in staged_docs.keys() {
+            match paperclip::PcGraph::load(clean, &loader) {
+                Ok(graph) => {
+                    for d in paperclip::validate_graph(&graph, &schemas) {
+                        if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
+                            diagnostics.push(json!({
+                                "severity": "error",
+                                "file": d.file,
+                                "code": d.code,
+                                "message": d.message,
+                                "line": d.line,
+                                "col": d.col,
+                            }));
+                        }
+                    }
+                }
+                Err(err) => {
+                    diagnostics.push(json!({
+                        "severity": "error",
+                        "file": clean,
+                        "message": err,
+                    }));
+                }
+            }
+        }
+
+        // 3. Dry-run stale-base & lease check via a cloned reconciler check (read-only).
+        let actor = actor_from_session(sess);
+        let mut reconciler_clone = s.reconciler.clone();
+        let stale_conflicts = match reconciler_clone.prepare_batch_for_session(
+            &actor,
+            Some(session_id),
+            &proposal.label,
+            proposal.base_rev,
+            s.rev,
+            &ops,
+            ConflictPolicy::RejectOnConflict,
+            now_ms,
+        ) {
+            ReconcileDecision::Blocked { conflicts } => conflicts,
+            _ => Vec::new(),
+        };
+
+        let has_errors = diagnostics
+            .iter()
+            .any(|d| d.get("severity").and_then(Value::as_str) == Some("error"));
+        let ok = !has_errors && stale_conflicts.is_empty();
+        Ok(json!({
+            "ok": ok,
+            "variationId": variation_id,
+            "baseRev": proposal.base_rev,
+            "currentRev": s.rev,
+            "touchedPaths": touched,
+            "diagnostics": diagnostics,
+            "staleConflicts": stale_conflicts,
+        }))
+    }
+
+    /// Atomically publish a staged draft/variation through the ONE `SessionReconciler` kernel:
+    /// - Enforces private draft ownership & DocMutate policy
+    /// - Validates ALL ops, paths, and blobs BEFORE mutating anything (zero partial mutation on error!)
+    /// - Rejects stale-base conflicts unless `force == true` (never silently clobbers concurrent human edits!)
+    /// - Mints a single `txGroupId` Undo group & optional server-authored `Revision` card on `thread_id`
+    /// - Preserves every OTHER participant's concurrent private drafts!
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_channel_draft(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        variation_id: &str,
+        thread_id_override: Option<String>,
+        tx_group_id_override: Option<String>,
+        force: bool,
+    ) -> Result<ChannelBatchOutcome, String> {
+        let now_ms = now_epoch_ms();
+        let (proposal, ops, effective_base_rev, effective_thread, effective_tx_group, is_private) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            authorize_command(sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
+            let proposal = s
+                .staging
+                .find(variation_id)
+                .cloned()
+                .ok_or_else(|| format!("Unknown staged variation \"{variation_id}\"."))?;
+            if proposal.private
+                && proposal.origin != sess.principal.id
+                && sess.principal.policy != ChannelPolicy::Owner
+            {
+                return Err(format!(
+                    "Permission denied: private draft \"{variation_id}\" belongs to another participant."
+                ));
+            }
+            let (ops, _) = lower_variation_to_state_ops(self, workspace_id, s, &proposal)?;
+            if ops.is_empty() {
+                return Err(format!(
+                    "Staged variation \"{variation_id}\" contains no applicable operations."
+                ));
+            }
+            let base_rev = if force { None } else { proposal.base_rev };
+            let thread = thread_id_override.or_else(|| proposal.thread_id.clone());
+            let tx_group = tx_group_id_override
+                .or_else(|| proposal.tx_group_id.clone())
+                .unwrap_or_else(|| format!("draft-{variation_id}-{now_ms}"));
+            let is_private = proposal.private;
+            (proposal, ops, base_rev, thread, tx_group, is_private)
+        };
+
+        let label = if proposal.label.trim().is_empty() {
+            format!("Apply draft {variation_id}")
+        } else {
+            format!("Apply: {}", proposal.label.trim())
+        };
+
+        // Route through the ONE canonical reconciler kernel!
+        let outcome = self.reconcile_channel_batch_with_epoch(
+            workspace_id,
+            session_id,
+            &label,
+            None,
+            effective_base_rev,
+            ops,
+            Some(effective_tx_group),
+            effective_thread,
+        )?;
+
+        // ONLY remove from staging on Committed — preserve other participants' concurrent private drafts!
+        if let ChannelBatchOutcome::Committed { rev, .. } = &outcome {
+            {
+                let mut guard = self.sessions.write().expect("session lock");
+                if let Some(s) = guard.get_mut(workspace_id) {
+                    if is_private {
+                        s.staging.proposals.retain(|p| p.id != variation_id);
+                    } else {
+                        // Keep ALL private drafts intact; clear public proposals from the applied choice tray.
+                        s.staging.proposals.retain(|p| p.private);
+                    }
+                    if s.staging.previewing_id.as_deref() == Some(variation_id)
+                        || !s.staging.proposals.iter().any(|p| Some(p.id.as_str()) == s.staging.previewing_id.as_deref())
+                    {
+                        s.staging.previewing_id = None;
+                    }
+                }
+            }
+            if let Ok(staging) = self.list_channel_staging(workspace_id, session_id, false) {
+                self.emit(
+                    workspace_id,
+                    "staging_updated",
+                    *rev,
+                    json!({ "staging": staging }),
+                );
+            }
+        }
+
+        Ok(outcome)
+    }
+
+    /// Discard only the caller's own draft(s) (or all public proposals when `variation_id` is `None`),
+    /// never wiping another participant's concurrent private drafts!
+    pub fn discard_channel_drafts(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        variation_id: Option<&str>,
+    ) -> Result<(u64, usize), String> {
+        let (principal_id, policy) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            authorize_command(sess.principal.policy, WorkspaceCommandKind::DocMutate)?;
+            (sess.principal.id.clone(), sess.principal.policy)
+        };
+        let (rev, removed) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let before = s.staging.proposals.len();
+            if let Some(vid) = variation_id {
+                if let Some(existing) = s.staging.proposals.iter().find(|p| p.id == vid) {
+                    if existing.private
+                        && existing.origin != principal_id
+                        && policy != ChannelPolicy::Owner
+                    {
+                        return Err(format!(
+                            "Permission denied: private draft \"{vid}\" belongs to another participant."
+                        ));
+                    }
+                }
+                s.staging.proposals.retain(|p| p.id != vid);
+            } else {
+                s.staging
+                    .proposals
+                    .retain(|p| p.private && p.origin != principal_id);
+            }
+            if !s
+                .staging
+                .proposals
+                .iter()
+                .any(|p| Some(p.id.as_str()) == s.staging.previewing_id.as_deref())
+            {
+                s.staging.previewing_id = None;
+            }
+            (s.rev, before.saturating_sub(s.staging.proposals.len()))
+        };
+        if removed > 0 {
+            if let Ok(staging) = self.list_channel_staging(workspace_id, session_id, false) {
+                self.emit(
+                    workspace_id,
+                    "staging_updated",
+                    rev,
+                    json!({ "staging": staging }),
+                );
+            }
+        }
+        Ok((rev, removed))
+    }
+}

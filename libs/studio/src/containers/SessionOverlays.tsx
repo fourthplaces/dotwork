@@ -681,11 +681,11 @@ export function SessionOverlays(props: {
         />
       ) : null}
 
-      {staging.proposals.length > 0 ? (
+      {staging.proposals.some((p) => !p.private) ? (
         <div className="dw-staging-tray" role="region" aria-label="AI proposed variations">
           <span className="dw-staging-label">AI Variations</span>
           <div className="dw-staging-chips">
-            {staging.proposals.map((prop, idx) => {
+            {staging.proposals.filter((p) => !p.private).map((prop, idx) => {
               const isActive = staging.previewingId === prop.id;
               return (
                 <span key={prop.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>

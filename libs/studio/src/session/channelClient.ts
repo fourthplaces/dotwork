@@ -507,9 +507,31 @@ export class WorkspaceChannelClient {
     return this.sendCommand('staging.upsertDraft', { variation });
   }
 
-  /** Atomically publish a staged draft onto the live canvas. */
-  applyDraft(variationId: string): Promise<unknown> {
-    return this.sendCommand('staging.apply', { variationId });
+  /** Off-screen dry-run validating a staged draft's schemas, blobs, and stale conflicts. */
+  verifyDraft(variationId: string): Promise<unknown> {
+    return this.sendCommand('staging.verifyDraft', { variationId });
+  }
+
+  /** Atomically publish a staged draft onto the live canvas through SessionReconciler. */
+  applyDraft(
+    variationId: string,
+    opts?: { threadId?: string; txGroupId?: string; force?: boolean },
+  ): Promise<unknown> {
+    return this.sendCommand('staging.apply', { variationId, ...(opts ?? {}) });
+  }
+
+  /** Engine-agnostic Vision ML (CoreML/Qwen cutout or layer decompose) on a workspace BlobRef. */
+  mediaVision(op: 'cutout' | 'decompose', blobSha256: string): Promise<unknown> {
+    return this.sendCommand('media.vision', { op, blobSha256 });
+  }
+
+  /** Engine-agnostic image generation conditioned on optional workspace BlobRefs -> BlobRef. */
+  mediaGenerate(prompt: string, referenceBlobShas?: string[], name?: string): Promise<unknown> {
+    return this.sendCommand('media.generate', {
+      prompt,
+      ...(referenceBlobShas ? { referenceBlobShas } : {}),
+      ...(name ? { name } : {}),
+    });
   }
 
   private parseChannelHttpEndpoint(): { httpBase: string; token: string | null } {

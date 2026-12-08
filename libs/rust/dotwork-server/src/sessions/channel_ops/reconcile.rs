@@ -3,6 +3,29 @@
 use super::disk::{collect_doc_source_ids, dedupe_element_names};
 use super::*;
 
+/// Validate a non-`.pc` workspace path for `WorkspaceText` / `WorkspaceBlob` / `WorkspaceRemove`.
+/// Strictly forbids `..`, backslashes, `pc/` (must go through Paperclip AST validation),
+/// `room/`, `blobs/`, and when `allow_code == false` also forbids `code/`.
+pub(super) fn sanitize_workspace_write_path(raw: &str, allow_code: bool) -> Result<String, String> {
+    let clean = raw.trim().trim_start_matches('/');
+    if clean.is_empty()
+        || clean.contains("..")
+        || clean.contains('\\')
+        || clean == "pc"
+        || clean.starts_with("pc/")
+        || clean == "room"
+        || clean.starts_with("room/")
+        || clean == "blobs"
+        || clean.starts_with("blobs/")
+        || (!allow_code && (clean == "code" || clean.starts_with("code/")))
+    {
+        return Err(format!(
+            "Invalid or protected workspace path \"{raw}\" (`.pc` files must use pcOps; `code/` must use codeWrites)."
+        ));
+    }
+    Ok(clean.to_string())
+}
+
 impl SessionStore {
     /// Execute a multi-file atomic `StateOp` batch for a channel `Session`:
     /// - Strictly binary `Committed | Rejected` (NO server-side `Deferred`).
@@ -130,6 +153,9 @@ impl SessionStore {
                     let mut staged_pc: BTreeMap<String, paperclip::Document> = BTreeMap::new();
                     let mut staged_pc_raw: BTreeMap<String, String> = BTreeMap::new();
                     let mut staged_pc_removed: Vec<String> = Vec::new();
+                    let mut staged_ws_text: BTreeMap<String, String> = BTreeMap::new();
+                    let mut staged_ws_blob: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
+                    let mut staged_ws_removed: Vec<String> = Vec::new();
                     let mut staged_designs = s.designs.clone();
                     let mut forward_applied: Vec<StateOp> = Vec::with_capacity(validated_ops.len());
                     let mut inverse_stack: Vec<StateOp> = Vec::with_capacity(validated_ops.len());
@@ -247,6 +273,120 @@ impl SessionStore {
                                     op: inv_d,
                                 });
                             }
+                            StateOp::WorkspaceText { path, content } => {
+                                let clean = sanitize_workspace_write_path(&path, true)?;
+                                let prev = staged_ws_text
+                                    .get(&clean)
+                                    .cloned()
+                                    .or_else(|| s.workspace.read_text(&clean));
+                                staged_ws_removed.retain(|p| p != &clean);
+                                staged_ws_blob.remove(&clean);
+                                staged_ws_text.insert(clean.clone(), content.clone());
+                                forward_applied.push(StateOp::WorkspaceText {
+                                    path: clean.clone(),
+                                    content,
+                                });
+                                match prev {
+                                    Some(old) => inverse_stack.push(StateOp::WorkspaceText {
+                                        path: clean,
+                                        content: old,
+                                    }),
+                                    None => inverse_stack.push(StateOp::WorkspaceRemove {
+                                        path: clean,
+                                    }),
+                                }
+                            }
+                            StateOp::WorkspaceBlob { path, sha256 } => {
+                                let clean = sanitize_workspace_write_path(&path, false)?;
+                                let (mime, bytes) = self
+                                    .blobs
+                                    .get_with_dir(workspace_id, &sha256, s.source_path.as_deref())
+                                    .ok_or_else(|| {
+                                        format!(
+                                            "Workspace blob \"{sha256}\" for \"{clean}\" not found in workspace."
+                                        )
+                                    })?;
+                                let prev_blob = staged_ws_blob
+                                    .get(&clean)
+                                    .cloned()
+                                    .or_else(|| {
+                                        s.workspace.read_bytes(&clean).map(|b| {
+                                            let prev_mime = s
+                                                .workspace
+                                                .doc_ref(&clean)
+                                                .map(|r| r.media_type.clone())
+                                                .unwrap_or_else(|| "application/octet-stream".to_string());
+                                            (prev_mime, b.to_vec())
+                                        })
+                                    });
+                                staged_ws_removed.retain(|p| p != &clean);
+                                staged_ws_text.remove(&clean);
+                                staged_ws_blob.insert(clean.clone(), (mime, bytes));
+                                forward_applied.push(StateOp::WorkspaceBlob {
+                                    path: clean.clone(),
+                                    sha256,
+                                });
+                                match prev_blob {
+                                    Some((prev_mime, prev_bytes)) => {
+                                        let prev_ref = self.blobs.put_in_dir(
+                                            workspace_id,
+                                            &prev_bytes,
+                                            &clean,
+                                            Some(&prev_mime),
+                                            s.source_path.as_deref(),
+                                        )?;
+                                        inverse_stack.push(StateOp::WorkspaceBlob {
+                                            path: clean,
+                                            sha256: prev_ref.sha256,
+                                        });
+                                    }
+                                    None => inverse_stack.push(StateOp::WorkspaceRemove {
+                                        path: clean,
+                                    }),
+                                }
+                            }
+                            StateOp::WorkspaceRemove { path } => {
+                                let clean = sanitize_workspace_write_path(&path, true)?;
+                                let prev_text = staged_ws_text
+                                    .remove(&clean)
+                                    .or_else(|| s.workspace.read_text(&clean));
+                                let prev_blob = if prev_text.is_none() {
+                                    staged_ws_blob.remove(&clean).or_else(|| {
+                                        s.workspace.read_bytes(&clean).map(|b| {
+                                            let prev_mime = s
+                                                .workspace
+                                                .doc_ref(&clean)
+                                                .map(|r| r.media_type.clone())
+                                                .unwrap_or_else(|| "application/octet-stream".to_string());
+                                            (prev_mime, b.to_vec())
+                                        })
+                                    })
+                                } else {
+                                    None
+                                };
+                                staged_ws_removed.push(clean.clone());
+                                forward_applied.push(StateOp::WorkspaceRemove {
+                                    path: clean.clone(),
+                                });
+                                if let Some(old_text) = prev_text {
+                                    inverse_stack.push(StateOp::WorkspaceText {
+                                        path: clean,
+                                        content: old_text,
+                                    });
+                                } else if let Some((prev_mime, prev_bytes)) = prev_blob {
+                                    let prev_ref = self.blobs.put_in_dir(
+                                        workspace_id,
+                                        &prev_bytes,
+                                        &clean,
+                                        Some(&prev_mime),
+                                        s.source_path.as_deref(),
+                                    )?;
+                                    inverse_stack.push(StateOp::WorkspaceBlob {
+                                        path: clean,
+                                        sha256: prev_ref.sha256,
+                                    });
+                                }
+                            }
                         }
                     }
 
@@ -321,6 +461,52 @@ impl SessionStore {
                         }
                         if !changed_full_paths.contains(&full) {
                             changed_full_paths.push(full);
+                        }
+                    }
+                    for (clean, content) in staged_ws_text {
+                        let media_type = if clean.ends_with(".js") || clean.ends_with(".ts") {
+                            Some("text/javascript".to_string())
+                        } else if clean.ends_with(".json") {
+                            Some("application/json".to_string())
+                        } else {
+                            Some("text/plain".to_string())
+                        };
+                        doc_ops.push(DocOp::PutText {
+                            path: clean.clone(),
+                            content,
+                            media_type,
+                            retention: Some(RetentionPolicy::Versioned),
+                        });
+                        if !changed_files.contains(&clean) {
+                            changed_files.push(clean.clone());
+                        }
+                        if !changed_full_paths.contains(&clean) {
+                            changed_full_paths.push(clean);
+                        }
+                    }
+                    for (clean, (mime, bytes)) in staged_ws_blob {
+                        doc_ops.push(DocOp::PutBlob {
+                            path: clean.clone(),
+                            bytes,
+                            media_type: Some(mime),
+                            retention: Some(RetentionPolicy::Versioned),
+                        });
+                        if !changed_files.contains(&clean) {
+                            changed_files.push(clean.clone());
+                        }
+                        if !changed_full_paths.contains(&clean) {
+                            changed_full_paths.push(clean);
+                        }
+                    }
+                    for clean in &staged_ws_removed {
+                        doc_ops.push(DocOp::Delete {
+                            path: clean.clone(),
+                        });
+                        if !changed_files.contains(clean) {
+                            changed_files.push(clean.clone());
+                        }
+                        if !changed_full_paths.contains(clean) {
+                            changed_full_paths.push(clean.clone());
                         }
                     }
 
@@ -720,6 +906,9 @@ impl SessionStore {
                     let mut staged_pc: BTreeMap<String, paperclip::Document> = BTreeMap::new();
                     let mut staged_pc_raw: BTreeMap<String, String> = BTreeMap::new();
                     let mut staged_pc_removed: Vec<String> = Vec::new();
+                    let mut staged_ws_text: BTreeMap<String, String> = BTreeMap::new();
+                    let mut staged_ws_blob: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
+                    let mut staged_ws_removed: Vec<String> = Vec::new();
                     let mut staged_designs = s.designs.clone();
                     let mut forward_applied = Vec::new();
                     let mut inverse_stack = Vec::new();
@@ -814,6 +1003,120 @@ impl SessionStore {
                                     op: inv_d,
                                 });
                             }
+                            StateOp::WorkspaceText { path, content } => {
+                                let clean = sanitize_workspace_write_path(&path, true)?;
+                                let prev = staged_ws_text
+                                    .get(&clean)
+                                    .cloned()
+                                    .or_else(|| s.workspace.read_text(&clean));
+                                staged_ws_removed.retain(|p| p != &clean);
+                                staged_ws_blob.remove(&clean);
+                                staged_ws_text.insert(clean.clone(), content.clone());
+                                forward_applied.push(StateOp::WorkspaceText {
+                                    path: clean.clone(),
+                                    content,
+                                });
+                                match prev {
+                                    Some(old) => inverse_stack.push(StateOp::WorkspaceText {
+                                        path: clean,
+                                        content: old,
+                                    }),
+                                    None => inverse_stack.push(StateOp::WorkspaceRemove {
+                                        path: clean,
+                                    }),
+                                }
+                            }
+                            StateOp::WorkspaceBlob { path, sha256 } => {
+                                let clean = sanitize_workspace_write_path(&path, false)?;
+                                let (mime, bytes) = self
+                                    .blobs
+                                    .get_with_dir(workspace_id, &sha256, s.source_path.as_deref())
+                                    .ok_or_else(|| {
+                                        format!(
+                                            "Workspace blob \"{sha256}\" for \"{clean}\" not found in workspace."
+                                        )
+                                    })?;
+                                let prev_blob = staged_ws_blob
+                                    .get(&clean)
+                                    .cloned()
+                                    .or_else(|| {
+                                        s.workspace.read_bytes(&clean).map(|b| {
+                                            let prev_mime = s
+                                                .workspace
+                                                .doc_ref(&clean)
+                                                .map(|r| r.media_type.clone())
+                                                .unwrap_or_else(|| "application/octet-stream".to_string());
+                                            (prev_mime, b.to_vec())
+                                        })
+                                    });
+                                staged_ws_removed.retain(|p| p != &clean);
+                                staged_ws_text.remove(&clean);
+                                staged_ws_blob.insert(clean.clone(), (mime, bytes));
+                                forward_applied.push(StateOp::WorkspaceBlob {
+                                    path: clean.clone(),
+                                    sha256,
+                                });
+                                match prev_blob {
+                                    Some((prev_mime, prev_bytes)) => {
+                                        let prev_ref = self.blobs.put_in_dir(
+                                            workspace_id,
+                                            &prev_bytes,
+                                            &clean,
+                                            Some(&prev_mime),
+                                            s.source_path.as_deref(),
+                                        )?;
+                                        inverse_stack.push(StateOp::WorkspaceBlob {
+                                            path: clean,
+                                            sha256: prev_ref.sha256,
+                                        });
+                                    }
+                                    None => inverse_stack.push(StateOp::WorkspaceRemove {
+                                        path: clean,
+                                    }),
+                                }
+                            }
+                            StateOp::WorkspaceRemove { path } => {
+                                let clean = sanitize_workspace_write_path(&path, true)?;
+                                let prev_text = staged_ws_text
+                                    .remove(&clean)
+                                    .or_else(|| s.workspace.read_text(&clean));
+                                let prev_blob = if prev_text.is_none() {
+                                    staged_ws_blob.remove(&clean).or_else(|| {
+                                        s.workspace.read_bytes(&clean).map(|b| {
+                                            let prev_mime = s
+                                                .workspace
+                                                .doc_ref(&clean)
+                                                .map(|r| r.media_type.clone())
+                                                .unwrap_or_else(|| "application/octet-stream".to_string());
+                                            (prev_mime, b.to_vec())
+                                        })
+                                    })
+                                } else {
+                                    None
+                                };
+                                staged_ws_removed.push(clean.clone());
+                                forward_applied.push(StateOp::WorkspaceRemove {
+                                    path: clean.clone(),
+                                });
+                                if let Some(old_text) = prev_text {
+                                    inverse_stack.push(StateOp::WorkspaceText {
+                                        path: clean,
+                                        content: old_text,
+                                    });
+                                } else if let Some((prev_mime, prev_bytes)) = prev_blob {
+                                    let prev_ref = self.blobs.put_in_dir(
+                                        workspace_id,
+                                        &prev_bytes,
+                                        &clean,
+                                        Some(&prev_mime),
+                                        s.source_path.as_deref(),
+                                    )?;
+                                    inverse_stack.push(StateOp::WorkspaceBlob {
+                                        path: clean,
+                                        sha256: prev_ref.sha256,
+                                    });
+                                }
+                            }
                         }
                     }
 
@@ -884,6 +1187,52 @@ impl SessionStore {
                         }
                         if !changed_full_paths.contains(&full) {
                             changed_full_paths.push(full);
+                        }
+                    }
+                    for (clean, content) in staged_ws_text {
+                        let media_type = if clean.ends_with(".js") || clean.ends_with(".ts") {
+                            Some("text/javascript".to_string())
+                        } else if clean.ends_with(".json") {
+                            Some("application/json".to_string())
+                        } else {
+                            Some("text/plain".to_string())
+                        };
+                        doc_ops.push(DocOp::PutText {
+                            path: clean.clone(),
+                            content,
+                            media_type,
+                            retention: Some(RetentionPolicy::Versioned),
+                        });
+                        if !changed_files.contains(&clean) {
+                            changed_files.push(clean.clone());
+                        }
+                        if !changed_full_paths.contains(&clean) {
+                            changed_full_paths.push(clean);
+                        }
+                    }
+                    for (clean, (mime, bytes)) in staged_ws_blob {
+                        doc_ops.push(DocOp::PutBlob {
+                            path: clean.clone(),
+                            bytes,
+                            media_type: Some(mime),
+                            retention: Some(RetentionPolicy::Versioned),
+                        });
+                        if !changed_files.contains(&clean) {
+                            changed_files.push(clean.clone());
+                        }
+                        if !changed_full_paths.contains(&clean) {
+                            changed_full_paths.push(clean);
+                        }
+                    }
+                    for clean in &staged_ws_removed {
+                        doc_ops.push(DocOp::Delete {
+                            path: clean.clone(),
+                        });
+                        if !changed_files.contains(clean) {
+                            changed_files.push(clean.clone());
+                        }
+                        if !changed_full_paths.contains(clean) {
+                            changed_full_paths.push(clean.clone());
                         }
                     }
 

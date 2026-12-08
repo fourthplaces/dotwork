@@ -735,7 +735,8 @@ impl SessionStore {
         session_id: &str,
         mut progress: crate::synthesis::SynthesisProgress,
     ) -> Result<crate::synthesis::SynthesisProgress, String> {
-        let rev = {
+        let now_ms = now_epoch_ms();
+        let (principal_id, rev) = {
             let guard = self.sessions.read().expect("session lock");
             let s = guard
                 .get(workspace_id)
@@ -748,8 +749,12 @@ impl SessionStore {
                 sess.principal.policy,
                 crate::channel::WorkspaceCommandKind::ThreadPostMessageOrStep,
             )?;
-            s.rev
+            (sess.principal.id.clone(), s.rev)
         };
+        self.rate_limiter
+            .lock()
+            .expect("rate_limiter lock")
+            .check_and_record(&principal_id, crate::channel::RateBucketKind::ThreadPost, now_ms)?;
         progress.fraction = progress.fraction.clamp(0.0, 1.0);
         if progress.total_steps == 0 && !progress.steps.is_empty() {
             progress.total_steps = progress.steps.len();
@@ -757,6 +762,148 @@ impl SessionStore {
         let payload = serde_json::to_value(&progress).unwrap_or_else(|_| json!({}));
         self.emit(workspace_id, "synthesis_progress", rev, payload);
         Ok(progress)
+    }
+
+    /// Engine-agnostic Vision ML primitive (CoreML / Qwen cutout or layer decomposition) operating
+    /// purely on workspace-scoped `BlobStore` references and storing derived PNG layer(s) back into
+    /// `BlobStore` — usable identically by Brushwork AND any custom engine pipeline!
+    pub async fn run_channel_media_vision(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        op: VisionOp,
+        blob_sha256: &str,
+    ) -> Result<Value, String> {
+        let now_ms = now_epoch_ms();
+        let (principal_id, persist_dir) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::DocMutate,
+            )?;
+            (sess.principal.id.clone(), s.source_path.clone())
+        };
+        self.rate_limiter
+            .lock()
+            .expect("rate_limiter lock")
+            .check_and_record(&principal_id, crate::channel::RateBucketKind::DocMutate, now_ms)?;
+        let (_mime, input_bytes) = self
+            .blobs
+            .get_with_dir(workspace_id, blob_sha256, persist_dir.as_deref())
+            .ok_or_else(|| format!("Blob \"{blob_sha256}\" not found in workspace."))?;
+
+        let result = self.vision.run(op, &input_bytes).await?;
+        let cutout_blob = if let Some(ref bytes) = result.cutout_png {
+            Some(self.blobs.put_in_dir(
+                workspace_id,
+                bytes,
+                "vision-cutout.png",
+                Some("image/png"),
+                persist_dir.as_deref(),
+            )?)
+        } else {
+            None
+        };
+        let mask_blob = if let Some(ref bytes) = result.mask_png {
+            Some(self.blobs.put_in_dir(
+                workspace_id,
+                bytes,
+                "vision-mask.png",
+                Some("image/png"),
+                persist_dir.as_deref(),
+            )?)
+        } else {
+            None
+        };
+        let mut layers_json = Vec::with_capacity(result.layers.len());
+        for layer in &result.layers {
+            let blob = self.blobs.put_in_dir(
+                workspace_id,
+                &layer.bytes,
+                &format!("layer-{}.png", layer.id),
+                Some(&layer.mime_type),
+                persist_dir.as_deref(),
+            )?;
+            layers_json.push(json!({
+                "id": layer.id,
+                "label": layer.label,
+                "blob": blob,
+            }));
+        }
+        Ok(json!({
+            "ok": true,
+            "provider": result.provider,
+            "op": op,
+            "cutoutBlob": cutout_blob,
+            "maskBlob": mask_blob,
+            "layers": layers_json,
+        }))
+    }
+
+    /// Engine-agnostic raster image generation primitive conditioned on optional workspace `BlobRef`s,
+    /// storing the generated PNG directly into workspace-scoped `BlobStore` and returning its `BlobRef`.
+    pub async fn run_channel_media_generate(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        prompt: &str,
+        reference_blob_shas: &[String],
+        name: Option<&str>,
+    ) -> Result<Value, String> {
+        let now_ms = now_epoch_ms();
+        let (principal_id, persist_dir) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::DocMutate,
+            )?;
+            (sess.principal.id.clone(), s.source_path.clone())
+        };
+        self.rate_limiter
+            .lock()
+            .expect("rate_limiter lock")
+            .check_and_record(&principal_id, crate::channel::RateBucketKind::DocMutate, now_ms)?;
+        let mut refs = Vec::new();
+        for sha in reference_blob_shas {
+            if sha.trim().is_empty() {
+                continue;
+            }
+            let (mime, bytes) = self
+                .blobs
+                .get_with_dir(workspace_id, sha, persist_dir.as_deref())
+                .ok_or_else(|| format!("Reference blob \"{sha}\" not found in workspace."))?;
+            refs.push(crate::designer::VisionImageInput {
+                mime_type: mime,
+                data_base64: B64.encode(&bytes),
+            });
+        }
+        let png_bytes = self.designer.generate_image(prompt, &refs).await?;
+        let fname = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("generated.png");
+        let blob = self.blobs.put_in_dir(
+            workspace_id,
+            &png_bytes,
+            fname,
+            Some("image/png"),
+            persist_dir.as_deref(),
+        )?;
+        Ok(json!({ "ok": true, "blob": blob }))
     }
 
     /// Engine-agnostic pipeline runner for `/channel` & MCP:

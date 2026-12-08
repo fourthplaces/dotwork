@@ -1027,7 +1027,10 @@ impl SessionStore {
                                         });
                                     }
                                 }
-                                StateOp::Design { .. } => {}
+                                StateOp::Design { .. }
+                                | StateOp::WorkspaceText { .. }
+                                | StateOp::WorkspaceBlob { .. }
+                                | StateOp::WorkspaceRemove { .. } => {}
                             }
                         }
                         for (rel, doc) in pc_docs {

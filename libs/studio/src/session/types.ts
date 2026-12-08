@@ -549,6 +549,11 @@ export interface VariationProposal {
   patch: DesignerPatch;
   pcOps?: unknown[];
   codeWrites?: Record<string, string>;
+  assetWrites?: Record<string, string>;
+  private?: boolean;
+  baseRev?: number | null;
+  threadId?: string | null;
+  txGroupId?: string | null;
   status?: string;
   origin?: string;
   previewDataUrl?: string | null;
