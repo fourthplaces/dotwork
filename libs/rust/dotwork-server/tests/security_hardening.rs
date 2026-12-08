@@ -92,7 +92,7 @@ async fn centralized_bearer_auth_guards_standalone_router() {
         false,
     );
     store.set_security_config(ChannelSecurityConfig {
-        bearer_token: Some("top-secret-t41".into()),
+        bearer_token: Some("top+secret/t41=".into()),
         ..Default::default()
     });
 
@@ -132,11 +132,21 @@ async fn centralized_bearer_auth_guards_standalone_router() {
     // Valid Bearer token succeeds
     let ok = client
         .get(format!("http://{addr}/api/dotwork/sessions"))
-        .header("Authorization", "Bearer top-secret-t41")
+        .header("Authorization", "Bearer top+secret/t41=")
         .send()
         .await
         .unwrap();
     assert_eq!(ok.status(), 200);
+
+    // Percent-encoded base64 `?token=` succeeds too
+    let ok_query = client
+        .get(format!(
+            "http://{addr}/api/dotwork/sessions?token=top%2Bsecret%2Ft41%3D"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_query.status(), 200);
 
     s1.abort();
 }

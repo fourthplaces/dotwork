@@ -116,14 +116,14 @@ fn refuse(config: &ServerConfig, method: &Method, uri: &Uri, headers: &HeaderMap
             ));
         }
     }
-    let is_surface_iframe_nav = *method == Method::GET
-        && host.is_some_and(crate::session_routes::is_surface_subdomain_host)
-        && crate::session_routes::is_read_only_surface_route(method, uri.path())
-        && header_text(headers, header::HeaderName::from_static("sec-fetch-dest")) == Some("iframe")
-        && header_text(headers, header::HeaderName::from_static("sec-fetch-mode")) == Some("navigate")
-        && header_text(headers, header::REFERER).is_none_or(|r| config.admits_origin(r));
     if header_text(headers, header::HeaderName::from_static("sec-fetch-site")) == Some("cross-site")
-        && !is_surface_iframe_nav
+        && !crate::session_routes::is_allowed_cross_site_surface_iframe(
+            method,
+            uri.path(),
+            host,
+            headers,
+            |r| config.admits_origin(r),
+        )
     {
         return Some(json_error(
             StatusCode::FORBIDDEN,
@@ -180,27 +180,16 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
     let mut response = match refuse(&app.config, request.method(), request.uri(), request.headers()) {
         Some(refused) => refused,
         None => {
-            if !crate::session_routes::is_public_unauthenticated_route(
+            let sec = app.sessions.security_config();
+            match crate::session_routes::enforce_request_bearer(
+                &sec,
                 request.method(),
-                request.uri().path(),
+                request.uri(),
+                request.headers(),
             ) {
-                let sec = app.sessions.security_config();
-                let auth_hdr = header_text(request.headers(), header::AUTHORIZATION);
-                let q_tok = crate::session_routes::extract_query_token(request.uri().query());
-                if let Err(err) = sec.verify_bearer(auth_hdr, q_tok.as_deref()) {
-                    let mut resp = json_error(StatusCode::UNAUTHORIZED, "unauthorized", err);
-                    let headers = resp.headers_mut();
-                    attach_cors(headers, allowed_origin);
-                    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                    headers.insert(
-                        header::X_CONTENT_TYPE_OPTIONS,
-                        HeaderValue::from_static("nosniff"),
-                    );
-                    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-                    return resp;
-                }
+                Err(err) => json_error(StatusCode::UNAUTHORIZED, "unauthorized", err),
+                Ok(()) => next.run(request).await,
             }
-            next.run(request).await
         }
     };
     let headers = response.headers_mut();

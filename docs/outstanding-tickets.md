@@ -723,7 +723,7 @@ Concurrent connections, rapid window resizes, abrupt tab closes, and server SIGT
 
 ---
 
-## T41 — Centralized `dotwork-server` Auth, `allowed_roots` & Surface Origin Isolation
+## T41 — Centralized `dotwork-server` Auth, `allowed_roots` & Surface Origin Isolation *(Landed)*
 **Priority:** P0 · **Size:** L  
 **Scope:** `libs/rust/dotwork-server`, `libs/rust/paperclip/src/resolver.rs`, `libs/rust/dotwork-cli/src/mcp_cmd.rs`
 
@@ -732,22 +732,22 @@ Replace opt-in, per-route security checks with structural, centralized enforceme
 
 ### Requirements
 - **Centralized Bearer Auth & Host/Origin Validation:**
-  - [ ] Enforce `ChannelSecurityConfig::verify_bearer` uniformly in `routes::guard` (`routes.rs:97-190`) and `standalone_security_middleware` (`session_routes.rs:375-441`), explicitly exempting only `/api/dotwork/health` and intentionally public static assets.
-  - [ ] Harden `ChannelSecurityConfig::validate_host` and `validate_ws_origin` (`channel.rs:608-658`, `config.rs:274-286`, `session_routes.rs:543`): reject missing/empty `Host`, reject empty authorities (`http://`, `https:///evil`), and reject `@` userinfo / whitespace in authority parsing (`http://localhost:80@evil.com`).
-  - [ ] Align `dotwork-cli/src/mcp_cmd.rs:901` (`DOTWORK_SERVER_TOKEN` → also honor `DOTWORK_AUTH_TOKEN`) and fix bracketed IPv6 `[::1]:8651` authority parsing (`mcp_cmd.rs:680-688`).
+  - [x] Enforce `ChannelSecurityConfig::verify_bearer` uniformly in `routes::guard` (`routes.rs`) and `standalone_security_middleware` (`session_routes.rs`), explicitly exempting only `/api/dotwork/health` and intentionally public `GET`/`HEAD` static/avatar assets (`/studio/*`, `/api/dotwork/surface-runtime.js`, `/api/dotwork/avatars/*`).
+  - [x] Harden `ChannelSecurityConfig::validate_host`, `validate_ws_origin`, `ServerConfig::admits_host`/`admits_origin`, and `is_loopback_origin` (`channel.rs`, `config.rs`, `session_routes.rs`): reject missing/empty `Host`, reject empty authorities (`http://`, `https:///evil`), invalid ports, and `@` userinfo / whitespace in authority parsing (`http://localhost:80@evil.com`).
+  - [x] Align `dotwork-cli/src/mcp_cmd.rs` (`DOTWORK_SERVER_TOKEN` → also honor `DOTWORK_AUTH_TOKEN`) and fix bracketed IPv6 `[::1]:8651` authority parsing.
 - **Close All `allowed_roots` Path-Traversal & Disk-Access Bypasses:**
-  - [ ] `open_session` (`sessions/mod.rs:831-865`): always call `check_path_allowed(src_path)` whenever `input.source_path` is `Some(...)` (even when `has_inline_bytes == true`, or discard `source_path` for inline-bytes opens), and re-verify `check_path_allowed` before disk writes/deletes in `persist_pc_changes_to_disk` and `BlobStore::put_in_dir`.
-  - [ ] Attachment ingestion (`sessions/sources.rs:15-26`, `ingest.rs:159-174`): enforce `self.check_path_allowed(path)?` on every `disk_path` before reading bytes.
-  - [ ] `.pc` imports (`paperclip/src/resolver.rs:523-554,615-618`, `sessions/mod.rs:969-970`): enforce `is_path_allowed` on relative/absolute local imports AND inside `PackageFileLoader::load_source`, and pass `self.allowed_roots()` into single-`.pc` loading instead of `PcGraph::load_fs`.
-  - [ ] MCP `paperclip_verify` (`mcp.rs:3507-3526`, `trajectory.rs:37-99`): validate `trajectoryPath` against `check_path_allowed` (or restrict to server-configured env var only).
-  - [ ] `DotprojArchive::from_dir` (`dotproj.rs:1001-1024`): use `entry.file_type()`, refuse or root-bound symlinks, and enforce max recursion depth and total byte cap to prevent symlink escapes and stack overflows.
+  - [x] `open_session` (`sessions/mod.rs`): always call `check_path_allowed(src_path)` whenever `input.source_path` is `Some(...)` (even when `has_inline_bytes == true`), and re-verify `allowed_roots` before disk writes/deletes in `persist_pc_changes_to_disk` and `workspace_source_dir` (`BlobStore::put_in_dir`).
+  - [x] Attachment ingestion (`sessions/sources.rs`): enforce `self.check_path_allowed(disk_path)?` on every `disk_path` before reading bytes.
+  - [x] `.pc` imports (`paperclip/src/resolver.rs`, `sessions/mod.rs`): enforce `is_path_allowed` on relative/absolute local imports AND inside `PackageFileLoader::load_source`, and pass `self.allowed_roots()` into single-`.pc` loading instead of unrestricted `PcGraph::load_fs`.
+  - [x] MCP `paperclip_verify` (`mcp.rs`): validate `trajectoryPath` against `store.check_path_allowed`.
+  - [x] `DotprojArchive::from_dir` (`dotproj.rs`): use `entry.file_type()`, refuse symlinks, and enforce max recursion depth (`32`) and total byte cap (`256 MiB`).
 - **True Server-Bound Surface Origin Isolation:**
-  - [ ] Replace `Referer`-based checking in `surface_host_isolation_middleware` (`session_routes.rs:470-496`, bypassed by `Referrer-Policy: no-referrer`) with a server-side `dw-surface-<token>.localhost` → `session_id` binding so session A's surface origin can never fetch session B's `/assets/*`, `/code-esm/*`, `/engines-esm/*`, or `/events`.
+  - [x] Replace `Referer`-only checking in `surface_host_isolation_middleware` (`session_routes.rs`, `sessions/mod.rs`) with server-side `dw-surface-<token>.localhost` → `session_id` binding (`bind_surface_host` / `check_surface_host_session`) so session A's surface origin can never fetch session B's `/assets/*`, `/code-esm/*`, `/engines-esm/*`, or `/events` even under `Referrer-Policy: no-referrer`.
 - **Server DoS, Subprocess & Concurrency Hardening:**
-  - [ ] Lower `.dotwork` import `ReadLimits` in `sessions/helpers.rs:313` from `ReadLimits::default()` (1 GiB / 4 GiB) to server-safe bounds (64 MiB entry / 256 MiB total).
-  - [ ] Add subprocess timeouts (`tokio::process::Command` + `kill_on_drop(true)` + `tokio::time::timeout`) for both `swiftc` and preview binary execution in `native_preview.rs:450-471`.
-  - [ ] Serialize cached macOS Swift helper compilation (`vision.rs:402-478`, `designer.rs:1143-1217`) via `OnceCell`/`Mutex` + atomic temp-file-then-rename.
-  - [ ] Bound `mcp_clients` / clean up `mcp_channel_sessions` on `close_session` (`sessions/mod.rs:389-390,1250-1257`), and wrap `active_exports` (`sessions/export.rs:339-633`) in an RAII drop guard.
+  - [x] Lower `.dotwork` import `ReadLimits` in `sessions/helpers.rs` to server-safe bounds (`64 MiB` entry / `256 MiB` total).
+  - [x] Add subprocess timeouts + kill-on-timeout (`30s` `swiftc`, `15s` preview binary) in `native_preview.rs`.
+  - [x] Serialize cached macOS Swift helper compilation (`vision.rs`, `designer.rs`) via `OnceLock<tokio::sync::Mutex<()>>` + unique temp-file-then-atomic-rename.
+  - [x] Bound `mcp_clients` (`1024`), clean up `mcp_channel_sessions` & `surface_host_bindings` on `close_session`, and wrap `active_exports` (`sessions/export.rs`) in an RAII `ActiveExportGuard` drop guard.
 
 ### Done when
 Automated Rust security regression tests verify every bypass above fails closed (`401`/`403`/`Err`), including inline-bytes `open_session`, attachment `disk_path`, local/absolute `.pc` imports, `trajectoryPath`, `no-referrer` cross-session surface fetches, malformed `Host`/`Origin` headers, and oversized `.dotwork` ZIPs.

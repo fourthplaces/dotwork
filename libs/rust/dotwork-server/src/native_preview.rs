@@ -375,6 +375,80 @@ struct HarnessMetaJson {
     rects: BTreeMap<String, NativePreviewRect>,
 }
 
+/// Compile and cache a small standalone macOS Swift helper binary under
+/// `~/Library/Caches/Dotwork/<name>`, serialized across concurrent callers via a process-wide
+/// mutex, compiled to a unique temp path with `DEVELOPER_DIR` fallback + 45s timeout, and
+/// installed via atomic rename.
+#[cfg(target_os = "macos")]
+pub(crate) async fn compile_cached_swift_helper(
+    name: &str,
+    code: &str,
+    extra_args: &[&str],
+) -> Result<PathBuf, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    static COMPILE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let home = std::env::var("HOME").map_err(|_| "HOME env not set".to_string())?;
+    let cache_dir = PathBuf::from(home).join("Library/Caches/Dotwork");
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|e| format!("create cache dir: {e}"))?;
+    let bin_path = cache_dir.join(name);
+    if bin_path.is_file() {
+        return Ok(bin_path);
+    }
+
+    let _guard = COMPILE_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+    if bin_path.is_file() {
+        return Ok(bin_path);
+    }
+
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let swift_src = cache_dir.join(format!("{name}.{pid}.{seq}.swift"));
+    let tmp_bin = cache_dir.join(format!("{name}.{pid}.{seq}.tmp"));
+    tokio::fs::write(&swift_src, code)
+        .await
+        .map_err(|e| format!("write Swift helper {name}: {e}"))?;
+
+    let mut cmd = tokio::process::Command::new("/usr/bin/swiftc");
+    cmd.kill_on_drop(true);
+    if std::env::var_os("DEVELOPER_DIR").is_none()
+        && Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
+    {
+        cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
+    }
+    cmd.arg("-O")
+        .args(extra_args)
+        .arg(&swift_src)
+        .arg("-o")
+        .arg(&tmp_bin);
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(45), cmd.output())
+        .await
+        .map_err(|_| {
+            format!("swiftc timed out compiling helper {name} after 45s")
+        })?
+        .map_err(|e| format!("compile Swift helper {name}: {e}"))?;
+    let _ = tokio::fs::remove_file(&swift_src).await;
+    if !output.status.success() {
+        let _ = tokio::fs::remove_file(&tmp_bin).await;
+        return Err(format!(
+            "swiftc failed compiling helper {name}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    tokio::fs::rename(&tmp_bin, &bin_path)
+        .await
+        .map_err(|e| format!("install Swift helper {name}: {e}"))?;
+    Ok(bin_path)
+}
+
 #[cfg(target_os = "macos")]
 fn run_command_with_timeout(
     cmd: &mut Command,

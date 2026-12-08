@@ -611,47 +611,12 @@ impl ChannelSecurityConfig {
         guard
     }
 
-    fn validate_authority_syntax(authority: &str) -> Result<(), String> {
-        if authority.is_empty()
-            || authority.contains('@')
-            || authority.contains('/')
-            || authority.contains('\\')
-            || authority.contains('?')
-            || authority.contains('#')
-            || authority.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(format!("malformed authority \"{authority}\""));
-        }
-        if let Some(after_bracket) = authority.strip_prefix('[') {
-            let Some((v6, rest)) = after_bracket.split_once(']') else {
-                return Err(format!("unclosed IPv6 bracket in \"{authority}\""));
-            };
-            if v6.is_empty() {
-                return Err(format!("empty IPv6 host in \"{authority}\""));
-            }
-            if !rest.is_empty() {
-                let Some(port) = rest.strip_prefix(':') else {
-                    return Err(format!("unexpected trailing bytes in \"{authority}\""));
-                };
-                if port.is_empty() || port.parse::<u16>().is_err() {
-                    return Err(format!("invalid port \"{port}\" in \"{authority}\""));
-                }
-            }
-        } else if authority.matches(':').count() == 1 {
-            let (host, port) = authority.split_once(':').unwrap();
-            if host.is_empty() || port.is_empty() || port.parse::<u16>().is_err() {
-                return Err(format!("invalid host:port \"{authority}\""));
-            }
-        }
-        Ok(())
-    }
-
     /// Reject DNS rebinding by ensuring the HTTP `Host` header matches an allowlisted host.
     pub fn validate_host(&self, host_header: Option<&str>) -> Result<(), String> {
         let Some(raw) = host_header.map(str::trim).filter(|s| !s.is_empty()) else {
             return Err("Rejected missing or empty Host header.".to_string());
         };
-        Self::validate_authority_syntax(raw)
+        crate::config::parse_authority_host(raw)
             .map_err(|e| format!("Rejected malformed Host header: {e}"))?;
         self.to_guard()
             .validate_host(Some(raw))
@@ -662,17 +627,8 @@ impl ChannelSecurityConfig {
     /// Non-browser clients omit `Origin` and authenticate via bearer token (when configured).
     pub fn validate_ws_origin(&self, origin_header: Option<&str>) -> Result<(), String> {
         if let Some(raw) = origin_header {
-            let trimmed = raw.trim();
-            if trimmed.is_empty()
-                || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-            {
-                return Err("Rejected malformed WebSocket Origin header.".to_string());
-            }
-            if let Some((_, rest)) = trimmed.split_once("://") {
-                let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-                Self::validate_authority_syntax(authority)
-                    .map_err(|e| format!("Rejected malformed WebSocket Origin: {e}"))?;
-            }
+            crate::config::parse_origin_host(raw)
+                .map_err(|e| format!("Rejected malformed WebSocket Origin: {e}"))?;
         }
         self.to_guard()
             .validate_origin(origin_header)

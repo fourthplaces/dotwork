@@ -1141,34 +1141,7 @@ fn lift_pure_white_exterior_to_alpha(png_bytes: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(target_os = "macos")]
 async fn ensure_compiled_apple_foundation_helper() -> Result<PathBuf, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::OnceLock;
-    static COMPILE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-    let home = std::env::var("HOME").map_err(|_| "HOME env not set".to_string())?;
-    let cache_dir = PathBuf::from(home).join("Library/Caches/Dotwork");
-    tokio::fs::create_dir_all(&cache_dir)
-        .await
-        .map_err(|e| format!("create cache dir: {e}"))?;
-    let bin_path = cache_dir.join("apple-foundation-v1");
-    if bin_path.is_file() {
-        return Ok(bin_path);
-    }
-
-    let _guard = COMPILE_LOCK
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await;
-    if bin_path.is_file() {
-        return Ok(bin_path);
-    }
-
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let swift_src = cache_dir.join(format!("apple-foundation-v1.{pid}.{seq}.swift"));
-    let tmp_bin = cache_dir.join(format!("apple-foundation-v1.{pid}.{seq}.tmp"));
-    let code = r#"
+    const CODE: &str = r#"
 import Foundation
 #if canImport(FoundationModels)
 import FoundationModels
@@ -1206,35 +1179,12 @@ struct DotworkAppleFoundation {
     }
 }
 "#;
-    tokio::fs::write(&swift_src, code)
-        .await
-        .map_err(|e| format!("write Apple Foundation helper: {e}"))?;
-    let mut cmd = tokio::process::Command::new("/usr/bin/swiftc");
-    if std::env::var_os("DEVELOPER_DIR").is_none()
-        && std::path::Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
-    {
-        cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
-    }
-    let output = cmd
-        .args(["-O", "-parse-as-library"])
-        .arg(&swift_src)
-        .arg("-o")
-        .arg(&tmp_bin)
-        .output()
-        .await
-        .map_err(|e| format!("compile Apple Foundation helper: {e}"))?;
-    let _ = tokio::fs::remove_file(&swift_src).await;
-    if !output.status.success() {
-        let _ = tokio::fs::remove_file(&tmp_bin).await;
-        return Err(format!(
-            "swiftc failed compiling Apple Foundation helper: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    tokio::fs::rename(&tmp_bin, &bin_path)
-        .await
-        .map_err(|e| format!("install Apple Foundation helper: {e}"))?;
-    Ok(bin_path)
+    crate::native_preview::compile_cached_swift_helper(
+        "apple-foundation-v1",
+        CODE,
+        &["-parse-as-library"],
+    )
+    .await
 }
 
 async fn call_apple_foundation_raw(system: &str, prompt: &str) -> Result<String, String> {

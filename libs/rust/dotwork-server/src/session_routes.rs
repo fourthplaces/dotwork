@@ -314,37 +314,11 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
 
 fn extract_host_name(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return String::new();
+    if trimmed.contains("://") {
+        crate::config::parse_origin_host(trimmed).unwrap_or_default()
+    } else {
+        crate::config::parse_authority_host(trimmed).unwrap_or_default()
     }
-    let without_scheme = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed);
-    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
-        return String::new();
-    }
-    if let Some(after_bracket) = authority.strip_prefix('[') {
-        let Some((v6, rest)) = after_bracket.split_once(']') else {
-            return String::new();
-        };
-        if !rest.is_empty()
-            && !rest
-                .strip_prefix(':')
-                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok())
-        {
-            return String::new();
-        }
-        return v6.trim_end_matches('.').to_ascii_lowercase();
-    }
-    if let Some((h, port)) = authority.split_once(':') {
-        if h.is_empty() || port.is_empty() || port.parse::<u16>().is_err() {
-            return String::new();
-        }
-        return h.trim_end_matches('.').to_ascii_lowercase();
-    }
-    authority.trim_end_matches('.').to_ascii_lowercase()
 }
 
 pub fn is_surface_subdomain_host(host_or_origin: &str) -> bool {
@@ -365,17 +339,84 @@ pub fn is_public_unauthenticated_route(method: &Method, path: &str) -> bool {
         || path.starts_with("/studio/")
 }
 
-/// Extract optional `?token=...` query parameter (used by WS/SSE/iframe requests).
+fn percent_decode_query_value(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Extract optional `?token=...` query parameter (percent-decoded, used by WS/SSE/iframe requests).
 pub fn extract_query_token(query: Option<&str>) -> Option<String> {
     let q = query?;
     for pair in q.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
-            if k == "token" && !v.trim().is_empty() {
-                return Some(v.trim().to_string());
+            if k == "token" {
+                let decoded = percent_decode_query_value(v);
+                let trimmed = decoded.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
             }
         }
     }
     None
+}
+
+/// Shared cross-site check: only allow `Sec-Fetch-Site: cross-site` for read-only iframe
+/// navigations to isolated `dw-surface-*.localhost` hosts (and never from a disallowed `Referer`).
+pub(crate) fn is_allowed_cross_site_surface_iframe(
+    method: &Method,
+    path: &str,
+    host: Option<&str>,
+    headers: &HeaderMap,
+    admit_referer: impl FnOnce(&str) -> bool,
+) -> bool {
+    *method == Method::GET
+        && host.is_some_and(is_surface_subdomain_host)
+        && is_read_only_surface_route(method, path)
+        && headers
+            .get(header::HeaderName::from_static("sec-fetch-dest"))
+            .and_then(|v| v.to_str().ok())
+            == Some("iframe")
+        && headers
+            .get(header::HeaderName::from_static("sec-fetch-mode"))
+            .and_then(|v| v.to_str().ok())
+            == Some("navigate")
+        && headers
+            .get(header::REFERER)
+            .and_then(|v| v.to_str().ok())
+            .is_none_or(admit_referer)
+}
+
+/// Shared centralized bearer check invoked by both `routes::guard` and `standalone_security_middleware`.
+pub(crate) fn enforce_request_bearer(
+    sec: &crate::channel::ChannelSecurityConfig,
+    method: &Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+) -> Result<(), String> {
+    if is_public_unauthenticated_route(method, uri.path()) {
+        return Ok(());
+    }
+    let auth_hdr = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let q_tok = extract_query_token(uri.query());
+    sec.verify_bearer(auth_hdr, q_tok.as_deref())
 }
 
 pub fn is_read_only_surface_route(method: &Method, path: &str) -> bool {
@@ -463,36 +504,29 @@ async fn standalone_security_middleware(
         .headers()
         .get(header::HeaderName::from_static("sec-fetch-site"))
         .and_then(|v| v.to_str().ok());
-    if sec_fetch_site == Some("cross-site") {
-        let is_surface_iframe_nav = *request.method() == Method::GET
-            && host_hdr.is_some_and(is_surface_subdomain_host)
-            && is_read_only_surface_route(request.method(), request.uri().path())
-            && request
-                .headers()
-                .get(header::HeaderName::from_static("sec-fetch-dest"))
-                .and_then(|v| v.to_str().ok())
-                == Some("iframe")
-            && request
-                .headers()
-                .get(header::HeaderName::from_static("sec-fetch-mode"))
-                .and_then(|v| v.to_str().ok())
-                == Some("navigate");
-        if !is_surface_iframe_nav {
-            return err_json(
-                StatusCode::FORBIDDEN,
-                "This server refuses cross-site requests.",
-            );
-        }
+    if sec_fetch_site == Some("cross-site")
+        && !is_allowed_cross_site_surface_iframe(
+            request.method(),
+            request.uri().path(),
+            host_hdr,
+            request.headers(),
+            |r| {
+                is_loopback_origin(r)
+                    || sec.allowed_origins.iter().any(|a| r.starts_with(a.as_str()))
+                    || extra_origins
+                        .iter()
+                        .any(|a| a == "*" || r.starts_with(a.as_str()))
+            },
+        )
+    {
+        return err_json(
+            StatusCode::FORBIDDEN,
+            "This server refuses cross-site requests.",
+        );
     }
-    if !is_public_unauthenticated_route(request.method(), request.uri().path()) {
-        let auth_hdr = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok());
-        let q_tok = extract_query_token(request.uri().query());
-        if let Err(err) = sec.verify_bearer(auth_hdr, q_tok.as_deref()) {
-            return err_json(StatusCode::UNAUTHORIZED, err);
-        }
+    if let Err(err) = enforce_request_bearer(&sec, request.method(), request.uri(), request.headers())
+    {
+        return err_json(StatusCode::UNAUTHORIZED, err);
     }
     next.run(request).await
 }
@@ -607,24 +641,9 @@ async fn cors_middleware(
 }
 
 pub fn is_loopback_origin(origin: &str) -> bool {
-    let trimmed = origin.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
-    }
-    let Some((scheme, rest)) = trimmed.split_once("://") else {
+    let Ok(host) = crate::config::parse_origin_host(origin) else {
         return false;
     };
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "tauri") {
-        return false;
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
-        return false;
-    }
-    let host = extract_host_name(authority);
-    if host.is_empty() {
-        return false;
-    }
     host == "localhost"
         || host == "127.0.0.1"
         || host == "::1"

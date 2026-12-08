@@ -131,6 +131,73 @@ fn push_unique(roots: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
+/// Parse and validate an HTTP `Host` / URL authority (`name[:port]`, `[ipv6][:port]`, or bare
+/// IPv6), rejecting empty values, `@` userinfo, whitespace/control chars, path delimiters,
+/// unclosed IPv6 brackets, and invalid `u16` ports. Returns the normalized lowercase host name
+/// without surrounding brackets or trailing dot.
+pub fn parse_authority_host(raw: &str) -> Result<String, String> {
+    let host = raw.trim();
+    if host.is_empty()
+        || host.contains('@')
+        || host.contains('/')
+        || host.contains('\\')
+        || host.contains('?')
+        || host.contains('#')
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("malformed authority \"{host}\""));
+    }
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        let Some((v6, after)) = rest.split_once(']') else {
+            return Err(format!("unclosed IPv6 bracket in \"{host}\""));
+        };
+        if v6.is_empty() {
+            return Err(format!("empty IPv6 host in \"{host}\""));
+        }
+        if !after.is_empty() {
+            let Some(port) = after.strip_prefix(':') else {
+                return Err(format!("unexpected trailing bytes in \"{host}\""));
+            };
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return Err(format!("invalid port \"{port}\" in \"{host}\""));
+            }
+        }
+        v6
+    } else if host.matches(':').count() > 1 {
+        // A bare IPv6 address.
+        host
+    } else if let Some((h, port)) = host.split_once(':') {
+        if h.is_empty() || port.is_empty() || port.parse::<u16>().is_err() {
+            return Err(format!("invalid host:port \"{host}\""));
+        }
+        h
+    } else {
+        host
+    };
+    let normalized = name.trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Err(format!("empty host in \"{host}\""));
+    }
+    Ok(normalized)
+}
+
+/// Parse and validate an HTTP/HTTPS/Tauri `Origin` (`scheme://authority[/...]`) and return its
+/// normalized lowercase host name. Rejects `null`, empty authorities, `@` userinfo, and invalid ports.
+pub fn parse_origin_host(origin: &str) -> Result<String, String> {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("malformed origin \"{trimmed}\""));
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(format!("missing scheme in origin \"{trimmed}\""));
+    };
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "tauri") {
+        return Err(format!("disallowed scheme \"{scheme}\" in origin \"{trimmed}\""));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    parse_authority_host(authority)
+}
+
 impl ServerConfig {
     /// A loopback server on `port` (0: any free one) over `roots`, watching every `poll`.
     pub fn local(port: u16, roots: impl IntoIterator<Item = PathBuf>) -> ServerConfig {
@@ -264,66 +331,13 @@ impl ServerConfig {
 
     /// Whether a `Host` header (`name[:port]`, `[v6]:port`) names this machine or an allowed host.
     pub fn admits_host(&self, host: &str) -> bool {
-        let host = host.trim();
-        if host.is_empty()
-            || host.contains('@')
-            || host.contains('/')
-            || host.contains('\\')
-            || host.contains('?')
-            || host.contains('#')
-            || host.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return false;
-        }
-        let name = if let Some(rest) = host.strip_prefix('[') {
-            let Some((v6, after)) = rest.split_once(']') else {
-                return false;
-            };
-            if v6.is_empty() {
-                return false;
-            }
-            if !after.is_empty() {
-                let Some(port) = after.strip_prefix(':') else {
-                    return false;
-                };
-                if port.is_empty() || port.parse::<u16>().is_err() {
-                    return false;
-                }
-            }
-            v6
-        } else if host.matches(':').count() > 1 {
-            // A bare IPv6 address.
-            host
-        } else if let Some((h, port)) = host.split_once(':') {
-            if h.is_empty() || port.is_empty() || port.parse::<u16>().is_err() {
-                return false;
-            }
-            h
-        } else {
-            host
-        };
-        if name.is_empty() {
-            return false;
-        }
-        self.admits_name(name)
+        parse_authority_host(host).is_ok_and(|name| self.admits_name(&name))
     }
 
     /// Whether an `Origin` header (`scheme://host[:port]`) is this machine or an allowed host.
     /// `null` (a sandboxed or file page) never is.
     pub fn admits_origin(&self, origin: &str) -> bool {
-        let trimmed = origin.trim();
-        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return false;
-        }
-        let Some((scheme, rest)) = trimmed.split_once("://") else { return false };
-        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "tauri") {
-            return false;
-        }
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        if authority.is_empty() {
-            return false;
-        }
-        self.admits_host(authority)
+        parse_origin_host(origin).is_ok_and(|name| self.admits_name(&name))
     }
 
     fn admits_name(&self, name: &str) -> bool {

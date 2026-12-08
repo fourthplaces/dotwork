@@ -372,7 +372,7 @@ mod tests {
         assert!(harness.contains("case \"DotworkPreviewRoot\":"));
         assert!(harness.contains("case \"PulseCard\":"));
         assert!(harness.contains("DotworkStreamHost"));
-        assert!(harness.contains("kVTProfileLevel_H264_Baseline_AutoLevel"));
+        assert!(surface_stream::SWIFT_STREAM_CORE.contains("kVTProfileLevel_H264_Baseline_AutoLevel"));
         assert!(harness.contains("NSApp.postEvent"));
         assert!(harness.contains("restoreState"));
     }
