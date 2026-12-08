@@ -32,6 +32,10 @@ export type RoomEngineDeps = {
     txId: string;
     txGroupId?: string | null;
   }) => Promise<void>;
+  onRoomTyping?: (req: {
+    threadId: string;
+    typing: boolean;
+  }) => Promise<void>;
 };
 
 export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDeps> = (
@@ -133,6 +137,17 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
           .catch((err) => {
             if (typeof console !== 'undefined' && console.warn) {
               console.warn('[roomEngine] revertTx failed', err);
+            }
+          });
+        return;
+      }
+
+      if (event.type === 'ui/typingChanged' && deps.onRoomTyping) {
+        void deps
+          .onRoomTyping({ threadId: event.threadId, typing: event.typing })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] typing failed', err);
             }
           });
         return;

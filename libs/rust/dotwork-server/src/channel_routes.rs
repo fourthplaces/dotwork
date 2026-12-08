@@ -345,10 +345,20 @@ async fn drive_workspace_channel(
                                 let frame_val = val.get("frame").cloned().unwrap_or(val.clone());
                                 match serde_json::from_value::<VolatilePresenceFrame>(frame_val) {
                                     Ok(frame) => {
-                                        if let Err(err) = store.publish_volatile_presence(&workspace_id, &session_id, frame) {
-                                            let _ = socket.send(Message::Text(
-                                                json!({ "type": "error", "error": err }).to_string().into()
-                                            )).await;
+                                        match store.publish_volatile_presence(&workspace_id, &session_id, frame) {
+                                            Ok(stored) => {
+                                                if let Some(exp) = stored.activity.expires_at_ms {
+                                                    let now = crate::observe::now_epoch_ms();
+                                                    if exp > now {
+                                                        schedule_volatile_expiry(store.clone(), workspace_id.clone(), exp - now);
+                                                    }
+                                                }
+                                            }
+                                            Err(err) => {
+                                                let _ = socket.send(Message::Text(
+                                                    json!({ "type": "error", "error": err }).to_string().into()
+                                                )).await;
+                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -397,8 +407,20 @@ async fn drive_workspace_channel(
     }
 }
 
+fn schedule_volatile_expiry(store: Arc<SessionStore>, workspace_id: String, ttl_ms: u64) {
+    if ttl_ms == 0 {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(ttl_ms.saturating_add(30))).await;
+            let _ = store.prune_expired_volatile_signals(&workspace_id, None);
+        });
+    }
+}
+
 fn handle_channel_command(
-    store: &SessionStore,
+    store: &Arc<SessionStore>,
     workspace_id: &str,
     session_id: &str,
     command: &str,
@@ -697,6 +719,65 @@ fn handle_channel_command(
                 .map_err(map_err)?;
             Ok(json!({ "stolen": stolen }))
         }
+        "presence.typing" => {
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .unwrap_or("main");
+            let ttl_ms = params.get("ttlMs").and_then(Value::as_u64);
+            let (frame, effective_ttl) = store
+                .set_channel_typing(workspace_id, session_id, thread_id, ttl_ms)
+                .map_err(map_err)?;
+            if effective_ttl > 0 {
+                schedule_volatile_expiry(store.clone(), workspace_id.to_string(), effective_ttl);
+            }
+            Ok(json!({ "frame": frame, "ttlMs": effective_ttl }))
+        }
+        "presence.cursorChat" => {
+            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            let ttl_ms = params.get("ttlMs").and_then(Value::as_u64);
+            let (frame, effective_ttl) = store
+                .set_channel_cursor_chat(workspace_id, session_id, text, ttl_ms)
+                .map_err(map_err)?;
+            if effective_ttl > 0 {
+                schedule_volatile_expiry(store.clone(), workspace_id.to_string(), effective_ttl);
+            }
+            Ok(json!({ "frame": frame, "ttlMs": effective_ttl }))
+        }
+        "presence.spotlight" => {
+            let x = params
+                .get("x")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing numeric x.".to_string()))?;
+            let y = params
+                .get("y")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing numeric y.".to_string()))?;
+            let document = params
+                .get("document")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let label = params
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let ttl_ms = params.get("ttlMs").and_then(Value::as_u64);
+            let (frame, effective_ttl) = store
+                .set_channel_spotlight(workspace_id, session_id, x, y, document, label, ttl_ms)
+                .map_err(map_err)?;
+            schedule_volatile_expiry(store.clone(), workspace_id.to_string(), effective_ttl);
+            Ok(json!({ "frame": frame, "ttlMs": effective_ttl }))
+        }
+        "presence.follow" => {
+            let target = params
+                .get("targetSessionId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let frame = store
+                .set_channel_following(workspace_id, session_id, target)
+                .map_err(map_err)?;
+            Ok(json!({ "frame": frame }))
+        }
         other => Err((
             StatusCode::BAD_REQUEST,
             format!("Unknown WorkspaceChannel command \"{other}\"."),
@@ -881,6 +962,10 @@ pub fn channel_protocol_schema_summary() -> Value {
     commands.insert("thread.requestCancel", "Cooperative cancel signal on an active thread");
     commands.insert("lease.acquire", "Acquire session-bound FieldLease (enforces breadth cap)");
     commands.insert("lease.steal", "Owner override/steal of stuck FieldLease");
+    commands.insert("presence.typing", "Set/refresh server-TTL typing indicator on any threadId (main, stage pin, or messaging thread)");
+    commands.insert("presence.cursorChat", "Set/clear ephemeral Figma-style cursor chat pill with server-side TTL");
+    commands.insert("presence.spotlight", "Drop an ephemeral canvas spotlight/ping ripple at (x, y) with server-side TTL");
+    commands.insert("presence.follow", "Set/clear live follow target sessionId for follower counts");
     json!({
         "protocolVersion": crate::channel::CHANNEL_PROTOCOL_VERSION,
         "suspendGraceMs": DEFAULT_SUSPEND_GRACE_MS,

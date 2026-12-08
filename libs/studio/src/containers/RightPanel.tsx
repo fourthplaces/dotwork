@@ -757,6 +757,9 @@ export function RightPanel(props: {
                   attachments: [],
                 })
               }
+              onTypingChange={(typing) =>
+                send({ type: 'ui/typingChanged', threadId: pin.id, typing })
+              }
               onToggleResolve={() =>
                 send({
                   type: 'ui/pinResolved',
@@ -776,6 +779,10 @@ export function RightPanel(props: {
         })()
       : undefined;
 
+  const activeThreadTypingLabels = collaborators
+    .filter((c) => c.typingThreadId === (pinId ?? 'main'))
+    .map((c) => `${c.name} is typing…`);
+
   return (
     <RightDesignerPanel
       open={open}
@@ -787,6 +794,10 @@ export function RightPanel(props: {
       canStepBack={scope.kind !== 'project'}
       messages={syncedNotes}
       pinnedThreadView={pinnedThreadView}
+      typingLabels={activeThreadTypingLabels}
+      onComposerTyping={(typing) =>
+        send({ type: 'ui/typingChanged', threadId: pinId ?? 'main', typing })
+      }
       pendingAttachments={attachments}
       projectSources={sessionSources}
       liveOptions={liveOptions}

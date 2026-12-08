@@ -103,6 +103,14 @@ export type ToolsLayerProps = {
     kind: 'human' | 'agent' | 'tool';
     point: Point;
     accentColor?: SelectableAccentColor;
+    cursorChat?: string | null;
+  }>;
+  peerSpotlights?: Array<{
+    id: string;
+    name: string;
+    point: Point;
+    label?: string | null;
+    accentColor?: SelectableAccentColor;
   }>;
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
@@ -151,6 +159,7 @@ export type ToolsLayerProps = {
   onPinClose?: () => void;
   onPinCancelActive?: (pinId: string) => void;
   onPinRevertTx?: (txId: string, txGroupId?: string | null) => void;
+  onPinTypingChange?: (pinId: string, typing: boolean) => void;
   onDraftPinSubmit: (text: string, isRule: boolean) => void;
   onDraftPinDismiss: () => void;
   /** Active canvas tool id contributed by the current scope's engine (`'select'` = pointer selection). */
@@ -844,17 +853,81 @@ export function ToolsLayer(props: ToolsLayerProps) {
             <span
               style={{
                 marginTop: 10,
-                padding: '1px 6px',
-                borderRadius: 999,
-                background: chipBg,
-                color: chipInk,
-                fontSize: 10,
-                fontWeight: 600,
-                whiteSpace: 'nowrap',
-                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.35)',
+                display: 'inline-flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                gap: 4,
               }}
             >
-              {cursor.kind === 'agent' ? `🤖 ${cursor.name}` : cursor.name}
+              <span
+                style={{
+                  padding: '1px 6px',
+                  borderRadius: 999,
+                  background: chipBg,
+                  color: chipInk,
+                  fontSize: 10,
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                  boxShadow: '0 2px 8px rgba(0, 0, 0, 0.35)',
+                }}
+              >
+                {cursor.kind === 'agent' ? `🤖 ${cursor.name}` : cursor.name}
+              </span>
+              {cursor.cursorChat ? (
+                <span
+                  className="dw-cursor-chat-bubble"
+                  data-testid={`peer-cursor-chat-${cursor.id}`}
+                  style={{
+                    padding: '4px 9px',
+                    borderRadius: '4px 12px 12px 12px',
+                    background: chipBg,
+                    color: chipInk,
+                    fontSize: 11,
+                    fontWeight: 500,
+                    maxWidth: 220,
+                    lineHeight: 1.3,
+                    boxShadow: '0 6px 18px rgba(0, 0, 0, 0.42)',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {cursor.cursorChat}
+                </span>
+              ) : null}
+            </span>
+          </div>
+        );
+      })}
+
+      {(props.peerSpotlights ?? []).map((spot) => {
+        const sx = spot.point.x * props.transform.z + props.transform.x;
+        const sy = spot.point.y * props.transform.z + props.transform.y;
+        const ringColor = spot.accentColor?.stroke ?? '#6ee7b7';
+        const chipBg = spot.accentColor?.chipBg ?? ringColor;
+        const chipInk = spot.accentColor?.chipInk ?? '#0a0b0e';
+        return (
+          <div
+            key={`spotlight-${spot.id}`}
+            className="dw-canvas-spotlight"
+            data-testid={`peer-spotlight-${spot.id}`}
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              transform: `translate3d(${Math.round(sx)}px, ${Math.round(sy)}px, 0)`,
+              pointerEvents: 'none',
+              zIndex: 17,
+            }}
+          >
+            <span className="dw-spotlight-ring" style={{ borderColor: ringColor }} />
+            <span className="dw-spotlight-ring dw-spotlight-ring--delay" style={{ borderColor: ringColor }} />
+            <span
+              className="dw-spotlight-chip"
+              style={{
+                background: chipBg,
+                color: chipInk,
+              }}
+            >
+              {spot.label ? `${spot.name}: ${spot.label}` : spot.name}
             </span>
           </div>
         );
@@ -1041,6 +1114,11 @@ export function ToolsLayer(props: ToolsLayerProps) {
                     workingLabel={pin.activityLabel}
                     resolved={pin.resolved}
                     onReply={(text) => props.onPinReply?.(pin.id, text)}
+                    onTypingChange={
+                      props.onPinTypingChange
+                        ? (typing) => props.onPinTypingChange?.(pin.id, typing)
+                        : undefined
+                    }
                     onToggleResolve={
                       props.onPinToggleResolve
                         ? () => props.onPinToggleResolve?.(pin.id, !pin.resolved)

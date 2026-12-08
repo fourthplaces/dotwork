@@ -1739,3 +1739,229 @@ async fn l13_live_disk_watcher_p_filesystem_self_echo_hmr_and_room_wait_cancel()
         "channel participant must project into unified awareness"
     );
 }
+
+#[tokio::test]
+async fn l14_ephemeral_typing_ttl_clear_on_post_cursor_chat_spotlight_and_follow() {
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    let host = spawn_test_server(store.clone()).await;
+
+    let grant_a = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:alice"), None)
+        .unwrap();
+    let grant_b = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:bob"), None)
+        .unwrap();
+
+    // Connect Alice and Bob over live Two-Lane WS.
+    let (mut ws_a, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?grant={}",
+        grant_a.token
+    ))
+    .await
+    .unwrap();
+    ws_a.send(WsMsg::Text(
+        json!({ "type": "hello", "protocolVersion": 1, "profile": { "name": "Alice" } })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let w_a: Value =
+        serde_json::from_str(&ws_a.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    let sess_a = w_a["welcome"]["sessionId"].as_str().unwrap().to_string();
+
+    let (mut ws_b, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?grant={}",
+        grant_b.token
+    ))
+    .await
+    .unwrap();
+    ws_b.send(WsMsg::Text(
+        json!({ "type": "hello", "protocolVersion": 1, "profile": { "name": "Bob" } })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let w_b: Value =
+        serde_json::from_str(&ws_b.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    let sess_b = w_b["welcome"]["sessionId"].as_str().unwrap().to_string();
+
+    // 1. Alice signals typing on a custom messaging thread `"dm-alice-bob"` with a short 450ms server TTL.
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "t1",
+            "command": "presence.typing",
+            "params": { "threadId": "dm-alice-bob", "ttlMs": 450 }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let reply_t1 = loop {
+        let txt = ws_a.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "t1" {
+            break v;
+        }
+    };
+    assert_eq!(reply_t1["ok"], true);
+    assert_eq!(reply_t1["result"]["frame"]["typing"]["threadId"], "dm-alice-bob");
+
+    // 2. High-frequency cursor update preserves active typing signal!
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "volatile",
+            "frame": { "epoch": 1, "baseRev": 1, "cursor": { "x": 100.0, "y": 200.0, "visible": true } }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let roster_mid = store.list_channel_roster(&ws_id).unwrap();
+    let alice_mid = roster_mid.iter().find(|s| s.session_id == sess_a).unwrap();
+    assert_eq!(
+        alice_mid.presence.as_ref().and_then(|p| p.typing.as_ref()).map(|t| t.thread_id.as_str()),
+        Some("dm-alice-bob"),
+        "cursor frames must preserve active server-TTL typing signal"
+    );
+
+    // 3. After ~560ms without refresh, the Rust backend timer automatically clears typing!
+    tokio::time::sleep(Duration::from_millis(560)).await;
+    let roster_after_ttl = store.list_channel_roster(&ws_id).unwrap();
+    let alice_after_ttl = roster_after_ttl.iter().find(|s| s.session_id == sess_a).unwrap();
+    assert!(
+        alice_after_ttl.presence.as_ref().and_then(|p| p.typing.as_ref()).is_none(),
+        "typing signal must auto-expire server-side without client needing to send stop"
+    );
+
+    // 4. Typing on `"main"` clears ATOMICALLY the instant Alice posts a message to `"main"`!
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "t2",
+            "command": "presence.typing",
+            "params": { "threadId": "main", "ttlMs": 5000 }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    loop {
+        let txt = ws_a.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "t2" {
+            break;
+        }
+    }
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "post1",
+            "command": "thread.postEntry",
+            "params": { "threadId": "main", "kind": "message", "text": "Here is my update!" }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    loop {
+        let txt = ws_a.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "post1" {
+            break;
+        }
+    }
+    let roster_after_post = store.list_channel_roster(&ws_id).unwrap();
+    let alice_after_post = roster_after_post.iter().find(|s| s.session_id == sess_a).unwrap();
+    assert!(
+        alice_after_post.presence.as_ref().and_then(|p| p.typing.as_ref()).is_none(),
+        "posting a message to a thread must clear typing immediately"
+    );
+
+    // 5. Cursor Chat, Canvas Spotlight (both auto-expiring server-side), and Follow!
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "cc1",
+            "command": "presence.cursorChat",
+            "params": { "text": "Try 16px here?", "ttlMs": 550 }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "sp1",
+            "command": "presence.spotlight",
+            "params": { "x": 320.0, "y": 140.0, "document": "header.pc", "label": "Check contrast", "ttlMs": 550 }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    ws_b.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "f1",
+            "command": "presence.follow",
+            "params": { "targetSessionId": sess_a }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    // Drain replies
+    let mut got = 0;
+    while got < 2 {
+        let txt = ws_a.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && (v["id"] == "cc1" || v["id"] == "sp1") {
+            assert_eq!(v["ok"], true);
+            got += 1;
+        }
+    }
+    loop {
+        let txt = ws_b.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "f1" {
+            assert_eq!(v["ok"], true);
+            break;
+        }
+    }
+
+    let r_active = store.list_channel_roster(&ws_id).unwrap();
+    let a_active = r_active.iter().find(|s| s.session_id == sess_a).unwrap();
+    let b_active = r_active.iter().find(|s| s.session_id == sess_b).unwrap();
+    assert_eq!(
+        a_active.presence.as_ref().and_then(|p| p.cursor_chat.as_ref()).map(|c| c.text.as_str()),
+        Some("Try 16px here?")
+    );
+    assert_eq!(
+        a_active.presence.as_ref().and_then(|p| p.spotlight.as_ref()).and_then(|s| s.label.as_deref()),
+        Some("Check contrast")
+    );
+    assert_eq!(
+        b_active.presence.as_ref().and_then(|p| p.following_session_id.as_deref()),
+        Some(sess_a.as_str())
+    );
+
+    // Wait for server-side TTL auto-expiry of both cursorChat and spotlight!
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    let r_exp = store.list_channel_roster(&ws_id).unwrap();
+    let a_exp = r_exp.iter().find(|s| s.session_id == sess_a).unwrap();
+    assert!(a_exp.presence.as_ref().and_then(|p| p.cursor_chat.as_ref()).is_none());
+    assert!(a_exp.presence.as_ref().and_then(|p| p.spotlight.as_ref()).is_none());
+}

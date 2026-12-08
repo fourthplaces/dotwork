@@ -282,6 +282,46 @@ export class WorkspaceChannelClient {
     return this.sendCommand('thread.requestCancel', { threadId });
   }
 
+  /**
+   * Signal live typing on any `threadId` (`"main"`, stage comment pin, or DM/topic thread).
+   * The Rust backend owns the expiry timer (default 3.5s) and clears automatically on expiry
+   * or immediately when a message is posted to `threadId`. Pass `ttlMs: 0` to clear immediately.
+   */
+  typing(threadId = 'main', ttlMs?: number): Promise<unknown> {
+    return this.sendCommand('presence.typing', {
+      threadId,
+      ...(ttlMs !== undefined ? { ttlMs } : {}),
+    });
+  }
+
+  /** Set or clear an ephemeral Figma-style `/` cursor chat pill (server-managed TTL, default 6s). */
+  cursorChat(text: string, ttlMs?: number): Promise<unknown> {
+    return this.sendCommand('presence.cursorChat', {
+      text,
+      ...(ttlMs !== undefined ? { ttlMs } : {}),
+    });
+  }
+
+  /** Drop an ephemeral canvas spotlight/ping ripple at `(x, y)` (server-managed TTL, default 4s). */
+  spotlight(
+    x: number,
+    y: number,
+    options?: { document?: string; label?: string; ttlMs?: number },
+  ): Promise<unknown> {
+    return this.sendCommand('presence.spotlight', {
+      x,
+      y,
+      ...(options?.document ? { document: options.document } : {}),
+      ...(options?.label ? { label: options.label } : {}),
+      ...(options?.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+    });
+  }
+
+  /** Set or clear who this session is currently following (enables live follower awareness). */
+  follow(targetSessionId: string | null): Promise<unknown> {
+    return this.sendCommand('presence.follow', { targetSessionId });
+  }
+
   dispose(): void {
     this.closed = true;
     if (this.reconnectTimer !== null) {
@@ -349,7 +389,12 @@ export function projectChannelSessionToPresence(
     kind,
     name,
     focus: pres ? projectVolatileFrameToFocus(pres) : null,
-    activity: pres ? projectVolatileFrameToActivity(pres) : null,
+    activity: pres ? projectVolatileFrameToActivity(pres, name) : null,
+    typingThreadId: pres ? extractTypingThreadId(pres) : null,
+    cursorChat: pres ? extractCursorChat(pres) : null,
+    spotlight: pres ? extractSpotlight(pres) : null,
+    followingSessionId:
+      typeof pres?.followingSessionId === 'string' ? pres.followingSessionId : null,
     updatedAtMs:
       typeof pres?.updatedAtMs === 'number'
         ? pres.updatedAtMs
@@ -366,8 +411,47 @@ export function applyVolatileFrameToPresence(
   return {
     ...prev,
     focus: projectVolatileFrameToFocus(frame),
-    activity: projectVolatileFrameToActivity(frame),
+    activity: projectVolatileFrameToActivity(frame, prev.name),
+    typingThreadId: extractTypingThreadId(frame),
+    cursorChat: extractCursorChat(frame),
+    spotlight: extractSpotlight(frame),
+    followingSessionId:
+      typeof frame.followingSessionId === 'string' ? frame.followingSessionId : null,
     updatedAtMs: typeof frame.updatedAtMs === 'number' ? frame.updatedAtMs : prev.updatedAtMs,
+  };
+}
+
+function extractTypingThreadId(frame: Record<string, unknown>): string | null {
+  const typing =
+    frame.typing && typeof frame.typing === 'object'
+      ? (frame.typing as Record<string, unknown>)
+      : null;
+  return typeof typing?.threadId === 'string' && typing.threadId.trim()
+    ? typing.threadId.trim()
+    : null;
+}
+
+function extractCursorChat(frame: Record<string, unknown>): string | null {
+  const chat =
+    frame.cursorChat && typeof frame.cursorChat === 'object'
+      ? (frame.cursorChat as Record<string, unknown>)
+      : null;
+  return typeof chat?.text === 'string' && chat.text.trim() ? chat.text.trim() : null;
+}
+
+function extractSpotlight(
+  frame: Record<string, unknown>,
+): ParticipantPresence['spotlight'] {
+  const spot =
+    frame.spotlight && typeof frame.spotlight === 'object'
+      ? (frame.spotlight as Record<string, unknown>)
+      : null;
+  if (!spot || typeof spot.x !== 'number' || typeof spot.y !== 'number') return null;
+  return {
+    x: spot.x,
+    y: spot.y,
+    document: typeof spot.document === 'string' ? spot.document : null,
+    label: typeof spot.label === 'string' ? spot.label : null,
   };
 }
 
@@ -406,7 +490,16 @@ function projectVolatileFrameToFocus(
 
 function projectVolatileFrameToActivity(
   frame: Record<string, unknown>,
+  name?: string,
 ): ParticipantPresence['activity'] {
+  const typingTid = extractTypingThreadId(frame);
+  if (typingTid) {
+    return {
+      status: 'thinking',
+      label: name ? `${name} is typing…` : 'Typing…',
+      targetScope: typingTid,
+    };
+  }
   const act =
     frame.activity && typeof frame.activity === 'object'
       ? (frame.activity as Record<string, unknown>)

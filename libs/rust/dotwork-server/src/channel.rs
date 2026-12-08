@@ -36,6 +36,13 @@ pub const MAX_RATE_BUCKETS: usize = 4096;
 pub const MAX_DURABLE_REPLAY_EVENTS: usize = 512;
 pub const MAX_CHANNEL_GRANTS: usize = 2048;
 pub const DEFAULT_GRANT_TTL_MS: u64 = 3_600_000;
+pub const DEFAULT_TYPING_TTL_MS: u64 = 3_500;
+pub const MAX_TYPING_TTL_MS: u64 = 15_000;
+pub const DEFAULT_CURSOR_CHAT_TTL_MS: u64 = 6_000;
+pub const MAX_CURSOR_CHAT_TTL_MS: u64 = 20_000;
+pub const DEFAULT_SPOTLIGHT_TTL_MS: u64 = 4_000;
+pub const MAX_SPOTLIGHT_TTL_MS: u64 = 15_000;
+pub const DEFAULT_ACTIVITY_TTL_MS: u64 = 30_000;
 
 static NEXT_CHANNEL_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -201,6 +208,10 @@ pub struct SessionActivity {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<ActivityScope>,
+    /// Optional server-enforced expiry timestamp (ms). Non-idle activity auto-decays to `Idle`
+    /// after this deadline even if the client disconnects or never clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
 }
 
 impl Default for SessionActivity {
@@ -209,8 +220,38 @@ impl Default for SessionActivity {
             status: ActivityStatus::Idle,
             label: None,
             scope: None,
+            expires_at_ms: None,
         }
     }
+}
+
+/// Ephemeral server-TTL typing indicator scoped to any `threadId` (`"main"`, `"pin-..."`, or DM/topic thread).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypingSignal {
+    pub thread_id: String,
+    pub expires_at_ms: u64,
+}
+
+/// Ephemeral Figma-style `/` cursor chat pill attached to a live cursor (auto-expires server-side).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorChatBubble {
+    pub text: String,
+    pub expires_at_ms: u64,
+}
+
+/// Ephemeral canvas spotlight/ping ripple at `(x, y)` on `document` (auto-expires server-side).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasSpotlight {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub expires_at_ms: u64,
 }
 
 /// Volatile latest-wins presence frame tagged with `(epoch, baseRev)` for Durable↔Volatile causality.
@@ -233,6 +274,18 @@ pub struct VolatilePresenceFrame {
     pub activity: SessionActivity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_tx_id: Option<String>,
+    /// Server-managed TTL typing indicator (any `threadId`: `"main"`, stage pin, or messaging thread).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing: Option<TypingSignal>,
+    /// Server-managed TTL ephemeral cursor chat bubble (`/`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_chat: Option<CursorChatBubble>,
+    /// Server-managed TTL canvas spotlight ping at `(x, y)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spotlight: Option<CanvasSpotlight>,
+    /// Session ID this participant is currently following (enables live follower awareness).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following_session_id: Option<String>,
     #[serde(default)]
     pub updated_at_ms: u64,
 }
@@ -1058,12 +1111,269 @@ impl SessionRoster {
             .sessions
             .get_mut(session_id)
             .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+        // Preserve active server-TTL ephemeral signals when high-frequency cursor frames omit them.
+        if let Some(ref prev) = entry.session.presence {
+            if frame.typing.is_none() {
+                if let Some(ref t) = prev.typing {
+                    if t.expires_at_ms > now_ms {
+                        frame.typing = Some(t.clone());
+                    }
+                }
+            }
+            if frame.cursor_chat.is_none() {
+                if let Some(ref c) = prev.cursor_chat {
+                    if c.expires_at_ms > now_ms {
+                        frame.cursor_chat = Some(c.clone());
+                    }
+                }
+            }
+            if frame.spotlight.is_none() {
+                if let Some(ref s) = prev.spotlight {
+                    if s.expires_at_ms > now_ms {
+                        frame.spotlight = Some(s.clone());
+                    }
+                }
+            }
+            if frame.following_session_id.is_none() {
+                frame.following_session_id = prev.following_session_id.clone();
+            }
+        }
+        // Assign default server-side heartbeat TTL to active non-idle activity if caller didn't set one.
+        if !matches!(
+            frame.activity.status,
+            ActivityStatus::Idle | ActivityStatus::Viewing
+        ) && frame.activity.expires_at_ms.is_none()
+        {
+            frame.activity.expires_at_ms = Some(now_ms.saturating_add(DEFAULT_ACTIVITY_TTL_MS));
+        }
         frame.epoch = current_epoch;
         frame.session_id = Some(session_id.to_string());
         frame.updated_at_ms = now_ms;
         entry.session.last_seen_ms = now_ms;
         entry.session.presence = Some(frame.clone());
         Ok(frame)
+    }
+
+    /// Set or refresh a server-TTL typing indicator scoped to any `thread_id`
+    /// (`"main"`, stage comment pin `"pin-..."`, or any messaging thread).
+    /// Passing `ttl_ms == 0` clears typing immediately.
+    pub fn set_typing(
+        &mut self,
+        session_id: &str,
+        thread_id: &str,
+        ttl_ms: Option<u64>,
+        epoch: u64,
+        rev: u64,
+        now_ms: u64,
+    ) -> Result<(VolatilePresenceFrame, u64), String> {
+        let entry = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+        let mut frame = entry.session.presence.clone().unwrap_or_default();
+        frame.epoch = epoch;
+        frame.base_rev = rev;
+        frame.session_id = Some(session_id.to_string());
+        frame.updated_at_ms = now_ms;
+        let tid = thread_id.trim();
+        let effective_ttl = match ttl_ms {
+            Some(0) => 0,
+            Some(ms) => ms.clamp(400, MAX_TYPING_TTL_MS),
+            None => DEFAULT_TYPING_TTL_MS,
+        };
+        if tid.is_empty() || effective_ttl == 0 {
+            frame.typing = None;
+        } else {
+            frame.typing = Some(TypingSignal {
+                thread_id: tid.to_string(),
+                expires_at_ms: now_ms.saturating_add(effective_ttl),
+            });
+        }
+        entry.session.last_seen_ms = now_ms;
+        entry.session.presence = Some(frame.clone());
+        Ok((frame, effective_ttl))
+    }
+
+    /// Immediately clear typing for `session_id` if currently typing in `thread_id`
+    /// (called atomically when a participant posts a message to that thread).
+    pub fn clear_typing_for_thread(
+        &mut self,
+        session_id: &str,
+        thread_id: &str,
+        now_ms: u64,
+    ) -> Option<VolatilePresenceFrame> {
+        let entry = self.sessions.get_mut(session_id)?;
+        let pres = entry.session.presence.as_mut()?;
+        let matches = pres
+            .typing
+            .as_ref()
+            .is_some_and(|t| t.thread_id == thread_id);
+        if !matches {
+            return None;
+        }
+        pres.typing = None;
+        pres.updated_at_ms = now_ms;
+        Some(pres.clone())
+    }
+
+    /// Set or clear an ephemeral Figma-style `/` cursor chat bubble with server-side TTL.
+    pub fn set_cursor_chat(
+        &mut self,
+        session_id: &str,
+        text: &str,
+        ttl_ms: Option<u64>,
+        epoch: u64,
+        rev: u64,
+        now_ms: u64,
+    ) -> Result<(VolatilePresenceFrame, u64), String> {
+        let entry = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+        let mut frame = entry.session.presence.clone().unwrap_or_default();
+        frame.epoch = epoch;
+        frame.base_rev = rev;
+        frame.session_id = Some(session_id.to_string());
+        frame.updated_at_ms = now_ms;
+        let clean: String = sanitize_display_name(text, "")
+            .chars()
+            .take(140)
+            .collect();
+        let effective_ttl = match ttl_ms {
+            Some(0) => 0,
+            Some(ms) => ms.clamp(500, MAX_CURSOR_CHAT_TTL_MS),
+            None => DEFAULT_CURSOR_CHAT_TTL_MS,
+        };
+        if clean.is_empty() || effective_ttl == 0 {
+            frame.cursor_chat = None;
+        } else {
+            frame.cursor_chat = Some(CursorChatBubble {
+                text: clean,
+                expires_at_ms: now_ms.saturating_add(effective_ttl),
+            });
+        }
+        entry.session.last_seen_ms = now_ms;
+        entry.session.presence = Some(frame.clone());
+        Ok((frame, effective_ttl))
+    }
+
+    /// Drop an ephemeral canvas spotlight/ping ripple at `(x, y)` with server-side TTL.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_spotlight(
+        &mut self,
+        session_id: &str,
+        x: f64,
+        y: f64,
+        document: Option<String>,
+        label: Option<String>,
+        ttl_ms: Option<u64>,
+        epoch: u64,
+        rev: u64,
+        now_ms: u64,
+    ) -> Result<(VolatilePresenceFrame, u64), String> {
+        let entry = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+        let mut frame = entry.session.presence.clone().unwrap_or_default();
+        frame.epoch = epoch;
+        frame.base_rev = rev;
+        frame.session_id = Some(session_id.to_string());
+        frame.updated_at_ms = now_ms;
+        let effective_ttl = ttl_ms
+            .unwrap_or(DEFAULT_SPOTLIGHT_TTL_MS)
+            .clamp(500, MAX_SPOTLIGHT_TTL_MS);
+        let doc = document.or_else(|| frame.active_document.clone());
+        let clean_label = label
+            .as_deref()
+            .map(|l| sanitize_display_name(l, ""))
+            .filter(|l| !l.is_empty());
+        frame.spotlight = Some(CanvasSpotlight {
+            x,
+            y,
+            document: doc,
+            label: clean_label,
+            expires_at_ms: now_ms.saturating_add(effective_ttl),
+        });
+        entry.session.last_seen_ms = now_ms;
+        entry.session.presence = Some(frame.clone());
+        Ok((frame, effective_ttl))
+    }
+
+    /// Set or clear who `session_id` is currently following (enables live follower badges).
+    pub fn set_following(
+        &mut self,
+        session_id: &str,
+        target_session_id: Option<String>,
+        epoch: u64,
+        rev: u64,
+        now_ms: u64,
+    ) -> Result<VolatilePresenceFrame, String> {
+        let cleaned = target_session_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != session_id);
+        let entry = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+        let mut frame = entry.session.presence.clone().unwrap_or_default();
+        frame.epoch = epoch;
+        frame.base_rev = rev;
+        frame.session_id = Some(session_id.to_string());
+        frame.updated_at_ms = now_ms;
+        frame.following_session_id = cleaned;
+        entry.session.last_seen_ms = now_ms;
+        entry.session.presence = Some(frame.clone());
+        Ok(frame)
+    }
+
+    /// Sweep all connected sessions at `now_ms`, automatically clearing any expired `typing`,
+    /// `cursor_chat`, `spotlight`, or `activity` heartbeat signals, and returning changed frames.
+    pub fn prune_expired_volatile_signals(&mut self, now_ms: u64) -> Vec<VolatilePresenceFrame> {
+        let mut changed = Vec::new();
+        for entry in self.sessions.values_mut() {
+            let Some(ref mut pres) = entry.session.presence else {
+                continue;
+            };
+            let mut dirty = false;
+            if pres
+                .typing
+                .as_ref()
+                .is_some_and(|t| t.expires_at_ms <= now_ms)
+            {
+                pres.typing = None;
+                dirty = true;
+            }
+            if pres
+                .cursor_chat
+                .as_ref()
+                .is_some_and(|c| c.expires_at_ms <= now_ms)
+            {
+                pres.cursor_chat = None;
+                dirty = true;
+            }
+            if pres
+                .spotlight
+                .as_ref()
+                .is_some_and(|s| s.expires_at_ms <= now_ms)
+            {
+                pres.spotlight = None;
+                dirty = true;
+            }
+            if pres
+                .activity
+                .expires_at_ms
+                .is_some_and(|exp| exp <= now_ms)
+            {
+                pres.activity = SessionActivity::default();
+                dirty = true;
+            }
+            if dirty {
+                pres.updated_at_ms = now_ms;
+                changed.push(pres.clone());
+            }
+        }
+        changed
     }
 
     /// Implicit presence derived server-side whenever a session executes a document mutation.
@@ -1110,8 +1420,13 @@ impl SessionRoster {
                 status: ActivityStatus::Working,
                 label: Some(label),
                 scope,
+                expires_at_ms: Some(now_ms.saturating_add(DEFAULT_ACTIVITY_TTL_MS)),
             },
             ghost_tx_id: None,
+            typing: prev.typing,
+            cursor_chat: prev.cursor_chat,
+            spotlight: prev.spotlight,
+            following_session_id: prev.following_session_id,
             updated_at_ms: now_ms,
         };
         entry.session.last_seen_ms = now_ms;
@@ -1173,7 +1488,7 @@ impl SessionRoster {
         self.sessions.values().map(|e| e.session.clone()).collect()
     }
 
-    /// Project live activity scoped to `thread_id` across all connected sessions.
+    /// Project live activity (including active `typing` signals) scoped to `thread_id` across all connected sessions.
     pub fn active_for_thread(&self, thread_id: &str) -> Vec<ThreadParticipantActivity> {
         let mut out = Vec::new();
         for entry in self.sessions.values() {
@@ -1183,6 +1498,22 @@ impl SessionRoster {
             let Some(ref pres) = entry.session.presence else {
                 continue;
             };
+            // Explicit live typing signal scoped to `thread_id` takes priority so UI shows "X is typing…".
+            if let Some(ref typing) = pres.typing {
+                if typing.thread_id == thread_id {
+                    out.push(ThreadParticipantActivity {
+                        session_id: entry.session.session_id.clone(),
+                        principal_id: entry.session.principal.id.clone(),
+                        name: entry.session.name.clone(),
+                        color: entry.session.color.clone(),
+                        avatar_hash: entry.session.avatar_hash.clone(),
+                        status: ActivityStatus::Typing,
+                        label: Some(format!("{} is typing…", entry.session.name)),
+                        updated_at_ms: pres.updated_at_ms,
+                    });
+                    continue;
+                }
+            }
             if pres.activity.status == ActivityStatus::Idle {
                 continue;
             }
@@ -1249,9 +1580,18 @@ impl SessionRoster {
                         .and_then(|vp| serde_json::to_value(vp).ok()),
                     ..StudioFocus::default()
                 };
+                let act = if let Some(ref typing) = pres.typing {
+                    ParticipantActivity {
+                        status: ActivityStatus::Typing,
+                        label: Some(format!("{} is typing…", entry.session.name)),
+                        target_scope: Some(typing.thread_id.clone()),
+                    }
+                } else {
+                    Self::to_legacy_activity(&pres.activity)
+                };
                 (
                     Some(focus),
-                    Some(Self::to_legacy_activity(&pres.activity)),
+                    Some(act),
                     pres.updated_at_ms.max(entry.session.last_seen_ms),
                 )
             } else {

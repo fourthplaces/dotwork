@@ -29,6 +29,11 @@ export type NotesEvent =
       txGroupId?: string | null;
     }
   | {
+      type: 'ui/typingChanged';
+      threadId: string;
+      typing: boolean;
+    }
+  | {
       type: 'ui/messageSubmitted';
       projectId: string;
       text: string;

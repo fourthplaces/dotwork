@@ -378,6 +378,19 @@ export interface ParticipantPresence {
   activity?: ParticipantActivity | null;
   updatedAtMs?: number;
   ttlMs?: number | null;
+  /** Active server-TTL typing threadId (`"main"`, `"pin-..."`, or any messaging thread). */
+  typingThreadId?: string | null;
+  /** Active server-TTL Figma-style cursor chat pill text. */
+  cursorChat?: string | null;
+  /** Active server-TTL canvas spotlight ping at `(x, y)`. */
+  spotlight?: {
+    x: number;
+    y: number;
+    document?: string | null;
+    label?: string | null;
+  } | null;
+  /** Session ID this participant is currently following. */
+  followingSessionId?: string | null;
 }
 
 export interface VariationProposal {

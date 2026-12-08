@@ -95,6 +95,7 @@ export function Stage(props: {
   const peerSelections = useDotwork(selectPeerSelectionBoxes);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeer = useDotwork((s) => Boolean(s.session.followingPeerId));
+  const localActivePcPath = useDotwork((s) => s.session.activePcPath);
   const peerCursors = useMemo(
     () =>
       collaborators
@@ -108,9 +109,27 @@ export function Stage(props: {
             y: peer.focus!.cursor![1],
           },
           accentColor: peerAccentColor(peer.id),
+          cursorChat: peer.cursorChat ?? null,
         })),
     [collaborators],
   );
+  const peerSpotlights = useMemo(() => {
+    const activeDoc = (localActivePcPath ?? '').replace(/^pc\//, '');
+    return collaborators
+      .filter((peer) => {
+        if (!peer.spotlight) return false;
+        const spotDoc = (peer.spotlight.document ?? '').replace(/^pc\//, '');
+        if (activeDoc && spotDoc && spotDoc !== activeDoc) return false;
+        return true;
+      })
+      .map((peer) => ({
+        id: peer.id,
+        name: peer.name,
+        point: { x: peer.spotlight!.x, y: peer.spotlight!.y },
+        label: peer.spotlight!.label ?? null,
+        accentColor: peerAccentColor(peer.id),
+      }));
+  }, [collaborators, localActivePcPath]);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
   const playing = useDotwork((s) => s.stage.playing);
@@ -568,6 +587,7 @@ export function Stage(props: {
             }
             peerSelections={peerSelections}
             peerCursors={peerCursors}
+            peerSpotlights={peerSpotlights}
             pins={pinItems}
             draftPin={
               draftPin
@@ -1000,6 +1020,9 @@ export function Stage(props: {
             }}
             onPinRevertTx={(txId, txGroupId) =>
               send({ type: 'ui/pinRevertRequested', txId, txGroupId })
+            }
+            onPinTypingChange={(pinId, typing) =>
+              send({ type: 'ui/typingChanged', threadId: pinId, typing })
             }
             onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}
             onDraftPinSubmit={(text, isRule) => {

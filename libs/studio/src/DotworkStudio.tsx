@@ -1052,6 +1052,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const snap = await sessionClient.revertTx(txId);
             syncSnapshotRef.current?.(snap);
           },
+          onRoomTyping: async ({ threadId, typing }) => {
+            if (!channelClientRef.current) return;
+            await channelClientRef.current.typing(threadId || 'main', typing ? 3500 : 0);
+          },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
             if (!sessionClient) return { ready: false, provider: null, model: null };

@@ -171,6 +171,10 @@ export type RightDesignerPanelProps = {
   ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
   /** Shared `<ThreadView variant="panel" />` rendered when focused on a stage comment pin. */
   pinnedThreadView?: ReactNode;
+  /** Live participant typing labels scoped to the active thread (e.g. `["Nova is typing…"]`). */
+  typingLabels?: string[];
+  /** Notifies the WorkspaceChannel of local typing activity (Rust server manages the 3.5s TTL). */
+  onComposerTyping?: (typing: boolean) => void;
 };
 
 type LightboxItem = {
@@ -1094,6 +1098,11 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
               ) : null}
             </div>
           ) : null}
+          {props.typingLabels && props.typingLabels.length > 0 && !props.pinnedThreadView ? (
+            <div className="dw-typing-banner" data-testid="chat-typing-indicator" role="status">
+              <MotesSpinner label={props.typingLabels.join(' · ')} />
+            </div>
+          ) : null}
           <div ref={threadEndRef} />
         </div>
 
@@ -1265,7 +1274,11 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                       ? 'Refine motion, paint an element, or re-render…'
                       : 'Ask Dotwork to edit, animate, or paint…'
               }
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setDraft(next);
+                props.onComposerTyping?.(next.trim().length > 0);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
