@@ -72,6 +72,8 @@ export function resolveTargetId(
   tab: { targetId?: string | null; engine?: string | null; renderModuleId?: string | null },
   registry: RenderEngineRegistry,
 ): string {
+  if (tab.targetId && registry.get(tab.targetId)) return tab.targetId;
+  if (tab.engine && registry.get(tab.engine)) return tab.engine;
   if (tab.targetId) return tab.targetId;
   const caps = registry.capabilities();
   if (tab.engine === 'html') {

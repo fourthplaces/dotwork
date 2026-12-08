@@ -74,14 +74,6 @@ export type RoomEngineDeps = {
     width?: number;
     document?: string;
   }) => Promise<void>;
-  onDoodleClear?: (docPath?: string | null) => Promise<void>;
-  onDoodleCommitToThread?: (req: {
-    threadId: string;
-    title?: string;
-    document?: string;
-    clearBoard?: boolean;
-    pngBlob?: Blob | null;
-  }) => Promise<void>;
 };
 
 export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDeps> = (
@@ -281,32 +273,6 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
           .catch((err) => {
             if (typeof console !== 'undefined' && console.warn) {
               console.warn('[roomEngine] doodleStrokeCommit failed', err);
-            }
-          });
-        return;
-      }
-
-      if (event.type === 'ui/doodleClearRequested' && deps.onDoodleClear) {
-        void deps.onDoodleClear(event.docPath).catch((err) => {
-          if (typeof console !== 'undefined' && console.warn) {
-            console.warn('[roomEngine] doodleClear failed', err);
-          }
-        });
-        return;
-      }
-
-      if (event.type === 'ui/doodleCommitToThreadRequested' && deps.onDoodleCommitToThread) {
-        void deps
-          .onDoodleCommitToThread({
-            threadId: event.threadId,
-            title: event.title,
-            document: event.docPath,
-            clearBoard: event.clearBoard,
-            pngBlob: event.pngBlob,
-          })
-          .catch((err) => {
-            if (typeof console !== 'undefined' && console.warn) {
-              console.warn('[roomEngine] doodleCommitToThread failed', err);
             }
           });
         return;

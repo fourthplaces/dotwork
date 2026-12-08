@@ -81,18 +81,6 @@ export type NotesEvent =
       docPath?: string;
     }
   | {
-      type: 'ui/doodleClearRequested';
-      docPath?: string | null;
-    }
-  | {
-      type: 'ui/doodleCommitToThreadRequested';
-      threadId: string;
-      title?: string;
-      docPath?: string;
-      clearBoard?: boolean;
-      pngBlob?: Blob | null;
-    }
-  | {
       type: 'ui/messageSubmitted';
       projectId: string;
       text: string;

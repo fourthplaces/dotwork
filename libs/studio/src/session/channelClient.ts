@@ -676,6 +676,7 @@ export function projectChannelSessionToPresence(
       : null;
   return {
     id: sessionId,
+    principalId: typeof principal.id === 'string' && principal.id.trim() ? principal.id : null,
     kind,
     name,
     focus: pres ? projectVolatileFrameToFocus(pres) : null,

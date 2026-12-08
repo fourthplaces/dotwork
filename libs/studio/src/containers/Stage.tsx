@@ -99,7 +99,7 @@ export function Stage(props: {
   const localActivePcPath = useDotwork((s) => s.session.activePcPath);
   const doodleStrokes = useDotwork((s) => s.session.doodleStrokes);
   const doodleMode = useDotwork((s) => s.session.doodleMode);
-  const doodleVisibility = useDotwork((s) => s.session.doodleVisibility);
+  const doodleColor = useDotwork((s) => s.session.doodleColor);
   const readCursorsByThread = useDotwork((s) => s.session.readCursorsByThread);
   const liveDoodleStrokes = useMemo(
     () =>
@@ -449,7 +449,10 @@ export function Stage(props: {
       entries,
       activePeers,
       seenBy: Object.keys(readCursorsByThread[n.id] ?? {})
-        .map((pid) => collaborators.find((c) => c.id === pid)?.name ?? null)
+        .map(
+          (pid) =>
+            collaborators.find((c) => c.id === pid || c.principalId === pid)?.name ?? null,
+        )
         .filter((name): name is string => Boolean(name)),
       active: activePinId === n.id,
       label: n.text,
@@ -1083,17 +1086,13 @@ export function Stage(props: {
             }
             resolveBlobUrl={props.resolveBlobUrl}
             doodleMode={doodleMode}
-            doodleVisibility={doodleVisibility}
+            doodleColor={doodleColor}
             doodleStrokes={doodleStrokes.filter((st) => {
               const activeDoc = (localActivePcPath ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
               const stDoc = (st.document ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
               return !activeDoc || !stDoc || stDoc === activeDoc;
             })}
             liveDoodleStrokes={liveDoodleStrokes}
-            onDoodleModeChange={(mode) => send({ type: 'ui/doodleModeChanged', mode })}
-            onDoodleVisibilityChange={(visibility) =>
-              send({ type: 'ui/doodleVisibilityChanged', visibility })
-            }
             onDoodleLiveStroke={(stroke) =>
               send({
                 type: 'ui/doodleLiveStrokeUpdated',
@@ -1108,19 +1107,6 @@ export function Stage(props: {
                 width: req.width,
                 points: req.points,
                 docPath: localActivePcPath ?? undefined,
-              })
-            }
-            onDoodleClear={() =>
-              send({ type: 'ui/doodleClearRequested', docPath: localActivePcPath ?? null })
-            }
-            onDoodleCommitToThread={(pngBlob) =>
-              send({
-                type: 'ui/doodleCommitToThreadRequested',
-                threadId: activePinId ?? 'main',
-                title: localActivePcPath ? `Doodle on ${localActivePcPath}` : 'Canvas Doodle',
-                docPath: localActivePcPath ?? undefined,
-                clearBoard: false,
-                pngBlob,
               })
             }
             onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}
@@ -1360,7 +1346,10 @@ export function Stage(props: {
             renderOnly="loader"
             playing={playing}
             placingComment={placingComment}
-            sketchingPath={sketchingPath}
+            doodleActive={doodleMode === 'stroke'}
+            doodleColor={doodleColor}
+            onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
+            sketchingPath={doodleMode === 'arrow' || sketchingPath}
             hasGesturePath={displayedGesturePath.length >= 2}
             filmstripFrames={filmstripFrames}
             filmstripLoading={filmstripLoading}
@@ -1387,8 +1376,8 @@ export function Stage(props: {
             onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
             onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
             onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
-            onToggleSketchPath={
-              supportsTimelineTools ? () => send({ type: 'ui/sketchPathToggled' }) : undefined
+            onToggleSketchPath={() =>
+              send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'arrow' ? 'off' : 'arrow' })
             }
             onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
             onScrubFilmstripTime={props.onScrubFilmstripTime}
@@ -1441,6 +1430,7 @@ export function StageBottomBar(props: {
   const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
   const doodleMode = useDotwork((s) => s.session.doodleMode);
+  const doodleColor = useDotwork((s) => s.session.doodleColor);
 
   if (previewMode) return null;
 
@@ -1460,7 +1450,10 @@ export function StageBottomBar(props: {
       renderOnly="toolbar"
       playing={playing}
       placingComment={placingComment}
-      sketchingPath={sketchingPath}
+      doodleActive={doodleMode === 'stroke'}
+      doodleColor={doodleColor}
+      onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
+      sketchingPath={doodleMode === 'arrow' || sketchingPath}
       hasGesturePath={gesturePath.length >= 2}
       filmstripFrames={filmstripFrames}
       filmstripLoading={filmstripLoading}
@@ -1483,8 +1476,8 @@ export function StageBottomBar(props: {
       onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
       onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
       onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
-      onToggleSketchPath={
-        supportsTimelineTools ? () => send({ type: 'ui/sketchPathToggled' }) : undefined
+      onToggleSketchPath={() =>
+        send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'arrow' ? 'off' : 'arrow' })
       }
       onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
       onScrubFilmstripTime={props.onScrubFilmstripTime}

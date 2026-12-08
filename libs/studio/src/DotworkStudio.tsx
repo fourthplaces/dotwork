@@ -1094,30 +1094,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!channelClientRef.current) return;
             await channelClientRef.current.doodleUpsertStroke(req);
           },
-          onDoodleClear: async (docPath) => {
-            if (!channelClientRef.current) return;
-            await channelClientRef.current.doodleClear(docPath ?? undefined);
-          },
-          onDoodleCommitToThread: async (req) => {
-            const ch = channelClientRef.current;
-            if (!ch) return;
-            let uploadedBlob: import('./session/types.ts').BlobRef | undefined;
-            if (req.pngBlob) {
-              try {
-                const res = await ch.uploadBlob(req.pngBlob, 'doodle.png', 'image/png');
-                uploadedBlob = res.blob;
-              } catch {
-                // Fall back to pure vector strokes if PNG upload is unavailable
-              }
-            }
-            await ch.doodleCommitToThread({
-              threadId: req.threadId,
-              title: req.title,
-              document: req.document,
-              blob: uploadedBlob,
-              clearBoard: req.clearBoard ?? false,
-            });
-          },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
             if (!sessionClient) return { ready: false, provider: null, model: null };

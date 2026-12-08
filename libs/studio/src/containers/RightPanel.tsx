@@ -797,7 +797,10 @@ export function RightPanel(props: {
                 send({ type: 'ui/entryReacted', entryId, emoji })
               }
               seenBy={Object.keys(readCursorsByThread[pin.id] ?? {})
-                .map((pid) => collaborators.find((c) => c.id === pid)?.name ?? null)
+                .map(
+                  (pid) =>
+                    collaborators.find((c) => c.id === pid || c.principalId === pid)?.name ?? null,
+                )
                 .filter((n): n is string => Boolean(n))}
               onUploadFile={(file) =>
                 send({ type: 'ui/threadFileUploadRequested', threadId: pin.id, file })
@@ -811,7 +814,10 @@ export function RightPanel(props: {
     .filter((c) => c.typingThreadId === (pinId ?? 'main'))
     .map((c) => `${c.name} is typing…`);
   const activeThreadSeenBy = Object.keys(readCursorsByThread[pinId ?? 'main'] ?? {})
-    .map((pid) => collaborators.find((c) => c.id === pid)?.name ?? null)
+    .map(
+      (pid) =>
+        collaborators.find((c) => c.id === pid || c.principalId === pid)?.name ?? null,
+    )
     .filter((n): n is string => Boolean(n));
 
   return (

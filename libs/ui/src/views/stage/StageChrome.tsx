@@ -29,6 +29,9 @@ export type StageChromeProps = {
   renderOnly?: 'all' | 'loader' | 'toolbar';
   playing: boolean;
   placingComment: boolean;
+  doodleActive?: boolean;
+  doodleColor?: string;
+  onDoodleColorChange?: (color: string) => void;
   sketchingPath?: boolean;
   hasGesturePath?: boolean;
   filmstripFrames?: StageFilmstripFrame[];
@@ -302,15 +305,121 @@ export function StageChrome(props: StageChromeProps) {
           >
             <IconComment />
           </StageToolBtn>
-          <StageToolBtn
-            root={{
-              title: 'Doodle',
-              'aria-label': 'Doodle',
-              onClick: props.onOpenDoodle,
-            }}
+          <div
+            style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
           >
-            <IconPencil />
-          </StageToolBtn>
+            {props.doodleActive && props.onDoodleColorChange ? (
+              <div
+                data-testid="doodle-color-fan"
+                role="group"
+                aria-label="Doodle ink colors"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  left: '50%',
+                  bottom: '100%',
+                  width: 0,
+                  height: 0,
+                  pointerEvents: 'none',
+                  zIndex: 50,
+                }}
+              >
+                {[
+                  { hex: '#6ee7b7', label: 'Emerald ink', dx: -68, dy: -22 },
+                  { hex: '#7dd3fc', label: 'Sky ink', dx: -44, dy: -46 },
+                  { hex: '#fcd34d', label: 'Amber ink', dx: -15, dy: -58 },
+                  { hex: '#f472b6', label: 'Rose ink', dx: 15, dy: -58 },
+                  { hex: '#f8fafc', label: 'Chalk ink', dx: 44, dy: -46 },
+                ].map((sw) => {
+                  const selected =
+                    (props.doodleColor || '#6ee7b7').toLowerCase() === sw.hex.toLowerCase();
+                  return (
+                    <button
+                      key={sw.hex}
+                      type="button"
+                      title={sw.label}
+                      aria-label={sw.label}
+                      aria-pressed={selected}
+                      onClick={() => props.onDoodleColorChange?.(sw.hex)}
+                      style={{
+                        position: 'absolute',
+                        left: sw.dx - 11,
+                        top: sw.dy - 11,
+                        width: 22,
+                        height: 22,
+                        borderRadius: 999,
+                        padding: 0,
+                        background: sw.hex,
+                        border: selected
+                          ? '2.5px solid #ffffff'
+                          : '1.5px solid rgba(15, 23, 42, 0.72)',
+                        boxShadow: selected
+                          ? `0 0 0 2px ${sw.hex}66, 0 6px 14px rgba(0,0,0,0.45)`
+                          : '0 4px 10px rgba(0,0,0,0.38)',
+                        cursor: 'pointer',
+                        pointerEvents: 'auto',
+                        transform: selected ? 'scale(1.14)' : 'scale(1)',
+                        transition: 'transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease',
+                      }}
+                    />
+                  );
+                })}
+                <label
+                  title="Custom doodle color"
+                  aria-label="Custom doodle color"
+                  style={{
+                    position: 'absolute',
+                    left: 68 - 11,
+                    top: -22 - 11,
+                    width: 22,
+                    height: 22,
+                    borderRadius: 999,
+                    background:
+                      'conic-gradient(#f43f5e, #f59e0b, #10b981, #38bdf8, #a855f7, #f43f5e)',
+                    border: '1.5px solid rgba(255,255,255,0.75)',
+                    boxShadow: '0 4px 10px rgba(0,0,0,0.42)',
+                    cursor: 'pointer',
+                    pointerEvents: 'auto',
+                    overflow: 'hidden',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <input
+                    type="color"
+                    data-testid="doodle-custom-color-input"
+                    value={props.doodleColor || '#6ee7b7'}
+                    onChange={(e) => props.onDoodleColorChange?.(e.target.value)}
+                    style={{
+                      opacity: 0,
+                      width: 28,
+                      height: 28,
+                      cursor: 'pointer',
+                      border: 'none',
+                      padding: 0,
+                    }}
+                  />
+                </label>
+              </div>
+            ) : null}
+            <StageToolBtn
+              active={Boolean(props.doodleActive)}
+              root={{
+                title: 'Doodle pen (draw freely or add an arrow hook)',
+                'aria-label': 'Doodle',
+                'aria-pressed': Boolean(props.doodleActive),
+                'data-testid': 'stage-doodle-btn',
+                onClick: props.onOpenDoodle,
+                style: props.doodleActive && props.doodleColor
+                  ? { color: props.doodleColor }
+                  : undefined,
+              }}
+            >
+              <IconPencil />
+            </StageToolBtn>
+          </div>
           {props.onToggleSketchPath ? (
             <StageToolBtn
               active={Boolean(props.sketchingPath || props.hasGesturePath)}

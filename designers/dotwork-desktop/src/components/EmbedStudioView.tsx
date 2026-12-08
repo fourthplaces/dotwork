@@ -38,9 +38,20 @@ function snapshotToTab(resolved: ResolvedSession): OpenedTab {
     pcEntries?: Array<{ target?: unknown; active?: unknown }>;
   };
   const pcEntries = Array.isArray(snap.pcEntries) ? snap.pcEntries : [];
+  const activeEntry = pcEntries.find((e) => e?.active === true) ?? pcEntries[0];
+  const activeEntryTarget =
+    typeof activeEntry?.target === 'string' &&
+    activeEntry.target.trim().length > 0 &&
+    activeEntry.target !== 'any'
+      ? activeEntry.target.trim()
+      : null;
   const activeHtmlEntry = pcEntries.some((e) => e?.active === true && e?.target === 'html');
   const anyActiveEntry = pcEntries.some((e) => e?.active === true);
   const fallbackHtmlEntry = !anyActiveEntry && pcEntries[0]?.target === 'html';
+  const inferredTargetId =
+    (typeof snap.engine === 'string' && snap.engine.includes('/') ? snap.engine : null) ??
+    activeEntryTarget ??
+    undefined;
   const inferredEngine =
     (typeof snap.engine === 'string' && snap.engine) ||
     (snap.renderModuleId
@@ -55,6 +66,7 @@ function snapshotToTab(resolved: ResolvedSession): OpenedTab {
     path: resolved.sourcePath || snap.sourcePath || resolved.sessionId,
     title: snap.title || 'Untitled Project',
     engine: inferredEngine,
+    targetId: inferredTargetId,
     renderModuleId: snap.renderModuleId ?? null,
     activePcPath: snap.activePcPath ?? undefined,
   };

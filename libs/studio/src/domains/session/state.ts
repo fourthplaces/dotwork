@@ -51,7 +51,7 @@ export type SessionSliceState = {
   refactorSuggestions: PcRefactorSuggestion[];
   doodleStrokes: DoodleStroke[];
   doodleMode: 'off' | 'stroke' | 'arrow';
-  doodleVisibility: 'show' | 'dim' | 'hide';
+  doodleColor: string;
   synthesisProgress: SessionSynthesisProgress | null;
   readCursorsByThread: Record<string, Record<string, string>>;
 };
@@ -73,7 +73,7 @@ export const initialSessionState: SessionSliceState = {
   refactorSuggestions: [],
   doodleStrokes: [],
   doodleMode: 'off',
-  doodleVisibility: 'show',
+  doodleColor: '#6ee7b7',
   synthesisProgress: null,
   readCursorsByThread: {},
 };

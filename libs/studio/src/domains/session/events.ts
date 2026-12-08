@@ -26,7 +26,6 @@ export type SessionDomainEvent =
   | { type: 'session/followPeerToggled'; peerId: string | null }
   | { type: 'session/agentStepReceived'; step: SessionAgentStepItem }
   | { type: 'session/agentStepsCleared' }
-  | { type: 'ui/sketchPathToggled' }
   | { type: 'ui/gesturePathSet'; points: Array<[number, number]> }
   | { type: 'ui/gesturePathCleared' }
   | { type: 'ui/filmstripCaptureStarted' }
@@ -39,7 +38,7 @@ export type SessionDomainEvent =
   | { type: 'session/doodleStrokeErased'; strokeId: string }
   | { type: 'session/doodleCleared'; docPath?: string | null }
   | { type: 'ui/doodleModeChanged'; mode: 'off' | 'stroke' | 'arrow' }
-  | { type: 'ui/doodleVisibilityChanged'; visibility: 'show' | 'dim' | 'hide' }
+  | { type: 'ui/doodleColorChanged'; color: string }
   | { type: 'session/synthesisProgressReceived'; progress: SessionSynthesisProgress | null }
   | { type: 'session/synthesisProgressCleared' }
   | { type: 'session/workspaceCommitted' }

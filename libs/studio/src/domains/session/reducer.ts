@@ -30,9 +30,13 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       return;
     }
     case 'ui/canvasPanned':
-    case 'ui/canvasZoomReset':
+    case 'ui/canvasZoomReset': {
+      if (ss.followingPeerId) ss.followingPeerId = null;
+      return;
+    }
     case 'ui/escapePressed': {
       if (ss.followingPeerId) ss.followingPeerId = null;
+      if (ss.doodleMode !== 'off') ss.doodleMode = 'off';
       return;
     }
     case 'session/agentStepReceived': {
@@ -44,10 +48,6 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
     }
     case 'session/agentStepsCleared': {
       ss.liveAgentSteps = [];
-      return;
-    }
-    case 'ui/sketchPathToggled': {
-      ss.sketchingPath = !ss.sketchingPath;
       return;
     }
     case 'ui/gesturePathSet': {
@@ -158,24 +158,14 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
     }
     case 'ui/doodleModeChanged': {
       ss.doodleMode = event.mode;
-      if (event.mode !== 'off') {
-        ss.doodleVisibility = 'show';
-      }
       return;
     }
-    case 'ui/doodleVisibilityChanged': {
-      ss.doodleVisibility = event.visibility;
-      return;
-    }
-    case 'ui/doodleCommitToThreadRequested': {
-      ss.doodleMode = 'off';
+    case 'ui/doodleColorChanged': {
+      ss.doodleColor = event.color;
       return;
     }
     case 'session/synthesisProgressReceived': {
       ss.synthesisProgress = event.progress;
-      if (event.progress && event.progress.fraction >= 1 && ss.doodleStrokes.length > 0) {
-        ss.doodleVisibility = 'dim';
-      }
       return;
     }
     case 'session/synthesisProgressCleared': {
@@ -183,8 +173,17 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       return;
     }
     case 'session/workspaceCommitted': {
-      if (ss.doodleStrokes.length > 0) {
-        ss.doodleVisibility = 'dim';
+      // Automatically tuck the pen away when newly synthesized art lands so the canvas shines cleanly.
+      if (ss.doodleMode !== 'off') {
+        ss.doodleMode = 'off';
+      }
+      return;
+    }
+    case 'notes/roomSynced': {
+      for (const thread of event.threads) {
+        if (thread.readCursors && typeof thread.readCursors === 'object') {
+          ss.readCursorsByThread[thread.id] = { ...thread.readCursors };
+        }
       }
       return;
     }

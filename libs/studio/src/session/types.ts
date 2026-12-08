@@ -327,6 +327,7 @@ export interface RoomThread {
   activeParticipants?: ThreadParticipantActivity[];
   entryCount?: number;
   lastEntryPreview?: ThreadEntryPreview | null;
+  readCursors?: Record<string, string>;
 }
 
 export interface RoomMessage {
@@ -518,6 +519,7 @@ export interface ParticipantActivity {
 
 export interface ParticipantPresence {
   id: string;
+  principalId?: string | null;
   kind: ParticipantKind;
   name: string;
   focus?: StudioFocus | null;

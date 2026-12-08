@@ -158,8 +158,12 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
   it('reduces gesture path sketching and filmstrip capture lifecycle', () => {
     const m = makeMachine();
 
-    m.dispatch({ type: 'ui/sketchPathToggled' });
-    assert.equal(m.getState().session.sketchingPath, true);
+    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'arrow' });
+    assert.equal(m.getState().session.doodleMode, 'arrow');
+    m.dispatch({ type: 'ui/doodleColorChanged', color: '#fcd34d' });
+    assert.equal(m.getState().session.doodleColor, '#fcd34d');
+    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'off' });
+    assert.equal(m.getState().session.doodleMode, 'off');
 
     m.dispatch({
       type: 'ui/gesturePathSet',
@@ -287,13 +291,11 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     assert.deepEqual(m.getState().session.refactorSuggestions, []);
   });
 
-  it('purely reduces doodle visibility auto-dim, synthesisProgress, and readCursors', () => {
+  it('purely reduces doodle pen toggle, Escape exit, synthesisProgress, and readCursors', () => {
     const m = makeMachine();
 
-    // Drawing activates show visibility; committing a stroke records it cleanly.
-    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'arrow' });
-    assert.equal(m.getState().session.doodleMode, 'arrow');
-    assert.equal(m.getState().session.doodleVisibility, 'show');
+    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
+    assert.equal(m.getState().session.doodleMode, 'stroke');
 
     m.dispatch({
       type: 'session/doodleStrokeUpserted',
@@ -314,62 +316,38 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     });
     assert.equal(m.getState().session.doodleStrokes.length, 1);
 
-    // Committing doodle to thread purely exits draw mode.
-    m.dispatch({
-      type: 'ui/doodleCommitToThreadRequested',
-      threadId: 'main',
-      title: 'Flow arrow',
-    });
+    // Pressing Escape or receiving a workspace commit cleanly tucks the pen away.
+    m.dispatch({ type: 'ui/escapePressed' });
     assert.equal(m.getState().session.doodleMode, 'off');
 
-    // Mid-flight synthesisProgress keeps doodle visible; completion (fraction >= 1) auto-dims it!
-    m.dispatch({
-      type: 'session/synthesisProgressReceived',
-      progress: {
-        runId: 'r1',
-        targetId: 'custom/comic-strip',
-        styleId: 'noir',
-        styleLabel: 'Noir',
-        stepIndex: 1,
-        totalSteps: 3,
-        steps: ['Read', 'Ink', 'Polish'],
-        label: 'Inking Panels',
-        detail: 'Pass 1/2',
-        fraction: 0.5,
-      },
-    });
-    assert.equal(m.getState().session.doodleVisibility, 'show');
-    assert.equal(m.getState().session.synthesisProgress?.label, 'Inking Panels');
-
-    m.dispatch({
-      type: 'session/synthesisProgressReceived',
-      progress: {
-        runId: 'r1',
-        targetId: 'custom/comic-strip',
-        styleId: 'noir',
-        styleLabel: 'Noir',
-        stepIndex: 2,
-        totalSteps: 3,
-        steps: ['Read', 'Ink', 'Polish'],
-        label: 'Published',
-        fraction: 1.0,
-      },
-    });
-    assert.equal(m.getState().session.doodleVisibility, 'dim');
-
-    // Re-entering doodle mode restores 'show'; workspaceCommitted auto-dims again.
-    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
-    assert.equal(m.getState().session.doodleVisibility, 'show');
+    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'arrow' });
+    assert.equal(m.getState().session.doodleMode, 'arrow');
     m.dispatch({ type: 'session/workspaceCommitted' });
-    assert.equal(m.getState().session.doodleVisibility, 'dim');
+    assert.equal(m.getState().session.doodleMode, 'off');
 
-    // Read cursors track per-thread watermarks purely.
+    // Synthesis progress & read cursors reduce purely.
+    m.dispatch({
+      type: 'session/synthesisProgressReceived',
+      progress: {
+        runId: 'r1',
+        targetId: 'custom/watercolor',
+        styleId: 'watercolor-dawn',
+        styleLabel: 'Golden Dawn',
+        stepIndex: 1,
+        totalSteps: 4,
+        steps: ['Read', 'Map', 'Verify', 'Publish'],
+        label: 'Mapping Washes & GPU Wind Vector',
+        fraction: 0.55,
+      },
+    });
+    assert.equal(m.getState().session.synthesisProgress?.label, 'Mapping Washes & GPU Wind Vector');
+
     m.dispatch({
       type: 'session/readCursorsUpdated',
       threadId: 'main',
-      cursors: { 'p:nova': 'msg-42' },
+      cursors: { 'p:atelier': 'msg-42' },
     });
-    assert.deepEqual(m.getState().session.readCursorsByThread.main, { 'p:nova': 'msg-42' });
+    assert.deepEqual(m.getState().session.readCursorsByThread.main, { 'p:atelier': 'msg-42' });
 
     m.dispatch({ type: 'session/synthesisProgressCleared' });
     assert.equal(m.getState().session.synthesisProgress, null);
@@ -386,12 +364,6 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
         onDoodleLiveStroke: (st: unknown) => calls.push(`live:${Boolean(st)}`),
         onDoodleStrokeCommit: async (req: { kind: string }) => {
           calls.push(`commit:${req.kind}`);
-        },
-        onDoodleClear: async (doc?: string | null) => {
-          calls.push(`clear:${doc ?? 'all'}`);
-        },
-        onDoodleCommitToThread: async (req: { threadId: string }) => {
-          calls.push(`send:${req.threadId}`);
         },
         onThreadUploadFile: async (req: { threadId: string; file: File }) => {
           calls.push(`upload:${req.threadId}:${req.file.name}`);
@@ -415,8 +387,6 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
       ],
       docPath: 'scene.pc',
     });
-    m.dispatch({ type: 'ui/doodleCommitToThreadRequested', threadId: 'main', docPath: 'scene.pc' });
-    m.dispatch({ type: 'ui/doodleClearRequested', docPath: 'scene.pc' });
     m.dispatch({
       type: 'ui/threadFileUploadRequested',
       threadId: 'main',
@@ -428,8 +398,6 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     assert.deepEqual(calls, [
       'live:true',
       'commit:arrow',
-      'send:main',
-      'clear:scene.pc',
       'upload:main:mood.png',
       'read:main:msg-9',
     ]);
