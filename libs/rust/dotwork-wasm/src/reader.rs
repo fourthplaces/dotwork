@@ -34,14 +34,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dotwork_eval::value::{from_f64, number};
-use dotwork_eval::{
+use dotwork_runtime::eval::value::{from_f64, number};
+use dotwork_runtime::eval::{
     check, clamp, Carry, Curve, DialSpec, DialType, DriverOutcome, EvaluatedPass, FrameClock, HexColor, InputKind,
     LayerStatus, LiveRuntime, ModuleSet, Motion, RenderDocument, RenderPlan, RollMode, SceneTransitionRequest, Schedule,
     StateRun, Surface, ASPECT_DRIVER,
 };
-use dotwork_schema::skin::Capability;
-use dotwork_schema::{DotworkBundle, PublicInterface, PublishedBundle, SkinConfig, SlotInputValue, SlotSpec, DOTWORK_FORMAT};
+use dotwork_runtime::schema::skin::Capability;
+use dotwork_runtime::schema::{DotworkBundle, PublicInterface, PublishedBundle, SkinConfig, SlotInputValue, SlotSpec, DOTWORK_FORMAT};
 use serde_json::{json, Map, Value};
 
 pub use bindings::WasmRenderPlayer;
@@ -1214,7 +1214,7 @@ mod tests {
             json!({"state": "open", "progress": 1, "moving": false, "start_secs": 0, "duration_secs": 0})
         );
         let lanes = Carry {
-            motion: Motion::Lanes(dotwork_eval::LaneTransition {
+            motion: Motion::Lanes(dotwork_runtime::eval::LaneTransition {
                 to: "lit".to_owned(),
                 start: -1.0,
                 interruptible: true,

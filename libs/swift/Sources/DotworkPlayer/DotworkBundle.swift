@@ -142,7 +142,9 @@ public struct DotworkBundle: Sendable {
 
     private struct ManifestHeader: Decodable {
         let kind: String?
+        let runtimeClass: String?
         let title: String?
+        let capabilities: [String]?
         let requiredCapabilities: [String]?
         let interface: DotworkBrushworkInterface?
         let brushwork: BrushworkSection?
@@ -159,15 +161,25 @@ public struct DotworkBundle: Sendable {
         guard let header = try? JSONDecoder().decode(ManifestHeader.self, from: manifest) else {
             return (.skin, nil, nil)
         }
+        let allCaps = (header.capabilities ?? []) + (header.requiredCapabilities ?? [])
         let isBrushwork =
             header.kind == "brushwork"
-            || (header.requiredCapabilities?.contains("brushwork-js") == true)
-            || (header.requiredCapabilities?.contains("brushwork-gpu") == true)
+            || header.runtimeClass == "brushwork"
+            || allCaps.contains("brushwork-js")
+            || allCaps.contains("brushwork-gpu")
         guard isBrushwork else {
             return (.skin, nil, nil)
         }
+        // Support both ZIP-chunked `book.json` (`bookPath`) and canonical `DotworkBundle` inline `skin.book`.
         let bookPath = header.brushwork?.bookPath ?? "book.json"
-        let bookData = entries[bookPath] ?? entries["assets/\(bookPath)"]
+        var bookData = entries[bookPath] ?? entries["assets/\(bookPath)"]
+        if bookData == nil,
+           let root = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
+           let skin = root["skin"] as? [String: Any],
+           let inlineBook = skin["book"],
+           JSONSerialization.isValidJSONObject(inlineBook) {
+            bookData = try? JSONSerialization.data(withJSONObject: inlineBook)
+        }
         let iface: DotworkBrushworkInterface?
         if let explicit = header.interface {
             iface = DotworkBrushworkInterface(

@@ -2,7 +2,7 @@
 //! (CommandCatalog.swift, word for word, in its order), the Dotwork Web Studio's 11 and the 5
 //! workspace commands. The CLI, MCP, the FFI and the web studio all read it.
 
-use dotwork_schema::{OutputKind, SizePreset};
+use dotwork_runtime::schema::{OutputKind, SizePreset};
 use serde_json::{json, Map, Value};
 
 /// Which surface a command comes from.

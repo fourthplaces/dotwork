@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use dotwork_eval::RollMode;
+use dotwork_runtime::eval::RollMode;
 use serde_json::{json, Map, Value};
 
 use crate::board::{BoardSession, SpawnRequest};

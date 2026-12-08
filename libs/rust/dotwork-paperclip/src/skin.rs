@@ -1,14 +1,14 @@
 //! `target dotwork/skin` lowerer and reverse `.pc` emitter.
 //!
 //! Lowers a Paperclip component + imported shared theme tokens/styles directly into canonical
-//! `dotwork_core::skin::Skin` (`dotwork.skin/v1`), validates it strictly through
-//! `dotwork_schema::skin::Skin::validate`, and converts any `dotwork_core::skin::Skin` back
+//! `dotwork_runtime::core::skin::Skin` (`dotwork.skin/v1`), validates it strictly through
+//! `dotwork_runtime::schema::skin::Skin::validate`, and converts any `dotwork_runtime::core::skin::Skin` back
 //! into clean idiomatic `.pc` AST for `.pc` source export.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use dotwork_core::skin::{
+use dotwork_runtime::core::skin::{
     Blend, BlendStop, Capability, ColorMixSpace, ColorSpace, Edge, FeedbackResize, Layer,
     MotionSpec, Param, ParamCost, ParamType, Pass, PassKind, PassOutput, PassStage, RuntimeClass,
     Scene, Signal, SignalKind, Skin, Slot, SlotKind, State, TemporalMode, Transition,
@@ -529,7 +529,7 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
 
     let json = serde_json::to_string(&skin)
         .map_err(|e| format!("failed to serialize lowered skin: {e}"))?;
-    let schema_skin = dotwork_schema::skin::Skin::from_json(&json)
+    let schema_skin = dotwork_runtime::schema::skin::Skin::from_json(&json)
         .map_err(|e| format!("schema skin decode failed: {e}"))?;
     let checked = schema_skin.validate();
     if !checked.is_ok() {
@@ -1035,7 +1035,7 @@ pub fn prepare_virtual_skin_entries(
     (rewritten, remapped)
 }
 
-/// Convert any canonical `dotwork_core::skin::Skin` back into clean idiomatic `.pc` AST!
+/// Convert any canonical `dotwork_runtime::core::skin::Skin` back into clean idiomatic `.pc` AST!
 pub fn skin_to_pc(skin: &Skin) -> Document {
     let comp_name = to_pascal_case(&skin.id);
     let mut comp_annotations = vec![DocAnnotation {
@@ -1440,7 +1440,7 @@ pub fn skin_to_pc_with_theme(skin: &Skin) -> (Document, Document) {
     (theme_doc, skin_doc)
 }
 
-/// Convert a `render-module/v2` `module.json` into a canonical `dotwork_core::skin::Skin`
+/// Convert a `render-module/v2` `module.json` into a canonical `dotwork_runtime::core::skin::Skin`
 /// so starter modules round-trip cleanly through [`skin_to_pc_with_theme`] and [`lower_skin`].
 pub fn skin_from_module_json(
     mod_val: &Value,

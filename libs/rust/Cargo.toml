@@ -5,12 +5,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "dotwork-core",
-    "dotwork-schema",
-    "dotwork-eval",
-    "dotwork-shader",
+    "dotwork-runtime",
+    "dotwork-compiler",
+    "dotwork-headless-render",
     "dotwork-studio",
-    "dotwork-export",
     "dotwork-wasm",
     # The lean mobile/native player: dotwork-core + dotwork-schema + dotwork-eval only
     # (no naga, wgpu, export or studio). See docs/export-and-player-api.md, section 8.
@@ -18,7 +16,6 @@ members = [
     # Stateless macOS compiler C ABI: dotwork-export + dotwork-schema only (never linked on iOS).
     "dotwork-compiler-ffi",
     "dotwork-cli",
-    "dotwork-brushwork",
     # 100% target-agnostic Paperclip (.pc) language frontend (AST, parser, semantic graph, schemas).
     "paperclip",
     # 100% target-agnostic Paperclip rendering engine protocol, capabilities, & generic JSON IR.
@@ -65,16 +62,13 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 naga = { version = "24", features = ["wgsl-in", "msl-out", "glsl-out", "spv-out"] }
 bytemuck = { version = "1.21", features = ["derive"] }
 
-dotwork-core = { path = "dotwork-core" }
-dotwork-schema = { path = "dotwork-schema" }
-dotwork-eval = { path = "dotwork-eval" }
-dotwork-shader = { path = "dotwork-shader" }
+dotwork-runtime = { path = "dotwork-runtime", default-features = false }
+dotwork-compiler = { path = "dotwork-compiler" }
+dotwork-headless-render = { path = "dotwork-headless-render", default-features = false }
 dotwork-studio = { path = "dotwork-studio" }
-dotwork-export = { path = "dotwork-export" }
 dotwork-player-ffi = { path = "dotwork-player-ffi" }
 # Library consumers (FFI, CLI) get no default features, so the sandbox binary's optional winit
 # window isn't compiled into them; the crate's own binary keeps its default `window` feature.
-dotwork-brushwork = { path = "dotwork-brushwork", default-features = false }
 paperclip = { path = "paperclip" }
 paperclip-engine = { path = "paperclip-engine" }
 paperclip-live = { path = "paperclip-live" }

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use dotwork_schema::{Board, CanvasSpec, OutputKind, PageSpec, SizePreset, Viewport, GRAPH_FILE, LOOK_FILE};
+use dotwork_runtime::schema::{Board, CanvasSpec, OutputKind, PageSpec, SizePreset, Viewport, GRAPH_FILE, LOOK_FILE};
 use serde_json::{json, Map, Value};
 
 use crate::activity::{revertible, ActivityInverse, ActivityKind, ActivityLog, ActivityRecord};
@@ -636,7 +636,7 @@ impl BoardSession {
 
     /// The size a spawn or resize asks for: a preset wins; then an exact size (1 to 16384 a side,
     /// rounded); then the look's first preferred preset; then the URL or new-canvas default.
-    pub fn size_for(preset: Option<&str>, size: Option<&[f64]>, look: Option<&dotwork_schema::Look>) -> Result<Vec<f64>, CommandError> {
+    pub fn size_for(preset: Option<&str>, size: Option<&[f64]>, look: Option<&dotwork_runtime::schema::Look>) -> Result<Vec<f64>, CommandError> {
         if let Some(preset) = preset {
             let found = SizePreset::named(preset).ok_or_else(|| {
                 let ids: Vec<&str> = SizePreset::ALL.iter().map(|preset| preset.id).collect();
@@ -846,7 +846,7 @@ impl BoardSession {
         &mut self,
         id: &str,
         named: Option<&[String]>,
-        mode: dotwork_eval::RollMode,
+        mode: dotwork_runtime::eval::RollMode,
         seed: Option<&str>,
         origin: EditOrigin,
     ) -> Result<RollOutcome, CommandError> {
@@ -854,8 +854,8 @@ impl BoardSession {
             self.require(id)?.check_dials(named)?;
         }
         let mut rng = match seed {
-            Some(seed) => dotwork_eval::Rng::from_seed_str(seed),
-            None => dotwork_eval::Rng::from_u64(crate::ids::random_u64()),
+            Some(seed) => dotwork_runtime::eval::Rng::from_seed_str(seed),
+            None => dotwork_runtime::eval::Rng::from_u64(crate::ids::random_u64()),
         };
         self.with_canvas(id, |canvas, journal| canvas.roll(named, origin, mode, &mut rng, journal))
     }

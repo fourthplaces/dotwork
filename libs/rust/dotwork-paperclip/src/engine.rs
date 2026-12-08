@@ -273,7 +273,7 @@ impl PaperclipTargetEngine for BrushworkTargetEngine {
         // tools know the exact parent `Scene` for live `insertChildElement` ops!), with per-hold
         // children carrying both component & call-site AST provenance recursively for nested rigs.
         fn build_hold_nodes(
-            holds: &[(String, dotwork_schema::book::BookHold)],
+            holds: &[(String, dotwork_runtime::schema::book::BookHold)],
             scene_idx: usize,
             lowered: &crate::book::LoweredBook,
         ) -> Vec<RenderedNode> {

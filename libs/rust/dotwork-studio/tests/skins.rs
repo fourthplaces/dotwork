@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use common::{copy_dir, repo, spices, text, TempDir};
-use dotwork_export::{PackedBundle, ReadLimits};
+use dotwork_compiler::export::{PackedBundle, ReadLimits};
 use dotwork_studio::{
     AccessPolicy, BundleContainer, CompileOutput, CompileProgress, CompileService, DotworkProject, ExpectedRev,
     FileSystemStore, ManualClock, ProjectData, ProjectKind, ProjectStore, ReadFile, Rev, Roots, WorkspaceConfig,

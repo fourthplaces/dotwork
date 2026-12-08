@@ -191,30 +191,30 @@ fn currents_pc_compiles_to_real_dotwork_bundle_and_typed_bindings() {
     let virtual_skin_path = pc_dir.join("skin.json");
     let spices_dir = repo_root().join("libs/spices");
 
-    let (packed, _report) = dotwork_export::bundle_from_skin_source_with_remix(
+    let (packed, _report) = dotwork_compiler::export::bundle_from_skin_source_with_remix(
         pc_dir,
         &|p: &Path| {
             if p == virtual_skin_path {
                 Ok(skin_json.clone())
             } else {
                 let target = remapped.get(p).map(PathBuf::as_path).unwrap_or(p);
-                std::fs::read(target).map_err(|e| dotwork_export::ExportError::Io {
+                std::fs::read(target).map_err(|e| dotwork_compiler::export::ExportError::Io {
                     path: target.to_path_buf(),
                     message: e.to_string(),
                 })
             }
         },
         Some(&spices_dir),
-        &dotwork_export::BuildOptions {
+        &dotwork_compiler::export::BuildOptions {
             platforms: vec![
-                dotwork_schema::Platform::Web,
-                dotwork_schema::Platform::Ios,
-                dotwork_schema::Platform::Android,
+                dotwork_runtime::schema::Platform::Web,
+                dotwork_runtime::schema::Platform::Ios,
+                dotwork_runtime::schema::Platform::Android,
             ],
-            ..dotwork_export::BuildOptions::default()
+            ..dotwork_compiler::export::BuildOptions::default()
         },
-        &dotwork_export::Remix::default(),
-        dotwork_export::Runners::default(),
+        &dotwork_compiler::export::Remix::default(),
+        dotwork_compiler::export::Runners::default(),
     )
     .expect("compile lowered currents.pc Skin into real .dotwork bundle");
 
@@ -226,9 +226,9 @@ fn currents_pc_compiles_to_real_dotwork_bundle_and_typed_bindings() {
     assert!(compiled.targets.spirv.is_some(), "Android Vulkan SPIR-V compiled");
 
     // 3. Emit typed TypeScript, Swift, and Kotlin consumer wrappers straight from the `.pc`-compiled bundle!
-    let ts_decl = dotwork_export::typescript(&packed.bundle, "Currents").expect("TS bindings");
-    let swift_decl = dotwork_export::swift(&packed.bundle, "Currents").expect("Swift bindings");
-    let kt_decl = dotwork_export::kotlin(&packed.bundle, "Currents", Some("com.dotwork.currents"))
+    let ts_decl = dotwork_compiler::export::typescript(&packed.bundle, "Currents").expect("TS bindings");
+    let swift_decl = dotwork_compiler::export::swift(&packed.bundle, "Currents").expect("Swift bindings");
+    let kt_decl = dotwork_compiler::export::kotlin(&packed.bundle, "Currents", Some("com.dotwork.currents"))
         .expect("Kotlin bindings");
     assert!(ts_decl.contains("cyanWake") && ts_decl.contains("calm"));
     assert!(swift_decl.contains("enum") || swift_decl.contains("struct"));
@@ -299,7 +299,7 @@ fn brushwork_voyage_pc_lowers_to_canonical_book_document() {
     );
 
     let json = book.to_json();
-    let reparsed = dotwork_schema::book::BookDocument::from_json(&json).expect("BookDocument JSON roundtrip");
+    let reparsed = dotwork_runtime::schema::book::BookDocument::from_json(&json).expect("BookDocument JSON roundtrip");
     assert_eq!(reparsed.scenes.len(), 2);
 }
 
@@ -705,7 +705,7 @@ fn brushwork_kitchen_sink_book_to_pc_lossless_roundtrip() {
         }
     });
 
-    let orig_book = dotwork_schema::book::BookDocument::from_json(&original_json.to_string())
+    let orig_book = dotwork_runtime::schema::book::BookDocument::from_json(&original_json.to_string())
         .expect("parse original book");
     let theme_pc = serialize_document(&book_theme_to_pc(&orig_book));
     let bw_pc = serialize_document(&book_to_pc(&orig_book));
@@ -797,7 +797,7 @@ fn skin_starters_canonical_roundtrip_one_to_one() {
     for mod_id in shader_starters {
         let dir = modules_root.join(mod_id);
         let skin_json_path = dir.join("skin.json");
-        let orig_skin: dotwork_core::skin::Skin = if skin_json_path.exists() {
+        let orig_skin: dotwork_runtime::core::skin::Skin = if skin_json_path.exists() {
             let raw = std::fs::read_to_string(&skin_json_path).expect("read skin.json");
             serde_json::from_str(&raw).expect("parse skin.json")
         } else {
@@ -940,7 +940,7 @@ fn brushwork_live_thread_and_effect_children_roundtrip_one_to_one() {
         ]
     });
 
-    let orig_book = dotwork_schema::book::BookDocument::from_json(&orig_json.to_string())
+    let orig_book = dotwork_runtime::schema::book::BookDocument::from_json(&orig_json.to_string())
         .expect("parse thread book");
     let theme_pc = serialize_document(&book_theme_to_pc(&orig_book));
     let bw_pc = serialize_document(&book_to_pc(&orig_book));

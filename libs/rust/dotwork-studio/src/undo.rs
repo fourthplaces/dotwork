@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use dotwork_schema::PageSpec;
+use dotwork_runtime::schema::PageSpec;
 use serde_json::Value;
 
 use crate::ids::CanvasInstanceId;

@@ -21,7 +21,7 @@
 
 use std::fs;
 
-use dotwork_eval::{FrameRecord, Look, ParamsTable};
+use dotwork_runtime::eval::{FrameRecord, Look, ParamsTable};
 use serde_json::{json, Value};
 
 pub const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../render-host/assets");

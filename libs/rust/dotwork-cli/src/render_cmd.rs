@@ -15,16 +15,16 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use base64::Engine as _;
-use dotwork_brushwork::wgpu;
-use dotwork_eval::{
+use dotwork_headless_render::wgpu;
+use dotwork_runtime::eval::{
     FrameClock, FrameRecord, HexColor, LiveRuntime, ModuleSet, RenderDocument,
     SceneTransitionRequest, Surface,
 };
-use dotwork_export::{
+use dotwork_compiler::export::{
     encode_png, published_bundle, write_atomic, PackedBundle, Remix, RenderedFrame, SlotFill,
 };
-use dotwork_schema::skin::SKIN_FILE;
-use dotwork_schema::Platform;
+use dotwork_runtime::schema::skin::SKIN_FILE;
+use dotwork_runtime::schema::Platform;
 use serde_json::{json, Value};
 
 use crate::export_cmd::load_or_compile_bundle;
@@ -127,17 +127,17 @@ fn is_look_only_path(path: &Path) -> bool {
 }
 
 /// Open a headless wgpu device, falling back to software/fallback adapter when hardware is absent.
-fn open_headless_gpu() -> Result<dotwork_brushwork::Gpu, String> {
-    match dotwork_brushwork::Gpu::headless() {
+fn open_headless_gpu() -> Result<dotwork_headless_render::Gpu, String> {
+    match dotwork_headless_render::Gpu::headless() {
         Ok(gpu) => Ok(gpu),
         Err(primary_err) => {
             let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::all(),
                 ..Default::default()
             });
-            let adapter = dotwork_brushwork::request_adapter(&instance, None)
+            let adapter = dotwork_headless_render::request_adapter(&instance, None)
                 .map_err(|_| format!("headless GPU unavailable ({primary_err})"))?;
-            dotwork_brushwork::Gpu::open(&adapter).map_err(|e| format!("GPU open failed: {e}"))
+            dotwork_headless_render::Gpu::open(&adapter).map_err(|e| format!("GPU open failed: {e}"))
         }
     }
 }
@@ -173,7 +173,7 @@ fn render_packed_bundle(packed: &PackedBundle, args: &RenderArgs) -> Result<Rend
         width: f64::from(width),
         height: f64::from(height),
         backing_scale: 1.0,
-        mm_per_px: Some(dotwork_eval::DEFAULT_MM_PER_PX),
+        mm_per_px: Some(dotwork_runtime::eval::DEFAULT_MM_PER_PX),
     };
     let plan = runtime.evaluate(&doc, &modules, &clock, &surface);
 
@@ -252,7 +252,7 @@ fn render_packed_bundle(packed: &PackedBundle, args: &RenderArgs) -> Result<Rend
 
     for step in 0..steps {
         let step_time = if steps > 1 {
-            args.time + (step as f64) * dotwork_eval::WARMUP_DT
+            args.time + (step as f64) * dotwork_runtime::eval::WARMUP_DT
         } else {
             args.time
         };
@@ -286,7 +286,7 @@ fn render_packed_bundle(packed: &PackedBundle, args: &RenderArgs) -> Result<Rend
             let frame_record = FrameRecord {
                 resolution: [width as f32, height as f32],
                 backing_scale: 1.0,
-                mm_per_px: dotwork_eval::DEFAULT_MM_PER_PX as f32,
+                mm_per_px: dotwork_runtime::eval::DEFAULT_MM_PER_PX as f32,
                 ambient_secs: step_time as f32,
                 cue_secs: step_time as f32,
                 transition_secs: 0.0,
@@ -540,7 +540,7 @@ struct ParsedBinding {
     declared: bool,
 }
 
-fn parse_shader_bindings(shader: &dotwork_schema::CompiledShaderBundle) -> Vec<ParsedBinding> {
+fn parse_shader_bindings(shader: &dotwork_runtime::schema::CompiledShaderBundle) -> Vec<ParsedBinding> {
     if let Some(arr) = shader.unknown.get("binding_map").and_then(Value::as_array) {
         let mut list = Vec::with_capacity(arr.len());
         for item in arr {
@@ -754,25 +754,25 @@ fn render_brushwork_image(args: &RenderArgs) -> Result<RenderOutput, String> {
     }
     let rgba_src = img.to_rgba8();
     let (width, height) = rgba_src.dimensions();
-    let source = dotwork_brushwork::Source::from_rgba(rgba_src.into_raw(), width, height)
+    let source = dotwork_headless_render::Source::from_rgba(rgba_src.into_raw(), width, height)
         .map_err(|e| e.to_string())?;
 
-    let mut style = dotwork_brushwork::Style::default();
+    let mut style = dotwork_headless_render::Style::default();
     apply_brushwork_style_params(&mut style, &args.remix.params);
     style.check().map_err(|e| e.to_string())?;
 
     let gpu = open_headless_gpu()?;
     let t0 = Instant::now();
-    let canvas = dotwork_brushwork::Canvas::new(&gpu.device, width, height);
-    let mut painter = dotwork_brushwork::Painter::new(
+    let canvas = dotwork_headless_render::Canvas::new(&gpu.device, width, height);
+    let mut painter = dotwork_headless_render::Painter::new(
         &gpu.device,
         &gpu.queue,
-        dotwork_brushwork::Canvas::FORMAT,
+        dotwork_headless_render::Canvas::FORMAT,
         &source,
         &style,
     )
     .map_err(|e| e.to_string())?;
-    let target_frames = args.frames.unwrap_or(dotwork_brushwork::DEFAULT_TARGET_FRAMES).max(1);
+    let target_frames = args.frames.unwrap_or(dotwork_headless_render::DEFAULT_TARGET_FRAMES).max(1);
     painter.set_target_frames(target_frames);
     painter.paint(&gpu.device, &gpu.queue, canvas.view());
     let rgba = canvas
@@ -803,7 +803,7 @@ fn render_brushwork_image(args: &RenderArgs) -> Result<RenderOutput, String> {
 }
 
 fn apply_brushwork_style_params(
-    style: &mut dotwork_brushwork::Style,
+    style: &mut dotwork_headless_render::Style,
     params: &BTreeMap<String, Value>,
 ) {
     let f = |k: &str| params.get(k).and_then(Value::as_f64).map(|v| v as f32);
@@ -910,15 +910,15 @@ fn render_paperclip_file(args: &RenderArgs) -> Result<RenderOutput, String> {
             let (rgba, backend) = match open_headless_gpu() {
                 Ok(gpu) => {
                     let source =
-                        dotwork_brushwork::Source::from_rgba(base_rgba.clone(), width, height)
+                        dotwork_headless_render::Source::from_rgba(base_rgba.clone(), width, height)
                             .map_err(|e| e.to_string())?;
-                    let mut style = dotwork_brushwork::Style::default();
+                    let mut style = dotwork_headless_render::Style::default();
                     apply_brushwork_style_params(&mut style, &args.remix.params);
-                    let canvas = dotwork_brushwork::Canvas::new(&gpu.device, width, height);
-                    if let Ok(mut painter) = dotwork_brushwork::Painter::new(
+                    let canvas = dotwork_headless_render::Canvas::new(&gpu.device, width, height);
+                    if let Ok(mut painter) = dotwork_headless_render::Painter::new(
                         &gpu.device,
                         &gpu.queue,
-                        dotwork_brushwork::Canvas::FORMAT,
+                        dotwork_headless_render::Canvas::FORMAT,
                         &source,
                         &style,
                     ) {
@@ -987,7 +987,7 @@ fn render_paperclip_file(args: &RenderArgs) -> Result<RenderOutput, String> {
 
 /// Render a legacy `look.json` folder by extracting its color dials into a deterministic preview PNG.
 fn render_look_folder(args: &RenderArgs) -> Result<RenderOutput, String> {
-    let check = dotwork_schema::look_check(&args.input);
+    let check = dotwork_compiler::service::look_check(&args.input);
     if check["ok"] != Value::Bool(true) {
         return Err(format!("look.json check failed: {check}"));
     }

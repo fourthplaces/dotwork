@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
-use dotwork_export::{parse_platforms, Container, Remix};
-use dotwork_schema::Platform;
+use dotwork_compiler::export::{parse_platforms, Container, Remix};
+use dotwork_runtime::schema::Platform;
 use dotwork_studio::catalog;
 use serde_json::{json, Value};
 

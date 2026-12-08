@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use dotwork_eval::value::{from_f64, number, same};
-use dotwork_eval::{self as eval, DialSpec, Refresh, Rng, RollMode, StateRun};
-use dotwork_schema::{Candidate, CanvasSpec, GraphSpec, LayoutMetrics, Look, Origin};
+use dotwork_runtime::eval::value::{from_f64, number, same};
+use dotwork_runtime::eval::{self as eval, DialSpec, Refresh, Rng, RollMode, StateRun};
+use dotwork_runtime::schema::{Candidate, CanvasSpec, GraphSpec, LayoutMetrics, Look, Origin};
 use serde_json::{json, Map, Value};
 
 use crate::activity::{dial_label, dial_list, ActivityInverse, ActivityKind, ActivityRecord};

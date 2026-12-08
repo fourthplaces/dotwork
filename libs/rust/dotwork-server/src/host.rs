@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::thread;
 
-use dotwork_schema::{GRAPH_FILE, LOOK_FILE};
+use dotwork_runtime::schema::{GRAPH_FILE, LOOK_FILE};
 use dotwork_studio::catalog::{self, CommandKind};
 use dotwork_studio::{
     normalize, AccessPolicy, BoardSession, CanvasInstanceId, CanvasSession, CommandEffect, CommandError, EditOrigin,

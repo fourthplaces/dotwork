@@ -13,12 +13,12 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use common::{glow_dir, seed, spices, text, TempDir};
-use dotwork_export::{
+use dotwork_compiler::export::{
     bundle_from_module_dir, compile, encode_webp, parse_platforms, publish_progressive, BuildOptions, Container,
     ExportError, NewAsset, PackedBundle, ProgressiveOptions, ReadLimits, RenderedFrame, Remix, Runners, StageOutput,
     StageRunner,
 };
-use dotwork_schema::{CostTier, Scene, SceneBody, StageSpec};
+use dotwork_runtime::schema::{CostTier, Scene, SceneBody, StageSpec};
 use dotwork_studio::{
     AccessPolicy, BundleContainer, CompileProgress, EditOrigin, ExpectedRev, ManualClock, MemoryStore, ProjectData,
     ProjectKind, Roots, Studio, WorkspaceConfig, WorkspaceHost,
@@ -35,11 +35,11 @@ const BACKPLATES: &str = "brushwork/backplates";
 struct Backplates;
 
 impl StageRunner for Backplates {
-    fn fingerprint(&self, _: &StageSpec, _: &PackedBundle) -> dotwork_export::Result<Value> {
+    fn fingerprint(&self, _: &StageSpec, _: &PackedBundle) -> dotwork_compiler::export::Result<Value> {
         Ok(json!({ "runner": "backplates test double 1" }))
     }
 
-    fn run(&self, stage: &StageSpec, packed: &PackedBundle) -> dotwork_export::Result<StageOutput> {
+    fn run(&self, stage: &StageSpec, packed: &PackedBundle) -> dotwork_compiler::export::Result<StageOutput> {
         let mut assets = Vec::new();
         for (index, scene) in packed.bundle.skin.document.scenes.iter().enumerate() {
             let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ (index as u64 + 1);

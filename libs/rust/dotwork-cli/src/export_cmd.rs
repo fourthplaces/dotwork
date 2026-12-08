@@ -2,20 +2,20 @@
 //!
 //! Compiles or loads one or more skins, modules, `.dotwork` bundles, or `dotwork/skin` `.pc`
 //! files and exports a standalone static web player folder (`index.html`, `dotwork-player.js`,
-//! and `<name>.dotwork`) atomically via `dotwork_export::web_player`.
+//! and `<name>.dotwork`) atomically via `dotwork_compiler::export::web_player`.
 
 #![forbid(unsafe_code)]
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use dotwork_export::{
+use dotwork_compiler::export::{
     bundle_for_book, bundle_from_module_dir, bundle_from_skin_source_with_remix,
     compile as compile_bundle, typescript, web_player, write_atomic, Artwork, BuildOptions,
     Container, ExportError, PackedBundle, Remix, Runners, SlotFill,
 };
-use dotwork_schema::skin::SKIN_FILE;
-use dotwork_schema::Platform;
+use dotwork_runtime::schema::skin::SKIN_FILE;
+use dotwork_runtime::schema::Platform;
 use serde_json::{json, Value};
 
 use crate::config::DotworkConfig;

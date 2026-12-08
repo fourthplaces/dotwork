@@ -17,7 +17,7 @@
 //! default is never written into the project;
 //! only a command that edits the sequence (`set_sequence_transition_defaults`, `add_canvas` with a
 //! `sequence_item`) makes it the project's own first. The timeline is
-//! [`dotwork_eval::evaluate_project_timeline`].
+//! [`dotwork_runtime::eval::evaluate_project_timeline`].
 //!
 //! No IO: the host passes JSON text in and gets JSON text back.
 
@@ -25,9 +25,9 @@ use std::borrow::Cow;
 
 use serde_json::{json, Map, Value};
 
-use dotwork_eval::timeline::{self as tl, TransitionMode};
-use dotwork_eval::SequenceFrame;
-use dotwork_schema::{
+use dotwork_runtime::eval::timeline::{self as tl, TransitionMode};
+use dotwork_runtime::eval::SequenceFrame;
+use dotwork_runtime::schema::{
     project_wire_value, upgrade_project, CanvasTransition, ProjectCanvas, ProjectSequence, RenderDocument, RenderProject,
     SceneTransitionMode, SequenceItem, BOARD_FORMAT, RENDER_DOCUMENT_SCHEMA, RENDER_PROJECT_SCHEMA,
 };
@@ -168,7 +168,7 @@ impl ProjectSession {
     }
 
     /// A `render-project/v2` project or a Dotwork `dotwork.board`, through the typed upgrade
-    /// ([`dotwork_schema::upgrade_project`]). A project that names no schema, as older ones may, is
+    /// ([`dotwork_runtime::schema::upgrade_project`]). A project that names no schema, as older ones may, is
     /// read as a project, as the original runtime read every project, and gets the current schema.
     /// Errors start with [`INVALID_PROJECT`].
     pub fn from_json(raw: &str) -> Result<Self, String> {
@@ -406,7 +406,7 @@ impl ProjectSession {
     }
 
     pub fn evaluate_timeline(&self, t_secs: f64) -> SequenceFrame {
-        dotwork_eval::evaluate_project_timeline(&self.timeline_items(), t_secs)
+        dotwork_runtime::eval::evaluate_project_timeline(&self.timeline_items(), t_secs)
     }
 
     /// `evaluateTimelineJson`: the `SequenceFrame` at `t_secs` as JSON.
@@ -641,7 +641,7 @@ mod tests {
     use super::*;
 
     /// The upgraded examples board the WASM contract golden drives (11 canvases, no sequence).
-    const EXAMPLES: &str = include_str!("../../dotwork-schema/tests/golden/project/examples.json");
+    const EXAMPLES: &str = include_str!("../../dotwork-runtime/tests/golden/project/examples.json");
 
     fn session() -> ProjectSession {
         ProjectSession::from_json(EXAMPLES).expect("examples load")
@@ -673,7 +673,7 @@ mod tests {
 
     #[test]
     fn the_snapshot_project_is_the_upgrade_output() {
-        let expected: Value = serde_json::from_str(&dotwork_schema::upgrade_project_json(EXAMPLES).unwrap()).unwrap();
+        let expected: Value = serde_json::from_str(&dotwork_runtime::schema::upgrade_project_json(EXAMPLES).unwrap()).unwrap();
         assert_eq!(session().snapshot()["project"], expected);
     }
 

@@ -1,16 +1,14 @@
 [package]
 name = "dotwork-compiler-ffi"
-description = "Stateless macOS C ABI wrapping dotwork-export and dotwork-schema for in-process .dotwork compilation and checking."
+description = "Stateless macOS C ABI shell wrapping dotwork-compiler::service for in-process .dotwork compilation, checking, and inspection."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.89"
 publish.workspace = true
 
 [lib]
-crate-type = ["rlib", "staticlib"]
+crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
-dotwork-export.workspace = true
-dotwork-schema.workspace = true
-serde.workspace = true
+dotwork-compiler.workspace = true
 serde_json.workspace = true

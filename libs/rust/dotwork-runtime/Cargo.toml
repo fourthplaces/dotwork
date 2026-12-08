@@ -1,0 +1,20 @@
+[package]
+name = "dotwork-runtime"
+description = "Pure, zero-I/O Dotwork runtime core: canonical skin/bundle/script schemas, evaluator (dials, springs, state machine, frame plans), and safe Player. Zero std::fs, naga, zip, image, or wgpu."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+publish.workspace = true
+
+[features]
+default = ["legacy-codecs"]
+# Legacy board/look/graph/upgrade/timeline codecs used by Studio/CLI/tests.
+# Disabled by lean consumer builds (e.g. pkg-player WASM) to trim serde bloat.
+legacy-codecs = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+allocation-counter = "0.8"

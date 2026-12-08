@@ -1107,11 +1107,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "dotwork-core"
+name = "dotwork-compiler"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "dotwork-runtime",
+ "image",
+ "naga",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -1128,35 +1135,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "dotwork-eval"
-version = "0.1.0"
-dependencies = [
- "dotwork-core",
- "dotwork-schema",
- "serde_json",
-]
-
-[[package]]
-name = "dotwork-export"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "dotwork-schema",
- "dotwork-shader",
- "image",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "zip",
-]
-
-[[package]]
 name = "dotwork-paperclip"
 version = "0.1.0"
 dependencies = [
- "dotwork-core",
- "dotwork-schema",
+ "dotwork-compiler",
+ "dotwork-runtime",
  "paperclip",
  "paperclip-engine",
  "paperclip-html",
@@ -1169,16 +1152,14 @@ dependencies = [
 name = "dotwork-player-ffi"
 version = "0.1.0"
 dependencies = [
- "dotwork-eval",
- "dotwork-schema",
+ "dotwork-runtime",
  "serde_json",
 ]
 
 [[package]]
-name = "dotwork-schema"
+name = "dotwork-runtime"
 version = "0.1.0"
 dependencies = [
- "dotwork-core",
  "serde",
  "serde_json",
 ]
@@ -1189,11 +1170,10 @@ version = "0.1.0"
 dependencies = [
  "axum 0.8.9",
  "base64 0.22.1",
- "dotwork-core",
- "dotwork-export",
+ "dotwork-compiler",
  "dotwork-paperclip",
  "dotwork-player-ffi",
- "dotwork-schema",
+ "dotwork-runtime",
  "dotwork-studio",
  "futures-util",
  "image",
@@ -1216,23 +1196,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "dotwork-shader"
-version = "0.1.0"
-dependencies = [
- "dotwork-core",
- "dotwork-schema",
- "naga",
- "serde_json",
-]
-
-[[package]]
 name = "dotwork-studio"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "dotwork-eval",
- "dotwork-export",
- "dotwork-schema",
+ "dotwork-compiler",
+ "dotwork-runtime",
  "serde_json",
  "sha2 0.10.9",
 ]

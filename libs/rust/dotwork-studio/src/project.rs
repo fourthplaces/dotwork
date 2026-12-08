@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use dotwork_schema::{Board, BookDocument, DotworkBundle, DOTWORK_FORMAT};
+use dotwork_runtime::schema::{Board, BookDocument, DotworkBundle, DOTWORK_FORMAT};
 use serde_json::{json, Value};
 
 use crate::canvas::LoadedLook;
@@ -358,20 +358,20 @@ pub struct BrushworkProject {
 }
 
 /// A skin folder as opened: its authored `skin.json` (`dotwork.skin/v1`), read strictly, and what
-/// [`Skin::validate`](dotwork_schema::skin::Skin::validate) says of it. Problems don't stop an open,
+/// [`Skin::validate`](dotwork_runtime::schema::skin::Skin::validate) says of it. Problems don't stop an open,
 /// as they don't stop a look opening; the compiler refuses a skin that has them. Sub-skins (`skin`
 /// passes) are resolved and inlined only by the exporter when the skin is compiled, read through the
 /// workspace's store; opening a skin grants nothing for them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkinProject {
-    pub skin: dotwork_schema::skin::Skin,
+    pub skin: dotwork_runtime::schema::skin::Skin,
     pub problems: Vec<String>,
     pub warnings: Vec<String>,
 }
 
 impl SkinProject {
     /// The skin and its validation.
-    pub fn new(skin: dotwork_schema::skin::Skin) -> SkinProject {
+    pub fn new(skin: dotwork_runtime::schema::skin::Skin) -> SkinProject {
         let validation = skin.validate();
         SkinProject { skin, problems: validation.problems, warnings: validation.warnings }
     }

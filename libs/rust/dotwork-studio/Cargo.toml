@@ -8,8 +8,7 @@ rust-version = "1.89"
 publish.workspace = true
 
 [dependencies]
-dotwork-schema.workspace = true
-dotwork-eval.workspace = true
+dotwork-runtime = { workspace = true, features = ["legacy-codecs"] }
 serde_json.workspace = true
 # SHA-256 for revisions and blob ids, in the `sha256:<hex>` form dotwork-export's content hashes use.
 # (A `[workspace.dependencies]` entry would let both crates share one line; the root manifest isn't
@@ -25,7 +24,7 @@ base64 = "0.22"
 # links no ZIP, image or shader-compiler code through this crate. dotwork-export never depends on
 # dotwork-studio, so there is no cycle.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-dotwork-export.workspace = true
+dotwork-compiler.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

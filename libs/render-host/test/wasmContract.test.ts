@@ -18,7 +18,7 @@ const SCHEMA = 'dotwork.render-host.wasm-contract/v1';
 const GOLDEN = new URL('./fixtures/wasm-contract.golden.json', import.meta.url);
 const UPDATE = process.env.DOTWORK_UPDATE_WASM_GOLDENS === '1';
 const SRC = new URL('../src/modules.ts', import.meta.url); // spec.manifestPath / compiledDir are relative to it
-const PROJECT_FIXTURE = new URL('../../rust/dotwork-schema/tests/golden/project/examples.json', import.meta.url);
+const PROJECT_FIXTURE = new URL('../../rust/dotwork-runtime/tests/golden/project/examples.json', import.meta.url);
 const VIEWPORT = JSON.stringify({ width: 640, height: 400, backing_scale: 2 });
 const clock = (t: number, mode: 'paused' | 'free_running' = 'free_running') =>
   JSON.stringify({ transition_secs: t, cue_clock: { mode, secs: t }, ambient_secs: t, since_last_input_secs: t, calm: false });

@@ -77,7 +77,7 @@ mod tests {
     use super::*;
     use serde_json::{json, Number, Value};
 
-    const EXAMPLES: &str = include_str!("../../dotwork-schema/tests/golden/project/examples.json");
+    const EXAMPLES: &str = include_str!("../../dotwork-runtime/tests/golden/project/examples.json");
     const GOLDEN: &str = include_str!("../../../render-host/test/fixtures/wasm-contract.golden.json");
 
     /// libs/render-host/test/wasmContract.test.ts's `stable`: sorted keys, JSON.stringify's numbers.
@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn the_project_section_of_the_wasm_contract_golden() {
-        let upgraded = dotwork_schema::upgrade_project_json(EXAMPLES).expect("upgradeProjectJson");
+        let upgraded = dotwork_runtime::schema::upgrade_project_json(EXAMPLES).expect("upgradeProjectJson");
         let mut project = WasmStudioProject::from_json(&upgraded).expect("constructor");
         let initial = snapshot(&project);
         let timeline: Vec<Value> = [json!(0), json!(1), json!(2.5), json!(6), json!(100)]

@@ -103,13 +103,14 @@ test('moved studio domains still enforce sibling imports, purity and dispatch ow
   for (const wall of [1, 6, 7, 12]) assert.match(run.output, new RegExp(`wall ${wall} `));
 });
 
-test('wall 15 keeps libs/rust/dotwork-core pure and zero-I/O', () => {
+test('wall 15 keeps libs/rust/dotwork-runtime pure and zero-I/O and forbids dotwork-player-ffi in dotwork-wasm', () => {
   const run = check({
-    'libs/rust/dotwork-core/Cargo.toml': '[dependencies]\nwgpu = "24"\n',
-    'libs/rust/dotwork-core/src/bad.rs': 'use std::fs;\nuse dotwork_studio::Host;\n',
+    'libs/rust/dotwork-runtime/Cargo.toml': '[dependencies]\nwgpu = "24"\nnaga = "24"\n',
+    'libs/rust/dotwork-runtime/src/bad.rs': 'use std::fs;\nuse dotwork_studio::Host;\n',
+    'libs/rust/dotwork-wasm/Cargo.toml': '[dependencies]\ndotwork-player-ffi.workspace = true\n',
   });
   assert.equal(run.status, 1, run.output);
-  assert.equal((run.output.match(/wall 15/g) ?? []).length, 3, run.output);
+  assert.equal((run.output.match(/wall 15/g) ?? []).length, 5, run.output);
 });
 
 test('wall 16 enforces zero external host leakage in libs/ and designers/dotwork-web/', () => {

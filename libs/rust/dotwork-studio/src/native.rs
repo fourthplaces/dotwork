@@ -7,13 +7,13 @@
 //!   `ProgressiveBundle::from_manifest` and `load_all`, its chunks fetched through the workspace's
 //!   [`StoreChunks`]. It is given only bytes the workspace read through its store, so it never opens
 //!   a file itself.
-//! - [`ExportCompiler`] is the remix compiler (`dotwork_export::compile`): overrides go into
+//! - [`ExportCompiler`] is the remix compiler (`dotwork_compiler::export::compile`): overrides go into
 //!   `config`, a stage runs again only when its input hash changed (shaders are recompiled by the
 //!   built-in shader runner; any other stage that has to run fails with "nothing that can run it",
 //!   never faked), and the result carries a `RenderReceipt`. It takes the bundle the workspace
 //!   loaded (chunks already read through the store) and checks it again with
 //!   `PackedBundle::check`; it returns bytes, which the workspace writes through its store. For a
-//!   skin folder it builds once with `dotwork_export::bundle_from_skin_source_with_remix`, which
+//!   skin folder it builds once with `dotwork_compiler::export::bundle_from_skin_source_with_remix`, which
 //!   resolves and inlines the sub-skins, applies the overrides before any stage is hashed or run,
 //!   and compiles the passes, reading every file through the workspace's reader (its stores), never
 //!   the disk.
@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use dotwork_export::{
+use dotwork_compiler::export::{
     bundle_from_skin_source_with_remix, compile, parse_platforms, BuildOptions, ChunkSource, CompileReport, Container,
     ExportError, PackedBundle, ProgressiveBundle, ReadLimits, Remix, Runners, SlotFill,
 };
@@ -34,7 +34,7 @@ use crate::project::{
 
 /// dotwork-export's progressive reader fetches chunks through the workspace's store.
 impl ChunkSource for StoreChunks {
-    fn fetch(&self, path: &str, size: u64) -> dotwork_export::Result<Vec<u8>> {
+    fn fetch(&self, path: &str, size: u64) -> dotwork_compiler::export::Result<Vec<u8>> {
         self.read(path, size).map_err(ExportError::Container)
     }
 }
@@ -89,7 +89,7 @@ impl CompileService for ExportCompiler {
         read: ReadFile<'_>,
         progress: &mut dyn FnMut(CompileProgress),
     ) -> Result<CompileOutput, String> {
-        let base = PackedBundle { bundle: input.bundle.clone(), assets: input.assets.clone(), behavior_js: None };
+        let base = PackedBundle { bundle: input.bundle.clone(), assets: input.assets.clone(), scripts: Default::default(), behavior_js: None };
         base.check().map_err(|error| error.to_string())?;
         let remix = remix_from_json(overrides, read)?;
         progress(CompileProgress::new("compile", "Applying the overrides and running the stages they changed", 0.3));
@@ -97,7 +97,7 @@ impl CompileService for ExportCompiler {
         packed_output(packed, report, progress)
     }
 
-    /// `dotwork_export::bundle_from_skin_source_with_remix` on the skin folder `root`, every file
+    /// `dotwork_compiler::export::bundle_from_skin_source_with_remix` on the skin folder `root`, every file
     /// read through `read` (the workspace's stores), in one build: the overrides go into the built
     /// bundle's `config` before its stages are hashed and run, so the report is that build's own.
     /// `targets` chooses the platforms the build compiles for.
@@ -115,7 +115,7 @@ impl CompileService for ExportCompiler {
             options.platforms = platforms;
         }
         progress(CompileProgress::new("compile", "Building the skin with the overrides: sub-skins inlined, wgsl passes compiled", 0.3));
-        let reader = |path: &Path| -> dotwork_export::Result<Vec<u8>> {
+        let reader = |path: &Path| -> dotwork_compiler::export::Result<Vec<u8>> {
             read(path).map_err(|message| ExportError::Io { path: path.to_path_buf(), message })
         };
         let (packed, report) = bundle_from_skin_source_with_remix(root, &reader, spices, &options, &remix, Runners::new())

@@ -140,4 +140,26 @@ struct DotworkBrushworkBundleTests {
         let cue = DotworkBrushworkBridgeCommand.fireCue(id: "open_door")
         #expect(cue.toJSONString() == #"{"cueId":"open_door","kind":"fireCue"}"#)
     }
+
+    @Test("Loads canonical dotwork.bundle runtimeClass=brushwork with inline skin.book")
+    func loadCanonicalBrushworkBundle() throws {
+        let manifest = """
+        {
+          "format": "dotwork.bundle",
+          "version": 1,
+          "runtimeClass": "brushwork",
+          "capabilities": ["brushwork-gpu"],
+          "skinHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "skin": {
+            "document": { "schema": "render-document/v2", "id": "voyage" },
+            "book": { "name": "Voyage", "entities": { "orb": { "x": 0.5, "y": 0.5 } }, "scenes": [] }
+          }
+        }
+        """
+        let bundle = try DotworkBundle(data: Data(manifest.utf8))
+        #expect(bundle.kind == .brushwork)
+        let bookData = try #require(bundle.brushworkBookJSON)
+        let bookObj = try #require(try JSONSerialization.jsonObject(with: bookData) as? [String: Any])
+        #expect(bookObj["name"] as? String == "Voyage")
+    }
 }

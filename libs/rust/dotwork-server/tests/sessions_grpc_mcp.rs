@@ -1024,10 +1024,10 @@ public component InteractiveCard {
     let exported = store
         .export_dotwork(&sid, None, None)
         .expect("export .dotwork with behavior.js");
-    let restored = dotwork_export::PackedBundle::from_bytes(
+    let restored = dotwork_compiler::export::PackedBundle::from_bytes(
         &exported.bytes,
         None,
-        dotwork_export::ReadLimits::default(),
+        dotwork_compiler::export::ReadLimits::default(),
     )
     .expect("read back exported .dotwork");
     let behavior_js = restored

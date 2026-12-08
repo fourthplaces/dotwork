@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use common::{copy_dir, examples, glow_dir, spices, text, TempDir};
-use dotwork_export::{bundle_from_module_dir, parse_platforms, BuildOptions, Container, PackedBundle, ReadLimits, Runners};
+use dotwork_compiler::export::{bundle_from_module_dir, parse_platforms, BuildOptions, Container, PackedBundle, ReadLimits, Runners};
 use dotwork_studio::{
     AccessPolicy, BundleContainer, CommandEffect, CompileProgress, EditOrigin, ExpectedRev, FileSystemStore, ManualClock,
     ProjectData, ProjectKind, Rev, Roots, Studio, WorkspaceConfig, WorkspaceHost, CARD_KEYS,

@@ -14,13 +14,13 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use dotwork_export::{
+use dotwork_compiler::export::{
     bundle_from_module_dir, bundle_from_skin_source_with_remix, compile as compile_bundle, kotlin,
     parse_platforms, swift, typescript, write_atomic, BuildOptions, Container, ExportError,
     PackedBundle, Remix, Runners, SlotFill,
 };
-use dotwork_schema::skin::{Skin, Validation, SKIN_FILE};
-use dotwork_schema::Platform;
+use dotwork_runtime::schema::skin::{Skin, Validation, SKIN_FILE};
+use dotwork_runtime::schema::Platform;
 use dotwork_studio::catalog;
 use serde_json::{json, Map, Value};
 
@@ -370,7 +370,7 @@ fn run_compile(arguments: &[String]) -> u8 {
     let is_module_file =
         input_path.is_file() && input_path.file_name() == Some(OsStr::new("module.json"));
 
-    let compiled: Result<(PackedBundle, dotwork_export::CompileReport), String> = if is_pc_file {
+    let compiled: Result<(PackedBundle, dotwork_compiler::export::CompileReport), String> = if is_pc_file {
         let build_platforms =
             platforms.unwrap_or_else(|| vec![Platform::Web, Platform::Ios, Platform::Android]);
         export_cmd::load_or_compile_bundle(
@@ -379,7 +379,7 @@ fn run_compile(arguments: &[String]) -> u8 {
             spices_arg.as_deref(),
             &remix,
         )
-        .map(|packed| (packed, dotwork_export::CompileReport::default()))
+        .map(|packed| (packed, dotwork_compiler::export::CompileReport::default()))
     } else if input_path.is_file() && !is_skin_file && !is_module_file {
         PackedBundle::read_file(&input_path)
             .and_then(|base| compile_bundle(&base, &remix, &Runners::new()))
@@ -675,14 +675,14 @@ pub(crate) fn check_path_value(path: &Path) -> Value {
                 let mut result = skin_check(&file);
                 let look = file.with_file_name(LOOK_FILE);
                 if look.is_file() {
-                    let look = dotwork_schema::look_check(&look);
+                    let look = dotwork_compiler::service::look_check(&look);
                     let ok = result["ok"] == true && look["ok"] == true;
                     result["look"] = look;
                     result["ok"] = Value::Bool(ok);
                 }
                 result
             }
-            None => dotwork_schema::look_check(path),
+            None => dotwork_compiler::service::look_check(path),
         }
     }
 }

@@ -9,12 +9,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use dotwork_core::skin::Skin;
+use dotwork_runtime::core::skin::Skin;
 use dotwork_paperclip::{
     book_theme_to_pc, book_to_pc, dotwork_schema_registry, lower_book_with_paintings, lower_skin,
     skin_from_module_json, skin_to_pc_with_theme,
 };
-use dotwork_schema::book::BookDocument;
+use dotwork_runtime::schema::book::BookDocument;
 use dotwork_server::{DotprojArchive, PcEntrypoint};
 use paperclip::{
     serialize_document, validate_graph, DiagnosticSeverity, MemoryFileLoader, PcGraph,
@@ -490,7 +490,7 @@ fn verify_book_roundtrip(
                 "{fname} entity `{eid}`: form count mismatch ({oforms} vs {lforms})"
             ));
         }
-        let count_items = |ent: &dotwork_schema::book::BookEntity, key: &str| -> usize {
+        let count_items = |ent: &dotwork_runtime::schema::book::BookEntity, key: &str| -> usize {
             ent.unknown
                 .get("forms")
                 .and_then(Value::as_object)

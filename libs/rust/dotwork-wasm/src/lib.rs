@@ -47,19 +47,19 @@ pub(crate) fn js_error(message: String) -> JsError {
 /// `seedToVec4`: four floats in 0-1 from a seed string.
 #[cfg(feature = "reader")]
 pub fn seed_to_vec4(seed: &str) -> [f32; 4] {
-    dotwork_eval::seed_to_vec4(seed)
+    dotwork_runtime::eval::seed_to_vec4(seed)
 }
 
 /// `upgradeLegacyModuleJson`: a Dotwork `look.json` or `render-module/v1` as `render-module/v2`.
 #[cfg(feature = "reader")]
 pub fn upgrade_legacy_module_json(raw: &str) -> Result<String, String> {
-    dotwork_schema::upgrade_legacy_module_json(raw).map_err(|error| error.to_string())
+    dotwork_runtime::schema::upgrade_legacy_module_json(raw).map_err(|error| error.to_string())
 }
 
 /// `upgradeProjectJson`: a `render-project/v2`, or a `dotwork.board` as one.
 #[cfg(feature = "reader")]
 pub fn upgrade_project_json(raw: &str) -> Result<String, String> {
-    dotwork_schema::upgrade_project_json(raw).map_err(|error| error.to_string())
+    dotwork_runtime::schema::upgrade_project_json(raw).map_err(|error| error.to_string())
 }
 
 /// `evaluateProjectTimelineJson`: a project sequence at `t_secs` (`SequenceFrame`). The entries are
@@ -69,7 +69,7 @@ pub fn upgrade_project_json(raw: &str) -> Result<String, String> {
 pub fn evaluate_project_timeline_json(entries_json: &str, t_secs: f64) -> Result<String, String> {
     let entries: serde_json::Value =
         serde_json::from_str(entries_json).map_err(|e| format!("entries_json isn't JSON: {e}."))?;
-    dotwork_eval::timeline::evaluate_project_timeline_json(&entries, t_secs)
+    dotwork_runtime::eval::timeline::evaluate_project_timeline_json(&entries, t_secs)
         .map(|frame| frame.to_string())
         .map_err(|e| e.message)
 }

@@ -1,16 +1,16 @@
 //! `target dotwork/brushwork` lowerer: lowers `.pc` Brushwork scenes, 3D spheres/landscapes,
 //! particle flows & drawn arrows, multi-form characters (`variant form = ...`), `Scene extends`
 //! inheritance, backplates, and `Enter / Change / Exit` transitions into canonical
-//! `dotwork_schema::book::BookDocument`.
+//! `dotwork_runtime::schema::book::BookDocument`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dotwork_schema::book::{
+use dotwork_runtime::schema::book::{
     BookBackplate, BookDocument, BookEntity, BookHold, BookScene, ChangeTransition,
     NodeTransitionConfig, PhaseTransitionKind, PhaseTransitionOverride, WindMode,
 };
-use dotwork_schema::document::{ParamTarget, PublicInterface, PublicParam, PublicRole};
-use dotwork_schema::keyed::KeyedList;
+use dotwork_runtime::schema::document::{ParamTarget, PublicInterface, PublicParam, PublicRole};
+use dotwork_runtime::schema::keyed::KeyedList;
 use serde_json::{Map, Value};
 
 use paperclip::ast::*;

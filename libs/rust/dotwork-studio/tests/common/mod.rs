@@ -16,12 +16,12 @@ pub fn repo() -> PathBuf {
 }
 
 pub fn examples() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../dotwork-schema/tests/fixtures/workspace"))
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../dotwork-runtime/tests/fixtures/workspace"))
 }
 
 /// dotwork-export's `glow` module fixture and the spice drawer, to build real `.dotwork` bundles.
 pub fn glow_dir() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../dotwork-export/tests/fixtures/glow"))
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../dotwork-compiler/tests/fixtures/glow"))
 }
 
 pub fn spices() -> PathBuf {

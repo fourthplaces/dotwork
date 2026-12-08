@@ -219,25 +219,32 @@ for (const f of all) {
       }
     }
   }
-  if (f.rel.startsWith('libs/rust/dotwork-core/')) {
+  // Wall 15: libs/rust/dotwork-runtime/src/ stays pure & zero-I/O (no std::fs/net/process, naga, zip, image, wgpu, studio),
+  // and libs/rust/dotwork-wasm must never depend on dotwork-player-ffi (uses dotwork-runtime directly).
+  if (f.rel.startsWith('libs/rust/dotwork-runtime/')) {
     if (f.rel.endsWith('Cargo.toml')) {
-      for (const bad of ['dotwork-studio', 'dotwork-brushwork', 'wgpu', 'winit', 'tokio', 'reqwest']) {
+      for (const bad of ['dotwork-studio', 'dotwork-compiler', 'dotwork-headless-render', 'naga', 'zip', 'image', 'wgpu', 'winit', 'tokio', 'reqwest']) {
         if (new RegExp(`^\\s*${bad}\\s*=`, 'm').test(f.text)) {
-          fail(15, f, `dotwork-core Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
+          fail(15, f, `dotwork-runtime Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
         }
       }
-    } else if (f.rel.endsWith('.rs')) {
+    } else if (f.rel.startsWith('libs/rust/dotwork-runtime/src/') && f.rel.endsWith('.rs')) {
       for (const [label, re] of [
         ['std::fs', /\bstd::fs\b/],
         ['std::net', /\bstd::net\b/],
         ['std::process', /\bstd::process\b/],
         ['dotwork_studio', /\bdotwork_studio\b/],
-        ['dotwork_brushwork', /\bdotwork_brushwork\b/],
+        ['dotwork_compiler', /\bdotwork_compiler\b/],
+        ['dotwork_headless_render', /\bdotwork_headless_render\b/],
+        ['naga', /\bnaga::/],
         ['wgpu', /\bwgpu::/],
       ]) {
-        if (re.test(f.code)) fail(15, f, `dotwork-core uses ${label} (must stay pure zero-I/O)`);
+        if (re.test(f.code)) fail(15, f, `dotwork-runtime/src uses ${label} (must stay pure zero-I/O)`);
       }
     }
+  }
+  if (f.rel === 'libs/rust/dotwork-wasm/Cargo.toml' && /^\s*dotwork-player-ffi\b/m.test(f.text)) {
+    fail(15, f, 'dotwork-wasm depends on dotwork-player-ffi (must depend on dotwork-runtime directly)');
   }
   // Wall 18: libs/rust/paperclip, libs/rust/paperclip-engine, and libs/rust/paperclip-live stay 100% target-agnostic
   // (zero Dotwork dependencies AND zero HTML/CSS output types like CssRule/HtmlNode/HtmlPatch/DotworkCanvas).

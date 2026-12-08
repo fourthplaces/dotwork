@@ -6,7 +6,7 @@
 //! - [`BoardSession`] owns a board's pages, its [`CanvasSession`]s, the selection, the [`ActivityLog`]
 //!   and the undo/redo stack, and writes the `.dotwork-board` file as the app does, only over the
 //!   revision it read.
-//! - [`CanvasSession`] owns one canvas: its look, base dial values, the [`dotwork_eval::StateRun`],
+//! - [`CanvasSession`] owns one canvas: its look, base dial values, the [`dotwork_runtime::eval::StateRun`],
 //!   locks, the designer's held dials with Claude's deferred sets, logs, takes and candidate sweeps.
 //! - [`EditOrigin`] says who made an edit: undo names Claude's edits `"<Action> by Claude"`.
 //! - [`catalog`] is the one list of commands (Dotwork's 28, the web studio's 11 and the 5
@@ -62,7 +62,7 @@ pub use canvas::{CanvasSession, CanvasStatus, HoldTarget, LoadedLook, LogLine, P
 pub use catalog::{CommandKind, CommandSpec};
 pub use clock::{iso8601, Clock, ManualClock, SystemClock};
 pub use commands::{CommandEffect, CommandReply, Studio, StudioReply};
-pub use dotwork_schema::Candidate;
+pub use dotwork_runtime::schema::Candidate;
 pub use error::CommandError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs_store::FileSystemStore;

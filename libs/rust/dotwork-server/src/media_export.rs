@@ -552,7 +552,7 @@ pub fn encode_portable_html(
     preview_png: Option<&[u8]>,
     include_controls: bool,
 ) -> Result<Vec<u8>, String> {
-    let safe_title = dotwork_export::player::html_escape(title);
+    let safe_title = dotwork_compiler::export::player::html_escape(title);
     let safe_bundle_json = bundle_json.replace("</script", "<\\/script");
 
     // Load the built standalone shader player + its WASM so the exported HTML runs offline anywhere.

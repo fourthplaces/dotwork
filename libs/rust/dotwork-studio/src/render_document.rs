@@ -8,9 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use dotwork_eval::value::from_f64;
-use dotwork_eval::{self as eval, clamp, check, FrameClock, LiveRuntime, ModuleSet, RenderDocument, RollMode};
-use dotwork_schema::{self as schema, Candidate};
+use dotwork_runtime::eval::value::from_f64;
+use dotwork_runtime::eval::{self as eval, clamp, check, FrameClock, LiveRuntime, ModuleSet, RenderDocument, RollMode};
+use dotwork_runtime::schema::{self as schema, Candidate};
 use serde_json::{json, Map, Value};
 
 use crate::catalog;

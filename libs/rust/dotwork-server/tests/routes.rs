@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dotwork_schema::{Board, CanvasSpec};
+use dotwork_runtime::schema::{Board, CanvasSpec};
 use dotwork_server::config::ServerConfig;
 use dotwork_server::{RunningServer, Server, Subscription};
 use dotwork_studio::Rev;

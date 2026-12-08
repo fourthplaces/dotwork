@@ -13,13 +13,13 @@ use std::sync::{Arc, RwLock};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use dotwork_export::{
+use dotwork_compiler::export::{
     bundle_from_module_dir, bundle_from_skin_source_with_remix, compile, parse_platforms, BuildOptions, Container,
     ExportError, PackedBundle, ReadLimits, Remix, Runners, SlotFill,
 };
-use dotwork_schema::module::{ParamSpec, PressKind};
-use dotwork_schema::skin::{Skin, RECIPE_KEY, SKIN_FILE};
-use dotwork_schema::Platform;
+use dotwork_runtime::schema::module::{ParamSpec, PressKind};
+use dotwork_runtime::schema::skin::{Skin, RECIPE_KEY, SKIN_FILE};
+use dotwork_runtime::schema::Platform;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::broadcast;
@@ -1651,8 +1651,9 @@ impl SessionStore {
             .packed
             .bundle
             .skin
-            .unknown
-            .get(RECIPE_KEY)
+            .recipe
+            .as_ref()
+            .or_else(|| d.packed.bundle.skin.unknown.get(RECIPE_KEY))
             .and_then(|v| Skin::from_value(v.clone()).ok())
             .ok_or_else(|| "Active design does not contain a canonical dotwork.skin/v1 recipe.".to_string())?;
         let mut skin = schema_skin
@@ -9495,8 +9496,9 @@ fn design_from_packed(
     let bundle = &packed.bundle;
     let recipe = bundle
         .skin
-        .unknown
-        .get(RECIPE_KEY)
+        .recipe
+        .as_ref()
+        .or_else(|| bundle.skin.unknown.get(RECIPE_KEY))
         .and_then(|v| Skin::from_value(v.clone()).ok());
     let name = fallback_name
         .map(str::to_string)

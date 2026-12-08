@@ -14,8 +14,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
 
-use dotwork_eval::{InputSource, OnResize, PassColorSpace, PassFormat, PassSpec, RollMode, SceneTransitionRequest};
-use dotwork_schema::DotworkBundle;
+use dotwork_runtime::eval::{InputSource, OnResize, PassColorSpace, PassFormat, PassSpec, RollMode, SceneTransitionRequest};
+use dotwork_runtime::schema::DotworkBundle;
 use serde_json::{json, Map, Value};
 
 use crate::{CueSource, Player, PlayerEvent, PlayerOptions, NATIVE_CAPABILITIES};
@@ -166,7 +166,7 @@ fn pass_to_json(
     let frame_layout_bytes = player
         .frame_layout_bytes(shader_key)
         .or_else(|| player.frame_layout_bytes(module_id))
-        .unwrap_or(dotwork_eval::FRAME_RECORD_BYTES);
+        .unwrap_or(dotwork_runtime::eval::FRAME_RECORD_BYTES);
 
     let inputs: Vec<Value> = spec
         .inputs

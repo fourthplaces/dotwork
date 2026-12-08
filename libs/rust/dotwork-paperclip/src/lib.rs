@@ -3,7 +3,7 @@
 //! Registers and lowers Dotwork's two first-party `.pc` targets:
 //! - `target dotwork/skin` (`skin.rs`): canonical `dotwork.skin/v1` IR (validated via
 //!   `dotwork_core` + `dotwork_schema`) + reverse `skin_to_pc` emitter.
-//! - `target dotwork/brushwork` (`book.rs`): canonical `dotwork_schema::book::BookDocument`
+//! - `target dotwork/brushwork` (`book.rs`): canonical `dotwork_runtime::schema::book::BookDocument`
 //!   with normalized cast entities, multi-form variants, 3D spheres/landscapes/flows/arrows,
 //!   `Scene extends` inheritance, `omit`, backplates, and `Enter / Change / Exit` transitions.
 

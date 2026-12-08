@@ -135,7 +135,7 @@ fn export_web_writes_atomic_player_folder_and_discovers_player_from_config() {
     )
     .unwrap();
 
-    let glow_fixture = repo_root().join("libs/rust/dotwork-export/tests/fixtures/glow");
+    let glow_fixture = repo_root().join("libs/rust/dotwork-compiler/tests/fixtures/glow");
     let out_dir = work.join("web-out");
     let glow_str = glow_fixture.to_string_lossy().into_owned();
     let out_str = out_dir.to_string_lossy().into_owned();
@@ -211,8 +211,8 @@ fn assert_valid_png(path: &Path, expected_w: u32, expected_h: u32) {
 #[test]
 fn render_supports_wgsl_module_multipass_skin_bundle_image_pc_and_look() {
     let work = scratch("render-all");
-    let glow = repo_root().join("libs/rust/dotwork-export/tests/fixtures/glow");
-    let trails = repo_root().join("libs/rust/dotwork-export/tests/fixtures/trails");
+    let glow = repo_root().join("libs/rust/dotwork-compiler/tests/fixtures/glow");
+    let trails = repo_root().join("libs/rust/dotwork-compiler/tests/fixtures/trails");
 
     // 1. Single-pass WGSL module
     let glow_png = work.join("glow.png");

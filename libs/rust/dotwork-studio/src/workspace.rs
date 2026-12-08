@@ -19,8 +19,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dotwork_schema::skin::{Skin as AuthoredSkin, SKIN_FILE, SKIN_FORMAT};
-use dotwork_schema::{
+use dotwork_runtime::schema::skin::{Skin as AuthoredSkin, SKIN_FILE, SKIN_FORMAT};
+use dotwork_runtime::schema::{
     detect_unknown_keys, Board, BookDocument, Look, LookValidator, BOARD_EXTENSION, BOARD_FORMAT, DOTWORK_EXTENSION,
     DOTWORK_FORMAT, GRAPH_FILE, LOOK_FILE, LOOK_FORMAT,
 };
@@ -1170,7 +1170,7 @@ impl WorkspaceHost {
     // MARK: - Checking
 
     /// `look.check` through the store: `{folder, name?, ok, problems, unknownKeys}`, the same result
-    /// and messages as [`dotwork_schema::look_check`], which reads the disk directly.
+    /// and messages as [`dotwork_runtime::schema::look_check`], which reads the disk directly.
     pub fn look_check(&self, path: &Path) -> Value {
         let Some(mut folder) = normalize(path) else {
             return check_result(Map::new(), vec![format!("Give an absolute path, not {}", path.display())], Vec::new());
@@ -1201,7 +1201,7 @@ impl WorkspaceHost {
             let decoded = stored
                 .text()
                 .map_err(|_| "The file isn't UTF-8 text.".to_string())
-                .and_then(|text| dotwork_schema::GraphSpec::from_json(text).map(|graph| (graph, text)).map_err(|error| error.to_string()));
+                .and_then(|text| dotwork_runtime::schema::GraphSpec::from_json(text).map(|graph| (graph, text)).map_err(|error| error.to_string()));
             match decoded {
                 Ok((decoded, text)) => {
                     graph = Some(decoded);

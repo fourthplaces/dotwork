@@ -11,12 +11,11 @@ name = "dotwork"
 path = "src/main.rs"
 
 [dependencies]
+dotwork-runtime = { workspace = true, features = ["legacy-codecs"] }
+dotwork-compiler.workspace = true
+dotwork-headless-render.workspace = true
 base64 = "0.22"
-dotwork-brushwork.workspace = true
-dotwork-eval.workspace = true
-dotwork-export.workspace = true
 dotwork-paperclip.workspace = true
-dotwork-schema.workspace = true
 dotwork-studio.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 paperclip.workspace = true

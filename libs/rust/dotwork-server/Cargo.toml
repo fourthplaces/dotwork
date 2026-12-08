@@ -18,10 +18,9 @@ name = "dotwork-migrate-pc"
 path = "src/bin/dotwork-migrate-pc.rs"
 
 [dependencies]
-dotwork-core.workspace = true
+dotwork-runtime = { workspace = true, features = ["legacy-codecs"] }
+dotwork-compiler.workspace = true
 dotwork-studio.workspace = true
-dotwork-schema.workspace = true
-dotwork-export.workspace = true
 paperclip.workspace = true
 paperclip-engine.workspace = true
 paperclip-live.workspace = true

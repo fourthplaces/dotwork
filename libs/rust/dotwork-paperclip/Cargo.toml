@@ -8,14 +8,14 @@ publish.workspace = true
 description = "Dotwork target adapter for Paperclip (.pc): dotwork/skin and dotwork/brushwork TargetSchemas and bidirectional lowerers."
 
 [dependencies]
+dotwork-runtime = { workspace = true, features = ["legacy-codecs"] }
+dotwork-compiler.workspace = true
 paperclip.workspace = true
 paperclip-engine.workspace = true
 paperclip-html.workspace = true
 paperclip-native.workspace = true
-dotwork-core.workspace = true
-dotwork-schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-dotwork-export.workspace = true
+dotwork-compiler.workspace = true

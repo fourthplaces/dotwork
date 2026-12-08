@@ -1,5 +1,5 @@
 //! `WasmDotworkPlayer`: the canonical `.dotwork` player for the web (Phase 2). It is the same lean
-//! core the Apple and Android SDKs wrap ([`dotwork_player_ffi::Player`]), so a web frame is
+//! core the Apple and Android SDKs wrap ([`dotwork_runtime::player::Player`]), so a web frame is
 //! byte-for-byte a native one. That covers std140 params at each compiled shader's packed layout,
 //! O(1) closed-form springs, per-pass `mm_per_px`, feedback instructions, and deterministic seeks and
 //! offline frames. The legacy `WasmRenderPlayer` (`reader`) and its JSON wire are unchanged.
@@ -37,8 +37,8 @@
 //! Every method has a plain-Rust twin on [`Artwork`] (`Result<_, String>`), which the native tests
 //! call. wasm-bindgen's `JsError` can only be made inside a wasm runtime.
 
-use dotwork_eval::value::{from_f64, number};
-use dotwork_player_ffi::{
+use dotwork_runtime::eval::value::{from_f64, number};
+use dotwork_runtime::player::{
     BundleAsset, Capability, CueSource, DotworkBundle, InputSource, OnResize, ParamPacking, PassColorSpace, PassFormat,
     PassInput, PassLayout, Player, PlayerError, PlayerEvent, PlayerOptions, RollMode, SceneTransitionRequest,
     SlotInputValue, TimedEvent, FRAME_RECORD_BYTES,
@@ -843,7 +843,7 @@ mod bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dotwork_player_ffi::FrameRecord;
+    use dotwork_runtime::player::FrameRecord;
 
     const MODULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../render-host/assets/modules");
 

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use dotwork_eval::DialSpec;
+use dotwork_runtime::eval::DialSpec;
 use serde_json::{json, Map, Value};
 
 use crate::clock::iso8601;
@@ -290,7 +290,7 @@ impl ActivityLog {
 /// The label a dial shows: its own, or its id in sentence case.
 pub fn dial_label(id: &str, specs: &[DialSpec]) -> String {
     match specs.iter().find(|spec| spec.id == id) {
-        Some(spec) => spec.label.clone().unwrap_or_else(|| dotwork_schema::label_from_id(id)),
+        Some(spec) => spec.label.clone().unwrap_or_else(|| dotwork_runtime::schema::label_from_id(id)),
         None => id.to_string(),
     }
 }
@@ -309,7 +309,7 @@ pub fn dial_list(ids: &[String], specs: &[DialSpec]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dotwork_eval::DialType;
+    use dotwork_runtime::eval::DialType;
 
     fn specs() -> Vec<DialSpec> {
         let mut ink = DialSpec::new("ink_1", DialType::Color, json!("#000000"));
