@@ -1,0 +1,375 @@
+target swiftui
+
+import "./tokens.pc" as t
+
+public component PulseMetricCard {
+  prop icon = "flame.fill"
+  prop accent: color = #fb7185
+  prop label = "Active Energy"
+  prop value = "640 kcal"
+  prop progress = 0.78
+
+  render VStack {
+    style {
+      width: 100%
+      padding: 14px
+      gap: 10px
+      background: t.bgCard
+      borderRadius: t.radiusCard
+      borderColor: t.borderSubtle
+      borderWidth: 1px
+    }
+    HStack {
+      style { gap: 8px }
+      Image(systemName: icon) {
+        style { color: accent; fontSize: 16px; fontWeight: 700 }
+      }
+      Text {
+        style { color: t.textSecondary; fontSize: 12px; fontWeight: 600 }
+        text label
+      }
+      Spacer
+    }
+    Text {
+      style { color: t.textPrimary; fontSize: 22px; fontWeight: 700 }
+      text value
+    }
+    ProgressView(value: progress, total: 1.0)
+  }
+}
+
+public component PulseWorkoutRow {
+  prop icon = "figure.run"
+  prop accent: color = #52ffd8
+  prop title = "Tempo Run · 6.2 km"
+  prop subtitle = "Today · 31 min · Avg 154 bpm"
+  prop calories = "412 kcal"
+
+  render HStack {
+    style {
+      width: 100%
+      padding: 12px
+      gap: 12px
+      background: t.bgCard
+      borderRadius: 14px
+      borderColor: t.borderSubtle
+      borderWidth: 1px
+    }
+    ZStack {
+      style {
+        width: 40px
+        height: 40px
+        background: t.bgCardAlt
+        borderRadius: 12px
+      }
+      Image(systemName: icon) {
+        style { color: accent; fontSize: 17px; fontWeight: 600 }
+      }
+    }
+    VStack {
+      style { gap: 3px }
+      Text {
+        style { color: t.textPrimary; fontSize: 14px; fontWeight: 600 }
+        text title
+      }
+      Text {
+        style { color: t.textSecondary; fontSize: 12px }
+        text subtitle
+      }
+    }
+    Spacer
+    Text {
+      style { color: accent; fontSize: 13px; fontWeight: 700 }
+      text calories
+    }
+  }
+}
+
+public component PulseTabBar {
+  prop activeTab = "today"
+
+  render HStack {
+    style {
+      width: 100%
+      padding: 12px
+      gap: 8px
+      background: t.bgCard
+      borderRadius: 22px
+      borderColor: t.borderSubtle
+      borderWidth: 1px
+    }
+    VStack {
+      style { width: 100%; gap: 4px }
+      Image(systemName: "heart.text.square.fill") {
+        style { color: t.accentMint; fontSize: 18px }
+      }
+      Text {
+        style { color: t.accentMint; fontSize: 11px; fontWeight: 600 }
+        text "Today"
+      }
+    }
+    VStack {
+      style { width: 100%; gap: 4px }
+      Image(systemName: "figure.run.circle") {
+        style { color: t.textSecondary; fontSize: 18px }
+      }
+      Text {
+        style { color: t.textSecondary; fontSize: 11px; fontWeight: 500 }
+        text "Workouts"
+      }
+    }
+    VStack {
+      style { width: 100%; gap: 4px }
+      Image(systemName: "slider.horizontal.3") {
+        style { color: t.textSecondary; fontSize: 18px }
+      }
+      Text {
+        style { color: t.textSecondary; fontSize: 11px; fontWeight: 500 }
+        text "Focus"
+      }
+    }
+  }
+}
+
+public component PulseWorkoutsScreen {
+  prop heading = "Recent Workouts"
+
+  render VStack {
+    style {
+      width: 100%
+      padding: 20px
+      gap: 14px
+      background: t.bgCanvas
+    }
+    HStack {
+      style { width: 100% }
+      VStack {
+        style { gap: 4px }
+        Text {
+          style { color: t.accentMint; fontSize: 11px; fontWeight: 700 }
+          text "PULSE iOS · ACTIVITY"
+        }
+        Text {
+          style { color: t.textPrimary; fontSize: 26px; fontWeight: 700 }
+          text heading
+        }
+      }
+      Spacer
+      Image(systemName: "plus.circle.fill") {
+        style { color: t.accentMint; fontSize: 26px }
+      }
+    }
+    PulseWorkoutRow(
+      icon: "figure.run",
+      accent: #52ffd8,
+      title: "Tempo Run · 6.2 km",
+      subtitle: "Today · 31 min · Avg 154 bpm",
+      calories: "412 kcal"
+    )
+    PulseWorkoutRow(
+      icon: "bicycle",
+      accent: #a78bfa,
+      title: "Coastal Ride · 18.4 km",
+      subtitle: "Yesterday · 44 min · Avg 142 bpm",
+      calories: "530 kcal"
+    )
+    PulseWorkoutRow(
+      icon: "figure.mind.and.body",
+      accent: #fbbf24,
+      title: "Evening Mobility & Breath",
+      subtitle: "Mon · 18 min · Recovery Zone",
+      calories: "84 kcal"
+    )
+    Spacer
+    PulseTabBar(activeTab: "workouts")
+  }
+}
+
+public component PulseSettingsScreen {
+  prop heading = "Focus & Goals"
+
+  render VStack {
+    style {
+      width: 100%
+      padding: 20px
+      gap: 14px
+      background: t.bgCanvas
+    }
+    Text {
+      style { color: t.accentViolet; fontSize: 11px; fontWeight: 700 }
+      text "PULSE iOS · PREFERENCES"
+    }
+    Text {
+      style { color: t.textPrimary; fontSize: 26px; fontWeight: 700 }
+      text heading
+    }
+    VStack {
+      style {
+        width: 100%
+        padding: 16px
+        gap: 12px
+        background: t.bgCard
+        borderRadius: t.radiusCard
+        borderColor: t.borderSubtle
+        borderWidth: 1px
+      }
+      HStack {
+        style { width: 100% }
+        Text {
+          style { color: t.textPrimary; fontSize: 15px; fontWeight: 600 }
+          text "Daily Move Target"
+        }
+        Spacer
+        Text {
+          style { color: t.accentMint; fontSize: 15px; fontWeight: 700 }
+          text "820 kcal"
+        }
+      }
+      Divider
+      HStack {
+        style { width: 100% }
+        Text {
+          style { color: t.textPrimary; fontSize: 15px; fontWeight: 600 }
+          text "Deep Focus Window"
+        }
+        Spacer
+        Text {
+          style { color: t.accentViolet; fontSize: 15px; fontWeight: 700 }
+          text "90 min"
+        }
+      }
+      Divider
+      HStack {
+        style { width: 100% }
+        Text {
+          style { color: t.textPrimary; fontSize: 15px; fontWeight: 600 }
+          text "Apple Watch Live Sync"
+        }
+        Spacer
+        Text {
+          style { color: t.accentAmber; fontSize: 13px; fontWeight: 700 }
+          text "CONNECTED"
+        }
+      }
+    }
+    Spacer
+    PulseTabBar(activeTab: "focus")
+  }
+}
+
+public component PulseDashboardScreen {
+  prop brand = "PULSE iOS"
+  prop greeting = "Good Morning, Craig"
+  prop readiness = "94%"
+
+  render VStack {
+    style {
+      width: 100%
+      padding: 20px
+      gap: 16px
+      background: t.bgCanvas
+    }
+    HStack {
+      style { width: 100% }
+      VStack {
+        style { gap: 4px }
+        Text {
+          style { color: t.accentMint; fontSize: 11px; fontWeight: 700 }
+          text brand
+        }
+        Text {
+          style { color: t.textPrimary; fontSize: 24px; fontWeight: 700 }
+          text greeting
+        }
+      }
+      Spacer
+      ZStack {
+        style {
+          width: 42px
+          height: 42px
+          background: t.bgCardAlt
+          borderRadius: 21px
+          borderColor: t.accentMint
+          borderWidth: 1px
+        }
+        Image(systemName: "waveform.path.ecg") {
+          style { color: t.accentMint; fontSize: 18px; fontWeight: 700 }
+        }
+      }
+    }
+
+    // Hero Readiness Banner
+    HStack {
+      style {
+        width: 100%
+        padding: 18px
+        gap: 14px
+        background: t.bgCardAlt
+        borderRadius: 20px
+        borderColor: t.accentMint
+        borderWidth: 1px
+      }
+      VStack {
+        style { gap: 4px }
+        Text {
+          style { color: t.accentMint; fontSize: 11px; fontWeight: 700 }
+          text "READINESS SCORE"
+        }
+        Text {
+          style { color: t.textPrimary; fontSize: 34px; fontWeight: 700 }
+          text readiness
+        }
+        Text {
+          style { color: t.textSecondary; fontSize: 12px }
+          text "Peak recovery · Ready for tempo session"
+        }
+      }
+      Spacer
+      Image(systemName: "sparkles") {
+        style { color: t.accentMint; fontSize: 28px }
+      }
+    }
+
+    // 2-column metric cards
+    HStack {
+      style { width: 100%; gap: 12px }
+      PulseMetricCard(
+        icon: "flame.fill",
+        accent: #fb7185,
+        label: "Move",
+        value: "640 kcal",
+        progress: 0.78
+      )
+      PulseMetricCard(
+        icon: "brain.head.profile",
+        accent: #a78bfa,
+        label: "Focus",
+        value: "74 min",
+        progress: 0.82
+      )
+    }
+
+    // Recent session highlight
+    Text {
+      style { color: t.textSecondary; fontSize: 12px; fontWeight: 700 }
+      text "LATEST SESSION"
+    }
+    PulseWorkoutRow(
+      icon: "figure.run",
+      accent: #52ffd8,
+      title: "Tempo Run · 6.2 km",
+      subtitle: "Today · 31 min · Avg 154 bpm",
+      calories: "412 kcal"
+    )
+    PulseWorkoutRow(
+      icon: "bicycle",
+      accent: #fbbf24,
+      title: "Coastal Ride · 18.4 km",
+      subtitle: "Yesterday · 44 min · Zone 3",
+      calories: "530 kcal"
+    )
+
+    Spacer
+    PulseTabBar(activeTab: "today")
+  }
+}

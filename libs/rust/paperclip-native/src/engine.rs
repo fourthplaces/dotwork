@@ -1,0 +1,201 @@
+//! [`PaperclipTargetEngine`] implementation for `target swiftui` (Apple Swift 6 + SwiftUI).
+//!
+//! Pure, target-agnostic, zero-I/O: compiles any `target swiftui` [`PcGraph`] into Swift 6
+//! source, previewable component metadata, and a normalized [`RenderedNode`] outline tree
+//! matching the `.dwTrackRect("<source_id>")` handles used by `Surface::Native`.
+
+use std::collections::BTreeMap;
+
+use paperclip::ast::{ChildNode, ElementNode};
+use paperclip::engine::{
+    ClockModel, EngineCapabilities, EngineCompileOutput, EngineInteractionCapabilities,
+    EngineModeSpec, EngineSurfaceKind, PaperclipTargetEngine, RenderedNode,
+};
+use paperclip::{PcGraph, TargetSchema};
+use serde_json::json;
+
+use crate::schema::swiftui_schema;
+use crate::swift::{compile_swiftui, compile_swiftui_with_options, SwiftUiOptions};
+
+pub fn swiftui_capabilities() -> EngineCapabilities {
+    EngineCapabilities {
+        target_id: "swiftui".to_string(),
+        label: "SwiftUI Native".to_string(),
+        category_label: Some("iOS / macOS".to_string()),
+        plural_label: Some("SwiftUI Views".to_string()),
+        surface_kind: EngineSurfaceKind::Dom,
+        default_entry_file: Some("app.pc".to_string()),
+        default_element_tag: Some("VStack".to_string()),
+        clock_model: ClockModel::Static,
+        modes: vec![
+            EngineModeSpec {
+                id: "design".to_string(),
+                label: "Design".to_string(),
+                pointer: "studio".to_string(),
+                clock: "paused".to_string(),
+            },
+            EngineModeSpec {
+                id: "preview".to_string(),
+                label: "Preview".to_string(),
+                pointer: "content".to_string(),
+                clock: "paused".to_string(),
+            },
+        ],
+        interaction: Some(EngineInteractionCapabilities {
+            hit_test: true,
+            drill_in: false,
+            geometry_cadence: "on-layout".to_string(),
+            measurements: vec![],
+            drop_placements: vec![],
+        }),
+        composition: None,
+        preview_policy: None,
+        supports_node_rects: true,
+        supports_computed_props: false,
+        supports_variants: true,
+        supports_timeline: false,
+        supports_scenes: false,
+        supports_drivers: false,
+        supports_cues: false,
+        supports_roll_sweep: false,
+        supports_cutout: false,
+        supports_multi_surface: false,
+        supports_child_mounts: false,
+        supports_bundle_export: false,
+    }
+}
+
+fn element_to_rendered_node(el: &ElementNode) -> RenderedNode {
+    let label = el
+        .name
+        .as_deref()
+        .map(|n| format!("{} ({n})", el.tag))
+        .unwrap_or_else(|| el.tag.clone());
+    let mut children = Vec::new();
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(child_el) => children.push(element_to_rendered_node(child_el)),
+            ChildNode::Text { id, name, .. } if !id.is_empty() => {
+                children.push(RenderedNode {
+                    id: id.clone(),
+                    source_id: id.clone(),
+                    instance_id: None,
+                    label: name
+                        .as_deref()
+                        .map(|n| format!("Text ({n})"))
+                        .unwrap_or_else(|| "Text".to_string()),
+                    kind: "Text".to_string(),
+                    mount_target: None,
+                    children: Vec::new(),
+                });
+            }
+            _ => {}
+        }
+    }
+    RenderedNode {
+        id: el.id.clone(),
+        source_id: el.id.clone(),
+        instance_id: None,
+        label,
+        kind: el.tag.clone(),
+        mount_target: None,
+        children,
+    }
+}
+
+/// First-party [`PaperclipTargetEngine`] for `target swiftui`.
+pub struct SwiftUiTargetEngine;
+
+impl PaperclipTargetEngine for SwiftUiTargetEngine {
+    fn target_id(&self) -> &str {
+        "swiftui"
+    }
+
+    fn schema(&self) -> TargetSchema {
+        swiftui_schema()
+    }
+
+    fn capabilities(&self) -> EngineCapabilities {
+        swiftui_capabilities()
+    }
+
+    fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
+        let compiled = compile_swiftui(graph)?;
+        let instrumented = compile_swiftui_with_options(
+            graph,
+            &SwiftUiOptions {
+                instrument_bounds: true,
+                emit_previews: false,
+            },
+        )?;
+        let mut nodes = Vec::new();
+        if let Ok(entry_doc) = graph.entry_doc() {
+            for comp in &entry_doc.components {
+                if let Some(ref render) = comp.render {
+                    nodes.push(element_to_rendered_node(render));
+                }
+            }
+        }
+        let default_component = compiled
+            .previewable_components
+            .last()
+            .cloned()
+            .or_else(|| compiled.emitted_components.last().cloned());
+        Ok(EngineCompileOutput {
+            target_id: "swiftui".to_string(),
+            capabilities: swiftui_capabilities(),
+            nodes,
+            payload: json!({
+                "swift": compiled.swift,
+                "instrumentedSwift": instrumented.swift,
+                "emittedComponents": compiled.emitted_components,
+                "previewableComponents": compiled.previewable_components,
+                "emittedTypes": compiled.emitted_types,
+                "defaultComponent": default_component,
+            }),
+            mounted_artifacts: BTreeMap::new(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paperclip::MemoryFileLoader;
+
+    #[test]
+    fn swiftui_target_engine_compiles_and_instruments_bounds() {
+        let src = r#"
+target swiftui
+
+public component PulseCard {
+  prop title = "Daily Rings"
+  render VStack {
+    style { padding: 16px; gap: 8px; background: #101827; borderRadius: 14px }
+    HStack {
+      Image(systemName: "flame.fill") { style { color: #fb923c } }
+      Spacer
+      Text { style { fontSize: 18px; fontWeight: 700; color: #f8fafc } text title }
+    }
+    ProgressView(value: 0.72, total: 1.0)
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("app.pc", src);
+        let graph = PcGraph::load("app.pc", &loader).expect("parse swiftui pc");
+        let engine = SwiftUiTargetEngine;
+        let out = engine
+            .compile(&graph)
+            .expect("compile swiftui target");
+        assert_eq!(out.target_id, "swiftui");
+        assert!(!out.nodes.is_empty());
+        let swift = out.payload["swift"].as_str().unwrap_or("");
+        let inst = out.payload["instrumentedSwift"].as_str().unwrap_or("");
+        assert!(swift.contains("Image(systemName: \"flame.fill\")"));
+        assert!(swift.contains("Spacer()"));
+        assert!(swift.contains("ProgressView(value: Double(0.72), total: Double(1))"));
+        assert!(!swift.contains(".dwTrackRect("), "production swift must stay uninstrumented");
+        assert!(inst.contains(".dwTrackRect("), "instrumented swift must include bounds tracking");
+        assert_eq!(out.payload["defaultComponent"].as_str(), Some("PulseCard"));
+    }
+}

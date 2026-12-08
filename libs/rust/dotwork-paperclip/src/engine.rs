@@ -470,11 +470,12 @@ pub fn dotwork_mount_codegen_for_graph_with_schemas(
     mc
 }
 
-/// Build an [`EngineRegistry`] populated with `html`, `dotwork/skin`, and `dotwork/brushwork`.
+/// Build an [`EngineRegistry`] populated with `html`, `dotwork/skin`, `dotwork/brushwork`, and `swiftui`.
 pub fn dotwork_engine_registry() -> EngineRegistry {
     let mut reg = EngineRegistry::new();
     reg.register(Box::new(HtmlTargetEngine));
     reg.register(Box::new(SkinTargetEngine));
     reg.register(Box::new(BrushworkTargetEngine));
+    reg.register(Box::new(paperclip_native::SwiftUiTargetEngine));
     reg
 }

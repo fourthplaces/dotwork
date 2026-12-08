@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildIsolatedSurfaceUrl,
+  defineNativeSurfacePlugin,
   defineWebSurfacePlugin,
   generateBridgeToken,
   loadCustomEnginePlugin,
@@ -276,7 +277,32 @@ export function EmbedStudioView(): React.ReactElement {
           snapMeta.engine === 'render-module' ||
           snapMeta.targetId === 'dotwork/skin' ||
           snapMeta.targetId === 'dotwork/brushwork';
-        if (params.surface === 'isolated' && snapMeta.activePcPath && !isSkinOrBrushwork) {
+        if (snapMeta.targetId === 'swiftui' && snapMeta.activePcPath) {
+          const encodedPc = snapMeta.activePcPath
+            .replace(/^\/+/, '')
+            .split('/')
+            .map((seg) => encodeURIComponent(seg))
+            .join('/');
+          const nativePlugin = defineNativeSurfacePlugin({
+            targetId: 'swiftui',
+            label: 'SwiftUI Native',
+            resolvePreview: () => ({
+              buildPreviewUrl: ({ component, width, height, scale, colorScheme }) => {
+                const qs = new URLSearchParams({
+                  width: String(width),
+                  height: String(height),
+                  scale: String(scale),
+                  colorScheme,
+                });
+                if (component) qs.set('component', component);
+                return `${endpoint.replace(/\/$/, '')}/native-preview/${encodedPc}?${qs.toString()}`;
+              },
+            }),
+          });
+          const existingIdx = customPlugins.findIndex((p) => p.targetId === 'swiftui');
+          if (existingIdx >= 0) customPlugins[existingIdx] = nativePlugin;
+          else customPlugins.push(nativePlugin);
+        } else if (params.surface === 'isolated' && snapMeta.activePcPath && !isSkinOrBrushwork) {
           const isolatedTargetId =
             snapMeta.targetId && snapMeta.targetId !== 'any'
               ? snapMeta.targetId

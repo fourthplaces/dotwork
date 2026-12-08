@@ -24,17 +24,48 @@ use paperclip::{extract_discriminated_union, is_literal_union, is_prop_derived_v
 
 use crate::typography::{extract_typography, ResolvedTypography};
 
+/// Options controlling SwiftUI code generation.
+#[derive(Debug, Clone)]
+pub struct SwiftUiOptions {
+    /// When `true`, emits `.dwTrackRect("<source_id>")` modifiers on every laid-out view node
+    /// so Dotwork's live `Surface::Native` preview harness can extract pixel-accurate SwiftUI
+    /// `PreferenceKey` bounding boxes for Studio selection & hit-testing. Always `false` for
+    /// production `dotwork build` exports.
+    pub instrument_bounds: bool,
+    /// When `true` (default), emits `#if DEBUG #Preview(...)` blocks for Xcode canvas previews.
+    /// Set `false` for bare `swiftc` live-preview compilation without macro plugins.
+    pub emit_previews: bool,
+}
+
+impl Default for SwiftUiOptions {
+    fn default() -> Self {
+        Self {
+            instrument_bounds: false,
+            emit_previews: true,
+        }
+    }
+}
+
 /// Compiled SwiftUI output for a Paperclip entry file.
 #[derive(Debug, Clone)]
 pub struct SwiftUiOutput {
     pub swift: String,
     pub emitted_types: Vec<String>,
     pub emitted_components: Vec<String>,
+    pub previewable_components: Vec<String>,
 }
 
 /// Compile a loaded [`PcGraph`] into idiomatic Swift 6 + SwiftUI source code.
 pub fn compile_swiftui(graph: &PcGraph) -> Result<SwiftUiOutput, String> {
-    let mut ctx = SwiftCtx::new(graph);
+    compile_swiftui_with_options(graph, &SwiftUiOptions::default())
+}
+
+/// Compile a loaded [`PcGraph`] into Swift 6 + SwiftUI with explicit [`SwiftUiOptions`].
+pub fn compile_swiftui_with_options(
+    graph: &PcGraph,
+    options: &SwiftUiOptions,
+) -> Result<SwiftUiOutput, String> {
+    let mut ctx = SwiftCtx::new(graph, options.clone());
     ctx.compile()
 }
 
@@ -48,11 +79,13 @@ struct StyleModifierTarget<'a> {
 
 struct SwiftCtx<'a> {
     graph: &'a PcGraph,
+    options: SwiftUiOptions,
     /// Map `(file, token_name)` -> Swift qualified reference (e.g. `ThemeTokens.space04`).
     token_refs: BTreeMap<(String, String), String>,
     /// Map `(file, type_name)` -> Swift type name.
     emitted_types: Vec<String>,
     emitted_components: Vec<String>,
+    previewable_components: Vec<String>,
     /// Named record structs that are arms of a discriminated union, storing their discriminator field
     /// name so the struct skips storing the redundant literal tag field (it exposes a computed `var`).
     union_arms: BTreeMap<(String, String), LoweredUnionArm>,
@@ -60,12 +93,14 @@ struct SwiftCtx<'a> {
 }
 
 impl<'a> SwiftCtx<'a> {
-    fn new(graph: &'a PcGraph) -> Self {
+    fn new(graph: &'a PcGraph, options: SwiftUiOptions) -> Self {
         Self {
             graph,
+            options,
             token_refs: BTreeMap::new(),
             emitted_types: Vec::new(),
             emitted_components: Vec::new(),
+            previewable_components: Vec::new(),
             union_arms: BTreeMap::new(),
             uses_simd: false,
         }
@@ -201,6 +236,14 @@ impl<'a> SwiftCtx<'a> {
                     continue;
                 }
                 self.emit_component(file, comp, &mut body);
+                let swift_comp_name = sanitize_swift_type_name(&comp.name);
+                let can_zero_arg_preview = comp
+                    .all_props()
+                    .iter()
+                    .all(|(_, p)| p.optional || p.default.is_some());
+                if comp.is_public && can_zero_arg_preview {
+                    self.previewable_components.push(swift_comp_name);
+                }
                 self.emitted_components.push(comp.name.clone());
             }
         }
@@ -221,6 +264,7 @@ impl<'a> SwiftCtx<'a> {
             swift: out,
             emitted_types: self.emitted_types.clone(),
             emitted_components: self.emitted_components.clone(),
+            previewable_components: self.previewable_components.clone(),
         })
     }
 
@@ -598,7 +642,7 @@ impl<'a> SwiftCtx<'a> {
             .all_props()
             .into_iter()
             .all(|(_, p)| p.optional || p.default.is_some());
-        if comp.is_public && can_zero_arg_preview {
+        if self.options.emit_previews && comp.is_public && can_zero_arg_preview {
             out.push_str(&format!(
                 "#if DEBUG\n#Preview(\"{name}\") {{\n    {name}()\n}}\n#endif\n\n"
             ));
@@ -617,7 +661,9 @@ impl<'a> SwiftCtx<'a> {
         let pad = "    ".repeat(indent);
         match child {
             ChildNode::Element(el) => self.emit_element_view(file, comp, el, indent, prop_types, out),
-            ChildNode::Text { value, styles, .. } => {
+            ChildNode::Text {
+                id, value, styles, ..
+            } => {
                 let text_expr = match value {
                     Expr::Keyword(name) if comp.all_props().iter().any(|(_, p)| p.name == *name) => {
                         escape_swift_ident(name)
@@ -631,6 +677,9 @@ impl<'a> SwiftCtx<'a> {
                 out.push_str(&format!("{pad}Text({text_expr})"));
                 let typo = extract_typography(self.graph, file, styles);
                 self.emit_swift_typography_modifiers(comp, &typo, indent, prop_types, true, true, out);
+                if self.options.instrument_bounds && !id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(id)));
+                }
                 out.push('\n');
             }
             ChildNode::Slot { .. } => {
@@ -716,8 +765,197 @@ impl<'a> SwiftCtx<'a> {
                 }
             }
             let _ = target_file;
-            out.push_str(&format!("{pad}{target_name}({})\n", call_args.join(", ")));
+            out.push_str(&format!("{pad}{target_name}({})", call_args.join(", ")));
+            if self.options.instrument_bounds && !el.id.is_empty() {
+                out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+            }
+            out.push('\n');
             return;
+        }
+
+        // Native SwiftUI leaf primitives (`Spacer`, `Divider`, `Image`, shapes, `ProgressView`)
+        match el.tag.as_str() {
+            "Spacer" => {
+                if let Some((_, v)) = el.args.iter().find(|(k, _)| k == "minLength") {
+                    let expr = self.swift_expr_for_type(
+                        file,
+                        v,
+                        Some(&TypeExpr::Primitive {
+                            primitive: PrimitiveType::Length,
+                        }),
+                    );
+                    out.push_str(&format!("{pad}Spacer(minLength: {expr})\n"));
+                } else {
+                    out.push_str(&format!("{pad}Spacer()\n"));
+                }
+                return;
+            }
+            "Divider" => {
+                out.push_str(&format!("{pad}Divider()"));
+                self.emit_style_modifiers(
+                    StyleModifierTarget {
+                        file,
+                        comp,
+                        el,
+                        indent,
+                        prop_types,
+                    },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "Image" => {
+                let sym_or_prop = |v: &Expr| -> String {
+                    match v {
+                        Expr::Keyword(name)
+                            if comp.all_props().iter().any(|(_, p)| p.name == *name) =>
+                        {
+                            escape_swift_ident(name)
+                        }
+                        Expr::Reference(r)
+                            if r.segments.len() == 1
+                                && comp.all_props().iter().any(|(_, p)| p.name == r.segments[0]) =>
+                        {
+                            escape_swift_ident(&r.segments[0])
+                        }
+                        other => self.swift_expr_for_type(file, other, None),
+                    }
+                };
+                if let Some((_, v)) = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "systemName" || k == "icon" || k == "symbol")
+                {
+                    let sym = sym_or_prop(v);
+                    out.push_str(&format!("{pad}Image(systemName: {sym})"));
+                } else if let Some((_, v)) = el.args.iter().find(|(k, _)| k == "name" || k == "src") {
+                    let img = sym_or_prop(v);
+                    out.push_str(&format!("{pad}Image({img})"));
+                } else {
+                    out.push_str(&format!("{pad}Image(systemName: \"sparkles\")"));
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget {
+                        file,
+                        comp,
+                        el,
+                        indent,
+                        prop_types,
+                    },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "Circle" | "Capsule" | "Rectangle" | "RoundedRectangle" => {
+                let shape_ctor = if el.tag == "RoundedRectangle" {
+                    let r = el
+                        .args
+                        .iter()
+                        .find(|(k, _)| k == "cornerRadius" || k == "radius")
+                        .map(|(_, v)| {
+                            self.swift_expr_for_type(
+                                file,
+                                v,
+                                Some(&TypeExpr::Primitive {
+                                    primitive: PrimitiveType::Length,
+                                }),
+                            )
+                        })
+                        .unwrap_or_else(|| "12".to_string());
+                    format!("RoundedRectangle(cornerRadius: {r})")
+                } else {
+                    format!("{}()", el.tag)
+                };
+                if let Some(fill_s) = self.swift_layered_style_expr(
+                    file,
+                    comp,
+                    el,
+                    &["background", "backgroundColor", "fill"],
+                    PrimitiveType::Color,
+                    "Color.accentColor",
+                    prop_types,
+                ) {
+                    out.push_str(&format!("{pad}{shape_ctor}\n{pad}.fill({fill_s})"));
+                } else {
+                    out.push_str(&format!("{pad}{shape_ctor}"));
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget {
+                        file,
+                        comp,
+                        el,
+                        indent,
+                        prop_types,
+                    },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "ProgressView" => {
+                let num_or_prop = |v: &Expr| -> String {
+                    match v {
+                        Expr::Keyword(name)
+                            if comp.all_props().iter().any(|(_, p)| p.name == *name) =>
+                        {
+                            escape_swift_ident(name)
+                        }
+                        Expr::Reference(r)
+                            if r.segments.len() == 1
+                                && comp.all_props().iter().any(|(_, p)| p.name == r.segments[0]) =>
+                        {
+                            escape_swift_ident(&r.segments[0])
+                        }
+                        other => self.swift_expr_for_type(file, other, None),
+                    }
+                };
+                let val_arg = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "value")
+                    .map(|(_, v)| num_or_prop(v));
+                let tot_arg = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "total")
+                    .map(|(_, v)| num_or_prop(v));
+                match (val_arg, tot_arg) {
+                    (Some(v), Some(t)) => {
+                        out.push_str(&format!("{pad}ProgressView(value: Double({v}), total: Double({t}))"));
+                    }
+                    (Some(v), None) => {
+                        out.push_str(&format!("{pad}ProgressView(value: Double({v}))"));
+                    }
+                    _ => out.push_str(&format!("{pad}ProgressView()")),
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget {
+                        file,
+                        comp,
+                        el,
+                        indent,
+                        prop_types,
+                    },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            _ => {}
         }
 
         // Check if this element switches on a discriminated union prop via derived variant styles!
@@ -759,7 +997,7 @@ impl<'a> SwiftCtx<'a> {
         // Determine container view from style `display` + `flexDirection` (or native SwiftUI tag)
         let base_decls = collect_base_style_decls(el);
         let container = match el.tag.as_str() {
-            "VStack" | "HStack" | "ZStack" | "Group" => el.tag.as_str(),
+            "VStack" | "HStack" | "ZStack" | "Group" | "ScrollView" => el.tag.as_str(),
             _ => {
                 let disp = base_decls
                     .get("display")
@@ -796,6 +1034,19 @@ impl<'a> SwiftCtx<'a> {
             ("HStack", None) => "HStack(alignment: .center)".to_string(),
             ("VStack", Some(sp)) => format!("VStack(alignment: .leading, {sp})"),
             ("VStack", None) => "VStack(alignment: .leading)".to_string(),
+            ("ScrollView", _) => {
+                let horiz = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "axis" || k == "axes")
+                    .and_then(|(_, v)| v.as_str_like())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("horizontal"));
+                if horiz {
+                    "ScrollView(.horizontal, showsIndicators: false)".to_string()
+                } else {
+                    "ScrollView(.vertical, showsIndicators: false)".to_string()
+                }
+            }
             (other, _) => other.to_string(),
         };
 
@@ -820,6 +1071,9 @@ impl<'a> SwiftCtx<'a> {
             },
             out,
         );
+        if self.options.instrument_bounds && !el.id.is_empty() {
+            out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+        }
         out.push('\n');
     }
 
@@ -866,6 +1120,17 @@ impl<'a> SwiftCtx<'a> {
             file,
             comp,
             el,
+            &["height"],
+            PrimitiveType::Length,
+            "0",
+            prop_types,
+        ) {
+            out.push_str(&format!("\n{pad}.frame(height: {h})"));
+        }
+        if let Some(h) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
             &["minHeight", "min-height"],
             PrimitiveType::Length,
             "0",
@@ -874,16 +1139,22 @@ impl<'a> SwiftCtx<'a> {
             out.push_str(&format!("\n{pad}.frame(minHeight: {h})"));
         }
 
-        if let Some(bg_s) = self.swift_layered_style_expr(
-            file,
-            comp,
-            el,
-            &["background", "backgroundColor"],
-            PrimitiveType::Color,
-            "Color.clear",
-            prop_types,
-        ) {
-            out.push_str(&format!("\n{pad}.background({bg_s})"));
+        let is_shape = matches!(
+            el.tag.as_str(),
+            "Circle" | "Capsule" | "Rectangle" | "RoundedRectangle"
+        );
+        if !is_shape {
+            if let Some(bg_s) = self.swift_layered_style_expr(
+                file,
+                comp,
+                el,
+                &["background", "backgroundColor"],
+                PrimitiveType::Color,
+                "Color.clear",
+                prop_types,
+            ) {
+                out.push_str(&format!("\n{pad}.background({bg_s})"));
+            }
         }
 
         let emitted_fg = if let Some(fg_s) = self.swift_layered_style_expr(
@@ -936,6 +1207,30 @@ impl<'a> SwiftCtx<'a> {
             let r = radius_expr.as_deref().unwrap_or("0");
             out.push_str(&format!(
                 "\n{pad}.overlay {{\n{pad}    if let border = border {{\n{pad}        RoundedRectangle(cornerRadius: {r})\n{pad}            .stroke(border.color, lineWidth: border.width)\n{pad}    }}\n{pad}}}"
+            ));
+        } else if let Some(bc_s) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["borderColor", "border-color"],
+            PrimitiveType::Color,
+            "Color.clear",
+            prop_types,
+        ) {
+            let r = radius_expr.as_deref().unwrap_or("0");
+            let bw_s = self
+                .swift_layered_style_expr(
+                    file,
+                    comp,
+                    el,
+                    &["borderWidth", "border-width"],
+                    PrimitiveType::Length,
+                    "1",
+                    prop_types,
+                )
+                .unwrap_or_else(|| "1".to_string());
+            out.push_str(&format!(
+                "\n{pad}.overlay(\n{pad}    RoundedRectangle(cornerRadius: {r})\n{pad}        .stroke({bc_s}, lineWidth: {bw_s})\n{pad})"
             ));
         }
 

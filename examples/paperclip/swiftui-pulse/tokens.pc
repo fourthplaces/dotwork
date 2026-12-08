@@ -1,0 +1,18 @@
+target any
+
+// Shared iOS design tokens for Pulse Fitness & Focus (compiled to Swift 6 `TokensTokens` enum)
+public token bgCanvas = #070b14
+public token bgCard = #111827
+public token bgCardAlt = #182235
+public token borderSubtle = #26344d
+public token textPrimary = #f8fafc
+public token textSecondary = #94a3b8
+public token accentMint = #52ffd8
+public token accentCoral = #fb7185
+public token accentAmber = #fbbf24
+public token accentViolet = #a78bfa
+public token radiusCard = 18px
+public token radiusPill = 12px
+public token spaceSm = 8px
+public token spaceMd = 14px
+public token spaceLg = 20px

@@ -1252,6 +1252,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         resizeObsRef.current?.disconnect();
         hostRef.current?.dispose();
         hostRef.current = null;
+        surfaceRef.current = null;
+        canvasRef.current = null;
       };
     }, [machine]);
 
@@ -1610,7 +1612,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const onSurfaceMount = useCallback(
       (el: HTMLElement | null) => {
-        if (el === surfaceRef.current) return;
+        if (el === surfaceRef.current && (el === null || hostRef.current !== null)) return;
         resizeObsRef.current?.disconnect();
         resizeObsRef.current = null;
         if (hostRef.current) {

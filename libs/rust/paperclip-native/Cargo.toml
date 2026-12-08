@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 paperclip = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 paperclip-html = { workspace = true }

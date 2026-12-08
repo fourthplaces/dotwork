@@ -10,10 +10,12 @@
 
 pub mod cli;
 pub mod compose;
+pub mod engine;
 pub mod schema;
 pub mod swift;
 mod typography;
 
 pub use compose::{compile_compose, compile_compose_with_options, ComposeOptions, ComposeOutput};
+pub use engine::{swiftui_capabilities, SwiftUiTargetEngine};
 pub use schema::{compose_schema, swiftui_schema};
-pub use swift::{compile_swiftui, SwiftUiOutput};
+pub use swift::{compile_swiftui, compile_swiftui_with_options, SwiftUiOptions, SwiftUiOutput};

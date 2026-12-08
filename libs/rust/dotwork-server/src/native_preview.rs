@@ -1,0 +1,594 @@
+//! Live native SwiftUI preview compiler & renderer (`Surface::Native`) for `dotwork-server`.
+//!
+//! Compiles Paperclip-generated Swift 6 SwiftUI source with `.dwTrackRect("<source_id>")`
+//! bounds instrumentation via `swiftc -Onone`, renders Retina PNG pixels via `ImageRenderer`,
+//! extracts exact SwiftUI layout `CGRect`s via `PreferenceKey`, and caches results by SHA-256.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+
+const MAX_CACHE_ENTRIES: usize = 64;
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePreviewRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePreviewDiagnostic {
+    pub severity: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct NativePreviewRequest {
+    pub instrumented_swift: String,
+    pub component: String,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub color_scheme: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePreviewResult {
+    pub png_base64: String,
+    pub width: u32,
+    pub height: u32,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub scale: f64,
+    pub color_scheme: String,
+    pub component: String,
+    pub rects: BTreeMap<String, NativePreviewRect>,
+    pub compile_ms: u64,
+    pub render_ms: u64,
+    pub cached: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePreviewError {
+    pub error: String,
+    pub diagnostics: Vec<NativePreviewDiagnostic>,
+    pub unavailable: bool,
+}
+
+struct TempPreviewDir {
+    path: PathBuf,
+}
+
+impl TempPreviewDir {
+    fn create() -> Result<Self, String> {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("dotwork-swiftui-preview-{pid}-{seq}"));
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("Failed to create native preview temp dir: {e}"))?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempPreviewDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Validate a Swift component identifier strictly so query params can never inject Swift code.
+pub fn is_valid_swift_ident(raw: &str) -> bool {
+    let mut chars = raw.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+pub fn normalize_color_scheme(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some(s) if s.eq_ignore_ascii_case("light") => "light".to_string(),
+        _ => "dark".to_string(),
+    }
+}
+
+pub fn clamp_dimensions(width: Option<u32>, height: Option<u32>, scale: Option<f64>) -> (u32, u32, f64) {
+    let w = width.unwrap_or(393).clamp(120, 1920);
+    let h = height.unwrap_or(852).clamp(120, 2560);
+    let s = scale.unwrap_or(2.0);
+    let safe_s = if s.is_finite() { s.clamp(1.0, 3.0) } else { 2.0 };
+    (w, h, safe_s)
+}
+
+/// Parse `swiftc` stderr lines (`<path>:<line>:<col>: error|warning: <message>`) into structured diagnostics.
+pub fn parse_swiftc_diagnostics(stderr: &str) -> Vec<NativePreviewDiagnostic> {
+    let mut out = Vec::new();
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        for sev in ["error:", "warning:"] {
+            if let Some((prefix, msg)) = trimmed.split_once(&format!(": {sev} ")) {
+                let parts: Vec<&str> = prefix.rsplitn(3, ':').collect();
+                let (col, ln, file) = if parts.len() == 3 {
+                    (
+                        parts[0].parse::<u32>().ok(),
+                        parts[1].parse::<u32>().ok(),
+                        Some(
+                            Path::new(parts[2])
+                                .file_name()
+                                .and_then(|f| f.to_str())
+                                .unwrap_or(parts[2])
+                                .to_string(),
+                        ),
+                    )
+                } else {
+                    (None, None, None)
+                };
+                out.push(NativePreviewDiagnostic {
+                    severity: sev.trim_end_matches(':').to_string(),
+                    file,
+                    line: ln,
+                    column: col,
+                    message: msg.trim().to_string(),
+                });
+                break;
+            }
+        }
+    }
+    if out.is_empty() && !stderr.trim().is_empty() {
+        out.push(NativePreviewDiagnostic {
+            severity: "error".to_string(),
+            file: Some("Preview.swift".to_string()),
+            line: None,
+            column: None,
+            message: stderr.trim().lines().take(6).collect::<Vec<_>>().join("\n"),
+        });
+    }
+    out
+}
+
+fn preview_cache() -> &'static Mutex<VecDeque<(String, NativePreviewResult)>> {
+    static CACHE: OnceLock<Mutex<VecDeque<(String, NativePreviewResult)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn cache_lookup(key: &str) -> Option<NativePreviewResult> {
+    let guard = preview_cache().lock().ok()?;
+    guard.iter().find(|(k, _)| k == key).map(|(_, v)| {
+        let mut hit = v.clone();
+        hit.cached = true;
+        hit.compile_ms = 0;
+        hit.render_ms = 0;
+        hit
+    })
+}
+
+fn cache_insert(key: String, val: NativePreviewResult) {
+    if let Ok(mut guard) = preview_cache().lock() {
+        guard.retain(|(k, _)| k != &key);
+        if guard.len() >= MAX_CACHE_ENTRIES {
+            guard.pop_front();
+        }
+        guard.push_back((key, val));
+    }
+}
+
+fn build_harness_source(req: &NativePreviewRequest, png_path: &Path, rects_path: &Path) -> String {
+    let scheme_expr = if req.color_scheme == "light" {
+        ".light"
+    } else {
+        ".dark"
+    };
+    let bg_expr = if req.color_scheme == "light" {
+        "Color(red: 0.96, green: 0.97, blue: 0.99)"
+    } else {
+        "Color(red: 0.04, green: 0.06, blue: 0.11)"
+    };
+    let png_esc = png_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let rects_esc = rects_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        r#"import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+
+private struct _DWRectEntry: Equatable, Sendable {{
+    let id: String
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+}}
+
+private struct _DWRectPrefKey: PreferenceKey {{
+    static let defaultValue: [_DWRectEntry] = []
+    static func reduce(value: inout [_DWRectEntry], nextValue: () -> [_DWRectEntry]) {{
+        value.append(contentsOf: nextValue())
+    }}
+}}
+
+private struct _DWLinearProgressStyle: ProgressViewStyle {{
+    func makeBody(configuration: Configuration) -> some View {{
+        let fraction = max(0.0, min(1.0, configuration.fractionCompleted ?? 0.0))
+        GeometryReader {{ geo in
+            ZStack(alignment: .leading) {{
+                Capsule()
+                    .fill(Color.white.opacity(0.14))
+                Capsule()
+                    .fill(Color(red: 0.32, green: 1.0, blue: 0.85))
+                    .frame(width: max(6.0, geo.size.width * fraction))
+            }}
+        }}
+        .frame(height: 6)
+    }}
+}}
+
+extension View {{
+    func dwTrackRect(_ id: String) -> some View {{
+        self.background(
+            GeometryReader {{ geo in
+                let f = geo.frame(in: .named("dw-stage"))
+                Color.clear.preference(key: _DWRectPrefKey.self, value: [
+                    _DWRectEntry(
+                        id: id,
+                        x: f.origin.x,
+                        y: f.origin.y,
+                        width: f.size.width,
+                        height: f.size.height
+                    )
+                ])
+            }}
+        )
+    }}
+}}
+
+{swift}
+
+@MainActor
+private final class _DWRectCollector {{
+    var entries: [_DWRectEntry] = []
+}}
+
+@MainActor
+private func _dwRenderNativePreview() throws {{
+    let _ = NSApplication.shared
+    let collector = _DWRectCollector()
+    let width = CGFloat({w})
+    let height = CGFloat({h})
+    let root = {comp}()
+        .progressViewStyle(_DWLinearProgressStyle())
+        .frame(width: width, height: height, alignment: .topLeading)
+        .background({bg})
+        .clipped()
+        .preferredColorScheme({scheme})
+        .environment(\.colorScheme, {scheme})
+        .coordinateSpace(name: "dw-stage")
+        .onPreferenceChange(_DWRectPrefKey.self) {{ entries in
+            collector.entries = entries
+        }}
+
+    let hosting = NSHostingView(rootView: root)
+    hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
+    hosting.layoutSubtreeIfNeeded()
+
+    let renderer = ImageRenderer(content: root)
+    renderer.scale = CGFloat({scale})
+    guard let cgImage = renderer.cgImage else {{
+        fputs("ImageRenderer produced nil CGImage\n", stderr)
+        exit(2)
+    }}
+
+    let pngURL = URL(fileURLWithPath: "{png_esc}")
+    guard let dest = CGImageDestinationCreateWithURL(
+        pngURL as CFURL,
+        UTType.png.identifier as CFString,
+        1,
+        nil
+    ) else {{
+        fputs("Failed to open PNG destination\n", stderr)
+        exit(3)
+    }}
+    CGImageDestinationAddImage(dest, cgImage, nil)
+    guard CGImageDestinationFinalize(dest) else {{
+        fputs("Failed to finalize PNG destination\n", stderr)
+        exit(4)
+    }}
+
+    var rectDict: [String: [String: Double]] = [:]
+    for entry in collector.entries {{
+        if entry.width > 0 || entry.height > 0 {{
+            rectDict[entry.id] = [
+                "x": (entry.x * 100.0).rounded() / 100.0,
+                "y": (entry.y * 100.0).rounded() / 100.0,
+                "width": (entry.width * 100.0).rounded() / 100.0,
+                "height": (entry.height * 100.0).rounded() / 100.0,
+            ]
+        }}
+    }}
+    let meta: [String: Any] = [
+        "pixelWidth": cgImage.width,
+        "pixelHeight": cgImage.height,
+        "rects": rectDict,
+    ]
+    let jsonData = try JSONSerialization.data(withJSONObject: meta, options: [])
+    try jsonData.write(to: URL(fileURLWithPath: "{rects_esc}"))
+}}
+
+do {{
+    try MainActor.assumeIsolated {{
+        try _dwRenderNativePreview()
+    }}
+}} catch {{
+    fputs("Native preview runtime error: \(error)\n", stderr)
+    exit(5)
+}}
+"#,
+        swift = req.instrumented_swift,
+        w = req.width,
+        h = req.height,
+        comp = req.component,
+        bg = bg_expr,
+        scheme = scheme_expr,
+        scale = req.scale,
+        png_esc = png_esc,
+        rects_esc = rects_esc,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HarnessMetaJson {
+    pixel_width: u32,
+    pixel_height: u32,
+    rects: BTreeMap<String, NativePreviewRect>,
+}
+
+/// Compile and render a Paperclip-generated SwiftUI view natively on macOS, returning a
+/// Retina PNG (base64) and pixel-accurate SwiftUI layout `rects` keyed by Paperclip `sourceId`.
+pub fn render_swiftui_native_preview(
+    req: NativePreviewRequest,
+) -> Result<NativePreviewResult, NativePreviewError> {
+    if !is_valid_swift_ident(&req.component) {
+        return Err(NativePreviewError {
+            error: format!("Invalid SwiftUI component identifier \"{}\".", req.component),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        });
+    }
+
+    let cache_key = crate::dotproj::sha256_hex(
+        format!(
+            "v1|{}|{}|{}x{}@{:.2}|{}",
+            req.component,
+            req.color_scheme,
+            req.width,
+            req.height,
+            req.scale,
+            req.instrumented_swift
+        )
+        .as_bytes(),
+    );
+    if let Some(hit) = cache_lookup(&cache_key) {
+        return Ok(hit);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = build_harness_source;
+        return Err(NativePreviewError {
+            error: "Native SwiftUI live preview requires macOS with the Apple Swift toolchain."
+                .to_string(),
+            diagnostics: Vec::new(),
+            unavailable: true,
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let tmp = TempPreviewDir::create().map_err(|e| NativePreviewError {
+            error: e,
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+        let swift_path = tmp.path().join("Preview.swift");
+        let bin_path = tmp.path().join("preview-runner");
+        let png_path = tmp.path().join("preview.png");
+        let rects_path = tmp.path().join("rects.json");
+
+        let source = build_harness_source(&req, &png_path, &rects_path);
+        std::fs::write(&swift_path, source).map_err(|e| NativePreviewError {
+            error: format!("Failed to write Swift preview source: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+
+        let mut compile_cmd = Command::new("swiftc");
+        compile_cmd
+            .arg("-Onone")
+            .arg(&swift_path)
+            .arg("-o")
+            .arg(&bin_path);
+        if std::env::var_os("DEVELOPER_DIR").is_none()
+            && Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
+        {
+            compile_cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
+        }
+
+        let t_compile = Instant::now();
+        let compile_out = compile_cmd.output().map_err(|e| NativePreviewError {
+            error: format!("Failed to invoke swiftc (is Xcode installed?): {e}"),
+            diagnostics: Vec::new(),
+            unavailable: true,
+        })?;
+        let compile_ms = t_compile.elapsed().as_millis() as u64;
+
+        if !compile_out.status.success() {
+            let stderr = String::from_utf8_lossy(&compile_out.stderr);
+            let diagnostics = parse_swiftc_diagnostics(&stderr);
+            return Err(NativePreviewError {
+                error: diagnostics
+                    .first()
+                    .map(|d| d.message.clone())
+                    .unwrap_or_else(|| "SwiftUI compilation failed.".to_string()),
+                diagnostics,
+                unavailable: false,
+            });
+        }
+
+        let t_render = Instant::now();
+        let run_out = Command::new(&bin_path).output().map_err(|e| NativePreviewError {
+            error: format!("Failed to execute native SwiftUI preview binary: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+        let render_ms = t_render.elapsed().as_millis() as u64;
+
+        if !run_out.status.success() {
+            let stderr = String::from_utf8_lossy(&run_out.stderr).trim().to_string();
+            return Err(NativePreviewError {
+                error: if stderr.is_empty() {
+                    format!("Native SwiftUI renderer exited with status {}", run_out.status)
+                } else {
+                    stderr
+                },
+                diagnostics: Vec::new(),
+                unavailable: false,
+            });
+        }
+
+        let png_bytes = std::fs::read(&png_path).map_err(|e| NativePreviewError {
+            error: format!("Failed to read rendered SwiftUI PNG: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+        let rects_raw = std::fs::read_to_string(&rects_path).map_err(|e| NativePreviewError {
+            error: format!("Failed to read SwiftUI layout rects JSON: {e}"),
+            diagnostics: Vec::new(),
+            unavailable: false,
+        })?;
+        let meta: HarnessMetaJson =
+            serde_json::from_str(&rects_raw).map_err(|e| NativePreviewError {
+                error: format!("Invalid SwiftUI rects JSON: {e}"),
+                diagnostics: Vec::new(),
+                unavailable: false,
+            })?;
+
+        let result = NativePreviewResult {
+            png_base64: B64.encode(&png_bytes),
+            width: req.width,
+            height: req.height,
+            pixel_width: meta.pixel_width,
+            pixel_height: meta.pixel_height,
+            scale: req.scale,
+            color_scheme: req.color_scheme,
+            component: req.component,
+            rects: meta.rects,
+            compile_ms,
+            render_ms,
+            cached: false,
+        };
+        cache_insert(cache_key, result.clone());
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dotwork_paperclip::paperclip_native;
+
+    #[test]
+    fn validates_swift_identifiers_and_parses_swiftc_diagnostics() {
+        assert!(is_valid_swift_ident("PulseDashboardView"));
+        assert!(is_valid_swift_ident("_Root2"));
+        assert!(!is_valid_swift_ident(""));
+        assert!(!is_valid_swift_ident("123Bad"));
+        assert!(!is_valid_swift_ident("View(); exit(0)"));
+
+        let diags = parse_swiftc_diagnostics(
+            "/tmp/foo/Preview.swift:42:18: error: cannot find 'BogusToken' in scope\n",
+        );
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].file.as_deref(), Some("Preview.swift"));
+        assert_eq!(diags[0].line, Some(42));
+        assert_eq!(diags[0].column, Some(18));
+        assert!(diags[0].message.contains("BogusToken"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_preview_renders_real_swiftui_png_and_rects_with_cache_hit() {
+        let pc_src = r#"
+target swiftui
+
+public component NativePreviewTestCard {
+  prop headline = "Hello Native SwiftUI"
+  render VStack {
+    style { padding: 20px; gap: 12px; background: #0d1322; borderRadius: 16px }
+    HStack {
+      Image(systemName: "bolt.fill") { style { color: #52ffd8 } }
+      Text { style { fontSize: 22px; fontWeight: 700; color: #f8fafc } text headline }
+    }
+    ProgressView(value: 0.8, total: 1.0)
+  }
+}
+"#;
+        let loader = paperclip::MemoryFileLoader::default().with_file("app.pc", pc_src);
+        let graph = paperclip::PcGraph::load("app.pc", &loader).expect("load pc");
+        let compiled = paperclip_native::compile_swiftui_with_options(
+            &graph,
+            &paperclip_native::SwiftUiOptions {
+                instrument_bounds: true,
+                emit_previews: false,
+            },
+        )
+        .expect("compile swiftui");
+
+        let req = NativePreviewRequest {
+            instrumented_swift: compiled.swift,
+            component: "NativePreviewTestCard".to_string(),
+            width: 393,
+            height: 852,
+            scale: 2.0,
+            color_scheme: "dark".to_string(),
+        };
+
+        let first = render_swiftui_native_preview(req.clone()).expect("render native swiftui");
+        assert!(!first.cached);
+        assert_eq!(first.pixel_width, 786);
+        assert_eq!(first.pixel_height, 1704);
+        let png_bytes = B64.decode(&first.png_base64).expect("decode png base64");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "must emit valid PNG");
+        assert!(
+            first.rects.len() >= 3,
+            "expected SwiftUI PreferenceKey rects for tracked Paperclip nodes, got {:?}",
+            first.rects
+        );
+
+        let second = render_swiftui_native_preview(req).expect("cached render");
+        assert!(second.cached, "identical request must hit SHA-256 preview cache");
+        assert_eq!(second.png_base64, first.png_base64);
+    }
+}

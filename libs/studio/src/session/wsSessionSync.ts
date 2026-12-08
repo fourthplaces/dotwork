@@ -620,6 +620,15 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             } else {
               host.send(cmd);
             }
+          } else if (activeEntryPath) {
+            void sessionClient
+              .compilePcFile(activeEntryPath)
+              .then((compiled) => {
+                if (compiled && deps.getHost() === host) {
+                  host.send({ kind: 'applyPayload', payload: compiled.payload });
+                }
+              })
+              .catch(() => {});
           }
         } else if (
           host &&

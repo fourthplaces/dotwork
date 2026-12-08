@@ -19,6 +19,7 @@ pub mod ingest;
 pub mod live_views;
 pub mod mcp;
 pub mod media_export;
+pub mod native_preview;
 pub mod observe;
 pub mod reconciler;
 pub mod room;

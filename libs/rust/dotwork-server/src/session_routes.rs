@@ -181,6 +181,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/sessions/{id}/surface/{*path}",
             get(serve_session_surface),
         )
+        .route(
+            "/api/dotwork/sessions/{id}/native-preview/{*path}",
+            get(serve_native_preview),
+        )
         .route("/api/dotwork/sessions/{id}/code", get(list_code_files))
         .route(
             "/api/dotwork/sessions/{id}/code/{*path}",
@@ -2429,6 +2433,127 @@ async fn serve_session_surface(
         ),
     );
     resp
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct NativePreviewQuery {
+    #[serde(default)]
+    component: Option<String>,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+    #[serde(default)]
+    scale: Option<f64>,
+    #[serde(default)]
+    color_scheme: Option<String>,
+}
+
+async fn serve_native_preview(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+    Query(query): Query<NativePreviewQuery>,
+) -> Response {
+    let compiled = match store.compile_pc_engine(&id, &path) {
+        Ok(c) => c,
+        Err(e) => return err_json(StatusCode::UNPROCESSABLE_ENTITY, e),
+    };
+    let target_id = compiled
+        .get("targetId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if target_id != "swiftui" {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            format!("Native preview currently supports target \"swiftui\" (got \"{target_id}\")."),
+        );
+    }
+    let payload = compiled.get("payload").cloned().unwrap_or(Value::Null);
+    let instrumented_swift = match payload.get("instrumentedSwift").and_then(Value::as_str) {
+        Some(s) if !s.trim().is_empty() => s.to_string(),
+        _ => {
+            return err_json(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Compiled SwiftUI payload missing instrumentedSwift source.",
+            );
+        }
+    };
+    let components: Vec<String> = payload
+        .get("previewableComponents")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let default_component = payload
+        .get("defaultComponent")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let chosen_component = query
+        .component
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(default_component)
+        .or_else(|| components.last().cloned());
+    let Some(component) = chosen_component else {
+        return err_json(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "No previewable public SwiftUI component found in this .pc file.",
+        );
+    };
+    let (width, height, scale) =
+        crate::native_preview::clamp_dimensions(query.width, query.height, query.scale);
+    let color_scheme =
+        crate::native_preview::normalize_color_scheme(query.color_scheme.as_deref());
+    let req = crate::native_preview::NativePreviewRequest {
+        instrumented_swift,
+        component,
+        width,
+        height,
+        scale,
+        color_scheme,
+    };
+    let rendered = tokio::task::spawn_blocking(move || {
+        crate::native_preview::render_swiftui_native_preview(req)
+    })
+    .await;
+    match rendered {
+        Ok(Ok(res)) => ok_json(json!({
+            "ok": true,
+            "targetId": "swiftui",
+            "sessionId": id,
+            "path": path,
+            "components": components,
+            "preview": res,
+        })),
+        Ok(Err(err)) => {
+            let status = if err.unavailable {
+                StatusCode::NOT_IMPLEMENTED
+            } else {
+                StatusCode::UNPROCESSABLE_ENTITY
+            };
+            (
+                status,
+                Json(json!({
+                    "ok": false,
+                    "error": err.error,
+                    "diagnostics": err.diagnostics,
+                    "unavailable": err.unavailable,
+                })),
+            )
+                .into_response()
+        }
+        Err(join_err) => err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Native preview worker failed: {join_err}"),
+        ),
+    }
 }
 
 async fn stream_pc_chunk(

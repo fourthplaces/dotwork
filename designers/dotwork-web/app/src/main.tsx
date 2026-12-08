@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import '@dotwork/ui/styles.css';
 import {
   buildIsolatedSurfaceUrl,
+  defineNativeSurfacePlugin,
   defineWebSurfacePlugin,
   generateBridgeToken,
 } from '@dotwork/code-runtime';
@@ -130,6 +131,43 @@ async function resolveInitialSession(): Promise<ActiveSession> {
     const matchedCustom = targetId
       ? enginePlugins.find((p) => p.targetId === targetId) ?? null
       : null;
+
+    if (targetId === 'swiftui' && activePcPath) {
+      const encodedPc = activePcPath
+        .replace(/^\/+/, '')
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+      const nativePlugin = defineNativeSurfacePlugin({
+        targetId: 'swiftui',
+        label: 'SwiftUI Native',
+        resolvePreview: () => ({
+          buildPreviewUrl: ({ component, width, height, scale, colorScheme }) => {
+            const qs = new URLSearchParams({
+              width: String(width),
+              height: String(height),
+              scale: String(scale),
+              colorScheme,
+            });
+            if (component) qs.set('component', component);
+            return `${endpoint.replace(/\/$/, '')}/native-preview/${encodedPc}?${qs.toString()}`;
+          },
+        }),
+      });
+      const existingIdx = enginePlugins.findIndex((p) => p.targetId === 'swiftui');
+      if (existingIdx >= 0) enginePlugins[existingIdx] = nativePlugin;
+      else enginePlugins.push(nativePlugin);
+
+      const project = createTargetProject({
+        id: sessionId,
+        title,
+        targetId: 'swiftui',
+        surfaceKind: 'dom',
+        pcPath: activePcPath,
+        badge: nativePlugin.capabilities.label,
+      });
+      return { project, sessionId, endpoint, enginePlugins };
+    }
 
     const isSkinOrBrushwork =
       Boolean(renderModuleId) ||

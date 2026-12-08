@@ -36,6 +36,7 @@ export {
   defineWebEngine,
   type SnapshotCapableHost,
   type WebEngineController,
+  type WebEngineDropSource,
   type WebEngineFrameContext,
   type WebEngineInput,
   type WebEngineMode,
@@ -55,6 +56,18 @@ export {
   type WebSurfaceHostOptions,
   type WebSurfacePluginSpec,
 } from './webSurfaceHost.ts';
+export {
+  createNativeSurfaceHost,
+  defineNativeSurfacePlugin,
+  NATIVE_DEVICE_PRESETS,
+  projectNativeRectsToContainer,
+  type NativeDevicePreset,
+  type NativePreviewDiagnostic,
+  type NativePreviewPayload,
+  type NativePreviewResponse,
+  type NativeSurfaceHostOptions,
+  type NativeSurfacePluginSpec,
+} from './nativeSurfaceHost.ts';
 export {
   bootDotworkSurface,
   type DotworkSurfaceBootConfig,

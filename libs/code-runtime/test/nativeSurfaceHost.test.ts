@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { RenderEngineRegistry, type Box } from '@dotwork/stage-protocol';
+import {
+  defineNativeSurfacePlugin,
+  projectNativeRectsToContainer,
+} from '../src/nativeSurfaceHost.ts';
+
+class MockEl {
+  tagName: string;
+  style: Record<string, string> = {};
+  attrs = new Map<string, string>();
+  children: MockEl[] = [];
+  listeners = new Map<string, Array<() => void>>();
+  textContent = '';
+  src = '';
+  alt = '';
+  type = '';
+  value = '';
+  selected = false;
+  draggable = true;
+  ownerDocument: { createElement: (t: string) => MockEl };
+  rect = { left: 0, top: 0, width: 800, height: 900 };
+
+  constructor(tag: string, ownerDoc?: { createElement: (t: string) => MockEl }) {
+    this.tagName = tag.toUpperCase();
+    this.ownerDocument = ownerDoc ?? {
+      createElement: (t: string) => new MockEl(t, this.ownerDocument),
+    };
+  }
+
+  setAttribute(k: string, v: string) {
+    this.attrs.set(k, v);
+  }
+  getAttribute(k: string) {
+    return this.attrs.get(k) ?? null;
+  }
+  appendChild(ch: MockEl) {
+    this.children.push(ch);
+    return ch;
+  }
+  addEventListener(type: string, cb: () => void) {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(cb);
+    this.listeners.set(type, arr);
+  }
+  dispatch(type: string) {
+    for (const cb of this.listeners.get(type) ?? []) cb();
+  }
+  getBoundingClientRect() {
+    return this.rect;
+  }
+  findByAttr(attr: string, val?: string): MockEl | null {
+    if (this.attrs.has(attr) && (val === undefined || this.attrs.get(attr) === val)) return this;
+    for (const ch of this.children) {
+      const hit = ch.findByAttr(attr, val);
+      if (hit) return hit;
+    }
+    return null;
+  }
+}
+
+test('projectNativeRectsToContainer scales SwiftUI logical points into live img viewport coords', () => {
+  const projected = projectNativeRectsToContainer(
+    {
+      root: { x: 0, y: 0, width: 393, height: 852 },
+      title: { x: 20, y: 40, width: 180, height: 32 },
+    },
+    393,
+    852,
+    { left: 200, top: 60, width: 393, height: 852 },
+    { left: 100, top: 10 },
+  );
+  assert.deepEqual(projected.root, { x: 100, y: 50, width: 393, height: 852 });
+  assert.deepEqual(projected.title, { x: 120, y: 90, width: 180, height: 32 });
+});
+
+test('defineNativeSurfacePlugin registers into RenderEngineRegistry, renders PNG + rects, handles hitTest, toggles device/scheme, and recovers from errors', async () => {
+  const fetchedUrls: string[] = [];
+  let shouldFail = false;
+
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    fetchedUrls.push(url);
+    if (shouldFail) {
+      return {
+        ok: false,
+        status: 422,
+        json: async () => ({
+          ok: false,
+          error: "cannot find 'BrokenToken' in scope",
+          diagnostics: [
+            {
+              severity: 'error',
+              file: 'Preview.swift',
+              line: 34,
+              column: 12,
+              message: "cannot find 'BrokenToken' in scope",
+            },
+          ],
+        }),
+      } as unknown as Response;
+    }
+    const parsed = new URL(url, 'http://localhost');
+    const w = Number(parsed.searchParams.get('width') ?? 393);
+    const h = Number(parsed.searchParams.get('height') ?? 852);
+    const scheme = (parsed.searchParams.get('colorScheme') ?? 'dark') as 'dark' | 'light';
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        components: ['PulseApp', 'PulseCard'],
+        preview: {
+          pngBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+          width: w,
+          height: h,
+          pixelWidth: w * 2,
+          pixelHeight: h * 2,
+          scale: 2,
+          colorScheme: scheme,
+          component: 'PulseApp',
+          rects: {
+            'node-root': { x: 0, y: 0, width: w, height: h },
+            'node-btn': { x: 24, y: 120, width: 140, height: 44 },
+          },
+          compileMs: 510,
+          renderMs: 240,
+          cached: false,
+        },
+      }),
+    } as unknown as Response;
+  }) as typeof fetch;
+
+  const plugin = defineNativeSurfacePlugin({
+    targetId: 'swiftui',
+    resolvePreview: () => ({
+      fetchImpl: fakeFetch,
+      buildPreviewUrl: ({ component, width, height, scale, colorScheme }) => {
+        const qs = new URLSearchParams({
+          width: String(width),
+          height: String(height),
+          scale: String(scale),
+          colorScheme,
+        });
+        if (component) qs.set('component', component);
+        return `/api/dotwork/sessions/sess-1/native-preview/app.pc?${qs.toString()}`;
+      },
+    }),
+  });
+
+  const registry = new RenderEngineRegistry();
+  registry.register(plugin);
+  assert.equal(registry.get('swiftui')?.capabilities.surfaceKind, 'dom');
+
+  const host = registry.createHost('swiftui')!;
+  const rectsSeen: Array<Record<string, Box>> = [];
+  host.subscribe((fact) => {
+    if (fact.kind === 'rectsUpdated') rectsSeen.push(fact.rects);
+  });
+
+  const container = new MockEl('div');
+  container.rect = { left: 0, top: 0, width: 800, height: 900 };
+  host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+
+  // Wait for initial async fetch
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fetchedUrls.length, 1);
+  assert.match(fetchedUrls[0]!, /width=393&height=852&scale=2&colorScheme=dark/);
+
+  const img = container.findByAttr('data-dotwork-native-frame', 'swiftui')!;
+  assert.ok(img.src.startsWith('data:image/png;base64,'));
+  img.rect = { left: 100, top: 20, width: 393, height: 852 };
+  img.dispatch('load');
+
+  assert.ok(rectsSeen.length >= 1);
+  const latestRects = rectsSeen[rectsSeen.length - 1]!;
+  assert.deepEqual(latestRects['node-btn'], { x: 124, y: 140, width: 140, height: 44 });
+
+  // Hit-testing inside button hits deepest node (`node-btn` over `node-root`)
+  const hit = await host.interaction!.hitTest({
+    requestId: 1,
+    surfaceId: 'main',
+    point: { x: 150, y: 155 },
+    intent: 'select',
+  });
+  assert.equal(hit.target?.ref.sourceId, 'node-btn');
+  assert.equal(hit.path.length, 2);
+
+  // Switch to iPad preset + Light mode via toolbar controls
+  const ipadBtn = container.findByAttr('data-device-id', 'ipad')!;
+  ipadBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(fetchedUrls[fetchedUrls.length - 1]!, /width=820&height=1180/);
+
+  const schemeBtn = container.findByAttr('data-native-scheme-toggle', 'true')!;
+  schemeBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(fetchedUrls[fetchedUrls.length - 1]!, /colorScheme=light/);
+
+  // captureFrame returns rendered Retina PNG
+  const snap = await host.captureFrame?.();
+  assert.ok(snap?.dataUrl.startsWith('data:image/png;base64,'));
+  assert.equal(snap?.width, 1640);
+
+  // Broken Swift compile error surfaces cleanly & auto-recovers on next applyPayload
+  shouldFail = true;
+  host.send({ kind: 'applyPayload', payload: { defaultComponent: 'PulseApp' } });
+  await new Promise((r) => setTimeout(r, 10));
+  const errBox = container.findByAttr('data-dotwork-native-error', 'true')!;
+  assert.equal(errBox.style.display, 'block');
+  assert.match(errBox.textContent, /Preview\.swift:34:12/);
+  assert.match(errBox.textContent, /BrokenToken/);
+
+  shouldFail = false;
+  host.send({ kind: 'applyPayload', payload: { defaultComponent: 'PulseApp' } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(errBox.style.display, 'none');
+
+  host.dispose();
+});
