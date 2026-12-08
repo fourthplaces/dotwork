@@ -73,7 +73,27 @@ export class DotworkSessionClient {
   private readonly http: typeof globalThis.fetch;
   private readonly defaultHeaders: Record<string, string>;
   private activeWs: WebSocket | null = null;
+  private boundChannel: import('./channelClient.ts').WorkspaceChannelClient | null = null;
   private readonly liveSignalListeners = new Set<() => void>();
+
+  /**
+   * Bind a canonical Two-Lane `WorkspaceChannelClient` to this session client so
+   * `connectLiveSocket()` and `syncContext()` multiplex over the single `/channel` socket
+   * instead of opening a duplicate legacy `/ws` connection.
+   */
+  bindChannel(channel: import('./channelClient.ts').WorkspaceChannelClient | null): () => void {
+    this.boundChannel = channel;
+    return () => {
+      if (this.boundChannel === channel) {
+        this.boundChannel = null;
+      }
+    };
+  }
+
+  /** Notify LiveView subscribers (e.g. Room threads/messages) of a durable server update. */
+  notifyLiveSignal(): void {
+    this.emitLiveSignal();
+  }
 
   /** Subscribe to session change signals pushed over the single shared WebSocket or local mutations. */
   onLiveSignal(listener: () => void): () => void {
@@ -551,16 +571,18 @@ export class DotworkSessionClient {
     previewPngBase64?: string | null,
     participantName = 'Designer',
   ): Promise<void> {
+    const payload = {
+      type: 'presence_update',
+      name: participantName,
+      focus,
+      ...(previewPngBase64 ? { previewPngBase64 } : {}),
+    };
+    if (this.boundChannel?.sendRaw(payload)) {
+      return;
+    }
     if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
       try {
-        this.activeWs.send(
-          JSON.stringify({
-            type: 'presence_update',
-            name: participantName,
-            focus,
-            ...(previewPngBase64 ? { previewPngBase64 } : {}),
-          }),
-        );
+        this.activeWs.send(JSON.stringify(payload));
         return;
       } catch {
         // Fall through to HTTP sync if socket write fails.
@@ -612,6 +634,39 @@ export class DotworkSessionClient {
       reportProgress: (completed: number, total: number) => void;
     }) => Promise<CapturedFramePayload[]>;
   }): () => void {
+    // Single-socket consolidation: when a canonical Two-Lane `WorkspaceChannelClient` is bound,
+    // route durable events, export progress, and live capture requests directly over `/channel`
+    // without opening a second legacy `/ws` connection.
+    if (this.boundChannel) {
+      const ch = this.boundChannel;
+      const unsubCap = ch.setCaptureHandler(handlers.onCaptureRequest ?? null);
+      const unsubDurable = ch.subscribeDurable((ev) => {
+        if (ev.eventType === 'export_progress') {
+          const prog = ev.payload as unknown as StudioExportProgress;
+          if (prog && typeof prog.exportId === 'string') {
+            handlers.onExportProgress?.(prog);
+          }
+          return;
+        }
+        if (ev.eventType === 'presence_changed') {
+          // Canonical `/channel` owns presence via `welcome.roster` + `participant_*` + 60Hz
+          // `presence_volatile` (preserving `typingThreadId`, `cursorChat`, `spotlight`).
+          return;
+        }
+        handlers.onEvent?.({
+          seq: ev.seq,
+          sessionId: this.workspaceId(),
+          eventType: ev.eventType,
+          rev: ev.rev,
+          payload: ev.payload,
+        });
+        this.emitLiveSignal();
+      });
+      return () => {
+        unsubCap();
+        unsubDurable();
+      };
+    }
     if (typeof WebSocket === 'undefined') {
       return () => {};
     }

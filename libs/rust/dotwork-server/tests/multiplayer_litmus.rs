@@ -2026,8 +2026,27 @@ async fn l15_feature_flags_blob_attachments_prompt_first_wins_gallery_reactions_
     assert_eq!(blob_ref["name"], "sketch.png");
     assert_eq!(blob_ref["size"], fake_png.len());
 
-    let fetched = http
+    // Unauthenticated GET must return 401; cross-workspace GET must return 404!
+    let unauth_get = http
         .get(format!("http://{host}/api/dotwork/workspaces/{ws_id}/blobs/{sha}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_get.status(), 401, "blob download must enforce bearer token");
+
+    let cross_ws_get = http
+        .get(format!(
+            "http://{host}/api/dotwork/workspaces/other-workspace/blobs/{sha}?token=wave3a-secret"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_ws_get.status(), 404, "blob cache must be strictly isolated per workspace");
+
+    let fetched = http
+        .get(format!(
+            "http://{host}/api/dotwork/workspaces/{ws_id}/blobs/{sha}?token=wave3a-secret"
+        ))
         .send()
         .await
         .unwrap();
@@ -2046,7 +2065,7 @@ async fn l15_feature_flags_blob_attachments_prompt_first_wins_gallery_reactions_
     );
     let cold_blobs = dotwork_server::BlobStore::new();
     let (cold_mt, cold_bytes) = cold_blobs
-        .get_with_dir(&sha, Some(&persist_dir))
+        .get_with_dir(&ws_id, &sha, Some(&persist_dir))
         .expect("cold BlobStore must recover persisted blob from disk");
     assert_eq!(cold_mt, "image/png");
     assert_eq!(cold_bytes, fake_png);
@@ -2340,4 +2359,185 @@ async fn l15_feature_flags_blob_attachments_prompt_first_wins_gallery_reactions_
         a_hover.presence.as_ref().and_then(|p| p.hover_node_id.as_deref()),
         Some("hero-title")
     );
+}
+
+#[tokio::test]
+async fn l16_single_socket_channel_capture_bridge_and_rust_ts_wire_contract() {
+    // 1. Wire Contract Lock: Rust serialized schema & types MUST match the shared Rust<->TS fixture!
+    let contract: Value = serde_json::from_str(include_str!("channel_protocol_contract.json"))
+        .expect("valid channel_protocol_contract.json");
+    let summary = dotwork_server::channel_routes::channel_protocol_schema_summary();
+    assert_eq!(summary["protocolVersion"], contract["protocolVersion"]);
+    assert_eq!(summary["topics"], contract["topics"]);
+    assert_eq!(summary["entryKinds"], contract["entryKinds"]);
+    assert_eq!(summary["serverMintedEntryKinds"], contract["serverMintedEntryKinds"]);
+    assert_eq!(summary["surfaceFeatures"], contract["surfaceFeatures"]);
+
+    let mut rust_cmds: Vec<String> = summary["commands"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    rust_cmds.sort();
+    let expected_cmds: Vec<String> = contract["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(rust_cmds, expected_cmds, "Rust command map drifted from channel_protocol_contract.json");
+
+    let pf = serde_json::to_value(dotwork_server::ParticipantFeatures {
+        can_edit: true,
+        can_stream_steps: true,
+        can_handle_cancel: true,
+        can_render_capture: true,
+        can_propose_options: true,
+        can_ask_prompts: true,
+        can_interpret_doodles: true,
+    })
+    .unwrap();
+    let mut pf_keys: Vec<String> = pf.as_object().unwrap().keys().cloned().collect();
+    pf_keys.sort();
+    let expected_pf_keys: Vec<String> = contract["participantFeaturesKeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(pf_keys, expected_pf_keys, "ParticipantFeatures drifted from contract");
+
+    let blob_val = serde_json::to_value(dotwork_server::BlobRef {
+        sha256: "a".repeat(64),
+        media_type: "image/png".into(),
+        name: "test.png".into(),
+        size: 12,
+    })
+    .unwrap();
+    let mut blob_keys: Vec<String> = blob_val.as_object().unwrap().keys().cloned().collect();
+    blob_keys.sort();
+    let expected_blob_keys: Vec<String> = contract["blobRefKeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(blob_keys, expected_blob_keys, "BlobRef drifted from contract");
+
+    let sample_blocks = vec![
+        dotwork_server::MessageBlock::Attachment {
+            blob: dotwork_server::BlobRef {
+                sha256: "b".repeat(64),
+                media_type: "image/png".into(),
+                name: "doodle.png".into(),
+                size: 100,
+            },
+            intent: Some("sketch".into()),
+        },
+        dotwork_server::MessageBlock::Prompt {
+            prompt_id: "p1".into(),
+            kind: dotwork_server::PromptKind::SingleSelect,
+            question: "Pick?".into(),
+            subtitle: None,
+            multi_select: false,
+            options: vec![],
+            slider: None,
+            allow_custom: false,
+            default_ids: vec![],
+            answer: None,
+            superseded: false,
+        },
+        dotwork_server::MessageBlock::Gallery {
+            gallery_id: "g1".into(),
+            title: None,
+            items: vec![],
+            selectable: true,
+            selected_id: None,
+        },
+        dotwork_server::MessageBlock::Filmstrip {
+            title: None,
+            frames: vec![],
+            duration_ms: None,
+        },
+    ];
+    let mut block_types: Vec<String> = sample_blocks
+        .iter()
+        .map(|b| serde_json::to_value(b).unwrap()["type"].as_str().unwrap().to_string())
+        .collect();
+    block_types.sort();
+    let expected_block_types: Vec<String> = contract["messageBlockDiscriminants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(block_types, expected_block_types, "MessageBlock discriminants drifted from contract");
+
+    // 2. Single-Socket `/channel` Capture Bridge: Studio connecting ONLY over `/channel`
+    //    with `features.canRenderCapture: true` answers `live_bridge().request_capture()` cleanly!
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    let host = spawn_test_server(store.clone()).await;
+
+    let (mut studio_ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel"
+    ))
+    .await
+    .unwrap();
+    studio_ws
+        .send(WsMsg::Text(
+            json!({
+                "type": "hello",
+                "protocolVersion": 1,
+                "profile": {
+                    "name": "Studio",
+                    "features": { "canEdit": true, "canRenderCapture": true }
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _welcome = studio_ws.next().await.unwrap().unwrap();
+    assert!(
+        store.live_bridge().has_live_client(&ws_id),
+        "canRenderCapture: true on /channel must register live capture client"
+    );
+
+    let store_bg = store.clone();
+    let ws_bg = ws_id.clone();
+    let cap_task = tokio::spawn(async move {
+        let plan = dotwork_server::observe::CapturePlan::Single {
+            at_secs: None,
+            preview_patch: None,
+        };
+        store_bg.live_bridge().request_frames(&ws_bg, &plan).await
+    });
+
+    // Studio receives `capture_request` directly on `/channel` and replies with `capture_response`.
+    let req_id = loop {
+        let txt = studio_ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "capture_request" {
+            break v["requestId"].as_str().unwrap().to_string();
+        }
+    };
+    studio_ws
+        .send(WsMsg::Text(
+            json!({
+                "type": "capture_response",
+                "requestId": req_id,
+                "frames": [{ "label": "frame-0", "pngBase64": "iVBORw0KGgo=" }]
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let frames = cap_task.await.unwrap().expect("capture must resolve over single /channel socket");
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].label, "frame-0");
+    assert_eq!(frames[0].png_bytes, vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
 }

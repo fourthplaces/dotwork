@@ -346,7 +346,8 @@ impl SurfaceFeatures {
             presence_spotlights: true,
             presence_follow: true,
             presence_read_receipts: true,
-            spatial_doodles: true,
+            // Flipped to `true` when Wave 3C multiplayer doodle board ships.
+            spatial_doodles: false,
         }
     }
 }
@@ -953,11 +954,13 @@ impl AvatarStore {
 }
 
 /// Safe content-addressed binary/image/PDF/audio blob store for Room attachments (`BlobRef`).
-/// Explicitly rejects SVG/HTML/JS active-content uploads to prevent stored XSS on localhost.
+/// Scoped strictly per `(workspace_id, sha256)` to prevent cross-workspace leakage, persisted
+/// under `<dotproj>/blobs/<sha256>` when a workspace directory exists, and explicitly rejecting
+/// SVG/HTML/JS active-content uploads to prevent stored XSS on localhost.
 #[derive(Debug, Default)]
 pub struct BlobStore {
-    blobs: RwLock<HashMap<String, (String, Vec<u8>)>>,
-    order: RwLock<VecDeque<String>>,
+    blobs: RwLock<HashMap<(String, String), (String, Vec<u8>)>>,
+    order: RwLock<VecDeque<(String, String)>>,
 }
 
 impl BlobStore {
@@ -971,12 +974,14 @@ impl BlobStore {
         name: &str,
         declared_media_type: Option<&str>,
     ) -> Result<crate::room::BlobRef, String> {
-        self.put_in_dir(raw, name, declared_media_type, None)
+        self.put_in_dir("_default", raw, name, declared_media_type, None)
     }
 
-    /// Store a safe content-addressed blob in RAM and optionally persist under `<dotproj_dir>/blobs/<sha256>`.
+    /// Store a safe content-addressed blob scoped to `workspace_id` in RAM and optionally persist
+    /// under `<dotproj_dir>/blobs/<sha256>`.
     pub fn put_in_dir(
         &self,
+        workspace_id: &str,
         raw: &[u8],
         name: &str,
         declared_media_type: Option<&str>,
@@ -1010,9 +1015,10 @@ impl BlobStore {
             }
         }
 
+        let key = (workspace_id.to_string(), sha256.clone());
         let mut map = self.blobs.write().expect("blob store lock");
         let mut order = self.order.write().expect("blob order lock");
-        if !map.contains_key(&sha256) {
+        if !map.contains_key(&key) {
             while map.len() >= MAX_BLOB_ENTRIES {
                 if let Some(evict) = order.pop_front() {
                     map.remove(&evict);
@@ -1020,8 +1026,8 @@ impl BlobStore {
                     break;
                 }
             }
-            map.insert(sha256.clone(), (media_type.clone(), raw.to_vec()));
-            order.push_back(sha256.clone());
+            map.insert(key.clone(), (media_type.clone(), raw.to_vec()));
+            order.push_back(key);
         }
         Ok(crate::room::BlobRef {
             sha256,
@@ -1036,20 +1042,23 @@ impl BlobStore {
     }
 
     pub fn get(&self, sha256: &str) -> Option<(String, Vec<u8>)> {
-        self.get_with_dir(sha256, None)
+        self.get_with_dir("_default", sha256, None)
     }
 
-    /// Retrieve a blob from RAM, falling back to `<dotproj_dir>/blobs/<sha256>` on disk (with SHA-256 verification).
+    /// Retrieve a blob scoped to `workspace_id` from RAM, falling back to
+    /// `<dotproj_dir>/blobs/<sha256>` on disk (with SHA-256 verification).
     pub fn get_with_dir(
         &self,
+        workspace_id: &str,
         sha256: &str,
         persist_dir: Option<&std::path::Path>,
     ) -> Option<(String, Vec<u8>)> {
+        let key = (workspace_id.to_string(), sha256.to_string());
         if let Some(found) = self
             .blobs
             .read()
             .expect("blob store lock")
-            .get(sha256)
+            .get(&key)
             .cloned()
         {
             return Some(found);
@@ -1074,7 +1083,7 @@ impl BlobStore {
 
         let mut map = self.blobs.write().expect("blob store lock");
         let mut order = self.order.write().expect("blob order lock");
-        if !map.contains_key(sha256) {
+        if !map.contains_key(&key) {
             while map.len() >= MAX_BLOB_ENTRIES {
                 if let Some(evict) = order.pop_front() {
                     map.remove(&evict);
@@ -1082,8 +1091,8 @@ impl BlobStore {
                     break;
                 }
             }
-            map.insert(sha256.to_string(), (media_type.clone(), raw.clone()));
-            order.push_back(sha256.to_string());
+            map.insert(key.clone(), (media_type.clone(), raw.clone()));
+            order.push_back(key);
         }
         Some((media_type, raw))
     }

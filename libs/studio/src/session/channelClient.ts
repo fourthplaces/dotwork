@@ -5,10 +5,18 @@
 
 import type {
   BlobRef,
+  CapturePlan,
+  CapturedFramePayload,
   ParticipantFeatures,
   ParticipantPresence,
   SurfaceFeatures,
 } from './types.ts';
+
+export type ChannelCaptureHandler = (req: {
+  requestId: string;
+  plan: CapturePlan;
+  reportProgress: (completed: number, total: number) => void;
+}) => Promise<CapturedFramePayload[]>;
 
 export type ChannelFeedTopic = 'docs' | 'threads' | 'presence' | 'staging';
 
@@ -56,11 +64,13 @@ export type WorkspaceChannelClientOptions = {
   workspaceId: string;
   name?: string;
   avatarHash?: string | null;
+  features?: ParticipantFeatures;
   topics?: ChannelFeedTopic[];
   onWelcome?: (welcome: ChannelWelcome) => void;
   onDurableEvent?: (ev: ChannelDurableEvent) => void;
   onVolatileEvent?: (ev: ChannelVolatileEvent) => void;
   onResyncRequired?: (info: { epoch: number; rev: number }) => void;
+  onCaptureRequest?: ChannelCaptureHandler;
   WebSocketImpl?: typeof WebSocket;
 };
 
@@ -81,9 +91,41 @@ export class WorkspaceChannelClient {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly pending = new Map<string, PendingCommand>();
+  private readonly durableListeners = new Set<(ev: ChannelDurableEvent) => void>();
+  private captureHandler: ChannelCaptureHandler | null = null;
 
   constructor(opts: WorkspaceChannelClientOptions) {
     this.opts = opts;
+    this.captureHandler = opts.onCaptureRequest ?? null;
+  }
+
+  /** Subscribe an additional listener to durable events (e.g. StudioSessionClient single-socket bind). */
+  subscribeDurable(listener: (ev: ChannelDurableEvent) => void): () => void {
+    this.durableListeners.add(listener);
+    return () => {
+      this.durableListeners.delete(listener);
+    };
+  }
+
+  /** Attach or replace the live canvas capture handler served over this single `/channel` socket. */
+  setCaptureHandler(handler: ChannelCaptureHandler | null): () => void {
+    this.captureHandler = handler;
+    return () => {
+      if (this.captureHandler === handler) {
+        this.captureHandler = this.opts.onCaptureRequest ?? null;
+      }
+    };
+  }
+
+  /** Send a raw JSON frame over the open channel socket (returns true if sent). */
+  sendRaw(payload: Record<string, unknown>): boolean {
+    if (!this.ws || this.ws.readyState !== 1) return false;
+    try {
+      this.ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   get currentSessionId(): string | null {
@@ -128,8 +170,9 @@ export class WorkspaceChannelClient {
             name: this.opts.name ?? 'Designer',
             ...(this.opts.avatarHash ? { avatarHash: this.opts.avatarHash } : {}),
             capabilities: ['stage', 'threads', 'presence'],
+            features: this.opts.features ?? WorkspaceChannelClient.defaultStudioParticipantFeatures(),
           },
-          topics: this.opts.topics ?? ['docs', 'threads', 'presence'],
+          topics: this.opts.topics ?? ['docs', 'threads', 'presence', 'staging'],
           cursors,
         }),
       );
@@ -176,6 +219,34 @@ export class WorkspaceChannelClient {
         const rev = typeof frame.rev === 'number' ? frame.rev : 0;
         this.epoch = epoch;
         this.opts.onResyncRequired?.({ epoch, rev });
+        return;
+      }
+      if (kind === 'capture_request' && typeof frame.requestId === 'string') {
+        const reqId = frame.requestId;
+        const plan = frame.plan as CapturePlan;
+        const handler = this.captureHandler;
+        if (!handler) {
+          this.sendRaw({
+            type: 'capture_response',
+            requestId: reqId,
+            error: 'Studio channel client has no capture handler attached.',
+          });
+          return;
+        }
+        const reportProgress = (completed: number, total: number) => {
+          this.sendRaw({ type: 'capture_progress', requestId: reqId, completed, total });
+        };
+        void handler({ requestId: reqId, plan, reportProgress })
+          .then((frames) => {
+            this.sendRaw({ type: 'capture_response', requestId: reqId, frames });
+          })
+          .catch((err) => {
+            this.sendRaw({
+              type: 'capture_response',
+              requestId: reqId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
         return;
       }
       if (kind === 'reply') {
@@ -233,14 +304,22 @@ export class WorkspaceChannelClient {
       this.epoch = nextEpoch;
       this.opts.onResyncRequired?.({ epoch: nextEpoch, rev });
     }
-    this.opts.onDurableEvent?.({
+    const durableEv: ChannelDurableEvent = {
       lane: 'durable',
       topic: (frame.topic as ChannelFeedTopic) ?? 'docs',
       seq,
       eventType,
       rev,
       payload,
-    });
+    };
+    this.opts.onDurableEvent?.(durableEv);
+    for (const listener of this.durableListeners) {
+      try {
+        listener(durableEv);
+      } catch {
+        /* isolate listener faults */
+      }
+    }
   }
 
   sendCommand<T = unknown>(command: string, params: Record<string, unknown> = {}): Promise<T> {

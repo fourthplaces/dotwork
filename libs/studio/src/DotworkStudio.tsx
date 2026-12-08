@@ -1198,71 +1198,23 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     const channelClientRef = useRef<WorkspaceChannelClient | null>(null);
 
-    // Live Server -> Studio bidirectional WebSocket (real-time MCP edits, staged variations, & filmstrip eyes)
-    // paired with the Two-Lane `WorkspaceChannel` (`/api/dotwork/workspaces/{id}/channel`) for resumable
-    // session identity, zero-drop cursor replay, epoch resync, and group undo/cancel commands.
+    // Canonical single-socket Two-Lane `WorkspaceChannel` (`/api/dotwork/workspaces/{id}/channel`):
+    // carries durable doc/HMR/room/staging/capture traffic AND 60Hz isolated volatile presence
+    // over ONE connection, eliminating legacy dual-socket split brain.
     useEffect(() => {
       if (!sessionClient) return;
-      const wsCleanup = attachStudioSessionWs({
-        sessionClient,
-        getState: () => machine.getState(),
-        dispatch: (ev) => machine.dispatch(ev),
-        getProject: () => projectRef.current,
-        getHost: () => hostRef.current,
-        setHost: (nextHost) => {
-          hostRef.current = nextHost;
-          dispatchShell({ type: 'setActiveHost', host: nextHost });
-        },
-        getSurfaceElement: () => surfaceRef.current,
-        findActiveCanvas: () => {
-          const activeId = machine.getState().stage.activeCanvasId;
-          return (
-            (activeId ? boardElsRef.current.get(activeId) : null) ??
-            boardElsRef.current.values().next().value ??
-            canvasRef.current ??
-            null
-          );
-        },
-        engineRegistry,
-        signalBus,
-        compiledOutputCache: compiledOutputCacheRef.current,
-        isDragLocked: () => dragLockedRef.current,
-        pushBufferedCommand: (cmd) => {
-          bufferedHostCommandsRef.current.push(cmd);
-        },
-        getLiveCssOverlay: () => liveCssOverlayRef.current,
-        getDraggingControls: () => draggingControlsRef.current,
-        getHeldAiParams: () => heldAiParamsRef.current,
-        getPendingEngineSnapshotMap: () => pendingEngineSnapshotRef.current,
-        getPreviewBaseline: () => previewBaselineRef.current,
-        setPreviewBaseline: (snap) => {
-          previewBaselineRef.current = snap;
-        },
-        syncSnapshotIntoMachine,
-        notifySessionMutated,
-        onExportProgress: (prog) => onExportProgressRef.current?.(prog),
-        onPresenceChange: (others) => onPresenceChangeRef.current?.(others),
-        selectPcPage: (path, focusTargetId, selectNodeId, opts) => {
-          handleSelectPcPageRef.current?.(path, focusTargetId, selectNodeId, opts);
-        },
-      });
-
       const channelUrl = sessionClient.workspaceChannelUrl();
       const workspaceId = sessionClient.workspaceId();
       let channel: WorkspaceChannelClient | null = null;
+      let unbindChannel: (() => void) | null = null;
+
       if (channelUrl && workspaceId) {
         const channelPeerMap = new Map<string, import('./session/types.ts').ParticipantPresence>();
         const syncChannelPeersIntoMachine = () => {
           const selfId = channel?.currentSessionId;
-          const existing = machine
-            .getState()
-            .session.collaborators.filter((c) => !c.id.startsWith('sess-'));
-          const channelPeers = Array.from(channelPeerMap.values()).filter(
-            (p) => p.id !== selfId && !existing.some((e) => e.id === p.id),
-          );
-          const merged = [...existing, ...channelPeers];
-          machine.dispatch({ type: 'session/collaboratorsUpdated', collaborators: merged });
-          onPresenceChangeRef.current?.(merged);
+          const peers = Array.from(channelPeerMap.values()).filter((p) => p.id !== selfId);
+          machine.dispatch({ type: 'session/collaboratorsUpdated', collaborators: peers });
+          onPresenceChangeRef.current?.(peers);
         };
         const replaceChannelRoster = (roster: Array<Record<string, unknown>>) => {
           channelPeerMap.clear();
@@ -1277,7 +1229,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           url: channelUrl,
           workspaceId,
           name: 'Designer',
-          topics: ['docs', 'threads', 'presence'],
+          topics: ['docs', 'threads', 'presence', 'staging'],
           onWelcome: (welcome) => {
             if (Array.isArray(welcome.roster)) {
               replaceChannelRoster(welcome.roster);
@@ -1335,11 +1287,58 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           },
         });
         channelClientRef.current = channel;
-        channel.connect();
+        unbindChannel = sessionClient.bindChannel(channel);
       }
+
+      const wsCleanup = attachStudioSessionWs({
+        sessionClient,
+        getState: () => machine.getState(),
+        dispatch: (ev) => machine.dispatch(ev),
+        getProject: () => projectRef.current,
+        getHost: () => hostRef.current,
+        setHost: (nextHost) => {
+          hostRef.current = nextHost;
+          dispatchShell({ type: 'setActiveHost', host: nextHost });
+        },
+        getSurfaceElement: () => surfaceRef.current,
+        findActiveCanvas: () => {
+          const activeId = machine.getState().stage.activeCanvasId;
+          return (
+            (activeId ? boardElsRef.current.get(activeId) : null) ??
+            boardElsRef.current.values().next().value ??
+            canvasRef.current ??
+            null
+          );
+        },
+        engineRegistry,
+        signalBus,
+        compiledOutputCache: compiledOutputCacheRef.current,
+        isDragLocked: () => dragLockedRef.current,
+        pushBufferedCommand: (cmd) => {
+          bufferedHostCommandsRef.current.push(cmd);
+        },
+        getLiveCssOverlay: () => liveCssOverlayRef.current,
+        getDraggingControls: () => draggingControlsRef.current,
+        getHeldAiParams: () => heldAiParamsRef.current,
+        getPendingEngineSnapshotMap: () => pendingEngineSnapshotRef.current,
+        getPreviewBaseline: () => previewBaselineRef.current,
+        setPreviewBaseline: (snap) => {
+          previewBaselineRef.current = snap;
+        },
+        syncSnapshotIntoMachine,
+        notifySessionMutated,
+        onExportProgress: (prog) => onExportProgressRef.current?.(prog),
+        onPresenceChange: (others) => onPresenceChangeRef.current?.(others),
+        selectPcPage: (path, focusTargetId, selectNodeId, opts) => {
+          handleSelectPcPageRef.current?.(path, focusTargetId, selectNodeId, opts);
+        },
+      });
+
+      channel?.connect();
 
       return () => {
         wsCleanup();
+        unbindChannel?.();
         if (channel) {
           channel.dispose();
           if (channelClientRef.current === channel) {

@@ -11,6 +11,7 @@ use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde_json::{json, Value};
 
 use crate::channel::{
@@ -77,6 +78,8 @@ fn event_topic(event_type: &str) -> Option<FeedTopic> {
         | "redo"
         | "epoch_bumped"
         | "command_applied"
+        | "synthesis_progress"
+        | "export_progress"
         | "session_opened"
         | "session_restored" => Some(FeedTopic::Docs),
         "room_thread_created"
@@ -86,6 +89,7 @@ fn event_topic(event_type: &str) -> Option<FeedTopic> {
         | "room_read_updated"
         | "room_thread_cancel_requested"
         | "room_anchors_updated"
+        | "agent_step"
         | "lease_acquired"
         | "lease_released" => Some(FeedTopic::Threads),
         "participant_joined"
@@ -250,6 +254,13 @@ async fn drive_workspace_channel(
 
     let session_id = welcome.session_id.clone();
     let channel_id = welcome.channel_id.clone();
+    // Single-socket consolidation: clients declaring `canRenderCapture` register directly on the
+    // workspace's live capture bridge so Studio never needs a second legacy `/ws` connection.
+    let mut cap_rx = if hello.profile.features.can_render_capture {
+        Some(store.live_bridge().attach_client(&workspace_id, &session_id))
+    } else {
+        None
+    };
     // Two physically isolated broadcast channels: volatile 60Hz cursor/viewport traffic can
     // never lag or drop events on the durable lane.
     let mut durable_rx = store.subscribe();
@@ -264,6 +275,9 @@ async fn drive_workspace_channel(
         .await
         .is_err()
     {
+        if cap_rx.is_some() {
+            store.live_bridge().detach_client(&workspace_id, &session_id);
+        }
         let _ = store.suspend_channel(&workspace_id, &channel_id, Some(grace_ms));
         return;
     }
@@ -272,6 +286,16 @@ async fn drive_workspace_channel(
     loop {
         tokio::select! {
             biased;
+            Some(cap_req) = async {
+                match cap_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if socket.send(Message::Text(cap_req.payload_json.into())).await.is_err() {
+                    break;
+                }
+            }
             ev = durable_rx.recv() => {
                 match ev {
                     Ok(event) if event.session_id == workspace_id => {
@@ -383,6 +407,79 @@ async fn drive_workspace_channel(
                                     break;
                                 }
                             }
+                            "capture_progress" => {
+                                let completed = val.get("completed").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                let total = val.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                store.emit_capture_progress(&workspace_id, completed, total);
+                            }
+                            "capture_response" => {
+                                if let Some(req_id) = val.get("requestId").and_then(Value::as_str) {
+                                    if let Some(err) = val.get("error").and_then(Value::as_str) {
+                                        store.live_bridge().resolve(req_id, Err(err.to_string()));
+                                    } else {
+                                        let frames: Vec<crate::filmstrip::CapturedFrame> = val
+                                            .get("frames")
+                                            .and_then(Value::as_array)
+                                            .map(|arr| {
+                                                arr.iter()
+                                                    .filter_map(|item| {
+                                                        let label = item
+                                                            .get("label")
+                                                            .and_then(Value::as_str)
+                                                            .unwrap_or("frame")
+                                                            .to_string();
+                                                        let raw = item.get("pngBase64").and_then(Value::as_str)?;
+                                                        let clean = raw.split(',').next_back().unwrap_or(raw);
+                                                        let bytes = B64.decode(clean).ok()?;
+                                                        Some(crate::filmstrip::CapturedFrame {
+                                                            label,
+                                                            png_bytes: bytes,
+                                                        })
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        store.live_bridge().resolve(req_id, Ok(frames));
+                                    }
+                                }
+                            }
+                            "presence_update" => {
+                                let name = val
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(&welcome.name)
+                                    .to_string();
+                                let focus = val
+                                    .get("focus")
+                                    .cloned()
+                                    .and_then(|v| serde_json::from_value::<crate::observe::StudioFocus>(v).ok());
+                                let activity = val
+                                    .get("activity")
+                                    .cloned()
+                                    .and_then(|v| serde_json::from_value::<crate::observe::ParticipantActivity>(v).ok());
+                                let preview_png = val
+                                    .get("previewPngBase64")
+                                    .and_then(Value::as_str)
+                                    .and_then(|raw| {
+                                        let clean = raw.split(',').next_back().unwrap_or(raw);
+                                        B64.decode(clean).ok()
+                                    });
+                                let presence = crate::observe::ParticipantPresence {
+                                    id: session_id.clone(),
+                                    connection_id: Some(channel_id.clone()),
+                                    kind: if principal.is_delegated() {
+                                        crate::observe::ParticipantKind::Agent
+                                    } else {
+                                        crate::observe::ParticipantKind::Human
+                                    },
+                                    name,
+                                    focus,
+                                    activity,
+                                    updated_at_ms: crate::observe::now_epoch_ms(),
+                                    ttl_ms: None,
+                                };
+                                let _ = store.update_presence(&workspace_id, presence, preview_png);
+                            }
                             _ => {}
                         }
                     }
@@ -396,6 +493,9 @@ async fn drive_workspace_channel(
         }
     }
 
+    if cap_rx.is_some() {
+        store.live_bridge().detach_client(&workspace_id, &session_id);
+    }
     if clean_bye {
         let _ = store.evict_channel_session(&workspace_id, &session_id);
     } else {
@@ -1084,7 +1184,7 @@ pub async fn upload_workspace_blob(
     let persist_dir = store.workspace_source_dir(&workspace_id);
     match store
         .blobs()
-        .put_in_dir(&body, name, declared_mt, persist_dir.as_deref())
+        .put_in_dir(&workspace_id, &body, name, declared_mt, persist_dir.as_deref())
     {
         Ok(blob) => {
             let url = format!("/api/dotwork/workspaces/{workspace_id}/blobs/{}", blob.sha256);
@@ -1103,13 +1203,22 @@ pub async fn upload_workspace_blob(
     }
 }
 
-/// `GET /api/dotwork/workspaces/{id}/blobs/{sha256}` — Serve immutable content-addressed Room attachment blob.
+/// `GET /api/dotwork/workspaces/{id}/blobs/{sha256}` — Serve immutable, workspace-scoped,
+/// auth-gated content-addressed Room attachment blob (`Authorization: Bearer` or `?token=`).
 pub async fn serve_workspace_blob(
     State(store): State<Arc<SessionStore>>,
     Path((workspace_id, sha256)): Path<(String, String)>,
+    Query(query): Query<SecurityTokenQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
     let persist_dir = store.workspace_source_dir(&workspace_id);
-    match store.blobs().get_with_dir(&sha256, persist_dir.as_deref()) {
+    match store
+        .blobs()
+        .get_with_dir(&workspace_id, &sha256, persist_dir.as_deref())
+    {
         Some((media_type, bytes)) => {
             let ct = axum::http::HeaderValue::from_str(&media_type)
                 .unwrap_or_else(|_| axum::http::HeaderValue::from_static("application/octet-stream"));
