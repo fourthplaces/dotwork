@@ -150,6 +150,8 @@ export type ToolsLayerProps = {
   doodleMode?: 'off' | 'stroke' | 'arrow';
   /** Active ink color selected from the bottom-bar Doodle pen fan-out. */
   doodleColor?: string;
+  /** Gently dim fulfilled strokes after an AI turn finishes. */
+  doodlesDimmed?: boolean;
   doodleStrokes?: StageDoodleStroke[];
   liveDoodleStrokes?: StageDoodleStroke[];
   onDoodleLiveStroke?: (stroke: {
@@ -710,7 +712,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
       <DoodleLayer
         strokes={allDoodleStrokes}
         transform={props.transform}
-        visible={isDoodleActive || (props.liveDoodleStrokes?.length ?? 0) > 0}
+        visible={allDoodleStrokes.length > 0}
+        dimmed={Boolean(props.doodlesDimmed)}
       />
       {liveToolStroke && liveToolStroke.length > 0 ? (
         <svg

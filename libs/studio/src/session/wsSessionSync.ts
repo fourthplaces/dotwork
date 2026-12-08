@@ -198,7 +198,9 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
     }
     if (!png) return null;
     const st = deps.getState();
-    const strokes = filterDoodleStrokesForDoc(st.session.doodleStrokes, st.session.activePcPath);
+    const strokes = st.session.doodlesDimmed
+      ? []
+      : filterDoodleStrokesForDoc(st.session.doodleStrokes, st.session.activePcPath);
     if (strokes.length > 0) {
       const stageSize = candidate
         ? {

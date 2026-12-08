@@ -35,6 +35,7 @@ export type StageChromeProps = {
   doodleColor?: string;
   doodleTokenSwatches?: InspectorTokenSwatch[];
   hasDoodleStrokes?: boolean;
+  doodleStrokeCount?: number;
   onDoodleColorChange?: (color: string) => void;
   onClearDoodles?: () => void;
   sketchingPath?: boolean;
@@ -465,17 +466,40 @@ export function StageChrome(props: StageChromeProps) {
             <StageToolBtn
               active={Boolean(props.doodleActive)}
               root={{
-                title: 'Doodle pen',
+                title:
+                  (props.doodleStrokeCount ?? 0) > 0
+                    ? `Doodle pen · ${props.doodleStrokeCount} ${props.doodleStrokeCount === 1 ? 'stroke' : 'strokes'} on canvas (shared with AI & comments)`
+                    : 'Doodle pen (sketch over canvas for AI or comments)',
                 'aria-label': 'Doodle',
                 'aria-pressed': Boolean(props.doodleActive),
                 'data-testid': 'stage-doodle-btn',
                 onClick: props.onOpenDoodle,
-                style: props.doodleActive && props.doodleColor
-                  ? { color: props.doodleColor }
-                  : undefined,
+                style: {
+                  position: 'relative',
+                  ...(props.doodleActive && props.doodleColor
+                    ? { color: props.doodleColor }
+                    : {}),
+                },
               }}
             >
               <IconPencil />
+              {!props.doodleActive && props.hasDoodleStrokes ? (
+                <span
+                  data-testid="stage-doodle-badge"
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    top: 4,
+                    right: 4,
+                    width: 6,
+                    height: 6,
+                    borderRadius: '999px',
+                    background: props.doodleColor || '#f472b6',
+                    boxShadow: '0 0 0 1.5px rgba(15, 23, 42, 0.9)',
+                    pointerEvents: 'none',
+                  }}
+                />
+              ) : null}
             </StageToolBtn>
           </div>
           {props.onToggleSketchPath ? (

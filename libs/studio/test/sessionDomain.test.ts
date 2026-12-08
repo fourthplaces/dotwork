@@ -540,4 +540,68 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     assert.equal(unboundCount, 1);
     assert.equal(disposed, true);
   });
+
+  it('keeps doodle strokes across Comment/Pen mode switches, auto-dims after AI reply, and un-dims on draw or toggle', () => {
+    const m = makeMachine();
+
+    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
+    assert.equal(m.getState().session.doodleMode, 'stroke');
+    assert.equal(m.getState().canvas.placingComment, false);
+
+    m.dispatch({
+      type: 'session/doodleStrokeUpserted',
+      stroke: {
+        id: 'st-arrow-1',
+        kind: 'stroke',
+        authorId: 'human:craig',
+        authorName: 'Craig',
+        color: '#f472b6',
+        width: 3,
+        points: [[100, 200], [300, 100]],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      },
+    });
+    assert.equal(m.getState().session.doodleStrokes.length, 1);
+    assert.equal(m.getState().session.doodlesDimmed, false);
+
+    // Switching to Comment tool exits Pen mode while keeping strokes visible & crisp
+    m.dispatch({ type: 'ui/commentModeToggled' });
+    assert.equal(m.getState().canvas.placingComment, true);
+    assert.equal(m.getState().session.doodleMode, 'off');
+    assert.equal(m.getState().session.doodleStrokes.length, 1);
+    assert.equal(m.getState().session.doodlesDimmed, false);
+
+    // AI turn finishes -> automatically dims fulfilled sketch strokes
+    m.dispatch({
+      type: 'designer/turnFinished',
+      callId: 'c-doodle',
+      noteId: 'note-1',
+      reply: {
+        id: 'reply-c-doodle',
+        author: 'designer',
+        text: 'Updated drift along your arrow.',
+        at: '2026-12-08T18:30:00.000Z',
+      },
+    });
+    assert.equal(m.getState().session.doodlesDimmed, true);
+
+    // Manual Show/Dim toggle works cleanly
+    m.dispatch({ type: 'ui/doodlesDimmedToggled' });
+    assert.equal(m.getState().session.doodlesDimmed, false);
+    m.dispatch({ type: 'ui/doodlesDimmedToggled' });
+    assert.equal(m.getState().session.doodlesDimmed, true);
+
+    // Re-opening Pen tool exits Comment mode AND un-dims strokes back to full opacity
+    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
+    assert.equal(m.getState().canvas.placingComment, false);
+    assert.equal(m.getState().session.doodleMode, 'stroke');
+    assert.equal(m.getState().session.doodlesDimmed, false);
+
+    // Clearing strokes resets dimmed state
+    m.dispatch({ type: 'ui/doodlesDimmedToggled', dimmed: true });
+    m.dispatch({ type: 'session/doodleCleared' });
+    assert.equal(m.getState().session.doodleStrokes.length, 0);
+    assert.equal(m.getState().session.doodlesDimmed, false);
+  });
 });

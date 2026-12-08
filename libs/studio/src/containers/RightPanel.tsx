@@ -30,7 +30,13 @@ import {
   matchAttrDiagnostic,
   matchStyleDiagnostic,
 } from '../session/pcDiagnostics.ts';
-import type { PcEvaluatedValue, PcExpr, PcMutationOp, PcProjectIndex } from '../session/types.ts';
+import {
+  filterDoodleStrokesForDoc,
+  type PcEvaluatedValue,
+  type PcExpr,
+  type PcMutationOp,
+  type PcProjectIndex,
+} from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 
 function formatPcValue(val: PcEvaluatedValue): string {
@@ -134,6 +140,12 @@ export function RightPanel(props: {
   const queuedMessages = useDotwork((s) => s.designer.queuedMessages);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const readCursorsByThread = useDotwork((s) => s.session.readCursorsByThread);
+  const doodleStrokes = useDotwork((s) => s.session.doodleStrokes);
+  const doodleColor = useDotwork((s) => s.session.doodleColor);
+  const doodlesDimmed = useDotwork((s) => s.session.doodlesDimmed);
+  const activePcPath = useDotwork((s) => s.session.activePcPath);
+  const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
+  const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
   const playtest = useDotwork((s) => s.stage.playtest);
   const rollMode = useDotwork((s) => s.stage.rollMode);
   const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
@@ -838,6 +850,13 @@ export function RightPanel(props: {
       onComposerTyping={(typing) =>
         send({ type: 'ui/typingChanged', threadId: pinId ?? 'main', typing })
       }
+      doodleStrokeCount={filterDoodleStrokesForDoc(doodleStrokes, activePcPath).length}
+      doodleColor={doodleColor}
+      doodlesDimmed={doodlesDimmed}
+      onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
+      onToggleDoodlesDimmed={() => send({ type: 'ui/doodlesDimmedToggled' })}
+      canUndoEdit={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
+      onUndoEdit={() => send({ type: 'ui/historyUndone' })}
       resolveBlobUrl={props.resolveBlobUrl}
       onAnswerPrompt={(entryId, promptId, answer) =>
         send({

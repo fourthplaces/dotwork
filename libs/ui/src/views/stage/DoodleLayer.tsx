@@ -36,6 +36,8 @@ export type DoodleLayerProps = {
   strokes: StageDoodleStroke[];
   transform: Transform;
   visible: boolean;
+  /** Gently lowers opacity after an AI turn fulfills the sketch so the new render shines cleanly. */
+  dimmed?: boolean;
 };
 
 /**
@@ -48,6 +50,7 @@ export function DoodleLayer(props: DoodleLayerProps) {
   return (
     <svg
       data-testid="multiplayer-doodle-layer"
+      data-dimmed={props.dimmed ? 'true' : 'false'}
       style={{
         position: 'absolute',
         inset: 0,
@@ -55,6 +58,8 @@ export function DoodleLayer(props: DoodleLayerProps) {
         height: '100%',
         pointerEvents: 'none',
         zIndex: 24,
+        opacity: props.dimmed ? 0.28 : 1,
+        transition: 'opacity 220ms ease',
       }}
       aria-hidden="true"
     >

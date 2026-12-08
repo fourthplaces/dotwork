@@ -189,6 +189,14 @@ export type RightDesignerPanelProps = {
   onUploadFile?: (file: File) => void;
   /** Notifies the WorkspaceChannel of local typing activity (Rust server manages the 3.5s TTL). */
   onComposerTyping?: (typing: boolean) => void;
+  /** Number of canvas doodle strokes on the active document (shared with AI & comments). */
+  doodleStrokeCount?: number;
+  doodleColor?: string;
+  doodlesDimmed?: boolean;
+  onClearDoodles?: () => void;
+  onToggleDoodlesDimmed?: () => void;
+  canUndoEdit?: boolean;
+  onUndoEdit?: () => void;
 } & ThreadBlockActionCallbacks;
 
 type LightboxItem = {
@@ -927,9 +935,12 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                     </div>
                   ) : null}
 
-                  {isLatestReply && r.quickReplies && r.quickReplies.length > 0 ? (
-                    <div className="dw-quick-replies" role="group" aria-label="Suggested styles">
-                      {r.quickReplies.map((opt, optIdx) => (
+                  {isLatestReply &&
+                  ((r.quickReplies && r.quickReplies.length > 0) ||
+                    ((props.doodleStrokeCount ?? 0) > 0 && props.onClearDoodles) ||
+                    (props.canUndoEdit && props.onUndoEdit)) ? (
+                    <div className="dw-quick-replies" role="group" aria-label="Suggested follow-ups">
+                      {(r.quickReplies ?? []).map((opt, optIdx) => (
                         <QuickReplyChip
                           key={`${opt.label}:${optIdx}`}
                           root={{
@@ -941,6 +952,29 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                           {opt.label}
                         </QuickReplyChip>
                       ))}
+                      {(props.doodleStrokeCount ?? 0) > 0 && props.onClearDoodles ? (
+                        <QuickReplyChip
+                          root={{
+                            'data-testid': 'chat-clear-sketch-chip',
+                            title: 'Clear canvas sketch strokes',
+                            onClick: props.onClearDoodles,
+                          }}
+                        >
+                          Clear sketch
+                        </QuickReplyChip>
+                      ) : null}
+                      {props.canUndoEdit && props.onUndoEdit ? (
+                        <QuickReplyChip
+                          root={{
+                            'data-testid': 'chat-undo-edit-chip',
+                            disabled: Boolean(props.workingPhase),
+                            title: 'Undo the latest edit',
+                            onClick: props.onUndoEdit,
+                          }}
+                        >
+                          Undo edit
+                        </QuickReplyChip>
+                      ) : null}
                     </div>
                   ) : null}
 
@@ -1204,6 +1238,86 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
               >
                 <IconClose />
               </button>
+            </div>
+          ) : null}
+
+          {(props.doodleStrokeCount ?? 0) > 0 && !props.pinnedThreadView ? (
+            <div
+              data-testid="chat-doodle-context"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '5px 9px',
+                marginBottom: 6,
+                borderRadius: 8,
+                background: 'rgba(255,255,255,0.04)',
+                border: '1px solid var(--dw-border, rgba(255,255,255,0.1))',
+                fontSize: 11,
+                color: props.doodlesDimmed
+                  ? 'var(--dw-muted, #94a3b8)'
+                  : 'var(--dw-prose, #e2e8f0)',
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '999px',
+                    flexShrink: 0,
+                    background: props.doodleColor || '#f472b6',
+                    opacity: props.doodlesDimmed ? 0.45 : 1,
+                  }}
+                />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {props.doodleStrokeCount}{' '}
+                  {props.doodleStrokeCount === 1 ? 'sketch stroke' : 'sketch strokes'}
+                  {props.doodlesDimmed ? ' (dimmed)' : ' on canvas · shared with AI'}
+                </span>
+              </span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                {props.onToggleDoodlesDimmed ? (
+                  <button
+                    type="button"
+                    data-testid="chat-doodle-dim-btn"
+                    onClick={props.onToggleDoodlesDimmed}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--dw-muted, #94a3b8)',
+                      fontSize: 10.5,
+                      fontWeight: 550,
+                      cursor: 'pointer',
+                      padding: '2px 5px',
+                      borderRadius: 5,
+                    }}
+                  >
+                    {props.doodlesDimmed ? 'Show' : 'Dim'}
+                  </button>
+                ) : null}
+                {props.onClearDoodles ? (
+                  <button
+                    type="button"
+                    data-testid="chat-doodle-clear-btn"
+                    onClick={props.onClearDoodles}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--dw-muted, #94a3b8)',
+                      fontSize: 10.5,
+                      fontWeight: 550,
+                      cursor: 'pointer',
+                      padding: '2px 5px',
+                      borderRadius: 5,
+                    }}
+                  >
+                    Clear
+                  </button>
+                ) : null}
+              </span>
             </div>
           ) : null}
 

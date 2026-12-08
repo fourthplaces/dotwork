@@ -155,6 +155,10 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       if (event.mode !== 'off') ss.doodlesDimmed = false;
       return;
     }
+    case 'ui/commentModeToggled': {
+      ss.doodleMode = 'off';
+      return;
+    }
     case 'ui/doodleColorChanged': {
       ss.doodleColor = event.color;
       return;

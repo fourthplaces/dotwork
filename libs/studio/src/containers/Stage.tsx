@@ -98,6 +98,7 @@ export function Stage(props: {
   const doodleStrokes = useDotwork((s) => s.session.doodleStrokes);
   const doodleMode = useDotwork((s) => s.session.doodleMode);
   const doodleColor = useDotwork((s) => s.session.doodleColor);
+  const doodlesDimmed = useDotwork((s) => s.session.doodlesDimmed);
   const readCursorsByThread = useDotwork((s) => s.session.readCursorsByThread);
   const liveDoodleStrokes = useMemo(
     () =>
@@ -1075,6 +1076,7 @@ export function Stage(props: {
             resolveBlobUrl={props.resolveBlobUrl}
             doodleMode={doodleMode}
             doodleColor={doodleColor}
+            doodlesDimmed={doodlesDimmed}
             doodleStrokes={filterDoodleStrokesForDoc(doodleStrokes, localActivePcPath)}
             liveDoodleStrokes={liveDoodleStrokes}
             onDoodleLiveStroke={(stroke) =>
@@ -1362,6 +1364,7 @@ export function StageBottomBar(props: {
       doodleColor={doodleColor}
       doodleTokenSwatches={doodleTokenSwatches}
       hasDoodleStrokes={docDoodleStrokes.length > 0}
+      doodleStrokeCount={docDoodleStrokes.length}
       onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
       sketchingPath={doodleMode === 'arrow'}

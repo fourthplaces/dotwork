@@ -398,6 +398,12 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       cv.placingComment = !cv.placingComment;
       return;
     }
+    case 'ui/doodleModeChanged': {
+      if (event.mode !== 'off') {
+        cv.placingComment = false;
+      }
+      return;
+    }
     case 'canvas/targetFocused': {
       const proj = draft.workspace.projects.find((p) => p.id === draft.workspace.openProjectId);
       const resolved = resolveTargetSelectionBox({
