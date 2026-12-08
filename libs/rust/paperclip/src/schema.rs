@@ -1101,6 +1101,23 @@ fn validate_component_instance_overrides(
     used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
+    // Variant styles inside `override ... { style variant <v> { ... } }` may reference
+    // either the target component's declared variants OR caller/document variants.
+    let mut override_variants = declared_variants.clone();
+    for v in &target_comp.variants {
+        match &v.kind {
+            VariantKind::Boolean { name, .. } => {
+                override_variants.insert(name.clone());
+            }
+            VariantKind::Exclusive { group, states, .. } => {
+                override_variants.insert(group.clone());
+                for st in states {
+                    override_variants.insert(st.clone());
+                }
+            }
+        }
+    }
+
     for ov in &el.overrides {
         if !graph.resolve_override_path(target_file, target_comp, &ov.path) {
             let path_display = ov.path.join(".");
@@ -1142,7 +1159,7 @@ fn validate_component_instance_overrides(
                 file,
                 current_target,
                 st,
-                declared_variants,
+                &override_variants,
                 known_prefixes,
                 used_imports,
                 diags,

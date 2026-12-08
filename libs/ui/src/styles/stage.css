@@ -2060,20 +2060,19 @@
   left: 50%;
   transform: translateX(-50%);
   z-index: 42;
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  height: auto;
   padding: 5px 8px;
-  border-radius: 12px;
-  background: rgba(19, 17, 29, 0.9);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(167, 139, 250, 0.38);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+  gap: 6px;
+  border-color: rgba(167, 139, 250, 0.38);
   color: var(--dw-ink, #f3f1ff);
   font-size: 12px;
   max-width: calc(100% - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dw-workshop-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .dw-workshop-back {
@@ -2122,13 +2121,6 @@
   padding: 1px 5px;
   border-radius: 99px;
   background: rgba(167, 139, 250, 0.14);
-}
-
-.dw-workshop-divider {
-  width: 1px;
-  height: 16px;
-  background: rgba(255, 255, 255, 0.12);
-  flex-shrink: 0;
 }
 
 .dw-workshop-variants {

@@ -714,7 +714,9 @@ export function RightPanel(props: {
           originSummary: cls.summary,
           removable:
             !pcIsReadOnly &&
-            (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
+            (val.origin.kind === 'baseStyle' ||
+              val.origin.kind === 'variantStyle' ||
+              (val.origin.kind === 'override' && Boolean(activePcNode.ownerInstanceSourceId))),
           diagnostic: matchStyleDiagnostic(property, displayValue, rawNodeDiagnostics),
         };
       })
@@ -843,7 +845,29 @@ export function RightPanel(props: {
           )
       : undefined,
     onSetStyleDecl: props.onPcLayerMutate
-      ? (elementId: string, property: string, rawValue: string) =>
+      ? (elementId: string, property: string, rawValue: string) => {
+          const existingDecl = activePcNode?.styles?.[property];
+          const ownerInstId = activePcNode?.ownerInstanceSourceId ?? null;
+          const overridePath =
+            existingDecl?.origin.kind === 'override'
+              ? existingDecl.origin.path
+              : ownerInstId && activePcNode?.name
+                ? [activePcNode.name]
+                : null;
+          if (ownerInstId && overridePath && overridePath.length > 0) {
+            props.onPcLayerMutate!(
+              {
+                op: 'setOverrideStyleDecl',
+                instanceId: ownerInstId,
+                path: overridePath,
+                ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                property,
+                value: parseRawToPcExpr(rawValue),
+              },
+              `Override ${property}`,
+            );
+            return;
+          }
           props.onPcLayerMutate!(
             {
               op: 'setElementStyleDecl',
@@ -853,10 +877,26 @@ export function RightPanel(props: {
               value: parseRawToPcExpr(rawValue),
             },
             `Set ${property}`,
-          )
+          );
+        }
       : undefined,
     onRemoveStyleDecl: props.onPcLayerMutate
-      ? (elementId: string, property: string) =>
+      ? (elementId: string, property: string) => {
+          const existingDecl = activePcNode?.styles?.[property];
+          const ownerInstId = activePcNode?.ownerInstanceSourceId ?? null;
+          if (ownerInstId && existingDecl?.origin.kind === 'override') {
+            props.onPcLayerMutate!(
+              {
+                op: 'removeOverrideStyleDecl',
+                instanceId: ownerInstId,
+                path: existingDecl.origin.path,
+                ...(variantComboForEdit.length > 0 ? { variantCombo: variantComboForEdit } : {}),
+                property,
+              },
+              `Reset override ${property}`,
+            );
+            return;
+          }
           props.onPcLayerMutate!(
             {
               op: 'removeElementStyleDecl',
@@ -865,7 +905,8 @@ export function RightPanel(props: {
               property,
             },
             `Remove ${property}`,
-          )
+          );
+        }
       : undefined,
     onSetPseudoStyleDecl: props.onPcLayerMutate
       ? (elementId: string, pseudo: string, property: string, rawValue: string) =>

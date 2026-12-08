@@ -13,18 +13,14 @@ import "./currents.pc" as currents
  * @frame(x: 40, y: 40, width: 520, height: 240)
  */
 public component HeroCard {
-  prop title    = "Currents"
+  prop title = "Currents"
   prop subtitle = "Explicit zero-cascade styling"
 
   variant primary
   variant hovered trigger { web.interactive }
-  variant narrow  trigger { web.narrow }
+  variant narrow trigger { web.narrow }
   variant stirred
-
-  transition * <-> stirred {
-    motion: spring(duration: 0.42s, bounce: 0.15)
-  }
-
+  transition * <-> stirred { motion: spring(duration: 0.42s, bounce: 0.15) }
   blend scroll {
     0 -> *
     1 -> stirred
@@ -46,7 +42,6 @@ public component HeroCard {
     style variant narrow {
       grid-template-columns: 1fr
     }
-
     div sidebar {
       style {
         grid-column: sidebar
@@ -58,7 +53,6 @@ public component HeroCard {
         }
       }
     }
-
     div body {
       style {
         grid-column: main

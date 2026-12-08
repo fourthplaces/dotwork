@@ -90,6 +90,51 @@ pub enum MutationOp {
         variant_combo: Vec<String>,
         property: String,
     },
+    /// Set or insert a style declaration inside an instance's `override <path> { style ... }` block,
+    /// creating the `override` block if it does not yet exist.
+    SetOverrideStyleDecl {
+        #[serde(alias = "instanceId")]
+        instance_id: String,
+        path: Vec<String>,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        property: String,
+        value: Expr,
+    },
+    /// Remove a style declaration from an instance's `override <path>` block, pruning empty
+    /// style blocks and empty `override` blocks cleanly.
+    RemoveOverrideStyleDecl {
+        #[serde(alias = "instanceId")]
+        instance_id: String,
+        path: Vec<String>,
+        #[serde(default, alias = "variantCombo")]
+        variant_combo: Vec<String>,
+        property: String,
+    },
+    /// Set or insert an attribute inside an instance's `override <path>` block.
+    SetOverrideAttr {
+        #[serde(alias = "instanceId")]
+        instance_id: String,
+        path: Vec<String>,
+        attr: String,
+        value: Expr,
+    },
+    /// Remove an attribute from an instance's `override <path>` block, pruning if empty.
+    RemoveOverrideAttr {
+        #[serde(alias = "instanceId")]
+        instance_id: String,
+        path: Vec<String>,
+        attr: String,
+    },
+    /// Replace the active variant list inside an instance's `override <path>` block,
+    /// pruning the `override` block if empty.
+    SetOverrideVariants {
+        #[serde(alias = "instanceId")]
+        instance_id: String,
+        path: Vec<String>,
+        #[serde(default)]
+        variants: Vec<String>,
+    },
     /// Replace the `extends` style mixin list on an element or `text` node's base or variant
     /// `style` block (used for applying / switching / detaching reusable Text Styles).
     SetStyleExtends {
@@ -401,6 +446,57 @@ impl MutationOp {
                 segs.push("style".to_string());
                 segs.push(combo_key(variant_combo));
                 segs.push(property.clone());
+                segs
+            }
+            MutationOp::SetOverrideStyleDecl {
+                instance_id,
+                path,
+                variant_combo,
+                property,
+                ..
+            }
+            | MutationOp::RemoveOverrideStyleDecl {
+                instance_id,
+                path,
+                variant_combo,
+                property,
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(instance_id.split('/').map(str::to_string));
+                segs.push("override".to_string());
+                segs.push(path.join("."));
+                segs.push("style".to_string());
+                segs.push(combo_key(variant_combo));
+                segs.push(property.clone());
+                segs
+            }
+            MutationOp::SetOverrideAttr {
+                instance_id,
+                path,
+                attr,
+                ..
+            }
+            | MutationOp::RemoveOverrideAttr {
+                instance_id,
+                path,
+                attr,
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(instance_id.split('/').map(str::to_string));
+                segs.push("override".to_string());
+                segs.push(path.join("."));
+                segs.push("attr".to_string());
+                segs.push(attr.clone());
+                segs
+            }
+            MutationOp::SetOverrideVariants {
+                instance_id, path, ..
+            } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(instance_id.split('/').map(str::to_string));
+                segs.push("override".to_string());
+                segs.push(path.join("."));
+                segs.push("variants".to_string());
                 segs
             }
             MutationOp::SetStyleExtends {
@@ -968,6 +1064,231 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 variant_combo: variant_combo.clone(),
                 property: property.clone(),
                 value: removed.value,
+            })
+        }
+        MutationOp::SetOverrideStyleDecl {
+            instance_id,
+            path,
+            variant_combo,
+            property,
+            value,
+        } => {
+            if path.is_empty() {
+                return None;
+            }
+            let target_combos = combos_for(variant_combo);
+            let inst = find_element_mut(doc, instance_id)?;
+            let inst_id_str = inst.id.clone();
+            let ov_idx = if let Some(idx) = inst.overrides.iter().position(|o| o.path == *path) {
+                idx
+            } else {
+                inst.overrides.push(OverrideNode {
+                    id: format!("{inst_id_str}:ov:{}", path.join(".")),
+                    path: path.clone(),
+                    styles: Vec::new(),
+                    attrs: Vec::new(),
+                    variants: Vec::new(),
+                    text: None,
+                    span: Span::default(),
+                });
+                inst.overrides.len() - 1
+            };
+            let ov = &mut inst.overrides[ov_idx];
+            let ov_id = ov.id.clone();
+            if let Some(style) = ov
+                .styles
+                .iter_mut()
+                .find(|s| s.variant_combos == target_combos && s.pseudo.is_none())
+            {
+                if let Some(decl) = style.declarations.iter_mut().find(|d| d.name == *property) {
+                    let old = std::mem::replace(&mut decl.value, value.clone());
+                    return Some(MutationOp::SetOverrideStyleDecl {
+                        instance_id: instance_id.clone(),
+                        path: path.clone(),
+                        variant_combo: variant_combo.clone(),
+                        property: property.clone(),
+                        value: old,
+                    });
+                }
+                style.declarations.push(Decl {
+                    id: format!("{}:decl:{property}", style.id),
+                    name: property.clone(),
+                    value: value.clone(),
+                    span: Span::default(),
+                });
+            } else {
+                let block_id = next_unique_style_id(&ov_id, &ov.styles);
+                ov.styles.push(StyleBlock {
+                    id: block_id,
+                    is_public: false,
+                    name: None,
+                    variant_combos: target_combos,
+                    pseudo: None,
+                    extends: Vec::new(),
+                    declarations: vec![Decl {
+                        id: format!("{ov_id}:decl:{property}"),
+                        name: property.clone(),
+                        value: value.clone(),
+                        span: Span::default(),
+                    }],
+                    span: Span::default(),
+                });
+            }
+            Some(MutationOp::RemoveOverrideStyleDecl {
+                instance_id: instance_id.clone(),
+                path: path.clone(),
+                variant_combo: variant_combo.clone(),
+                property: property.clone(),
+            })
+        }
+        MutationOp::RemoveOverrideStyleDecl {
+            instance_id,
+            path,
+            variant_combo,
+            property,
+        } => {
+            let target_combos = combos_for(variant_combo);
+            let inst = find_element_mut(doc, instance_id)?;
+            let ov_idx = inst.overrides.iter().position(|o| o.path == *path)?;
+            let style_idx = inst.overrides[ov_idx]
+                .styles
+                .iter()
+                .position(|s| s.variant_combos == target_combos && s.pseudo.is_none())?;
+            let decl_idx = inst.overrides[ov_idx].styles[style_idx]
+                .declarations
+                .iter()
+                .position(|d| d.name == *property)?;
+            let removed = inst.overrides[ov_idx].styles[style_idx]
+                .declarations
+                .remove(decl_idx);
+            if inst.overrides[ov_idx].styles[style_idx].declarations.is_empty()
+                && inst.overrides[ov_idx].styles[style_idx].extends.is_empty()
+            {
+                inst.overrides[ov_idx].styles.remove(style_idx);
+            }
+            if is_override_empty(&inst.overrides[ov_idx]) {
+                inst.overrides.remove(ov_idx);
+            }
+            Some(MutationOp::SetOverrideStyleDecl {
+                instance_id: instance_id.clone(),
+                path: path.clone(),
+                variant_combo: variant_combo.clone(),
+                property: property.clone(),
+                value: removed.value,
+            })
+        }
+        MutationOp::SetOverrideAttr {
+            instance_id,
+            path,
+            attr,
+            value,
+        } => {
+            if path.is_empty() {
+                return None;
+            }
+            let inst = find_element_mut(doc, instance_id)?;
+            let inst_id_str = inst.id.clone();
+            let ov_idx = if let Some(idx) = inst.overrides.iter().position(|o| o.path == *path) {
+                idx
+            } else {
+                inst.overrides.push(OverrideNode {
+                    id: format!("{inst_id_str}:ov:{}", path.join(".")),
+                    path: path.clone(),
+                    styles: Vec::new(),
+                    attrs: Vec::new(),
+                    variants: Vec::new(),
+                    text: None,
+                    span: Span::default(),
+                });
+                inst.overrides.len() - 1
+            };
+            let ov = &mut inst.overrides[ov_idx];
+            if let Some((_, existing)) = ov.attrs.iter_mut().find(|(k, _)| k == attr) {
+                let old = std::mem::replace(existing, value.clone());
+                return Some(MutationOp::SetOverrideAttr {
+                    instance_id: instance_id.clone(),
+                    path: path.clone(),
+                    attr: attr.clone(),
+                    value: old,
+                });
+            }
+            ov.attrs.push((attr.clone(), value.clone()));
+            Some(MutationOp::RemoveOverrideAttr {
+                instance_id: instance_id.clone(),
+                path: path.clone(),
+                attr: attr.clone(),
+            })
+        }
+        MutationOp::RemoveOverrideAttr {
+            instance_id,
+            path,
+            attr,
+        } => {
+            let inst = find_element_mut(doc, instance_id)?;
+            let ov_idx = inst.overrides.iter().position(|o| o.path == *path)?;
+            let attr_idx = inst.overrides[ov_idx]
+                .attrs
+                .iter()
+                .position(|(k, _)| k == attr)?;
+            let (_, removed) = inst.overrides[ov_idx].attrs.remove(attr_idx);
+            if is_override_empty(&inst.overrides[ov_idx]) {
+                inst.overrides.remove(ov_idx);
+            }
+            Some(MutationOp::SetOverrideAttr {
+                instance_id: instance_id.clone(),
+                path: path.clone(),
+                attr: attr.clone(),
+                value: removed,
+            })
+        }
+        MutationOp::SetOverrideVariants {
+            instance_id,
+            path,
+            variants,
+        } => {
+            if path.is_empty() {
+                return None;
+            }
+            let inst = find_element_mut(doc, instance_id)?;
+            let inst_id_str = inst.id.clone();
+            let mut deduped = Vec::new();
+            for v in variants {
+                let clean = v.trim();
+                if !clean.is_empty() && !deduped.iter().any(|x| x == clean) {
+                    deduped.push(clean.to_string());
+                }
+            }
+            if let Some(ov_idx) = inst.overrides.iter().position(|o| o.path == *path) {
+                let prev = std::mem::replace(&mut inst.overrides[ov_idx].variants, deduped);
+                if is_override_empty(&inst.overrides[ov_idx]) {
+                    inst.overrides.remove(ov_idx);
+                }
+                return Some(MutationOp::SetOverrideVariants {
+                    instance_id: instance_id.clone(),
+                    path: path.clone(),
+                    variants: prev,
+                });
+            }
+            if deduped.is_empty() {
+                return Some(MutationOp::SetOverrideVariants {
+                    instance_id: instance_id.clone(),
+                    path: path.clone(),
+                    variants: Vec::new(),
+                });
+            }
+            inst.overrides.push(OverrideNode {
+                id: format!("{inst_id_str}:ov:{}", path.join(".")),
+                path: path.clone(),
+                styles: Vec::new(),
+                attrs: Vec::new(),
+                variants: deduped,
+                text: None,
+                span: Span::default(),
+            });
+            Some(MutationOp::SetOverrideVariants {
+                instance_id: instance_id.clone(),
+                path: path.clone(),
+                variants: Vec::new(),
             })
         }
         MutationOp::SetStyleExtends {
@@ -2351,6 +2672,10 @@ fn element_matches_segment(el: &ElementNode, seg: &str) -> bool {
     false
 }
 
+fn is_override_empty(ov: &OverrideNode) -> bool {
+    ov.styles.is_empty() && ov.attrs.is_empty() && ov.variants.is_empty() && ov.text.is_none()
+}
+
 fn find_element_mut<'a>(doc: &'a mut Document, id: &str) -> Option<&'a mut ElementNode> {
     if let Some((scope, rest)) = id.split_once('/') {
         for comp in &mut doc.components {
@@ -3635,6 +3960,91 @@ public component Hero {
 
         apply_mutation_with_inverse(&mut doc, &inv_apply_new).expect("undo apply new");
         apply_mutation_with_inverse(&mut doc, &inv_new_style).expect("undo add style mixin");
+        assert_eq!(serialize_document(&doc), original);
+    }
+
+    #[test]
+    fn override_mutation_ops_roundtrip_algebraic_undo_and_prune_empty_blocks() {
+        let src = r##"
+target html
+
+public component HeroCard {
+    variant hovered
+    render article root {
+        div body {
+            h2 heading {
+                style {
+                    color: #ffffff
+                }
+                text "Title"
+            }
+        }
+    }
+}
+
+HeroCard()
+"##;
+        let mut doc = parse_document(src, "card.pc").expect("parse");
+        let original = serialize_document(&doc);
+        let inst_id = doc.frames[0].id.clone();
+
+        // 1. Set base override style on `body.heading`
+        let inv_style = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetOverrideStyleDecl {
+                instance_id: inst_id.clone(),
+                path: vec!["body".into(), "heading".into()],
+                variant_combo: Vec::new(),
+                property: "color".into(),
+                value: Expr::HexColor("#ff4488".into()),
+            },
+        )
+        .expect("SetOverrideStyleDecl");
+
+        // 2. Set variant-scoped override style + override attr + override variants
+        let inv_var_style = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetOverrideStyleDecl {
+                instance_id: inst_id.clone(),
+                path: vec!["body".into(), "heading".into()],
+                variant_combo: vec!["hovered".into()],
+                property: "opacity".into(),
+                value: Expr::Number(0.8),
+            },
+        )
+        .expect("SetOverrideStyleDecl variant");
+        let inv_attr = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetOverrideAttr {
+                instance_id: inst_id.clone(),
+                path: vec!["body".into(), "heading".into()],
+                attr: "data-role".into(),
+                value: Expr::Str("featured".into()),
+            },
+        )
+        .expect("SetOverrideAttr");
+        let inv_variants = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetOverrideVariants {
+                instance_id: inst_id.clone(),
+                path: vec!["body".into(), "heading".into()],
+                variants: vec!["hovered".into()],
+            },
+        )
+        .expect("SetOverrideVariants");
+
+        let mid = serialize_document(&doc);
+        assert!(mid.contains("override body.heading"), "{mid}");
+        assert!(mid.contains("#ff4488"), "{mid}");
+        assert!(mid.contains("style variant hovered"), "{mid}");
+        assert!(mid.contains("variant hovered"), "{mid}");
+
+        // 3. Undo all 4 ops in reverse -> exact original document with zero empty override shells!
+        apply_mutation_with_inverse(&mut doc, &inv_variants).expect("undo variants");
+        apply_mutation_with_inverse(&mut doc, &inv_attr).expect("undo attr");
+        apply_mutation_with_inverse(&mut doc, &inv_var_style).expect("undo var style");
+        apply_mutation_with_inverse(&mut doc, &inv_style).expect("undo style");
+        assert!(doc.frames[0].overrides.is_empty(), "empty override must be pruned");
         assert_eq!(serialize_document(&doc), original);
     }
 }

@@ -359,6 +359,40 @@ export type PcMutationOp =
       property: string;
     }
   | {
+      op: 'setOverrideStyleDecl';
+      instanceId: string;
+      path: string[];
+      variantCombo?: string[];
+      property: string;
+      value: PcExpr;
+    }
+  | {
+      op: 'removeOverrideStyleDecl';
+      instanceId: string;
+      path: string[];
+      variantCombo?: string[];
+      property: string;
+    }
+  | {
+      op: 'setOverrideAttr';
+      instanceId: string;
+      path: string[];
+      attr: string;
+      value: PcExpr;
+    }
+  | {
+      op: 'removeOverrideAttr';
+      instanceId: string;
+      path: string[];
+      attr: string;
+    }
+  | {
+      op: 'setOverrideVariants';
+      instanceId: string;
+      path: string[];
+      variants: string[];
+    }
+  | {
       op: 'setStyleExtends';
       elementId: string;
       variantCombo?: string[];

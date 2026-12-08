@@ -683,6 +683,29 @@ fn build_instance_scope(
         }
     }
 
+    // Apply any caller `override <instanceName> { variant foo }` variant overrides targeting this instance
+    let mut inst_cur_path = caller_ctx.name_path.clone();
+    if let Some(ref n) = instance.name {
+        inst_cur_path.push(n.clone());
+    }
+    for ov in &caller_ctx.overrides {
+        if crate::eval::override_path_matches(&ov.path, &inst_cur_path) {
+            for vname in &ov.variants {
+                // If `vname` belongs to an exclusive variant group on `target_comp`, clear sibling states first
+                for v in &target_comp.variants {
+                    if let VariantKind::Exclusive { states, .. } = &v.kind {
+                        if states.iter().any(|s| s == vname) {
+                            for other in states {
+                                inst_variants.remove(other);
+                            }
+                        }
+                    }
+                }
+                inst_variants.insert(vname.clone());
+            }
+        }
+    }
+
     apply_derived_variants_from_bindings(
         graph,
         target_file,
@@ -1126,7 +1149,7 @@ fn apply_external_overrides(
     }
     let mut text_override: Option<EvaluatedValue> = None;
     for ov in overrides {
-        if ov.path != cur_path {
+        if !crate::eval::override_path_matches(&ov.path, cur_path) {
             continue;
         }
         for (k, raw) in &ov.attrs {
@@ -2105,5 +2128,109 @@ public component Page {
             serialize_document(&page_doc),
             "undoing OverrideSlot must restore exact original document"
         );
+    }
+
+    #[test]
+    fn inspects_and_validates_nested_override_paths_target_variants_and_override_variants() {
+        let src = r##"
+target html
+
+public component Badge {
+    variant active
+    render span badgeRoot {
+        style {
+            color: #999999
+        }
+        style variant active {
+            color: #00ffaa
+        }
+        text "New"
+    }
+}
+
+public component HeroCard {
+    variant hovered
+    render article root {
+        div body {
+            h2 heading {
+                style {
+                    color: #ffffff
+                }
+                text "Title"
+            }
+            Badge tag
+        }
+    }
+}
+
+HeroCard() {
+    override body.heading {
+        style {
+            color: #ff4488
+        }
+        style variant hovered {
+            opacity: 0.7
+        }
+    }
+    override body.tag {
+        variant active
+    }
+}
+"##;
+        let loader = MemoryFileLoader::default().with_file("card.pc", src);
+        let graph = PcGraph::load("card.pc", &loader).expect("load card.pc");
+        let reg = build_permissive_registry(&graph);
+
+        // 1. Validation: `style variant hovered` inside `override body.heading` must validate against HeroCard's variants (0 errors!)
+        let diags = validate_graph(&graph, &reg);
+        let errors: Vec<_> = diags
+            .iter()
+            .filter(|d| d.severity == crate::DiagnosticSeverity::Error)
+            .collect();
+        assert!(errors.is_empty(), "expected 0 schema errors, got: {errors:?}");
+
+        // 2. Inspect `body.heading` inside the top-level `HeroCard()` instance -> must see `PropertyOrigin::Override`!
+        let doc = graph.documents.get("card.pc").unwrap();
+        let inst_id = &doc.frames[0].id;
+        let hero_body = match &doc.components[1].render.as_ref().unwrap().children[0] {
+            ChildNode::Element(el) => el,
+            _ => panic!("expected body div"),
+        };
+        let heading_id = match &hero_body.children[0] {
+            ChildNode::Element(el) => &el.id,
+            _ => panic!("expected heading h2"),
+        };
+        let tag_id = match &hero_body.children[1] {
+            ChildNode::Element(el) => &el.id,
+            _ => panic!("expected Badge tag"),
+        };
+
+        let heading_virt = format!("{inst_id}.{heading_id}");
+        let mut hovered_set = BTreeSet::new();
+        hovered_set.insert("hovered".to_string());
+        let inspected_heading = inspect_node(&graph, &heading_virt, &hovered_set)
+            .expect("inspect overridden heading");
+        let color = inspected_heading.styles.get("color").expect("color style");
+        assert_eq!(color.value, serde_json::json!("#ff4488"));
+        assert!(
+            matches!(color.origin, PropertyOrigin::Override { ref path, .. } if path == &vec!["body".to_string(), "heading".to_string()]),
+            "expected Override origin on body.heading, got {:?}",
+            color.origin
+        );
+        let opacity = inspected_heading.styles.get("opacity").expect("variant override opacity");
+        assert_eq!(opacity.value, serde_json::json!(0.7));
+
+        // 3. Inspect `Badge tag` inside `HeroCard()` -> `override body.tag { variant active }` activates `active`!
+        let tag_virt = format!("{inst_id}.{tag_id}");
+        let empty_variants = BTreeSet::new();
+        let inspected_tag = inspect_node(&graph, &tag_virt, &empty_variants)
+            .expect("inspect overridden Badge tag");
+        assert!(
+            inspected_tag.active_variants.iter().any(|v| v == "active"),
+            "override variant `active` should activate on Badge tag, got {:?}",
+            inspected_tag.active_variants
+        );
+        let tag_color = inspected_tag.styles.get("color").expect("tag color");
+        assert_eq!(tag_color.value, serde_json::json!("#00ffaa"));
     }
 }

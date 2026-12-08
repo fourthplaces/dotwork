@@ -90,6 +90,70 @@ export type PcControlMutationContext = {
 };
 
 /**
+ * When editing or resetting styles on a shadow child inside a component instance
+ * (`ownerInstanceSourceId` present), rewrite element-level style mutations into
+ * instance-scoped `override <path>` ops so the shared component definition is never
+ * accidentally mutated.
+ */
+function rewriteOpsForInstanceOverride(
+  ops: PcMutationOp[],
+  node: PcInspectableNode | null | undefined,
+): PcMutationOp[] {
+  if (!node || !('ownerInstanceSourceId' in node) || !node.ownerInstanceSourceId) {
+    return ops;
+  }
+  const instanceId = node.ownerInstanceSourceId;
+  const styles = node.styles ?? {};
+  // Prefer an existing override path on this node (e.g. `["body", "heading"]`), falling back to `[node.name]`
+  const existingPath =
+    Object.values(styles).find((v) => v.origin.kind === 'override')?.origin.kind === 'override'
+      ? (
+          Object.values(styles).find((v) => v.origin.kind === 'override')!.origin as {
+            kind: 'override';
+            path: string[];
+          }
+        ).path
+      : node.name
+        ? [node.name]
+        : null;
+
+  return ops.map((op) => {
+    if (op.op === 'removeElementStyleDecl') {
+      const decl = styles[op.property];
+      const path = decl?.origin.kind === 'override' ? decl.origin.path : existingPath;
+      if (path && path.length > 0) {
+        return {
+          op: 'removeOverrideStyleDecl',
+          instanceId,
+          path,
+          ...(op.variantCombo && op.variantCombo.length > 0
+            ? { variantCombo: op.variantCombo }
+            : {}),
+          property: op.property,
+        };
+      }
+    }
+    if (op.op === 'setElementStyleDecl') {
+      const decl = styles[op.property];
+      const path = decl?.origin.kind === 'override' ? decl.origin.path : existingPath;
+      if (path && path.length > 0) {
+        return {
+          op: 'setOverrideStyleDecl',
+          instanceId,
+          path,
+          ...(op.variantCombo && op.variantCombo.length > 0
+            ? { variantCombo: op.variantCombo }
+            : {}),
+          property: op.property,
+          value: op.value,
+        };
+      }
+    }
+    return op;
+  });
+}
+
+/**
  * Translate any `pc.*` inspector control edit (engine-registered style schema controls or
  * typed `PcControlTarget` IDs) into atomic `PcMutationOp[]`.
  */
@@ -102,12 +166,13 @@ export function buildPcControlMutations(
     (context.styleSchema?.ownsControl(controlId) ? context.styleSchema : null) ??
     findStyleSchemaForControl(controlId, context.iface?.target);
   if (styleSchema && context.elementId) {
-    return styleSchema.buildMutations(controlId, value, {
+    const raw = styleSchema.buildMutations(controlId, value, {
       elementId: context.elementId,
       node: context.node ?? null,
       iface: context.iface ?? null,
       variantCombo: context.variantCombo,
     });
+    return rewriteOpsForInstanceOverride(raw, context.node);
   }
 
   const target = parsePcControlId(controlId);
@@ -341,12 +406,13 @@ export function buildPcResetMutations(
     (context.styleSchema?.ownsControl(controlId) ? context.styleSchema : null) ??
     findStyleSchemaForControl(controlId, context.targetId);
   if (styleSchema && context.elementId) {
-    return styleSchema.buildResetMutations(controlId, {
+    const raw = styleSchema.buildResetMutations(controlId, {
       elementId: context.elementId,
       node: context.node ?? null,
       iface: context.iface ?? null,
       variantCombo: context.variantCombo,
     });
+    return rewriteOpsForInstanceOverride(raw, context.node);
   }
   const target = parsePcControlId(controlId);
   if (target?.kind === 'arg' && context.elementId) {

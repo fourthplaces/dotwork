@@ -11,6 +11,7 @@ import {
   selectInspectorSections,
 } from '../src/app/selectors.ts';
 import { normalizePcRelPath, toVariantIdentifier } from '../src/app/componentWorkshop.ts';
+import { buildPcControlMutations, buildPcResetMutations } from '../src/session/pcMutations.ts';
 import { stageEngine } from '../src/domains/stage/engine.ts';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';
 import type { PcGraphInterface, PcLayerTree } from '../src/session/types.ts';
@@ -389,4 +390,74 @@ test('componentWorkshop helpers normalize paths and sanitize Paperclip variant i
   assert.equal(toVariantIdentifier('Stormy Sea!'), 'stormySea');
   assert.equal(toVariantIdentifier('180'), 'v180');
   assert.equal(toVariantIdentifier('   ', 2), 'variant3');
+});
+
+test('buildPcControlMutations & buildPcResetMutations rewrite instance shadow-child style ops to override ops', () => {
+  const mockSchema = {
+    targetId: 'html',
+    ownsControl: (id: string) => id === 'test.color',
+    buildSections: () => [],
+    buildMutations: (_id: string, value: unknown) => [
+      {
+        op: 'setElementStyleDecl' as const,
+        elementId: 'src-heading',
+        property: 'color',
+        value: { kind: 'hexColor' as const, value: String(value) },
+      },
+    ],
+    buildResetMutations: () => [
+      {
+        op: 'removeElementStyleDecl' as const,
+        elementId: 'src-heading',
+        property: 'color',
+      },
+    ],
+  };
+
+  const shadowHeading = {
+    virtId: 'inst-1.src-heading',
+    sourceId: 'src-heading',
+    sourceFile: 'card.pc',
+    kind: 'element' as const,
+    tag: 'h2',
+    name: 'heading',
+    revision: 1,
+    ownerInstanceSourceId: 'inst-1',
+    args: {},
+    styles: {
+      color: {
+        value: '#ff4488',
+        origin: { kind: 'override' as const, path: ['body', 'heading'], overrideId: 'ov-1' },
+      },
+    },
+  };
+
+  const editOps = buildPcControlMutations('test.color', '#00ffaa', {
+    elementId: 'src-heading',
+    node: shadowHeading,
+    styleSchema: mockSchema as never,
+  });
+  assert.deepEqual(editOps, [
+    {
+      op: 'setOverrideStyleDecl',
+      instanceId: 'inst-1',
+      path: ['body', 'heading'],
+      property: 'color',
+      value: { kind: 'hexColor', value: '#00ffaa' },
+    },
+  ]);
+
+  const resetOps = buildPcResetMutations('test.color', {
+    elementId: 'src-heading',
+    node: shadowHeading,
+    styleSchema: mockSchema as never,
+  });
+  assert.deepEqual(resetOps, [
+    {
+      op: 'removeOverrideStyleDecl',
+      instanceId: 'inst-1',
+      path: ['body', 'heading'],
+      property: 'color',
+    },
+  ]);
 });

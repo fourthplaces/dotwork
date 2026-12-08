@@ -210,6 +210,26 @@ pub(crate) fn build_prop_bindings(
     bindings
 }
 
+/// True when `ov_path` targets the element at `cur_path`, matching Paperclip's canonical
+/// `resolve_override_path` and `paperclip-html` semantics: `ov_path` must be non-empty, its
+/// final segment must equal `cur_path`'s final segment, and its preceding segments must appear
+/// in order within `cur_path` (so `root.body.heading`, `body.heading`, and `heading` all match).
+pub(crate) fn override_path_matches(ov_path: &[String], cur_path: &[String]) -> bool {
+    if ov_path.is_empty() || cur_path.is_empty() || ov_path.len() > cur_path.len() {
+        return false;
+    }
+    if ov_path.last() != cur_path.last() {
+        return false;
+    }
+    let mut oi = 0usize;
+    for seg in &cur_path[..cur_path.len() - 1] {
+        if oi < ov_path.len() - 1 && seg == &ov_path[oi] {
+            oi += 1;
+        }
+    }
+    oi == ov_path.len() - 1
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_element(
     graph: &PcGraph,
@@ -287,8 +307,14 @@ fn eval_element(
 
     // 3. Apply any matching external `override` nodes targeting this element's named path
     let mut text_override: Option<EvaluatedValue> = None;
+    let mut override_variants: Vec<String> = Vec::new();
     for ov in overrides {
-        if !cur_path.is_empty() && ov.path == cur_path {
+        if override_path_matches(&ov.path, &cur_path) {
+            for vname in &ov.variants {
+                if !override_variants.contains(vname) {
+                    override_variants.push(vname.clone());
+                }
+            }
             for (k, raw) in &ov.attrs {
                 let (val, tok_ref, prop_ref, _) =
                     eval_expr_with_meta(graph, file, raw, bindings, resolved_tokens);
@@ -356,12 +382,16 @@ fn eval_element(
                     child_args.insert(k.clone(), subst);
                 }
                 let child_bindings = build_prop_bindings(target_comp, &child_args);
+                let mut child_active_variants = active_variants.clone();
+                for vname in &override_variants {
+                    child_active_variants.insert(vname.clone());
+                }
                 // Combine own overrides with any nested overrides relative to this instance
                 let child_node = eval_element(
                     graph,
                     &target_file,
                     target_root,
-                    active_variants,
+                    &child_active_variants,
                     &child_bindings,
                     &el.overrides,
                     &[],

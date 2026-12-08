@@ -962,6 +962,7 @@ struct IncomingOverride {
     path: Vec<String>,
     styles: Vec<StyleBlock>,
     attrs: Vec<(String, Expr)>,
+    variants: Vec<String>,
     text: Option<Expr>,
     scope_class: String,
     source_file: String,
@@ -1831,16 +1832,51 @@ impl<'a> CssLowerCtx<'a> {
                         path: ov.path.clone(),
                         styles: ov.styles.clone(),
                         attrs: ov.attrs.clone(),
+                        variants: ov.variants.clone(),
                         text: ov.text.clone(),
                         scope_class: inst_scope.clone(),
                         source_file: file.to_string(),
                     })
                     .collect();
+                // Forward matching caller `incoming_overrides` targeting this nested component instance
+                // (e.g. `override badge { variant active; style { ... } }` or `override badge.label { ... }`).
+                let mut instance_override_variants: Vec<String> = Vec::new();
+                for ov in incoming_overrides {
+                    if ov.path.is_empty() {
+                        for vname in &ov.variants {
+                            if !instance_override_variants.contains(vname) {
+                                instance_override_variants.push(vname.clone());
+                            }
+                        }
+                        let mut forwarded = ov.clone();
+                        forwarded.variants.clear();
+                        child_overrides.push(forwarded);
+                    } else if el.name.as_deref() == Some(ov.path[0].as_str()) {
+                        if ov.path.len() == 1 {
+                            for vname in &ov.variants {
+                                if !instance_override_variants.contains(vname) {
+                                    instance_override_variants.push(vname.clone());
+                                }
+                            }
+                            let mut targeted = ov.clone();
+                            targeted.path = Vec::new();
+                            targeted.variants.clear();
+                            child_overrides.push(targeted);
+                        } else {
+                            let mut next = ov.clone();
+                            next.path = ov.path[1..].to_vec();
+                            child_overrides.push(next);
+                        }
+                    } else {
+                        child_overrides.push(ov.clone());
+                    }
+                }
                 if !el.styles.is_empty() {
                     child_overrides.push(IncomingOverride {
                         path: Vec::new(),
                         styles: el.styles.clone(),
                         attrs: Vec::new(),
+                        variants: Vec::new(),
                         text: None,
                         scope_class: inst_scope.clone(),
                         source_file: file.to_string(),
@@ -1912,6 +1948,12 @@ impl<'a> CssLowerCtx<'a> {
                         name: target_comp.name.clone(),
                     });
                     let mut extra = vec![inst_scope.clone()];
+                    for vname in &instance_override_variants {
+                        let cls = format!("v-{}", sanitize_ident(vname));
+                        if !extra.contains(&cls) {
+                            extra.push(cls);
+                        }
+                    }
                     let mut bool_variants = BTreeMap::new();
                     for v in &target_comp.variants {
                         match &v.kind {
@@ -2048,6 +2090,7 @@ impl<'a> CssLowerCtx<'a> {
         // Apply any incoming instance-scoped overrides targeting this element
         let mut child_overrides = Vec::new();
         let mut override_attrs = Vec::new();
+        let mut override_variants: Vec<String> = Vec::new();
         let mut override_text = None;
         for ov in incoming_overrides {
             if ov.path.is_empty() {
@@ -2062,6 +2105,11 @@ impl<'a> CssLowerCtx<'a> {
                     );
                 }
                 override_attrs.extend(ov.attrs.clone());
+                for vname in &ov.variants {
+                    if !override_variants.contains(vname) {
+                        override_variants.push(vname.clone());
+                    }
+                }
                 if ov.text.is_some() {
                     override_text = ov.text.clone();
                 }
@@ -2078,6 +2126,11 @@ impl<'a> CssLowerCtx<'a> {
                         );
                     }
                     override_attrs.extend(ov.attrs.clone());
+                    for vname in &ov.variants {
+                        if !override_variants.contains(vname) {
+                            override_variants.push(vname.clone());
+                        }
+                    }
                     if ov.text.is_some() {
                         override_text = ov.text.clone();
                     }
@@ -2090,6 +2143,15 @@ impl<'a> CssLowerCtx<'a> {
                 child_overrides.push(ov.clone());
             }
         }
+        let mut final_class_name = class_name;
+        for vname in override_variants {
+            let cls = format!("v-{}", sanitize_ident(&vname));
+            if !final_class_name.split_whitespace().any(|c| c == cls) {
+                final_class_name.push(' ');
+                final_class_name.push_str(&cls);
+            }
+        }
+        let class_name = final_class_name;
 
         let mut attrs = BTreeMap::new();
         let mut attr_props = BTreeMap::new();

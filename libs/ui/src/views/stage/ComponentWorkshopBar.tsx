@@ -1,4 +1,8 @@
 import { useState } from 'react';
+import {
+  StageToolSep,
+  StageToolbarPill,
+} from '../../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
 
 export type WorkshopExclusiveGroup = {
   group: string;
@@ -60,12 +64,14 @@ export function ComponentWorkshopBar(props: ComponentWorkshopBarProps) {
         className="dw-workshop-frame"
         data-testid="component-workshop-frame"
       />
-      <div
+      <StageToolbarPill
         className="dw-workshop-bar"
-        data-testid="component-workshop-bar"
-        onPointerDown={(e) => e.stopPropagation()}
-        onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
+        root={{
+          'data-testid': 'component-workshop-bar',
+          onPointerDown: (e) => e.stopPropagation(),
+          onMouseDown: (e) => e.stopPropagation(),
+          onClick: (e) => e.stopPropagation(),
+        }}
       >
         <button
           type="button"
@@ -96,7 +102,7 @@ export function ComponentWorkshopBar(props: ComponentWorkshopBarProps) {
           ) : null}
         </span>
 
-        <div className="dw-workshop-divider" aria-hidden="true" />
+        <StageToolSep root={{ 'aria-hidden': true }} />
 
         <div
           role="tablist"
@@ -228,7 +234,7 @@ export function ComponentWorkshopBar(props: ComponentWorkshopBarProps) {
 
         {props.supportsViewToggle && props.onChangeViewMode ? (
           <>
-            <div className="dw-workshop-divider" aria-hidden="true" />
+            <StageToolSep root={{ 'aria-hidden': true }} />
             <div
               role="radiogroup"
               aria-label="Workshop view mode"
@@ -262,7 +268,7 @@ export function ComponentWorkshopBar(props: ComponentWorkshopBarProps) {
             </div>
           </>
         ) : null}
-      </div>
+      </StageToolbarPill>
     </>
   );
 }
