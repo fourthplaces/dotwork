@@ -42,7 +42,9 @@ import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/room
 import { filterDoodleStrokesForDoc, type PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend, useStageTelemetry } from '../app/hooks.ts';
 import {
+  buildComponentScopeFromParts,
   selectActiveBranch,
+  selectActiveComponentScope,
   selectActiveProject,
   selectEntityRows,
   selectHighlightedBox,
@@ -178,16 +180,14 @@ export function Stage(props: {
   const highlighted = useDotwork(selectHighlightedBox);
   const inspectorSections = useDotwork(selectInspectorSections);
   const activePinId = useDotwork((s) => s.selection.pinId);
-  const focusedEntityId = useDotwork((s) => s.selection.focusedEntityId);
-  const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const draftPin = useDotwork((s) => s.selection.draftPin);
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
+  const activeCompScope = useDotwork(selectActiveComponentScope);
   const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
   const visiblePins = useDotwork(selectVisiblePins);
   const designerTurn = useDotwork((s) => s.designer.turn);
 
   const transformStartBoxRef = useRef<Box | null>(null);
-  const workshopReturnEntityIdRef = useRef<string | null>(null);
   const [workshopAddingVariant, setWorkshopAddingVariant] = useState(false);
   const [workshopVariantDraft, setWorkshopVariantDraft] = useState('');
   const [inlineTextEdit, setInlineTextEdit] = useState<{ id: string; text: string; box: Box } | null>(
@@ -340,61 +340,37 @@ export function Stage(props: {
     return selectedEntityId;
   }, [selectedEntityId, selected?.entity.name, stageRuntimeLayers, entityRows, pcInspectedNode]);
 
-  // Active Component Workshop context (when selection sits inside a reusable Paperclip component like `TheBoat`)
+  // Active Component Workshop view model derived strictly from canonical `selection.scopeStack`
   const workshopComponent = useMemo(() => {
-    if (!pcTree || !selectedEntityId) return null;
-    const selNode = resolvePcNodeByRuntimeId(pcTree, selectedEntityId, activeSceneIndex);
-    if (!selNode) return null;
-    const containsVirt = (node: typeof selNode, targetVirt: string): boolean =>
-      node.virtId === targetVirt ||
-      (node.children ?? []).some((ch) => containsVirt(ch, targetVirt));
-    const compNode = pcTree.nodes.find(
-      (n) =>
-        n.kind === 'component' &&
-        !n.isDocumentRoot &&
-        containsVirt(n, selNode.virtId),
-    );
-    if (!compNode) return null;
+    if (!activeCompScope || !activeCompScope.componentName) return null;
+    const compName = activeCompScope.componentName;
     const compIface =
-      pcInterface?.components?.find((c) => c.name === compNode.label && !c.isDocumentRoot) ?? null;
-    const variants: Array<{ name: string; derived?: boolean }> = [];
+      pcInterface?.components?.find((c) => c.name === compName && !c.isDocumentRoot) ?? null;
+    const exclusiveGroups: Array<{ group: string; states: string[]; derived?: boolean }> = [];
+    const flags: Array<{ name: string; derived?: boolean; triggers?: string[] }> = [];
     for (const v of compIface?.variants ?? []) {
       if (v.kind === 'exclusive' && v.states?.length) {
-        for (const st of v.states) {
-          variants.push({ name: st, derived: v.derived });
-        }
+        exclusiveGroups.push({
+          group: v.group ?? v.name,
+          states: v.states,
+          derived: v.derived,
+        });
       } else {
-        variants.push({ name: v.name, derived: v.derived });
+        flags.push({ name: v.name, derived: v.derived, triggers: v.triggers });
       }
     }
-    const rowIdsLower = new Map(entityRows.map((r) => [r.id.toLowerCase(), r.id]));
-    let liveInstanceEntityId: string | null = null;
-    let instanceCount = 0;
-    const scanInstances = (nodes: typeof pcTree.nodes) => {
-      for (const n of nodes) {
-        if (
-          n.kind === 'instance' &&
-          (n.componentRef === compNode.label ||
-            (compNode.sourceId && n.componentSourceId === compNode.sourceId))
-        ) {
-          instanceCount += 1;
-          const hit = rowIdsLower.get(n.label.toLowerCase());
-          if (hit && !liveInstanceEntityId) liveInstanceEntityId = hit;
-        }
-        if (n.children?.length) scanInstances(n.children);
-      }
-    };
-    scanInstances(pcTree.nodes);
-    const graphUsageCount = pcInterface?.componentUsages?.[compNode.label]?.length ?? 0;
     return {
-      name: compNode.label,
-      virtId: compNode.virtId,
-      readOnly: Boolean(compIface?.readOnly),
-      variants,
-      liveInstanceEntityId,
-      usageCount: Math.max(instanceCount, graphUsageCount),
+      name: compName,
+      virtId: activeCompScope.componentVirtId ?? activeCompScope.instanceVirtId ?? '',
+      readOnly: Boolean(activeCompScope.readOnly || compIface?.readOnly),
+      exclusiveGroups,
+      flags,
+      activeVariants: activeCompScope.activeVariants ?? [],
+      viewMode: activeCompScope.viewMode ?? 'context',
+      liveInstanceEntityId: activeCompScope.liveInstanceEntityId ?? null,
+      usageCount: activeCompScope.usageCount ?? 0,
     };
-  }, [pcTree, pcInterface, selectedEntityId, activeSceneIndex, entityRows]);
+  }, [activeCompScope, pcInterface]);
   const storeSelectedRef = useDotwork((s) => s.selection.selectedRef);
   const selectedRef: NodeRef | null = useMemo(() => {
     if (storeSelectedRef && storeSelectedRef.mountPath.length > 0) {
@@ -603,38 +579,62 @@ export function Stage(props: {
     return best ? { id: best.id, name: best.name } : null;
   };
 
-  const enterComponentWorkshopForNode = (lookupId: string): boolean => {
+  const enterComponentWorkshopByName = (
+    compName: string,
+    options?: {
+      componentSourceId?: string | null;
+      componentFile?: string | null;
+      returnEntityId?: string | null;
+    },
+  ): boolean => {
     if (!pcTree) return false;
-    const node = resolvePcNodeByRuntimeId(pcTree, lookupId, activeSceneIndex);
-    if (!node || node.isFallbackPreview || node.kind !== 'instance' || !node.componentRef) {
-      return false;
-    }
     const activePcEntry = (localActivePcPath ?? pcTree.entry ?? pcInterface?.entry ?? '')
       .replace(/^\/+/, '')
       .replace(/^pc\//, '');
-    const compIface = pcInterface?.components?.find((c) => c.name === node.componentRef) ?? null;
-    const targetFile = (compIface?.file ?? node.sourceFile ?? '')
-      .replace(/^\/+/, '')
-      .replace(/^pc\//, '');
-    workshopReturnEntityIdRef.current = lookupId;
+    const compIface = pcInterface?.components?.find((c) => c.name === compName) ?? null;
+    const rawFile = compIface?.file ?? options?.componentFile ?? '';
+    const targetFile = rawFile.replace(/^\/+/, '').replace(/^pc\//, '');
     setWorkshopAddingVariant(false);
     if (targetFile && activePcEntry && targetFile !== activePcEntry && props.onSelectPcPage) {
-      props.onSelectPcPage(compIface?.file ?? node.sourceFile!, node.componentRef);
+      props.onSelectPcPage(rawFile, compName);
       return true;
     }
-    const compNode = pcTree.nodes.find(
-      (n) =>
-        n.kind === 'component' &&
-        ((node.componentSourceId && n.sourceId === node.componentSourceId) ||
-          n.label === node.componentRef),
+    const built = buildComponentScopeFromParts(
+      { pcTree, pcInterface, entityRows, project },
+      compName,
+      {
+        componentSourceId: options?.componentSourceId ?? null,
+        returnEntityId: options?.returnEntityId ?? null,
+      },
     );
-    if (!compNode) return false;
-    send({ type: 'ui/entitySelected', entityId: compNode.virtId });
-    const compBox = stageRects[compNode.virtId];
+    if (!built) return false;
+    send({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
+    const compBox = built.scope.componentVirtId ? stageRects[built.scope.componentVirtId] : null;
     if (compBox) {
       send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
     }
     return true;
+  };
+
+  const enterComponentWorkshopForNode = (lookupId: string): boolean => {
+    if (!pcTree) return false;
+    const node = resolvePcNodeByRuntimeId(pcTree, lookupId, activeSceneIndex);
+    if (!node || node.isFallbackPreview) return false;
+    if (node.kind === 'instance' && node.componentRef) {
+      return enterComponentWorkshopByName(node.componentRef, {
+        componentSourceId: node.componentSourceId ?? null,
+        componentFile: node.sourceFile ?? null,
+        returnEntityId: lookupId,
+      });
+    }
+    if (node.kind === 'component' && !node.isDocumentRoot) {
+      return enterComponentWorkshopByName(node.label, {
+        componentSourceId: node.sourceId ?? null,
+        componentFile: node.sourceFile ?? null,
+        returnEntityId: lookupId,
+      });
+    }
+    return false;
   };
 
   return (
@@ -951,45 +951,8 @@ export function Stage(props: {
               }
 
               // Framer-style double-click on a same-target Component Instance -> enter Component Workshop!
-              if (node && !node.isFallbackPreview && node.kind === 'instance' && node.componentRef) {
-                const activePcEntry = (
-                  localActivePcPath ??
-                  pcTree?.entry ??
-                  pcInterface?.entry ??
-                  ''
-                )
-                  .replace(/^\/+/, '')
-                  .replace(/^pc\//, '');
-                const compIface =
-                  pcInterface?.components?.find((c) => c.name === node.componentRef) ?? null;
-                const targetFile = (compIface?.file ?? node.sourceFile ?? '')
-                  .replace(/^\/+/, '')
-                  .replace(/^pc\//, '');
-                workshopReturnEntityIdRef.current = mountLookupId;
-                setWorkshopAddingVariant(false);
-                if (
-                  targetFile &&
-                  activePcEntry &&
-                  targetFile !== activePcEntry &&
-                  props.onSelectPcPage
-                ) {
-                  props.onSelectPcPage(compIface?.file ?? node.sourceFile!, node.componentRef);
-                  return;
-                }
-                const compNode = pcTree?.nodes.find(
-                  (n) =>
-                    n.kind === 'component' &&
-                    ((node.componentSourceId && n.sourceId === node.componentSourceId) ||
-                      n.label === node.componentRef),
-                );
-                if (compNode) {
-                  send({ type: 'ui/entitySelected', entityId: compNode.virtId });
-                  const compBox = stageRects[compNode.virtId];
-                  if (compBox) {
-                    send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
-                  }
-                  return;
-                }
+              if (enterComponentWorkshopForNode(mountLookupId)) {
+                return;
               }
 
               if (!props.onPcLayerMutate || !pcTree) return;
@@ -1089,15 +1052,28 @@ export function Stage(props: {
                     />
                     <PopoverSurface
                       placement="fixed"
+                      ref={(el: HTMLDivElement | null) => {
+                        el?.focus({ preventScroll: true });
+                      }}
                       style={{
                         left: `${canvasMenu.x}px`,
                         top: `${canvasMenu.y}px`,
                         zIndex: 60,
                         pointerEvents: 'auto',
+                        outline: 'none',
                       }}
                       root={{
                         role: 'menu',
+                        tabIndex: -1,
                         'data-testid': 'canvas-context-menu',
+                        onKeyDown: (e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.nativeEvent.stopPropagation();
+                            setCanvasMenu(null);
+                          }
+                        },
                         onPointerDown: (e) => e.stopPropagation(),
                         onPointerUp: (e) => e.stopPropagation(),
                         onMouseDown: (e) => e.stopPropagation(),
@@ -1183,40 +1159,16 @@ export function Stage(props: {
                           role: 'menuitem',
                           'data-testid': 'canvas-ctx-go-to-main',
                           onClick: () => {
-                            workshopReturnEntityIdRef.current =
+                            const returnId =
                               canvasMenu.ref?.runtimeId ??
                               canvasMenu.ref?.virtId ??
                               selectedEntityId ??
                               null;
-                            setWorkshopAddingVariant(false);
-                            const targetFile = (instanceCompDef.file ?? '')
-                              .replace(/^\/+/, '')
-                              .replace(/^pc\//, '');
-                            if (
-                              targetFile &&
-                              activePcEntry &&
-                              targetFile !== activePcEntry &&
-                              props.onSelectPcPage
-                            ) {
-                              props.onSelectPcPage(instanceCompDef.file!, instanceCompDef.name);
-                            } else {
-                              const compNode = pcTree?.nodes.find(
-                                (n) =>
-                                  n.kind === 'component' &&
-                                  ((menuNode?.componentSourceId &&
-                                    n.sourceId === menuNode.componentSourceId) ||
-                                    n.label === instanceCompDef.name),
-                              );
-                              const targetId =
-                                compNode?.virtId ??
-                                menuNode?.componentSourceId ??
-                                instanceCompDef.name;
-                              send({ type: 'ui/entitySelected', entityId: targetId });
-                              const compBox = compNode?.virtId ? stageRects[compNode.virtId] : null;
-                              if (compBox) {
-                                send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
-                              }
-                            }
+                            enterComponentWorkshopByName(instanceCompDef.name, {
+                              componentSourceId: menuNode?.componentSourceId ?? null,
+                              componentFile: instanceCompDef.file ?? null,
+                              returnEntityId: returnId,
+                            });
                             setCanvasMenu(null);
                           },
                         }}
@@ -1438,29 +1390,13 @@ export function Stage(props: {
         ) : (
         <>
           {workshopComponent ? (() => {
-            const isIsolated = Boolean(
-              workshopComponent.liveInstanceEntityId &&
-                focusedEntityId === workshopComponent.liveInstanceEntityId,
+            const isIsolated = workshopComponent.viewMode === 'isolated';
+            const activeVars = workshopComponent.activeVariants;
+            const supportsViewToggle = Boolean(
+              activeCaps?.workshop?.dimInContext || activeCaps?.workshop?.isolate,
             );
-            const activeWorkshopVariant =
-              activeDocVariants.find((v) =>
-                workshopComponent.variants.some((cv) => cv.name === v),
-              ) ?? null;
-
-            const selectWorkshopVariant = (variantName: string | null) => {
-              send({ type: 'ui/variantsReset' });
-              if (variantName) {
-                send({ type: 'ui/docVariantToggled', name: variantName });
-              }
-              if (workshopComponent.liveInstanceEntityId) {
-                send({
-                  type: 'ui/inspectorControlChanged',
-                  targetId: workshopComponent.liveInstanceEntityId,
-                  controlId: 'entity.form',
-                  value: variantName ?? 'main',
-                });
-              }
-            };
+            const rootLabel =
+              scopeStack.length > 1 ? scopeStack[0]?.label : null;
 
             const commitWorkshopNewVariant = () => {
               if (!props.onPcLayerMutate) return;
@@ -1484,7 +1420,7 @@ export function Stage(props: {
                 { op: 'addVariant', component: workshopComponent.name, name: ident },
                 `Add variant ${ident}`,
               );
-              selectWorkshopVariant(ident);
+              send({ type: 'ui/componentVariantToggled', name: ident });
               setWorkshopAddingVariant(false);
               setWorkshopVariantDraft('');
             };
@@ -1492,14 +1428,7 @@ export function Stage(props: {
             const exitWorkshop = () => {
               setWorkshopAddingVariant(false);
               setWorkshopVariantDraft('');
-              send({ type: 'ui/variantsReset' });
-              if (focusedEntityId) {
-                send({ type: 'ui/entityFocusExited' });
-              }
-              const retId =
-                workshopReturnEntityIdRef.current ?? workshopComponent.liveInstanceEntityId ?? null;
-              workshopReturnEntityIdRef.current = null;
-              send({ type: 'ui/entitySelected', entityId: retId });
+              send({ type: 'ui/scopePopped' });
             };
 
             return (
@@ -1563,7 +1492,7 @@ export function Stage(props: {
                     }}
                   >
                     <span>←</span>
-                    <span>{project?.title ?? 'Scene'}</span>
+                    <span>{rootLabel ?? project?.title ?? 'Scene'}</span>
                   </button>
 
                   <span style={{ color: 'rgba(167, 139, 250, 0.6)', fontSize: 11 }}>›</span>
@@ -1619,29 +1548,86 @@ export function Stage(props: {
                     <button
                       type="button"
                       role="tab"
-                      aria-selected={activeWorkshopVariant === null}
+                      aria-selected={activeVars.length === 0}
                       data-testid="workshop-variant-base"
-                      onClick={() => selectWorkshopVariant(null)}
+                      onClick={() => send({ type: 'ui/componentVariantsReset' })}
                       style={{
                         padding: '4px 9px',
                         borderRadius: 7,
                         border: 'none',
                         cursor: 'pointer',
                         fontSize: 11.5,
-                        fontWeight: activeWorkshopVariant === null ? 600 : 500,
+                        fontWeight: activeVars.length === 0 ? 600 : 500,
                         background:
-                          activeWorkshopVariant === null
+                          activeVars.length === 0
                             ? 'rgba(167, 139, 250, 0.28)'
                             : 'transparent',
-                        color: activeWorkshopVariant === null ? '#ffffff' : '#b8b3d1',
+                        color: activeVars.length === 0 ? '#ffffff' : '#b8b3d1',
                         whiteSpace: 'nowrap',
                       }}
                     >
                       Base
                     </button>
 
-                    {workshopComponent.variants.map((v) => {
-                      const active = activeWorkshopVariant === v.name;
+                    {workshopComponent.exclusiveGroups.map((grp) => (
+                      <div
+                        key={grp.group}
+                        role="radiogroup"
+                        aria-label={`${grp.group} variants`}
+                        data-testid={`workshop-variant-group-${grp.group}`}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          padding: 2,
+                          borderRadius: 8,
+                          background: 'rgba(255, 255, 255, 0.05)',
+                          gap: 2,
+                        }}
+                      >
+                        {grp.states.map((st) => {
+                          const active = activeVars.includes(st);
+                          return (
+                            <button
+                              key={st}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              data-testid={`workshop-variant-${st}`}
+                              disabled={Boolean(grp.derived)}
+                              title={
+                                grp.derived
+                                  ? `${st} (computed automatically from props)`
+                                  : `Switch ${grp.group} to ${st}`
+                              }
+                              onClick={() =>
+                                send({
+                                  type: 'ui/componentVariantToggled',
+                                  name: st,
+                                  exclusiveGroupStates: grp.states,
+                                })
+                              }
+                              style={{
+                                padding: '3px 8px',
+                                borderRadius: 6,
+                                border: 'none',
+                                cursor: grp.derived ? 'default' : 'pointer',
+                                fontSize: 11.5,
+                                fontWeight: active ? 600 : 500,
+                                opacity: grp.derived ? 0.55 : 1,
+                                background: active ? 'rgba(167, 139, 250, 0.28)' : 'transparent',
+                                color: active ? '#ffffff' : '#b8b3d1',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {st}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
+
+                    {workshopComponent.flags.map((v) => {
+                      const active = activeVars.includes(v.name);
                       return (
                         <button
                           key={v.name}
@@ -1653,10 +1639,19 @@ export function Stage(props: {
                           title={
                             v.derived
                               ? `${v.name} (computed automatically from props)`
-                              : `Preview & edit ${workshopComponent.name} · ${v.name}`
+                              : `Click to preview ${workshopComponent.name} · ${v.name} (⌘-click to combine)`
                           }
-                          onClick={() => selectWorkshopVariant(active ? null : v.name)}
+                          onClick={(e) =>
+                            send({
+                              type: 'ui/componentVariantToggled',
+                              name: v.name,
+                              stack: e.metaKey || e.ctrlKey || e.shiftKey,
+                            })
+                          }
                           style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
                             padding: '4px 9px',
                             borderRadius: 7,
                             border: 'none',
@@ -1669,7 +1664,20 @@ export function Stage(props: {
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          {v.name}
+                          <span>{v.name}</span>
+                          {v.derived ? (
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                padding: '0px 4px',
+                                borderRadius: 4,
+                                background: 'rgba(255, 255, 255, 0.1)',
+                                color: '#b8b3d1',
+                              }}
+                            >
+                              auto
+                            </span>
+                          ) : null}
                         </button>
                       );
                     })}
@@ -1749,7 +1757,7 @@ export function Stage(props: {
                     ) : null}
                   </div>
 
-                  {workshopComponent.liveInstanceEntityId ? (
+                  {supportsViewToggle ? (
                     <>
                       <div
                         style={{
@@ -1778,7 +1786,12 @@ export function Stage(props: {
                           aria-checked={!isIsolated}
                           data-testid="workshop-mode-context"
                           onClick={() => {
-                            if (isIsolated) send({ type: 'ui/entityFocusExited' });
+                            if (isIsolated) {
+                              send({
+                                type: 'ui/componentScopeViewModeChanged',
+                                viewMode: 'context',
+                              });
+                            }
                           }}
                           style={{
                             padding: '3px 8px',
@@ -1800,11 +1813,10 @@ export function Stage(props: {
                           aria-checked={isIsolated}
                           data-testid="workshop-mode-isolate"
                           onClick={() => {
-                            if (!isIsolated && workshopComponent.liveInstanceEntityId) {
+                            if (!isIsolated) {
                               send({
-                                type: 'ui/entityFocusToggled',
-                                entityId: workshopComponent.liveInstanceEntityId,
-                                preserveSelection: true,
+                                type: 'ui/componentScopeViewModeChanged',
+                                viewMode: 'isolated',
                               });
                             }
                           }}

@@ -38,7 +38,11 @@ const DRAG_INFLATION_BASE_CSS =
   '[data-pc-drag-active="true"] [data-pc-slot]:empty { ' +
   'min-width: 36px !important; min-height: 28px !important; padding: 8px !important; ' +
   'outline: 1.5px dashed rgba(129, 140, 248, 0.72) !important; outline-offset: -2px !important; ' +
-  'background-color: rgba(129, 140, 248, 0.08) !important; border-radius: 4px; }';
+  'background-color: rgba(129, 140, 248, 0.08) !important; border-radius: 4px; } ' +
+  '[data-pc-workshop-mode="dim"] > [data-pc-frame-index]:not([data-pc-workshop-target="true"]) { ' +
+  'opacity: 0.22 !important; transition: opacity 160ms ease; } ' +
+  '[data-pc-workshop-mode="isolate"] > [data-pc-frame-index]:not([data-pc-workshop-target="true"]) { ' +
+  'opacity: 0 !important; pointer-events: none !important; transition: opacity 140ms ease; }';
 
 export interface SlotAnchorInfo {
   virtId: string;
@@ -238,6 +242,9 @@ export class HtmlPatchSurface {
   private readonly onVariantsChanged?: HtmlPatchSurfaceOptions['onVariantsChanged'];
   private mountGeneration = 0;
   private forcedVariants: Record<string, boolean> = {};
+  private scopedVariants = new Map<string, Record<string, boolean>>();
+  private highlightTargetIds: string[] | null = null;
+  private highlightMode: 'dim' | 'isolate' = 'dim';
   private docVariants: string[] = [];
   private currentRulesText: string[] = [];
   private currentRootTokens: Record<string, string> = {};
@@ -359,6 +366,7 @@ export class HtmlPatchSurface {
     this.relayoutFrames();
     this.syncDocVariants();
     this.syncForcedVariants();
+    this.syncHighlight();
     this.mountComponentBackingScripts(output);
   }
 
@@ -1548,11 +1556,93 @@ export class HtmlPatchSurface {
     return cur;
   }
 
+  setScopedVariants(targetId: string, variants: Record<string, boolean>): void {
+    const activeEntries = Object.entries(variants).filter(([, on]) => Boolean(on));
+    if (activeEntries.length === 0) {
+      this.scopedVariants.delete(targetId);
+    } else {
+      this.scopedVariants.set(targetId, { ...variants });
+    }
+    this.syncForcedVariants();
+  }
+
+  clearScopedVariants(): void {
+    if (this.scopedVariants.size === 0) return;
+    this.scopedVariants.clear();
+    this.syncForcedVariants();
+  }
+
+  setHighlight(entityIds: string[] | null, mode: 'dim' | 'isolate' = 'dim'): void {
+    this.highlightTargetIds = entityIds && entityIds.length > 0 ? [...entityIds] : null;
+    this.highlightMode = mode;
+    this.syncHighlight();
+  }
+
+  private frameMatchesTarget(frameEl: HTMLElement, idx: number, targetId: string): boolean {
+    if (targetId === `frame:${idx}`) return true;
+    const root = frameEl.firstChild as HTMLElement | null;
+    if (!root || root.nodeType !== 1) return false;
+    if (
+      root.getAttribute('data-pc-virt-id') === targetId ||
+      root.getAttribute('data-pc-source-id') === targetId ||
+      root.getAttribute('data-pc-node-id') === targetId ||
+      root.getAttribute('data-pc-name') === targetId
+    ) {
+      return true;
+    }
+    if (typeof root.querySelector === 'function') {
+      const escaped = targetId.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      if (
+        root.querySelector(`[data-pc-virt-id="${escaped}"]`) ||
+        root.querySelector(`[data-pc-source-id="${escaped}"]`)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private syncHighlight(): void {
+    const ids = this.highlightTargetIds;
+    if (!ids || ids.length === 0) {
+      this.rootEl.removeAttribute('data-pc-workshop-mode');
+      for (const frameEl of this.frameEls) {
+        frameEl.removeAttribute('data-pc-workshop-target');
+      }
+      return;
+    }
+    let matchedAny = false;
+    for (let i = 0; i < this.frameEls.length; i++) {
+      const frameEl = this.frameEls[i]!;
+      const hit = ids.some((id) => this.frameMatchesTarget(frameEl, i, id));
+      if (hit) {
+        frameEl.setAttribute('data-pc-workshop-target', 'true');
+        matchedAny = true;
+      } else {
+        frameEl.removeAttribute('data-pc-workshop-target');
+      }
+    }
+    if (matchedAny) {
+      this.rootEl.setAttribute('data-pc-workshop-mode', this.highlightMode);
+    } else {
+      this.rootEl.removeAttribute('data-pc-workshop-mode');
+    }
+  }
+
   private syncForcedVariants(): void {
-    for (const frameEl of this.frameEls) {
+    for (let i = 0; i < this.frameEls.length; i++) {
+      const frameEl = this.frameEls[i]!;
       const root = frameEl.firstChild;
       if (root && root.nodeType === 1) {
-        this.applyVariantsToElement(root as HTMLElement);
+        let merged: Record<string, boolean> = this.forcedVariants;
+        if (this.scopedVariants.size > 0) {
+          for (const [targetId, scoped] of this.scopedVariants.entries()) {
+            if (this.frameMatchesTarget(frameEl, i, targetId)) {
+              merged = { ...merged, ...scoped };
+            }
+          }
+        }
+        this.applyVariantsToElement(root as HTMLElement, merged);
       }
     }
     // Cascade active variants to live backing JS/React components and mounted child engines
@@ -1566,9 +1656,12 @@ export class HtmlPatchSurface {
     }
   }
 
-  private applyVariantsToElement(el: HTMLElement): void {
+  private applyVariantsToElement(
+    el: HTMLElement,
+    variants: Record<string, boolean> = this.forcedVariants,
+  ): void {
     const base = el.getAttribute('data-pc-base-class') ?? '';
-    const extra = Object.entries(this.forcedVariants)
+    const extra = Object.entries(variants)
       .filter(([, on]) => on)
       .map(([name]) => `v-${name}`);
     el.setAttribute('class', [base, ...extra].filter(Boolean).join(' '));

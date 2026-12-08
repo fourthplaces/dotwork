@@ -95,9 +95,13 @@ function parseRawToPcExpr(raw: string): PcExpr {
   return { kind: 'str', value: s };
 }
 import {
+  buildComponentScopeFromParts,
   selectActiveBranch,
+  selectActiveComponentScope,
   selectActiveProject,
   selectActiveScope,
+  selectActiveVariantCombo,
+  selectEntityRows,
   selectInspectorSections,
   selectScopedNotes,
 } from '../app/selectors.ts';
@@ -162,6 +166,9 @@ export function RightPanel(props: {
   const stageRects = useDotwork((s) => s.stage.rects);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
+  const entityRows = useDotwork(selectEntityRows);
+  const activeCompScope = useDotwork(selectActiveComponentScope);
+  const variantComboForEdit = useDotwork(selectActiveVariantCombo);
 
   if (!project || !scope || previewMode) return null;
 
@@ -299,11 +306,38 @@ export function RightPanel(props: {
       ) ?? null
     );
   })();
-  const selectedComponentInterface = selectedComponentNode
-    ? pcInterface?.components?.find((c) => c.name === selectedComponentNode.label) ?? null
-    : null;
+  const selectedComponentInterface =
+    (activeCompScope?.componentName
+      ? pcInterface?.components?.find((c) => c.name === activeCompScope.componentName) ?? null
+      : null) ??
+    (selectedComponentNode
+      ? pcInterface?.components?.find((c) => c.name === selectedComponentNode.label) ?? null
+      : null);
 
-  // When an instance (e.g. `TheBoat boat`) is selected, offer a 1-click jump to its Component definition
+  const activeCompVariants =
+    activeCompScope &&
+    selectedComponentInterface &&
+    activeCompScope.componentName === selectedComponentInterface.name
+      ? (activeCompScope.activeVariants ?? [])
+      : [];
+
+  const ensureComponentWorkshopEntered = (
+    compName: string,
+    compSourceId?: string | null,
+    returnEntityId?: string | null,
+  ) => {
+    if (activeCompScope?.componentName === compName) return;
+    const built = buildComponentScopeFromParts(
+      { pcTree, pcInterface, entityRows, project },
+      compName,
+      { componentSourceId: compSourceId, returnEntityId },
+    );
+    if (built) {
+      send({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
+    }
+  };
+
+  // When an instance (e.g. `TheBoat boat`) is selected, offer a 1-click jump to its Component Workshop
   const instanceComponent = (() => {
     if (!selectedPcNode || selectedPcNode.kind !== 'instance' || !selectedPcNode.componentRef) {
       return null;
@@ -318,6 +352,24 @@ export function RightPanel(props: {
       onGoToComponent: () => {
         if (targetFile && normalizedActiveEntry && targetFile !== normalizedActiveEntry && props.onSelectPcPage) {
           props.onSelectPcPage(compIface?.file ?? selectedPcNode.sourceFile!, compName);
+          return;
+        }
+        const built = buildComponentScopeFromParts(
+          { pcTree, pcInterface, entityRows, project },
+          compName,
+          {
+            componentSourceId: selectedPcNode.componentSourceId,
+            returnEntityId: selectedEntityId,
+          },
+        );
+        if (built) {
+          send({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
+          const compBox = built.scope.componentVirtId
+            ? stageRects[built.scope.componentVirtId]
+            : null;
+          if (compBox) {
+            send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
+          }
           return;
         }
         const compNode = pcTree?.nodes.find(
@@ -354,7 +406,7 @@ export function RightPanel(props: {
             label: st,
             group: v.group ?? v.name,
             lifecycle: selectedComponentInterface.readOnly ? 'builtIn' : 'saved',
-            active: activeDocVariants.includes(st),
+            active: activeCompVariants.includes(st),
           }));
         }
         return [
@@ -363,7 +415,7 @@ export function RightPanel(props: {
             label: v.name,
             lifecycle: selectedComponentInterface.readOnly ? 'builtIn' : 'saved',
             kind: 'flag',
-            active: activeDocVariants.includes(v.name),
+            active: activeCompVariants.includes(v.name),
             triggers: v.triggers,
           },
         ];
@@ -396,12 +448,6 @@ export function RightPanel(props: {
           })),
       ];
 
-  const extractDocOrCompVariantName = (variantId: string): string | null => {
-    if (variantId.startsWith('compVariant:')) return variantId.slice('compVariant:'.length);
-    if (variantId.startsWith('docVariant:')) return variantId.slice('docVariant:'.length);
-    return null;
-  };
-
   const statesSection = (
     <StatesSection
       isEntityScope={isEntityScope && !selectedComponentInterface}
@@ -427,21 +473,55 @@ export function RightPanel(props: {
       onTogglePopover={(popover) => send({ type: 'ui/designPopoverToggled', popover })}
       onSelectVariant={(variantIndex) => send({ type: 'ui/sceneTapped', sceneIndex: variantIndex })}
       onToggleVariant={(variantId, active, group) => {
-        const pcVar = extractDocOrCompVariantName(variantId);
-        if (pcVar) {
-          send({ type: 'ui/docVariantToggled', name: pcVar });
+        if (variantId.startsWith('compVariant:') && selectedComponentInterface) {
+          const name = variantId.slice('compVariant:'.length);
+          const groupDecl = group
+            ? (selectedComponentInterface.variants ?? []).find(
+                (v) => v.kind === 'exclusive' && (v.group === group || v.name === group),
+              )
+            : undefined;
+          ensureComponentWorkshopEntered(
+            selectedComponentInterface.name,
+            selectedComponentNode?.sourceId ?? null,
+            selectedEntityId,
+          );
+          send({
+            type: 'ui/componentVariantToggled',
+            name,
+            ...(groupDecl?.states?.length ? { exclusiveGroupStates: groupDecl.states } : {}),
+          });
+          return;
+        }
+        if (variantId.startsWith('docVariant:')) {
+          send({ type: 'ui/docVariantToggled', name: variantId.slice('docVariant:'.length) });
           return;
         }
         send({ type: 'ui/variantToggled', variantId, active, group });
       }}
       onSelectVariantCombo={(variantIds) => {
-        const pcNames = variantIds
-          .map(extractDocOrCompVariantName)
-          .filter((x): x is string => Boolean(x));
-        if (pcNames.length > 0 || selectedComponentInterface) {
-          send({ type: 'ui/variantsReset' });
-          for (const name of pcNames) {
-            send({ type: 'ui/docVariantToggled', name });
+        const compNames = variantIds
+          .filter((id) => id.startsWith('compVariant:'))
+          .map((id) => id.slice('compVariant:'.length));
+        const docNames = variantIds
+          .filter((id) => id.startsWith('docVariant:'))
+          .map((id) => id.slice('docVariant:'.length));
+        if (compNames.length > 0 || docNames.length > 0 || selectedComponentInterface) {
+          if (selectedComponentInterface) {
+            ensureComponentWorkshopEntered(
+              selectedComponentInterface.name,
+              selectedComponentNode?.sourceId ?? null,
+              selectedEntityId,
+            );
+            send({ type: 'ui/componentVariantsReset' });
+            for (const name of compNames) {
+              send({ type: 'ui/componentVariantToggled', name, stack: true });
+            }
+          }
+          if (docNames.length > 0) {
+            send({ type: 'ui/variantsReset' });
+            for (const name of docNames) {
+              send({ type: 'ui/docVariantToggled', name });
+            }
           }
           return;
         }
@@ -450,7 +530,12 @@ export function RightPanel(props: {
       onRemoveVariantCombo={(comboId) =>
         send({ type: 'ui/variantComboRemoved', comboId })
       }
-      onResetVariants={() => send({ type: 'ui/variantsReset' })}
+      onResetVariants={() => {
+        if (activeCompScope) {
+          send({ type: 'ui/componentVariantsReset' });
+        }
+        send({ type: 'ui/variantsReset' });
+      }}
       onSaveCurrentVariant={(label) => {
         if (selectedComponentInterface && props.onPcLayerMutate) {
           const name = toVariantIdentifier(label);
@@ -458,8 +543,13 @@ export function RightPanel(props: {
             { op: 'addVariant', component: selectedComponentInterface.name, name },
             `Add variant ${name}`,
           );
-          if (!activeDocVariants.includes(name)) {
-            send({ type: 'ui/docVariantToggled', name });
+          ensureComponentWorkshopEntered(
+            selectedComponentInterface.name,
+            selectedComponentNode?.sourceId ?? null,
+            selectedEntityId,
+          );
+          if (!activeCompVariants.includes(name)) {
+            send({ type: 'ui/componentVariantToggled', name });
           }
           return;
         }
@@ -473,8 +563,8 @@ export function RightPanel(props: {
             { op: 'removeVariant', component: selectedComponentInterface.name, name },
             `Remove variant ${name}`,
           );
-          if (activeDocVariants.includes(name)) {
-            send({ type: 'ui/docVariantToggled', name });
+          if (activeCompVariants.includes(name)) {
+            send({ type: 'ui/componentVariantToggled', name, stack: true });
           }
           return;
         }
@@ -564,14 +654,6 @@ export function RightPanel(props: {
     activeEntryFile,
   );
   const colorTokenTargetLabel = canonicalColorTarget?.displayFile ?? null;
-  const activeStyleVariantCombo = (playtest?.variants ?? [])
-    .filter((v) => v.active && v.kind === 'flag')
-    .map((v) => v.id);
-  const variantComboForEdit = selectedComponentInterface
-    ? activeDocVariants
-    : activeStyleVariantCombo.length > 0
-      ? activeStyleVariantCombo
-      : activeDocVariants;
 
   const activePcNode = pcInspectedNode;
   const activePcSourceId = pcInspectedNode?.sourceId ?? null;

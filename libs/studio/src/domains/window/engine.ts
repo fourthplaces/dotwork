@@ -48,6 +48,7 @@ export function createBrowserWindowDeps(): WindowEngineDeps {
           Boolean((e.target as HTMLElement | null)?.isContentEditable);
         const mod = e.metaKey || e.ctrlKey;
         if (e.key === 'Escape') {
+          if (e.defaultPrevented) return;
           handler({ key: 'Escape', isTyping });
         } else if (e.key === ' ' && !isTyping && !mod) {
           e.preventDefault();

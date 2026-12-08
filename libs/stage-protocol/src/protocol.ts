@@ -469,7 +469,7 @@ export type RendererCommand =
   | { kind: 'setBook'; book: BookDocument; sceneIndex?: number; style?: RenderStyle }
   | { kind: 'setScene'; sceneIndex: number }
   | { kind: 'setStyle'; style: RenderStyle }
-  | { kind: 'setHighlight'; entityIds: string[] | null }
+  | { kind: 'setHighlight'; entityIds: string[] | null; mode?: 'dim' | 'isolate' }
   | { kind: 'setMode'; mode: 'design' | 'preview' }
   | { kind: 'setPlaying'; playing: boolean }
   | { kind: 'seek'; timeSeconds: number }
@@ -496,7 +496,13 @@ export type RendererCommand =
   | { kind: 'updateMountedArtifacts'; artifacts: Record<string, CompiledMountArtifact> }
   | { kind: 'applyPayload'; payload: unknown }
   | { kind: 'applyPatches'; patches: unknown[]; fallbackPayload?: unknown }
-  | { kind: 'setVariants'; surfaceId?: SurfaceId; variants: Record<string, boolean> }
+  | {
+      kind: 'setVariants';
+      surfaceId?: SurfaceId;
+      /** Optional component or entity scope (`virtId` / `sourceId` / `runtimeId`); omit for document-wide. */
+      targetId?: string | null;
+      variants: Record<string, boolean>;
+    }
   | { kind: 'inspectNode'; nodeId: string }
   | { kind: 'dispose' };
 

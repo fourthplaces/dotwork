@@ -6,8 +6,8 @@ import type { InspectorControlValue, PcMutationOp, StageHost } from '@dotwork/st
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { publishStageTelemetry, resetStageTelemetry } from '../../app/telemetryBus.ts';
-import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
 import {
+  selectActiveComponentScope,
   selectActiveProject,
   selectEntityRows,
   selectProjectedBook,
@@ -171,66 +171,55 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       });
   }
 
-  function computeHighlightIds(state: DotworkState): string[] | null {
+  function computeHighlight(state: DotworkState): {
+    entityIds: string[] | null;
+    mode: 'dim' | 'isolate';
+  } {
+    const compScope = selectActiveComponentScope(state);
     const focusedId = state.selection.focusedEntityId;
+    if (compScope) {
+      const mode: 'dim' | 'isolate' = compScope.viewMode === 'isolated' ? 'isolate' : 'dim';
+      if (compScope.liveInstanceEntityId) {
+        // For canvas particle/book hosts: `isolate` is handled via `focusedEntityId` -> `projectBook`,
+        // while `dim` highlights the live instance + descendants via GPU focus mask.
+        if (mode === 'isolate') {
+          return { entityIds: null, mode: 'dim' };
+        }
+        const rows = selectEntityRows(state);
+        const ids = new Set<string>([compScope.liveInstanceEntityId]);
+        let added = true;
+        while (added) {
+          added = false;
+          for (const r of rows) {
+            if (!ids.has(r.id) && r.parentId && ids.has(r.parentId)) {
+              ids.add(r.id);
+              added = true;
+            }
+          }
+        }
+        return { entityIds: [...ids], mode: 'dim' };
+      }
+      // For layout/DOM hosts (e.g. HTML): dim or isolate sibling artboards around the component root!
+      if (compScope.componentVirtId) {
+        return { entityIds: [compScope.componentVirtId], mode };
+      }
+    }
     if (focusedId) {
       const rows = selectEntityRows(state);
       const focusedRow = rows.find((r) => r.id === focusedId);
       // When focusing a painted backplate, pass its id so rendererCore hides foreground particle dots cleanly
-      if (focusedRow?.renderMode === 'plane') return [focusedId];
-      return null;
+      if (focusedRow?.renderMode === 'plane') return { entityIds: [focusedId], mode: 'dim' };
+      return { entityIds: null, mode: 'dim' };
     }
     const selectedId = state.selection.entityId;
-    if (!selectedId) return null;
+    if (!selectedId) return { entityIds: null, mode: 'dim' };
     if (state.stage.runtimeLayers.some((l) => l.id === selectedId)) {
-      return [selectedId];
+      return { entityIds: [selectedId], mode: 'dim' };
     }
     const rows = selectEntityRows(state);
-    let seedIds: string[] = [];
-    if (rows.some((r) => r.id === selectedId)) {
-      seedIds = [selectedId];
-    } else if (state.session.pcTree) {
-      // Component Workshop In-Context dimming: when editing a reusable component (e.g. `TheBoat`),
-      // highlight its live scene instance(s) (`boat`) so sibling actors gently dim around it!
-      const tree = state.session.pcTree;
-      const selNode = resolvePcNodeByRuntimeId(tree, selectedId, state.stage.sceneIndex);
-      if (selNode) {
-        const containsVirt = (
-          node: typeof selNode,
-          targetVirt: string,
-        ): boolean =>
-          node.virtId === targetVirt ||
-          (node.children ?? []).some((ch) => containsVirt(ch, targetVirt));
-        const owningComp = tree.nodes.find(
-          (n) =>
-            n.kind === 'component' &&
-            !n.isDocumentRoot &&
-            containsVirt(n, selNode.virtId),
-        );
-        if (owningComp) {
-          const matchingEntityIds = new Set<string>();
-          const rowIdsLower = new Map(rows.map((r) => [r.id.toLowerCase(), r.id]));
-          const scanInstances = (nodes: typeof tree.nodes) => {
-            for (const n of nodes) {
-              if (
-                n.kind === 'instance' &&
-                (n.componentRef === owningComp.label ||
-                  (owningComp.sourceId && n.componentSourceId === owningComp.sourceId))
-              ) {
-                const hit = rowIdsLower.get(n.label.toLowerCase());
-                if (hit) matchingEntityIds.add(hit);
-              }
-              if (n.children?.length) scanInstances(n.children);
-            }
-          };
-          scanInstances(tree.nodes);
-          seedIds = [...matchingEntityIds];
-        }
-      }
-    }
-    if (seedIds.length === 0) return null;
+    if (!rows.some((r) => r.id === selectedId)) return { entityIds: null, mode: 'dim' };
     // Highlight the selected entity plus all of its nested descendants
-    const ids = new Set<string>(seedIds);
+    const ids = new Set<string>([selectedId]);
     let added = true;
     while (added) {
       added = false;
@@ -241,15 +230,38 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         }
       }
     }
-    return [...ids];
+    return { entityIds: [...ids], mode: 'dim' };
+  }
+
+  let lastScopedVariantTarget: string | null = null;
+  let lastScopedVariantKey = '';
+
+  function syncScopedVariantsToHost(host: StageHost, state: DotworkState) {
+    const compScope = selectActiveComponentScope(state);
+    const targetId = compScope?.liveInstanceEntityId ?? compScope?.componentVirtId ?? null;
+    const active = compScope?.activeVariants ?? [];
+    const key = targetId ? `${targetId}::${active.join(',')}` : '';
+    if (key === lastScopedVariantKey) return;
+    const prevTarget = lastScopedVariantTarget;
+    lastScopedVariantKey = key;
+    lastScopedVariantTarget = targetId;
+
+    if (prevTarget && prevTarget !== targetId) {
+      host.send({ kind: 'setVariants', targetId: prevTarget, variants: {} });
+    }
+    if (targetId) {
+      const map: Record<string, boolean> = {};
+      for (const name of active) map[name] = true;
+      host.send({ kind: 'setVariants', targetId, variants: map });
+    }
   }
 
   function syncHighlightToHost(host: StageHost, state: DotworkState) {
-    const ids = computeHighlightIds(state);
-    const key = ids ? ids.join(',') : '';
+    const { entityIds, mode } = computeHighlight(state);
+    const key = `${mode}:${entityIds ? entityIds.join(',') : ''}`;
     if (key === lastHighlightKey) return;
     lastHighlightKey = key;
-    host.send({ kind: 'setHighlight', entityIds: ids });
+    host.send({ kind: 'setHighlight', entityIds, mode });
   }
 
   function detachHost() {
@@ -259,6 +271,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     lastBookJson = '';
     lastStyleJson = '';
     lastHighlightKey = '';
+    lastScopedVariantKey = '';
+    lastScopedVariantTarget = null;
   }
 
   function attachHost(host: StageHost) {
@@ -418,6 +432,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       mode: state.workspace.previewMode ? 'preview' : 'design',
     });
     syncProjectionToHost(state);
+    syncHighlightToHost(host, state);
+    syncScopedVariantsToHost(host, state);
   }
 
   function reconcileHost(): StageHost | null {
@@ -469,6 +485,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         host.send({ kind: 'setPlaying', playing: state.stage.playing });
         lastHighlightKey = '';
         syncHighlightToHost(host, state);
+        lastScopedVariantKey = '';
+        syncScopedVariantsToHost(host, state);
         return;
       }
     }
@@ -524,9 +542,14 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         host &&
         (state.selection.entityId !== before.selection.entityId ||
           state.selection.focusedEntityId !== before.selection.focusedEntityId ||
+          state.selection.scopeStack !== before.selection.scopeStack ||
           state.stage.runtimeLayers !== before.stage.runtimeLayers)
       ) {
         syncHighlightToHost(host, state);
+      }
+
+      if (host && state.selection.scopeStack !== before.selection.scopeStack) {
+        syncScopedVariantsToHost(host, state);
       }
 
       if (!host) return;
@@ -618,6 +641,11 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.authoring?.removeVariantCombo?.(event.comboId);
           return;
         case 'ui/variantsReset': {
+          if (host.authoring?.setControl) {
+            host.authoring.setControl('docVariants', '');
+          } else {
+            host.send({ kind: 'setControl', controlId: 'docVariants', value: '' });
+          }
           const all = state.stage.playtest?.variants ?? [];
           const next: Record<string, boolean> = {};
           let hadFlagsOrGroups = false;

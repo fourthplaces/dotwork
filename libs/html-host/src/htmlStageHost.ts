@@ -58,6 +58,11 @@ export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
     mountable: true,
     acceptsChildTargets: [],
   },
+  workshop: {
+    dimInContext: true,
+    isolate: true,
+    scopedVariants: true,
+  },
   previewPolicy: {
     poster: 'static',
     cost: 'cheap',
@@ -400,9 +405,23 @@ export function createHtmlStageHost(
         scheduleEmitRectsAll();
         break;
       }
+      case 'setHighlight': {
+        for (const s of surfaces.values()) {
+          s.setHighlight(command.entityIds, command.mode ?? 'dim');
+        }
+        break;
+      }
       case 'setVariants': {
+        if (command.targetId) {
+          for (const s of surfaces.values()) {
+            s.setScopedVariants(command.targetId, command.variants);
+          }
+          emitRectsAll();
+          break;
+        }
         forcedVariants = { ...forcedVariants, ...command.variants };
         for (const s of surfaces.values()) {
+          s.clearScopedVariants();
           s.setForcedVariants(forcedVariants);
         }
         emitRectsAll();

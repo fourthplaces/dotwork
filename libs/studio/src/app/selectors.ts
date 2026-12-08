@@ -19,6 +19,7 @@ import {
 } from '../session/peerSelection.ts';
 import { findMountedArtifactEntry, resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import type { DotworkState } from './state.ts';
+import type { EditingScope } from '../domains/selection/state.ts';
 import { getEngineCapabilities, getInspectorAdapter, getPcStyleSchema } from './inspector.ts';
 import {
   buildMountedInterfaceSections,
@@ -279,14 +280,152 @@ export const selectRenderStyle = (s: DotworkState): RenderStyle => {
     : { look, knobs: branch.knobs };
 };
 
+/** Active Component Workshop scope when `selection.scopeStack` top is a `'component'` frame. */
+export const selectActiveComponentScope = (s: DotworkState): EditingScope | null => {
+  const stack = s.selection.scopeStack;
+  const top = stack.length > 0 ? stack[stack.length - 1] : null;
+  return top?.kind === 'component' ? top : null;
+};
+
+/**
+ * Single canonical source of truth for the active Paperclip variant combo used across
+ * `RightPanel`, `DotworkStudio`, `pcSyncEngine`, and `Stage`:
+ * - Inside a Component Workshop: component-local `activeVariants` + any global `activeDocVariants`.
+ * - Outside: active `playtest.variants` flags (if any), else global `activeDocVariants`.
+ */
+export const selectActiveVariantCombo = (s: DotworkState): string[] => {
+  const compScope = selectActiveComponentScope(s);
+  if (compScope) {
+    return Array.from(new Set([...(compScope.activeVariants ?? []), ...s.stage.activeDocVariants]));
+  }
+  const activeFlags = (s.stage.playtest?.variants ?? [])
+    .filter((v) => v.active && v.kind === 'flag')
+    .map((v) => v.id);
+  return activeFlags.length > 0 ? activeFlags : s.stage.activeDocVariants;
+};
+
+/** Build `{ root, scope }` payload for `ui/componentScopeEntered` from granular store slices (no full-state subscription). */
+export function buildComponentScopeFromParts(
+  parts: {
+    pcTree: DotworkState['session']['pcTree'];
+    pcInterface: DotworkState['stage']['pcInterface'];
+    entityRows: EntityRow[];
+    project: ProjectSummary | null;
+  },
+  componentName: string,
+  options?: {
+    componentSourceId?: string | null;
+    returnEntityId?: string | null;
+    activeVariants?: string[];
+  },
+): { root: EditingScope; scope: EditingScope } | null {
+  const { pcTree, pcInterface, entityRows, project } = parts;
+  if (!pcTree) return null;
+  const compNode = pcTree.nodes.find(
+    (n) =>
+      n.kind === 'component' &&
+      !n.isDocumentRoot &&
+      ((options?.componentSourceId && n.sourceId === options.componentSourceId) ||
+        n.label === componentName),
+  );
+  if (!compNode) return null;
+
+  const compIface =
+    pcInterface?.components?.find((c) => c.name === compNode.label && !c.isDocumentRoot) ?? null;
+  const rowIdsLower = new Map(entityRows.map((r) => [r.id.toLowerCase(), r.id]));
+
+  let liveInstanceEntityId: string | null = null;
+  let instanceCount = 0;
+  const scanInstances = (nodes: typeof pcTree.nodes) => {
+    for (const n of nodes) {
+      if (
+        n.kind === 'instance' &&
+        (n.componentRef === compNode.label ||
+          (compNode.sourceId && n.componentSourceId === compNode.sourceId))
+      ) {
+        instanceCount += 1;
+        const hit = rowIdsLower.get(n.label.toLowerCase());
+        if (hit && !liveInstanceEntityId) liveInstanceEntityId = hit;
+      }
+      if (n.children?.length) scanInstances(n.children);
+    }
+  };
+  scanInstances(pcTree.nodes);
+
+  // If entered from a specific live instance id (e.g. "boat"), prefer that exact instance id
+  const retLower = options?.returnEntityId?.toLowerCase();
+  if (retLower && rowIdsLower.has(retLower)) {
+    liveInstanceEntityId = rowIdsLower.get(retLower)!;
+  }
+
+  const graphUsageCount = pcInterface?.componentUsages?.[compNode.label]?.length ?? 0;
+  const rootTargetId = project?.targetId ?? pcTree.target ?? 'any';
+  const rootEntry = pcTree.entry ?? project?.pcPath ?? '';
+  const root: EditingScope = {
+    kind: 'document',
+    instanceVirtId: null,
+    artifactKey: null,
+    targetId: rootTargetId,
+    label: project?.title ?? rootEntry ?? 'Canvas',
+    sourceFile: rootEntry,
+    readOnly: false,
+    usageCount: 1,
+  };
+  const scope: EditingScope = {
+    kind: 'component',
+    instanceVirtId: compNode.virtId,
+    artifactKey: null,
+    targetId: compIface?.target ?? rootTargetId,
+    label: compNode.label,
+    sourceFile: compIface?.file ?? compNode.sourceFile ?? rootEntry,
+    readOnly: Boolean(compIface?.readOnly),
+    usageCount: Math.max(instanceCount, graphUsageCount),
+    componentName: compNode.label,
+    componentVirtId: compNode.virtId,
+    componentSourceId: compNode.sourceId ?? null,
+    returnEntityId: options?.returnEntityId ?? liveInstanceEntityId ?? null,
+    liveInstanceEntityId,
+    viewMode: 'context',
+    activeVariants: options?.activeVariants ? [...options.activeVariants] : [],
+  };
+  return { root, scope };
+}
+
+/** Build `{ root, scope }` payload for `ui/componentScopeEntered` from canonical Studio state. */
+export function buildComponentScope(
+  s: DotworkState,
+  componentName: string,
+  options?: {
+    componentSourceId?: string | null;
+    returnEntityId?: string | null;
+    activeVariants?: string[];
+  },
+): { root: EditingScope; scope: EditingScope } | null {
+  return buildComponentScopeFromParts(
+    {
+      pcTree: s.session.pcTree,
+      pcInterface: s.stage.pcInterface,
+      entityRows: selectEntityRows(s),
+      project: selectActiveProject(s),
+    },
+    componentName,
+    options,
+  );
+}
+
 export const selectInspectorSections = (s: DotworkState): InspectorSection[] => {
   const hostSections = s.stage.renderInspectorSections;
+  const activeCompScope = selectActiveComponentScope(s);
   const targetId = s.selection.focusedEntityId ?? s.selection.entityId ?? null;
   const activeProject = selectActiveProject(s);
   const adapter = getInspectorAdapter(activeProject?.targetId);
 
   let baseSections: InspectorSection[];
-  if (targetId && s.stage.baseBook && adapter) {
+  if (activeCompScope) {
+    // Inside a Component Workshop: never leak Book/document-level scene dials (`Look`, `Impasto`, `Brush`)
+    // that write to ephemeral runtime state instead of the Component's `.pc` AST.
+    baseSections = [];
+  } else if (targetId && s.stage.baseBook && adapter) {
     const ov = selectActiveOverrides(s);
     const projected = projectBook(
       s.stage.baseBook,
@@ -333,8 +472,12 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
   const scopeStack = s.selection.scopeStack;
   const activeDrilledScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
   const callSiteArgs: Record<string, unknown> = {};
-  if (s.stage.pcEvaluatedNode?.args) {
-    for (const [k, ev] of Object.entries(s.stage.pcEvaluatedNode.args)) {
+  const rawCallSiteArgs =
+    (s.stage.pcEvaluatedNode?.args && Object.keys(s.stage.pcEvaluatedNode.args).length > 0
+      ? s.stage.pcEvaluatedNode.args
+      : activeDrilledScope?.callSiteArgs) ?? null;
+  if (rawCallSiteArgs) {
+    for (const [k, ev] of Object.entries(rawCallSiteArgs)) {
       callSiteArgs[k] = ev?.value;
     }
   }

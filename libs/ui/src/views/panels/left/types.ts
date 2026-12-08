@@ -136,6 +136,10 @@ export type LeftEntitiesPanelProps = {
   astLayers?: LayerNode[] | null;
   /** Reusable Component definitions for the Framer-style Components tab & drill-in view. */
   componentDefinitions?: LeftComponentDefinition[];
+  /** Controlled active Component Workshop id (driven from Studio's `selection.scopeStack`). */
+  activeComponentId?: string | null;
+  /** Invoked when exiting Component Workshop isolation from the left sidebar breadcrumb. */
+  onExitComponentIsolation?: () => void;
   /** Bounded lease-based live component thumbnail renderer. */
   previewProvider?: ComponentPreviewProvider | null;
   /** Compiled document revision key for invalidating cached component previews. */

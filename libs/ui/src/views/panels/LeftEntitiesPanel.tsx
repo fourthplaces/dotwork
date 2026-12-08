@@ -67,23 +67,43 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
   const componentSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   const componentDefs = props.componentDefinitions ?? [];
-  // Auto-enter Component Isolation when selection lands directly on a reusable component (e.g. Canvas "Go to Component")
+  const isControlledComponentScope = props.activeComponentId !== undefined;
+  // Auto-enter Component Isolation when selection lands directly on a reusable component (uncontrolled fallback)
   const autoSelectedComponent = useMemo(() => {
+    if (isControlledComponentScope) return null;
     if (ui.editingComponentId) return null;
     if (props.astLayers?.some((l) => l.selected)) return null;
     return (
       componentDefs.find((c) => c.scope !== 'global' && c.layers.some((l) => l.selected)) ?? null
     );
-  }, [ui.editingComponentId, props.astLayers, componentDefs]);
+  }, [isControlledComponentScope, ui.editingComponentId, props.astLayers, componentDefs]);
 
-  // Pure derivation: if the isolated component was deleted, editingComponent becomes null cleanly
-  const editingComponent = useMemo(
-    () =>
+  // Pure derivation: controlled `activeComponentId` (from `selection.scopeStack`) wins when supplied;
+  // if the isolated component was deleted, editingComponent becomes null cleanly.
+  const editingComponent = useMemo(() => {
+    if (isControlledComponentScope) {
+      if (!props.activeComponentId) return null;
+      return (
+        componentDefs.find(
+          (c) =>
+            c.id === props.activeComponentId ||
+            c.name === props.activeComponentId ||
+            c.layers[0]?.id === props.activeComponentId,
+        ) ?? null
+      );
+    }
+    return (
       (ui.editingComponentId
         ? componentDefs.find((c) => c.id === ui.editingComponentId) ?? null
-        : null) ?? autoSelectedComponent,
-    [ui.editingComponentId, componentDefs, autoSelectedComponent],
-  );
+        : null) ?? autoSelectedComponent
+    );
+  }, [
+    isControlledComponentScope,
+    props.activeComponentId,
+    ui.editingComponentId,
+    componentDefs,
+    autoSelectedComponent,
+  ]);
 
   const defaultCollapsedSet = useMemo(
     () => new Set(props.defaultCollapsedIds ?? []),
@@ -875,7 +895,9 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                   title: 'Back to Canvases',
                   onClick: () => {
                     dispatch({ type: 'setEditingComponent', id: null });
-                    if (autoSelectedComponent) {
+                    if (props.onExitComponentIsolation) {
+                      props.onExitComponentIsolation();
+                    } else if (autoSelectedComponent) {
                       props.onDeselectEntity?.();
                     }
                   },

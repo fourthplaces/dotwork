@@ -316,6 +316,12 @@ export type EngineCapabilities = {
   interaction?: EngineInteractionCapabilities;
   /** Directional cross-target composition capabilities. */
   composition?: EngineCompositionCapabilities;
+  /** Target-agnostic Component Workshop capabilities (in-context dimming, isolation, target-scoped variant preview). */
+  workshop?: {
+    dimInContext?: boolean;
+    isolate?: boolean;
+    scopedVariants?: boolean;
+  };
   /** Thumbnail & hover-preview render policy for bounded Component Library rendering. */
   previewPolicy?: ComponentPreviewPolicy;
   supportsNodeRects: boolean;

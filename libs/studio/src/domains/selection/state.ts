@@ -1,4 +1,4 @@
-import type { NodeRef } from '@dotwork/stage-protocol';
+import type { NodeRef, PcEvaluatedValue } from '@dotwork/stage-protocol';
 
 export type DraftPin = {
   /** Normalized [0..1] stage coordinates (Particle/WGSL stages). */
@@ -11,12 +11,17 @@ export type DraftPin = {
   entityName: string | null;
 };
 
+export type EditingScopeKind = 'document' | 'mount' | 'component';
+
 /**
- * One level in Studio's unified editing scope stack (depth 0 = root document;
- * double-clicking a cross-target `<Mount>` pushes a child scope onto the stack).
+ * One level in Studio's unified editing scope stack:
+ * - depth 0 = root document (`kind: 'document'`)
+ * - cross-target `<Mount>` drill-in (`kind: 'mount'`)
+ * - same-target Component Workshop drill-in (`kind: 'component'`)
  */
 export type EditingScope = {
-  /** `null` at depth 0 (root); `MountedTarget.virtId` when drilled into a mounted child. */
+  kind?: EditingScopeKind;
+  /** `null` at depth 0 (root); `MountedTarget.virtId` for `'mount'`; `componentVirtId` for `'component'`. */
   instanceVirtId: string | null;
   /** Compiled artifact lookup key (`sourceFile::componentName`) for mounted child scopes. */
   artifactKey: string | null;
@@ -25,6 +30,20 @@ export type EditingScope = {
   sourceFile: string;
   readOnly: boolean;
   usageCount: number;
+  /** Component Workshop metadata (`kind === 'component'`). */
+  componentName?: string;
+  componentVirtId?: string;
+  componentSourceId?: string | null;
+  /** Instance id we entered from (restored when stepping back out). */
+  returnEntityId?: string | null;
+  /** Live scene instance runtime entity id (e.g. `"boat"`), when present in the active scene. */
+  liveInstanceEntityId?: string | null;
+  /** Component Workshop view mode (`'context'` dims siblings; `'isolated'` solos the component). */
+  viewMode?: 'context' | 'isolated';
+  /** Component-local active variant combo (kept strictly separate from global `stage.activeDocVariants`). */
+  activeVariants?: string[];
+  /** Call-site evaluated args captured on `<Mount>` drill-in so override provenance survives selection clear. */
+  callSiteArgs?: Record<string, PcEvaluatedValue>;
 };
 
 export type SelectionState = {

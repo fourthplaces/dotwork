@@ -35,8 +35,30 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       return;
     }
     case 'ui/escapePressed': {
-      if (ss.followingPeerId) ss.followingPeerId = null;
-      if (ss.doodleMode !== 'off') ss.doodleMode = 'off';
+      if (
+        draft.modals.doodle ||
+        draft.modals.newProject ||
+        draft.workspace.previewMode ||
+        draft.canvas.placingComment ||
+        draft.workspace.designPopover
+      ) {
+        return;
+      }
+      if (ss.doodleMode !== 'off') {
+        ss.doodleMode = 'off';
+        return;
+      }
+      // Only cancel Follow Mode if selection/scope had nothing left to unwind
+      if (
+        ss.followingPeerId &&
+        !draft.selection.draftPin &&
+        !draft.selection.pinId &&
+        !draft.selection.focusedEntityId &&
+        !draft.selection.entityId &&
+        draft.selection.scopeStack.length <= 1
+      ) {
+        ss.followingPeerId = null;
+      }
       return;
     }
     case 'session/agentStepReceived': {

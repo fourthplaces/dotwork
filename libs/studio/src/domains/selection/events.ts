@@ -8,6 +8,15 @@ export type SelectionEvent =
   | { type: 'ui/scopePopped' }
   | { type: 'ui/scopeReset'; root?: EditingScope }
   | { type: 'ui/scopeRemapped'; idRemap: Record<string, string>; validVirtIds?: string[] }
+  | { type: 'ui/componentScopeEntered'; root?: EditingScope; scope: EditingScope }
+  | { type: 'ui/componentScopeViewModeChanged'; viewMode: 'context' | 'isolated' }
+  | {
+      type: 'ui/componentVariantToggled';
+      name: string;
+      exclusiveGroupStates?: string[];
+      stack?: boolean;
+    }
+  | { type: 'ui/componentVariantsReset' }
   | { type: 'ui/entityHovered'; entityId: string | null }
   | { type: 'ui/entityFocusToggled'; entityId: string; preserveSelection?: boolean }
   | { type: 'ui/entityFocusExited' }

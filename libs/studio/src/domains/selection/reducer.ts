@@ -8,8 +8,40 @@ import {
 import type { Point } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import type { EditingScope } from './state.ts';
 import { isDomSurfaceProject, resolveTargetSelectionBox } from '../../session/peerSelection.ts';
 import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
+import type { PcLayerNode, PcLayerTree } from '../../session/types.ts';
+
+function containsPcNode(node: PcLayerNode, targetId: string): boolean {
+  if (node.virtId === targetId || (node.sourceId && node.sourceId === targetId)) return true;
+  return (node.children ?? []).some((ch) => containsPcNode(ch, targetId));
+}
+
+function isTargetInsideComponentScope(
+  pcTree: PcLayerTree | null,
+  scope: EditingScope,
+  targetId: string,
+): boolean {
+  if (
+    targetId === scope.componentVirtId ||
+    targetId === scope.componentSourceId ||
+    targetId === scope.instanceVirtId ||
+    (scope.liveInstanceEntityId && targetId === scope.liveInstanceEntityId)
+  ) {
+    return true;
+  }
+  if (!pcTree) return true;
+  const compNode = pcTree.nodes.find(
+    (n) =>
+      n.kind === 'component' &&
+      ((scope.componentVirtId && n.virtId === scope.componentVirtId) ||
+        (scope.componentSourceId && n.sourceId === scope.componentSourceId) ||
+        (scope.componentName && n.label === scope.componentName)),
+  );
+  if (!compNode) return false;
+  return containsPcNode(compNode, targetId);
+}
 
 function hitTestEntity(state: DotworkState, screenPoint: Point): { id: string; name: string } | null {
   const pid = state.workspace.openProjectId;
@@ -78,10 +110,22 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/nodeRefSelected': {
-      sel.selectedRef = event.ref;
-      sel.entityId = event.ref ? (event.ref.virtId ?? event.ref.runtimeId) : null;
-      if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
+      const nextId = event.ref ? (event.ref.virtId ?? event.ref.runtimeId) : null;
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
+      if (
+        top?.kind === 'component' &&
+        (!nextId || !isTargetInsideComponentScope(draft.session.pcTree, top, nextId))
+      ) {
+        sel.scopeStack.pop();
         sel.focusedEntityId = null;
+      }
+      sel.selectedRef = event.ref;
+      sel.entityId = nextId;
+      if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
+        const curTop = sel.scopeStack[sel.scopeStack.length - 1];
+        if (!(curTop?.kind === 'component' && curTop.viewMode === 'isolated')) {
+          sel.focusedEntityId = null;
+        }
       }
       sel.pinId = null;
       sel.draftPin = null;
@@ -94,7 +138,20 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         top.instanceVirtId !== event.scope.instanceVirtId ||
         top.sourceFile !== event.scope.sourceFile
       ) {
-        sel.scopeStack.push(event.scope);
+        const scopeToPush: EditingScope = {
+          kind: event.scope.kind ?? (event.scope.artifactKey ? 'mount' : 'document'),
+          ...event.scope,
+        };
+        // Snapshot call-site args from the currently inspected mount node so override badges survive entityId=null
+        if (
+          scopeToPush.kind === 'mount' &&
+          !scopeToPush.callSiteArgs &&
+          draft.stage.pcInspectedNode?.args &&
+          Object.keys(draft.stage.pcInspectedNode.args).length > 0
+        ) {
+          scopeToPush.callSiteArgs = { ...draft.stage.pcInspectedNode.args };
+        }
+        sel.scopeStack.push(scopeToPush);
       }
       sel.entityId = null;
       sel.selectedRef = null;
@@ -103,33 +160,128 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       sel.draftPin = null;
       return;
     }
+    case 'ui/componentScopeEntered': {
+      if (sel.scopeStack.length === 0 && event.root) {
+        sel.scopeStack.push({ kind: 'document', ...event.root });
+      }
+      const nextScope: EditingScope = {
+        ...event.scope,
+        kind: 'component',
+        viewMode: event.scope.viewMode ?? 'context',
+        activeVariants: event.scope.activeVariants ? [...event.scope.activeVariants] : [],
+      };
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
+      if (top && top.kind === 'component') {
+        // Switching directly between components replaces the top component workshop frame cleanly
+        sel.scopeStack[sel.scopeStack.length - 1] = nextScope;
+      } else {
+        sel.scopeStack.push(nextScope);
+      }
+      sel.entityId = nextScope.componentVirtId ?? nextScope.instanceVirtId ?? null;
+      sel.selectedRef = null;
+      sel.focusedEntityId = null;
+      sel.pinId = null;
+      sel.draftPin = null;
+      return;
+    }
+    case 'ui/componentScopeViewModeChanged': {
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
+      if (!top || top.kind !== 'component') return;
+      top.viewMode = event.viewMode;
+      if (event.viewMode === 'isolated' && top.liveInstanceEntityId) {
+        sel.focusedEntityId = top.liveInstanceEntityId;
+      } else {
+        sel.focusedEntityId = null;
+      }
+      return;
+    }
+    case 'ui/componentVariantToggled': {
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
+      if (!top || top.kind !== 'component') return;
+      const name = event.name.trim();
+      if (!name) return;
+      const cur = [...(top.activeVariants ?? [])];
+      if (event.exclusiveGroupStates && event.exclusiveGroupStates.length > 0) {
+        const groupSet = new Set(event.exclusiveGroupStates);
+        const filtered = cur.filter((v) => !groupSet.has(v));
+        const wasActive = cur.includes(name);
+        if (!wasActive || event.exclusiveGroupStates[0] !== name) {
+          filtered.push(name);
+        }
+        top.activeVariants = filtered;
+        return;
+      }
+      if (event.stack) {
+        const idx = cur.indexOf(name);
+        if (idx >= 0) cur.splice(idx, 1);
+        else cur.push(name);
+        top.activeVariants = cur;
+        return;
+      }
+      // Single-click boolean flag: focus solely on this variant (clicking the sole active flag returns to Base)
+      if (cur.length === 1 && cur[0] === name) {
+        top.activeVariants = [];
+      } else {
+        top.activeVariants = [name];
+      }
+      return;
+    }
+    case 'ui/componentVariantsReset': {
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
+      if (!top || top.kind !== 'component') return;
+      top.activeVariants = [];
+      return;
+    }
     case 'ui/scopePopped': {
       if (sel.scopeStack.length > 1) {
         const popped = sel.scopeStack.pop();
-        sel.entityId = popped?.instanceVirtId ?? null;
+        if (popped?.kind === 'component') {
+          sel.entityId = popped.returnEntityId ?? popped.liveInstanceEntityId ?? null;
+        } else {
+          sel.entityId = popped?.instanceVirtId ?? null;
+        }
+        sel.selectedRef = null;
+        sel.focusedEntityId = null;
+      } else if (sel.scopeStack.length === 1 && sel.scopeStack[0]?.kind === 'component') {
+        const popped = sel.scopeStack.pop();
+        sel.entityId = popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null;
         sel.selectedRef = null;
         sel.focusedEntityId = null;
       }
       return;
     }
     case 'ui/scopeReset': {
-      sel.scopeStack = event.root ? [event.root] : [];
+      sel.scopeStack = event.root ? [{ kind: 'document', ...event.root }] : [];
+      return;
+    }
+    case 'session/activePcPathChanged': {
+      sel.scopeStack = [];
+      sel.selectedRef = null;
+      sel.focusedEntityId = null;
       return;
     }
     case 'ui/scopeRemapped': {
       const validSet = event.validVirtIds ? new Set(event.validVirtIds) : null;
       for (let i = 0; i < sel.scopeStack.length; i++) {
         const sc = sel.scopeStack[i]!;
+        if (sc.componentVirtId && event.idRemap[sc.componentVirtId]) {
+          sc.componentVirtId = event.idRemap[sc.componentVirtId];
+        }
         if (!sc.instanceVirtId) continue;
         const mapped = event.idRemap[sc.instanceVirtId];
         if (mapped) {
           sc.instanceVirtId = mapped;
         }
-        // Auto-pop cleanly if the mounted instance was deleted while drilled in!
-        if (validSet && !validSet.has(sc.instanceVirtId)) {
+        // Auto-pop cleanly if the mounted instance or component was deleted while drilled in!
+        if (
+          validSet &&
+          !validSet.has(sc.instanceVirtId) &&
+          (!sc.componentVirtId || !validSet.has(sc.componentVirtId))
+        ) {
           sel.scopeStack.splice(i);
           sel.entityId = null;
           sel.selectedRef = null;
+          sel.focusedEntityId = null;
           break;
         }
       }
@@ -147,18 +299,35 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/entitySelected': {
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
+      if (
+        top?.kind === 'component' &&
+        (!event.entityId ||
+          !isTargetInsideComponentScope(draft.session.pcTree, top, event.entityId))
+      ) {
+        sel.scopeStack.pop();
+        sel.focusedEntityId = null;
+      }
       sel.entityId = event.entityId;
+      sel.selectedRef = null;
       // Only one layer focused/selected at a time; selecting another or deselecting clears isolation
       if (sel.focusedEntityId && sel.focusedEntityId !== event.entityId) {
-        sel.focusedEntityId = null;
+        const curTop = sel.scopeStack[sel.scopeStack.length - 1];
+        if (!(curTop?.kind === 'component' && curTop.viewMode === 'isolated')) {
+          sel.focusedEntityId = null;
+        }
       }
       sel.pinId = null;
       sel.draftPin = null;
       return;
     }
     case 'ui/canvasSelected': {
-      // Selecting a canvas focuses that canvas and deselects any individual child layer
+      // Selecting a canvas exits any component workshop scope and deselects individual child layers
+      while (sel.scopeStack.length > 0 && sel.scopeStack[sel.scopeStack.length - 1]?.kind === 'component') {
+        sel.scopeStack.pop();
+      }
       sel.entityId = null;
+      sel.selectedRef = null;
       sel.focusedEntityId = null;
       sel.pinId = null;
       sel.draftPin = null;
@@ -204,7 +373,10 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       sel.draftPin = null;
       if (event.pinId) {
         const pin = draft.notes.items.find((n) => n.id === event.pinId);
-        if (pin?.entityId) sel.entityId = pin.entityId;
+        if (pin?.entityId) {
+          sel.entityId = pin.entityId;
+          sel.selectedRef = null;
+        }
       }
       return;
     }
@@ -249,15 +421,31 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         sel.pinId = null;
         return;
       }
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
       if (hit) {
+        if (top?.kind === 'component') {
+          if (top.liveInstanceEntityId && hit.id === top.liveInstanceEntityId) {
+            // Clicking the active component's live instance keeps the Component Workshop focused
+            sel.entityId = top.componentVirtId ?? sel.entityId;
+            sel.selectedRef = null;
+            return;
+          }
+          sel.scopeStack.pop();
+          sel.focusedEntityId = null;
+        }
         sel.entityId = hit.id;
+        sel.selectedRef = null;
         if (sel.focusedEntityId && sel.focusedEntityId !== hit.id) {
           sel.focusedEntityId = null;
         }
         return;
       }
-      // Clicking empty space always deselects the active layer & exits isolation
+      // Clicking empty space always exits Component Workshop, deselects the active layer & exits isolation
+      if (top?.kind === 'component') {
+        sel.scopeStack.pop();
+      }
       sel.entityId = null;
+      sel.selectedRef = null;
       sel.focusedEntityId = null;
       return;
     }
@@ -274,21 +462,36 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       });
       if (resolved?.entityId) {
         sel.entityId = resolved.entityId;
+        sel.selectedRef = null;
         sel.focusedEntityId = null;
       }
       return;
     }
     case 'ui/scopeBackPressed': {
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
       if (sel.pinId) {
         sel.pinId = null;
+      } else if (top?.kind === 'component' && top.viewMode === 'isolated') {
+        top.viewMode = 'context';
+        sel.focusedEntityId = null;
       } else if (sel.focusedEntityId) {
         sel.focusedEntityId = null;
+      } else if (top?.kind === 'component') {
+        if (sel.entityId && top.componentVirtId && sel.entityId !== top.componentVirtId) {
+          sel.entityId = top.componentVirtId;
+          sel.selectedRef = null;
+        } else {
+          const popped = sel.scopeStack.pop();
+          sel.entityId = popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null;
+          sel.selectedRef = null;
+        }
       } else if (sel.entityId) {
         sel.entityId = null;
         sel.selectedRef = null;
       } else if (sel.scopeStack.length > 1) {
         const popped = sel.scopeStack.pop();
         sel.entityId = popped?.instanceVirtId ?? null;
+        sel.selectedRef = null;
       }
       return;
     }
@@ -296,23 +499,39 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       if (
         draft.modals.doodle ||
         draft.modals.newProject ||
+        draft.workspace.previewMode ||
         draft.canvas.placingComment ||
-        draft.workspace.designPopover
+        draft.workspace.designPopover ||
+        draft.session.doodleMode !== 'off'
       ) {
         return;
       }
+      const top = sel.scopeStack[sel.scopeStack.length - 1];
       if (sel.draftPin) {
         sel.draftPin = null;
       } else if (sel.pinId) {
         sel.pinId = null;
+      } else if (top?.kind === 'component' && top.viewMode === 'isolated') {
+        top.viewMode = 'context';
+        sel.focusedEntityId = null;
       } else if (sel.focusedEntityId) {
         sel.focusedEntityId = null;
+      } else if (top?.kind === 'component') {
+        if (sel.entityId && top.componentVirtId && sel.entityId !== top.componentVirtId) {
+          sel.entityId = top.componentVirtId;
+          sel.selectedRef = null;
+        } else {
+          const popped = sel.scopeStack.pop();
+          sel.entityId = popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null;
+          sel.selectedRef = null;
+        }
       } else if (sel.entityId) {
         sel.entityId = null;
         sel.selectedRef = null;
       } else if (sel.scopeStack.length > 1) {
         const popped = sel.scopeStack.pop();
         sel.entityId = popped?.instanceVirtId ?? null;
+        sel.selectedRef = null;
       }
       return;
     }

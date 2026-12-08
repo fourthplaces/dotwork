@@ -2227,6 +2227,34 @@ export function createMainStageHost(
           ? (surfaces.get(cmd.surfaceId) ?? getActiveSurface())
           : getActiveSurface();
         if (!slot) return;
+        // Target-scoped component variant preview (e.g. Component Workshop):
+        // smoothly morph the targeted entity between its compiled forms without touching canvas title/savedVariants.
+        if (cmd.targetId) {
+          const entities = (book?.entities ?? {}) as Record<string, Record<string, unknown>>;
+          const targetEnt = entities[cmd.targetId];
+          if (book && targetEnt) {
+            const forms = (targetEnt.forms ?? {}) as Record<string, unknown>;
+            const activeNames = Object.entries(cmd.variants)
+              .filter(([, on]) => Boolean(on))
+              .map(([name]) => name);
+            const matchedForm = activeNames.find((n) => n in forms);
+            const targetForm = matchedForm ?? ('main' in forms ? 'main' : Object.keys(forms)[0]);
+            if (targetForm) {
+              const resolved = resolveCueTransition(book, slot.sceneIndex, {
+                holds: { [cmd.targetId]: { as: targetForm } },
+              });
+              if (resolved?.statePatch) {
+                applyStatePatchOnSlot(
+                  slot,
+                  resolved.statePatch,
+                  resolved.manner,
+                  resolved.durationSecs,
+                );
+              }
+            }
+          }
+          return;
+        }
         clearPreview(false);
         const nextActive = savedVariants
           .filter((sv) => cmd.variants[sv.id] === true)

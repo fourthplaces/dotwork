@@ -58,6 +58,11 @@ export const BRUSHWORK_ENGINE_CAPABILITIES: EngineCapabilities = {
     acceptsChildTargets: ['dotwork/brushwork'],
     intrinsicAspect: 16 / 9,
   },
+  workshop: {
+    dimInContext: true,
+    isolate: true,
+    scopedVariants: true,
+  },
   previewPolicy: {
     poster: 'settled',
     settleSteps: 24,

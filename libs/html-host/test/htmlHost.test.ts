@@ -675,3 +675,89 @@ test('HtmlStageHost setControl docVariant toggles data-pc-variant on host and st
   assert.equal(container.getAttribute('data-pc-variant'), null);
   host.dispose();
 });
+
+test('HtmlStageHost setHighlight (dim/isolate) and targetId-scoped setVariants isolate to target frame', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'HeroCard',
+        isPublic: true,
+        variants: [{ name: 'primary' }, { name: 'hovered' }],
+        rootClass: '_pc_HeroCard',
+        frame: { x: 40, y: 40, width: 520, height: 240 },
+        root: {
+          kind: 'element',
+          sourceId: 'src-hero',
+          tag: 'article',
+          className: '_pc_HeroCard',
+          attrs: {},
+          children: [],
+        },
+      },
+    ],
+    frames: [
+      [
+        { x: 600, y: 40, width: 520, height: 240 },
+        {
+          kind: 'element',
+          sourceId: 'src-inst',
+          tag: 'article',
+          className: '_pc_HeroCard',
+          attrs: {},
+          children: [],
+        },
+      ],
+    ],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  const host = createHtmlStageHost({ registry, initialPayload: payload }, { useShadowDom: false });
+  host.authoring?.attachSurfaceElement?.('main', container);
+
+  const rootHost = (container as unknown as MockElement).childNodes.find(
+    (n): n is MockElement =>
+      n instanceof MockElement && n.getAttribute('data-pc-stage-root') === 'true',
+  )!;
+  const frame0 = rootHost.childNodes[0] as MockElement;
+  const frame1 = rootHost.childNodes[1] as MockElement;
+  const root0 = frame0.childNodes[0] as MockElement;
+  const root1 = frame1.childNodes[0] as MockElement;
+
+  // Dim mode marks root with dim + marks only target frame:0 as workshop-target
+  host.send({ kind: 'setHighlight', entityIds: ['frame:0'], mode: 'dim' });
+  assert.equal(rootHost.getAttribute('data-pc-workshop-mode'), 'dim');
+  assert.equal(frame0.getAttribute('data-pc-workshop-target'), 'true');
+  assert.equal(frame1.getAttribute('data-pc-workshop-target'), null);
+
+  // Isolate mode switches root to isolate + keeps only frame:0 as workshop-target
+  host.send({ kind: 'setHighlight', entityIds: ['frame:0'], mode: 'isolate' });
+  assert.equal(rootHost.getAttribute('data-pc-workshop-mode'), 'isolate');
+  assert.equal(frame0.getAttribute('data-pc-workshop-target'), 'true');
+  assert.equal(frame1.getAttribute('data-pc-workshop-target'), null);
+
+  // Target-scoped setVariants toggles classes ONLY on frame:0's root, never sibling frame:1
+  host.send({
+    kind: 'setVariants',
+    targetId: 'frame:0',
+    variants: { primary: true, hovered: true },
+  });
+  const cls0 = (root0.getAttribute('class') ?? '').split(/\s+/);
+  const cls1 = (root1.getAttribute('class') ?? '').split(/\s+/);
+  assert.equal(cls0.includes('v-primary'), true);
+  assert.equal(cls0.includes('v-hovered'), true);
+  assert.equal(cls1.includes('v-primary'), false);
+  assert.equal(cls1.includes('v-hovered'), false);
+
+  // Clearing highlight + scoped variants restores both frames cleanly
+  host.send({ kind: 'setVariants', targetId: 'frame:0', variants: {} });
+  host.send({ kind: 'setHighlight', entityIds: null });
+  assert.equal((root0.getAttribute('class') ?? '').split(/\s+/).includes('v-primary'), false);
+  assert.equal(rootHost.getAttribute('data-pc-workshop-mode'), null);
+  assert.equal(frame0.getAttribute('data-pc-workshop-target'), null);
+  host.dispose();
+});

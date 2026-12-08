@@ -5,6 +5,7 @@
 import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { selectActiveVariantCombo } from '../../app/selectors.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
 import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
 import type { StudioSessionSnapshot } from '../../session/types.ts';
@@ -114,12 +115,7 @@ export const stageSessionSyncEngine: EngineCreator<
       }
       return;
     }
-    const activeVariants = Array.from(
-      new Set([
-        ...state.stage.activeDocVariants,
-        ...(state.stage.playtest?.variants ?? []).filter((v) => v.active).map((v) => v.id),
-      ]),
-    );
+    const activeVariants = selectActiveVariantCombo(state);
     const treeRev = state.session.pcTree?.revision ?? 0;
     const evalKey = `${entry}::${canonicalVirtId}::${activeVariants.join(',')}::rev=${treeRev}`;
     if (evalKey === lastEvalKey) return;

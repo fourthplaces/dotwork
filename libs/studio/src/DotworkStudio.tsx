@@ -65,7 +65,11 @@ import {
   registerEnginePluginMeta,
 } from './app/inspector.ts';
 import { rootReducer } from './app/reducer.ts';
-import { selectActiveBranch, selectActiveProject } from './app/selectors.ts';
+import {
+  selectActiveBranch,
+  selectActiveProject,
+  selectActiveVariantCombo,
+} from './app/selectors.ts';
 import type { RightPanelTab } from './domains/workspace/state.ts';
 import {
   INITIAL_STUDIO_SHELL,
@@ -846,13 +850,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
                 (editingChildProp || isEngineStyleControl) && activeScope?.sourceFile
                   ? activeScope.sourceFile
                   : parentPcPath;
-              const activeStyleVariants = (st?.stage.playtest?.variants ?? [])
-                .filter((v) => v.active && v.kind === 'flag')
-                .map((v) => v.id);
-              const variantCombo =
-                activeStyleVariants.length > 0
-                  ? activeStyleVariants
-                  : (st?.stage.activeDocVariants ?? []);
+              const variantCombo = st ? selectActiveVariantCombo(st) : [];
               const match = findComponentForSelection(iface, activeNode, tId);
               const ops = buildPcControlMutations(cId, val, {
                 elementId: inspected?.sourceId ?? evaluated?.sourceId ?? tId,
@@ -881,12 +879,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               const inspectVirtId =
                 inspected?.virtId ??
                 (tId ? (tId.includes('::') ? tId.split('::')[0]! : tId) : null);
-              const activeVariants = Array.from(
-                new Set([
-                  ...(st?.stage.activeDocVariants ?? []),
-                  ...activeStyleVariants,
-                ]),
-              );
+              const activeVariants = st ? selectActiveVariantCombo(st) : [];
               const [refreshedIface, refreshedInspected] = await Promise.all([
                 sessionClient.getPcInterface(parentPcPath),
                 inspectVirtId
@@ -1010,13 +1003,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const outerMountNode = activeScope?.instanceVirtId
               ? resolvePcNodeByRuntimeId(st?.session.pcTree, activeScope.instanceVirtId)
               : null;
-            const activeStyleVariants = (st?.stage.playtest?.variants ?? [])
-              .filter((v) => v.active && v.kind === 'flag')
-              .map((v) => v.id);
-            const variantCombo =
-              activeStyleVariants.length > 0
-                ? activeStyleVariants
-                : (st?.stage.activeDocVariants ?? []);
+            const variantCombo = st ? selectActiveVariantCombo(st) : [];
             const activeStyleSchema = findStyleSchemaForControl(
               effectiveControlId,
               activeScope?.targetId ?? iface?.target,
