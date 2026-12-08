@@ -58,6 +58,7 @@ export {
 } from './webSurfaceHost.ts';
 export {
   createNativeSurfaceHost,
+  createStreamSurfacePluginFromDescriptor,
   defineNativeSurfacePlugin,
   defineStreamSurfacePlugin,
   NATIVE_DEVICE_PRESETS,
@@ -68,6 +69,7 @@ export {
   type NativePreviewResponse,
   type NativeSurfaceHostOptions,
   type NativeSurfacePluginSpec,
+  type SurfaceRunnerDescriptor,
   type SurfaceUrlParams,
 } from './nativeSurfaceHost.ts';
 export {

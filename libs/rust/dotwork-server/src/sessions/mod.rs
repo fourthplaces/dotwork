@@ -1724,11 +1724,35 @@ impl Session {
                 None => None,
             });
 
+        let active_pc_disk = active_pc_path.as_deref().and_then(|rel| {
+            let clean = rel.trim_start_matches('/').trim_start_matches("pc/");
+            if let Some(ref root) = self.project_root {
+                let c = root.join(clean);
+                if c.is_file() {
+                    return Some(c);
+                }
+            }
+            if let Some(ref src) = self.source_path {
+                if src.is_file() {
+                    return Some(src.clone());
+                }
+                let c = src.join(clean);
+                if c.is_file() {
+                    return Some(c);
+                }
+            }
+            None
+        });
+        let surface_runner = active_target_id
+            .as_deref()
+            .and_then(|tid| crate::surface_runner::describe_runner(tid, active_pc_disk.as_deref()));
+
         json!({
             "sessionId": self.id,
             "title": self.title,
             "engine": self.engine,
             "targetId": active_target_id,
+            "surfaceRunner": surface_runner,
             "renderModuleId": self.render_module_id,
             "activePcPath": active_pc_path,
             "rev": self.rev,

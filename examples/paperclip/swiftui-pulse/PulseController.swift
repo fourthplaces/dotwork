@@ -41,8 +41,23 @@ private struct PulseWorkoutItem: Identifiable, Equatable {
 }
 
 private final class PulseStore: ObservableObject {
-    @Published var tab: PulseTab = .today
+    @Published var tab: PulseTab = .today {
+        didSet {
+            DotworkStreamHost.saveState(["tab": tab.rawValue])
+        }
+    }
     @Published var activeKcal: Int = 640
+
+    init() {
+        if let saved = DotworkStreamHost.savedState["tab"], let t = PulseTab(rawValue: saved) {
+            self.tab = t
+        }
+        DotworkStreamHost.onRestoreState = { [weak self] st in
+            if let saved = st["tab"], let t = PulseTab(rawValue: saved) {
+                self?.tab = t
+            }
+        }
+    }
     @Published var moveGoalKcal: Double = 820
     @Published var focusMinutes: Int = 74
     @Published var focusGoalMinutes: Int = 90

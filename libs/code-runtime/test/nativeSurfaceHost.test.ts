@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { RenderEngineRegistry, type Box } from '@dotwork/stage-protocol';
 import {
+  createStreamSurfacePluginFromDescriptor,
   defineNativeSurfacePlugin,
   defineStreamSurfacePlugin,
   projectNativeRectsToContainer,
@@ -378,6 +379,40 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     // Canvas captureFrame returns live canvas PNG
     const snap = await host.captureFrame?.();
     assert.equal(snap?.dataUrl, 'data:image/png;base64,FAKE_CANVAS_PNG');
+
+    // Client state preservation + zero-flicker hot-reload:
+    // Save runner clientState, trigger applyPayload (first is init, second is hot-reload),
+    // verify canvas stays visible (`display: block`) and `restoreState` is sent automatically!
+    wsInstance.onmessage?.({
+      data: JSON.stringify({ type: 'clientState', state: { tab: 'Workouts' } }),
+    });
+    host.send({ kind: 'applyPayload', payload: {} }); // initial payload sync
+    const canvasEl = container.findByAttr('data-dotwork-native-stream', 'compose')!;
+    host.send({ kind: 'applyPayload', payload: {} }); // real .pc edit -> zero-flicker hot-reload!
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(canvasEl.style.display, 'block', 'canvas must stay visible during hot-reload');
+    assert.ok(
+      sentMessages.some(
+        (m) =>
+          m.type === 'restoreState' &&
+          (m.state as Record<string, string> | undefined)?.tab === 'Workouts',
+      ),
+      'hot-reloaded runner receives saved clientState automatically',
+    );
+
+    // Descriptor helper creates target-agnostic plugin with zero hardcoded target IDs
+    const descPlugin = createStreamSurfacePluginFromDescriptor(
+      {
+        targetId: 'flutter',
+        label: 'Flutter Engine',
+        categoryLabel: 'Cross-Platform',
+        presets: [{ id: 'phone', label: 'Phone', width: 390, height: 844, scale: 2, cornerRadius: 32 }],
+      },
+      '/api/dotwork/sessions/s2',
+      'app.pc',
+    );
+    assert.equal(descPlugin.targetId, 'flutter');
+    assert.equal(descPlugin.capabilities.label, 'Flutter Engine');
 
     host.dispose();
   } finally {

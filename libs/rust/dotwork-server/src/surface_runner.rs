@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -68,9 +68,47 @@ pub struct SurfaceRunnerError {
     pub unavailable: bool,
 }
 
+/// Viewport device preset declared by a surface runner (e.g. iPhone/iPad or Pixel/Tablet).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfacePresetDescriptor {
+    pub id: String,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default = "default_preset_scale")]
+    pub scale: f64,
+    #[serde(default = "default_preset_corner_radius")]
+    pub corner_radius: u32,
+}
+
+fn default_preset_scale() -> f64 {
+    2.0
+}
+
+fn default_preset_corner_radius() -> u32 {
+    24
+}
+
+/// Target-agnostic runner capabilities & device presets advertised in session snapshots so
+/// Studio shells never hardcode target IDs (`swiftui`, `compose`, `flutter`, etc.).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceRunnerDescriptor {
+    pub target_id: String,
+    pub label: String,
+    pub category_label: String,
+    pub plural_label: String,
+    pub supports_stream: bool,
+    pub supports_snapshot: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<SurfacePresetDescriptor>,
+}
+
 /// Target-specific adapter trait. Implementations live outside the broker (e.g. `runners/swiftui.rs`).
 pub trait SurfaceRunnerBackend: Send + Sync {
     fn target_id(&self) -> &'static str;
+    fn descriptor(&self) -> SurfaceRunnerDescriptor;
     fn prepare(&self, req: &SurfaceRunnerLaunch) -> Result<PreparedRunner, SurfaceRunnerError>;
 }
 
@@ -241,10 +279,67 @@ fn pick_free_loopback_port() -> std::io::Result<u16> {
 struct ExternalRunnerManifest {
     target_id: String,
     #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    category_label: Option<String>,
+    #[serde(default)]
+    plural_label: Option<String>,
+    #[serde(default)]
+    presets: Vec<SurfacePresetDescriptor>,
+    #[serde(default)]
     runtime: Option<String>,
     entry: String,
     #[serde(default)]
     args: Vec<String>,
+}
+
+/// Describe the active surface runner for `(target_id, pc_path)` (checking external
+/// `engines/*/runner.json` manifests first, then built-in adapters) so designers mount
+/// `defineStreamSurfacePlugin` generically with zero target hardcoding.
+pub fn describe_runner(target_id: &str, pc_path: Option<&Path>) -> Option<SurfaceRunnerDescriptor> {
+    if let Some(pc_file) = pc_path {
+        if let Some(start_dir) = pc_file.parent() {
+            let mut cur = Some(start_dir);
+            for _ in 0..3 {
+                if let Some(d) = cur {
+                    let eng = d.join("engines");
+                    if let Ok(entries) = std::fs::read_dir(&eng) {
+                        let mut subdirs: Vec<PathBuf> = entries
+                            .filter_map(|e| e.ok().map(|de| de.path()))
+                            .filter(|p| p.is_dir())
+                            .collect();
+                        subdirs.sort();
+                        for engine_dir in subdirs {
+                            let manifest_path = engine_dir.join("runner.json");
+                            if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+                                if let Ok(m) = serde_json::from_str::<ExternalRunnerManifest>(&raw) {
+                                    if m.target_id.trim() == target_id
+                                        && is_safe_relative_entry(&m.entry)
+                                    {
+                                        return Some(SurfaceRunnerDescriptor {
+                                            target_id: target_id.to_string(),
+                                            label: m.label.unwrap_or_else(|| target_id.to_string()),
+                                            category_label: m
+                                                .category_label
+                                                .unwrap_or_else(|| "Native".to_string()),
+                                            plural_label: m
+                                                .plural_label
+                                                .unwrap_or_else(|| "Screens".to_string()),
+                                            supports_stream: true,
+                                            supports_snapshot: false,
+                                            presets: m.presets,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cur = d.parent();
+                }
+            }
+        }
+    }
+    resolve_backend(target_id).map(|b| b.descriptor())
 }
 
 fn is_safe_relative_entry(raw: &str) -> bool {

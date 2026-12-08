@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildIsolatedSurfaceUrl,
-  defineNativeSurfacePlugin,
+  createStreamSurfacePluginFromDescriptor,
   defineWebSurfacePlugin,
   generateBridgeToken,
   loadCustomEnginePlugin,
+  type SurfaceRunnerDescriptor,
 } from '@dotwork/code-runtime';
 import type { RenderEnginePlugin } from '@dotwork/stage-protocol';
 import { DotworkStudio, type StudioSessionSnapshot } from '@dotwork/studio';
@@ -271,62 +272,24 @@ export function EmbedStudioView(): React.ReactElement {
           renderModuleId?: string | null;
           targetId?: string | null;
           activePcPath?: string | null;
+          surfaceRunner?: SurfaceRunnerDescriptor | null;
         };
         const isSkinOrBrushwork =
           Boolean(snapMeta.renderModuleId) ||
           snapMeta.engine === 'render-module' ||
           snapMeta.targetId === 'dotwork/skin' ||
           snapMeta.targetId === 'dotwork/brushwork';
-        if ((snapMeta.targetId === 'swiftui' || snapMeta.targetId === 'compose') && snapMeta.activePcPath) {
-          const encodedPc = snapMeta.activePcPath
-            .replace(/^\/+/, '')
-            .split('/')
-            .map((seg) => encodeURIComponent(seg))
-            .join('/');
-          const base = endpoint.replace(/\/$/, '');
-          const buildQs = ({
-            component,
-            width,
-            height,
-            scale,
-            colorScheme,
-          }: {
-            component?: string;
-            width: number;
-            height: number;
-            scale: number;
-            colorScheme: 'dark' | 'light';
-          }) => {
-            const qs = new URLSearchParams({
-              width: String(width),
-              height: String(height),
-              scale: String(scale),
-              colorScheme,
-            });
-            if (component) qs.set('component', component);
-            return qs.toString();
-          };
-          const isCompose = snapMeta.targetId === 'compose';
-          const nativePlugin = defineNativeSurfacePlugin({
-            targetId: snapMeta.targetId,
-            label: isCompose ? 'Jetpack Compose' : 'SwiftUI Native',
-            categoryLabel: isCompose ? 'Android / Kotlin' : 'iOS / macOS',
-            pluralLabel: isCompose ? 'Compose Screens' : 'SwiftUI Views',
-            presets: isCompose
-              ? [
-                  { id: 'pixel', label: 'Pixel 9 Pro', width: 412, height: 915, scale: 1, cornerRadius: 36 },
-                  { id: 'tablet', label: 'Galaxy Tab', width: 800, height: 1120, scale: 1, cornerRadius: 20 },
-                  { id: 'desktop', label: 'Desktop', width: 960, height: 640, scale: 1, cornerRadius: 12 },
-                ]
-              : undefined,
-            resolvePreview: () => ({
-              buildPreviewUrl: (p) => `${base}/native-preview/${encodedPc}?${buildQs(p)}`,
-              buildStreamUrl: (p) => `${base}/surface-stream/${encodedPc}?${buildQs(p)}`,
-            }),
-          });
-          const existingIdx = customPlugins.findIndex((p) => p.targetId === snapMeta.targetId);
-          if (existingIdx >= 0) customPlugins[existingIdx] = nativePlugin;
-          else customPlugins.push(nativePlugin);
+        if (snapMeta.surfaceRunner && snapMeta.activePcPath) {
+          const streamPlugin = createStreamSurfacePluginFromDescriptor(
+            snapMeta.surfaceRunner,
+            endpoint,
+            snapMeta.activePcPath,
+          );
+          const existingIdx = customPlugins.findIndex(
+            (p) => p.targetId === snapMeta.surfaceRunner!.targetId,
+          );
+          if (existingIdx >= 0) customPlugins[existingIdx] = streamPlugin;
+          else customPlugins.push(streamPlugin);
         } else if (params.surface === 'isolated' && snapMeta.activePcPath && !isSkinOrBrushwork) {
           const isolatedTargetId =
             snapMeta.targetId && snapMeta.targetId !== 'any'

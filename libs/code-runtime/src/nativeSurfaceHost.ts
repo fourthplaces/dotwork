@@ -173,6 +173,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let awaitingKey = true;
   let streamActiveMode = false;
   let hasReceivedStreamFrame = false;
+  let hasEverPaintedCanvas = false;
+  let lastClientState: Record<string, string> | null = null;
   let h264Supported = typeof VideoDecoder !== 'undefined';
   let isPointerDown = false;
   let lastMoveSentAt = 0;
@@ -349,6 +351,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
               canvasCtx.drawImage(frame, 0, 0, canvasEl.width, canvasEl.height);
               if (!hasReceivedStreamFrame) {
                 hasReceivedStreamFrame = true;
+                hasEverPaintedCanvas = true;
                 setVisualMode(true);
                 syncProjectedRects();
               }
@@ -405,6 +408,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             bmp.close();
             if (!hasReceivedStreamFrame) {
               hasReceivedStreamFrame = true;
+              hasEverPaintedCanvas = true;
               setVisualMode(true);
               syncProjectedRects();
             }
@@ -444,6 +448,14 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         latestNativeRects = msg.rects as Record<string, Box>;
         syncProjectedRects();
       }
+    } else if (type === 'clientState') {
+      if (msg.state && typeof msg.state === 'object') {
+        const next: Record<string, string> = {};
+        for (const [k, v] of Object.entries(msg.state as Record<string, unknown>)) {
+          if (typeof v === 'string') next[k] = v;
+        }
+        lastClientState = next;
+      }
     } else if (type === 'stats') {
       if (statusEl) {
         const idle = msg.idle === true;
@@ -460,10 +472,18 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       void requestNativeRender();
       return;
     }
+    const isHotReload = hasEverPaintedCanvas;
     closeStream();
     const myGen = streamGen;
+    if (isHotReload) {
+      // Zero-flicker hot-swap: keep the previous crisp canvas frame visible while the
+      // new runner compiles and connects; atomic paint occurs on its first 0x02 PNG frame.
+      setVisualMode(true);
+    }
     if (statusEl) {
-      statusEl.textContent = `${displayLabel} · starting live runner…`;
+      statusEl.textContent = isHotReload
+        ? `${displayLabel} · hot-reloading…`
+        : `${displayLabel} · starting live runner…`;
     }
     const rawUrl = options.buildStreamUrl({
       component: selectedComponent,
@@ -486,6 +506,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         }
         wsConnected = true;
         setErrorView(null);
+        if (lastClientState) {
+          sendStreamJson({ type: 'restoreState', state: lastClientState });
+        }
       };
 
       sock.onmessage = (ev) => {
@@ -503,7 +526,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 
       sock.onerror = () => {
         if (disposed || myGen !== streamGen) return;
-        if (!hasReceivedStreamFrame) {
+        if (!hasReceivedStreamFrame && !hasEverPaintedCanvas) {
           closeStream();
           setVisualMode(false);
           void requestNativeRender();
@@ -513,7 +536,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       sock.onclose = () => {
         if (disposed || myGen !== streamGen) return;
         wsConnected = false;
-        if (!hasReceivedStreamFrame) {
+        if (!hasReceivedStreamFrame && !hasEverPaintedCanvas) {
           setVisualMode(false);
           void requestNativeRender();
         } else if (statusEl) {
@@ -521,8 +544,10 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         }
       };
     } catch {
-      setVisualMode(false);
-      void requestNativeRender();
+      if (!hasEverPaintedCanvas) {
+        setVisualMode(false);
+        void requestNativeRender();
+      }
     }
   };
 
@@ -1167,3 +1192,55 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
 
 /** Backwards-compatible alias for `defineStreamSurfacePlugin`. */
 export const defineNativeSurfacePlugin = defineStreamSurfacePlugin;
+
+/** Server-advertised descriptor from `Session::snapshot_json().surfaceRunner`. */
+export interface SurfaceRunnerDescriptor {
+  targetId: string;
+  label: string;
+  categoryLabel?: string;
+  pluralLabel?: string;
+  supportsStream?: boolean;
+  supportsSnapshot?: boolean;
+  presets?: NativeDevicePreset[];
+}
+
+/**
+ * Create a `RenderEnginePlugin` directly from a server-advertised `surfaceRunner` descriptor
+ * so thin Studio shells (`dotwork-web`, `dotwork-desktop`) never hardcode target IDs or device presets.
+ */
+export function createStreamSurfacePluginFromDescriptor(
+  descriptor: SurfaceRunnerDescriptor,
+  sessionEndpoint: string,
+  activePcPath: string,
+): RenderEnginePlugin {
+  const encodedPc = activePcPath
+    .replace(/^\/+/, '')
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  const base = sessionEndpoint.replace(/\/$/, '');
+  const buildQs = ({ component, width, height, scale, colorScheme }: SurfaceUrlParams) => {
+    const qs = new URLSearchParams({
+      width: String(width),
+      height: String(height),
+      scale: String(scale),
+      colorScheme,
+    });
+    if (component) qs.set('component', component);
+    return qs.toString();
+  };
+  return defineStreamSurfacePlugin({
+    targetId: descriptor.targetId,
+    label: descriptor.label,
+    categoryLabel: descriptor.categoryLabel,
+    pluralLabel: descriptor.pluralLabel,
+    presets: descriptor.presets && descriptor.presets.length > 0 ? descriptor.presets : undefined,
+    resolvePreview: () => ({
+      buildPreviewUrl: (p) => `${base}/native-preview/${encodedPc}?${buildQs(p)}`,
+      buildStreamUrl:
+        descriptor.supportsStream !== false
+          ? (p) => `${base}/surface-stream/${encodedPc}?${buildQs(p)}`
+          : undefined,
+    }),
+  });
+}
