@@ -20,9 +20,10 @@ import {
   type ThreadViewActivePeer,
   type ThreadViewEntry,
 } from '@dotwork/ui';
-import type { InspectorControlValue } from '@dotwork/stage-protocol';
+import type { InspectorControlValue, VariantItem } from '@dotwork/stage-protocol';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
+import { resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import {
   attachDiagnosticsToSections,
   collectInspectorDiagnostics,
@@ -276,50 +277,209 @@ export function RightPanel(props: {
   const hasPlaybackSection =
     stateSections.length > 0 || playbackDrivers.length > 0 || playbackCues.length > 0;
 
+  const activeEntryFile = props.activePcPagePath ?? pcTree?.entry ?? pcInterface?.entry ?? null;
+  const normalizedActiveEntry = (activeEntryFile ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
+
+  // Detect whether current selection sits inside a reusable Paperclip component definition (e.g. `TheBoat`)
+  const selectedPcNode = selectedEntityId
+    ? resolvePcNodeByRuntimeId(pcTree, selectedEntityId, activeSceneIndex)
+    : null;
+  const selectedComponentNode = (() => {
+    if (!pcTree || !selectedPcNode) return null;
+    const containsVirt = (node: typeof selectedPcNode, targetVirt: string): boolean => {
+      if (node.virtId === targetVirt) return true;
+      return (node.children ?? []).some((ch) => containsVirt(ch, targetVirt));
+    };
+    return (
+      pcTree.nodes.find(
+        (n) =>
+          n.kind === 'component' &&
+          !n.isDocumentRoot &&
+          containsVirt(n, selectedPcNode.virtId),
+      ) ?? null
+    );
+  })();
+  const selectedComponentInterface = selectedComponentNode
+    ? pcInterface?.components?.find((c) => c.name === selectedComponentNode.label) ?? null
+    : null;
+
+  // When an instance (e.g. `TheBoat boat`) is selected, offer a 1-click jump to its Component definition
+  const instanceComponent = (() => {
+    if (!selectedPcNode || selectedPcNode.kind !== 'instance' || !selectedPcNode.componentRef) {
+      return null;
+    }
+    const compName = selectedPcNode.componentRef;
+    const compIface = pcInterface?.components?.find((c) => c.name === compName) ?? null;
+    const targetFile = (compIface?.file ?? selectedPcNode.sourceFile ?? '')
+      .replace(/^\/+/, '')
+      .replace(/^pc\//, '');
+    return {
+      name: compName,
+      onGoToComponent: () => {
+        if (targetFile && normalizedActiveEntry && targetFile !== normalizedActiveEntry && props.onSelectPcPage) {
+          props.onSelectPcPage(compIface?.file ?? selectedPcNode.sourceFile!, compName);
+          return;
+        }
+        const compNode = pcTree?.nodes.find(
+          (n) =>
+            n.kind === 'component' &&
+            ((selectedPcNode.componentSourceId && n.sourceId === selectedPcNode.componentSourceId) ||
+              n.label === compName),
+        );
+        send({
+          type: 'ui/entitySelected',
+          entityId: compNode?.virtId ?? selectedPcNode.componentSourceId ?? compName,
+        });
+      },
+    };
+  })();
+
+  const toVariantIdentifier = (raw?: string): string => {
+    const cleaned = (raw ?? '').trim().replace(/[^A-Za-z0-9_]+/g, ' ').trim();
+    if (!cleaned) return `variant${(selectedComponentInterface?.variants?.length ?? 0) + 1}`;
+    const parts = cleaned.split(/\s+/);
+    const camel = parts
+      .map((w, idx) => (idx === 0 ? w[0]!.toLowerCase() + w.slice(1) : w[0]!.toUpperCase() + w.slice(1)))
+      .join('');
+    return /^[A-Za-z_]/.test(camel) ? camel : `v${camel}`;
+  };
+
   const docVariants = pcInterface?.docVariants ?? [];
   const baseVariants = playtest?.variants ?? [];
-  const mergedVariants = [
-    ...baseVariants,
-    ...docVariants
-      .filter((dv) => !baseVariants.some((v) => v.id === dv.name || v.id === `docVariant:${dv.name}`))
-      .map((dv) => ({
-        id: `docVariant:${dv.name}`,
-        label: dv.name.charAt(0).toUpperCase() + dv.name.slice(1),
-        lifecycle: 'builtIn' as const,
-        kind: 'flag' as const,
-        active: activeDocVariants.includes(dv.name),
-      })),
-  ];
+  const componentVariants: VariantItem[] = selectedComponentInterface
+    ? (selectedComponentInterface.variants ?? []).flatMap((v): VariantItem[] => {
+        if (v.kind === 'exclusive' && v.states && v.states.length > 0) {
+          return v.states.map((st): VariantItem => ({
+            id: `compVariant:${st}`,
+            label: st,
+            group: v.group ?? v.name,
+            lifecycle: selectedComponentInterface.readOnly ? 'builtIn' : 'saved',
+            active: activeDocVariants.includes(st),
+          }));
+        }
+        return [
+          {
+            id: `compVariant:${v.name}`,
+            label: v.name,
+            lifecycle: selectedComponentInterface.readOnly ? 'builtIn' : 'saved',
+            kind: 'flag',
+            active: activeDocVariants.includes(v.name),
+            triggers: v.triggers,
+          },
+        ];
+      })
+    : [];
+
+  const mergedVariants = selectedComponentInterface
+    ? [
+        ...componentVariants,
+        ...docVariants
+          .filter((dv) => !componentVariants.some((cv) => cv.label === dv.name))
+          .map((dv) => ({
+            id: `docVariant:${dv.name}`,
+            label: dv.name.charAt(0).toUpperCase() + dv.name.slice(1),
+            lifecycle: 'builtIn' as const,
+            kind: 'flag' as const,
+            active: activeDocVariants.includes(dv.name),
+          })),
+      ]
+    : [
+        ...baseVariants,
+        ...docVariants
+          .filter((dv) => !baseVariants.some((v) => v.id === dv.name || v.id === `docVariant:${dv.name}`))
+          .map((dv) => ({
+            id: `docVariant:${dv.name}`,
+            label: dv.name.charAt(0).toUpperCase() + dv.name.slice(1),
+            lifecycle: 'builtIn' as const,
+            kind: 'flag' as const,
+            active: activeDocVariants.includes(dv.name),
+          })),
+      ];
+
+  const extractDocOrCompVariantName = (variantId: string): string | null => {
+    if (variantId.startsWith('compVariant:')) return variantId.slice('compVariant:'.length);
+    if (variantId.startsWith('docVariant:')) return variantId.slice('docVariant:'.length);
+    return null;
+  };
 
   const statesSection = (
     <StatesSection
-      isEntityScope={isEntityScope}
-      entityStates={entityStates}
+      isEntityScope={isEntityScope && !selectedComponentInterface}
+      scopeLabel={selectedComponentInterface?.name ?? null}
+      instanceComponent={selectedComponentInterface ? null : instanceComponent}
+      entityStates={selectedComponentInterface ? null : entityStates}
       variants={mergedVariants}
-      variantCombos={playtest?.variantCombos ?? []}
-      supportsExplore={Boolean(playtest && (playtest.supportsRoll || playtest.supportsSweep))}
-      supportsSave={Boolean(playtest?.supportsSaveVariant)}
-      supportsMultiSurface={Boolean(playtest?.supportsMultiSurface)}
+      variantCombos={selectedComponentInterface ? [] : (playtest?.variantCombos ?? [])}
+      supportsExplore={
+        selectedComponentInterface
+          ? false
+          : Boolean(playtest && (playtest.supportsRoll || playtest.supportsSweep))
+      }
+      supportsSave={
+        selectedComponentInterface
+          ? Boolean(props.onPcLayerMutate) && !selectedComponentInterface.readOnly
+          : Boolean(playtest?.supportsSaveVariant)
+      }
+      supportsMultiSurface={
+        selectedComponentInterface ? false : Boolean(playtest?.supportsMultiSurface)
+      }
       activePopover={designPopover}
       onTogglePopover={(popover) => send({ type: 'ui/designPopoverToggled', popover })}
       onSelectVariant={(variantIndex) => send({ type: 'ui/sceneTapped', sceneIndex: variantIndex })}
       onToggleVariant={(variantId, active, group) => {
-        if (variantId.startsWith('docVariant:')) {
-          send({ type: 'ui/docVariantToggled', name: variantId.slice('docVariant:'.length) });
+        const pcVar = extractDocOrCompVariantName(variantId);
+        if (pcVar) {
+          send({ type: 'ui/docVariantToggled', name: pcVar });
           return;
         }
         send({ type: 'ui/variantToggled', variantId, active, group });
       }}
-      onSelectVariantCombo={(variantIds) =>
-        send({ type: 'ui/variantComboSelected', variantIds })
-      }
+      onSelectVariantCombo={(variantIds) => {
+        const pcNames = variantIds
+          .map(extractDocOrCompVariantName)
+          .filter((x): x is string => Boolean(x));
+        if (pcNames.length > 0 || selectedComponentInterface) {
+          send({ type: 'ui/variantsReset' });
+          for (const name of pcNames) {
+            send({ type: 'ui/docVariantToggled', name });
+          }
+          return;
+        }
+        send({ type: 'ui/variantComboSelected', variantIds });
+      }}
       onRemoveVariantCombo={(comboId) =>
         send({ type: 'ui/variantComboRemoved', comboId })
       }
       onResetVariants={() => send({ type: 'ui/variantsReset' })}
-      onSaveCurrentVariant={(label) => send({ type: 'ui/variantSaved', label })}
+      onSaveCurrentVariant={(label) => {
+        if (selectedComponentInterface && props.onPcLayerMutate) {
+          const name = toVariantIdentifier(label);
+          props.onPcLayerMutate(
+            { op: 'addVariant', component: selectedComponentInterface.name, name },
+            `Add variant ${name}`,
+          );
+          if (!activeDocVariants.includes(name)) {
+            send({ type: 'ui/docVariantToggled', name });
+          }
+          return;
+        }
+        send({ type: 'ui/variantSaved', label });
+      }}
       onRenameVariant={(variantId, label) => send({ type: 'ui/variantRenamed', variantId, label })}
-      onRemoveVariant={(variantId) => send({ type: 'ui/variantRemoved', variantId })}
+      onRemoveVariant={(variantId) => {
+        if (selectedComponentInterface && variantId.startsWith('compVariant:') && props.onPcLayerMutate) {
+          const name = variantId.slice('compVariant:'.length);
+          props.onPcLayerMutate(
+            { op: 'removeVariant', component: selectedComponentInterface.name, name },
+            `Remove variant ${name}`,
+          );
+          if (activeDocVariants.includes(name)) {
+            send({ type: 'ui/docVariantToggled', name });
+          }
+          return;
+        }
+        send({ type: 'ui/variantRemoved', variantId });
+      }}
       onOpenVariantAsCanvas={(variantId) => send({ type: 'ui/variantOpenedAsCanvas', variantId })}
     />
   );
@@ -398,7 +558,6 @@ export function RightPanel(props: {
         }
       : null;
 
-  const activeEntryFile = props.activePcPagePath ?? pcTree?.entry ?? pcInterface?.entry ?? null;
   const canonicalColorTarget = resolveCanonicalColorTokenTarget(
     pcInterface,
     pcPages,
@@ -408,8 +567,11 @@ export function RightPanel(props: {
   const activeStyleVariantCombo = (playtest?.variants ?? [])
     .filter((v) => v.active && v.kind === 'flag')
     .map((v) => v.id);
-  const variantComboForEdit =
-    activeStyleVariantCombo.length > 0 ? activeStyleVariantCombo : activeDocVariants;
+  const variantComboForEdit = selectedComponentInterface
+    ? activeDocVariants
+    : activeStyleVariantCombo.length > 0
+      ? activeStyleVariantCombo
+      : activeDocVariants;
 
   const activePcNode = pcInspectedNode;
   const activePcSourceId = pcInspectedNode?.sourceId ?? null;

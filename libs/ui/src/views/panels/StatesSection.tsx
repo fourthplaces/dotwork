@@ -36,6 +36,10 @@ export type EntityStatesScope = {
 export type StatesSectionProps = {
   /** True when the Design panel is scoped to a selected or focused entity (never leak Canvas scenes). */
   isEntityScope?: boolean;
+  /** Optional component scope label shown in the Variant bar header (e.g. `TheBoat`). */
+  scopeLabel?: string | null;
+  /** When a component instance is selected, offers a 1-click jump to its Component definition. */
+  instanceComponent?: { name: string; onGoToComponent: () => void } | null;
   /** When an entity with multi-form states (e.g. Perched / Gliding / Lifting) is selected, show its Form switcher. */
   entityStates?: EntityStatesScope | null;
   /** Canvas-level permanent States & Variants (built-in scenes live in Left Sidebar; style variants & groups live here). */
@@ -159,7 +163,32 @@ export function StatesSection(props: StatesSectionProps) {
   // 1. Entity-scoped Form switcher (segmented pills for <=3 options, sleek dropdown for 4+)
   if (props.isEntityScope || (props.entityStates && props.entityStates.options.length > 0)) {
     const hasForms = Boolean(props.entityStates && props.entityStates.options.length > 0);
-    if (!hasForms || !props.entityStates) return null;
+    if (!hasForms || !props.entityStates) {
+      if (!props.instanceComponent) return null;
+      return (
+        <section className="dw-insp-section dw-states-section" data-testid="states-section">
+          <div className="dw-insp-section-head">
+            <span className="dw-insp-section-title">Component</span>
+            <button
+              type="button"
+              className="dw-states-scope-tag"
+              data-testid="instance-go-to-component-btn"
+              title={`Open ${props.instanceComponent.name} component to edit or add variants`}
+              style={{
+                cursor: 'pointer',
+                background: 'transparent',
+                border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
+                borderRadius: 5,
+                padding: '2px 7px',
+              }}
+              onClick={props.instanceComponent.onGoToComponent}
+            >
+              {props.instanceComponent.name} ↗
+            </button>
+          </div>
+        </section>
+      );
+    }
 
     const { title, options, activeValue, scopeLabel, onSelect } = props.entityStates;
     const current = options.find((o) => o.value === activeValue) ?? options[0];
@@ -168,7 +197,26 @@ export function StatesSection(props: StatesSectionProps) {
       <section className="dw-insp-section dw-states-section" data-testid="states-section">
         <div className="dw-insp-section-head">
           <span className="dw-insp-section-title">{title || 'State'}</span>
-          <span className="dw-states-scope-tag">{scopeLabel}</span>
+          {props.instanceComponent ? (
+            <button
+              type="button"
+              className="dw-states-scope-tag"
+              data-testid="instance-go-to-component-btn"
+              title={`Open ${props.instanceComponent.name} component to edit or add variants`}
+              style={{
+                cursor: 'pointer',
+                background: 'transparent',
+                border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
+                borderRadius: 5,
+                padding: '2px 7px',
+              }}
+              onClick={props.instanceComponent.onGoToComponent}
+            >
+              {props.instanceComponent.name} ↗
+            </button>
+          ) : (
+            <span className="dw-states-scope-tag">{scopeLabel}</span>
+          )}
         </div>
 
         {options.length <= 3 ? (
@@ -360,7 +408,7 @@ export function StatesSection(props: StatesSectionProps) {
           }
         },
       }}
-      label="Variant"
+      label={props.scopeLabel ? `Variant · ${props.scopeLabel}` : 'Variant'}
       dropdown={
         <>
           {ui.menuOpen ? (

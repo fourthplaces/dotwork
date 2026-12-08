@@ -694,6 +694,10 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
         : { ...event.artifacts };
       return;
     }
+    case 'ui/variantsReset': {
+      st.activeDocVariants = [];
+      return;
+    }
     case 'ui/docVariantToggled': {
       const name = event.name.trim();
       if (!name) return;

@@ -101,11 +101,13 @@ export const stageSessionSyncEngine: EngineCreator<
           ? state.selection.selectedRef.mountPath[0]!
           : rawSelectedId
       : null;
-    const existsInTree =
-      !inspectVirtId ||
-      !state.session.pcTree ||
-      Boolean(resolvePcNodeByRuntimeId(state.session.pcTree, inspectVirtId));
-    if (!entry || !inspectVirtId || !existsInTree) {
+    const resolvedNode =
+      inspectVirtId && state.session.pcTree
+        ? resolvePcNodeByRuntimeId(state.session.pcTree, inspectVirtId, state.stage.sceneIndex)
+        : null;
+    const existsInTree = !inspectVirtId || !state.session.pcTree || Boolean(resolvedNode);
+    const canonicalVirtId = resolvedNode?.virtId ?? inspectVirtId;
+    if (!entry || !canonicalVirtId || !existsInTree) {
       if (lastEvalKey !== '') {
         lastEvalKey = '';
         dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: null });
@@ -119,14 +121,14 @@ export const stageSessionSyncEngine: EngineCreator<
       ]),
     );
     const treeRev = state.session.pcTree?.revision ?? 0;
-    const evalKey = `${entry}::${inspectVirtId}::${activeVariants.join(',')}::rev=${treeRev}`;
+    const evalKey = `${entry}::${canonicalVirtId}::${activeVariants.join(',')}::rev=${treeRev}`;
     if (evalKey === lastEvalKey) return;
     lastEvalKey = evalKey;
 
     void client
       .inspectPcNode({
         entry,
-        virtId: inspectVirtId,
+        virtId: canonicalVirtId,
         activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
       })
       .then((inspected) => {

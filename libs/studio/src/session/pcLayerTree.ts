@@ -499,12 +499,14 @@ function projectNodes(
 }
 
 /**
- * Resolve a canvas/selection id (`virtId`, top-level `frame:N`, or non-slot `sourceId`)
- * to its corresponding `PcLayerNode`. Never walks by fragile child-index paths (`frame:0/1.2`).
+ * Resolve a canvas/selection id (`virtId`, top-level `frame:N`, non-slot `sourceId`,
+ * or runtime entity/instance name like `"boat"`) to its corresponding `PcLayerNode`.
+ * Never walks by fragile child-index paths (`frame:0/1.2`).
  */
 export function resolvePcNodeByRuntimeId(
   tree: PcLayerTree | null | undefined,
   runtimeId: string | null | undefined,
+  activeSceneIndex?: number | null,
 ): PcLayerNode | null {
   if (!tree || !runtimeId) return null;
 
@@ -541,7 +543,63 @@ export function resolvePcNodeByRuntimeId(
     }
     return null;
   };
-  return findBySource(tree.nodes);
+  const exactSource = findBySource(tree.nodes);
+  if (exactSource) return exactSource;
+
+  // 4. Runtime entity-id fallback (e.g. Brushwork/scene-graph hosts report entity ids like `"boat"`
+  //    or `"her"` which match the named instance/element inside the active `Scene` or top-level components).
+  const needle = runtimeId.toLowerCase();
+  const findNamedInNodes = (nodes: PcLayerNode[], preferInstance: boolean): PcLayerNode | null => {
+    let fallbackEl: PcLayerNode | null = null;
+    for (const n of nodes) {
+      if (!n.isFallbackPreview && n.kind !== 'insert') {
+        if (n.label.toLowerCase() === needle) {
+          if (!preferInstance || n.kind === 'instance') return n;
+          if (!fallbackEl && n.kind === 'element') fallbackEl = n;
+        }
+      }
+      if (n.children?.length) {
+        const hit = findNamedInNodes(n.children, preferInstance);
+        if (hit) return hit;
+      }
+    }
+    return fallbackEl;
+  };
+
+  // 4a. Collect `scene` containers (may sit directly at root or inside a `Book`/`Skin` document root)
+  const scenes: PcLayerNode[] = [];
+  const collectScenes = (nodes: PcLayerNode[]) => {
+    for (const n of nodes) {
+      if (n.kind === 'scene') {
+        scenes.push(n);
+      } else if (n.kind === 'component' && n.isDocumentRoot && n.children?.length) {
+        collectScenes(n.children);
+      }
+    }
+  };
+  collectScenes(tree.nodes);
+
+  if (scenes.length > 0) {
+    if (typeof activeSceneIndex === 'number') {
+      const activeScene = scenes.find((s) => s.sceneIndex === activeSceneIndex) ?? scenes[activeSceneIndex];
+      if (activeScene?.children?.length) {
+        const hit = findNamedInNodes(activeScene.children, true);
+        if (hit) return hit;
+      }
+    }
+    for (const sc of scenes) {
+      if (sc.children?.length) {
+        const hit = findNamedInNodes(sc.children, true);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  // 4b. Top-level component name match (or single non-scene tree fallback)
+  for (const n of tree.nodes) {
+    if (n.kind === 'component' && n.label.toLowerCase() === needle) return n;
+  }
+  return null;
 }
 
 /**
@@ -550,9 +608,10 @@ export function resolvePcNodeByRuntimeId(
 export function findRuntimeIdForPcNode(
   tree: PcLayerTree | null | undefined,
   targetId: string | null | undefined,
+  activeSceneIndex?: number | null,
 ): string | null {
   if (!tree || !targetId) return null;
-  const resolved = resolvePcNodeByRuntimeId(tree, targetId);
+  const resolved = resolvePcNodeByRuntimeId(tree, targetId, activeSceneIndex);
   return resolved?.virtId ?? targetId;
 }
 
@@ -563,8 +622,8 @@ export function flattenPcLayerTree(
   tree: PcLayerTree,
   options: FlattenPcTreeOptions,
 ): LayerNode[] {
-  const resolvedSel = resolvePcNodeByRuntimeId(tree, options.selectedEntityId);
-  const resolvedFocus = resolvePcNodeByRuntimeId(tree, options.focusedEntityId);
+  const resolvedSel = resolvePcNodeByRuntimeId(tree, options.selectedEntityId, options.activeSceneIndex);
+  const resolvedFocus = resolvePcNodeByRuntimeId(tree, options.focusedEntityId, options.activeSceneIndex);
   const effectiveOpts: FlattenPcTreeOptions = {
     ...options,
     selectedEntityId: resolvedSel?.virtId ?? options.selectedEntityId,
@@ -604,8 +663,8 @@ export function splitPcLayerTree(
   pcInterface: PcGraphInterface | null,
   rawOptions: FlattenPcTreeOptions,
 ): SplitPcLayerTreeResult {
-  const resolvedSel = resolvePcNodeByRuntimeId(tree, rawOptions.selectedEntityId);
-  const resolvedFocus = resolvePcNodeByRuntimeId(tree, rawOptions.focusedEntityId);
+  const resolvedSel = resolvePcNodeByRuntimeId(tree, rawOptions.selectedEntityId, rawOptions.activeSceneIndex);
+  const resolvedFocus = resolvePcNodeByRuntimeId(tree, rawOptions.focusedEntityId, rawOptions.activeSceneIndex);
   const options: FlattenPcTreeOptions = {
     ...rawOptions,
     selectedEntityId: resolvedSel?.virtId ?? rawOptions.selectedEntityId,
