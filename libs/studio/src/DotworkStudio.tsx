@@ -24,11 +24,7 @@ import {
   ShortcutsModal,
 } from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
-import {
-  applyVolatileFrameToPresence,
-  projectChannelSessionToPresence,
-  WorkspaceChannelClient,
-} from './session/channelClient.ts';
+import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import {
   createLiveCssOverlayController,
   type LiveCssOverlayController,
@@ -100,6 +96,7 @@ import { logEngine, type LogEngineDeps } from './domains/log/engine.ts';
 import { roomEngine, type RoomEngineDeps } from './domains/notes/roomEngine.ts';
 import { pipelineEngine, type PipelineEngineDeps } from './domains/pipeline/engine.ts';
 import { sessionEngine, type SessionEngineDeps } from './domains/session/engine.ts';
+import { channelEngine, type ChannelEngineDeps } from './domains/session/channelEngine.ts';
 import { App } from './containers/App.tsx';
 import { SessionOverlays } from './containers/SessionOverlays.tsx';
 import { DotworkSessionClient } from './session/client.ts';
@@ -201,6 +198,7 @@ type EmbeddedEngineDeps = CatalogEngineDeps &
   RoomEngineDeps &
   PipelineEngineDeps &
   SessionEngineDeps &
+  ChannelEngineDeps &
   HostBridgeEngineDeps;
 
 export interface DotworkStudioHandle {
@@ -585,6 +583,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [],
     );
     const syncSnapshotRef = useRef<((snap: StudioSessionSnapshot) => void) | null>(null);
+    const channelClientRef = useRef<WorkspaceChannelClient | null>(null);
+    const machineDispatchRef = useRef<((ev: DotworkEvent) => void) | null>(null);
     const projectRef = useRef(project);
     projectRef.current = project;
 
@@ -625,11 +625,35 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           logEngine,
           roomEngine,
           sessionEngine,
+          channelEngine,
           hostBridgeEngine,
         ],
         initialState: seedState,
         deps: {
           sessionClient,
+          onChannelClientChanged: (client) => {
+            channelClientRef.current = client;
+          },
+          onPresenceChange: (peers) => {
+            onPresenceChangeRef.current?.(peers);
+          },
+          onRoomEntryUpdated: (message) => {
+            const pid = projectRef.current?.id ?? '';
+            if (pid) {
+              machineDispatchRef.current?.({
+                type: 'notes/roomEntryUpdated',
+                projectId: pid,
+                message,
+              });
+            }
+          },
+          onSnapshotRefreshRequested: () => {
+            if (!sessionClient) return;
+            void sessionClient
+              .getSnapshot()
+              .then((snap) => syncSnapshotRef.current?.(snap))
+              .catch(() => {});
+          },
           getProjectId: () => projectRef.current.id,
           getSessionId: () => sessionIdRef.current,
           getFallbackPcPath: () => projectRef.current.pcPath ?? null,
@@ -1098,9 +1122,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!channelClientRef.current) return;
             await channelClientRef.current.doodleEraseStroke(strokeId);
           },
-          onDoodleClear: async () => {
+          onDoodleClear: async (document) => {
             if (!channelClientRef.current) return;
-            await channelClientRef.current.doodleClear();
+            await channelClientRef.current.doodleClear(document);
           },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
@@ -1115,12 +1139,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           sessionTurn: async (prompt, frames) => {
             if (!sessionClient) throw new Error('No session LLM backend connected.');
             machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
-            // Push latest sketched gesturePath right before the turn starts so the agent sees it.
-            const curState = machineRef.current?.getState() ?? initialState;
-            if (curState.session.gesturePath.length >= 2) {
-              const focus = buildStudioFocus(curState, recentEditsRef.current);
-              await sessionClient.syncContext(focus, null).catch(() => {});
-            }
             const res = await sessionClient.designerTurn(prompt, frames);
             machineRef.current?.dispatch({ type: 'session/agentStepsCleared' });
             syncSnapshotRef.current?.(res.snapshot);
@@ -1230,163 +1248,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
     }, [project.pcPath, initialRightTab, hideChat, layout, activeTrigger, machine]);
 
-    const channelClientRef = useRef<WorkspaceChannelClient | null>(null);
+    machineDispatchRef.current = machine.dispatch;
 
-    // Canonical single-socket Two-Lane `WorkspaceChannel` (`/api/dotwork/workspaces/{id}/channel`):
-    // carries durable doc/HMR/room/staging/capture traffic AND 60Hz isolated volatile presence
-    // over ONE connection, eliminating legacy dual-socket split brain.
+    // Attach studio live-socket capture, HMR, and staging sync onto the channel owned by `channelEngine`.
     useEffect(() => {
       if (!sessionClient) return;
-      const channelUrl = sessionClient.workspaceChannelUrl();
-      const workspaceId = sessionClient.workspaceId();
-      let channel: WorkspaceChannelClient | null = null;
-      let unbindChannel: (() => void) | null = null;
-
-      if (channelUrl && workspaceId) {
-        const channelPeerMap = new Map<string, import('./session/types.ts').ParticipantPresence>();
-        const syncChannelPeersIntoMachine = () => {
-          const selfId = channel?.currentSessionId;
-          const peers = Array.from(channelPeerMap.values()).filter((p) => p.id !== selfId);
-          machine.dispatch({ type: 'session/collaboratorsUpdated', collaborators: peers });
-          onPresenceChangeRef.current?.(peers);
-        };
-        const replaceChannelRoster = (roster: Array<Record<string, unknown>>) => {
-          channelPeerMap.clear();
-          for (const entry of roster) {
-            const projected = projectChannelSessionToPresence(entry);
-            if (projected) channelPeerMap.set(projected.id, projected);
-          }
-          syncChannelPeersIntoMachine();
-        };
-
-        channel = new WorkspaceChannelClient({
-          url: channelUrl,
-          workspaceId,
-          name: 'Designer',
-          topics: ['docs', 'threads', 'presence', 'staging'],
-          onWelcome: (welcome) => {
-            if (Array.isArray(welcome.roster)) {
-              replaceChannelRoster(welcome.roster);
-            }
-            if (Array.isArray(welcome.doodleStrokes)) {
-              machine.dispatch({
-                type: 'session/doodleStrokesReplaced',
-                strokes: welcome.doodleStrokes,
-              });
-            }
-          },
-          onResyncRequired: () => {
-            void sessionClient
-              .getSnapshot()
-              .then((snap) => syncSnapshotIntoMachine(snap))
-              .catch(() => {});
-          },
-          onDurableEvent: (ev) => {
-            if (
-              ev.eventType === 'participant_joined' ||
-              ev.eventType === 'participant_resumed' ||
-              ev.eventType === 'participant_suspended' ||
-              ev.eventType === 'participant_left'
-            ) {
-              if (Array.isArray(ev.payload.roster)) {
-                replaceChannelRoster(ev.payload.roster as Array<Record<string, unknown>>);
-              }
-              return;
-            }
-            if (ev.eventType === 'doodle_stroke_upserted') {
-              const stroke = ev.payload.stroke;
-              if (stroke && typeof stroke === 'object') {
-                machine.dispatch({
-                  type: 'session/doodleStrokeUpserted',
-                  stroke: stroke as import('./session/types.ts').DoodleStroke,
-                });
-              }
-              return;
-            }
-            if (ev.eventType === 'doodle_stroke_erased') {
-              const strokeId = typeof ev.payload.strokeId === 'string' ? ev.payload.strokeId : '';
-              if (strokeId) {
-                machine.dispatch({ type: 'session/doodleStrokeErased', strokeId });
-              }
-              return;
-            }
-            if (ev.eventType === 'doodle_cleared') {
-              const docPath = typeof ev.payload.document === 'string' ? ev.payload.document : null;
-              machine.dispatch({ type: 'session/doodleCleared', docPath });
-              return;
-            }
-            if (ev.eventType === 'synthesis_progress') {
-              const p = ev.payload;
-              if (p && typeof p.label === 'string') {
-                machine.dispatch({
-                  type: 'session/synthesisProgressReceived',
-                  progress: {
-                    runId: typeof p.runId === 'string' ? p.runId : 'run',
-                    targetId: typeof p.targetId === 'string' ? p.targetId : 'engine',
-                    styleId: typeof p.styleId === 'string' ? p.styleId : '',
-                    styleLabel: typeof p.styleLabel === 'string' ? p.styleLabel : '',
-                    stepIndex: typeof p.stepIndex === 'number' ? p.stepIndex : 0,
-                    totalSteps: typeof p.totalSteps === 'number' ? p.totalSteps : 1,
-                    steps: Array.isArray(p.steps) ? (p.steps as string[]) : [],
-                    label: p.label,
-                    detail: typeof p.detail === 'string' ? p.detail : null,
-                    fraction: typeof p.fraction === 'number' ? p.fraction : 0,
-                  },
-                });
-              }
-              return;
-            }
-            if (ev.eventType === 'room_read_updated') {
-              const threadId = typeof ev.payload.threadId === 'string' ? ev.payload.threadId : 'main';
-              const cursors =
-                ev.payload.readCursors && typeof ev.payload.readCursors === 'object'
-                  ? (ev.payload.readCursors as Record<string, string>)
-                  : null;
-              if (cursors) {
-                machine.dispatch({ type: 'session/readCursorsUpdated', threadId, cursors });
-              }
-              return;
-            }
-            if (ev.eventType === 'reconcile_committed' || ev.eventType === 'style_synthesized') {
-              machine.dispatch({ type: 'session/workspaceCommitted' });
-            }
-            if (ev.eventType === 'room_entry_updated') {
-              const rawMsg = ev.payload.message;
-              const pid = projectRef.current?.id ?? '';
-              if (rawMsg && typeof rawMsg === 'object' && pid) {
-                machine.dispatch({
-                  type: 'notes/roomEntryUpdated',
-                  projectId: pid,
-                  message: rawMsg as import('./session/types.ts').RoomMessage,
-                });
-              }
-              return;
-            }
-            if (ev.eventType === 'reconcile_committed' || ev.eventType === 'undo' || ev.eventType === 'redo') {
-              void sessionClient
-                .getSnapshot()
-                .then((snap) => syncSnapshotIntoMachine(snap))
-                .catch(() => {});
-            }
-          },
-          onVolatileEvent: (ev) => {
-            if (ev.eventType !== 'presence_volatile') return;
-            const frame =
-              ev.payload.frame && typeof ev.payload.frame === 'object'
-                ? (ev.payload.frame as Record<string, unknown>)
-                : null;
-            const sid = typeof frame?.sessionId === 'string' ? frame.sessionId : '';
-            if (!frame || !sid || sid === channel?.currentSessionId) return;
-            const prev = channelPeerMap.get(sid);
-            if (!prev) return;
-            channelPeerMap.set(sid, applyVolatileFrameToPresence(prev, frame));
-            syncChannelPeersIntoMachine();
-          },
-        });
-        channelClientRef.current = channel;
-        unbindChannel = sessionClient.bindChannel(channel);
-      }
-
       const wsCleanup = attachStudioSessionWs({
         sessionClient,
         getState: () => machine.getState(),
@@ -1431,17 +1297,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         },
       });
 
-      channel?.connect();
-
       return () => {
         wsCleanup();
-        unbindChannel?.();
-        if (channel) {
-          channel.dispose();
-          if (channelClientRef.current === channel) {
-            channelClientRef.current = null;
-          }
-        }
       };
     }, [machine, sessionClient, engineRegistry, signalBus, syncSnapshotIntoMachine, notifySessionMutated]);
 

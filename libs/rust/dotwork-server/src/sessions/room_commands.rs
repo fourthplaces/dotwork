@@ -191,6 +191,7 @@ impl SessionStore {
 
     /// Append an immutable Room message to any thread (idempotent by `message_id`).
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub fn post_room_message(
         &self,
         session_id: &str,
@@ -201,6 +202,32 @@ impl SessionStore {
         tx_id: Option<String>,
         pc_files_touched: Vec<String>,
         quick_replies: Vec<crate::dotproj::QuickReplyOption>,
+    ) -> Result<RoomMessage, String> {
+        self.post_room_message_with_blocks(
+            session_id,
+            thread_id,
+            actor,
+            text,
+            message_id,
+            tx_id,
+            pc_files_touched,
+            quick_replies,
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_room_message_with_blocks(
+        &self,
+        session_id: &str,
+        thread_id: &str,
+        actor: Actor,
+        text: String,
+        message_id: Option<String>,
+        tx_id: Option<String>,
+        pc_files_touched: Vec<String>,
+        quick_replies: Vec<crate::dotproj::QuickReplyOption>,
+        blocks: Vec<crate::room::MessageBlock>,
     ) -> Result<RoomMessage, String> {
         let tid = if thread_id.trim().is_empty() {
             MAIN_THREAD_ID
@@ -238,7 +265,7 @@ impl SessionStore {
                     reply_to: None,
                     to: Vec::new(),
                     attachments: Vec::new(),
-                    blocks: Vec::new(),
+                    blocks,
                     reactions: BTreeMap::new(),
                 },
                 now,

@@ -30,7 +30,6 @@ import {
   type PreviewCanvasOption,
   type StageFrameHeader,
 } from '@dotwork/ui';
-import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
 import { extractColorTokenSwatches } from '../session/pcExpr.ts';
 import {
   bareComponentName,
@@ -40,7 +39,7 @@ import {
 } from '../session/pcLayerTree.ts';
 import { isDomSurfaceProject, peerAccentColor } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
-import type { PcMutationOp } from '../session/types.ts';
+import { filterDoodleStrokesForDoc, type PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend, useStageTelemetry } from '../app/hooks.ts';
 import {
   selectActiveBranch,
@@ -85,8 +84,6 @@ export function Stage(props: {
   const entityRows = useDotwork(selectEntityRows);
   const baseBook = useDotwork((s) => s.stage.baseBook);
   const pipelineState = useDotwork((s) => s.pipeline);
-  const sketchingPath = useDotwork((s) => s.session.sketchingPath);
-  const gesturePath = useDotwork((s) => s.session.gesturePath);
   const filmstripFrames = useDotwork((s) => s.session.filmstripFrames);
   const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
   const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
@@ -186,9 +183,6 @@ export function Stage(props: {
   const designerTurn = useDotwork((s) => s.designer.turn);
 
   const transformStartBoxRef = useRef<Box | null>(null);
-  const [liveStroke, setLiveStroke] = useState<Array<[number, number]> | null>(null);
-  const strokeRef = useRef<Array<[number, number]>>([]);
-  const drawingRef = useRef(false);
   const [inlineTextEdit, setInlineTextEdit] = useState<{ id: string; text: string; box: Box } | null>(
     null,
   );
@@ -212,13 +206,6 @@ export function Stage(props: {
   const resolvedCanvasToolId = activeCanvasTools?.some((t) => t.id === selectedCanvasToolId)
     ? selectedCanvasToolId
     : activeCanvasTools?.[0]?.id;
-
-  const displayedGesturePath = liveStroke ?? gesturePath;
-  const gestureSvgD = gesturePathToSvgD(
-    displayedGesturePath,
-    Math.max(1, stageSize.width),
-    Math.max(1, stageSize.height),
-  );
 
   const isSurfaceEngine = isDomSurfaceProject(project);
   const activePlugin = activeScopeTargetId
@@ -1088,11 +1075,7 @@ export function Stage(props: {
             resolveBlobUrl={props.resolveBlobUrl}
             doodleMode={doodleMode}
             doodleColor={doodleColor}
-            doodleStrokes={doodleStrokes.filter((st) => {
-              const activeDoc = (localActivePcPath ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
-              const stDoc = (st.document ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
-              return !activeDoc || !stDoc || stDoc === activeDoc;
-            })}
+            doodleStrokes={filterDoodleStrokesForDoc(doodleStrokes, localActivePcPath)}
             liveDoodleStrokes={liveDoodleStrokes}
             onDoodleLiveStroke={(stroke) =>
               send({
@@ -1258,91 +1241,6 @@ export function Stage(props: {
             }}
           />
 
-          {sketchingPath || displayedGesturePath.length >= 2 ? (
-            <div
-              className={`dw-gesture-overlay${sketchingPath ? ' dw-gesture-overlay--active' : ''}`}
-              data-testid="stage-gesture-overlay"
-              onPointerDown={(e) => {
-                if (!sketchingPath) return;
-                e.stopPropagation();
-                e.currentTarget.setPointerCapture(e.pointerId);
-                const rect = e.currentTarget.getBoundingClientRect();
-                const pt: [number, number] = [
-                  (e.clientX - rect.left) / Math.max(1, rect.width),
-                  (e.clientY - rect.top) / Math.max(1, rect.height),
-                ];
-                drawingRef.current = true;
-                strokeRef.current = [pt];
-                setLiveStroke([pt]);
-              }}
-              onPointerMove={(e) => {
-                if (!drawingRef.current) return;
-                const rect = e.currentTarget.getBoundingClientRect();
-                const pt: [number, number] = [
-                  (e.clientX - rect.left) / Math.max(1, rect.width),
-                  (e.clientY - rect.top) / Math.max(1, rect.height),
-                ];
-                strokeRef.current = [...strokeRef.current, pt];
-                setLiveStroke(strokeRef.current);
-              }}
-              onPointerUp={() => {
-                if (!drawingRef.current) return;
-                drawingRef.current = false;
-                const simplified = simplifyGesturePath(strokeRef.current, 24);
-                setLiveStroke(null);
-                strokeRef.current = [];
-                send({ type: 'ui/gesturePathSet', points: simplified });
-              }}
-            >
-              {sketchingPath ? (
-                <div className="dw-gesture-hint">
-                  Drag across canvas to sketch a motion path for Chat AI
-                </div>
-              ) : null}
-              {gestureSvgD ? (
-                <svg
-                  width={Math.max(1, stageSize.width)}
-                  height={Math.max(1, stageSize.height)}
-                  style={{ width: '100%', height: '100%', display: 'block' }}
-                  aria-hidden="true"
-                >
-                  <path
-                    d={gestureSvgD}
-                    fill="none"
-                    stroke="rgba(232, 196, 122, 0.9)"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeDasharray="6 5"
-                  />
-                  {displayedGesturePath.length > 0 ? (
-                    <circle
-                      cx={displayedGesturePath[0]![0] * Math.max(1, stageSize.width)}
-                      cy={displayedGesturePath[0]![1] * Math.max(1, stageSize.height)}
-                      r="5"
-                      fill="#e8c47a"
-                    />
-                  ) : null}
-                  {displayedGesturePath.length > 1 ? (
-                    <circle
-                      cx={
-                        displayedGesturePath[displayedGesturePath.length - 1]![0] *
-                        Math.max(1, stageSize.width)
-                      }
-                      cy={
-                        displayedGesturePath[displayedGesturePath.length - 1]![1] *
-                        Math.max(1, stageSize.height)
-                      }
-                      r="6"
-                      fill="none"
-                      stroke="#f6e0a8"
-                      strokeWidth="2"
-                    />
-                  ) : null}
-                </svg>
-              ) : null}
-            </div>
-          ) : null}
-
           <StageChrome
             renderOnly="loader"
             playing={playing}
@@ -1350,8 +1248,8 @@ export function Stage(props: {
             doodleActive={doodleMode === 'stroke'}
             doodleColor={doodleColor}
             onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
-            sketchingPath={doodleMode === 'arrow' || sketchingPath}
-            hasGesturePath={displayedGesturePath.length >= 2}
+            sketchingPath={doodleMode === 'arrow'}
+            hasGesturePath={false}
             filmstripFrames={filmstripFrames}
             filmstripLoading={filmstripLoading}
             zoom={transform.z}
@@ -1425,14 +1323,17 @@ export function StageBottomBar(props: {
   const sessionCanRedo = useDotwork((s) => s.stage.sessionCanRedo);
   const transform = useDotwork((s) => s.canvas.transform);
   const placingComment = useDotwork((s) => s.canvas.placingComment);
-  const sketchingPath = useDotwork((s) => s.session.sketchingPath);
-  const gesturePath = useDotwork((s) => s.session.gesturePath);
   const filmstripFrames = useDotwork((s) => s.session.filmstripFrames);
   const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
+  const activePcPath = useDotwork((s) => s.session.activePcPath);
   const doodleMode = useDotwork((s) => s.session.doodleMode);
   const doodleColor = useDotwork((s) => s.session.doodleColor);
-  const doodleStrokeCount = useDotwork((s) => s.session.doodleStrokes.length);
+  const allDoodleStrokes = useDotwork((s) => s.session.doodleStrokes);
+  const docDoodleStrokes = useMemo(
+    () => filterDoodleStrokesForDoc(allDoodleStrokes, activePcPath),
+    [allDoodleStrokes, activePcPath],
+  );
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const doodleTokenSwatches = useMemo(
     () => extractColorTokenSwatches(pcInterface),
@@ -1460,11 +1361,11 @@ export function StageBottomBar(props: {
       doodleActive={doodleMode === 'stroke'}
       doodleColor={doodleColor}
       doodleTokenSwatches={doodleTokenSwatches}
-      hasDoodleStrokes={doodleStrokeCount > 0}
+      hasDoodleStrokes={docDoodleStrokes.length > 0}
       onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
-      sketchingPath={doodleMode === 'arrow' || sketchingPath}
-      hasGesturePath={gesturePath.length >= 2}
+      sketchingPath={doodleMode === 'arrow'}
+      hasGesturePath={docDoodleStrokes.some((st) => st.kind === 'arrow')}
       filmstripFrames={filmstripFrames}
       filmstripLoading={filmstripLoading}
       zoom={transform.z}

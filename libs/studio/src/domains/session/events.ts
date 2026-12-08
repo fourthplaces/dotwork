@@ -26,8 +26,6 @@ export type SessionDomainEvent =
   | { type: 'session/followPeerToggled'; peerId: string | null }
   | { type: 'session/agentStepReceived'; step: SessionAgentStepItem }
   | { type: 'session/agentStepsCleared' }
-  | { type: 'ui/gesturePathSet'; points: Array<[number, number]> }
-  | { type: 'ui/gesturePathCleared' }
   | { type: 'ui/filmstripCaptureStarted' }
   | { type: 'session/filmstripCaptured'; frames: SessionFilmstripFrame[] }
   | { type: 'ui/filmstripCleared' }

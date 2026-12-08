@@ -1053,6 +1053,9 @@ Available tools (identical to Dotwork MCP):
 - "room_message_post": { "threadId": string, "text": string } — reply inside a comment thread
 - "room_thread_resolve": { "threadId": string, "leaseToken"?: number } — mark a comment thread resolved
 - "set_patch": { "setParams"?: object, "setRoles"?: object, "setScene"?: string, "fireCue"?: string } — tweak live knobs/roles/scene/cue
+- "verify_pc_draft": { "path"?: string, "content": string } — off-screen dry-run schema validator against built-in + custom `engines/*/schema.json` before committing `.pc` edits
+- "report_progress": { "label": string, "detail"?: string, "stepIndex"?: number, "totalSteps"?: number, "fraction"?: number, "styleLabel"?: string } — stream live multi-stage progress pill to Studio
+- "ask_prompt": { "question": string, "subtitle"?: string, "options": [{ "id": string, "label": string, "detail"?: string, "swatch"?: string }], "allowCustom"?: boolean } — attach an interactive structured Prompt card to your reply (identical to `/channel` multiplayer Prompt blocks)
 - "feedback_submit": { "message": string, "category"?: string } — send structured Studio feedback
 
 2. Finish & reply to user:
@@ -1162,6 +1165,7 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
         let mut last_checkpoint_id: Option<String> = None;
         let mut final_reply: Option<String> = None;
         let mut quick_replies: Vec<crate::dotproj::QuickReplyOption> = Vec::new();
+        let mut final_blocks: Vec<crate::room::MessageBlock> = Vec::new();
 
         // Register cooperative SteeringMailbox + Cancellation handle for this turn (RAII cleanup on drop).
         let turn_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1397,6 +1401,99 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                     }
                     Err(e) => Err(format!("Invalid set_patch args: {e}")),
                 }
+            } else if canonical_tool == "verify_pc_draft" {
+                let path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| brief.get("pcEntry").and_then(Value::as_str))
+                    .unwrap_or("scene.pc");
+                let content = args
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "verify_pc_draft requires string `content`.".to_string());
+                content.and_then(|src| {
+                    self.dry_run_verify_pc_text(session_id, path, src)
+                        .map(|v| (v, None))
+                })
+            } else if canonical_tool == "report_progress" {
+                let label = args
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Working…")
+                    .to_string();
+                let detail = args.get("detail").and_then(Value::as_str).map(str::to_string);
+                let step_index = args.get("stepIndex").and_then(Value::as_u64).unwrap_or(step_idx as u64) as usize;
+                let total_steps = args.get("totalSteps").and_then(Value::as_u64).unwrap_or(MAX_AGENT_STEPS as u64) as usize;
+                let fraction = args
+                    .get("fraction")
+                    .and_then(Value::as_f64)
+                    .unwrap_or_else(|| ((step_index + 1) as f64 / total_steps.max(1) as f64).clamp(0.0, 1.0));
+                let target_id = brief
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .unwrap_or("engine")
+                    .to_string();
+                let style_label = args
+                    .get("styleLabel")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let cur_rev = self
+                    .sessions
+                    .read()
+                    .ok()
+                    .and_then(|g| g.get(session_id).map(|s| s.rev))
+                    .unwrap_or(0);
+                self.emit(
+                    session_id,
+                    "synthesis_progress",
+                    cur_rev,
+                    json!({
+                        "runId": turn_id,
+                        "targetId": target_id,
+                        "styleId": "",
+                        "styleLabel": style_label,
+                        "stepIndex": step_index,
+                        "totalSteps": total_steps,
+                        "steps": [],
+                        "label": label,
+                        "detail": detail,
+                        "fraction": fraction,
+                    }),
+                );
+                Ok((json!({ "ok": true }), None))
+            } else if canonical_tool == "ask_prompt" {
+                let question = args
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Choose an option")
+                    .to_string();
+                let subtitle = args.get("subtitle").and_then(Value::as_str).map(str::to_string);
+                let allow_custom = args.get("allowCustom").and_then(Value::as_bool).unwrap_or(false);
+                let options: Vec<crate::room::PromptOption> = args
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| serde_json::from_value::<crate::room::PromptOption>(v.clone()).ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let prompt_id = format!("prompt-{}-{}", turn_id, final_blocks.len() + 1);
+                final_blocks.push(crate::room::MessageBlock::Prompt {
+                    prompt_id: prompt_id.clone(),
+                    kind: crate::room::PromptKind::SingleSelect,
+                    question: question.clone(),
+                    subtitle,
+                    multi_select: false,
+                    options,
+                    slider: None,
+                    allow_custom,
+                    default_ids: Vec::new(),
+                    answer: None,
+                    superseded: false,
+                });
+                Ok((json!({ "ok": true, "promptId": prompt_id, "question": question }), None))
             } else {
                 if let Some(obj) = args.as_object_mut() {
                     obj.entry("sessionId".to_string())
@@ -1500,8 +1597,8 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
         });
         let (rev, snap) = self.snapshot(session_id)?;
 
-        // Persist assistant reply into the unified Room (user prompt was persisted before the loop).
-        let _ = self.post_room_message(
+        // Persist assistant reply (with any structured Prompt/Doodle/Gallery blocks) into the unified Room.
+        let _ = self.post_room_message_with_blocks(
             session_id,
             MAIN_THREAD_ID,
             chat_ctx.actor.clone(),
@@ -1510,6 +1607,7 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
             last_checkpoint_id.clone(),
             touched_pc,
             quick_replies.clone(),
+            final_blocks,
         );
 
         self.emit(

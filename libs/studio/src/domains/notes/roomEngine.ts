@@ -6,6 +6,7 @@ import { watchLiveView } from '../../session/liveViews.ts';
 import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { filterDoodleStrokesForDoc } from '../../session/types.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
 import type {
   DoodleStrokeKind,
@@ -75,7 +76,7 @@ export type RoomEngineDeps = {
     document?: string;
   }) => Promise<void>;
   onDoodleEraseStroke?: (strokeId: string) => Promise<void>;
-  onDoodleClear?: () => Promise<void>;
+  onDoodleClear?: (document?: string) => Promise<void>;
 };
 
 export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDeps> = (
@@ -281,7 +282,11 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
       }
 
       if (event.type === 'ui/doodleUndoRequested' && deps.onDoodleEraseStroke) {
-        const strokes = getState().session.doodleStrokes;
+        const s = getState();
+        const strokes = filterDoodleStrokesForDoc(
+          s.session.doodleStrokes,
+          s.session.activePcPath,
+        );
         const last = strokes[strokes.length - 1];
         if (last) {
           void deps.onDoodleEraseStroke(last.id).catch((err) => {
@@ -294,7 +299,8 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
       }
 
       if (event.type === 'ui/doodleClearRequested' && deps.onDoodleClear) {
-        void deps.onDoodleClear().catch((err) => {
+        const activeDoc = getState().session.activePcPath ?? undefined;
+        void deps.onDoodleClear(activeDoc).catch((err) => {
           if (typeof console !== 'undefined' && console.warn) {
             console.warn('[roomEngine] doodleClear failed', err);
           }

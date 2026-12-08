@@ -28,16 +28,17 @@ import {
 } from './focusAndPatch.ts';
 import { selectHtmlCanvasCommand, selectMountedArtifactsCommand } from './pcHtmlUpdate.ts';
 import type { LiveCssEnvelope, LiveCssOverlayController } from './pcSelfHostHmr.ts';
-import type {
-  CapturePlan,
-  CapturedFramePayload,
-  DoodleStroke,
-  ParticipantPresence,
-  PcDiagnosticItem,
-  PcRefactorSuggestion,
-  StudioExportProgress,
-  StudioSessionSnapshot,
-  VariationProposal,
+import {
+  filterDoodleStrokesForDoc,
+  type CapturePlan,
+  type CapturedFramePayload,
+  type DoodleStroke,
+  type ParticipantPresence,
+  type PcDiagnosticItem,
+  type PcRefactorSuggestion,
+  type StudioExportProgress,
+  type StudioSessionSnapshot,
+  type VariationProposal,
 } from './types.ts';
 
 export interface StudioSessionWsDeps {
@@ -195,7 +196,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
     }
     if (!png) return null;
     const st = deps.getState();
-    const strokes = st.session.doodleStrokes;
+    const strokes = filterDoodleStrokesForDoc(st.session.doodleStrokes, st.session.activePcPath);
     if (strokes.length > 0) {
       const stageSize = candidate
         ? {

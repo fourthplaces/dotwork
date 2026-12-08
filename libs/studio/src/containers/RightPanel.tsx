@@ -126,7 +126,6 @@ export function RightPanel(props: {
   const sessionSources = useDotwork((s) => s.stage.sessionSources);
   const staging = useDotwork((s) => s.session.staging);
   const liveAgentSteps = useDotwork((s) => s.session.liveAgentSteps);
-  const gesturePath = useDotwork((s) => s.session.gesturePath);
   const scope = useDotwork(selectActiveScope);
   const notes = useDotwork(selectScopedNotes);
   const inspectorSections = useDotwork(selectInspectorSections);
@@ -860,8 +859,6 @@ export function RightPanel(props: {
       projectSources={sessionSources}
       liveOptions={liveOptions}
       liveAgentSteps={liveAgentSteps}
-      activeGesturePathCount={gesturePath.length}
-      onClearGesturePath={() => send({ type: 'ui/gesturePathCleared' })}
       onSendFeedback={props.onSendFeedback}
       workingPhase={turn?.phase ?? null}
       agentBusy={

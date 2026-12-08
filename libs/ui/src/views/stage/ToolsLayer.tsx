@@ -26,6 +26,8 @@ function toSurfacePoint(pt: Point, transform: Transform): Point {
 }
 import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
 import { OverlayRenderer } from './OverlayRenderer.tsx';
+import { DoodleLayer, type StageDoodleStroke } from './DoodleLayer.tsx';
+export type { StageDoodleStroke };
 import {
   CanvasPinActivityPill,
   CanvasPinComposer,
@@ -67,16 +69,6 @@ export type StageDraftPin = {
   worldX?: number;
   worldY?: number;
   entityName: string | null;
-};
-
-export type StageDoodleStroke = {
-  id: string;
-  kind: 'stroke' | 'arrow' | 'callout';
-  authorName: string;
-  color: string;
-  width: number;
-  points: Array<[number, number]>;
-  label?: string | null;
 };
 
 export type StageFrameHeader = {
@@ -213,28 +205,6 @@ export type ToolsLayerProps = {
     points: Array<[number, number]>;
   }) => void;
 };
-
-/** Smooth quadratic midpoint SVG path so hand-drawn ink lines, arrows, and shapes stay faithful and crisp. */
-function buildSmoothInkPath(pts: Array<[number, number]>): string {
-  if (pts.length === 0) return '';
-  if (pts.length === 1) return `M ${pts[0]![0]} ${pts[0]![1]}`;
-  if (pts.length === 2) {
-    return `M ${pts[0]![0]} ${pts[0]![1]} L ${pts[1]![0]} ${pts[1]![1]}`;
-  }
-  let d = `M ${pts[0]![0]} ${pts[0]![1]}`;
-  for (let i = 1; i < pts.length - 1; i += 1) {
-    const cx = pts[i]![0];
-    const cy = pts[i]![1];
-    const nx = pts[i + 1]![0];
-    const ny = pts[i + 1]![1];
-    const mx = (cx + nx) / 2;
-    const my = (cy + ny) / 2;
-    d += ` Q ${cx} ${cy} ${mx} ${my}`;
-  }
-  const last = pts[pts.length - 1]!;
-  d += ` L ${last[0]} ${last[1]}`;
-  return d;
-}
 
 export function ToolsLayer(props: ToolsLayerProps) {
   const [pinText, setPinText] = useState('');
@@ -786,57 +756,11 @@ export function ToolsLayer(props: ToolsLayerProps) {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {allDoodleStrokes.length > 0 &&
-      (isDoodleActive || (props.liveDoodleStrokes?.length ?? 0) > 0) ? (
-        <svg
-          data-testid="multiplayer-doodle-layer"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            width: '100%',
-            height: '100%',
-            pointerEvents: 'none',
-            zIndex: 24,
-          }}
-          aria-hidden="true"
-        >
-          {allDoodleStrokes.map((st) => {
-            if (st.points.length === 0) return null;
-            const screenPts: Array<[number, number]> = st.points.map(([wx, wy]) => [
-              wx * props.transform.z + props.transform.x,
-              wy * props.transform.z + props.transform.y,
-            ]);
-            const smoothPath = buildSmoothInkPath(screenPts);
-            const last = screenPts[screenPts.length - 1]!;
-            const prev = screenPts[Math.max(0, screenPts.length - 2)]!;
-            const angle = Math.atan2(last[1]! - prev[1]!, last[0]! - prev[0]!);
-            const head = 12;
-            const ax1 = last[0]! - head * Math.cos(angle - Math.PI / 6);
-            const ay1 = last[1]! - head * Math.sin(angle - Math.PI / 6);
-            const ax2 = last[0]! - head * Math.cos(angle + Math.PI / 6);
-            const ay2 = last[1]! - head * Math.sin(angle + Math.PI / 6);
-            return (
-              <g key={st.id}>
-                <path
-                  d={smoothPath}
-                  fill="none"
-                  stroke={st.color}
-                  strokeWidth={Math.max(2, st.width)}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeDasharray={st.kind === 'arrow' ? '8 5' : undefined}
-                />
-                {st.kind === 'arrow' && screenPts.length >= 2 ? (
-                  <polygon
-                    points={`${last[0]},${last[1]} ${ax1},${ay1} ${ax2},${ay2}`}
-                    fill={st.color}
-                  />
-                ) : null}
-              </g>
-            );
-          })}
-        </svg>
-      ) : null}
+      <DoodleLayer
+        strokes={allDoodleStrokes}
+        transform={props.transform}
+        visible={isDoodleActive || (props.liveDoodleStrokes?.length ?? 0) > 0}
+      />
       {liveToolStroke && liveToolStroke.length > 0 ? (
         <svg
           data-testid="live-tool-stroke"

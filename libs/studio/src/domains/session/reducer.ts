@@ -50,16 +50,6 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       ss.liveAgentSteps = [];
       return;
     }
-    case 'ui/gesturePathSet': {
-      ss.gesturePath = event.points;
-      ss.sketchingPath = false;
-      return;
-    }
-    case 'ui/gesturePathCleared': {
-      ss.gesturePath = [];
-      ss.sketchingPath = false;
-      return;
-    }
     case 'ui/filmstripCaptureStarted': {
       ss.filmstripLoading = true;
       return;

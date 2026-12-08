@@ -3,7 +3,12 @@ import type { DotworkState } from '../app/state.ts';
 import { selectInspectorSections } from '../app/selectors.ts';
 import { getStageTelemetrySnapshot } from '../app/telemetryBus.ts';
 import { captureLivePcScreenMap } from './pcSelfHostHmr.ts';
-import type { DesignerPatch, StudioFocus, StudioRecentEdit } from './types.ts';
+import {
+  filterDoodleStrokesForDoc,
+  type DesignerPatch,
+  type StudioFocus,
+  type StudioRecentEdit,
+} from './types.ts';
 
 export function waitAnimationFrames(count = 2, maxWaitMs = 180): Promise<void> {
   return new Promise((resolve) => {
@@ -150,7 +155,21 @@ export function buildStudioFocus(
     },
     ...(Object.keys(s.stage.rects).length > 0 ? { rects: s.stage.rects } : {}),
     ...(s.stage.progressText && !s.stage.loading ? { runtimeErrors: [s.stage.progressText] } : {}),
-    ...(s.session.gesturePath.length >= 2 ? { gesturePath: s.session.gesturePath } : {}),
+    ...(() => {
+      const docStrokes = filterDoodleStrokesForDoc(
+        s.session.doodleStrokes,
+        s.session.activePcPath,
+      );
+      const lastArrow = [...docStrokes].reverse().find((st) => st.kind === 'arrow' && st.points.length >= 2);
+      if (!lastArrow) return {};
+      const w = Math.max(1, s.canvas.size.width);
+      const h = Math.max(1, s.canvas.size.height);
+      const normPts: Array<[number, number]> = lastArrow.points.map(([x, y]) => [
+        Math.max(0, Math.min(1, x / w)),
+        Math.max(0, Math.min(1, y / h)),
+      ]);
+      return { gesturePath: normPts };
+    })(),
     ...(recentEdits.length > 0 ? { recentEdits: recentEdits.slice(-12) } : {}),
     ...(() => {
       const liveUi = captureLivePcScreenMap();

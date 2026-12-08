@@ -216,6 +216,20 @@ export interface DoodleStroke {
   updatedAtMs: number;
 }
 
+/** Pure selector helper: filters multiplayer doodle strokes strictly to the active `.pc` document. */
+export function filterDoodleStrokesForDoc(
+  strokes: DoodleStroke[],
+  activePcPath: string | null | undefined,
+): DoodleStroke[] {
+  const norm = (p?: string | null) => (p ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
+  const activeDoc = norm(activePcPath);
+  if (!activeDoc) return strokes;
+  return strokes.filter((st) => {
+    const stDoc = norm(st.document);
+    return !stDoc || stDoc === activeDoc;
+  });
+}
+
 export interface LiveDoodleStroke {
   strokeId: string;
   kind: DoodleStrokeKind;

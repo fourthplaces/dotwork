@@ -250,6 +250,75 @@ impl SessionStore {
         Ok((rev, stored))
     }
 
+    /// Read-only off-screen dry-run validator for a candidate `.pc` file against the workspace's
+    /// live `EngineRegistry` (built-ins + custom `engines/*/schema.json`). Shared by both `/channel`
+    /// agents and Dotwork's built-in Vision Designer so neither path can bypass schema checks.
+    pub fn dry_run_verify_pc_text(
+        &self,
+        workspace_id: &str,
+        pc_path: &str,
+        pc_content: &str,
+    ) -> Result<Value, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(workspace_id)
+            .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+        let clean = pc_path.trim().trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() {
+            return Err("pc_path must not be empty.".to_string());
+        }
+        let engine_files = s.workspace.text_map_under("engines/");
+        let reg = session_engine_registry(&engine_files);
+        let schemas = reg.schema_registry();
+
+        let mut diagnostics: Vec<Value> = Vec::new();
+        let mut pc_sources = s.workspace.text_map_under("pc/");
+        match paperclip::parse_document(pc_content, clean) {
+            Ok(doc) => {
+                pc_sources.insert(clean.to_string(), paperclip::serialize_document(&doc));
+                let mut loader = paperclip::MemoryFileLoader::default();
+                for (rel, src) in &pc_sources {
+                    loader = loader.with_file(rel.clone(), src.clone());
+                }
+                match paperclip::PcGraph::load(clean, &loader) {
+                    Ok(graph) => {
+                        for d in paperclip::validate_graph(&graph, &schemas) {
+                            if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
+                                diagnostics.push(json!({
+                                    "severity": "error",
+                                    "file": d.file,
+                                    "code": d.code,
+                                    "message": d.message,
+                                    "line": d.line,
+                                    "col": d.col,
+                                }));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        diagnostics.push(json!({
+                            "severity": "error",
+                            "file": clean,
+                            "message": err,
+                        }));
+                    }
+                }
+            }
+            Err(err) => {
+                diagnostics.push(json!({
+                    "severity": "error",
+                    "file": clean,
+                    "message": format!("Parse error: {err}"),
+                }));
+            }
+        }
+        Ok(json!({
+            "ok": diagnostics.is_empty(),
+            "path": clean,
+            "diagnostics": diagnostics,
+        }))
+    }
+
     /// Off-screen read-only dry-run verifying a staged draft's `.pc` AST & custom `engines/*/schema.json`
     /// target schemas, `codeWrites`, `assetWrites` blobs, and stale-base conflicts without mutating the live canvas.
     pub fn verify_channel_draft(

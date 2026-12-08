@@ -44,8 +44,6 @@ export type SessionSliceState = {
   collaborators: ParticipantPresence[];
   followingPeerId: string | null;
   liveAgentSteps: SessionAgentStepItem[];
-  sketchingPath: boolean;
-  gesturePath: Array<[number, number]>;
   filmstripFrames: SessionFilmstripFrame[];
   filmstripLoading: boolean;
   refactorSuggestions: PcRefactorSuggestion[];
@@ -66,8 +64,6 @@ export const initialSessionState: SessionSliceState = {
   collaborators: [],
   followingPeerId: null,
   liveAgentSteps: [],
-  sketchingPath: false,
-  gesturePath: [],
   filmstripFrames: [],
   filmstripLoading: false,
   refactorSuggestions: [],

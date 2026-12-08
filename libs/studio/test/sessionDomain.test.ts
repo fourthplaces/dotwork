@@ -155,7 +155,8 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     assert.deepEqual(m.getState().session.liveAgentSteps, []);
   });
 
-  it('reduces gesture path sketching and filmstrip capture lifecycle', () => {
+  it('reduces doodle mode, per-document stroke scoping, and filmstrip capture lifecycle', async () => {
+    const { filterDoodleStrokesForDoc } = await import('../src/session/types.ts');
     const m = makeMachine();
 
     m.dispatch({ type: 'ui/doodleModeChanged', mode: 'arrow' });
@@ -165,19 +166,39 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     m.dispatch({ type: 'ui/doodleModeChanged', mode: 'off' });
     assert.equal(m.getState().session.doodleMode, 'off');
 
-    m.dispatch({
-      type: 'ui/gesturePathSet',
-      points: [
-        [0.1, 0.2],
-        [0.5, 0.6],
-        [0.9, 0.3],
+    const scoped = filterDoodleStrokesForDoc(
+      [
+        {
+          id: 'a',
+          kind: 'stroke',
+          authorId: 'u1',
+          authorName: 'Designer',
+          color: '#f472b6',
+          width: 3,
+          points: [[0, 0], [10, 10]],
+          document: 'pc/scene.pc',
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        },
+        {
+          id: 'b',
+          kind: 'stroke',
+          authorId: 'u1',
+          authorName: 'Designer',
+          color: '#6ee7b7',
+          width: 3,
+          points: [[2, 2], [20, 20]],
+          document: 'other.pc',
+          createdAtMs: 2,
+          updatedAtMs: 2,
+        },
       ],
-    });
-    assert.equal(m.getState().session.sketchingPath, false);
-    assert.equal(m.getState().session.gesturePath.length, 3);
-
-    m.dispatch({ type: 'ui/gesturePathCleared' });
-    assert.equal(m.getState().session.gesturePath.length, 0);
+      'scene.pc',
+    );
+    assert.deepEqual(
+      scoped.map((s) => s.id),
+      ['a'],
+    );
 
     m.dispatch({ type: 'ui/filmstripCaptureStarted' });
     assert.equal(m.getState().session.filmstripLoading, true);
@@ -429,5 +450,94 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
       'read:main:msg-9',
     ]);
     m.dispose();
+  });
+
+  it('channelEngine owns WorkspaceChannel lifecycle headlessly without React', async () => {
+    const { channelEngine } = await import('../src/domains/session/channelEngine.ts');
+    let capturedOpts: any = null;
+    let connected = false;
+    let disposed = false;
+    let boundCount = 0;
+    let unboundCount = 0;
+    const roomEntries: string[] = [];
+
+    const fakeChannel: any = {
+      currentSessionId: 'self-1',
+      connect() {
+        connected = true;
+      },
+      dispose() {
+        disposed = true;
+      },
+    };
+    const fakeSessionClient: any = {
+      workspaceChannelUrl: () => 'ws://127.0.0.1:9999/api/dotwork/workspaces/w1/channel',
+      workspaceId: () => 'w1',
+      bindChannel: () => {
+        boundCount += 1;
+        return () => {
+          unboundCount += 1;
+        };
+      },
+    };
+
+    const m = createMachine<DotworkState, DotworkEvent, any>({
+      reducer: rootReducer,
+      engines: [channelEngine],
+      initialState,
+      deps: {
+        sessionClient: fakeSessionClient,
+        createChannelClient: (opts: any) => {
+          capturedOpts = opts;
+          return fakeChannel;
+        },
+        onRoomEntryUpdated: (msg: { id: string }) => {
+          roomEntries.push(msg.id);
+        },
+      },
+    });
+
+    assert.equal(connected, true);
+    assert.equal(boundCount, 1);
+
+    capturedOpts.onWelcome({
+      roster: [
+        { sessionId: 'self-1', name: 'Designer', principal: { id: 'p:local', badge: 'local' } },
+        { sessionId: 'peer-2', name: 'Atelier', principal: { id: 'p:atelier', badge: 'delegated' } },
+      ],
+      doodleStrokes: [
+        {
+          id: 'st-init',
+          kind: 'stroke',
+          authorId: 'p:local',
+          authorName: 'Designer',
+          color: '#f472b6',
+          width: 3,
+          points: [[0, 0], [5, 5]],
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        },
+      ],
+    });
+    assert.equal(m.getState().session.collaborators.length, 1);
+    assert.equal(m.getState().session.collaborators[0]?.name, 'Atelier');
+    assert.equal(m.getState().session.collaborators[0]?.principalId, 'p:atelier');
+    assert.equal(m.getState().session.doodleStrokes.length, 1);
+
+    capturedOpts.onDurableEvent({
+      eventType: 'room_read_updated',
+      payload: { threadId: 'main', readCursors: { 'p:atelier': 'm-1' } },
+    });
+    assert.equal(m.getState().session.readCursorsByThread.main?.['p:atelier'], 'm-1');
+
+    capturedOpts.onDurableEvent({
+      eventType: 'room_entry_updated',
+      payload: { message: { id: 'm-prompt' } },
+    });
+    assert.deepEqual(roomEntries, ['m-prompt']);
+
+    m.dispose();
+    assert.equal(unboundCount, 1);
+    assert.equal(disposed, true);
   });
 });

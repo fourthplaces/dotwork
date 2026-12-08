@@ -7,6 +7,7 @@
 
 import type { DotworkState } from '../app/state.ts';
 import type { DotworkEvent } from '../app/events.ts';
+import { filterDoodleStrokesForDoc } from '../session/types.ts';
 
 export type CommandCategory =
   | 'View'
@@ -321,7 +322,11 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       shortcut: 'Mod+Z',
       when: 'workspace',
       run: ({ state, dispatch }) => {
-        if (state.session.doodleMode !== 'off' && state.session.doodleStrokes.length > 0) {
+        const docStrokes = filterDoodleStrokesForDoc(
+          state.session.doodleStrokes,
+          state.session.activePcPath,
+        );
+        if (state.session.doodleMode !== 'off' && docStrokes.length > 0) {
           dispatch({ type: 'ui/doodleUndoRequested' });
           return true;
         }
