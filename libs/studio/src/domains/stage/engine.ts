@@ -6,6 +6,7 @@ import type { InspectorControlValue, PcMutationOp, StageHost } from '@dotwork/st
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { publishStageTelemetry, resetStageTelemetry } from '../../app/telemetryBus.ts';
+import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
 import {
   selectActiveProject,
   selectEntityRows,
@@ -185,9 +186,51 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       return [selectedId];
     }
     const rows = selectEntityRows(state);
-    if (!rows.some((r) => r.id === selectedId)) return null;
+    let seedIds: string[] = [];
+    if (rows.some((r) => r.id === selectedId)) {
+      seedIds = [selectedId];
+    } else if (state.session.pcTree) {
+      // Component Workshop In-Context dimming: when editing a reusable component (e.g. `TheBoat`),
+      // highlight its live scene instance(s) (`boat`) so sibling actors gently dim around it!
+      const tree = state.session.pcTree;
+      const selNode = resolvePcNodeByRuntimeId(tree, selectedId, state.stage.sceneIndex);
+      if (selNode) {
+        const containsVirt = (
+          node: typeof selNode,
+          targetVirt: string,
+        ): boolean =>
+          node.virtId === targetVirt ||
+          (node.children ?? []).some((ch) => containsVirt(ch, targetVirt));
+        const owningComp = tree.nodes.find(
+          (n) =>
+            n.kind === 'component' &&
+            !n.isDocumentRoot &&
+            containsVirt(n, selNode.virtId),
+        );
+        if (owningComp) {
+          const matchingEntityIds = new Set<string>();
+          const rowIdsLower = new Map(rows.map((r) => [r.id.toLowerCase(), r.id]));
+          const scanInstances = (nodes: typeof tree.nodes) => {
+            for (const n of nodes) {
+              if (
+                n.kind === 'instance' &&
+                (n.componentRef === owningComp.label ||
+                  (owningComp.sourceId && n.componentSourceId === owningComp.sourceId))
+              ) {
+                const hit = rowIdsLower.get(n.label.toLowerCase());
+                if (hit) matchingEntityIds.add(hit);
+              }
+              if (n.children?.length) scanInstances(n.children);
+            }
+          };
+          scanInstances(tree.nodes);
+          seedIds = [...matchingEntityIds];
+        }
+      }
+    }
+    if (seedIds.length === 0) return null;
     // Highlight the selected entity plus all of its nested descendants
-    const ids = new Set<string>([selectedId]);
+    const ids = new Set<string>(seedIds);
     let added = true;
     while (added) {
       added = false;

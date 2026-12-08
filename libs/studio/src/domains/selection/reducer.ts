@@ -167,7 +167,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
     case 'ui/entityFocusToggled': {
       const next = sel.focusedEntityId === event.entityId ? null : event.entityId;
       sel.focusedEntityId = next;
-      if (next) sel.entityId = next;
+      if (next && !event.preserveSelection) sel.entityId = next;
       sel.pinId = null;
       sel.draftPin = null;
       return;

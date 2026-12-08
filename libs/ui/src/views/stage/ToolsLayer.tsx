@@ -216,6 +216,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
 
   const hoverRefCurrent = useRef<NodeRef | null>(null);
   const hoverReqSeqRef = useRef(0);
+  const clickReqSeqRef = useRef(0);
+  const dblClickReqSeqRef = useRef(0);
+  const contextReqSeqRef = useRef(0);
   const dropReqSeqRef = useRef(0);
   const hoverRafRef = useRef<number | null>(null);
   const pendingMovePtRef = useRef<Point | null>(null);
@@ -347,7 +350,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     }
 
     const surfacePt = toSurfacePoint(screenPt, props.transform);
-    const reqId = ++hoverReqSeqRef.current;
+    const reqId = ++clickReqSeqRef.current;
     const intent = ev.metaKey || ev.ctrlKey ? 'deep-select' : 'select';
     void props.interaction
       .hitTest({
@@ -358,7 +361,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
         currentSelection: props.selectedRef ?? null,
       })
       .then((res) => {
-        if (res.requestId !== hoverReqSeqRef.current) return;
+        if (res.requestId !== clickReqSeqRef.current) return;
         props.onSelectRef?.(res.target?.ref ?? null, res.target?.label);
       });
   };
@@ -368,7 +371,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     const rect = ev.currentTarget.getBoundingClientRect();
     const screenPt: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
     const surfacePt = toSurfacePoint(screenPt, props.transform);
-    const reqId = ++hoverReqSeqRef.current;
+    const reqId = ++dblClickReqSeqRef.current;
     void props.interaction
       .hitTest({
         requestId: reqId,
@@ -378,7 +381,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
         currentSelection: props.selectedRef ?? null,
       })
       .then((res) => {
-        if (res.requestId !== hoverReqSeqRef.current) return;
+        if (res.requestId !== dblClickReqSeqRef.current) return;
         if (res.target) {
           props.onSelectRef?.(res.target.ref, res.target.label);
           props.onDoubleClickRef?.(res.target.ref, res.target.label);
@@ -398,7 +401,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     const rect = ev.currentTarget.getBoundingClientRect();
     const screenPt: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
     const surfacePt = toSurfacePoint(screenPt, props.transform);
-    const reqId = ++hoverReqSeqRef.current;
+    const reqId = ++contextReqSeqRef.current;
     void props.interaction
       .hitTest({
         requestId: reqId,
@@ -408,7 +411,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
         currentSelection: props.selectedRef ?? null,
       })
       .then((res) => {
-        if (res.requestId !== hoverReqSeqRef.current) return;
+        if (res.requestId !== contextReqSeqRef.current) return;
         if (res.target) {
           props.onSelectRef?.(res.target.ref, res.target.label);
         }

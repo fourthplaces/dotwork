@@ -9,7 +9,7 @@ export type SelectionEvent =
   | { type: 'ui/scopeReset'; root?: EditingScope }
   | { type: 'ui/scopeRemapped'; idRemap: Record<string, string>; validVirtIds?: string[] }
   | { type: 'ui/entityHovered'; entityId: string | null }
-  | { type: 'ui/entityFocusToggled'; entityId: string }
+  | { type: 'ui/entityFocusToggled'; entityId: string; preserveSelection?: boolean }
   | { type: 'ui/entityFocusExited' }
   | { type: 'ui/entityIsolateStarted' }
   | { type: 'ui/entityIsolateEnded' }
