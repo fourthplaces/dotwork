@@ -5,6 +5,11 @@
   "serverMintedEntryKinds": ["revision", "system"],
   "commands": [
     "doc.mutate",
+    "doodle.clear",
+    "doodle.commitToThread",
+    "doodle.eraseStroke",
+    "doodle.list",
+    "doodle.upsertStroke",
     "history.redoSelf",
     "history.revertGroup",
     "history.undoSelf",
@@ -42,7 +47,7 @@
     "presenceSpotlights": true,
     "presenceFollow": true,
     "presenceReadReceipts": true,
-    "spatialDoodles": false
+    "spatialDoodles": true
   },
   "participantFeaturesKeys": [
     "canAskPrompts",
@@ -53,7 +58,7 @@
     "canRenderCapture",
     "canStreamSteps"
   ],
-  "messageBlockDiscriminants": ["attachment", "filmstrip", "gallery", "prompt"],
+  "messageBlockDiscriminants": ["attachment", "doodle", "filmstrip", "gallery", "prompt"],
   "promptKinds": ["confirm", "multiSelect", "palette", "singleSelect", "slider"],
   "blobRefKeys": ["mediaType", "name", "sha256", "size"]
 }

@@ -6,6 +6,7 @@
 //! - `disk.rs`: `p:filesystem` Disk Participant AST-diff lowering & epoch-bump ingestion.
 
 mod disk;
+mod doodle;
 mod presence;
 mod reconcile;
 mod room;
@@ -156,6 +157,9 @@ fn durable_event_topic(event_type: &str) -> Option<FeedTopic> {
         | "redo"
         | "epoch_bumped"
         | "command_applied"
+        | "doodle_stroke_upserted"
+        | "doodle_stroke_erased"
+        | "doodle_cleared"
         | "session_opened"
         | "session_restored" => Some(FeedTopic::Docs),
         "room_thread_created"
@@ -314,6 +318,7 @@ impl SessionStore {
                 },
                 roster: s.roster.list(),
                 features: SurfaceFeatures::dotwork_studio(),
+                doodle_strokes: s.doodle.list(None),
                 durable_seq,
                 missed_events,
                 resync_required,

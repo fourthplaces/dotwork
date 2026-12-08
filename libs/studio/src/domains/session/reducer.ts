@@ -128,6 +128,38 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       ss.refactorSuggestions = ss.refactorSuggestions.filter((s) => s.id !== event.suggestionId);
       return;
     }
+    case 'session/doodleStrokesReplaced': {
+      ss.doodleStrokes = event.strokes;
+      return;
+    }
+    case 'session/doodleStrokeUpserted': {
+      const idx = ss.doodleStrokes.findIndex((s) => s.id === event.stroke.id);
+      if (idx >= 0) {
+        ss.doodleStrokes[idx] = event.stroke;
+      } else {
+        ss.doodleStrokes.push(event.stroke);
+      }
+      return;
+    }
+    case 'session/doodleStrokeErased': {
+      ss.doodleStrokes = ss.doodleStrokes.filter((s) => s.id !== event.strokeId);
+      return;
+    }
+    case 'session/doodleCleared': {
+      if (event.docPath) {
+        const clean = event.docPath.replace(/^\/+/, '').replace(/^pc\//, '');
+        ss.doodleStrokes = ss.doodleStrokes.filter(
+          (s) => (s.document ?? '').replace(/^\/+/, '').replace(/^pc\//, '') !== clean,
+        );
+      } else {
+        ss.doodleStrokes = [];
+      }
+      return;
+    }
+    case 'ui/doodleModeChanged': {
+      ss.doodleMode = event.mode;
+      return;
+    }
     default:
       return;
   }

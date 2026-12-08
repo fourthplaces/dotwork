@@ -7,6 +7,9 @@ import type {
   BlobRef,
   CapturePlan,
   CapturedFramePayload,
+  DoodleStroke,
+  DoodleStrokeKind,
+  LiveDoodleStroke,
   ParticipantFeatures,
   ParticipantPresence,
   SurfaceFeatures,
@@ -54,6 +57,7 @@ export type ChannelWelcome = {
   };
   roster: Array<Record<string, unknown>>;
   features?: SurfaceFeatures;
+  doodleStrokes?: DoodleStroke[];
   durableSeq?: number;
   missedEvents?: Array<Record<string, unknown>>;
   resyncRequired?: boolean;
@@ -438,6 +442,41 @@ export class WorkspaceChannelClient {
     return this.sendCommand('presence.read', { threadId, lastEntryId });
   }
 
+  /** Add or update a freehand stroke, directional motion arrow, or callout on the shared doodle board. */
+  doodleUpsertStroke(req: {
+    strokeId?: string;
+    kind: DoodleStrokeKind;
+    points: Array<[number, number]>;
+    color?: string;
+    width?: number;
+    label?: string;
+    document?: string;
+  }): Promise<unknown> {
+    return this.sendCommand('doodle.upsertStroke', req);
+  }
+
+  /** Erase a single stroke or motion arrow from the shared doodle board. */
+  doodleEraseStroke(strokeId: string): Promise<unknown> {
+    return this.sendCommand('doodle.eraseStroke', { strokeId });
+  }
+
+  /** Clear strokes on the shared doodle board (optionally scoped to `document`). */
+  doodleClear(document?: string): Promise<unknown> {
+    return this.sendCommand('doodle.clear', document ? { document } : {});
+  }
+
+  /** Bundle active doodle strokes (+ optional PNG `BlobRef`) into a Room thread entry (`MessageBlock::Doodle`). */
+  doodleCommitToThread(req: {
+    threadId?: string;
+    title?: string;
+    text?: string;
+    document?: string;
+    blob?: BlobRef | null;
+    clearBoard?: boolean;
+  }): Promise<unknown> {
+    return this.sendCommand('doodle.commitToThread', req);
+  }
+
   private parseChannelHttpEndpoint(): { httpBase: string; token: string | null } {
     const httpUrl = this.opts.url
       .replace(/^ws:\/\//i, 'http://')
@@ -576,6 +615,7 @@ export function projectChannelSessionToPresence(
     spotlight: pres ? extractSpotlight(pres) : null,
     followingSessionId:
       typeof pres?.followingSessionId === 'string' ? pres.followingSessionId : null,
+    liveStroke: pres ? extractLiveStroke(pres) : null,
     updatedAtMs:
       typeof pres?.updatedAtMs === 'number'
         ? pres.updatedAtMs
@@ -598,7 +638,27 @@ export function applyVolatileFrameToPresence(
     spotlight: extractSpotlight(frame),
     followingSessionId:
       typeof frame.followingSessionId === 'string' ? frame.followingSessionId : null,
+    liveStroke: extractLiveStroke(frame),
     updatedAtMs: typeof frame.updatedAtMs === 'number' ? frame.updatedAtMs : prev.updatedAtMs,
+  };
+}
+
+function extractLiveStroke(frame: Record<string, unknown>): LiveDoodleStroke | null {
+  const ls =
+    frame.liveStroke && typeof frame.liveStroke === 'object'
+      ? (frame.liveStroke as Record<string, unknown>)
+      : null;
+  if (!ls || typeof ls.strokeId !== 'string' || !Array.isArray(ls.points) || ls.points.length === 0) {
+    return null;
+  }
+  return {
+    strokeId: ls.strokeId,
+    kind: (ls.kind === 'arrow' || ls.kind === 'callout' ? ls.kind : 'stroke') as DoodleStrokeKind,
+    color: typeof ls.color === 'string' ? ls.color : '#6ee7b7',
+    width: typeof ls.width === 'number' ? ls.width : 3,
+    points: ls.points as Array<[number, number]>,
+    label: typeof ls.label === 'string' ? ls.label : null,
+    document: typeof ls.document === 'string' ? ls.document : null,
   };
 }
 

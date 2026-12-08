@@ -77,6 +77,21 @@ export function Stage(props: {
   onDragActiveChange?: (dragging: boolean) => void;
   onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
   resolveBlobUrl?: (sha256: string) => string;
+  onDoodleLiveStroke?: (stroke: import('../session/types.ts').LiveDoodleStroke | null) => void;
+  onDoodleStrokeCommit?: (req: {
+    kind: import('../session/types.ts').DoodleStrokeKind;
+    points: Array<[number, number]>;
+    color?: string;
+    width?: number;
+    document?: string;
+  }) => void;
+  onDoodleClear?: (document?: string | null) => void;
+  onDoodleCommitToThread?: (req: {
+    threadId?: string;
+    title?: string;
+    document?: string;
+    clearBoard?: boolean;
+  }) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -97,6 +112,23 @@ export function Stage(props: {
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeer = useDotwork((s) => Boolean(s.session.followingPeerId));
   const localActivePcPath = useDotwork((s) => s.session.activePcPath);
+  const doodleStrokes = useDotwork((s) => s.session.doodleStrokes);
+  const doodleMode = useDotwork((s) => s.session.doodleMode);
+  const liveDoodleStrokes = useMemo(
+    () =>
+      collaborators
+        .filter((peer) => Boolean(peer.liveStroke && peer.liveStroke.points.length > 0))
+        .map((peer) => ({
+          id: `live-${peer.id}-${peer.liveStroke!.strokeId}`,
+          kind: peer.liveStroke!.kind,
+          authorName: peer.name,
+          color: peer.liveStroke!.color,
+          width: peer.liveStroke!.width,
+          points: peer.liveStroke!.points,
+          label: peer.liveStroke!.label ?? null,
+        })),
+    [collaborators],
+  );
   const peerCursors = useMemo(
     () =>
       collaborators
@@ -1045,6 +1077,34 @@ export function Stage(props: {
               send({ type: 'ui/entryReacted', entryId, emoji })
             }
             resolveBlobUrl={props.resolveBlobUrl}
+            doodleMode={doodleMode}
+            doodleStrokes={doodleStrokes.filter((st) => {
+              const activeDoc = (localActivePcPath ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
+              const stDoc = (st.document ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
+              return !activeDoc || !stDoc || stDoc === activeDoc;
+            })}
+            liveDoodleStrokes={liveDoodleStrokes}
+            onDoodleModeChange={(mode) => send({ type: 'ui/doodleModeChanged', mode })}
+            onDoodleLiveStroke={(stroke) =>
+              props.onDoodleLiveStroke?.(
+                stroke ? { ...stroke, document: localActivePcPath ?? null } : null,
+              )
+            }
+            onDoodleStrokeCommit={(req) =>
+              props.onDoodleStrokeCommit?.({
+                ...req,
+                document: localActivePcPath ?? undefined,
+              })
+            }
+            onDoodleClear={() => props.onDoodleClear?.(localActivePcPath ?? null)}
+            onDoodleCommitToThread={() =>
+              props.onDoodleCommitToThread?.({
+                threadId: activePinId ?? 'main',
+                title: localActivePcPath ? `Doodle on ${localActivePcPath}` : 'Canvas Doodle',
+                document: localActivePcPath ?? undefined,
+                clearBoard: true,
+              })
+            }
             onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}
             onDraftPinSubmit={(text, isRule) => {
               if (!project || !draftPin) return;
@@ -1315,7 +1375,13 @@ export function Stage(props: {
             onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
             onScrubFilmstripTime={props.onScrubFilmstripTime}
             onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
-            onOpenDoodle={() => send({ type: 'ui/modalOpened', modal: 'doodle' })}
+            onOpenDoodle={() => {
+        if (isDomSurfaceProject(project)) {
+          send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'off' ? 'stroke' : 'off' });
+        } else {
+          send({ type: 'ui/modalOpened', modal: 'doodle' });
+        }
+      }}
             onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
             onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
             onZoomReset={() => send({ type: 'ui/canvasZoomReset' })}
@@ -1360,6 +1426,7 @@ export function StageBottomBar(props: {
   const filmstripFrames = useDotwork((s) => s.session.filmstripFrames);
   const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
+  const doodleMode = useDotwork((s) => s.session.doodleMode);
 
   if (previewMode) return null;
 
@@ -1408,7 +1475,13 @@ export function StageBottomBar(props: {
       onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
       onScrubFilmstripTime={props.onScrubFilmstripTime}
       onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
-      onOpenDoodle={() => send({ type: 'ui/modalOpened', modal: 'doodle' })}
+      onOpenDoodle={() => {
+        if (isDomSurfaceProject(project)) {
+          send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'off' ? 'stroke' : 'off' });
+        } else {
+          send({ type: 'ui/modalOpened', modal: 'doodle' });
+        }
+      }}
       onZoomIn={() => send({ type: 'ui/canvasZoomStepped', direction: 'in' })}
       onZoomOut={() => send({ type: 'ui/canvasZoomStepped', direction: 'out' })}
       onZoomReset={() => send({ type: 'ui/canvasZoomReset' })}

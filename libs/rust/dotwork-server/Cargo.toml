@@ -29,6 +29,7 @@ serde_json.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal", "process", "fs"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-tungstenite = "0.26"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.22"
@@ -39,7 +40,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 tempfile = "3"
 
 [dev-dependencies]
-tokio-tungstenite = "0.26"
 paperclip-lsp.workspace = true
 
 [lints.rust]

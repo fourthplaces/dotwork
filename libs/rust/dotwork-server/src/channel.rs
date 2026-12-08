@@ -291,13 +291,16 @@ pub struct VolatilePresenceFrame {
     /// Session ID this participant is currently following (enables live follower awareness).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following_session_id: Option<String>,
+    /// Live in-progress doodle stroke or motion arrow streamed at 60Hz while drawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_stroke: Option<crate::doodle::LiveDoodleStroke>,
     #[serde(default)]
     pub updated_at_ms: u64,
 }
 
 /// Two-way boolean host surface capability flags advertised in `Welcome.features`.
-/// Allows the exact same participant/agent to adapt cleanly across Dotwork Studio, Mothership,
-/// Omono's minimal chat drawer, or a plain-text CLI without app-specific branching.
+/// Allows any participant or agent to adapt cleanly across full canvas studios, minimal
+/// chat drawers, or plain-text CLIs without host-specific branching.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SurfaceFeatures {
@@ -346,8 +349,7 @@ impl SurfaceFeatures {
             presence_spotlights: true,
             presence_follow: true,
             presence_read_receipts: true,
-            // Flipped to `true` when Wave 3C multiplayer doodle board ships.
-            spatial_doodles: false,
+            spatial_doodles: true,
         }
     }
 }
@@ -463,6 +465,9 @@ pub struct WelcomeResponse {
     /// Host surface boolean feature flags negotiated at handshake time.
     #[serde(default)]
     pub features: SurfaceFeatures,
+    /// Current durable strokes and motion arrows on the shared multiplayer doodle board.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doodle_strokes: Vec<crate::doodle::DoodleStroke>,
     /// Current durable feed sequence watermark at handshake time.
     #[serde(default)]
     pub durable_seq: u64,
@@ -1725,6 +1730,7 @@ impl SessionRoster {
             cursor_chat: prev.cursor_chat,
             spotlight: prev.spotlight,
             following_session_id: prev.following_session_id,
+            live_stroke: prev.live_stroke,
             updated_at_ms: now_ms,
         };
         entry.session.last_seen_ms = now_ms;

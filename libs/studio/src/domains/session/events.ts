@@ -1,4 +1,5 @@
 import type {
+  DoodleStroke,
   ParticipantPresence,
   PcEntryInfo,
   PcLayerTree,
@@ -28,4 +29,9 @@ export type SessionDomainEvent =
   | { type: 'session/filmstripCaptured'; frames: SessionFilmstripFrame[] }
   | { type: 'ui/filmstripCleared' }
   | { type: 'session/refactorSuggestionsReceived'; suggestions: PcRefactorSuggestion[] }
-  | { type: 'ui/refactorSuggestionDismissed'; suggestionId: string };
+  | { type: 'ui/refactorSuggestionDismissed'; suggestionId: string }
+  | { type: 'session/doodleStrokesReplaced'; strokes: DoodleStroke[] }
+  | { type: 'session/doodleStrokeUpserted'; stroke: DoodleStroke }
+  | { type: 'session/doodleStrokeErased'; strokeId: string }
+  | { type: 'session/doodleCleared'; docPath?: string | null }
+  | { type: 'ui/doodleModeChanged'; mode: 'off' | 'stroke' | 'arrow' };

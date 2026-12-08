@@ -200,6 +200,32 @@ export interface GalleryItem {
   previewRef?: string | null;
 }
 
+export type DoodleStrokeKind = 'stroke' | 'arrow' | 'callout';
+
+export interface DoodleStroke {
+  id: string;
+  kind: DoodleStrokeKind;
+  authorId: string;
+  authorName: string;
+  color: string;
+  width: number;
+  points: Array<[number, number]>;
+  label?: string | null;
+  document?: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface LiveDoodleStroke {
+  strokeId: string;
+  kind: DoodleStrokeKind;
+  color: string;
+  width: number;
+  points: Array<[number, number]>;
+  label?: string | null;
+  document?: string | null;
+}
+
 export type MessageBlock =
   | { type: 'attachment'; blob: BlobRef; intent?: string | null }
   | {
@@ -229,6 +255,14 @@ export type MessageBlock =
       title?: string | null;
       frames: BlobRef[];
       durationMs?: number | null;
+    }
+  | {
+      type: 'doodle';
+      doodleId: string;
+      title?: string | null;
+      strokes: DoodleStroke[];
+      blob?: BlobRef | null;
+      document?: string | null;
     };
 
 export interface SurfaceFeatures {
@@ -503,6 +537,8 @@ export interface ParticipantPresence {
   } | null;
   /** Session ID this participant is currently following. */
   followingSessionId?: string | null;
+  /** Live in-progress doodle stroke or motion arrow streamed over the Volatile lane. */
+  liveStroke?: LiveDoodleStroke | null;
 }
 
 export interface VariationProposal {

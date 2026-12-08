@@ -2460,6 +2460,13 @@ async fn l16_single_socket_channel_capture_bridge_and_rust_ts_wire_contract() {
             frames: vec![],
             duration_ms: None,
         },
+        dotwork_server::MessageBlock::Doodle {
+            doodle_id: "d1".into(),
+            title: Some("Motion study".into()),
+            strokes: vec![],
+            blob: None,
+            document: Some("header.pc".into()),
+        },
     ];
     let mut block_types: Vec<String> = sample_blocks
         .iter()
@@ -2540,4 +2547,179 @@ async fn l16_single_socket_channel_capture_bridge_and_rust_ts_wire_contract() {
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].label, "frame-0");
     assert_eq!(frames[0].png_bytes, vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+}
+
+#[tokio::test]
+async fn l17_generic_rust_channel_client_and_multiplayer_doodle_motion_arrow_board() {
+    use dotwork_server::{
+        ChannelClient, ChannelClientConfig, ChannelServerEvent, DoodleStrokeKind, LiveDoodleStroke,
+        MessageBlock, ParticipantFeatures,
+    };
+
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    store.set_security_config(ChannelSecurityConfig {
+        bearer_token: Some("sdk-token-99".into()),
+        ..Default::default()
+    });
+    let host = spawn_test_server(store.clone()).await;
+    let base_http = format!("http://{host}");
+
+    // Mint two server-authorized grants: a local human ("Craig") and a headless peer ("Illustrator").
+    let grant_human = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:craig"), None)
+        .unwrap();
+    let grant_peer = store
+        .issue_channel_grant(
+            &ws_id,
+            Principal::delegated("p:illustrator", "p:craig", ChannelPolicy::Editor),
+            None,
+        )
+        .unwrap();
+
+    let mut cfg_human = ChannelClientConfig::new(&base_http, &ws_id, "Craig");
+    cfg_human.bearer_token = Some("sdk-token-99".into());
+    cfg_human.grant_token = Some(grant_human.token.clone());
+
+    let mut cfg_peer = ChannelClientConfig::new(&base_http, &ws_id, "Illustrator");
+    cfg_peer.bearer_token = Some("sdk-token-99".into());
+    cfg_peer.grant_token = Some(grant_peer.token.clone());
+    cfg_peer.features = ParticipantFeatures {
+        can_edit: true,
+        can_ask_prompts: true,
+        can_interpret_doodles: true,
+        ..Default::default()
+    };
+
+    let human = ChannelClient::connect(cfg_human).await.expect("human connects");
+    let peer = ChannelClient::connect(cfg_peer).await.expect("peer connects");
+    assert!(
+        human.welcome().features.spatial_doodles,
+        "Wave 3C server must advertise spatialDoodles: true"
+    );
+
+    // 1. Human streams a 60Hz volatile liveStroke while sketching -> peer receives it live!
+    human
+        .send_volatile(&VolatilePresenceFrame {
+            epoch: 1,
+            base_rev: 1,
+            live_stroke: Some(LiveDoodleStroke {
+                stroke_id: "live-1".into(),
+                kind: DoodleStrokeKind::Arrow,
+                color: "#7dd3fc".into(),
+                width: 3.0,
+                points: vec![[100.0, 200.0], [260.0, 140.0]],
+                label: Some("wind drift".into()),
+                document: Some("header.pc".into()),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let mut saw_live_stroke = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(600);
+    while tokio::time::Instant::now() < deadline && !saw_live_stroke {
+        if let Ok(Some(ChannelServerEvent::VolatileFeed { payload, .. })) =
+            tokio::time::timeout(Duration::from_millis(120), peer.recv_event()).await
+        {
+            if payload["frame"]["liveStroke"]["strokeId"] == "live-1"
+                && payload["frame"]["liveStroke"]["kind"] == "arrow"
+            {
+                saw_live_stroke = true;
+            }
+        }
+    }
+    assert!(saw_live_stroke, "peer must receive live in-progress volatile motion arrow");
+
+    // 2. Human commits a freehand sketch stroke + a directional motion arrow on the durable board!
+    let sketch = human
+        .doodle_upsert(
+            Some("st-mountain"),
+            DoodleStrokeKind::Stroke,
+            vec![[40.0, 300.0], [180.0, 120.0], [320.0, 300.0]],
+            Some("#6ee7b7"),
+            Some(4.0),
+            Some("distant ridge".into()),
+            Some("header.pc"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sketch.id, "st-mountain");
+    assert_eq!(sketch.kind, DoodleStrokeKind::Stroke);
+
+    let arrow = human
+        .doodle_upsert(
+            Some("st-wind"),
+            DoodleStrokeKind::Arrow,
+            vec![[100.0, 200.0], [280.0, 150.0]],
+            Some("#7dd3fc"),
+            Some(3.0),
+            Some("drift right".into()),
+            Some("header.pc"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(arrow.kind, DoodleStrokeKind::Arrow);
+
+    // A late-joining third peer receives existing durable doodleStrokes directly in Welcome!
+    let grant_late = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:late"), None)
+        .unwrap();
+    let mut cfg_late = ChannelClientConfig::new(&base_http, &ws_id, "LatePeer");
+    cfg_late.bearer_token = Some("sdk-token-99".into());
+    cfg_late.grant_token = Some(grant_late.token);
+    let late = ChannelClient::connect(cfg_late).await.unwrap();
+    assert_eq!(
+        late.welcome().doodle_strokes.len(),
+        2,
+        "late joiner must receive existing doodle strokes + motion arrows in Welcome"
+    );
+
+    // 3. Human uploads a raster PNG snapshot via ChannelClient::upload_blob and commits the
+    //    doodle board into thread "main" as MessageBlock::Doodle (clearing the board atomically).
+    let fake_png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+    let blob = human
+        .upload_blob(fake_png.clone(), "ridge-doodle.png", "image/png")
+        .await
+        .expect("ChannelClient blob upload");
+    assert_eq!(
+        peer.download_blob(&blob.sha256).await.expect("peer downloads same blob"),
+        fake_png
+    );
+
+    let committed_msg = human
+        .doodle_commit_to_thread(
+            "main",
+            Some("Mountain ridge + wind arrow"),
+            None,
+            Some("header.pc"),
+            Some(blob.clone()),
+            true,
+        )
+        .await
+        .expect("doodle.commitToThread");
+    assert!(committed_msg.text.contains("1 strokes, 1 motion arrows"));
+    assert_eq!(committed_msg.attachments.len(), 1);
+    assert_eq!(committed_msg.attachments[0].sha256, blob.sha256);
+    match &committed_msg.blocks[0] {
+        MessageBlock::Doodle {
+            title,
+            strokes,
+            blob: Some(b),
+            ..
+        } => {
+            assert_eq!(title.as_deref(), Some("Mountain ridge + wind arrow"));
+            assert_eq!(strokes.len(), 2);
+            assert_eq!(b.sha256, blob.sha256);
+        }
+        other => panic!("expected MessageBlock::Doodle, got {other:?}"),
+    }
+
+    // Board was cleared atomically on commit!
+    let remaining = store.list_channel_doodle_strokes(&ws_id, Some("header.pc")).unwrap();
+    assert!(remaining.is_empty(), "clearBoard: true must clear committed doodle strokes");
+
+    // 4. Clean disconnect (`bye`) evicts sessions cleanly.
+    human.close();
+    peer.close();
+    late.close();
 }

@@ -23,6 +23,7 @@ export {
   type ToolsLayerProps,
   type StagePinItem,
   type StageDraftPin,
+  type StageDoodleStroke,
   type StageFrameHeader,
 } from './views/stage/ToolsLayer.tsx';
 export {

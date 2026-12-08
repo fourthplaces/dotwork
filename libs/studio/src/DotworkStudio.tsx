@@ -1234,6 +1234,12 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (Array.isArray(welcome.roster)) {
               replaceChannelRoster(welcome.roster);
             }
+            if (Array.isArray(welcome.doodleStrokes)) {
+              machine.dispatch({
+                type: 'session/doodleStrokesReplaced',
+                strokes: welcome.doodleStrokes,
+              });
+            }
           },
           onResyncRequired: () => {
             void sessionClient
@@ -1251,6 +1257,28 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               if (Array.isArray(ev.payload.roster)) {
                 replaceChannelRoster(ev.payload.roster as Array<Record<string, unknown>>);
               }
+              return;
+            }
+            if (ev.eventType === 'doodle_stroke_upserted') {
+              const stroke = ev.payload.stroke;
+              if (stroke && typeof stroke === 'object') {
+                machine.dispatch({
+                  type: 'session/doodleStrokeUpserted',
+                  stroke: stroke as import('./session/types.ts').DoodleStroke,
+                });
+              }
+              return;
+            }
+            if (ev.eventType === 'doodle_stroke_erased') {
+              const strokeId = typeof ev.payload.strokeId === 'string' ? ev.payload.strokeId : '';
+              if (strokeId) {
+                machine.dispatch({ type: 'session/doodleStrokeErased', strokeId });
+              }
+              return;
+            }
+            if (ev.eventType === 'doodle_cleared') {
+              const docPath = typeof ev.payload.document === 'string' ? ev.payload.document : null;
+              machine.dispatch({ type: 'session/doodleCleared', docPath });
               return;
             }
             if (ev.eventType === 'room_entry_updated') {
@@ -1819,6 +1847,30 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onSaveColorToken={sessionClient ? handleSaveColorToken : undefined}
             onSendFeedback={sessionClient ? handleSendFeedback : undefined}
             resolveBlobUrl={(sha256) => channelClientRef.current?.blobUrl(sha256) ?? ''}
+            onDoodleLiveStroke={(liveStroke) => {
+              channelClientRef.current?.publishVolatile({ liveStroke });
+            }}
+            onDoodleStrokeCommit={(req) => {
+              void channelClientRef.current?.doodleUpsertStroke(req).catch((err) => {
+                if (typeof console !== 'undefined' && console.warn) {
+                  console.warn('[DotworkStudio] doodleUpsertStroke failed', err);
+                }
+              });
+            }}
+            onDoodleClear={(document) => {
+              void channelClientRef.current?.doodleClear(document ?? undefined).catch((err) => {
+                if (typeof console !== 'undefined' && console.warn) {
+                  console.warn('[DotworkStudio] doodleClear failed', err);
+                }
+              });
+            }}
+            onDoodleCommitToThread={(req) => {
+              void channelClientRef.current?.doodleCommitToThread(req).catch((err) => {
+                if (typeof console !== 'undefined' && console.warn) {
+                  console.warn('[DotworkStudio] doodleCommitToThread failed', err);
+                }
+              });
+            }}
             onPreviewVariation={(id) => {
               void sessionClient?.previewVariation(id).catch(() => {});
             }}

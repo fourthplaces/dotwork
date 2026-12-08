@@ -70,6 +70,21 @@ export function App(props: {
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
   ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
   resolveBlobUrl?: (sha256: string) => string;
+  onDoodleLiveStroke?: (stroke: import('../session/types.ts').LiveDoodleStroke | null) => void;
+  onDoodleStrokeCommit?: (req: {
+    kind: import('../session/types.ts').DoodleStrokeKind;
+    points: Array<[number, number]>;
+    color?: string;
+    width?: number;
+    document?: string;
+  }) => void;
+  onDoodleClear?: (document?: string | null) => void;
+  onDoodleCommitToThread?: (req: {
+    threadId?: string;
+    title?: string;
+    document?: string;
+    clearBoard?: boolean;
+  }) => void;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
@@ -136,6 +151,10 @@ export function App(props: {
               onDragActiveChange={props.onDragActiveChange}
               onDropTargetCommit={props.onDropTargetCommit}
               resolveBlobUrl={props.resolveBlobUrl}
+              onDoodleLiveStroke={props.onDoodleLiveStroke}
+              onDoodleStrokeCommit={props.onDoodleStrokeCommit}
+              onDoodleClear={props.onDoodleClear}
+              onDoodleCommitToThread={props.onDoodleCommitToThread}
             />
           }
           leftPanel={

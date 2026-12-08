@@ -78,6 +78,9 @@ fn event_topic(event_type: &str) -> Option<FeedTopic> {
         | "redo"
         | "epoch_bumped"
         | "command_applied"
+        | "doodle_stroke_upserted"
+        | "doodle_stroke_erased"
+        | "doodle_cleared"
         | "synthesis_progress"
         | "export_progress"
         | "session_opened"
@@ -983,6 +986,119 @@ fn handle_channel_command(
                 .map_err(map_err)?;
             Ok(json!({ "frame": frame }))
         }
+        "doodle.list" => {
+            let document = params.get("document").and_then(Value::as_str);
+            let strokes = store
+                .list_channel_doodle_strokes(workspace_id, document)
+                .map_err(map_err)?;
+            Ok(json!({ "strokes": strokes }))
+        }
+        "doodle.upsertStroke" => {
+            let stroke_id = params
+                .get("strokeId")
+                .or_else(|| params.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let kind: crate::doodle::DoodleStrokeKind = params
+                .get("kind")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let color = params
+                .get("color")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let width = params.get("width").and_then(Value::as_f64);
+            let points: Vec<[f64; 2]> = params
+                .get("points")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "Missing points array `[[x, y], ...]`.".to_string(),
+                    )
+                })?;
+            let label = params
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let document = params
+                .get("document")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let stroke = store
+                .upsert_channel_doodle_stroke(
+                    workspace_id,
+                    session_id,
+                    stroke_id,
+                    kind,
+                    color,
+                    width,
+                    points,
+                    label,
+                    document,
+                )
+                .map_err(map_err)?;
+            Ok(json!({ "stroke": stroke }))
+        }
+        "doodle.eraseStroke" => {
+            let stroke_id = params
+                .get("strokeId")
+                .or_else(|| params.get("id"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing strokeId.".to_string()))?;
+            let erased = store
+                .erase_channel_doodle_stroke(workspace_id, session_id, stroke_id)
+                .map_err(map_err)?;
+            Ok(json!({ "erased": erased }))
+        }
+        "doodle.clear" => {
+            let document = params.get("document").and_then(Value::as_str);
+            let cleared = store
+                .clear_channel_doodle_board(workspace_id, session_id, document)
+                .map_err(map_err)?;
+            Ok(json!({ "cleared": cleared }))
+        }
+        "doodle.commitToThread" => {
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .unwrap_or("main");
+            let title = params
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let text = params
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let document = params
+                .get("document")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let blob: Option<crate::room::BlobRef> = params
+                .get("blob")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid blob: {e}")))?;
+            let clear_board = params
+                .get("clearBoard")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let msg = store
+                .commit_channel_doodle_to_thread(
+                    workspace_id,
+                    session_id,
+                    thread_id,
+                    title,
+                    text,
+                    document,
+                    blob,
+                    clear_board,
+                )
+                .map_err(map_err)?;
+            Ok(json!({ "message": msg }))
+        }
         other => Err((
             StatusCode::BAD_REQUEST,
             format!("Unknown WorkspaceChannel command \"{other}\"."),
@@ -1164,7 +1280,7 @@ pub struct BlobUploadQuery {
 }
 
 /// `POST /api/dotwork/workspaces/{id}/blobs` — Upload content-addressed Room attachment blob
-/// (PNG/JPEG/WebP/GIF/PDF/audio/JSON/text; SVG/HTML/JS XSS rejected). Returns Mothership-isomorphic `BlobRef`.
+/// (PNG/JPEG/WebP/GIF/PDF/audio/JSON/text; SVG/HTML/JS XSS rejected). Returns content-addressed `BlobRef`.
 pub async fn upload_workspace_blob(
     State(store): State<Arc<SessionStore>>,
     Path(workspace_id): Path<String>,
@@ -1270,6 +1386,11 @@ pub fn channel_protocol_schema_summary() -> Value {
     commands.insert("thread.answerPrompt", "Lock a first-wins answer on a MessageBlock::Prompt and optionally append plain-text reply");
     commands.insert("thread.selectGallery", "Select an item inside a MessageBlock::Gallery");
     commands.insert("thread.react", "Toggle an emoji reaction on any RoomMessage entry");
+    commands.insert("doodle.list", "List active strokes & motion arrows on the multiplayer doodle board");
+    commands.insert("doodle.upsertStroke", "Add or update a freehand stroke, directional motion arrow, or callout");
+    commands.insert("doodle.eraseStroke", "Erase a single stroke or motion arrow from the doodle board");
+    commands.insert("doodle.clear", "Clear active strokes on the doodle board (optionally per document)");
+    commands.insert("doodle.commitToThread", "Bundle active doodle strokes + optional PNG BlobRef into a RoomMessage MessageBlock::Doodle");
     json!({
         "protocolVersion": crate::channel::CHANNEL_PROTOCOL_VERSION,
         "suspendGraceMs": DEFAULT_SUSPEND_GRACE_MS,

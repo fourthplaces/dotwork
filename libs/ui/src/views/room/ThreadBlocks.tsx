@@ -63,6 +63,18 @@ export type ThreadViewGalleryItem = {
   previewRef?: string | null;
 };
 
+export type ThreadViewDoodleStroke = {
+  id: string;
+  kind: 'stroke' | 'arrow' | 'callout';
+  authorId: string;
+  authorName: string;
+  color: string;
+  width: number;
+  points: Array<[number, number]>;
+  label?: string | null;
+  document?: string | null;
+};
+
 export type ThreadViewBlock =
   | { type: 'attachment'; blob: ThreadViewBlobRef; intent?: string | null }
   | {
@@ -92,6 +104,14 @@ export type ThreadViewBlock =
       title?: string | null;
       frames: ThreadViewBlobRef[];
       durationMs?: number | null;
+    }
+  | {
+      type: 'doodle';
+      doodleId: string;
+      title?: string | null;
+      strokes: ThreadViewDoodleStroke[];
+      blob?: ThreadViewBlobRef | null;
+      document?: string | null;
     };
 
 export type ThreadBlockActionCallbacks = {
@@ -589,6 +609,98 @@ export function EntryRichBody({
                       );
                     })}
                   </div>
+                </div>
+              );
+            }
+            if (block.type === 'doodle') {
+              const allPts = block.strokes.flatMap((s) => s.points);
+              let minX = Infinity;
+              let minY = Infinity;
+              let maxX = -Infinity;
+              let maxY = -Infinity;
+              for (const [px, py] of allPts) {
+                if (px < minX) minX = px;
+                if (py < minY) minY = py;
+                if (px > maxX) maxX = px;
+                if (py > maxY) maxY = py;
+              }
+              const pad = 16;
+              const vbX = Number.isFinite(minX) ? minX - pad : 0;
+              const vbY = Number.isFinite(minY) ? minY - pad : 0;
+              const vbW = Number.isFinite(maxX) ? Math.max(80, maxX - minX + pad * 2) : 200;
+              const vbH = Number.isFinite(maxY) ? Math.max(54, maxY - minY + pad * 2) : 100;
+              const arrowCount = block.strokes.filter((s) => s.kind === 'arrow').length;
+              const strokeCount = block.strokes.length - arrowCount;
+              const blobUrl = block.blob && resolveBlobUrl ? resolveBlobUrl(block.blob.sha256) : '';
+              return (
+                <div
+                  key={`blk-${entryId}-${block.doodleId}`}
+                  data-testid={`thread-doodle-${block.doodleId}`}
+                  style={{
+                    marginTop: 6,
+                    padding: 7,
+                    borderRadius: 9,
+                    border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.14))',
+                    background: 'rgba(15, 23, 42, 0.48)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--dw-ink, #f8fafc)' }}>
+                      {block.title || 'Canvas Doodle'}
+                    </span>
+                    <span style={{ fontSize: 9.5, color: 'var(--dw-muted, #94a3b8)' }}>
+                      {strokeCount > 0 ? `${strokeCount} sketch` : ''}
+                      {strokeCount > 0 && arrowCount > 0 ? ' · ' : ''}
+                      {arrowCount > 0 ? `${arrowCount} motion` : ''}
+                    </span>
+                  </div>
+                  {blobUrl ? (
+                    <img
+                      src={blobUrl}
+                      alt={block.title || 'Canvas doodle'}
+                      style={{ width: '100%', maxHeight: 120, borderRadius: 6, objectFit: 'contain', background: 'rgba(0,0,0,0.28)' }}
+                    />
+                  ) : block.strokes.length > 0 ? (
+                    <svg
+                      viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
+                      style={{ width: '100%', height: 92, borderRadius: 6, background: 'rgba(0,0,0,0.28)' }}
+                    >
+                      {block.strokes.map((st) => {
+                        if (st.points.length === 0) return null;
+                        const ptsAttr = st.points.map(([x, y]) => `${x},${y}`).join(' ');
+                        const last = st.points[st.points.length - 1]!;
+                        const prev = st.points[Math.max(0, st.points.length - 2)]!;
+                        const angle = Math.atan2(last[1] - prev[1], last[0] - prev[0]);
+                        const head = Math.max(8, st.width * 3.2);
+                        const ax1 = last[0] - head * Math.cos(angle - Math.PI / 6);
+                        const ay1 = last[1] - head * Math.sin(angle - Math.PI / 6);
+                        const ax2 = last[0] - head * Math.cos(angle + Math.PI / 6);
+                        const ay2 = last[1] - head * Math.sin(angle + Math.PI / 6);
+                        return (
+                          <g key={st.id}>
+                            <polyline
+                              points={ptsAttr}
+                              fill="none"
+                              stroke={st.color}
+                              strokeWidth={Math.max(2, st.width)}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeDasharray={st.kind === 'arrow' ? '8 5' : undefined}
+                            />
+                            {st.kind === 'arrow' && st.points.length >= 2 ? (
+                              <polygon
+                                points={`${last[0]},${last[1]} ${ax1},${ay1} ${ax2},${ay2}`}
+                                fill={st.color}
+                              />
+                            ) : null}
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  ) : null}
                 </div>
               );
             }

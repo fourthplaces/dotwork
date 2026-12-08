@@ -4,10 +4,12 @@
 #![forbid(unsafe_code)]
 
 pub mod channel;
+pub mod channel_client;
 pub mod channel_routes;
 pub mod code_bundler;
 pub mod config;
 pub mod designer;
+pub mod doodle;
 pub mod dotproj;
 mod embedded;
 pub mod engine_policy;
@@ -71,6 +73,8 @@ pub use channel::{
     WelcomeResponse, WorkspaceCommandKind, WorkspaceManifestSummary, CHANNEL_PROTOCOL_VERSION,
     DEFAULT_SUSPEND_GRACE_MS,
 };
+pub use channel_client::{ChannelClient, ChannelClientConfig, ChannelServerEvent};
+pub use doodle::{DoodleBoard, DoodleStroke, DoodleStrokeKind, LiveDoodleStroke};
 pub use room::{
     BlobRef, GalleryItem, MessageBlock, PromptAnswer, PromptKind, PromptOption, PromptSliderSpec,
 };

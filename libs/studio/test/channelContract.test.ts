@@ -77,9 +77,10 @@ test('Rust <-> TypeScript WorkspaceChannel wire contract stays 1:1 in sync', () 
   };
   assert.deepEqual(Object.keys(sampleBlob).sort(), contract.blobRefKeys);
 
-  // Verify all 4 MessageBlock discriminants exist in TS union
+  // Verify all 5 MessageBlock discriminants exist in TS union
   const sampleBlocks: MessageBlock[] = [
     { type: 'attachment', blob: sampleBlob },
+    { type: 'doodle', doodleId: 'd1', strokes: [], blob: sampleBlob },
     { type: 'prompt', promptId: 'p1', kind: 'singleSelect', question: 'Q?' },
     { type: 'gallery', galleryId: 'g1', items: [] },
     { type: 'filmstrip', frames: [sampleBlob] },

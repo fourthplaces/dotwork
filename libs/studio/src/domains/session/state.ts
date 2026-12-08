@@ -1,4 +1,5 @@
 import type {
+  DoodleStroke,
   ParticipantPresence,
   PcEntryInfo,
   PcLayerTree,
@@ -35,6 +36,8 @@ export type SessionSliceState = {
   filmstripFrames: SessionFilmstripFrame[];
   filmstripLoading: boolean;
   refactorSuggestions: PcRefactorSuggestion[];
+  doodleStrokes: DoodleStroke[];
+  doodleMode: 'off' | 'stroke' | 'arrow';
 };
 
 export const initialSessionState: SessionSliceState = {
@@ -52,4 +55,6 @@ export const initialSessionState: SessionSliceState = {
   filmstripFrames: [],
   filmstripLoading: false,
   refactorSuggestions: [],
+  doodleStrokes: [],
+  doodleMode: 'off',
 };
