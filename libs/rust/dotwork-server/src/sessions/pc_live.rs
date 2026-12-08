@@ -289,6 +289,27 @@ impl SessionStore {
         if is_echo_or_stale {
             return Ok(None);
         }
+        // Route valid external `.pc` edits through the unified `p:filesystem` Disk Participant
+        // (AST tree-diff lowering, duplicate-ID dedupe, epoch bump on gross rewrites, and live HMR
+        // reactor compilation). Fall back to legacy raw write only when the file has a syntax error
+        // so parse diagnostics still surface cleanly in Studio.
+        if let Ok(disk_out) = self.ingest_disk_pc_change(session_id, clean, content, false) {
+            let guard = self.sessions.read().expect("session lock");
+            if let Some(s) = guard.get(session_id) {
+                let html_output = s.html_cache.get(clean).cloned();
+                return Ok(Some(WritePcOutcome {
+                    snapshot: s.snapshot_json(),
+                    diagnostics: Vec::new(),
+                    hot_reloaded: true,
+                    html_output,
+                    html_patches: None,
+                    html_patches_by_canvas: BTreeMap::new(),
+                    mounted_artifacts_updated: BTreeMap::new(),
+                    nodes: None,
+                    refactor_suggestions: disk_out.refactor_suggestions,
+                }));
+            }
+        }
         let outcome = self.write_pc_file_reconciled(
             session_id,
             clean,

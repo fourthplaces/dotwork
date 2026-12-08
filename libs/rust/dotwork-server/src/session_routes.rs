@@ -220,6 +220,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             get(crate::channel_routes::workspace_roster_http),
         )
         .route(
+            "/api/dotwork/workspaces/{id}/grants",
+            post(crate::channel_routes::create_workspace_grant_http),
+        )
+        .route(
             "/api/dotwork/avatars",
             post(crate::channel_routes::upload_avatar),
         )

@@ -27,6 +27,11 @@ export type RoomEngineDeps = {
     threadId: string;
     resolved: boolean;
   }) => Promise<void>;
+  onRoomCancelThread?: (threadId: string) => Promise<void>;
+  onRoomRevertTx?: (req: {
+    txId: string;
+    txGroupId?: string | null;
+  }) => Promise<void>;
 };
 
 export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDeps> = (
@@ -108,6 +113,26 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
           .catch((err) => {
             if (typeof console !== 'undefined' && console.warn) {
               console.warn('[roomEngine] resolveThread failed', err);
+            }
+          });
+        return;
+      }
+
+      if (event.type === 'ui/pinCancelRequested' && deps.onRoomCancelThread) {
+        void deps.onRoomCancelThread(event.threadId).catch((err) => {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[roomEngine] cancelThread failed', err);
+          }
+        });
+        return;
+      }
+
+      if (event.type === 'ui/pinRevertRequested' && deps.onRoomRevertTx) {
+        void deps
+          .onRoomRevertTx({ txId: event.txId, txGroupId: event.txGroupId })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] revertTx failed', err);
             }
           });
         return;

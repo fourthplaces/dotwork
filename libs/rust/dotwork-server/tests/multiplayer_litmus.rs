@@ -20,9 +20,9 @@ use std::time::Duration;
 use dotwork_server::room::{RoomEntryKind, ThreadAnchor, ThreadStatus};
 use dotwork_server::{
     standalone_session_router, AutoVisionProvider, ChannelBatchOutcome, ChannelPolicy,
-    ChannelSecurityConfig, ConflictReason, FeedTopic, FieldPath, HelloProfile, HelloRequest,
-    LlmDesignerProvider, OpenSessionInput, Principal, SessionStore, StateOp,
-    CHANNEL_PROTOCOL_VERSION,
+    ChannelSecurityConfig, ConflictReason, CursorState, FeedTopic, FieldPath, HelloProfile,
+    HelloRequest, LlmDesignerProvider, OpenSessionInput, Principal, SessionStore, StateOp,
+    VolatilePresenceFrame, CHANNEL_PROTOCOL_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
 use paperclip::{Expr, MutationOp};
@@ -141,9 +141,22 @@ async fn l1_disjoint_files_concurrently_and_docs_only_renderer_isolation() {
     let (store, ws_id, _tmp) = make_multi_file_store();
     let host = spawn_test_server(store.clone()).await;
 
-    // Connect a read-only Live Renderer subscribed ONLY to `["docs"]`.
+    // Connect a read-only Live Renderer subscribed ONLY to `["docs"]` using a server-minted grant.
+    let render_grant = store
+        .issue_channel_grant(
+            &ws_id,
+            Principal {
+                id: "p:renderer".into(),
+                policy: ChannelPolicy::Viewer,
+                on_behalf_of: None,
+                badge: dotwork_server::PrincipalBadge::Guest,
+            },
+            None,
+        )
+        .unwrap();
     let render_url = format!(
-        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?policy=viewer&principal=p:renderer"
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?grant={}",
+        render_grant.token
     );
     let (mut render_ws, _) = tokio_tungstenite::connect_async(&render_url)
         .await
@@ -604,9 +617,22 @@ async fn l6_transient_ws_drop_resumes_within_grace_and_evicts_after_grace() {
     let (store, ws_id, _tmp) = make_multi_file_store();
     let host = spawn_test_server(store.clone()).await;
 
-    // Session B joins over real WS with a 300ms grace window and acquires a FieldLease.
+    // Session B joins over real WS with a 400ms grace window using a server-minted Editor grant.
+    let bob_grant = store
+        .issue_channel_grant(
+            &ws_id,
+            Principal {
+                id: "p:bob".into(),
+                policy: ChannelPolicy::Editor,
+                on_behalf_of: None,
+                badge: dotwork_server::PrincipalBadge::Local,
+            },
+            None,
+        )
+        .unwrap();
     let ws_url = format!(
-        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?principal=p:bob&grace_ms=400"
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?grant={}&grace_ms=400",
+        bob_grant.token
     );
     let (mut ws_b, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
     ws_b.send(WsMsg::Text(
@@ -1052,10 +1078,19 @@ async fn l9_loop_breaker_forged_revision_cross_origin_ws_and_safe_avatars() {
         )
         .is_ok());
 
-    // 5. HTTP raster-only avatar endpoint rejects SVG XSS and re-encodes PNG <= 128px.
+    // 5. HTTP raster-only avatar endpoint enforces bearer auth, rejects SVG XSS, and re-encodes PNG <= 128px.
     let http = reqwest::Client::new();
+    let unauth_resp = http
+        .post(format!("http://{host}/api/dotwork/avatars"))
+        .body("not-authed")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), 401, "avatar upload must require bearer token when configured");
+
     let svg_resp = http
         .post(format!("http://{host}/api/dotwork/avatars"))
+        .header("Authorization", "Bearer launch-secret-99")
         .body("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>")
         .send()
         .await
@@ -1069,6 +1104,7 @@ async fn l9_loop_breaker_forged_revision_cross_origin_ws_and_safe_avatars() {
         .unwrap();
     let ok_resp = http
         .post(format!("http://{host}/api/dotwork/avatars"))
+        .header("Authorization", "Bearer launch-secret-99")
         .body(png_bytes)
         .send()
         .await
@@ -1083,4 +1119,580 @@ async fn l9_loop_breaker_forged_revision_cross_origin_ws_and_safe_avatars() {
         .unwrap();
     assert_eq!(get_resp.status(), 200);
     assert_eq!(get_resp.headers()["content-type"], "image/png");
+}
+
+#[tokio::test]
+async fn l10_two_lane_volatile_flood_never_drops_durable_commits() {
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    let host = spawn_test_server(store.clone()).await;
+
+    // Connect a live subscriber listening to BOTH `docs` and `presence` over WS.
+    let (mut sub_ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel"
+    ))
+    .await
+    .unwrap();
+    sub_ws
+        .send(WsMsg::Text(
+            json!({
+                "type": "hello",
+                "protocolVersion": 1,
+                "profile": { "name": "Observer" },
+                "topics": ["docs", "presence"]
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _welcome = sub_ws.next().await.unwrap().unwrap();
+
+    // Join 8 distinct participants so volatile rate budgets (60/sec per principal) let us blast
+    // 400 volatile cursor frames without tripping the per-principal rate limiter, overflowing
+    // the 256-slot volatile broadcast ring while interleaving 5 durable commits!
+    let mut cursors_sessions = Vec::new();
+    for idx in 0..8 {
+        let w = store
+            .join_channel(
+                &ws_id,
+                Principal::local_owner(format!("p:cursor-{idx}")),
+                &hello_req(&ws_id, &format!("User{idx}"), vec![FeedTopic::Presence], None),
+            )
+            .unwrap();
+        cursors_sessions.push(w.session_id);
+    }
+    let editor = store
+        .join_channel(
+            &ws_id,
+            Principal::local_owner("p:editor"),
+            &hello_req(&ws_id, "Editor", vec![FeedTopic::Docs], None),
+        )
+        .unwrap();
+
+    // Blast 400 volatile frames interspersed with 5 durable commits BEFORE subscriber drains.
+    for round in 0..5usize {
+        for (i, sid) in cursors_sessions.iter().enumerate() {
+            for step in 0..10usize {
+                let _ = store.publish_volatile_presence(
+                    &ws_id,
+                    sid,
+                    VolatilePresenceFrame {
+                        epoch: 1,
+                        base_rev: 1,
+                        cursor: Some(CursorState {
+                            x: (round * 100 + i * 10 + step) as f64,
+                            y: step as f64,
+                            visible: true,
+                        }),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let color = format!("#{:02x}88ff", 10 + round * 30);
+        let out = store
+            .reconcile_channel_batch(
+                &ws_id,
+                &editor.session_id,
+                &format!("Durable edit {round}"),
+                None,
+                vec![StateOp::Pc {
+                    path: "header.pc".into(),
+                    op: paperclip::MutationOp::SetElementStyleDecl {
+                        element_id: "root".into(),
+                        variant_combo: vec![],
+                        property: "background".into(),
+                        value: Expr::HexColor(color),
+                    },
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(matches!(out, ChannelBatchOutcome::Committed { .. }));
+    }
+
+    // Drain subscriber frames: ALL 5 durable `reconcile_committed` commits MUST arrive intact
+    // with ZERO `resync_required` events despite volatile ring overflow!
+    let mut durable_commits = 0usize;
+    let mut saw_resync = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(800);
+    while tokio::time::Instant::now() < deadline && durable_commits < 5 {
+        match tokio::time::timeout(std::time::Duration::from_millis(120), sub_ws.next()).await {
+            Ok(Some(Ok(WsMsg::Text(txt)))) => {
+                let v: Value = serde_json::from_str(&txt).unwrap();
+                if v["type"] == "resync_required" {
+                    saw_resync = true;
+                }
+                if v["type"] == "feed"
+                    && v["lane"] == "durable"
+                    && v["eventType"] == "reconcile_committed"
+                {
+                    durable_commits += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(!saw_resync, "volatile cursor flood must NEVER trigger durable resync_required");
+    assert_eq!(durable_commits, 5, "all 5 durable commits must survive volatile flood intact");
+}
+
+#[tokio::test]
+async fn l11_disconnect_reconnect_replays_missed_durable_events_and_flags_epoch_resync() {
+    let (store, ws_id, _tmp) = make_multi_file_store();
+
+    // 1. Alice connects and records her durable watermark `(epoch, durable_seq)`.
+    let w_a = store
+        .join_channel(
+            &ws_id,
+            Principal::local_owner("p:alice"),
+            &hello_req(&ws_id, "Alice", vec![FeedTopic::Docs, FeedTopic::Threads], None),
+        )
+        .unwrap();
+    let seq_before = w_a.durable_seq;
+    let epoch_before = w_a.workspace.epoch;
+
+    // 2. Alice disconnects into suspension; Bob joins and makes 1 doc edit + 1 thread reply.
+    store.suspend_channel(&ws_id, &w_a.channel_id, Some(15_000)).unwrap();
+    let w_b = store
+        .join_channel(
+            &ws_id,
+            Principal::local_owner("p:bob"),
+            &hello_req(&ws_id, "Bob", vec![FeedTopic::Docs, FeedTopic::Threads], None),
+        )
+        .unwrap();
+    let commit = store
+        .reconcile_channel_batch(
+            &ws_id,
+            &w_b.session_id,
+            "Bob tint",
+            None,
+            vec![StateOp::Pc {
+                path: "header.pc".into(),
+                op: paperclip::MutationOp::SetElementStyleDecl {
+                    element_id: "root".into(),
+                    variant_combo: vec![],
+                    property: "background".into(),
+                    value: Expr::HexColor("#10b981".into()),
+                },
+            }],
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(matches!(commit, ChannelBatchOutcome::Committed { .. }));
+    store
+        .post_channel_entry(
+            &ws_id,
+            &w_b.session_id,
+            "main",
+            RoomEntryKind::Message,
+            "Updated header while you were offline!".into(),
+            Some("cmsg-offline-1".into()),
+            None,
+            false,
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+
+    // 3. Alice reconnects with `resume_token` + `cursors: { durable, epoch }`.
+    let mut resume_hello = hello_req(
+        &ws_id,
+        "Alice",
+        vec![FeedTopic::Docs, FeedTopic::Threads],
+        Some(w_a.resume_token.clone()),
+    );
+    resume_hello.cursors.insert("durable".into(), seq_before.to_string());
+    resume_hello.cursors.insert("epoch".into(), epoch_before.to_string());
+    let w_resumed = store
+        .join_channel(&ws_id, Principal::local_owner("p:alice"), &resume_hello)
+        .unwrap();
+    assert!(w_resumed.resumed);
+    assert!(!w_resumed.resync_required);
+    assert!(
+        w_resumed.missed_events.iter().any(|e| e["eventType"] == "reconcile_committed"),
+        "missed doc edit must replay on reconnect"
+    );
+    assert!(
+        w_resumed.missed_events.iter().any(|e| e["eventType"] == "room_message_appended"),
+        "missed thread message must replay on reconnect"
+    );
+
+    // 4. External `git checkout` bumps epoch -> stale `baseEpoch` batch rejected with `epochMismatch`,
+    //    and reconnecting with old `epoch` cursor sets `resync_required: true`.
+    let rewritten = store.read_pc_file(&ws_id, "header.pc").unwrap().unwrap();
+    let disk = store
+        .ingest_disk_pc_change(&ws_id, "header.pc", &rewritten, true)
+        .unwrap();
+    assert!(disk.epoch_bumped);
+    assert_eq!(disk.epoch, epoch_before + 1);
+
+    let stale_out = store
+        .reconcile_channel_batch_with_epoch(
+            &ws_id,
+            &w_resumed.session_id,
+            "Stale cross-epoch edit",
+            Some(epoch_before),
+            None,
+            vec![StateOp::Pc {
+                path: "header.pc".into(),
+                op: paperclip::MutationOp::SetElementStyleDecl {
+                    element_id: "root".into(),
+                    variant_combo: vec![],
+                    property: "background".into(),
+                    value: Expr::HexColor("#000000".into()),
+                },
+            }],
+            None,
+            None,
+        )
+        .unwrap();
+    match stale_out {
+        ChannelBatchOutcome::Rejected { epoch, conflicts, .. } => {
+            assert_eq!(epoch, epoch_before + 1);
+            assert!(
+                conflicts.iter().any(|c| matches!(
+                    c.detail,
+                    dotwork_server::ConflictReason::EpochMismatch { .. }
+                )),
+                "stale baseEpoch must produce explicit EpochMismatch conflict"
+            );
+        }
+        other => panic!("expected Rejected on stale baseEpoch, got {other:?}"),
+    }
+
+    let w_stale_epoch = store
+        .join_channel(&ws_id, Principal::local_owner("p:alice"), &resume_hello)
+        .unwrap();
+    assert!(
+        w_stale_epoch.resync_required,
+        "reconnecting with old epoch cursor must force full snapshot resync"
+    );
+}
+
+#[tokio::test]
+async fn l12_security_grants_policy_matrix_and_untrusted_query_rejection() {
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    store.set_security_config(ChannelSecurityConfig {
+        bearer_token: Some("sec-token-42".into()),
+        ..Default::default()
+    });
+    let host = spawn_test_server(store.clone()).await;
+    let http = reqwest::Client::new();
+
+    // 1. Unauthenticated roster / cancel / grants HTTP routes must return 401.
+    assert_eq!(
+        http.get(format!("http://{host}/api/dotwork/workspaces/{ws_id}/roster"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        http.post(format!("http://{host}/api/dotwork/sessions/{ws_id}/room/threads/main/cancel"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        http.post(format!("http://{host}/api/dotwork/workspaces/{ws_id}/grants"))
+            .json(&json!({ "principalId": "p:spoof", "policy": "owner" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+
+    // 2. Forged `?grant=dwg_forged` on WS MUST be rejected (403 Forbidden).
+    let forged_ws = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?token=sec-token-42&grant=dwg_forged"
+    ))
+    .await;
+    assert!(forged_ws.is_err(), "forged capability grant must be rejected");
+
+    // 3. Untrusted `?principal=p:spoof&policy=viewer` query params MUST be ignored (server binds `p:local-owner`).
+    let (mut owner_ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?token=sec-token-42&principal=p:spoof&policy=viewer"
+    ))
+    .await
+    .unwrap();
+    owner_ws
+        .send(WsMsg::Text(
+            json!({ "type": "hello", "protocolVersion": 1, "profile": { "name": "Local" } })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let ow: Value =
+        serde_json::from_str(&owner_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(ow["welcome"]["principal"]["id"], "p:local-owner");
+    assert_eq!(ow["welcome"]["principal"]["policy"], "owner");
+
+    // Create a thread owned by `p:local-owner`.
+    owner_ws
+        .send(WsMsg::Text(
+            json!({
+                "type": "command",
+                "id": "c1",
+                "command": "thread.create",
+                "params": { "threadId": "pin-owner-1", "text": "Owner thread" }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _created = owner_ws.next().await.unwrap().unwrap();
+
+    // 4. Mint a Viewer grant via authenticated HTTP route -> Viewer MUST be blocked from `thread.resolve`.
+    let viewer_grant_resp: Value = http
+        .post(format!("http://{host}/api/dotwork/workspaces/{ws_id}/grants"))
+        .header("Authorization", "Bearer sec-token-42")
+        .json(&json!({ "principalId": "p:viewer-1", "policy": "viewer" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let viewer_tok = viewer_grant_resp["grant"]["token"].as_str().unwrap();
+    let (mut viewer_ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?token=sec-token-42&grant={viewer_tok}"
+    ))
+    .await
+    .unwrap();
+    viewer_ws
+        .send(WsMsg::Text(
+            json!({ "type": "hello", "protocolVersion": 1, "profile": { "name": "Viewer" } })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let _vw = viewer_ws.next().await.unwrap().unwrap();
+    viewer_ws
+        .send(WsMsg::Text(
+            json!({
+                "type": "command",
+                "id": "v-res",
+                "command": "thread.resolve",
+                "params": { "threadId": "pin-owner-1", "resolved": true }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let v_reply = loop {
+        let txt = viewer_ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let val: Value = serde_json::from_str(&txt).unwrap();
+        if val["type"] == "reply" && val["id"] == "v-res" {
+            break val;
+        }
+    };
+    assert_eq!(v_reply["ok"], false);
+    assert_eq!(v_reply["status"], 403, "Viewer must be denied thread.resolve");
+
+    // 5. Mint a Commenter grant -> denied resolving owner's thread, allowed resolving own thread!
+    let commenter_grant_resp: Value = http
+        .post(format!("http://{host}/api/dotwork/workspaces/{ws_id}/grants"))
+        .header("Authorization", "Bearer sec-token-42")
+        .json(&json!({ "principalId": "p:commenter-1", "policy": "commenter" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let commenter_tok = commenter_grant_resp["grant"]["token"].as_str().unwrap();
+    let (mut commenter_ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?token=sec-token-42&grant={commenter_tok}"
+    ))
+    .await
+    .unwrap();
+    commenter_ws
+        .send(WsMsg::Text(
+            json!({ "type": "hello", "protocolVersion": 1, "profile": { "name": "Commenter" } })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let _cw = commenter_ws.next().await.unwrap().unwrap();
+    commenter_ws
+        .send(WsMsg::Text(
+            json!({
+                "type": "command",
+                "id": "c-res-other",
+                "command": "thread.resolve",
+                "params": { "threadId": "pin-owner-1", "resolved": true }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let c_other_reply = loop {
+        let txt = commenter_ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let val: Value = serde_json::from_str(&txt).unwrap();
+        if val["type"] == "reply" && val["id"] == "c-res-other" {
+            break val;
+        }
+    };
+    assert_eq!(c_other_reply["ok"], false);
+    assert_eq!(c_other_reply["status"], 403, "Commenter must be denied resolving another participant's thread");
+
+    commenter_ws
+        .send(WsMsg::Text(
+            json!({
+                "type": "command",
+                "id": "c-create",
+                "command": "thread.create",
+                "params": { "threadId": "pin-commenter-1", "text": "My comment" }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _cc = loop {
+        let txt = commenter_ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let val: Value = serde_json::from_str(&txt).unwrap();
+        if val["type"] == "reply" && val["id"] == "c-create" {
+            break val;
+        }
+    };
+    commenter_ws
+        .send(WsMsg::Text(
+            json!({
+                "type": "command",
+                "id": "c-res-own",
+                "command": "thread.resolve",
+                "params": { "threadId": "pin-commenter-1", "resolved": true }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let c_own_reply = loop {
+        let txt = commenter_ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let val: Value = serde_json::from_str(&txt).unwrap();
+        if val["type"] == "reply" && val["id"] == "c-res-own" {
+            break val;
+        }
+    };
+    assert_eq!(c_own_reply["ok"], true, "Commenter must be allowed to resolve own thread");
+}
+
+#[tokio::test]
+async fn l13_live_disk_watcher_p_filesystem_self_echo_hmr_and_room_wait_cancel() {
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    let mut rx = store.subscribe();
+
+    // 1. Editor commits via WorkspaceChannel -> records SHA-256 frontier & emits `pc_updated` for Studio HMR.
+    let w_ed = store
+        .join_channel(
+            &ws_id,
+            Principal::local_owner("p:ed"),
+            &hello_req(&ws_id, "Ed", vec![FeedTopic::Docs], None),
+        )
+        .unwrap();
+    let out = store
+        .reconcile_channel_batch(
+            &ws_id,
+            &w_ed.session_id,
+            "Channel edit",
+            None,
+            vec![StateOp::Pc {
+                path: "header.pc".into(),
+                op: paperclip::MutationOp::SetElementStyleDecl {
+                    element_id: "root".into(),
+                    variant_combo: vec![],
+                    property: "background".into(),
+                    value: Expr::HexColor("#2563eb".into()),
+                },
+            }],
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(matches!(out, ChannelBatchOutcome::Committed { .. }));
+
+    // Verify `pc_updated` was emitted on the live bus so Studio tabs HMR-recompile immediately!
+    let mut saw_pc_updated = false;
+    while let Ok(ev) = rx.try_recv() {
+        if ev.session_id == ws_id && ev.event_type == "pc_updated" {
+            saw_pc_updated = true;
+        }
+    }
+    assert!(saw_pc_updated, "channel doc.mutate must emit pc_updated for Studio HMR");
+
+    // 2. Feeding the exact same committed `.pc` bytes into `ingest_external_pc_change` MUST be suppressed as self-echo!
+    let committed_header = store.read_pc_file(&ws_id, "header.pc").unwrap().unwrap();
+    let echo = store
+        .ingest_external_pc_change(&ws_id, "header.pc", &committed_header)
+        .unwrap();
+    assert!(echo.is_none(), "disk watcher self-echo after channel commit must be suppressed");
+
+    // 3. Feeding a genuine external IDE token edit into `ingest_external_pc_change` routes through
+    //    `p:filesystem` with fine-grained AST lowering (NO epoch bump!).
+    let (epoch_before, _) = store.workspace_epoch_rev(&ws_id).unwrap();
+    let tokens_edited = store
+        .read_pc_file(&ws_id, "tokens.pc")
+        .unwrap()
+        .unwrap()
+        .replace("12px", "28px");
+    let ext = store
+        .ingest_external_pc_change(&ws_id, "tokens.pc", &tokens_edited)
+        .unwrap();
+    assert!(ext.is_some(), "external IDE token edit must ingest cleanly");
+    let (epoch_after, _) = store.workspace_epoch_rev(&ws_id).unwrap();
+    assert_eq!(
+        epoch_after, epoch_before,
+        "fine-grained external token edit through ingest_external_pc_change must NOT bump epoch"
+    );
+
+    // 4. `room_wait` (`wait_room_update`) wakes immediately when `cancel_channel_thread` fires!
+    let post = store
+        .post_channel_entry(
+            &ws_id,
+            &w_ed.session_id,
+            "main",
+            RoomEntryKind::Message,
+            "Start working".into(),
+            Some("cmsg-wait-base".into()),
+            None,
+            false,
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+    let store_bg = store.clone();
+    let ws_bg = ws_id.clone();
+    let wait_task = tokio::spawn(async move {
+        store_bg
+            .wait_room_update(&ws_bg, Some(&post.id), 4_000)
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    store
+        .cancel_channel_thread(&ws_id, Some(&w_ed.session_id), "main")
+        .unwrap();
+    let wake = tokio::time::timeout(std::time::Duration::from_millis(800), wait_task)
+        .await
+        .expect("room_wait must wake quickly on cancel")
+        .unwrap();
+    assert_eq!(wake["cancelled"], true);
+    assert_eq!(wake["cancelledThreadId"], "main");
 }

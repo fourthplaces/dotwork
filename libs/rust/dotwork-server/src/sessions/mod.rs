@@ -25,7 +25,8 @@ use serde_json::{json, Map, Value};
 use tokio::sync::broadcast;
 
 use crate::channel::{
-    AvatarStore, ChannelSecurityConfig, RateLimiter, SessionRoster,
+    AvatarStore, ChannelGrant, ChannelGrantRegistry, ChannelSecurityConfig, Principal, RateLimiter,
+    SessionRoster, MAX_DURABLE_REPLAY_EVENTS,
 };
 use crate::designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, DesignerTurnInput, DesignerTurnOutput};
 use crate::dotproj::{
@@ -190,6 +191,9 @@ pub struct Session {
     /// used to suppress both self-echoes and stale-disk ABA reverts when disk flushes lag behind
     /// rapid Studio commits (A -> B in memory while flush A arrives on disk).
     pub recent_studio_pc_hashes: BTreeMap<String, std::collections::VecDeque<String>>,
+    /// Bounded ring buffer of durable `SessionEvent`s emitted on this workspace for zero-drop
+    /// `Hello` cursor replay across brief disconnects.
+    pub durable_log: std::collections::VecDeque<SessionEvent>,
     last_style_id: Option<String>,
 }
 
@@ -339,6 +343,7 @@ pub struct SessionStore {
     next_id: AtomicU64,
     next_seq: AtomicU64,
     events: broadcast::Sender<SessionEvent>,
+    volatile_events: broadcast::Sender<SessionEvent>,
     designer: Arc<dyn DesignerProvider>,
     vision: Arc<dyn VisionProvider>,
     synthesizers: Arc<crate::synthesis::SynthesisRegistry>,
@@ -357,6 +362,7 @@ pub struct SessionStore {
     mcp_clients: std::sync::Mutex<HashMap<String, String>>,
     mcp_channel_sessions: std::sync::Mutex<HashMap<(String, String), String>>,
     avatars: Arc<AvatarStore>,
+    grants: Arc<ChannelGrantRegistry>,
     security: RwLock<ChannelSecurityConfig>,
     rate_limiter: std::sync::Mutex<RateLimiter>,
 }
@@ -378,12 +384,14 @@ impl SessionStore {
         fallback_renderer: Option<Arc<dyn FrameRenderer>>,
         grpc_enabled: bool,
     ) -> Arc<Self> {
-        let (events, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(1024);
+        let (volatile_events, _) = broadcast::channel(256);
         Arc::new(Self {
             sessions: RwLock::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             next_seq: AtomicU64::new(1),
             events,
+            volatile_events,
             designer,
             vision,
             synthesizers: Arc::new(crate::synthesis::SynthesisRegistry::with_builtins()),
@@ -402,9 +410,38 @@ impl SessionStore {
             mcp_clients: std::sync::Mutex::new(HashMap::new()),
             mcp_channel_sessions: std::sync::Mutex::new(HashMap::new()),
             avatars: Arc::new(AvatarStore::new()),
+            grants: Arc::new(ChannelGrantRegistry::new()),
             security: RwLock::new(ChannelSecurityConfig::default()),
             rate_limiter: std::sync::Mutex::new(RateLimiter::default()),
         })
+    }
+
+    pub fn grants(&self) -> &Arc<ChannelGrantRegistry> {
+        &self.grants
+    }
+
+    pub fn issue_channel_grant(
+        &self,
+        workspace_id: &str,
+        principal: Principal,
+        ttl_ms: Option<u64>,
+    ) -> Result<ChannelGrant, String> {
+        {
+            let guard = self.sessions.read().expect("session lock");
+            if !guard.contains_key(workspace_id) {
+                return Err(format!("Workspace \"{workspace_id}\" not found."));
+            }
+        }
+        Ok(self.grants.issue(
+            workspace_id,
+            principal,
+            ttl_ms.unwrap_or(crate::channel::DEFAULT_GRANT_TTL_MS),
+            now_epoch_ms(),
+        ))
+    }
+
+    pub fn resolve_channel_grant(&self, workspace_id: &str, token: &str) -> Option<Principal> {
+        self.grants.resolve(workspace_id, token, now_epoch_ms())
     }
 
     pub fn avatars(&self) -> &Arc<AvatarStore> {
@@ -648,6 +685,12 @@ impl SessionStore {
         self.events.subscribe()
     }
 
+    /// Subscribe to the physically isolated Volatile Lane (60Hz cursors/viewports/selections).
+    /// High-frequency volatile traffic can never lag or drop events on [`Self::subscribe`].
+    pub fn subscribe_volatile(&self) -> broadcast::Receiver<SessionEvent> {
+        self.volatile_events.subscribe()
+    }
+
     pub fn capabilities(&self) -> ServerCapabilities {
         ServerCapabilities {
             server: "dotwork-server".to_string(),
@@ -661,8 +704,29 @@ impl SessionStore {
 
     fn emit(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        let _ = self.events.send(SessionEvent {
+        let ev = SessionEvent {
             seq,
+            session_id: session_id.to_string(),
+            event_type: event_type.to_string(),
+            rev,
+            payload,
+        };
+        if let Ok(mut guard) = self.sessions.write() {
+            if let Some(s) = guard.get_mut(session_id) {
+                s.durable_log.push_back(ev.clone());
+                while s.durable_log.len() > MAX_DURABLE_REPLAY_EVENTS {
+                    s.durable_log.pop_front();
+                }
+            }
+        }
+        let _ = self.events.send(ev);
+    }
+
+    /// Emit a best-effort Volatile Lane frame strictly on `volatile_events` (never enters
+    /// `durable_log` or the durable broadcast ring).
+    fn emit_volatile(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
+        let _ = self.volatile_events.send(SessionEvent {
+            seq: 0,
             session_id: session_id.to_string(),
             event_type: event_type.to_string(),
             rev,
@@ -1067,6 +1131,7 @@ impl SessionStore {
             staging: StagingSet::default(),
             reconciler: SessionReconciler::new(),
             recent_studio_pc_hashes: BTreeMap::new(),
+            durable_log: std::collections::VecDeque::new(),
             last_style_id: None,
         };
         let initial_meta = session.capture_meta();

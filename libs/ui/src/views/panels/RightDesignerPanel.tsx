@@ -169,6 +169,8 @@ export type RightDesignerPanelProps = {
     message: string,
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
   ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
+  /** Shared `<ThreadView variant="panel" />` rendered when focused on a stage comment pin. */
+  pinnedThreadView?: ReactNode;
 };
 
 type LightboxItem = {
@@ -748,6 +750,12 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
             </div>
           ) : null}
 
+          {props.pinnedThreadView ? (
+            <div data-testid="sidebar-pinned-thread-view" style={{ marginBottom: 8 }}>
+              {props.pinnedThreadView}
+            </div>
+          ) : (
+            <>
           {props.pinResolveAction ? (
             <RoomThreadBar
               resolved={props.pinResolveAction.resolved}
@@ -979,6 +987,8 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
               })}
             </div>
           ))}
+            </>
+          )}
 
           {props.liveOptions && props.liveOptions.items.length > 0 ? (
             <div className="dw-live-options" role="radiogroup" aria-label="Interactive look options">

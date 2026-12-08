@@ -395,6 +395,17 @@ impl SessionStore {
             let recv_fut = tokio::time::timeout_at(deadline, rx.recv());
             match recv_fut.await {
                 Ok(Ok(ev)) if ev.session_id == session_id => {
+                    if ev.event_type == "room_thread_cancel_requested" {
+                        let (threads, msgs, _) = check_new()?;
+                        return Ok(json!({
+                            "changed": true,
+                            "cancelled": true,
+                            "cancelledThreadId": ev.payload.get("threadId").cloned().unwrap_or(Value::Null),
+                            "openThreads": threads,
+                            "latestMessageId": msgs.last().map(|m| m.id.clone()),
+                            "messages": msgs.into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
+                        }));
+                    }
                     if matches!(
                         ev.event_type.as_str(),
                         "room_thread_created"
@@ -407,6 +418,7 @@ impl SessionStore {
                         let (threads, msgs, _) = check_new()?;
                         return Ok(json!({
                             "changed": true,
+                            "cancelled": false,
                             "openThreads": threads,
                             "latestMessageId": msgs.last().map(|m| m.id.clone()),
                             "messages": msgs.into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),

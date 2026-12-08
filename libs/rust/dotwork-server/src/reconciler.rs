@@ -304,6 +304,10 @@ pub enum ConflictReason {
         by_actor: String,
         conflicting_path: String,
     },
+    EpochMismatch {
+        expected_epoch: u64,
+        current_epoch: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

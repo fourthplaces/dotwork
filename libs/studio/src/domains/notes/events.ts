@@ -20,6 +20,15 @@ export type NotesEvent =
       resolved: boolean;
     }
   | {
+      type: 'ui/pinCancelRequested';
+      threadId: string;
+    }
+  | {
+      type: 'ui/pinRevertRequested';
+      txId: string;
+      txGroupId?: string | null;
+    }
+  | {
       type: 'ui/messageSubmitted';
       projectId: string;
       text: string;

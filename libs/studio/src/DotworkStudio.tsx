@@ -24,6 +24,7 @@ import {
   ShortcutsModal,
 } from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
+import { WorkspaceChannelClient } from './session/channelClient.ts';
 import {
   createLiveCssOverlayController,
   type LiveCssOverlayController,
@@ -1020,6 +1021,33 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               req.resolved ? 'resolved' : 'open',
             );
           },
+          onRoomCancelThread: async (threadId) => {
+            if (channelClientRef.current) {
+              try {
+                await channelClientRef.current.requestCancel(threadId);
+                return;
+              } catch {
+                /* fall back to HTTP route if WS is reconnecting */
+              }
+            }
+            if (!sessionClient) return;
+            await sessionClient.cancelRoomThread(threadId);
+          },
+          onRoomRevertTx: async ({ txId, txGroupId }) => {
+            if (!sessionClient) return;
+            if (txGroupId && channelClientRef.current) {
+              try {
+                await channelClientRef.current.revertGroup(txGroupId);
+                const snap = await sessionClient.getSnapshot();
+                syncSnapshotRef.current?.(snap);
+                return;
+              } catch {
+                /* fall back to direct tx.revert */
+              }
+            }
+            const snap = await sessionClient.revertTx(txId);
+            syncSnapshotRef.current?.(snap);
+          },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
             if (!sessionClient) return { ready: false, provider: null, model: null };
@@ -1148,10 +1176,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       }
     }, [project.pcPath, initialRightTab, hideChat, layout, activeTrigger, machine]);
 
-    // Live Server -> Studio bidirectional WebSocket (real-time MCP edits, staged variations, & filmstrip eyes).
+    const channelClientRef = useRef<WorkspaceChannelClient | null>(null);
+
+    // Live Server -> Studio bidirectional WebSocket (real-time MCP edits, staged variations, & filmstrip eyes)
+    // paired with the Two-Lane `WorkspaceChannel` (`/api/dotwork/workspaces/{id}/channel`) for resumable
+    // session identity, zero-drop cursor replay, epoch resync, and group undo/cancel commands.
     useEffect(() => {
       if (!sessionClient) return;
-      return attachStudioSessionWs({
+      const wsCleanup = attachStudioSessionWs({
         sessionClient,
         getState: () => machine.getState(),
         dispatch: (ev) => machine.dispatch(ev),
@@ -1194,6 +1226,44 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           handleSelectPcPageRef.current?.(path, focusTargetId, selectNodeId, opts);
         },
       });
+
+      const channelUrl = sessionClient.workspaceChannelUrl();
+      const workspaceId = sessionClient.workspaceId();
+      let channel: WorkspaceChannelClient | null = null;
+      if (channelUrl && workspaceId) {
+        channel = new WorkspaceChannelClient({
+          url: channelUrl,
+          workspaceId,
+          name: 'Designer',
+          topics: ['docs', 'threads', 'presence'],
+          onResyncRequired: () => {
+            void sessionClient
+              .getSnapshot()
+              .then((snap) => syncSnapshotIntoMachine(snap))
+              .catch(() => {});
+          },
+          onDurableEvent: (ev) => {
+            if (ev.eventType === 'reconcile_committed' || ev.eventType === 'undo' || ev.eventType === 'redo') {
+              void sessionClient
+                .getSnapshot()
+                .then((snap) => syncSnapshotIntoMachine(snap))
+                .catch(() => {});
+            }
+          },
+        });
+        channelClientRef.current = channel;
+        channel.connect();
+      }
+
+      return () => {
+        wsCleanup();
+        if (channel) {
+          channel.dispose();
+          if (channelClientRef.current === channel) {
+            channelClientRef.current = null;
+          }
+        }
+      };
     }, [machine, sessionClient, engineRegistry, signalBus, syncSnapshotIntoMachine, notifySessionMutated]);
 
     const flushBufferedHostCommands = useCallback(() => {

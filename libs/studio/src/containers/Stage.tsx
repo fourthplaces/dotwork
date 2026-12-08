@@ -994,7 +994,13 @@ export function Stage(props: {
             onPinToggleResolve={(pinId, nextResolved) =>
               send({ type: 'ui/pinResolved', threadId: pinId, resolved: nextResolved })
             }
-            onPinCancelActive={() => send({ type: 'ui/turnCancelled' })}
+            onPinCancelActive={(pinId) => {
+              send({ type: 'ui/turnCancelled' });
+              send({ type: 'ui/pinCancelRequested', threadId: pinId });
+            }}
+            onPinRevertTx={(txId, txGroupId) =>
+              send({ type: 'ui/pinRevertRequested', txId, txGroupId })
+            }
             onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}
             onDraftPinSubmit={(text, isRule) => {
               if (!project || !draftPin) return;

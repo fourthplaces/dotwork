@@ -1111,6 +1111,33 @@ export class DotworkSessionClient {
     );
   }
 
+  /** Revert a specific server-minted transaction (`tx.revert` via the reconciler). */
+  async revertTx(txId: string): Promise<StudioSessionSnapshot> {
+    return this.dispatch('tx.revert', { txId }, 'designer');
+  }
+
+  /** Derive the Two-Lane WorkspaceChannel WebSocket URL (`/api/dotwork/workspaces/{id}/channel`). */
+  workspaceChannelUrl(): string | null {
+    const sid = this.endpoint.split('/').pop()?.trim();
+    if (!sid) return null;
+    const apiBase = this.endpoint.replace(/\/sessions\/[^/]+$/, '');
+    const wsBase = apiBase.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
+    if (wsBase.startsWith('ws://') || wsBase.startsWith('wss://')) {
+      return `${wsBase}/workspaces/${encodeURIComponent(sid)}/channel`;
+    }
+    if (typeof window !== 'undefined' && window.location) {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const rel = apiBase.startsWith('/') ? apiBase : `/${apiBase}`;
+      return `${proto}//${window.location.host}${rel}/workspaces/${encodeURIComponent(sid)}/channel`;
+    }
+    return null;
+  }
+
+  /** Extract the workspace/session ID from this client's endpoint URL. */
+  workspaceId(): string {
+    return this.endpoint.split('/').pop()?.trim() ?? '';
+  }
+
   /** Cursor-resumable `@fourthplaces/live-view` stream for this session's Room threads. */
   roomThreadsLiveView(): RoomThreadsLiveView {
     const sid = this.endpoint.split('/').pop() ?? '';

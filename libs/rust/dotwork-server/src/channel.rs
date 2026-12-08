@@ -29,6 +29,11 @@ pub const STATELESS_EVICT_TTL_MS: u64 = 90_000;
 pub const MAX_AVATAR_UPLOAD_BYTES: usize = 512 * 1024;
 pub const MAX_AVATAR_INPUT_DIM: u32 = 4096;
 pub const MAX_AVATAR_OUTPUT_DIM: u32 = 128;
+pub const MAX_AVATAR_ENTRIES: usize = 512;
+pub const MAX_RATE_BUCKETS: usize = 4096;
+pub const MAX_DURABLE_REPLAY_EVENTS: usize = 512;
+pub const MAX_CHANNEL_GRANTS: usize = 2048;
+pub const DEFAULT_GRANT_TTL_MS: u64 = 3_600_000;
 
 static NEXT_CHANNEL_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -314,6 +319,17 @@ pub struct WelcomeResponse {
     pub resumed: bool,
     pub workspace: WorkspaceManifestSummary,
     pub roster: Vec<ParticipantSession>,
+    /// Current durable feed sequence watermark at handshake time.
+    #[serde(default)]
+    pub durable_seq: u64,
+    /// Ordered durable events replayed from the workspace ring buffer when `hello.cursors["durable"]`
+    /// is within range and the workspace `epoch` has not changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missed_events: Vec<serde_json::Value>,
+    /// True when the client's supplied `epoch` or `durable` cursor fell behind the ring buffer
+    /// and the client must fetch a full workspace snapshot before applying deltas.
+    #[serde(default)]
+    pub resync_required: bool,
 }
 
 /// Strip Unicode bidirectional override/control characters and bound display name length.
@@ -525,10 +541,11 @@ pub enum RateBucketKind {
     VolatilePresence,
 }
 
-/// Simple per-principal sliding-window rate limiter enforced server-side.
+/// Simple per-principal sliding-window rate limiter enforced server-side with bounded memory.
 #[derive(Debug, Default)]
 pub struct RateLimiter {
     windows: HashMap<(String, RateBucketKind), VecDeque<u64>>,
+    ops_since_prune: u64,
 }
 
 impl RateLimiter {
@@ -538,6 +555,11 @@ impl RateLimiter {
         kind: RateBucketKind,
         now_ms: u64,
     ) -> Result<(), String> {
+        self.ops_since_prune = self.ops_since_prune.saturating_add(1);
+        if self.ops_since_prune >= 256 || self.windows.len() > MAX_RATE_BUCKETS {
+            self.prune_expired(now_ms);
+            self.ops_since_prune = 0;
+        }
         let (window_ms, limit) = match kind {
             RateBucketKind::DocMutate => (1_000, 60usize),
             RateBucketKind::ThreadPost => (60_000, 120usize),
@@ -563,12 +585,128 @@ impl RateLimiter {
         queue.push_back(now_ms);
         Ok(())
     }
+
+    pub fn prune_expired(&mut self, now_ms: u64) {
+        self.windows.retain(|(_, kind), queue| {
+            let window_ms = match kind {
+                RateBucketKind::DocMutate | RateBucketKind::VolatilePresence => 1_000,
+                RateBucketKind::ThreadPost => 60_000,
+            };
+            while let Some(&ts) = queue.front() {
+                if now_ms.saturating_sub(ts) > window_ms {
+                    queue.pop_front();
+                } else {
+                    break;
+                }
+            }
+            !queue.is_empty()
+        });
+        while self.windows.len() > MAX_RATE_BUCKETS {
+            if let Some(oldest_key) = self
+                .windows
+                .iter()
+                .min_by_key(|(_, q)| q.back().copied().unwrap_or(0))
+                .map(|(k, _)| k.clone())
+            {
+                self.windows.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn bucket_count(&self) -> usize {
+        self.windows.len()
+    }
 }
 
-/// Safe content-addressed raster avatar store (PNG/JPEG/WebP only; SVG & bombs rejected).
+/// Server-minted capability/delegation grant binding an opaque token to a workspace and [`Principal`].
+/// Prevents clients from self-declaring `principal`, `policy`, or `onBehalfOf` on untrusted WS upgrades.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelGrant {
+    pub token: String,
+    pub workspace_id: String,
+    pub principal: Principal,
+    pub issued_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct ChannelGrantRegistry {
+    grants: RwLock<HashMap<String, ChannelGrant>>,
+    order: RwLock<VecDeque<String>>,
+}
+
+impl ChannelGrantRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn issue(
+        &self,
+        workspace_id: impl Into<String>,
+        principal: Principal,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> ChannelGrant {
+        let workspace_id = workspace_id.into();
+        let seq = NEXT_CHANNEL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut hasher = Sha256::new();
+        hasher.update(b"dotwork/channel-grant/v1:");
+        hasher.update(workspace_id.as_bytes());
+        hasher.update(principal.id.as_bytes());
+        hasher.update(now_ms.to_le_bytes());
+        hasher.update(seq.to_le_bytes());
+        hasher.update(std::process::id().to_le_bytes());
+        let digest = hasher.finalize();
+        let hex: String = digest.iter().take(20).map(|b| format!("{b:02x}")).collect();
+        let token = format!("dwg_{hex}");
+        let grant = ChannelGrant {
+            token: token.clone(),
+            workspace_id,
+            principal,
+            issued_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(ttl_ms.max(1_000)),
+        };
+        let mut map = self.grants.write().expect("grants lock");
+        let mut order = self.order.write().expect("grants order lock");
+        map.retain(|_, g| g.expires_at_ms > now_ms);
+        while map.len() >= MAX_CHANNEL_GRANTS {
+            if let Some(evict) = order.pop_front() {
+                map.remove(&evict);
+            } else {
+                break;
+            }
+        }
+        map.insert(token.clone(), grant.clone());
+        order.push_back(token);
+        grant
+    }
+
+    pub fn resolve(&self, workspace_id: &str, token: &str, now_ms: u64) -> Option<Principal> {
+        let map = self.grants.read().expect("grants lock");
+        let grant = map.get(token)?;
+        if grant.workspace_id != workspace_id || grant.expires_at_ms <= now_ms {
+            return None;
+        }
+        Some(grant.principal.clone())
+    }
+
+    pub fn revoke(&self, token: &str) -> bool {
+        self.grants
+            .write()
+            .expect("grants lock")
+            .remove(token)
+            .is_some()
+    }
+}
+
+/// Safe content-addressed raster avatar store (PNG/JPEG/WebP only; SVG & bombs rejected; bounded LRU cap).
 #[derive(Debug, Default)]
 pub struct AvatarStore {
     blobs: RwLock<HashMap<String, Vec<u8>>>,
+    order: RwLock<VecDeque<String>>,
 }
 
 impl AvatarStore {
@@ -631,11 +769,28 @@ impl AvatarStore {
         let digest = Sha256::digest(&encoded);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let hash = format!("sha256:{hex}");
-        self.blobs
-            .write()
-            .expect("avatar store lock")
-            .insert(hash.clone(), encoded);
+        let mut blobs = self.blobs.write().expect("avatar store lock");
+        let mut order = self.order.write().expect("avatar order lock");
+        if !blobs.contains_key(&hash) {
+            while blobs.len() >= MAX_AVATAR_ENTRIES {
+                if let Some(evict) = order.pop_front() {
+                    blobs.remove(&evict);
+                } else {
+                    break;
+                }
+            }
+            blobs.insert(hash.clone(), encoded);
+            order.push_back(hash.clone());
+        }
         Ok(hash)
+    }
+
+    pub fn len(&self) -> usize {
+        self.blobs.read().expect("avatar store lock").len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn get(&self, avatar_hash: &str) -> Option<Vec<u8>> {

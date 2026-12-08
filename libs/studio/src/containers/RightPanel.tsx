@@ -4,6 +4,7 @@ import {
   PcPropertiesPanel,
   RightDesignerPanel,
   StatesSection,
+  ThreadView,
   TransitionSection,
   TriggersPlaybackSection,
   type EntityStatesScope,
@@ -16,6 +17,8 @@ import {
   type PcInspectorUsedByItem,
   type SaveColorTokenRequest,
   type SaveColorTokenResult,
+  type ThreadViewActivePeer,
+  type ThreadViewEntry,
 } from '@dotwork/ui';
 import type { InspectorControlValue } from '@dotwork/stage-protocol';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
@@ -693,6 +696,86 @@ export function RightPanel(props: {
       </>
     ) : undefined;
 
+  const pinnedThreadView =
+    scope.kind === 'pin'
+      ? (() => {
+          const pin = scope.pin;
+          const activePeers: ThreadViewActivePeer[] = [
+            ...(pin.activeParticipants ?? []).map((p) => ({
+              id: p.sessionId,
+              name: p.name,
+              color: p.color,
+              status: p.status,
+              label: p.label ?? null,
+            })),
+          ];
+          const entries: ThreadViewEntry[] = (pin.replies ?? []).map((r): ThreadViewEntry => ({
+            id: r.id,
+            author: r.author,
+            authorName: r.authorName ?? (r.author === 'user' ? 'You' : 'Designer'),
+            kind: r.kind ?? 'message',
+            text: r.text,
+            rev: r.rev ?? null,
+            txId: r.txId ?? null,
+            txGroupId: r.txGroupId ?? null,
+            streaming: r.streaming,
+            step: r.step
+              ? {
+                  id: r.id,
+                  action: r.step.action,
+                  summary: r.step.summary,
+                  detail: r.step.detail ?? null,
+                  status: r.step.status,
+                }
+              : null,
+            quickReplies: r.quickReplies?.map((q) => ({ label: q.label, prompt: q.prompt })),
+          }));
+          const workingLabel =
+            activePeers[0]?.label ??
+            activePeers[0]?.status ??
+            (turn?.pinId === pin.id ? (turn.phase === 'watching' ? 'Watching…' : 'Working…') : null);
+          return (
+            <ThreadView
+              variant="panel"
+              threadId={pin.id}
+              title={pin.text}
+              rootText={pin.text}
+              rootAuthorName="You"
+              resolved={Boolean(pin.resolved)}
+              claimedBy={pin.activeClaim?.holder ?? null}
+              entries={entries}
+              activePeers={activePeers}
+              workingLabel={workingLabel}
+              onReply={(text) =>
+                send({
+                  type: 'ui/messageSubmitted',
+                  projectId: project.id,
+                  text,
+                  isRule: false,
+                  entityId: targetEntityId,
+                  pinId: pin.id,
+                  attachments: [],
+                })
+              }
+              onToggleResolve={() =>
+                send({
+                  type: 'ui/pinResolved',
+                  threadId: pin.id,
+                  resolved: !pin.resolved,
+                })
+              }
+              onCancelActive={() => {
+                send({ type: 'ui/turnCancelled' });
+                send({ type: 'ui/pinCancelRequested', threadId: pin.id });
+              }}
+              onRevertTx={(txId, txGroupId) =>
+                send({ type: 'ui/pinRevertRequested', txId, txGroupId })
+              }
+            />
+          );
+        })()
+      : undefined;
+
   return (
     <RightDesignerPanel
       open={open}
@@ -703,6 +786,7 @@ export function RightPanel(props: {
       scopeTitle={scopeTitle}
       canStepBack={scope.kind !== 'project'}
       messages={syncedNotes}
+      pinnedThreadView={pinnedThreadView}
       pendingAttachments={attachments}
       projectSources={sessionSources}
       liveOptions={liveOptions}

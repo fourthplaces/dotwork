@@ -25,14 +25,46 @@ use crate::sessions::SessionStore;
 pub struct ChannelQuery {
     #[serde(default)]
     pub token: Option<String>,
+    /// Server-minted capability/delegation grant token (`dwg_...`) binding this connection to a
+    /// verified `Principal` & `ChannelPolicy`. Untrusted query params may never self-declare
+    /// `principal`, `policy`, or `on_behalf_of`.
     #[serde(default)]
-    pub policy: Option<String>,
-    #[serde(default)]
-    pub principal: Option<String>,
-    #[serde(default)]
-    pub on_behalf_of: Option<String>,
+    pub grant: Option<String>,
     #[serde(default)]
     pub grace_ms: Option<u64>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct SecurityTokenQuery {
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+fn verify_http_security(
+    store: &SessionStore,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<(), Response> {
+    let sec = store.security_config();
+    let host_hdr = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.validate_host(host_hdr) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response());
+    }
+    let auth_hdr = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.verify_bearer(auth_hdr, query_token) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response());
+    }
+    Ok(())
 }
 
 fn event_topic(event_type: &str) -> Option<FeedTopic> {
@@ -107,38 +139,29 @@ pub async fn workspace_channel_ws(
             .into_response();
     }
 
-    // Derive transport-level Principal (never trusted from WS JSON frames).
-    let policy = match query.policy.as_deref().map(str::to_ascii_lowercase).as_deref() {
-        Some("viewer") => ChannelPolicy::Viewer,
-        Some("commenter") => ChannelPolicy::Commenter,
-        Some("editor") => ChannelPolicy::Editor,
-        _ => ChannelPolicy::Owner,
-    };
-    let principal_id = query
-        .principal
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("p:local-owner")
-        .to_string();
-    let principal = if let Some(obo) = query
-        .on_behalf_of
+    // Derive transport-level Principal strictly from server-verified capability grant
+    // (never trusted from WS JSON frames or untrusted query-string policy/principal params).
+    let principal = if let Some(grant_tok) = query
+        .grant
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Principal::delegated(principal_id, obo.to_string(), policy)
-    } else {
-        Principal {
-            id: principal_id,
-            policy,
-            on_behalf_of: None,
-            badge: if policy == ChannelPolicy::Viewer || policy == ChannelPolicy::Commenter {
-                crate::channel::PrincipalBadge::Guest
-            } else {
-                crate::channel::PrincipalBadge::Local
-            },
+        match store.resolve_channel_grant(&workspace_id, grant_tok) {
+            Some(p) => p,
+            None => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "error": "Invalid, expired, or workspace-mismatched channel capability grant."
+                    })),
+                )
+                    .into_response();
+            }
         }
+    } else {
+        Principal::local_owner("p:local-owner")
     };
     let grace_ms = query.grace_ms.unwrap_or(DEFAULT_SUSPEND_GRACE_MS);
 
@@ -225,7 +248,10 @@ async fn drive_workspace_channel(
 
     let session_id = welcome.session_id.clone();
     let channel_id = welcome.channel_id.clone();
-    let mut rx = store.subscribe();
+    // Two physically isolated broadcast channels: volatile 60Hz cursor/viewport traffic can
+    // never lag or drop events on the durable lane.
+    let mut durable_rx = store.subscribe();
+    let mut volatile_rx = store.subscribe_volatile();
 
     if socket
         .send(Message::Text(
@@ -243,21 +269,17 @@ async fn drive_workspace_channel(
     let mut clean_bye = false;
     loop {
         tokio::select! {
-            ev = rx.recv() => {
+            biased;
+            ev = durable_rx.recv() => {
                 match ev {
                     Ok(event) if event.session_id == workspace_id => {
                         if let Some(topic) = event_topic(&event.event_type) {
                             if !subscribed_topics.contains(&topic) {
                                 continue;
                             }
-                            let lane = if event.event_type == "presence_volatile" {
-                                "volatile"
-                            } else {
-                                "durable"
-                            };
                             let wire = json!({
                                 "type": "feed",
-                                "lane": lane,
+                                "lane": "durable",
                                 "topic": topic,
                                 "seq": event.seq,
                                 "eventType": event.event_type,
@@ -279,6 +301,31 @@ async fn drive_workspace_channel(
                             )).await;
                         }
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            vev = volatile_rx.recv() => {
+                match vev {
+                    Ok(event) if event.session_id == workspace_id => {
+                        if subscribed_topics.contains(&FeedTopic::Presence) {
+                            let wire = json!({
+                                "type": "feed",
+                                "lane": "volatile",
+                                "topic": FeedTopic::Presence,
+                                "seq": 0,
+                                "eventType": event.event_type,
+                                "rev": event.rev,
+                                "payload": event.payload,
+                            });
+                            if socket.send(Message::Text(wire.to_string().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    // Best-effort volatile lane: silently drop stale cursor frames without ever
+                    // affecting the durable lane or forcing a snapshot resync.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -374,6 +421,7 @@ fn handle_channel_command(
                 .and_then(Value::as_str)
                 .unwrap_or("Edit");
             let base_rev = params.get("baseRev").and_then(Value::as_u64);
+            let base_epoch = params.get("baseEpoch").and_then(Value::as_u64);
             let tx_group_id = params
                 .get("txGroupId")
                 .and_then(Value::as_str)
@@ -387,10 +435,11 @@ fn handle_channel_command(
             )
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid ops: {e}")))?;
             let out = store
-                .reconcile_channel_batch(
+                .reconcile_channel_batch_with_epoch(
                     workspace_id,
                     session_id,
                     label,
+                    base_epoch,
                     base_rev,
                     ops,
                     tx_group_id,
@@ -564,11 +613,43 @@ fn handle_channel_command(
                 .into_iter()
                 .find(|s| s.session_id == session_id)
                 .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
-            let actor = crate::reconciler::Actor::new(
-                sess.principal.id,
-                crate::observe::ParticipantKind::Human,
-                sess.name,
-            );
+            // Enforce Command x Policy matrix: Owner/Editor may resolve any thread;
+            // Commenter may only resolve threads they created; Viewer is always denied.
+            if crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::ThreadResolveAny,
+            )
+            .is_err()
+            {
+                crate::channel::authorize_command(
+                    sess.principal.policy,
+                    crate::channel::WorkspaceCommandKind::ThreadResolveOwn,
+                )
+                .map_err(map_err)?;
+                let created_by_me = store
+                    .list_room_threads(workspace_id, None)
+                    .map_err(map_err)?
+                    .into_iter()
+                    .find(|t| t.id == thread_id)
+                    .is_some_and(|t| t.created_by.id == sess.principal.id);
+                if !created_by_me {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        format!(
+                            "Permission denied: policy {:?} may only resolve threads it created.",
+                            sess.principal.policy
+                        ),
+                    ));
+                }
+            }
+            let kind = match sess.principal.badge {
+                crate::channel::PrincipalBadge::Disk => crate::observe::ParticipantKind::Tool,
+                crate::channel::PrincipalBadge::Delegated => crate::observe::ParticipantKind::Agent,
+                crate::channel::PrincipalBadge::Local | crate::channel::PrincipalBadge::Guest => {
+                    crate::observe::ParticipantKind::Human
+                }
+            };
+            let actor = crate::reconciler::Actor::new(sess.principal.id, kind, sess.name);
             let thread = store
                 .resolve_room_thread(
                     workspace_id,
@@ -626,8 +707,13 @@ fn handle_channel_command(
 /// `POST /api/dotwork/avatars` — Ingest raster avatar (PNG/JPEG/WebP only), re-encode ≤128×128 PNG.
 pub async fn upload_avatar(
     State(store): State<Arc<SessionStore>>,
+    Query(query): Query<SecurityTokenQuery>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
     match store.avatars().ingest_raster(&body) {
         Ok(hash) => Json(json!({
             "ok": true,
@@ -671,7 +757,12 @@ pub async fn serve_avatar(
 pub async fn cancel_room_thread_http(
     State(store): State<Arc<SessionStore>>,
     Path((workspace_id, thread_id)): Path<(String, String)>,
+    Query(query): Query<SecurityTokenQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
     match store.cancel_channel_thread(&workspace_id, None, &thread_id) {
         Ok(rev) => Json(json!({ "ok": true, "threadId": thread_id, "rev": rev })).into_response(),
         Err(err) => (
@@ -686,7 +777,12 @@ pub async fn cancel_room_thread_http(
 pub async fn workspace_roster_http(
     State(store): State<Arc<SessionStore>>,
     Path(workspace_id): Path<String>,
+    Query(query): Query<SecurityTokenQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
     let roster = match store.list_channel_roster(&workspace_id) {
         Ok(r) => r,
         Err(err) => {
@@ -706,6 +802,68 @@ pub async fn workspace_roster_http(
         "roster": roster,
     }))
     .into_response()
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateGrantRequest {
+    #[serde(default)]
+    pub principal_id: Option<String>,
+    #[serde(default)]
+    pub policy: Option<ChannelPolicy>,
+    #[serde(default)]
+    pub on_behalf_of: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+}
+
+/// `POST /api/dotwork/workspaces/{id}/grants` — Mint a server-signed capability/delegation token
+/// bound to a workspace and verified `Principal`. Protected by the localhost security gate.
+pub async fn create_workspace_grant_http(
+    State(store): State<Arc<SessionStore>>,
+    Path(workspace_id): Path<String>,
+    Query(query): Query<SecurityTokenQuery>,
+    headers: HeaderMap,
+    Json(body): Json<CreateGrantRequest>,
+) -> Response {
+    if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
+    let policy = body.policy.unwrap_or(ChannelPolicy::Viewer);
+    let principal_id = body
+        .principal_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("p:guest")
+        .to_string();
+    let principal = if let Some(obo) = body
+        .on_behalf_of
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Principal::delegated(principal_id, obo.to_string(), policy)
+    } else {
+        Principal {
+            id: principal_id,
+            policy,
+            on_behalf_of: None,
+            badge: if matches!(policy, ChannelPolicy::Viewer | ChannelPolicy::Commenter) {
+                crate::channel::PrincipalBadge::Guest
+            } else {
+                crate::channel::PrincipalBadge::Local
+            },
+        }
+    };
+    match store.issue_channel_grant(&workspace_id, principal, body.ttl_ms) {
+        Ok(grant) => Json(json!({ "ok": true, "grant": grant })).into_response(),
+        Err(err) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
 }
 
 /// Export minimal canonical channel protocol JSON Schema metadata for single-source Rust/TS/Swift sync.

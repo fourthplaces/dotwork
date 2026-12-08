@@ -51,6 +51,8 @@ pub struct DiskIngestOutcome {
     pub id_remap: BTreeMap<String, String>,
     pub affected_files: Vec<String>,
     pub revoked_lease_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refactor_suggestions: Vec<paperclip::RefactorSuggestion>,
 }
 
 fn actor_from_session(sess: &ParticipantSession) -> Actor {
@@ -361,6 +363,93 @@ fn extract_source_ids_from_ops(ops: &[StateOp]) -> (Option<String>, Vec<String>)
     (first_doc, ids)
 }
 
+fn durable_event_topic(event_type: &str) -> Option<FeedTopic> {
+    match event_type {
+        "reconcile_committed"
+        | "reconcile_reverted"
+        | "pc_updated"
+        | "pc_stream_chunk"
+        | "undo"
+        | "redo"
+        | "epoch_bumped"
+        | "command_applied"
+        | "session_opened"
+        | "session_restored" => Some(FeedTopic::Docs),
+        "room_thread_created"
+        | "room_thread_updated"
+        | "room_message_appended"
+        | "room_thread_cancel_requested"
+        | "room_anchors_updated"
+        | "lease_acquired"
+        | "lease_released" => Some(FeedTopic::Threads),
+        "participant_joined"
+        | "participant_resumed"
+        | "participant_suspended"
+        | "participant_left"
+        | "presence_changed" => Some(FeedTopic::Presence),
+        "staging_updated"
+        | "variation_proposed"
+        | "variation_previewed"
+        | "variation_applied"
+        | "variation_dismissed" => Some(FeedTopic::Staging),
+        _ => None,
+    }
+}
+
+fn compute_durable_replay(
+    log: &std::collections::VecDeque<SessionEvent>,
+    last_seq: u64,
+    durable_seq: u64,
+    subscribed_topics: &HashSet<FeedTopic>,
+) -> (Vec<Value>, bool) {
+    if last_seq >= durable_seq {
+        return (Vec::new(), false);
+    }
+    if let Some(first) = log.front() {
+        // If any event strictly after `last_seq` was already evicted from the ring buffer,
+        // force a full snapshot resync instead of silently skipping durable mutations.
+        if last_seq.saturating_add(1) < first.seq {
+            return (Vec::new(), true);
+        }
+    }
+    let mut missed = Vec::new();
+    for ev in log {
+        if ev.seq <= last_seq {
+            continue;
+        }
+        if let Some(topic) = durable_event_topic(&ev.event_type) {
+            if !subscribed_topics.contains(&topic) {
+                continue;
+            }
+            missed.push(json!({
+                "type": "feed",
+                "lane": "durable",
+                "topic": topic,
+                "seq": ev.seq,
+                "eventType": ev.event_type,
+                "rev": ev.rev,
+                "payload": ev.payload,
+            }));
+        }
+    }
+    (missed, false)
+}
+
+fn record_studio_pc_hashes(s: &mut Session, hashes: Vec<(String, String)>, removed: &[String]) {
+    for clean in removed {
+        s.recent_studio_pc_hashes.remove(clean);
+    }
+    for (clean, h) in hashes {
+        let hist = s.recent_studio_pc_hashes.entry(clean).or_default();
+        if hist.back() != Some(&h) {
+            hist.push_back(h);
+            while hist.len() > 16 {
+                hist.pop_front();
+            }
+        }
+    }
+}
+
 impl SessionStore {
     /// Perform the `Hello → Welcome` handshake on a workspace channel (Blueprint §4.1).
     pub fn join_channel(
@@ -393,6 +482,35 @@ impl SessionStore {
                 .keys()
                 .map(|k| format!("pc/{k}"))
                 .collect();
+            let durable_seq = s.durable_log.back().map(|e| e.seq).unwrap_or(0);
+            let subscribed_set: HashSet<FeedTopic> = if hello.topics.is_empty() {
+                [FeedTopic::Docs, FeedTopic::Threads, FeedTopic::Presence]
+                    .into_iter()
+                    .collect()
+            } else {
+                hello.topics.iter().copied().collect()
+            };
+            let client_epoch = hello
+                .cursors
+                .get("epoch")
+                .and_then(|v| v.parse::<u64>().ok());
+            let client_seq = hello
+                .cursors
+                .get("durable")
+                .and_then(|v| v.parse::<u64>().ok());
+            let (missed_events, resync_required) = if let Some(ce) = client_epoch {
+                if ce != s.epoch {
+                    (Vec::new(), true)
+                } else if let Some(last_seq) = client_seq {
+                    compute_durable_replay(&s.durable_log, last_seq, durable_seq, &subscribed_set)
+                } else {
+                    (Vec::new(), false)
+                }
+            } else if let Some(last_seq) = client_seq {
+                compute_durable_replay(&s.durable_log, last_seq, durable_seq, &subscribed_set)
+            } else {
+                (Vec::new(), false)
+            };
             let welcome = WelcomeResponse {
                 protocol_version: CHANNEL_PROTOCOL_VERSION,
                 principal: joined.session.principal.clone(),
@@ -410,6 +528,9 @@ impl SessionStore {
                     files,
                 },
                 roster: s.roster.list(),
+                durable_seq,
+                missed_events,
+                resync_required,
             };
             (welcome, revoked_leases, s.rev, joined)
         };
@@ -632,14 +753,15 @@ impl SessionStore {
             };
             (s.rev, stored, tid)
         };
-        self.emit(
+        // Strictly isolated Volatile Lane: never enters `durable_log` or durable broadcast ring.
+        self.emit_volatile(
             workspace_id,
             "presence_volatile",
             rev,
             json!({ "frame": stored }),
         );
         if let Some(tid) = scoped_thread_id {
-            self.emit(
+            self.emit_volatile(
                 workspace_id,
                 "room_thread_updated",
                 rev,
@@ -660,6 +782,32 @@ impl SessionStore {
         workspace_id: &str,
         session_id: &str,
         label: &str,
+        base_rev: Option<u64>,
+        ops: Vec<StateOp>,
+        tx_group_id: Option<String>,
+        thread_id: Option<String>,
+    ) -> Result<ChannelBatchOutcome, String> {
+        self.reconcile_channel_batch_with_epoch(
+            workspace_id,
+            session_id,
+            label,
+            None,
+            base_rev,
+            ops,
+            tx_group_id,
+            thread_id,
+        )
+    }
+
+    /// Variant of [`Self::reconcile_channel_batch`] that additionally enforces `base_epoch`
+    /// so stale edits across an external `git checkout` / epoch bump are cleanly rejected.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reconcile_channel_batch_with_epoch(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        label: &str,
+        base_epoch: Option<u64>,
         base_rev: Option<u64>,
         ops: Vec<StateOp>,
         tx_group_id: Option<String>,
@@ -701,6 +849,22 @@ impl SessionStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             s.roster.touch(session_id, now_ms);
+
+            if let Some(exp_epoch) = base_epoch {
+                if exp_epoch != s.epoch {
+                    return Ok(ChannelBatchOutcome::Rejected {
+                        epoch: s.epoch,
+                        rev: s.rev,
+                        conflicts: vec![FieldConflict {
+                            path: "workspace.epoch".to_string(),
+                            detail: crate::reconciler::ConflictReason::EpochMismatch {
+                                expected_epoch: exp_epoch,
+                                current_epoch: s.epoch,
+                            },
+                        }],
+                    });
+                }
+            }
 
             match s.reconciler.prepare_batch_for_session(
                 &actor,
@@ -856,6 +1020,8 @@ impl SessionStore {
                     inverse_stack.reverse();
                     let mut doc_ops = Vec::new();
                     let mut changed_files = Vec::new();
+                    let mut changed_full_paths = Vec::new();
+                    let mut committed_pc_hashes: Vec<(String, String)> = Vec::new();
                     let mut combined_remap = BTreeMap::new();
 
                     for (clean, mut doc) in staged_pc {
@@ -869,13 +1035,19 @@ impl SessionStore {
                         s.room
                             .reattach_or_remap_anchors(&clean, &present_ids, &remap, now_ms);
                         let serialized = paperclip::serialize_document(&doc);
+                        let full = format!("pc/{clean}");
+                        committed_pc_hashes.push((
+                            clean.clone(),
+                            crate::dotproj::sha256_hex(serialized.as_bytes()),
+                        ));
                         doc_ops.push(DocOp::PutText {
-                            path: format!("pc/{clean}"),
+                            path: full.clone(),
                             content: serialized,
                             media_type: None,
                             retention: Some(RetentionPolicy::Versioned),
                         });
                         changed_files.push(clean);
+                        changed_full_paths.push(full);
                     }
                     for (clean, raw) in staged_pc_raw {
                         if let Ok(doc) = paperclip::parse_document(&raw, &clean) {
@@ -887,8 +1059,13 @@ impl SessionStore {
                                 now_ms,
                             );
                         }
+                        let full = format!("pc/{clean}");
+                        committed_pc_hashes.push((
+                            clean.clone(),
+                            crate::dotproj::sha256_hex(raw.as_bytes()),
+                        ));
                         doc_ops.push(DocOp::PutText {
-                            path: format!("pc/{clean}"),
+                            path: full.clone(),
                             content: raw,
                             media_type: None,
                             retention: Some(RetentionPolicy::Versioned),
@@ -896,13 +1073,21 @@ impl SessionStore {
                         if !changed_files.contains(&clean) {
                             changed_files.push(clean);
                         }
+                        if !changed_full_paths.contains(&full) {
+                            changed_full_paths.push(full);
+                        }
                     }
                     for clean in &staged_pc_removed {
+                        let full = format!("pc/{clean}");
+                        s.pc_entries.retain(|e| e.path != *clean);
                         doc_ops.push(DocOp::Delete {
-                            path: format!("pc/{clean}"),
+                            path: full.clone(),
                         });
                         if !changed_files.contains(clean) {
                             changed_files.push(clean.clone());
+                        }
+                        if !changed_full_paths.contains(&full) {
+                            changed_full_paths.push(full);
                         }
                     }
 
@@ -916,6 +1101,20 @@ impl SessionStore {
                     s.rev = s.rev.saturating_add(1);
                     let rev = s.rev;
                     let epoch = s.epoch;
+
+                    // Record SHA-256 hash frontier so disk watcher suppresses self-echoes.
+                    record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
+
+                    // Run workspace reactors so live Studio tabs receive `pc_updated` HMR patches.
+                    let reactor_report = if changed_full_paths.is_empty() {
+                        ReactorReport::default()
+                    } else {
+                        s.run_reactors(
+                            &self.reactors,
+                            &changed_full_paths,
+                            WorkspaceChangeReason::Commit,
+                        )
+                    };
 
                     let entry = s.reconciler.record_committed_with_meta(
                         rev,
@@ -1021,6 +1220,12 @@ impl SessionStore {
                         }
                     }
 
+                    if !minted.is_empty() {
+                        if let Some(ref sp) = s.source_path {
+                            let _ = s.room.persist_to_dotproj_dir(sp);
+                        }
+                    }
+
                     let outcome = ChannelBatchOutcome::Committed {
                         epoch,
                         rev,
@@ -1031,7 +1236,7 @@ impl SessionStore {
                         affected_files,
                         id_remap: combined_remap,
                     };
-                    (outcome, implicit_frame, minted, vec![rev])
+                    (outcome, implicit_frame, minted, reactor_report.events)
                 }
             }
         };
@@ -1063,7 +1268,7 @@ impl SessionStore {
                 }),
             );
             if let Some(frame) = implicit_frame {
-                self.emit(
+                self.emit_volatile(
                     workspace_id,
                     "presence_volatile",
                     rev,
@@ -1078,7 +1283,9 @@ impl SessionStore {
                     json!({ "threadId": m.thread_id, "message": m }),
                 );
             }
-            let _ = reactor_events;
+            for ev in reactor_events {
+                self.emit(workspace_id, &ev.event_type, rev, ev.payload);
+            }
         }
 
         Ok(outcome)
@@ -1233,7 +1440,7 @@ impl SessionStore {
         mark_undone: bool,
     ) -> Result<ChannelBatchOutcome, String> {
         let now_ms = now_epoch_ms();
-        let outcome = {
+        let (outcome, reactor_events) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(workspace_id)
@@ -1370,6 +1577,8 @@ impl SessionStore {
                     inverse_stack.reverse();
                     let mut doc_ops = Vec::new();
                     let mut changed_files = Vec::new();
+                    let mut changed_full_paths = Vec::new();
+                    let mut committed_pc_hashes: Vec<(String, String)> = Vec::new();
                     for (clean, doc) in staged_pc {
                         let present_ids = collect_doc_source_ids(&doc);
                         s.room.reattach_or_remap_anchors(
@@ -1378,13 +1587,20 @@ impl SessionStore {
                             &BTreeMap::new(),
                             now_ms,
                         );
+                        let serialized = paperclip::serialize_document(&doc);
+                        let full = format!("pc/{clean}");
+                        committed_pc_hashes.push((
+                            clean.clone(),
+                            crate::dotproj::sha256_hex(serialized.as_bytes()),
+                        ));
                         doc_ops.push(DocOp::PutText {
-                            path: format!("pc/{clean}"),
-                            content: paperclip::serialize_document(&doc),
+                            path: full.clone(),
+                            content: serialized,
                             media_type: None,
                             retention: Some(RetentionPolicy::Versioned),
                         });
                         changed_files.push(clean);
+                        changed_full_paths.push(full);
                     }
                     for (clean, raw) in staged_pc_raw {
                         if let Ok(doc) = paperclip::parse_document(&raw, &clean) {
@@ -1396,8 +1612,13 @@ impl SessionStore {
                                 now_ms,
                             );
                         }
+                        let full = format!("pc/{clean}");
+                        committed_pc_hashes.push((
+                            clean.clone(),
+                            crate::dotproj::sha256_hex(raw.as_bytes()),
+                        ));
                         doc_ops.push(DocOp::PutText {
-                            path: format!("pc/{clean}"),
+                            path: full.clone(),
                             content: raw,
                             media_type: None,
                             retention: Some(RetentionPolicy::Versioned),
@@ -1405,13 +1626,21 @@ impl SessionStore {
                         if !changed_files.contains(&clean) {
                             changed_files.push(clean);
                         }
+                        if !changed_full_paths.contains(&full) {
+                            changed_full_paths.push(full);
+                        }
                     }
                     for clean in &staged_pc_removed {
+                        let full = format!("pc/{clean}");
+                        s.pc_entries.retain(|e| e.path != *clean);
                         doc_ops.push(DocOp::Delete {
-                            path: format!("pc/{clean}"),
+                            path: full.clone(),
                         });
                         if !changed_files.contains(clean) {
                             changed_files.push(clean.clone());
+                        }
+                        if !changed_full_paths.contains(&full) {
+                            changed_full_paths.push(full);
                         }
                     }
 
@@ -1425,6 +1654,17 @@ impl SessionStore {
                     s.rev = s.rev.saturating_add(1);
                     let rev = s.rev;
                     let epoch = s.epoch;
+
+                    record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
+                    let reactor_report = if changed_full_paths.is_empty() {
+                        ReactorReport::default()
+                    } else {
+                        s.run_reactors(
+                            &self.reactors,
+                            &changed_full_paths,
+                            WorkspaceChangeReason::Commit,
+                        )
+                    };
 
                     for tid in &target_entry_ids {
                         s.reconciler.mark_undone(tid, mark_undone);
@@ -1446,16 +1686,19 @@ impl SessionStore {
                         reverts,
                     );
                     let affected_files = compute_affected_pc_files(s, &changed_files);
-                    ChannelBatchOutcome::Committed {
-                        epoch,
-                        rev,
-                        tx_id: rec.id,
-                        tx_group_id: None,
-                        merged_over_revs,
-                        changed_files,
-                        affected_files,
-                        id_remap: BTreeMap::new(),
-                    }
+                    (
+                        ChannelBatchOutcome::Committed {
+                            epoch,
+                            rev,
+                            tx_id: rec.id,
+                            tx_group_id: None,
+                            merged_over_revs,
+                            changed_files,
+                            affected_files,
+                            id_remap: BTreeMap::new(),
+                        },
+                        reactor_report.events,
+                    )
                 }
             }
         };
@@ -1482,6 +1725,9 @@ impl SessionStore {
                     "affectedFiles": affected_files,
                 }),
             );
+            for ev in reactor_events {
+                self.emit(workspace_id, &ev.event_type, rev, ev.payload);
+            }
         }
         Ok(outcome)
     }
@@ -1801,7 +2047,7 @@ impl SessionStore {
         let now_ms = now_epoch_ms();
         let disk_actor = Actor::new("p:filesystem", ParticipantKind::Tool, "Disk");
 
-        let (outcome, epoch_bumped) = {
+        let (outcome, epoch_bumped, reactor_events) = {
             let mut guard = self.sessions.write().expect("session lock");
             let s = guard
                 .get_mut(workspace_id)
@@ -1810,6 +2056,23 @@ impl SessionStore {
             let old_src = s.workspace.read_text(&full);
             let mut new_doc = paperclip::parse_document(content, clean)
                 .map_err(|e| format!("Disk parse error in pc/{clean}: {e}"))?;
+            // Compute non-destructive cross-file refactor suggestions (e.g. Card -> PanelCard)
+            // from Old AST <-> New AST before committing the disk edit.
+            let refactor_suggestions = {
+                let pc_files = s.workspace.text_map_under("pc/");
+                let mut docs = BTreeMap::new();
+                for (rel, src) in &pc_files {
+                    if let Ok(d) = paperclip::parse_document(src, rel) {
+                        docs.insert(paperclip::semantic::normalize_path(rel), d);
+                    }
+                }
+                let graph_before = paperclip::PcGraph {
+                    entry: paperclip::semantic::normalize_path(clean),
+                    documents: docs,
+                    ..Default::default()
+                };
+                paperclip::suggest_graph_refactors(&graph_before, clean, &new_doc)
+            };
             let id_remap = dedupe_element_names(&mut new_doc);
             let normalized_text = if id_remap.is_empty() {
                 content.to_string()
@@ -1859,7 +2122,7 @@ impl SessionStore {
             let mut disk_tx =
                 WorkspaceTransaction::new(disk_actor.id.clone(), disk_actor.history_by(), disk_label);
             disk_tx.ops = vec![DocOp::PutText {
-                path: full,
+                path: full.clone(),
                 content: normalized_text,
                 media_type: None,
                 retention: Some(RetentionPolicy::Versioned),
@@ -1869,6 +2132,16 @@ impl SessionStore {
             s.rev = s.rev.saturating_add(1);
             let rev = s.rev;
             let epoch = s.epoch;
+
+            // External disk edit caught up: clear pending self-echo frontier for this file.
+            s.recent_studio_pc_hashes.remove(clean);
+
+            // Recompile HTML cache & compute live HMR patches for connected Studio tabs.
+            let reactor_report = s.run_reactors(
+                &self.reactors,
+                &[full],
+                WorkspaceChangeReason::Commit,
+            );
 
             if !is_gross_rewrite {
                 s.reconciler.record_committed_with_meta(
@@ -1894,8 +2167,10 @@ impl SessionStore {
                     id_remap,
                     affected_files,
                     revoked_lease_count,
+                    refactor_suggestions,
                 },
                 is_gross_rewrite,
+                reactor_report.events,
             )
         };
 
@@ -1913,19 +2188,35 @@ impl SessionStore {
                     "revokedLeaseCount": outcome.revoked_lease_count,
                 }),
             );
-        } else {
-            self.emit(
-                workspace_id,
-                "pc_updated",
-                outcome.rev,
-                json!({
-                    "epoch": outcome.epoch,
-                    "rev": outcome.rev,
-                    "origin": "p:filesystem",
-                    "affectedFiles": outcome.affected_files,
-                    "idRemap": outcome.id_remap,
-                }),
-            );
+        }
+        let mut emitted_pc_updated = false;
+        for ev in reactor_events {
+            let mut payload = ev.payload;
+            if ev.event_type == "pc_updated" {
+                emitted_pc_updated = true;
+                if !outcome.refactor_suggestions.is_empty() {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert(
+                            "refactorSuggestions".to_string(),
+                            json!(&outcome.refactor_suggestions),
+                        );
+                    }
+                }
+            }
+            self.emit(workspace_id, &ev.event_type, outcome.rev, payload);
+        }
+        if !emitted_pc_updated {
+            let mut payload = json!({
+                "epoch": outcome.epoch,
+                "rev": outcome.rev,
+                "origin": "p:filesystem",
+                "affectedFiles": outcome.affected_files,
+                "idRemap": outcome.id_remap,
+            });
+            if !outcome.refactor_suggestions.is_empty() {
+                payload["refactorSuggestions"] = json!(&outcome.refactor_suggestions);
+            }
+            self.emit(workspace_id, "pc_updated", outcome.rev, payload);
         }
         Ok(outcome)
     }
