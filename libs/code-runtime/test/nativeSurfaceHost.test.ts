@@ -593,3 +593,55 @@ test('Wave 2: multi-device All mode renders all presets in parallel and syncs ac
 
   host.dispose();
 });
+
+test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed measurement style values', () => {
+  const plugin = createStreamSurfacePluginFromDescriptor(
+    {
+      targetId: 'swiftui',
+      label: 'SwiftUI Native',
+      primitives: {
+        stack: 'VStack',
+        row: 'HStack',
+        text: 'Text',
+        icon: 'Image',
+        iconArgName: 'systemName',
+      },
+    },
+    '/api/dotwork/sessions/s1',
+    'app.pc',
+  );
+  const ctx = { targetId: 'swiftui', parentId: 'el:Main:root' };
+  const baseGesture = {
+    points: [[0.5, 0.5] as const],
+    start: [0.5, 0.5] as const,
+    end: [0.5, 0.5] as const,
+  };
+
+  const textPlan = plugin.buildToolGestureOps?.({ toolId: 'text', ...baseGesture }, ctx);
+  assert.ok(textPlan && textPlan.ops.length >= 2);
+  const textInsert = textPlan!.ops[0] as {
+    op: string;
+    element: { tag: string; span: { line: number; col: number }; children: Array<{ span: { line: number; col: number } }> };
+  };
+  assert.equal(textInsert.op, 'insertChildElement');
+  assert.equal(textInsert.element.tag, 'Text');
+  assert.deepEqual(textInsert.element.span, { start: 0, end: 0, line: 0, col: 0 });
+  assert.deepEqual(textInsert.element.children[0]!.span, { start: 0, end: 0, line: 0, col: 0 });
+  const fontSizeOp = textPlan!.ops.find((o) => (o as { property?: string }).property === 'fontSize') as {
+    value: { kind: string; value: number; unit: string };
+  };
+  assert.deepEqual(fontSizeOp.value, { kind: 'measurement', value: 16, unit: 'px' });
+
+  const iconPlan = plugin.buildToolGestureOps?.({ toolId: 'image', ...baseGesture }, ctx);
+  const iconInsert = iconPlan!.ops[0] as {
+    element: { tag: string; args: Array<[string, { kind: string; value: string }]> };
+  };
+  assert.equal(iconInsert.element.tag, 'Image');
+  assert.deepEqual(iconInsert.element.args, [['systemName', { kind: 'str', value: 'sparkles' }]]);
+
+  const cardPlan = plugin.buildToolGestureOps?.({ toolId: 'frame', ...baseGesture }, ctx);
+  const widthOp = cardPlan!.ops.find((o) => (o as { property?: string }).property === 'width') as {
+    value: { kind: string; value: number; unit: string };
+  };
+  assert.deepEqual(widthOp.value, { kind: 'measurement', value: 100, unit: '%' });
+});

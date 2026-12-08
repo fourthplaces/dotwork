@@ -1488,6 +1488,8 @@ export function buildNativeToolGestureOps(
   const textTag = primitives.text || DEFAULT_SURFACE_PRIMITIVES.text;
   const iconTag = primitives.icon || DEFAULT_SURFACE_PRIMITIVES.icon || 'Icon';
 
+  const emptySpan = { start: 0, end: 0, line: 0, col: 0 };
+
   if (toolId === 'text') {
     const id = `text_${uid}`;
     return {
@@ -1508,9 +1510,10 @@ export function buildNativeToolGestureOps(
                 kind: 'text',
                 id: `${id}_t`,
                 value: { kind: 'str', value: 'New label' },
-                span: { start: 0, end: 0 },
+                span: emptySpan,
               },
             ],
+            span: emptySpan,
           },
         },
         {
@@ -1523,7 +1526,7 @@ export function buildNativeToolGestureOps(
           op: 'setElementStyleDecl',
           elementId: id,
           property: 'fontSize',
-          value: { kind: 'str', value: '16px' },
+          value: { kind: 'measurement', value: 16, unit: 'px' },
         },
         {
           op: 'setElementStyleDecl',
@@ -1548,16 +1551,12 @@ export function buildNativeToolGestureOps(
             tag: iconTag,
             name: null,
             args: primitives.iconArgName
-              ? [
-                  {
-                    name: primitives.iconArgName,
-                    value: { kind: 'str', value: 'sparkles' },
-                  },
-                ]
+              ? [[primitives.iconArgName, { kind: 'str', value: 'sparkles' }]]
               : [],
             styles: [],
             overrides: [],
             children: [],
+            span: emptySpan,
           },
         },
         {
@@ -1570,7 +1569,7 @@ export function buildNativeToolGestureOps(
           op: 'setElementStyleDecl',
           elementId: id,
           property: 'fontSize',
-          value: { kind: 'str', value: '22px' },
+          value: { kind: 'measurement', value: 22, unit: 'px' },
         },
       ],
     };
@@ -1605,30 +1604,32 @@ export function buildNativeToolGestureOps(
                   kind: 'text',
                   id: `${id}_txt`,
                   value: { kind: 'str', value: isRow ? 'Row Item' : 'Card Title' },
-                  span: { start: 0, end: 0 },
+                  span: emptySpan,
                 },
               ],
+              span: emptySpan,
             },
           ],
+          span: emptySpan,
         },
       },
       {
         op: 'setElementStyleDecl',
         elementId: id,
         property: 'width',
-        value: { kind: 'str', value: '100%' },
+        value: { kind: 'measurement', value: 100, unit: '%' },
       },
       {
         op: 'setElementStyleDecl',
         elementId: id,
         property: 'padding',
-        value: { kind: 'str', value: '16px' },
+        value: { kind: 'measurement', value: 16, unit: 'px' },
       },
       {
         op: 'setElementStyleDecl',
         elementId: id,
         property: 'gap',
-        value: { kind: 'str', value: '8px' },
+        value: { kind: 'measurement', value: 8, unit: 'px' },
       },
       {
         op: 'setElementStyleDecl',
@@ -1640,7 +1641,7 @@ export function buildNativeToolGestureOps(
         op: 'setElementStyleDecl',
         elementId: id,
         property: 'borderRadius',
-        value: { kind: 'str', value: '16px' },
+        value: { kind: 'measurement', value: 16, unit: 'px' },
       },
       {
         op: 'setElementStyleDecl',
@@ -1652,7 +1653,7 @@ export function buildNativeToolGestureOps(
         op: 'setElementStyleDecl',
         elementId: `${id}_lbl`,
         property: 'fontSize',
-        value: { kind: 'str', value: '15px' },
+        value: { kind: 'measurement', value: 15, unit: 'px' },
       },
       {
         op: 'setElementStyleDecl',

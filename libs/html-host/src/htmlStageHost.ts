@@ -553,9 +553,10 @@ function buildHtmlToolGestureOps(
                 kind: 'text',
                 id: `${id}_t`,
                 value: { kind: 'str', value: 'New text' },
-                span: { start: 0, end: 0 },
+                span: { start: 0, end: 0, line: 0, col: 0 },
               },
             ],
+            span: { start: 0, end: 0, line: 0, col: 0 },
           },
         },
         {
