@@ -615,6 +615,7 @@ impl SessionStore {
                             to: Vec::new(),
                             attachments: Vec::new(),
                             blocks: Vec::new(),
+                            author_session_id: Some(session_id.to_string()),
                             reactions: BTreeMap::new(),
                         };
                         let (stored_step, ins_s) = s.room.append_message(step_msg, now_ms);
@@ -648,6 +649,7 @@ impl SessionStore {
                             to: Vec::new(),
                             attachments: Vec::new(),
                             blocks: Vec::new(),
+                            author_session_id: Some(session_id.to_string()),
                             reactions: BTreeMap::new(),
                         };
                         let (stored_rev, ins_r) = s.room.append_message(rev_msg, now_ms);

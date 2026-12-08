@@ -73,6 +73,7 @@ impl ToolPolicy {
                     | "session_observe"
                     | "session_brief"
                     | "session_select"
+                    | "session_point"
                     | "session_watch_motion"
                     | "session_pc_outline"
                     | "session_pc_interface"
@@ -492,6 +493,9 @@ pub struct RoomMessage {
     /// Optional typed interactive UI blocks (`Prompt`, `Gallery`, `Filmstrip`, `Attachment`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<MessageBlock>,
+    /// Server-attested `WorkspaceChannel` sessionId of the author (used for requester-scoped pointing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_session_id: Option<String>,
     /// Emoji reactions (`emoji -> sorted participant IDs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reactions: BTreeMap<String, Vec<String>>,
@@ -566,6 +570,7 @@ impl RoomMessage {
             quick_replies: legacy.quick_replies.clone(),
             attachments: Vec::new(),
             blocks: Vec::new(),
+            author_session_id: None,
             reactions: BTreeMap::new(),
         }
     }
@@ -744,6 +749,27 @@ impl RoomState {
             t.updated_at_ms = now_ms;
         }
         Ok(out)
+    }
+
+    /// Return the server-attested `(author_principal_id, author_session_id)` of the latest human
+    /// message in `thread_id` within `freshness_ms` (used for thread-scoped shared-agent pointing).
+    pub fn latest_human_asker(
+        &self,
+        thread_id: &str,
+        now_ms: u64,
+        freshness_ms: u64,
+    ) -> Option<(String, Option<String>)> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| {
+                m.thread_id == thread_id
+                    && m.kind == RoomEntryKind::Message
+                    && m.actor.kind == ParticipantKind::Human
+                    && !m.delegated_origin
+                    && now_ms.saturating_sub(m.at_ms) <= freshness_ms
+            })
+            .map(|m| (m.actor.id.clone(), m.author_session_id.clone()))
     }
 
     /// Loop-breaker guard (Blueprint §5 & Litmus L9): prevents two delegated/automated participants
@@ -1249,6 +1275,7 @@ mod tests {
                 to: Vec::new(),
                 attachments: Vec::new(),
                 blocks: Vec::new(),
+                author_session_id: None,
                 reactions: BTreeMap::new(),
             },
             100,
@@ -1277,6 +1304,7 @@ mod tests {
                 to: Vec::new(),
                 attachments: Vec::new(),
                 blocks: Vec::new(),
+                author_session_id: None,
                 reactions: BTreeMap::new(),
             },
             105,

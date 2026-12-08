@@ -4,6 +4,7 @@ import type {
   Box,
   CompiledMountArtifact,
   InspectorSection,
+  InstanceRect,
   LayerNode,
   PersistedBoardSnapshot,
   PlaytestStateSnapshot,
@@ -98,6 +99,7 @@ export type StageState = {
   runtimePaintings: Record<string, Record<string, unknown>>;
   entities: RenderedEntity[];
   rects: Record<string, Box>;
+  instanceRects: Record<string, InstanceRect[]>;
   colours: Swatch[];
   overridesByProject: Record<string, ProjectOverrides>;
   renderBoardsByProject: Record<string, PersistedBoardSnapshot>;
@@ -160,6 +162,7 @@ export const initialStageState: StageState = {
   runtimePaintings: {},
   entities: [],
   rects: {},
+  instanceRects: {},
   colours: [],
   overridesByProject: {},
   renderBoardsByProject: {},

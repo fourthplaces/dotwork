@@ -39,6 +39,30 @@ export {
 
 export { DotworkSessionClient } from './session/client.ts';
 export {
+  buildDeepLink,
+  buildFocusUrl,
+  encodeAttentionParams,
+  parseAttentionFromUrl,
+  parseAttentionParams,
+} from './session/attentionUri.ts';
+export {
+  computeOffscreenEdgeIndicator,
+  computeSafeViewportRect,
+  computeSmartFraming,
+} from './session/smartFraming.ts';
+export type {
+  ActiveBeaconState,
+  AttentionStop,
+  FollowModeState,
+  OffscreenNudge,
+  PointerIntent,
+  PresencePointer,
+  PreviewFrame,
+  SurfaceAttentionAdapter,
+  TargetRef,
+  ViewRestoreSnapshot,
+} from './session/attentionTypes.ts';
+export {
   httpLiveView,
   watchLiveView,
   orderedList,

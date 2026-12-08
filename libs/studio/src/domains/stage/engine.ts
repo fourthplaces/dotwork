@@ -304,6 +304,9 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         case 'rectsUpdated':
           dispatch({ type: 'stage/rectsCaptured', rects: fact.rects });
           return;
+        case 'instanceRectsUpdated':
+          dispatch({ type: 'stage/instanceRectsCaptured', instanceRects: fact.instanceRects });
+          return;
         case 'statsSampled':
           // High-frequency 60fps stats bypass the Immer state machine via telemetryBus.
           publishStageTelemetry({ fps: fact.fps, dotCount: fact.dotCount });

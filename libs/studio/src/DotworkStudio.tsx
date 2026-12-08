@@ -26,6 +26,10 @@ import {
 import { formatAgentStepBadge } from './session/agentUi.ts';
 import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import {
+  createStudioAttentionController,
+  type StudioAttentionHandle,
+} from './session/attentionController.ts';
+import {
   createLiveCssOverlayController,
   type LiveCssOverlayController,
 } from './session/pcSelfHostHmr.ts';
@@ -591,6 +595,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     );
     const syncSnapshotRef = useRef<((snap: StudioSessionSnapshot) => void) | null>(null);
     const channelClientRef = useRef<WorkspaceChannelClient | null>(null);
+    const attentionHandleRef = useRef<StudioAttentionHandle | null>(null);
     const machineDispatchRef = useRef<((ev: DotworkEvent) => void) | null>(null);
     const projectRef = useRef(project);
     projectRef.current = project;
@@ -1830,6 +1835,65 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       host.send({ kind: 'seek', timeSeconds: timeSecs });
     }, []);
 
+    useEffect(() => {
+      const ctrl = createStudioAttentionController({
+        getState: () => machine.getState(),
+        dispatch: (ev) => machine.dispatch(ev),
+        getHost: () => hostRef.current,
+        getMySessionId: () => channelClientRef.current?.currentSessionId ?? null,
+        getMyPrincipalId: () => channelClientRef.current?.currentPrincipalId ?? null,
+        getSessionWorkspaceId: () => sessionIdRef.current,
+        getDraggingControls: () => draggingControlsRef.current,
+        selectPcPage: (path, comp, nodeId, opts) => {
+          handleSelectPcPageRef.current?.(path, comp, nodeId, opts);
+        },
+      });
+      attentionHandleRef.current = ctrl;
+      let prevCollab = machine.getState().session.collaborators;
+      let prevRects = machine.getState().stage.rects;
+      const unsub = machine.subscribe(() => {
+        const st = machine.getState();
+        if (st.session.collaborators !== prevCollab) {
+          prevCollab = st.session.collaborators;
+          ctrl.onCollaboratorsChanged();
+        }
+        if (st.stage.rects !== prevRects) {
+          prevRects = st.stage.rects;
+          ctrl.onRectsCaptured();
+        }
+      });
+      return () => {
+        unsub();
+        ctrl.dispose();
+        if (attentionHandleRef.current === ctrl) {
+          attentionHandleRef.current = null;
+        }
+      };
+    }, [machine]);
+
+    const attentionActions = useMemo(
+      () => ({
+        stepTour: (delta: number) => attentionHandleRef.current?.stepTour(delta),
+        cycleInstance: (delta: number) => attentionHandleRef.current?.cycleInstance(delta),
+        restoreBack: () => attentionHandleRef.current?.restoreBack(),
+        dismissBeacon: () => attentionHandleRef.current?.dismissBeacon(),
+        setBeaconHover: (hovering: boolean) => attentionHandleRef.current?.setBeaconHover(hovering),
+        acceptNudge: () => attentionHandleRef.current?.acceptNudge(),
+        dismissNudge: () => attentionHandleRef.current?.dismissNudge(),
+        mutePeer: (peerId: string) => attentionHandleRef.current?.mutePeer(peerId),
+        centerBeacon: () => {
+          const b = machine.getState().session.activeBeacon;
+          if (!b) return;
+          attentionHandleRef.current?.applyStops(
+            b.stops,
+            { id: b.authorId, name: b.authorName, color: b.authorColor },
+            { stopIndex: b.stopIndex, recordBack: false, forceCenter: true, pointerId: b.id },
+          );
+        },
+      }),
+      [machine],
+    );
+
     const handleSendFeedback = useCallback(
       async (
         message: string,
@@ -1939,6 +2003,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             engineRegistry={engineRegistry}
             onRecordRecentEdit={recordRecentEdit}
             onPcRefactor={sessionClient ? handlePcRefactor : undefined}
+            attention={attentionActions}
           />
         </MachineProvider>
 

@@ -338,6 +338,11 @@ async fn drive_workspace_channel(
                 match vev {
                     Ok(event) if event.session_id == workspace_id => {
                         if subscribed_topics.contains(&FeedTopic::Presence) {
+                            let safe_payload = crate::channel::sanitize_volatile_payload_for_subscriber(
+                                &event.payload,
+                                &principal.id,
+                                &session_id,
+                            );
                             let wire = json!({
                                 "type": "feed",
                                 "lane": "volatile",
@@ -345,7 +350,7 @@ async fn drive_workspace_channel(
                                 "seq": 0,
                                 "eventType": event.event_type,
                                 "rev": event.rev,
-                                "payload": event.payload,
+                                "payload": safe_payload,
                             });
                             if socket.send(Message::Text(wire.to_string().into())).await.is_err() {
                                 break;
@@ -516,7 +521,7 @@ async fn drive_workspace_channel(
 /// Coalesced per-workspace volatile expiry sweeper: at most ONE background timer task per workspace
 /// regardless of how many 60 Hz volatile presence frames arrive, waking early via `Notify` whenever
 /// a shorter-TTL volatile signal arrives while a longer sleep is pending.
-fn schedule_volatile_expiry(store: Arc<SessionStore>, workspace_id: String, ttl_ms: u64) {
+pub(crate) fn schedule_volatile_expiry(store: Arc<SessionStore>, workspace_id: String, ttl_ms: u64) {
     use std::collections::HashMap;
     use std::sync::OnceLock;
     use tokio::sync::Notify;
@@ -1054,6 +1059,57 @@ async fn handle_channel_command(
                 .map_err(map_err)?;
             schedule_volatile_expiry(store.clone(), workspace_id.to_string(), effective_ttl);
             Ok(json!({ "frame": frame, "ttlMs": effective_ttl }))
+        }
+        "presence.point" => {
+            let stops: Vec<crate::channel::AttentionStop> = params
+                .get("stops")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "Missing or invalid stops array.".to_string(),
+                    )
+                })?;
+            let intent = match params.get("intent").and_then(Value::as_str) {
+                Some("show") => crate::channel::PointerIntent::Show,
+                _ => crate::channel::PointerIntent::Ambient,
+            };
+            let target_session_id = params
+                .get("targetSessionId")
+                .or_else(|| params.get("forSessionId"))
+                .and_then(Value::as_str);
+            let thread_id = params.get("threadId").and_then(Value::as_str);
+            let ttl_ms = params.get("ttlMs").and_then(Value::as_u64);
+            let res = store
+                .set_channel_pointer(
+                    workspace_id,
+                    session_id,
+                    stops,
+                    intent,
+                    target_session_id,
+                    thread_id,
+                    ttl_ms,
+                )
+                .map_err(map_err)?;
+            schedule_volatile_expiry(store.clone(), workspace_id.to_string(), res.effective_ttl_ms);
+            let studio_url = store
+                .studio_url_for(workspace_id)
+                .unwrap_or_else(|| format!("/studio/?session={workspace_id}&layout=slim"));
+            let (focus_url, deep_link) = res
+                .pointer
+                .stops
+                .first()
+                .map(|st| crate::channel::build_focus_urls(&studio_url, workspace_id, st))
+                .unwrap_or_else(|| (studio_url.clone(), format!("dotwork://session/{workspace_id}")));
+            Ok(json!({
+                "frame": res.frame,
+                "pointer": res.pointer,
+                "ttlMs": res.effective_ttl_ms,
+                "liveTargetWindows": res.live_target_windows,
+                "downgradedReason": res.downgraded_reason,
+                "focusUrl": focus_url,
+                "deepLink": deep_link,
+            }))
         }
         "presence.follow" => {
             let target = params
@@ -1651,6 +1707,7 @@ pub fn channel_protocol_schema_summary() -> Value {
     commands.insert("presence.typing", "Set/refresh server-TTL typing indicator on any threadId (main, stage pin, or messaging thread)");
     commands.insert("presence.cursorChat", "Set/clear ephemeral Figma-style cursor chat pill with server-side TTL");
     commands.insert("presence.spotlight", "Drop an ephemeral canvas spotlight/ping ripple at (x, y) with server-side TTL");
+    commands.insert("presence.point", "Set a platform-agnostic spatial attention pointer (1..12 stops) with fail-closed requester scoping");
     commands.insert("presence.follow", "Set/clear live follow target sessionId for follower counts");
     commands.insert("presence.read", "Update participant read cursor watermark on any threadId");
     commands.insert("thread.answerPrompt", "Lock a first-wins answer on a MessageBlock::Prompt and optionally append plain-text reply");

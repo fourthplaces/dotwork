@@ -44,6 +44,10 @@ pub const DEFAULT_CURSOR_CHAT_TTL_MS: u64 = 6_000;
 pub const MAX_CURSOR_CHAT_TTL_MS: u64 = 20_000;
 pub const DEFAULT_SPOTLIGHT_TTL_MS: u64 = 4_000;
 pub const MAX_SPOTLIGHT_TTL_MS: u64 = 15_000;
+pub const DEFAULT_POINTER_TTL_MS: u64 = 60_000;
+pub const MAX_POINTER_TTL_MS: u64 = 120_000;
+pub const MAX_POINTER_STOPS: usize = 12;
+pub const THREAD_ASKER_FRESHNESS_MS: u64 = 10 * 60 * 1000;
 pub const DEFAULT_ACTIVITY_TTL_MS: u64 = 30_000;
 
 static NEXT_CHANNEL_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -248,6 +252,280 @@ pub struct CanvasSpotlight {
     pub expires_at_ms: u64,
 }
 
+/// Platform-agnostic spatial target address (shared across Rust, TypeScript, and Swift `Codable`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TargetRef {
+    #[serde(rename_all = "camelCase")]
+    Node {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<usize>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Region {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        /// Either `[x, y]` pinpoint or `[x, y, width, height]` box.
+        rect: Vec<f64>,
+        /// `"norm"` (0..1 stage space, default) or `"world"` (canvas pixel space).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Layer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Control {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    File { file: String },
+}
+
+/// Strictly read-only ephemeral runtime preview hint attached to an [`AttentionStop`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFrame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t: Option<f64>,
+}
+
+/// One stop in a single pointer cue or multi-stop guided walkthrough.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionStop {
+    pub target: TargetRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<PreviewFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select: Option<bool>,
+}
+
+/// Intent attached to a [`PresencePointer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum PointerIntent {
+    /// Passive highlight/presence — never moves a viewer's camera unless they enabled Auto-Follow.
+    #[default]
+    Ambient,
+    /// Explicit "show me" request — steers ONLY `target_session_id` / `target_principal_id`.
+    Show,
+}
+
+/// Platform-agnostic spatial attention pointer riding on [`VolatilePresenceFrame`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresencePointer {
+    pub id: String,
+    pub stops: Vec<AttentionStop>,
+    #[serde(default)]
+    pub intent: PointerIntent,
+    /// Strictly server-derived principal allowed to auto-glide on `Show` (never client-supplied).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_principal_id: Option<String>,
+    /// Strictly server-derived single most-recently-active `"ui"` session for `target_principal_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<String>,
+    pub at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+/// Result returned by `SessionRoster::set_pointer` / `SessionStore::set_channel_pointer`.
+#[derive(Debug, Clone)]
+pub struct PointResult {
+    pub frame: VolatilePresenceFrame,
+    pub pointer: PresencePointer,
+    pub effective_ttl_ms: u64,
+    pub live_target_windows: usize,
+    pub downgraded_reason: Option<&'static str>,
+}
+
+fn percent_encode_param(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b',' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// Sanitize a plain-text pointer caption (strip bidi/control chars, cap at 140 chars).
+pub fn sanitize_pointer_caption(raw: &str) -> Option<String> {
+    let clean: String = sanitize_display_name(raw, "")
+        .chars()
+        .take(140)
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Encode a canonical [`AttentionStop`] to a lossless query/fragment string shared across Web & Native.
+pub fn encode_attention_params(stop: &AttentionStop) -> String {
+    let mut pairs: Vec<(&str, String)> = Vec::new();
+    match &stop.target {
+        TargetRef::Node { file, id, instance } => {
+            if let Some(f) = file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                pairs.push(("file", f.to_string()));
+            }
+            pairs.push(("node", id.trim().to_string()));
+            if let Some(idx) = instance {
+                pairs.push(("instance", idx.to_string()));
+            }
+        }
+        TargetRef::Region { file, rect, space } => {
+            if let Some(f) = file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                pairs.push(("file", f.to_string()));
+            }
+            let nums: Vec<String> = rect
+                .iter()
+                .filter(|v| v.is_finite())
+                .take(4)
+                .map(|v| format!("{v:.4}").trim_end_matches('0').trim_end_matches('.').to_string())
+                .collect();
+            if nums.len() >= 2 {
+                pairs.push(("region", nums.join(",")));
+            }
+            if let Some(sp) = space.as_deref().filter(|s| *s == "world" || *s == "norm") {
+                pairs.push(("space", sp.to_string()));
+            }
+        }
+        TargetRef::Layer { file, id } => {
+            if let Some(f) = file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                pairs.push(("file", f.to_string()));
+            }
+            pairs.push(("layer", id.trim().to_string()));
+        }
+        TargetRef::Control { id, file, node_id } => {
+            if let Some(f) = file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                pairs.push(("file", f.to_string()));
+            }
+            pairs.push(("control", id.trim().to_string()));
+            if let Some(nid) = node_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                pairs.push(("node", nid.to_string()));
+            }
+        }
+        TargetRef::File { file } => {
+            pairs.push(("file", file.trim().to_string()));
+        }
+    }
+    if let Some(ref pv) = stop.preview {
+        if let Some(sc) = pv.scene.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.push(("scene", sc.to_string()));
+        }
+        if let Some(v) = pv.variant.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.push(("variant", v.to_string()));
+        }
+        if let Some(c) = pv.cue.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.push(("cue", c.to_string()));
+        }
+        if let Some(t) = pv.t.filter(|v| v.is_finite() && *v >= 0.0) {
+            let ts = format!("{t:.3}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string();
+            pairs.push(("t", ts));
+        }
+    }
+    if stop.select == Some(true) {
+        pairs.push(("select", "1".to_string()));
+    }
+    if let Some(cap) = stop.caption.as_deref().and_then(sanitize_pointer_caption) {
+        pairs.push(("caption", cap));
+    }
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={}", percent_encode_param(&v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Build both the Web `#hash` URL (`focusUrl`) and native `dotwork://` deep link (`deepLink`).
+pub fn build_focus_urls(
+    studio_url: &str,
+    session_id: &str,
+    stop: &AttentionStop,
+) -> (String, String) {
+    let params = encode_attention_params(stop);
+    let base_web = studio_url.split('#').next().unwrap_or(studio_url);
+    let focus_url = if params.is_empty() {
+        base_web.to_string()
+    } else {
+        format!("{base_web}#{params}")
+    };
+    let deep_link = if params.is_empty() {
+        format!("dotwork://session/{}", percent_encode_param(session_id))
+    } else {
+        format!(
+            "dotwork://session/{}?{params}",
+            percent_encode_param(session_id)
+        )
+    };
+    (focus_url, deep_link)
+}
+
+/// Privacy hygiene on volatile fan-out: strip `Show` intent and target identity for non-matching peers
+/// so untargeted collaborators never receive a steering directive.
+pub fn sanitize_volatile_payload_for_subscriber(
+    payload: &serde_json::Value,
+    subscriber_principal_id: &str,
+    subscriber_session_id: &str,
+) -> serde_json::Value {
+    let Some(pointer) = payload.pointer("/frame/pointer").and_then(|v| v.as_object()) else {
+        return payload.clone();
+    };
+    let is_show = pointer.get("intent").and_then(|v| v.as_str()) == Some("show");
+    if !is_show {
+        return payload.clone();
+    }
+    let target_sess = pointer.get("targetSessionId").and_then(|v| v.as_str());
+    let target_prin = pointer.get("targetPrincipalId").and_then(|v| v.as_str());
+    let matches = match (target_sess, target_prin) {
+        (Some(ts), _) => ts == subscriber_session_id,
+        (None, Some(tp)) => tp == subscriber_principal_id,
+        (None, None) => false,
+    };
+    if matches {
+        return payload.clone();
+    }
+    let mut cloned = payload.clone();
+    if let Some(ptr_obj) = cloned
+        .pointer_mut("/frame/pointer")
+        .and_then(|v| v.as_object_mut())
+    {
+        ptr_obj.insert("intent".to_string(), serde_json::json!("ambient"));
+        ptr_obj.remove("targetPrincipalId");
+        ptr_obj.remove("targetSessionId");
+    }
+    cloned
+}
+
 /// Volatile latest-wins presence frame tagged with `(epoch, baseRev)` for Durable↔Volatile causality.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -280,6 +558,10 @@ pub struct VolatilePresenceFrame {
     /// Server-managed TTL canvas spotlight ping at `(x, y)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spotlight: Option<CanvasSpotlight>,
+    /// Platform-agnostic spatial attention pointer (single stop or guided walkthrough).
+    /// Strictly written by server-gated `presence.point`; never trusted from raw presence frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<PresencePointer>,
     /// Session ID this participant is currently following (enables live follower awareness).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following_session_id: Option<String>,
@@ -660,6 +942,7 @@ pub enum RateBucketKind {
     DocMutate,
     ThreadPost,
     VolatilePresence,
+    PointerShow,
 }
 
 /// Simple per-principal sliding-window rate limiter enforced server-side with bounded memory.
@@ -685,6 +968,7 @@ impl RateLimiter {
             RateBucketKind::DocMutate => (1_000, 60usize),
             RateBucketKind::ThreadPost => (60_000, 120usize),
             RateBucketKind::VolatilePresence => (1_000, 60usize),
+            RateBucketKind::PointerShow => (10_000, 6usize),
         };
         let queue = self
             .windows
@@ -711,6 +995,7 @@ impl RateLimiter {
         self.windows.retain(|(_, kind), queue| {
             let window_ms = match kind {
                 RateBucketKind::DocMutate | RateBucketKind::VolatilePresence => 1_000,
+                RateBucketKind::PointerShow => 10_000,
                 RateBucketKind::ThreadPost => 60_000,
             };
             while let Some(&ts) = queue.front() {
@@ -1396,9 +1681,18 @@ impl SessionRoster {
                     }
                 }
             }
+            // Security invariant: raw volatile presence frames can NEVER forge `pointer` (`intent: Show`
+            // or `target_*`). Always preserve only the server-gated previous pointer if unexpired.
+            frame.pointer = prev
+                .pointer
+                .as_ref()
+                .filter(|p| p.expires_at_ms > now_ms)
+                .cloned();
             if frame.following_session_id.is_none() {
                 frame.following_session_id = prev.following_session_id.clone();
             }
+        } else {
+            frame.pointer = None;
         }
         // Assign default server-side heartbeat TTL to active non-idle activity if caller didn't set one.
         if !matches!(
@@ -1562,6 +1856,245 @@ impl SessionRoster {
         Ok((frame, effective_ttl))
     }
 
+    fn is_live_ui_session(sess: &ParticipantSession) -> bool {
+        if sess.state != SessionLifecycleState::Connected {
+            return false;
+        }
+        if sess.capabilities.iter().any(|c| c == "ui") {
+            return true;
+        }
+        if sess.capabilities.iter().any(|c| c == "headless") {
+            return false;
+        }
+        matches!(
+            sess.principal.badge,
+            PrincipalBadge::Local | PrincipalBadge::Guest
+        ) && !sess.principal.is_delegated()
+    }
+
+    /// Count live interactive UI sessions currently connected for `principal_id`.
+    pub fn count_live_ui_sessions_for(&self, principal_id: &str) -> usize {
+        self.sessions
+            .values()
+            .filter(|e| {
+                e.session.principal.id == principal_id && Self::is_live_ui_session(&e.session)
+            })
+            .count()
+    }
+
+    /// Return the single most-recently-active live UI `sessionId` for `principal_id` (`E15`).
+    pub fn most_recent_ui_session_for(&self, principal_id: &str) -> Option<String> {
+        self.sessions
+            .values()
+            .filter(|e| {
+                e.session.principal.id == principal_id && Self::is_live_ui_session(&e.session)
+            })
+            .max_by_key(|e| (e.session.last_seen_ms, e.session.joined_at_ms))
+            .map(|e| e.session.session_id.clone())
+    }
+
+    /// Set a server-gated platform-agnostic [`PresencePointer`] on `session_id` with fail-closed
+    /// requester scoping:
+    /// - **Rule A (Thread asker):** If `thread_asker` `(principal_id, optional session_id)` is provided
+    ///   (derived server-side from the Room log), `Show` targets strictly that asking user's session.
+    /// - **Rule B (Delegated personal agent):** If caller has `on_behalf_of == Some(owner_pid)`,
+    ///   `Show` targets strictly a live UI session owned by `owner_pid` (preferring an explicitly
+    ///   requested session ONLY if owned by `owner_pid`, else the single most-recently-active UI session).
+    /// - **Rule C (Self cross-device handoff):** If a human targets another live UI session owned by
+    ///   their own `principal.id` (e.g., Mac → own iPad), `Show` is allowed strictly to that session.
+    /// - **Rule D (Human-to-other or unscoped):** Downgraded to `Ambient` with `target_* = None`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_pointer(
+        &mut self,
+        session_id: &str,
+        raw_stops: Vec<AttentionStop>,
+        requested_intent: PointerIntent,
+        requested_target_session_id: Option<&str>,
+        thread_asker: Option<(String, Option<String>)>,
+        ttl_ms: Option<u64>,
+        rate_limited: bool,
+        epoch: u64,
+        rev: u64,
+        now_ms: u64,
+    ) -> Result<PointResult, String> {
+        if raw_stops.is_empty() {
+            return Err("Pointer requires at least 1 stop.".to_string());
+        }
+        let caller_principal = self
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?
+            .session
+            .principal
+            .clone();
+
+        // Sanitize stops (cap count & caption length).
+        let stops: Vec<AttentionStop> = raw_stops
+            .into_iter()
+            .take(MAX_POINTER_STOPS)
+            .map(|mut st| {
+                st.caption = st.caption.as_deref().and_then(sanitize_pointer_caption);
+                st
+            })
+            .collect();
+
+        let req_target_sid = requested_target_session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut effective_intent = requested_intent;
+        let mut target_principal_id: Option<String> = None;
+        let mut target_session_id: Option<String> = None;
+        let mut live_target_windows: usize = 0;
+        let mut downgraded_reason: Option<&'static str> = None;
+
+        if requested_intent == PointerIntent::Show {
+            if rate_limited {
+                effective_intent = PointerIntent::Ambient;
+                downgraded_reason = Some("rate_limited");
+            } else if let Some((asker_pid, asker_sid)) = thread_asker {
+                // Rule A: Thread-scoped reply to a specific human's question.
+                let allowed_check = req_target_sid.map(|ts| {
+                    self.sessions.get(ts).is_some_and(|e| {
+                        e.session.principal.id == asker_pid && Self::is_live_ui_session(&e.session)
+                    })
+                });
+                if allowed_check == Some(false) {
+                    effective_intent = PointerIntent::Ambient;
+                    downgraded_reason = Some("target_not_thread_requester");
+                } else {
+                    live_target_windows = self.count_live_ui_sessions_for(&asker_pid);
+                    let chosen_sid = req_target_sid
+                        .map(str::to_string)
+                        .or_else(|| {
+                            asker_sid.filter(|sid| {
+                                self.sessions.get(sid).is_some_and(|e| {
+                                    e.session.principal.id == asker_pid
+                                        && Self::is_live_ui_session(&e.session)
+                                })
+                            })
+                        })
+                        .or_else(|| self.most_recent_ui_session_for(&asker_pid));
+                    target_principal_id = Some(asker_pid);
+                    target_session_id = chosen_sid;
+                }
+            } else if let Some(owner_pid) = caller_principal.on_behalf_of.clone() {
+                // Rule B: Delegated personal agent acting `onBehalfOf` owner_pid.
+                if let Some(ts) = req_target_sid {
+                    let owned_and_live = self.sessions.get(ts).is_some_and(|e| {
+                        e.session.principal.id == owner_pid && Self::is_live_ui_session(&e.session)
+                    });
+                    if owned_and_live {
+                        live_target_windows = self.count_live_ui_sessions_for(&owner_pid);
+                        target_principal_id = Some(owner_pid);
+                        target_session_id = Some(ts.to_string());
+                    } else {
+                        effective_intent = PointerIntent::Ambient;
+                        downgraded_reason = Some("target_not_owned_by_delegator");
+                    }
+                } else {
+                    live_target_windows = self.count_live_ui_sessions_for(&owner_pid);
+                    target_session_id = self.most_recent_ui_session_for(&owner_pid);
+                    target_principal_id = Some(owner_pid);
+                }
+            } else if let Some(ts) = req_target_sid {
+                // Rule C: Self cross-device handoff (human Mac → own iPad).
+                let is_own_other_device = ts != session_id
+                    && self.sessions.get(ts).is_some_and(|e| {
+                        e.session.principal.id == caller_principal.id
+                            && Self::is_live_ui_session(&e.session)
+                    });
+                if is_own_other_device {
+                    live_target_windows = 1;
+                    target_principal_id = Some(caller_principal.id.clone());
+                    target_session_id = Some(ts.to_string());
+                } else {
+                    effective_intent = PointerIntent::Ambient;
+                    downgraded_reason = Some("consent_required");
+                }
+            } else {
+                // Rule D: Human-to-other or unscoped peer cannot force-steer.
+                effective_intent = PointerIntent::Ambient;
+                downgraded_reason = Some("consent_required");
+            }
+        } else if let Some(owner_pid) = caller_principal.on_behalf_of.as_deref() {
+            live_target_windows = self.count_live_ui_sessions_for(owner_pid);
+        }
+
+        let effective_ttl = ttl_ms
+            .unwrap_or(DEFAULT_POINTER_TTL_MS)
+            .clamp(1_500, MAX_POINTER_TTL_MS);
+
+        let pointer = PresencePointer {
+            id: next_id("ptr"),
+            stops: stops.clone(),
+            intent: effective_intent,
+            target_principal_id,
+            target_session_id,
+            at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(effective_ttl),
+        };
+
+        let entry = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+        let mut frame = entry.session.presence.clone().unwrap_or_default();
+        frame.epoch = epoch;
+        frame.base_rev = rev;
+        frame.session_id = Some(session_id.to_string());
+        frame.updated_at_ms = now_ms;
+        // Mirror first stop's document/node onto regular presence fields so Follow Mode & presence bar stay aligned.
+        if let Some(first) = stops.first() {
+            match &first.target {
+                TargetRef::Node { file, id, .. } => {
+                    if let Some(f) = file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        frame.active_document = Some(f.to_string());
+                    }
+                    if !id.trim().is_empty() {
+                        frame.selection = vec![id.trim().to_string()];
+                    }
+                }
+                TargetRef::Layer { file, id } => {
+                    if let Some(f) = file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        frame.active_document = Some(f.to_string());
+                    }
+                    if !id.trim().is_empty() {
+                        frame.selection = vec![id.trim().to_string()];
+                    }
+                }
+                TargetRef::File { file } => {
+                    if !file.trim().is_empty() {
+                        frame.active_document = Some(file.trim().to_string());
+                    }
+                }
+                TargetRef::Region { file, .. } | TargetRef::Control { file, .. } => {
+                    if let Some(f) = file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        frame.active_document = Some(f.to_string());
+                    }
+                }
+            }
+            if let Some(ref cap) = first.caption {
+                frame.activity = SessionActivity {
+                    status: ActivityStatus::Proposing,
+                    label: Some(cap.clone()),
+                    scope: frame.active_document.clone().map(|document| ActivityScope::Document { document }),
+                    expires_at_ms: Some(now_ms.saturating_add(DEFAULT_ACTIVITY_TTL_MS)),
+                };
+            }
+        }
+        frame.pointer = Some(pointer.clone());
+        entry.session.last_seen_ms = now_ms;
+        entry.session.presence = Some(frame.clone());
+        Ok(PointResult {
+            frame,
+            pointer,
+            effective_ttl_ms: effective_ttl,
+            live_target_windows,
+            downgraded_reason,
+        })
+    }
+
     /// Set or clear who `session_id` is currently following (enables live follower badges).
     pub fn set_following(
         &mut self,
@@ -1620,6 +2153,14 @@ impl SessionRoster {
                 .is_some_and(|s| s.expires_at_ms <= now_ms)
             {
                 pres.spotlight = None;
+                dirty = true;
+            }
+            if pres
+                .pointer
+                .as_ref()
+                .is_some_and(|p| p.expires_at_ms <= now_ms)
+            {
+                pres.pointer = None;
                 dirty = true;
             }
             if pres
@@ -1689,6 +2230,7 @@ impl SessionRoster {
             typing: prev.typing,
             cursor_chat: prev.cursor_chat,
             spotlight: prev.spotlight,
+            pointer: prev.pointer,
             following_session_id: prev.following_session_id,
             live_stroke: prev.live_stroke,
             updated_at_ms: now_ms,
@@ -2021,5 +2563,250 @@ mod tests {
         let decoded = image::load_from_memory(&stored).expect("decode stored");
         assert!(decoded.width() <= MAX_AVATAR_OUTPUT_DIM);
         assert!(decoded.height() <= MAX_AVATAR_OUTPUT_DIM);
+    }
+
+    #[test]
+    fn pf1_pf2_pf3_pf4_pf5_pointer_scoping_fanout_and_uri_codec() {
+        let mut roster = SessionRoster::new();
+        let ui_hello = |name: &str| HelloRequest {
+            protocol_version: 1,
+            workspace_id: "ws-pf".into(),
+            resume_token: None,
+            profile: HelloProfile {
+                name: name.into(),
+                avatar_hash: None,
+                capabilities: vec!["ui".into(), "followable".into()],
+                features: ParticipantFeatures::default(),
+            },
+            topics: default_topics(),
+            cursors: BTreeMap::new(),
+            stateless: false,
+        };
+        let agent_hello = |name: &str| HelloRequest {
+            protocol_version: 1,
+            workspace_id: "ws-pf".into(),
+            resume_token: None,
+            profile: HelloProfile {
+                name: name.into(),
+                avatar_hash: None,
+                capabilities: vec!["headless".into()],
+                features: ParticipantFeatures::default(),
+            },
+            topics: default_topics(),
+            cursors: BTreeMap::new(),
+            stateless: true,
+        };
+
+        let claude = roster.join_or_resume(
+            Principal::delegated("mcp:claude", "p:craig", ChannelPolicy::Owner),
+            &agent_hello("Claude"),
+            1_000,
+        );
+        let sample_stop = || AttentionStop {
+            target: TargetRef::Node {
+                file: Some("header.pc".into()),
+                id: "NotificationBadge".into(),
+                instance: Some(1),
+            },
+            caption: Some("Clips at 320px".into()),
+            preview: Some(PreviewFrame {
+                scene: Some("Dusk".into()),
+                variant: None,
+                cue: None,
+                t: Some(1.4),
+            }),
+            select: Some(true),
+        };
+
+        // PF5: No live UI window open -> live_target_windows == 0, valid focusUrl & deepLink.
+        let r0 = roster
+            .set_pointer(
+                &claude.session.session_id,
+                vec![sample_stop()],
+                PointerIntent::Show,
+                None,
+                None,
+                None,
+                false,
+                1,
+                1,
+                1_100,
+            )
+            .expect("set_pointer with 0 windows");
+        assert_eq!(r0.live_target_windows, 0);
+        assert_eq!(r0.pointer.target_session_id, None);
+        let (focus_url, deep_link) =
+            build_focus_urls("http://127.0.0.1:8651/studio/?session=ws-pf", "ws-pf", &sample_stop());
+        assert!(focus_url.contains("#file=header.pc&node=NotificationBadge&instance=1"));
+        assert!(focus_url.contains("scene=Dusk&t=1.4&select=1&caption=Clips+at+320px"));
+        assert!(deep_link.starts_with("dotwork://session/ws-pf?file=header.pc&node=NotificationBadge"));
+
+        // Connect Craig on Mac (active at t=2000), Craig on iPad (active at t=1500), and Alex on iPad (t=2500).
+        let craig_ipad = roster.join_or_resume(
+            Principal::local_owner("p:craig"),
+            &ui_hello("Craig iPad"),
+            1_500,
+        );
+        let craig_mac = roster.join_or_resume(
+            Principal::local_owner("p:craig"),
+            &ui_hello("Craig Mac"),
+            2_000,
+        );
+        let alex_ipad = roster.join_or_resume(
+            Principal {
+                id: "p:alex".into(),
+                policy: ChannelPolicy::Editor,
+                on_behalf_of: None,
+                badge: PrincipalBadge::Guest,
+            },
+            &ui_hello("Alex"),
+            2_500,
+        );
+
+        // PF1 + PF3: Claude (on_behalf_of: p:craig) steers Craig's most-recently-active Mac, NEVER Alex.
+        let r1 = roster
+            .set_pointer(
+                &claude.session.session_id,
+                vec![sample_stop()],
+                PointerIntent::Show,
+                None,
+                None,
+                None,
+                false,
+                1,
+                2,
+                3_000,
+            )
+            .expect("PF1/PF3");
+        assert_eq!(r1.live_target_windows, 2);
+        assert_eq!(r1.pointer.intent, PointerIntent::Show);
+        assert_eq!(r1.pointer.target_principal_id.as_deref(), Some("p:craig"));
+        assert_eq!(
+            r1.pointer.target_session_id.as_deref(),
+            Some(craig_mac.session.session_id.as_str())
+        );
+
+        // Fan-out privacy hygiene: Craig Mac sees Show; Alex sees Ambient with target_* stripped.
+        let raw_payload = serde_json::json!({ "frame": r1.frame });
+        let for_craig_mac = sanitize_volatile_payload_for_subscriber(
+            &raw_payload,
+            "p:craig",
+            &craig_mac.session.session_id,
+        );
+        assert_eq!(for_craig_mac.pointer("/frame/pointer/intent").and_then(|v| v.as_str()), Some("show"));
+        let for_alex = sanitize_volatile_payload_for_subscriber(
+            &raw_payload,
+            "p:alex",
+            &alex_ipad.session.session_id,
+        );
+        assert_eq!(for_alex.pointer("/frame/pointer/intent").and_then(|v| v.as_str()), Some("ambient"));
+        assert!(for_alex.pointer("/frame/pointer/targetSessionId").is_none());
+
+        // PF3 part 2: Craig touches iPad -> next Show targets Craig's iPad!
+        roster.touch(&craig_ipad.session.session_id, 3_500);
+        let r3 = roster
+            .set_pointer(
+                &claude.session.session_id,
+                vec![sample_stop()],
+                PointerIntent::Show,
+                None,
+                None,
+                None,
+                false,
+                1,
+                2,
+                3_600,
+            )
+            .expect("PF3 iPad switch");
+        assert_eq!(
+            r3.pointer.target_session_id.as_deref(),
+            Some(craig_ipad.session.session_id.as_str())
+        );
+
+        // PF1 cross-peer rejection: Claude explicitly requesting Alex's session is downgraded to Ambient.
+        let r_denied = roster
+            .set_pointer(
+                &claude.session.session_id,
+                vec![sample_stop()],
+                PointerIntent::Show,
+                Some(&alex_ipad.session.session_id),
+                None,
+                None,
+                false,
+                1,
+                2,
+                3_700,
+            )
+            .expect("PF1 cross-peer downgrade");
+        assert_eq!(r_denied.pointer.intent, PointerIntent::Ambient);
+        assert_eq!(r_denied.downgraded_reason, Some("target_not_owned_by_delegator"));
+
+        // PF2: Thread-scoped shared room agent replying to Alex targets strictly Alex.
+        let shared_agent = roster.join_or_resume(
+            Principal {
+                id: "agent:shared".into(),
+                policy: ChannelPolicy::Editor,
+                on_behalf_of: None,
+                badge: PrincipalBadge::Delegated,
+            },
+            &agent_hello("Shared Designer"),
+            3_800,
+        );
+        let r2 = roster
+            .set_pointer(
+                &shared_agent.session.session_id,
+                vec![sample_stop()],
+                PointerIntent::Show,
+                None,
+                Some(("p:alex".into(), Some(alex_ipad.session.session_id.clone()))),
+                None,
+                false,
+                1,
+                2,
+                3_900,
+            )
+            .expect("PF2 thread-scoped");
+        assert_eq!(r2.pointer.intent, PointerIntent::Show);
+        assert_eq!(
+            r2.pointer.target_session_id.as_deref(),
+            Some(alex_ipad.session.session_id.as_str())
+        );
+
+        // PF4: Self cross-device handoff (Craig Mac -> Craig iPad) succeeds; Craig Mac -> Alex downgrades.
+        let r_self = roster
+            .set_pointer(
+                &craig_mac.session.session_id,
+                vec![sample_stop()],
+                PointerIntent::Show,
+                Some(&craig_ipad.session.session_id),
+                None,
+                None,
+                false,
+                1,
+                2,
+                4_000,
+            )
+            .expect("PF4 self handoff");
+        assert_eq!(r_self.pointer.intent, PointerIntent::Show);
+        assert_eq!(
+            r_self.pointer.target_session_id.as_deref(),
+            Some(craig_ipad.session.session_id.as_str())
+        );
+        let r_other = roster
+            .set_pointer(
+                &craig_mac.session.session_id,
+                vec![sample_stop()],
+                PointerIntent::Show,
+                Some(&alex_ipad.session.session_id),
+                None,
+                None,
+                false,
+                1,
+                2,
+                4_100,
+            )
+            .expect("PF4 peer rejection");
+        assert_eq!(r_other.pointer.intent, PointerIntent::Ambient);
+        assert_eq!(r_other.downgraded_reason, Some("consent_required"));
     }
 }

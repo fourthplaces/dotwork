@@ -331,6 +331,10 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.rects = event.rects;
       return;
     }
+    case 'stage/instanceRectsCaptured': {
+      st.instanceRects = event.instanceRects;
+      return;
+    }
     case 'stage/playtestSynced': {
       st.playtest = event.playtest;
       st.sceneIndex = event.playtest.activeSceneIndex;

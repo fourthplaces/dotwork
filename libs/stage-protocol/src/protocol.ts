@@ -15,6 +15,7 @@ import type {
   DropSourceKind,
   EngineExportResult,
   GizmoSpec,
+  InstanceRect,
   MountControl,
   NodeRect,
   RenderedNode,
@@ -547,6 +548,7 @@ export type RendererFact =
   | { kind: 'loadProgress'; detail: string; value: number }
   | { kind: 'loadFailed'; message: string }
   | { kind: 'rectsUpdated'; rects: Record<string, Box> }
+  | { kind: 'instanceRectsUpdated'; instanceRects: Record<string, InstanceRect[]> }
   | { kind: 'statsSampled'; fps: number; dotCount: number }
   | { kind: 'framesCaptured'; requestId: string; frames: string[] }
   | { kind: 'cueFired'; cueId: string; source: 'manual' | 'crossing' }

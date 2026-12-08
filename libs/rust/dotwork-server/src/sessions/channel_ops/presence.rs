@@ -1,6 +1,9 @@
 //! Volatile Lane presence & server-managed TTL ephemeral signals (`typing`, `cursorChat`, `spotlight`, `follow`).
 
 use super::*;
+use crate::channel::{
+    AttentionStop, PointResult, PointerIntent, THREAD_ASKER_FRESHNESS_MS,
+};
 
 impl SessionStore {
     /// Publish a Volatile Lane presence frame (`(epoch, baseRev)` latest-wins, zero `rev` bump).
@@ -154,6 +157,72 @@ impl SessionStore {
             json!({ "frame": stored }),
         );
         Ok((stored, effective_ttl))
+    }
+
+    /// Set a server-gated, platform-agnostic [`PresencePointer`] on `session_id` (single stop or
+    /// multi-stop walkthrough) with fail-closed requester scoping and rate limiting on `Show`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_channel_pointer(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        stops: Vec<AttentionStop>,
+        intent: PointerIntent,
+        requested_target_session_id: Option<&str>,
+        thread_id: Option<&str>,
+        ttl_ms: Option<u64>,
+    ) -> Result<PointResult, String> {
+        let now_ms = now_epoch_ms();
+        let principal_id = {
+            let guard = self.sessions.read();
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            sess.principal.id.clone()
+        };
+        let rate_limited = if intent == PointerIntent::Show {
+            self.rate_limiter
+                .lock()
+                .check_and_record(&principal_id, RateBucketKind::PointerShow, now_ms)
+                .is_err()
+        } else {
+            false
+        };
+        let (rev, result) = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let (epoch, rev) = (s.epoch, s.rev);
+            let thread_asker = thread_id
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .and_then(|tid| s.room.latest_human_asker(tid, now_ms, THREAD_ASKER_FRESHNESS_MS));
+            let res = s.roster.set_pointer(
+                session_id,
+                stops,
+                intent,
+                requested_target_session_id,
+                thread_asker,
+                ttl_ms,
+                rate_limited,
+                epoch,
+                rev,
+                now_ms,
+            )?;
+            (rev, res)
+        };
+        self.emit_volatile(
+            workspace_id,
+            "presence_volatile",
+            rev,
+            json!({ "frame": result.frame }),
+        );
+        Ok(result)
     }
 
     /// Set or clear who `session_id` is currently following.

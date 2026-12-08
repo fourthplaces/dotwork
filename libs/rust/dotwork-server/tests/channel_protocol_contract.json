@@ -22,6 +22,7 @@
     "pipeline.run",
     "presence.cursorChat",
     "presence.follow",
+    "presence.point",
     "presence.read",
     "presence.spotlight",
     "presence.typing",

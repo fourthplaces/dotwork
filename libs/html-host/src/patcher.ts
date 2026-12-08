@@ -17,6 +17,7 @@ import type {
   GpuBudgetManager,
   InspectorControlValue,
   InspectorSection,
+  InstanceRect,
   NodeRect,
   RenderEngineRegistry,
 } from '@dotwork/stage-protocol';
@@ -813,9 +814,23 @@ export class HtmlPatchSurface {
     return { dataUrl: svgDataUrl, width, height, format: 'svg' };
   }
 
-  measureNodeRects(): { nodeRects: Record<string, NodeRect>; boxes: Record<string, Box> } {
+  measureNodeRects(): {
+    nodeRects: Record<string, NodeRect>;
+    boxes: Record<string, Box>;
+    instanceRects: Record<string, InstanceRect[]>;
+  } {
     const nodeRects: Record<string, NodeRect> = {};
     const boxes: Record<string, Box> = {};
+    const instanceRects: Record<string, InstanceRect[]> = {};
+    const pushInstance = (key: string | null | undefined, entry: InstanceRect) => {
+      const k = key?.trim();
+      if (!k) return;
+      if (entry.bounds.width <= 0 || entry.bounds.height <= 0) return;
+      const list = instanceRects[k] ?? (instanceRects[k] = []);
+      if (!list.some((existing) => existing.nodeId === entry.nodeId)) {
+        list.push(entry);
+      }
+    };
     const rootRect =
       typeof this.rootEl.getBoundingClientRect === 'function'
         ? this.rootEl.getBoundingClientRect()
@@ -906,10 +921,26 @@ export class HtmlPatchSurface {
         nodeRects[virtId] = rectEntry;
       }
       const instPath = el.getAttribute('data-pc-instance-path');
+      const compRefName = el.getAttribute('data-pc-component-ref-name') ?? undefined;
+      const nodeName = el.getAttribute('data-pc-name') ?? undefined;
       // Index direct entry-file AST sourceIds (non-shadow) for O(1) AST -> canvas rect lookup
       if (sourceId && !instPath && !(sourceId in boxes)) {
         boxes[sourceId] = bounds;
         nodeRects[sourceId] = rectEntry;
+      }
+      // Index imported component instances & named nested elements into `instanceRects` so
+      // spatial pointers resolve exact sub-element bounds and multi-instance counts (`E9`).
+      if (instPath || compRefName || nodeName) {
+        const instEntry: InstanceRect = {
+          nodeId,
+          sourceId,
+          ...(compRefName ? { componentName: compRefName } : {}),
+          instancePath: instPath ?? nodeId,
+          bounds,
+        };
+        if (compRefName) pushInstance(compRefName, instEntry);
+        if (nodeName) pushInstance(nodeName, instEntry);
+        if (instPath && sourceId) pushInstance(sourceId, instEntry);
       }
     });
 
@@ -928,7 +959,7 @@ export class HtmlPatchSurface {
       boxes[anchor.virtId] = bounds;
     });
 
-    return { nodeRects, boxes };
+    return { nodeRects, boxes, instanceRects };
   }
 
   /** Walk live DOM `childNodes` to collect all paired `SlotStart`/`SlotEnd` comment anchors. */

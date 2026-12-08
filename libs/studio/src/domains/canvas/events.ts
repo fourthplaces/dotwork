@@ -17,4 +17,5 @@ export type CanvasEvent =
   | { type: 'ui/canvasCenterBox'; box: Box; fitZoom?: boolean }
   | { type: 'ui/canvasAutoFitRequested'; target?: PendingCanvasFit }
   | { type: 'ui/commentModeToggled' }
-  | { type: 'canvas/targetFocused'; targetId: string; select?: boolean };
+  | { type: 'canvas/targetFocused'; targetId: string; select?: boolean; instanceIndex?: number }
+  | { type: 'canvas/transformSet'; transform: { x: number; y: number; z: number } };

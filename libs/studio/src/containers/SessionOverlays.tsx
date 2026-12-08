@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry, StageHost } from '@dotwork/stage-protocol';
 import {
+  AttentionOverlay,
   BadgePill,
   DiagnosticRow,
   DiagnosticsBadge,
@@ -22,6 +23,7 @@ import type { DotworkSessionClient } from '../session/client.ts';
 import { buildStagePlaytestPills, type DerivedPlaytestPill } from '../session/focusAndPatch.ts';
 import { isPropDiagnosticCode } from '../session/pcDiagnostics.ts';
 import { peerNameColor } from '../session/peerSelection.ts';
+import { computeOffscreenEdgeIndicator } from '../session/smartFraming.ts';
 import type { PcRefactorResult, StudioRecentEdit } from '../session/types.ts';
 
 const DEFAULT_STAGE_MODES: readonly EngineModeSpec[] = [
@@ -87,6 +89,7 @@ export function StageTopBar(props: {
   const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
+  const followMode = useDotwork((s) => s.session.followMode);
   const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const sessionRev = useDotwork((s) => s.session.pcTree?.revision ?? 0);
@@ -717,6 +720,34 @@ export function StageTopBar(props: {
                 </div>
               );
             })}
+            <button
+              type="button"
+              className={`dw-attention-autofollow-btn${
+                followMode.kind === 'auto'
+                  ? followMode.paused
+                    ? ' dw-attention-autofollow-btn--paused'
+                    : ' dw-attention-autofollow-btn--active'
+                  : ''
+              }`}
+              data-testid="auto-follow-toggle-btn"
+              aria-pressed={followMode.kind === 'auto'}
+              title={
+                followMode.kind === 'auto'
+                  ? followMode.paused
+                    ? 'Auto-Follow paused (click to stop, or Resume in banner)'
+                    : 'Auto-Follow ON — glides calmly with active collaborator proposals'
+                  : 'Turn on Auto-Follow to glide with active proposals automatically'
+              }
+              onClick={() => send({ type: 'session/autoFollowToggled' })}
+            >
+              <span>
+                {followMode.kind === 'auto'
+                  ? followMode.paused
+                    ? 'Auto-Follow (Paused)'
+                    : 'Auto-Follow On'
+                  : 'Auto-Follow'}
+              </span>
+            </button>
           </StagePresenceGroup>
 
           {hasVisibleDiagnostics ? (
@@ -861,39 +892,83 @@ export function StageTopBar(props: {
         ) : null}
       </div>
 
-      {followedPeer ? (
+      {followedPeer || followMode.kind === 'auto' ? (
         <div
           className="dw-follow-banner"
           role="status"
           data-testid="follow-mode-banner"
-          style={{ borderColor: peerNameColor(followedPeer.name, followedPeer.id).stroke }}
+          style={{
+            borderColor: followedPeer
+              ? peerNameColor(followedPeer.name, followedPeer.id).stroke
+              : followMode.kind === 'auto' && followMode.paused
+                ? '#fbbf24'
+                : '#38bdf8',
+          }}
         >
           <span
             className="dw-follow-banner-ico"
-            style={{ color: peerNameColor(followedPeer.name, followedPeer.id).stroke }}
+            style={{
+              color: followedPeer
+                ? peerNameColor(followedPeer.name, followedPeer.id).stroke
+                : '#38bdf8',
+            }}
           >
-            {followedPeer.kind === 'agent' ? (
+            {followedPeer?.kind === 'agent' ? (
               <BotGlyph size={13} />
             ) : (
               <span
                 className="dw-presence-dot"
-                style={{ background: peerNameColor(followedPeer.name, followedPeer.id).stroke }}
+                style={{
+                  background: followedPeer
+                    ? peerNameColor(followedPeer.name, followedPeer.id).stroke
+                    : '#38bdf8',
+                }}
               />
             )}
           </span>
           <span className="dw-follow-banner-text">
-            Following <strong>{followedPeer.name}</strong>
-            {followedPeer.focus?.activePcPath ? (
-              <span className="dw-presence-scope" style={{ marginLeft: 6 }}>
-                {followedPeer.focus.activePcPath}
-              </span>
-            ) : null}
+            {followMode.kind === 'auto' ? (
+              followMode.paused ? (
+                <>Auto-Follow <strong>paused</strong></>
+              ) : (
+                <>
+                  Auto-following{' '}
+                  <strong>
+                    {collaborators.find((c) => c.id === followMode.activePeerId)?.name ??
+                      'active collaborator'}
+                  </strong>
+                </>
+              )
+            ) : (
+              <>
+                Following <strong>{followedPeer?.name}</strong>
+                {followedPeer?.focus?.activePcPath ? (
+                  <span className="dw-presence-scope" style={{ marginLeft: 6 }}>
+                    {followedPeer.focus.activePcPath}
+                  </span>
+                ) : null}
+              </>
+            )}
           </span>
+          {followMode.kind !== 'off' && followMode.paused ? (
+            <button
+              type="button"
+              className="dw-follow-banner-stop"
+              data-testid="follow-mode-resume-btn"
+              onClick={() => send({ type: 'session/followResumed' })}
+            >
+              Resume
+            </button>
+          ) : null}
           <button
             type="button"
             className="dw-follow-banner-stop"
             data-testid="follow-mode-stop-btn"
-            onClick={() => send({ type: 'session/followPeerToggled', peerId: null })}
+            onClick={() =>
+              followMode.kind === 'auto'
+                ? send({ type: 'session/autoFollowToggled' })
+                : send({ type: 'session/followPeerToggled', peerId: null })
+            }
           >
             Stop
           </button>
@@ -944,6 +1019,18 @@ export function StageTopBar(props: {
   );
 }
 
+export type SessionOverlayAttentionActions = {
+  stepTour: (delta: number) => void;
+  cycleInstance: (delta: number) => void;
+  restoreBack: () => void;
+  dismissBeacon: () => void;
+  setBeaconHover: (hovering: boolean) => void;
+  acceptNudge: () => void;
+  dismissNudge: () => void;
+  mutePeer: (peerId: string) => void;
+  centerBeacon: () => void;
+};
+
 export function SessionOverlays(props: {
   sessionClient: DotworkSessionClient | null;
   engineRegistry?: RenderEngineRegistry;
@@ -952,28 +1039,43 @@ export function SessionOverlays(props: {
     op: Record<string, unknown>,
     options?: { dryRun?: boolean },
   ) => Promise<PcRefactorResult | null>;
+  attention?: SessionOverlayAttentionActions;
 }) {
   const send = useSend();
   const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
+  const leftPanelWidth = useDotwork((s) => s.workspace.leftPanelWidth);
   const rightPanelOpen = useDotwork((s) => s.workspace.rightPanelOpen);
   const rightPanelWidth = useDotwork((s) => s.workspace.rightPanelWidth);
+  const canvasSize = useDotwork((s) => s.canvas.size);
+  const canvasTransform = useDotwork((s) => s.canvas.transform);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
+  const followMode = useDotwork((s) => s.session.followMode);
+  const activeBeacon = useDotwork((s) => s.session.activeBeacon);
+  const attentionNudge = useDotwork((s) => s.session.attentionNudge);
+  const backStack = useDotwork((s) => s.session.backStack);
   const staging = useDotwork((s) => s.session.staging);
   const synthesisProgress = useDotwork((s) => s.session.synthesisProgress);
   const refactorSuggestions = useDotwork((s) => s.session.refactorSuggestions);
-  const { sessionClient, onRecordRecentEdit } = props;
+  const { sessionClient, onRecordRecentEdit, attention } = props;
 
   const followedPeer = followingPeerId
     ? collaborators.find((p) => p.id === followingPeerId) ?? null
     : null;
+  const autoFollowActive = followMode.kind === 'auto' && !followMode.paused;
+  const followRingColor = followedPeer
+    ? peerNameColor(followedPeer.name, followedPeer.id).stroke
+    : autoFollowActive
+      ? '#38bdf8'
+      : null;
 
   return (
     <>
-      {!previewMode && followedPeer ? (
+      {!previewMode && followRingColor ? (
         <div
           className="dw-follow-viewport-ring"
-          style={{ boxShadow: `inset 0 0 0 2px ${peerNameColor(followedPeer.name, followedPeer.id).stroke}` }}
+          style={{ boxShadow: `inset 0 0 0 2px ${followRingColor}` }}
           aria-hidden="true"
         />
       ) : null}
@@ -1214,6 +1316,103 @@ export function SessionOverlays(props: {
           })}
         </div>
       ) : null}
+
+      {/* Pure Platform-Agnostic Spatial Attention Overlay (`@dotwork/ui`) */}
+      {(() => {
+        const z = Math.max(0.05, canvasTransform.z || 1);
+        const worldBox = activeBeacon?.box
+          ? activeBeacon.box
+          : activeBeacon?.point
+            ? {
+                x: activeBeacon.point[0] - 18,
+                y: activeBeacon.point[1] - 18,
+                width: 36,
+                height: 36,
+              }
+            : null;
+        const edge =
+          activeBeacon && worldBox
+            ? computeOffscreenEdgeIndicator({
+                worldPoint: [worldBox.x + worldBox.width / 2, worldBox.y + worldBox.height / 2],
+                viewportSize: canvasSize,
+                currentTransform: canvasTransform,
+                panels: {
+                  leftOpen: leftPanelOpen,
+                  rightOpen: rightPanelOpen,
+                  leftWidth: leftPanelWidth,
+                  rightWidth: rightPanelWidth,
+                },
+              })
+            : null;
+        const halo =
+          activeBeacon && worldBox && !edge
+            ? {
+                x: Math.round(worldBox.x * z + canvasTransform.x),
+                y: Math.round(worldBox.y * z + canvasTransform.y),
+                width: Math.max(24, Math.round(worldBox.width * z)),
+                height: Math.max(24, Math.round(worldBox.height * z)),
+                authorName: activeBeacon.authorName,
+                authorColor: activeBeacon.authorColor,
+                label: activeBeacon.label,
+                hiddenGhost: activeBeacon.hiddenGhost,
+                instanceIndex: activeBeacon.instanceIndex,
+                instanceCount: activeBeacon.instanceCount,
+              }
+            : null;
+        const edgeArrow =
+          activeBeacon && edge
+            ? {
+                x: edge.x,
+                y: edge.y,
+                angleDeg: edge.angleDeg,
+                authorName: activeBeacon.authorName,
+                authorColor: activeBeacon.authorColor,
+                label: activeBeacon.label,
+              }
+            : null;
+        const tour =
+          activeBeacon && activeBeacon.stops.length > 1
+            ? {
+                index: activeBeacon.stopIndex,
+                total: activeBeacon.stops.length,
+                label: activeBeacon.label,
+              }
+            : null;
+        const nudge = attentionNudge
+          ? {
+              peerId: attentionNudge.peerId,
+              authorName: attentionNudge.authorName,
+              authorColor: attentionNudge.authorColor,
+              targetLabel:
+                attentionNudge.stop.caption ||
+                ('id' in attentionNudge.stop.target
+                  ? attentionNudge.stop.target.id
+                  : 'file' in attentionNudge.stop.target && attentionNudge.stop.target.file
+                    ? attentionNudge.stop.target.file
+                    : 'canvas'),
+            }
+          : null;
+        const backLabel = backStack.length > 0 ? backStack[backStack.length - 1]!.label : null;
+        if (!halo && !edgeArrow && !tour && !nudge && !backLabel) return null;
+        return (
+          <AttentionOverlay
+            halo={halo}
+            edgeArrow={edgeArrow}
+            tour={tour}
+            nudge={nudge}
+            backLabel={backLabel}
+            onCenterBeacon={() => attention?.centerBeacon()}
+            onCycleInstance={(d) => attention?.cycleInstance(d)}
+            onDismissBeacon={() => attention?.dismissBeacon()}
+            onBeaconHover={(h) => attention?.setBeaconHover(h)}
+            onStepTour={(d) => attention?.stepTour(d)}
+            onAcceptNudge={() => attention?.acceptNudge()}
+            onDismissNudge={() => attention?.dismissNudge()}
+            onMutePeer={(pid) => attention?.mutePeer(pid)}
+            onRestoreBack={() => attention?.restoreBack()}
+          />
+        );
+      })()}
 
     </>
   );

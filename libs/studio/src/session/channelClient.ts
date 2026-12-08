@@ -3,6 +3,7 @@
 // replays `missedEvents` on reconnect, triggers full snapshot resync on `resync_required` or
 // epoch mismatch, and isolates Volatile presence frames from Durable document/thread events.
 
+import type { AttentionStop, PointerIntent, PresencePointer } from './attentionTypes.ts';
 import type {
   BlobRef,
   CapturePlan,
@@ -42,6 +43,12 @@ export type ChannelVolatileEvent = {
 
 export type ChannelWelcome = {
   protocolVersion: number;
+  principal?: {
+    id: string;
+    policy?: string;
+    onBehalfOf?: string | null;
+    badge?: string;
+  };
   sessionId: string;
   resumeToken: string;
   channelId: string;
@@ -90,6 +97,7 @@ export class WorkspaceChannelClient {
   private closed = false;
   private resumeToken: string | null = null;
   private sessionId: string | null = null;
+  private principalId: string | null = null;
   private durableSeq = 0;
   private epoch = 0;
   private nextReqId = 1;
@@ -137,6 +145,10 @@ export class WorkspaceChannelClient {
     return this.sessionId;
   }
 
+  get currentPrincipalId(): string | null {
+    return this.principalId;
+  }
+
   get currentEpoch(): number {
     return this.epoch;
   }
@@ -174,7 +186,7 @@ export class WorkspaceChannelClient {
           profile: {
             name: this.opts.name ?? 'Designer',
             ...(this.opts.avatarHash ? { avatarHash: this.opts.avatarHash } : {}),
-            capabilities: ['stage', 'threads', 'presence'],
+            capabilities: ['ui', 'followable', 'stage', 'threads', 'presence'],
             features: this.opts.features ?? WorkspaceChannelClient.defaultStudioParticipantFeatures(),
           },
           topics: this.opts.topics ?? ['docs', 'threads', 'presence', 'staging'],
@@ -195,6 +207,8 @@ export class WorkspaceChannelClient {
       if (kind === 'welcome' && frame.welcome && typeof frame.welcome === 'object') {
         const welcome = frame.welcome as ChannelWelcome;
         this.sessionId = welcome.sessionId;
+        this.principalId =
+          typeof welcome.principal?.id === 'string' ? welcome.principal.id : null;
         this.resumeToken = welcome.resumeToken;
         if (typeof welcome.workspace?.epoch === 'number') {
           this.epoch = welcome.workspace.epoch;
@@ -420,6 +434,23 @@ export class WorkspaceChannelClient {
       ...(options?.document ? { document: options.document } : {}),
       ...(options?.label ? { label: options.label } : {}),
       ...(options?.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+    });
+  }
+
+  /** Set a platform-agnostic spatial attention pointer (1..12 stops) with fail-closed server scoping. */
+  point(req: {
+    stops: AttentionStop[];
+    intent?: PointerIntent;
+    targetSessionId?: string | null;
+    threadId?: string | null;
+    ttlMs?: number;
+  }): Promise<unknown> {
+    return this.sendCommand('presence.point', {
+      stops: req.stops,
+      intent: req.intent ?? 'ambient',
+      ...(req.targetSessionId ? { targetSessionId: req.targetSessionId } : {}),
+      ...(req.threadId ? { threadId: req.threadId } : {}),
+      ...(req.ttlMs !== undefined ? { ttlMs: req.ttlMs } : {}),
     });
   }
 
@@ -718,6 +749,7 @@ export function projectChannelSessionToPresence(
     typingThreadId: pres ? extractTypingThreadId(pres) : null,
     cursorChat: pres ? extractCursorChat(pres) : null,
     spotlight: pres ? extractSpotlight(pres) : null,
+    pointer: pres ? extractPointer(pres) : null,
     followingSessionId:
       typeof pres?.followingSessionId === 'string' ? pres.followingSessionId : null,
     liveStroke: pres ? extractLiveStroke(pres) : null,
@@ -741,6 +773,7 @@ export function applyVolatileFrameToPresence(
     typingThreadId: extractTypingThreadId(frame),
     cursorChat: extractCursorChat(frame),
     spotlight: extractSpotlight(frame),
+    pointer: extractPointer(frame),
     followingSessionId:
       typeof frame.followingSessionId === 'string' ? frame.followingSessionId : null,
     liveStroke: extractLiveStroke(frame),
@@ -798,6 +831,25 @@ function extractSpotlight(
     y: spot.y,
     document: typeof spot.document === 'string' ? spot.document : null,
     label: typeof spot.label === 'string' ? spot.label : null,
+  };
+}
+
+function extractPointer(frame: Record<string, unknown>): PresencePointer | null {
+  const raw =
+    frame.pointer && typeof frame.pointer === 'object'
+      ? (frame.pointer as Record<string, unknown>)
+      : null;
+  if (!raw || typeof raw.id !== 'string' || !Array.isArray(raw.stops) || raw.stops.length === 0) {
+    return null;
+  }
+  return {
+    id: raw.id,
+    stops: raw.stops as AttentionStop[],
+    intent: raw.intent === 'show' ? 'show' : 'ambient',
+    targetPrincipalId: typeof raw.targetPrincipalId === 'string' ? raw.targetPrincipalId : null,
+    targetSessionId: typeof raw.targetSessionId === 'string' ? raw.targetSessionId : null,
+    atMs: typeof raw.atMs === 'number' ? raw.atMs : 0,
+    expiresAtMs: typeof raw.expiresAtMs === 'number' ? raw.expiresAtMs : 0,
   };
 }
 

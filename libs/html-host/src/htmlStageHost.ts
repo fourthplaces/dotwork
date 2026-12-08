@@ -165,8 +165,9 @@ export function createHtmlStageHost(
   };
 
   const emitRectsForSurface = (surface: HtmlPatchSurface) => {
-    const { nodeRects, boxes } = surface.measureNodeRects();
+    const { nodeRects, boxes, instanceRects } = surface.measureNodeRects();
     emit({ kind: 'nodeRectsUpdated', rects: nodeRects });
+    emit({ kind: 'instanceRectsUpdated', instanceRects });
     emit({ kind: 'rectsUpdated', rects: boxes });
     if (selectedNodeId) {
       const { computed, sections } = surface.inspectNode(selectedNodeId);

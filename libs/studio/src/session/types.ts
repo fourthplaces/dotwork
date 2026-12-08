@@ -569,6 +569,8 @@ export interface ParticipantPresence {
     document?: string | null;
     label?: string | null;
   } | null;
+  /** Platform-agnostic spatial attention pointer (single stop or multi-stop walkthrough). */
+  pointer?: import('./attentionTypes.ts').PresencePointer | null;
   /** Session ID this participant is currently following. */
   followingSessionId?: string | null;
   /** Live in-progress doodle stroke or motion arrow streamed over the Volatile lane. */

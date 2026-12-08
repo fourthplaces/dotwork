@@ -148,7 +148,7 @@ pub fn tools_list() -> Value {
         }),
         json!({
             "name": "session_select",
-            "description": "Select a component, frame, or element on the live canvas using the same multiplayer presence/selection model as human collaborators. Pass focusUser: true when the user asks to show/locate/focus a component so Studio immediately selects it and glides the user's camera straight onto it.",
+            "description": "Select a component, frame, or element on the live canvas using the multiplayer presence/attention model. Pass focusUser: true when the user asks to show/locate/focus a component — safely scoped server-side to the asking user's active Designer window (Web, Desktop, or native iPad/macOS) without moving unrelated peers. Also returns ready-to-use `focusUrl` and `deepLink`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -157,9 +157,51 @@ pub fn tools_list() -> Value {
                     "targetId": { "type": ["string", "null"], "description": "Frame ID (e.g. \"frame:0\"), component name (e.g. \"RightPanelCanvas\"), element sourceId, or null to clear selection." },
                     "label": { "type": "string", "description": "Optional human-readable activity label (e.g. \"Showing DiagnosticsBadge\")." },
                     "status": { "type": "string", "enum": ["idle", "observing", "thinking", "proposing", "previewing"], "description": "Optional collaborator activity status (default \"proposing\")." },
-                    "focusUser": { "type": "boolean", "description": "When true, immediately selects targetId in the user's Studio and glides the camera to frame it in view." }
+                    "focusUser": { "type": "boolean", "description": "When true, immediately guides the asking user's active Designer window to frame and illuminate targetId." },
+                    "threadId": { "type": "string", "description": "Optional Room threadId when replying to a specific human's question in multiplayer." }
                 },
                 "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "session_point",
+            "description": "Point at, spotlight, or walk the asking user through 1..12 spatial stops in Dotwork across Canvas nodes/imported instances, visual regions/points, Layers tree rows, Inspector controls/tokens, or files — with optional read-only ephemeral previewState (scene/variant/cue/t). Use intent='show' when the user asks 'show me' or 'where is X'; use intent='ambient' for non-intrusive highlights. Strictly scoped server-side to the asking user's active window (Web, Desktop, or native Apple) and returns `liveTargetWindows`, `focusUrl`, and `deepLink`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "intent": { "type": "string", "enum": ["ambient", "show"], "default": "show" },
+                    "stops": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 12,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target": {
+                                    "type": "object",
+                                    "description": "One of { kind:'node', file?, id, instance? } | { kind:'region', file?, rect:[x,y]|[x,y,w,h], space?:'norm'|'world' } | { kind:'layer', file?, id } | { kind:'control', id, file?, nodeId? } | { kind:'file', file }."
+                                },
+                                "caption": { "type": "string", "maxLength": 140 },
+                                "preview": {
+                                    "type": "object",
+                                    "properties": {
+                                        "scene": { "type": "string" },
+                                        "variant": { "type": "string" },
+                                        "cue": { "type": "string" },
+                                        "t": { "type": "number" }
+                                    }
+                                },
+                                "select": { "type": "boolean" }
+                            },
+                            "required": ["target"]
+                        }
+                    },
+                    "targetSessionId": { "type": "string", "description": "Optional specific Designer window sessionId owned by the asking principal." },
+                    "threadId": { "type": "string", "description": "Optional Room threadId when replying to a specific human's question in multiplayer." },
+                    "ttlMs": { "type": "integer", "minimum": 1500, "maximum": 120000 }
+                },
+                "required": ["sessionId", "stops"]
             }
         }),
         json!({
@@ -1070,6 +1112,17 @@ pub async fn handle_rpc_with_client(
     session_client_name: Option<&str>,
     body: Value,
 ) -> Value {
+    handle_rpc_with_session(store, session_client_name, None, body).await
+}
+
+/// Handle an MCP JSON-RPC 2.0 request over local loopback with transport-level `clientInfo.name`
+/// and `Mcp-Session-Id` so each MCP client binds a stable delegated `WorkspaceChannel` session.
+pub async fn handle_rpc_with_session(
+    store: Arc<SessionStore>,
+    session_client_name: Option<&str>,
+    mcp_session_id: Option<&str>,
+    body: Value,
+) -> Value {
     let arg_hint = body
         .get("params")
         .and_then(|p| p.get("arguments"))
@@ -1086,7 +1139,11 @@ pub async fn handle_rpc_with_client(
         .or(session_client_name.filter(|s| !s.trim().is_empty()))
         .or(init_hint)
         .unwrap_or("MCP Agent");
-    let ctx = CallContext::mcp_agent(client_hint, client_hint, "mcp-http", ToolPolicy::Owner);
+    let conn = mcp_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mcp-http");
+    let ctx = CallContext::mcp_agent(client_hint, client_hint, conn, ToolPolicy::Owner);
     handle_rpc_with_context(store, ctx, body).await
 }
 
@@ -1216,7 +1273,21 @@ pub async fn handle_rpc_with_context(store: Arc<SessionStore>, ctx: CallContext,
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let outcome = dispatch_session_tool(&store, &ctx, name, args).await;
+            let outcome = dispatch_session_tool(&store, &ctx, name, args.clone()).await;
+            if outcome.is_ok() && (name == "session_point" || name == "session_select") {
+                if let Some(ws_id) = args.get("sessionId").and_then(Value::as_str) {
+                    let ttl = args
+                        .get("ttlMs")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(crate::channel::DEFAULT_POINTER_TTL_MS)
+                        .clamp(1_500, crate::channel::MAX_POINTER_TTL_MS);
+                    crate::channel_routes::schedule_volatile_expiry(
+                        store.clone(),
+                        ws_id.to_string(),
+                        ttl,
+                    );
+                }
+            }
             match outcome {
                 Ok(reply) => json!({
                     "jsonrpc": "2.0",
@@ -1314,7 +1385,15 @@ pub async fn dispatch_session_tool(
             let focus = args.get("focus").and_then(Value::as_str);
             let include_image = args.get("includeImage").and_then(Value::as_bool).unwrap_or(true);
             let max_chars = args.get("maxChars").and_then(Value::as_u64).map(|n| n as usize);
-            let (brief, cached_png) = store.brief_session(&sid, focus, max_chars)?;
+            let (mut brief, cached_png) = store.brief_session(&sid, focus, max_chars)?;
+            if let Some(obj) = brief.as_object_mut() {
+                let studio_url = store
+                    .studio_url_for(&sid)
+                    .unwrap_or_else(|| format!("/studio/?session={sid}&layout=slim"));
+                obj.insert("studioUrl".to_string(), json!(studio_url));
+                obj.insert("deepLinkBase".to_string(), json!(format!("dotwork://session/{sid}")));
+                obj.insert("pairedPrincipalId".to_string(), json!("p:local-owner"));
+            }
             let mut png_out = cached_png;
             if include_image && brief.get("liveStudioAttached").and_then(Value::as_bool) == Some(true) {
                 let plan = CapturePlan::Single {
@@ -1366,6 +1445,7 @@ pub async fn dispatch_session_tool(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let thread_id = args.get("threadId").and_then(Value::as_str);
             store.set_agent_focus_connection(
                 &sid,
                 &mcp_agent_id,
@@ -1383,14 +1463,59 @@ pub async fn dispatch_session_tool(
                 },
                 Some(300_000),
             );
-            if focus_user {
-                if let Some(ref tid) = target_id {
-                    store.emit_stage_focus_with_path(
+            let studio_url = store
+                .studio_url_for(&sid)
+                .unwrap_or_else(|| format!("/studio/?session={sid}&layout=slim"));
+            let mut pointer_id: Option<String> = None;
+            let mut target_session_id: Option<String> = None;
+            let mut live_target_windows: usize = 0;
+            let mut effective_intent = if focus_user { "show" } else { "ambient" };
+            let mut focus_url = studio_url.clone();
+            let mut deep_link = format!("dotwork://session/{sid}");
+
+            if let Some(ref tid) = target_id {
+                let stop = crate::channel::AttentionStop {
+                    target: crate::channel::TargetRef::Node {
+                        file: explicit_path.clone(),
+                        id: tid.clone(),
+                        instance: None,
+                    },
+                    caption: label.clone(),
+                    preview: None,
+                    select: Some(focus_user),
+                };
+                let (fu, dl) = crate::channel::build_focus_urls(&studio_url, &sid, &stop);
+                focus_url = fu;
+                deep_link = dl;
+                let mcp_key = conn_id.unwrap_or(&mcp_agent_id);
+                if let Ok(ch_sid) = store.ensure_mcp_channel_session(
+                    &sid,
+                    mcp_key,
+                    &mcp_client_name,
+                    crate::channel::ChannelPolicy::Owner,
+                ) {
+                    let intent = if focus_user {
+                        crate::channel::PointerIntent::Show
+                    } else {
+                        crate::channel::PointerIntent::Ambient
+                    };
+                    if let Ok(res) = store.set_channel_pointer(
                         &sid,
-                        tid,
-                        label.as_deref(),
-                        explicit_path.as_deref(),
-                    );
+                        &ch_sid,
+                        vec![stop],
+                        intent,
+                        None,
+                        thread_id,
+                        None,
+                    ) {
+                        pointer_id = Some(res.pointer.id.clone());
+                        target_session_id = res.pointer.target_session_id.clone();
+                        live_target_windows = res.live_target_windows;
+                        effective_intent = match res.pointer.intent {
+                            crate::channel::PointerIntent::Show => "show",
+                            crate::channel::PointerIntent::Ambient => "ambient",
+                        };
+                    }
                 }
             }
             let awareness = store.awareness(&sid).unwrap_or_default();
@@ -1398,8 +1523,69 @@ pub async fn dispatch_session_tool(
                 "ok": true,
                 "sessionId": sid,
                 "selectedTarget": target_id,
-                "focusedUser": focus_user && target_id.is_some(),
+                "focusedUser": focus_user && target_id.is_some() && live_target_windows > 0,
+                "pointerId": pointer_id,
+                "intent": effective_intent,
+                "targetSessionId": target_session_id,
+                "liveTargetWindows": live_target_windows,
+                "focusUrl": focus_url,
+                "deepLink": deep_link,
                 "awareness": awareness,
+            })))
+        }
+        "session_point" => {
+            let sid = str_arg("sessionId")?;
+            let stops: Vec<crate::channel::AttentionStop> = args
+                .get("stops")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .ok_or_else(|| "Missing or invalid \"stops\" array.".to_string())?;
+            let intent = match args.get("intent").and_then(Value::as_str) {
+                Some("ambient") => crate::channel::PointerIntent::Ambient,
+                _ => crate::channel::PointerIntent::Show,
+            };
+            let target_session_id = args
+                .get("targetSessionId")
+                .or_else(|| args.get("forSessionId"))
+                .and_then(Value::as_str);
+            let thread_id = args.get("threadId").and_then(Value::as_str);
+            let ttl_ms = args.get("ttlMs").and_then(Value::as_u64);
+            let mcp_key = conn_id.unwrap_or(&mcp_agent_id);
+            let ch_sid = store.ensure_mcp_channel_session(
+                &sid,
+                mcp_key,
+                &mcp_client_name,
+                crate::channel::ChannelPolicy::Owner,
+            )?;
+            let res = store.set_channel_pointer(
+                &sid,
+                &ch_sid,
+                stops,
+                intent,
+                target_session_id,
+                thread_id,
+                ttl_ms,
+            )?;
+            let studio_url = store
+                .studio_url_for(&sid)
+                .unwrap_or_else(|| format!("/studio/?session={sid}&layout=slim"));
+            let (focus_url, deep_link) = res
+                .pointer
+                .stops
+                .first()
+                .map(|st| crate::channel::build_focus_urls(&studio_url, &sid, st))
+                .unwrap_or_else(|| (studio_url.clone(), format!("dotwork://session/{sid}")));
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "pointerId": res.pointer.id,
+                "intent": res.pointer.intent,
+                "targetPrincipalId": res.pointer.target_principal_id,
+                "targetSessionId": res.pointer.target_session_id,
+                "liveTargetWindows": res.live_target_windows,
+                "downgradedReason": res.downgraded_reason,
+                "focusUrl": focus_url,
+                "deepLink": deep_link,
+                "stops": res.pointer.stops,
             })))
         }
         "session_observe" => {
@@ -1443,8 +1629,14 @@ pub async fn dispatch_session_tool(
                 .into_iter()
                 .map(|s| s.to_ai_json())
                 .collect();
+            let studio_url = store
+                .studio_url_for(&sid)
+                .unwrap_or_else(|| format!("/studio/?session={sid}&layout=slim"));
             let payload = json!({
                 "sessionId": sid,
+                "studioUrl": studio_url,
+                "deepLinkBase": format!("dotwork://session/{sid}"),
+                "pairedPrincipalId": "p:local-owner",
                 "liveStudioAttached": obs.live_studio_attached,
                 "imageSource": image_source,
                 "focus": obs.focus,

@@ -1937,7 +1937,7 @@ async fn mcp_rpc(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let sid = incoming_sid.unwrap_or_else(|| {
+        let sid = incoming_sid.clone().unwrap_or_else(|| {
             let n = NEXT_MCP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
             format!("mcp-sess-{n}")
         });
@@ -1952,7 +1952,14 @@ async fn mcp_rpc(
             .and_then(|sid| store.mcp_client_name(sid))
     };
 
-    let reply = mcp::handle_rpc_with_client(store, session_client_name.as_deref(), val).await;
+    let effective_mcp_sid = issued_sid.as_deref().or(incoming_sid.as_deref());
+    let reply = mcp::handle_rpc_with_session(
+        store,
+        session_client_name.as_deref(),
+        effective_mcp_sid,
+        val,
+    )
+    .await;
     let mut resp = ok_json(reply);
     if let Some(sid) = issued_sid {
         if let Ok(hdr) = HeaderValue::from_str(&sid) {

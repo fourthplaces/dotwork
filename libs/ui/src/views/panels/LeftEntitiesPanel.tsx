@@ -1234,6 +1234,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                 ? `ast-layer-${layer.id}`
                                 : undefined,
                             'data-entity-id': isEntityKind ? layer.id : undefined,
+                            'data-layer-id': layer.id,
                             'data-indent': nestedLevel,
                             'data-layer-kind': layer.kind,
                             'aria-selected': Boolean(layer.selected),

@@ -38,6 +38,15 @@ export type NodeRect = {
   zOrder?: number;
 };
 
+/** Measured pixel bounds for a rendered imported/nested component instance on the stage. */
+export type InstanceRect = {
+  nodeId: string;
+  sourceId: string;
+  componentName?: string;
+  instancePath: string;
+  bounds: Box;
+};
+
 export type RenderedNode = {
   id: string;
   sourceId: string;
