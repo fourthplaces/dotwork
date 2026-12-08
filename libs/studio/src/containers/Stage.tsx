@@ -1562,7 +1562,13 @@ export function StageBottomBar(props: {
       onUndo={() => send({ type: 'ui/historyUndone' })}
       onRedo={() => send({ type: 'ui/historyRedone' })}
       onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
-      directPromptTargetLabel={directPromptTargetLabel}
+      directPromptTargetLabel={
+        selectedEntityId
+          ? (entities.find((e) => e.id === selectedEntityId)?.name ??
+            runtimeLayers.find((l) => l.id === selectedEntityId)?.name ??
+            selectedEntityId)
+          : null
+      }
       directPromptBusy={designerTurn !== null}
       directPromptFocusNonce={props.directPromptFocusNonce}
       onSubmitDirectPrompt={

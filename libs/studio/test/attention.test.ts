@@ -21,6 +21,14 @@ import {
   computeOffscreenEdgeIndicator,
   computeSmartFraming,
 } from '../src/session/smartFraming.ts';
+import { createMachine } from '@fourthplaces/machine';
+import { initialState, type DotworkState } from '../src/app/state.ts';
+import type { DotworkEvent } from '../src/app/events.ts';
+import { rootReducer } from '../src/app/reducer.ts';
+import { selectPeerSelectionBoxes } from '../src/app/selectors.ts';
+import { channelEngine, type ChannelEngineDeps } from '../src/domains/session/channelEngine.ts';
+import type { DotworkSessionClient } from '../src/session/client.ts';
+import type { WorkspaceChannelClientOptions, WorkspaceChannelClient } from '../src/session/channelClient.ts';
 
 test('PF6: Dual JSON <-> URI codec round-trips all 5 TargetRef kinds across #hash and dotwork://', () => {
   const nodeStop = {
@@ -223,4 +231,132 @@ test('PF9: FollowArbiter 750ms doc dwell, 1500ms speaker hysteresis, burst-to-to
   assert.equal(resumed.kind, 'auto');
   assert.equal(resumed.kind === 'auto' ? resumed.paused : true, false);
   assert.ok(SPEAKER_SWITCH_DWELL_MS === 1500);
+});
+
+test('PF10: channelEngine preserves pointer across Volatile-before-Durable join race and deduplicates peer selection during active beacon', () => {
+  let capturedOpts: WorkspaceChannelClientOptions | null = null;
+  const fakeClient = {
+    getSessionId: () => 'sess-ui',
+    connect: () => {},
+    disconnect: () => {},
+    dispose: () => {},
+    sendPresence: () => {},
+    sendPointer: () => {},
+    sendFollowing: () => {},
+    sendTyping: () => {},
+    sendCursorChat: () => {},
+    sendSpotlight: () => {},
+  } as unknown as WorkspaceChannelClient;
+
+  const fakeSessionClient = {
+    workspaceChannelUrl: () => 'ws://127.0.0.1:18691/api/dotwork/workspaces/sess-1/channel',
+    workspaceId: () => 'sess-1',
+    bindChannel: () => () => {},
+  } as unknown as DotworkSessionClient;
+
+  const m = createMachine<DotworkState, DotworkEvent, ChannelEngineDeps>({
+    reducer: rootReducer,
+    engines: [channelEngine],
+    initialState,
+    deps: {
+      sessionClient: fakeSessionClient,
+      createChannelClient: (opts) => {
+        capturedOpts = opts;
+        return fakeClient;
+      },
+    },
+  });
+
+  assert.ok(capturedOpts, 'channel client options captured');
+  const opts = capturedOpts as WorkspaceChannelClientOptions;
+
+  // Simulate the exact Two-Lane race observed live:
+  // 1) `presence_volatile` with `pointer` arrives 1ms BEFORE `participant_joined`!
+  opts.onVolatileEvent?.({
+    type: 'volatile',
+    eventType: 'presence_volatile',
+    baseRev: 1,
+    payload: {
+      frame: {
+        sessionId: 'sess-mcp-1',
+        updatedAtMs: 5000,
+        activeDocument: 'desktop-window.pc',
+        selection: ['DesktopPreviewArtboard'],
+        pointer: {
+          id: 'ptr-race-1',
+          intent: 'show',
+          targetSessionId: 'sess-ui',
+          atMs: 5000,
+          expiresAtMs: 65000,
+          stops: [
+            { target: { kind: 'node', id: 'DesktopPreviewArtboard' }, caption: 'Stop 1' },
+          ],
+        },
+      },
+    },
+  });
+
+  // 2) `participant_joined` arrives next with an older/empty presence snapshot
+  opts.onDurableEvent?.({
+    type: 'durable',
+    eventType: 'participant_joined',
+    rev: 2,
+    payload: {
+      roster: [
+        {
+          sessionId: 'sess-ui',
+          name: 'Designer',
+          kind: 'human',
+          connected: true,
+        },
+        {
+          sessionId: 'sess-mcp-1',
+          name: 'Claude Code',
+          kind: 'agent',
+          connected: true,
+          presence: {
+            sessionId: 'sess-mcp-1',
+            updatedAtMs: 4999,
+          },
+        },
+      ],
+    },
+  });
+
+  const claude = m.getState().session.collaborators.find((c) => c.id === 'sess-mcp-1');
+  assert.ok(claude, 'joined MCP agent appears in collaborators');
+  assert.equal(claude.pointer?.id, 'ptr-race-1', 'buffered volatile pointer must overlay older roster snapshot');
+  assert.equal(claude.pointer?.intent, 'show');
+
+  // Verify selectPeerSelectionBoxes hides redundant peer selection box while activeBeacon is active for that peer
+  m.dispatch({
+    type: 'stage/rectsCaptured',
+    rects: {
+      DesktopPreviewArtboard: { x: 100, y: 100, width: 300, height: 200 },
+    },
+  });
+  assert.equal(selectPeerSelectionBoxes(m.getState()).length, 1);
+
+  m.dispatch({
+    type: 'session/attentionBeaconSet',
+    beacon: {
+      id: 'ptr-race-1',
+      authorPeerId: 'sess-mcp-1',
+      authorName: 'Claude Code',
+      authorColor: '#7dd3fc',
+      stops: [{ target: { kind: 'node', id: 'DesktopPreviewArtboard' }, caption: 'Stop 1' }],
+      stopIndex: 0,
+      resolvedBox: { x: 100, y: 100, width: 300, height: 200 },
+      visibilityPhase: 'visible',
+      seenAtMs: 5000,
+      ttlMs: 8000,
+    },
+  });
+  assert.equal(
+    selectPeerSelectionBoxes(m.getState()).length,
+    0,
+    'active beacon suppresses duplicate static peer selection outline for the same peer',
+  );
+
+  m.dispose();
 });

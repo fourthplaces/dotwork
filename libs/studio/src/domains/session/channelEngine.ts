@@ -46,6 +46,9 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
   }
 
   const peerMap = new Map<string, ParticipantPresence>();
+  // Buffer newest volatile frame per sessionId so out-of-order Volatile-before-Durable
+  // (`presence_volatile` arriving 1ms before `participant_joined`) never drops a pointer or cursor.
+  const latestVolatileBySid = new Map<string, { frame: Record<string, unknown>; seenAtMs: number }>();
   let channel: WorkspaceChannelClient | null = null;
 
   const syncPeersIntoMachine = () => {
@@ -56,10 +59,27 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
   };
 
   const replaceRoster = (roster: Array<Record<string, unknown>>) => {
+    const now = Date.now();
     peerMap.clear();
+    const liveIds = new Set<string>();
     for (const entry of roster) {
-      const projected = projectChannelSessionToPresence(entry);
-      if (projected) peerMap.set(projected.id, projected);
+      let projected = projectChannelSessionToPresence(entry);
+      if (!projected) continue;
+      liveIds.add(projected.id);
+      const cached = latestVolatileBySid.get(projected.id);
+      if (cached) {
+        const cachedUpdated =
+          typeof cached.frame.updatedAtMs === 'number' ? cached.frame.updatedAtMs : 0;
+        if (cachedUpdated >= (projected.updatedAtMs ?? 0)) {
+          projected = applyVolatileFrameToPresence(projected, cached.frame);
+        }
+      }
+      peerMap.set(projected.id, projected);
+    }
+    for (const [sid, entry] of latestVolatileBySid) {
+      if (!liveIds.has(sid) && now - entry.seenAtMs > 5_000) {
+        latestVolatileBySid.delete(sid);
+      }
     }
     syncPeersIntoMachine();
   };
@@ -176,6 +196,7 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
           : null;
       const sid = typeof frame?.sessionId === 'string' ? frame.sessionId : '';
       if (!frame || !sid || sid === channel?.currentSessionId) return;
+      latestVolatileBySid.set(sid, { frame, seenAtMs: Date.now() });
       const prev = peerMap.get(sid);
       if (!prev) return;
       peerMap.set(sid, applyVolatileFrameToPresence(prev, frame));

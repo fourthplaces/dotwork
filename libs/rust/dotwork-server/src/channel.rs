@@ -2074,10 +2074,15 @@ impl SessionRoster {
                     }
                 }
             }
-            if let Some(ref cap) = first.caption {
+            let activity_label = if stops.len() > 1 {
+                Some(format!("Walkthrough ({} stops)", stops.len()))
+            } else {
+                first.caption.clone()
+            };
+            if let Some(label) = activity_label {
                 frame.activity = SessionActivity {
                     status: ActivityStatus::Proposing,
-                    label: Some(cap.clone()),
+                    label: Some(label),
                     scope: frame.active_document.clone().map(|document| ActivityScope::Document { document }),
                     expires_at_ms: Some(now_ms.saturating_add(DEFAULT_ACTIVITY_TTL_MS)),
                 };
