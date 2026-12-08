@@ -189,6 +189,8 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.dotCount = 0;
       st.fps = 0;
       st.playtest = null;
+      st.timelinePlaying = false;
+      st.timelineTimeSeconds = null;
       st.renderInspectorSections = [];
       st.runtimeLayers = [];
       st.lastCueFlash = null;
@@ -209,6 +211,8 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.dotCount = 0;
       st.fps = 0;
       st.playtest = null;
+      st.timelinePlaying = false;
+      st.timelineTimeSeconds = null;
       st.renderInspectorSections = [];
       st.runtimeLayers = [];
       st.lastCueFlash = null;
@@ -330,6 +334,15 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     case 'stage/playtestSynced': {
       st.playtest = event.playtest;
       st.sceneIndex = event.playtest.activeSceneIndex;
+      const hasTimeline = Boolean(
+        event.playtest.timeline && event.playtest.timeline.durationSeconds > 0,
+      );
+      if (!hasTimeline) {
+        st.timelinePlaying = false;
+        st.timelineTimeSeconds = null;
+      } else if (!st.timelinePlaying) {
+        st.timelineTimeSeconds = null;
+      }
       return;
     }
     case 'stage/hostAttached': {
@@ -406,7 +419,33 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.playing = !st.playing;
       return;
     }
+    case 'ui/timelinePlayToggled': {
+      const tl = st.playtest?.timeline;
+      if (!tl || tl.durationSeconds <= 0) {
+        st.timelinePlaying = false;
+        st.timelineTimeSeconds = null;
+        return;
+      }
+      st.timelinePlaying = !st.timelinePlaying;
+      if (st.timelinePlaying && st.timelineTimeSeconds === null) {
+        st.timelineTimeSeconds = tl.currentTimeSeconds;
+      }
+      return;
+    }
+    case 'ui/timelineSeeked': {
+      st.timelinePlaying = false;
+      st.timelineTimeSeconds = Math.max(0, event.timeSeconds);
+      return;
+    }
+    case 'stage/timelineTicked': {
+      if (st.timelinePlaying) {
+        st.timelineTimeSeconds = Math.max(0, event.timeSeconds);
+      }
+      return;
+    }
     case 'ui/previewToggled': {
+      st.timelinePlaying = false;
+      st.timelineTimeSeconds = null;
       if (draft.workspace.previewMode) {
         st.playing = true;
       }

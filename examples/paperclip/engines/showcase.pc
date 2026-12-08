@@ -1,0 +1,183 @@
+target html
+
+import "../themes/midnight.pc" as theme
+import "./svg-studio/scene.pc" as svgStudio
+import "./lottie/scene.pc" as lottie
+
+/**
+ * Multi-Engine Composition Showcase — Mounts `custom/svg-studio` (Vector) and
+ * `custom/lottie` (Motion) live inside a single `target html` layout sharing
+ * `midnight.pc` design tokens. Double-click either mounted card to drill in.
+ * @frame(x: 40, y: 40, width: 920, height: 540)
+ */
+public component MultiEngineShowcase {
+  prop headline = "One Canvas, Every Engine"
+  prop subcopy = "HTML layout, SVG vectors, and Bodymovin Lottie sharing live tokens."
+
+  render section shell {
+    style {
+      width: 920px
+      height: 540px
+      padding: 28px
+      display: flex
+      flex-direction: column
+      gap: 20px
+      background: var(theme.gap)
+      color: #f8fafc
+      border-radius: 18px
+      border: 1px solid var(theme.border)
+      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+      box-sizing: border-box
+    }
+    header topRow {
+      style {
+        display: flex
+        align-items: center
+        justify-content: space-between
+        gap: 16px
+      }
+      div titleStack {
+        style {
+          display: flex
+          flex-direction: column
+          gap: 6px
+        }
+        h1 heading {
+          style {
+            margin: 0
+            font-size: 24px
+            font-weight: 700
+            letter-spacing: -0.02em
+            color: #f8fafc
+          }
+          text headline
+        }
+        p subtitle {
+          style {
+            margin: 0
+            font-size: 13px
+            color: var(theme.chrome)
+          }
+          text subcopy
+        }
+      }
+      div badgePill {
+        style {
+          padding: 6px 12px
+          border-radius: 999px
+          background: var(theme.surface)
+          border: 1px solid var(theme.border)
+          color: var(theme.hot2)
+          font-size: 11px
+          font-weight: 700
+          letter-spacing: 0.06em
+          transform: rotate(34.9deg)
+        }
+        text "LIVE MOUNT · 3 ENGINES"
+      }
+    }
+    div cardsGrid {
+      style {
+        flex: 1
+        min-height: 0
+        display: flex
+        gap: 20px
+      }
+      article vectorCard {
+        style {
+          flex: 1
+          min-width: 0
+          display: flex
+          flex-direction: column
+          border-radius: var(theme.radius)
+          border: 1px solid var(theme.border)
+          background: var(theme.surface)
+          overflow: hidden
+        }
+        div vectorHeader {
+          style {
+            padding: 10px 14px
+            border-bottom: 1px solid var(theme.border)
+            display: flex
+            align-items: center
+            justify-content: space-between
+            font-size: 11px
+            font-weight: 600
+            color: var(theme.ink)
+          }
+          span vectorTitle {
+            text "custom/svg-studio · Brand Mark"
+          }
+          span vectorHint {
+            style {
+              color: var(theme.chrome)
+              font-weight: 500
+              display: block
+            }
+            text "Double-click to edit"
+          }
+        }
+        div vectorMount {
+          style {
+            flex: 1
+            min-height: 0
+            position: relative
+          }
+          svgStudio.SvgStudioShowcase brandMark {
+            style {
+              width: 100%
+              height: 100%
+            }
+          }
+        }
+      }
+      article motionCard {
+        style {
+          flex: 1
+          min-width: 0
+          display: flex
+          flex-direction: column
+          border-radius: var(theme.radius)
+          border: 1px solid var(theme.border)
+          background: var(theme.surface)
+          overflow: hidden
+        }
+        div motionHeader {
+          style {
+            padding: 10px 14px
+            border-bottom: 1px solid var(theme.border)
+            display: flex
+            align-items: center
+            justify-content: space-between
+            font-size: 11px
+            font-weight: 600
+            color: var(theme.cyan.ink)
+          }
+          span motionTitle {
+            text "custom/lottie · Launch Animation"
+          }
+          span motionHint {
+            style {
+              color: var(theme.chrome)
+              font-weight: 500
+            }
+            text "Double-click to edit"
+          }
+        }
+        div motionMount {
+          style {
+            flex: 1
+            min-height: 0
+            position: relative
+          }
+          lottie.LottieShowcase heroMotion {
+            style {
+              width: 100%
+              height: 100%
+            }
+          }
+        }
+      }
+    }
+  }
+}

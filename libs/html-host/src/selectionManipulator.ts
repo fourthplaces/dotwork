@@ -5,12 +5,80 @@
 import type {
   EngineFrameHeader,
   EngineSelectionManipulator,
+  InspectorSection,
   PcGraphInterface,
+  PcLayerNode,
   PcLayerTree,
   SelectionManipulatorContext,
   SelectionTransformGesture,
   SelectionTransformPlan,
 } from '@dotwork/stage-protocol';
+
+const CSS_ROTATE_RE = /rotate\(\s*(-?\d+(?:\.\d+)?)deg\s*\)/i;
+
+function wrapAngle180(deg: number): number {
+  const wrapped = ((((deg + 180) % 360) + 360) % 360) - 180;
+  return Math.round(wrapped * 10) / 10;
+}
+
+function findEditableHtmlElementNode(
+  entityId: string | null | undefined,
+  pcTree: PcLayerTree | null | undefined,
+): PcLayerNode | null {
+  if (!entityId || !pcTree?.nodes?.length) return null;
+  const walk = (nodes: readonly PcLayerNode[]): PcLayerNode | null => {
+    for (const n of nodes) {
+      if (n.virtId === entityId || n.sourceId === entityId) {
+        if (
+          !n.isFallbackPreview &&
+          n.sourceId &&
+          (n.kind === 'element' || n.kind === 'instance')
+        ) {
+          return n;
+        }
+        return null;
+      }
+      if (n.children?.length) {
+        const hit = walk(n.children);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return walk(pcTree.nodes);
+}
+
+function readHtmlTransformState(inspectorSections: readonly InspectorSection[]): {
+  rotationDeg: number;
+  rawTransform: string;
+} {
+  let rotationDeg = 0;
+  let rawTransform = '';
+  for (const section of inspectorSections) {
+    for (const ctrl of section.controls) {
+      if (ctrl.id === 'pc.html.transform.rotate' && 'value' in ctrl && typeof ctrl.value === 'number' && Number.isFinite(ctrl.value)) {
+        rotationDeg = ctrl.value;
+      } else if (ctrl.id === 'pc.html.transform' && 'value' in ctrl && typeof ctrl.value === 'string') {
+        rawTransform = ctrl.value.trim();
+        const m = CSS_ROTATE_RE.exec(rawTransform);
+        if (m) {
+          const parsed = Number.parseFloat(m[1]!);
+          if (Number.isFinite(parsed)) rotationDeg = parsed;
+        }
+      }
+    }
+  }
+  return { rotationDeg, rawTransform };
+}
+
+function buildUpdatedCssTransform(rawTransform: string, nextDeg: number): string | null {
+  const withoutRotate = rawTransform.replace(CSS_ROTATE_RE, '').replace(/\s+/g, ' ').trim();
+  if (Math.abs(nextDeg) < 0.05) {
+    return withoutRotate.length > 0 ? withoutRotate : null;
+  }
+  const rotPart = `rotate(${nextDeg}deg)`;
+  return withoutRotate.length > 0 ? `${withoutRotate} ${rotPart}` : rotPart;
+}
 
 /** Resolve the Paperclip AST target ID (`@frame` owner) for a top-level HTML artboard selection. */
 export function resolveHtmlFrameTargetId(
@@ -50,11 +118,30 @@ export function resolveHtmlFrameTargetId(
 export const htmlSelectionManipulator: EngineSelectionManipulator = {
   describeSelection(ctx: SelectionManipulatorContext) {
     const targetId = resolveHtmlFrameTargetId(ctx.entityId, ctx.pcInterface, ctx.pcTree);
-    const isFrame = Boolean(targetId);
+    if (targetId) {
+      return {
+        canMove: true,
+        canResizeBox: true,
+        canScale: true,
+        canRotate: false,
+      };
+    }
+    const elNode = findEditableHtmlElementNode(ctx.entityId, ctx.pcTree);
+    if (elNode) {
+      const { rotationDeg } = readHtmlTransformState(ctx.inspectorSections);
+      return {
+        canMove: false,
+        canResizeBox: false,
+        canScale: false,
+        canRotate: true,
+        rotationDeg,
+      };
+    }
     return {
-      canMove: isFrame,
-      canResizeBox: isFrame,
-      canScale: isFrame,
+      canMove: false,
+      canResizeBox: false,
+      canScale: false,
+      canRotate: false,
     };
   },
 
@@ -63,7 +150,37 @@ export const htmlSelectionManipulator: EngineSelectionManipulator = {
     ctx: SelectionManipulatorContext,
   ): SelectionTransformPlan | null {
     const targetId = resolveHtmlFrameTargetId(ctx.entityId, ctx.pcInterface, ctx.pcTree);
-    if (!targetId) return null;
+    if (!targetId) {
+      if (gesture.kind === 'rotate') {
+        if (gesture.phase !== 'end') return null;
+        const elNode = findEditableHtmlElementNode(ctx.entityId, ctx.pcTree);
+        if (!elNode?.sourceId) return null;
+        const { rotationDeg, rawTransform } = readHtmlTransformState(ctx.inspectorSections);
+        const nextDeg = wrapAngle180(
+          rotationDeg + (Number.isFinite(gesture.deltaDeg) ? gesture.deltaDeg : 0),
+        );
+        const nextTransform = buildUpdatedCssTransform(rawTransform, nextDeg);
+        return {
+          kind: 'pcMutate',
+          label: `Rotate ${ctx.entityLabel}`,
+          ops: [
+            nextTransform === null
+              ? {
+                  op: 'removeElementStyleDecl',
+                  elementId: elNode.sourceId,
+                  property: 'transform',
+                }
+              : {
+                  op: 'setElementStyleDecl',
+                  elementId: elNode.sourceId,
+                  property: 'transform',
+                  value: { kind: 'raw', value: nextTransform },
+                },
+          ],
+        };
+      }
+      return null;
+    }
 
     switch (gesture.kind) {
       case 'move': {

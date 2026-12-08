@@ -515,6 +515,19 @@ export function Stage(props: {
     }));
   }, [pcTree, pcInterface, entityRows, activeSceneIndex, playtest?.variants]);
 
+  const siblingSnapTargets = useMemo<Box[]>(() => {
+    if (!selected) return [];
+    const selId = selected.entity.id;
+    const out: Box[] = [];
+    for (const [id, rect] of Object.entries(stageRects)) {
+      if (id === selId) continue;
+      if (rect.width <= 4 || rect.height <= 4) continue;
+      out.push(rect);
+      if (out.length >= 60) break;
+    }
+    return out;
+  }, [selected, stageRects]);
+
   const effectiveTransform = previewMode ? { x: 0, y: 0, z: 1 } : transform;
 
   return (
@@ -625,6 +638,7 @@ export function Stage(props: {
                   }
                 : null
             }
+            snapTargets={siblingSnapTargets}
             peerSelections={peerSelections}
             peerCursors={peerCursors}
             peerSpotlights={peerSpotlights}
@@ -1458,8 +1472,6 @@ export function StageBottomBar(props: {
     return null;
   }, [activeSceneIndex, entities, pcTree, runtimeLayers, selectedEntityId]);
 
-  if (previewMode) return null;
-
   const activeScopeTargetId =
     (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
     project?.targetId ??
@@ -1469,11 +1481,44 @@ export function StageBottomBar(props: {
     : null;
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
+  const timelinePlaying = useDotwork((s) => s.stage.timelinePlaying);
+  const timelineTimeSeconds = useDotwork((s) => s.stage.timelineTimeSeconds);
+  const rawScrubTimeline =
+    activeCaps?.clockModel === 'scrubbable' &&
+    playtest?.timeline &&
+    playtest.timeline.durationSeconds > 0
+      ? playtest.timeline
+      : null;
+
+  if (previewMode) return null;
+
+  const scrubTimeline = rawScrubTimeline
+    ? {
+        ...rawScrubTimeline,
+        currentTimeSeconds: timelineTimeSeconds ?? rawScrubTimeline.currentTimeSeconds,
+      }
+    : null;
 
   return (
     <StageChrome
       renderOnly="toolbar"
       playing={playing}
+      timeline={scrubTimeline}
+      timelinePlaying={timelinePlaying}
+      onToggleTimelinePlay={
+        scrubTimeline ? () => send({ type: 'ui/timelinePlayToggled' }) : undefined
+      }
+      onSeekTimeline={
+        scrubTimeline
+          ? (timeSeconds) => send({ type: 'ui/timelineSeeked', timeSeconds })
+          : undefined
+      }
+      onSelectTimelineMarker={
+        scrubTimeline
+          ? (markerId, timeSeconds) =>
+              send({ type: 'ui/timelineSeeked', timeSeconds, cueId: markerId })
+          : undefined
+      }
       placingComment={placingComment}
       doodleActive={doodleMode === 'stroke'}
       doodleColor={doodleColor}

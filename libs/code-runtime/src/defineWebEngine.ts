@@ -1358,6 +1358,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
             spec.onSeek?.(targetTime, scene, state);
             renderOneFrame(nowMs, targetTime);
             emitRects();
+            emitPlaytest(true);
           } else if (command.kind === 'captureFrames') {
             const frames: string[] = [];
             const prevScrub = scrubTimeSeconds;

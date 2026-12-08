@@ -4,6 +4,9 @@
   "target": "custom/svg-studio",
   "label": "SVG Vector Studio",
   "surface": "canvas",
+  "runtime": "web-dom",
+  "mountable": true,
+  "embedModes": ["layer"],
   "clockModel": "static",
   "description": "Live SVG vector mark & icon studio with automatic sub-layer decomposition, style modes, .svg drag-and-drop, and SVG / React TSX export.",
   "elements": [

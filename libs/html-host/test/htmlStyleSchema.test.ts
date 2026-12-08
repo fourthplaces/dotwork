@@ -6,6 +6,7 @@ import {
   buildHtmlStyleResetMutation,
   buildHtmlStyleSections,
 } from '../src/htmlStyleSchema.ts';
+import { htmlSelectionManipulator } from '../src/selectionManipulator.ts';
 import type { PcGraphInterface, PcInspectedNode } from '@dotwork/stage-protocol';
 
 const THEME_IFACE: PcGraphInterface = {
@@ -633,5 +634,149 @@ describe('Declarative HTML Style Schema (Slice 4)', () => {
         },
       ],
     );
+  });
+
+  it('enables universal canRotate OBB on editable inner HTML elements while preserving non-rotate transforms', () => {
+    const pcTree = {
+      entry: 'card.pc',
+      target: 'html',
+      nodes: [
+        {
+          virtId: 'frame:0',
+          sourceId: 'Card',
+          label: 'Card',
+          kind: 'component' as const,
+          children: [
+            {
+              virtId: 'frame:0/badge',
+              sourceId: 'Card/div#badge',
+              label: 'badgePill',
+              kind: 'element' as const,
+              tagType: 'div',
+              children: [],
+            },
+          ],
+        },
+      ],
+    };
+    const baseCtx = {
+      entityId: 'frame:0/badge',
+      entityLabel: 'badgePill',
+      box: { x: 40, y: 20, width: 120, height: 32 },
+      stageSize: { width: 920, height: 540 },
+      zoom: 1,
+      pcTree,
+      inspectorSections: [
+        {
+          id: 'effects',
+          title: 'Effects',
+          scope: 'entity' as const,
+          controls: [
+            { kind: 'text' as const, id: 'pc.html.transform', label: 'Transform', value: 'scale(1.1) rotate(15deg)' },
+          ],
+        },
+      ],
+    };
+
+    assert.deepEqual(htmlSelectionManipulator.describeSelection(baseCtx), {
+      canMove: false,
+      canResizeBox: false,
+      canScale: false,
+      canRotate: true,
+      rotationDeg: 15,
+    });
+
+    // Mid-drag move returns null (Selectable handles 120fps OBB preview)
+    assert.equal(
+      htmlSelectionManipulator.planTransform(
+        { kind: 'rotate', phase: 'move', deltaDeg: 20, startBox: baseCtx.box, coalesceKey: 'r1' },
+        baseCtx,
+      ),
+      null,
+    );
+
+    // End commits a single undoable setElementStyleDecl preserving scale(1.1)
+    assert.deepEqual(
+      htmlSelectionManipulator.planTransform(
+        { kind: 'rotate', phase: 'end', deltaDeg: 20, startBox: baseCtx.box, coalesceKey: 'r1' },
+        baseCtx,
+      ),
+      {
+        kind: 'pcMutate',
+        label: 'Rotate badgePill',
+        ops: [
+          {
+            op: 'setElementStyleDecl',
+            elementId: 'Card/div#badge',
+            property: 'transform',
+            value: { kind: 'raw', value: 'scale(1.1) rotate(35deg)' },
+          },
+        ],
+      },
+    );
+
+    // Rotating back to 0deg when rotate was the only transform removes the declaration cleanly
+    const rotateOnlyCtx = {
+      ...baseCtx,
+      inspectorSections: [
+        {
+          id: 'effects',
+          title: 'Effects',
+          scope: 'entity' as const,
+          controls: [
+            { kind: 'angle' as const, id: 'pc.html.transform.rotate', label: 'Rotate', value: 25 },
+          ],
+        },
+      ],
+    };
+    assert.deepEqual(
+      htmlSelectionManipulator.planTransform(
+        { kind: 'rotate', phase: 'end', deltaDeg: -25, startBox: baseCtx.box, coalesceKey: 'r2' },
+        rotateOnlyCtx,
+      ),
+      {
+        kind: 'pcMutate',
+        label: 'Rotate badgePill',
+        ops: [
+          {
+            op: 'removeElementStyleDecl',
+            elementId: 'Card/div#badge',
+            property: 'transform',
+          },
+        ],
+      },
+    );
+    // Paperclip parses `transform: rotate(35deg)` as Expr::FunctionCall -> `{ kind: "rotate", arg0: 35 }`,
+    // and compound transforms as an array of function call objects. Verify buildHtmlStyleSections
+    // decodes both seamlessly so the Effects Rotate dial and OBB selection frame stay 100% synced!
+    const rotatedFnNode = makeNode({
+      transform: {
+        value: { kind: 'rotate', arg0: 35 },
+        origin: { kind: 'baseStyle', styleId: 's1' },
+      },
+    });
+    const rotatedFnSections = buildHtmlStyleSections(rotatedFnNode, THEME_IFACE);
+    const fnCaps = htmlSelectionManipulator.describeSelection({
+      ...baseCtx,
+      inspectorSections: rotatedFnSections,
+    });
+    assert.equal(fnCaps.canRotate, true);
+    assert.equal(fnCaps.rotationDeg, 35);
+
+    const compoundFnNode = makeNode({
+      transform: {
+        value: [
+          { kind: 'scale', arg0: 1.1 },
+          { kind: 'rotate', arg0: -18 },
+        ],
+        origin: { kind: 'baseStyle', styleId: 's1' },
+      },
+    });
+    const compoundFnSections = buildHtmlStyleSections(compoundFnNode, THEME_IFACE);
+    const compoundCaps = htmlSelectionManipulator.describeSelection({
+      ...baseCtx,
+      inspectorSections: compoundFnSections,
+    });
+    assert.equal(compoundCaps.rotationDeg, -18);
   });
 });

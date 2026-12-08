@@ -70,13 +70,55 @@ function resolveWritePropName(raw: Record<string, PcEvaluatedValue>, kebabProp: 
 
 // ── Value Parsers & Formatters ───────────────────────────────────────────────
 
+const CSS_DEG_FN_NAMES = new Set([
+  'rotate',
+  'rotatex',
+  'rotatey',
+  'rotatez',
+  'skew',
+  'skewx',
+  'skewy',
+]);
+const CSS_PX_FN_NAMES = new Set(['blur', 'translate', 'translatex', 'translatey']);
+
+function formatEvaluatedStyleValue(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => formatEvaluatedStyleValue(item)).filter(Boolean).join(' ');
+  }
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.kind === 'string' && rec.kind.length > 0) {
+      const fn = rec.kind;
+      const fnLower = fn.toLowerCase();
+      const args: string[] = [];
+      for (const [k, v] of Object.entries(rec)) {
+        if (k === 'kind') continue;
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          if (CSS_DEG_FN_NAMES.has(fnLower)) {
+            args.push(`${v}deg`);
+          } else if (CSS_PX_FN_NAMES.has(fnLower)) {
+            args.push(`${v}px`);
+          } else {
+            args.push(String(v));
+          }
+        } else {
+          const s = formatEvaluatedStyleValue(v);
+          if (s) args.push(s);
+        }
+      }
+      return `${fn}(${args.join(', ')})`;
+    }
+  }
+  return '';
+}
+
 function rawStyleString(ev: PcEvaluatedValue | undefined): string {
   if (!ev) return '';
   if (ev.tokenRef) return ev.tokenRef;
-  if (ev.value === null || ev.value === undefined) return '';
-  if (typeof ev.value === 'string') return ev.value.trim();
-  if (typeof ev.value === 'number' || typeof ev.value === 'boolean') return String(ev.value);
-  return '';
+  return formatEvaluatedStyleValue(ev.value);
 }
 
 function parseMeasurement(

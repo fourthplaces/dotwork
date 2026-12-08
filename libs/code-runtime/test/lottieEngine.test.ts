@@ -695,6 +695,48 @@ test('defineWebEngine getPlaytestState & onFireCue emit playtestSynced and cueFi
   host.dispose();
 });
 
+test('defineWebEngine scrubbable seek re-emits playtestSynced timeline snapshot cleanly', () => {
+  const facts: RendererFact[] = [];
+  const scrubPlugin = defineWebEngine<{ t: number }>({
+    targetId: 'custom/demo-scrub',
+    clockModel: 'scrubbable',
+    animate: true,
+    init: () => ({ t: 0 }),
+    onSeek: (secs, _scene, state) => {
+      state.t = secs;
+    },
+    render: () => {},
+    getPlaytestState: (_scene, state) => ({
+      scenes: [],
+      activeSceneIndex: 0,
+      cues: [],
+      drivers: [],
+      calm: false,
+      supportsCutout: false,
+      supportsExportBundle: false,
+      candidates: [],
+      previewCandidateId: null,
+      timeline: {
+        durationSeconds: 2.0,
+        currentTimeSeconds: state.t,
+        fps: 60,
+        markers: [{ id: 'launch', label: 'launch', timeSeconds: 0.67 }],
+      },
+    }),
+  });
+  const host = scrubPlugin.createHost({} as never);
+  host.subscribe((f) => facts.push(f));
+  host.send({ kind: 'applyPayload', payload: { root: { id: 'r', sourceId: 'r', tag: 'Root', args: {}, children: [] } } });
+  facts.length = 0;
+  host.send({ kind: 'seek', timeSeconds: 1.25 });
+  const synced = [...facts].reverse().find((f) => f.kind === 'playtestSynced');
+  assert.ok(synced && synced.kind === 'playtestSynced');
+  assert.equal(synced.playtest.timeline?.currentTimeSeconds, 1.25);
+  assert.equal(synced.playtest.timeline?.durationSeconds, 2.0);
+  assert.equal(synced.playtest.timeline?.markers?.[0]?.id, 'launch');
+  host.dispose();
+});
+
 test('packDotLottie round-trips cleanly through unpackDotLottie and defineWebEngine exportArtifact', async () => {
   const rocketRaw = fs.readFileSync(path.join(LOTTIE_DIR, 'animations', 'rocket-launch.json'), 'utf8');
   const rocketDoc = parseLottieJson(rocketRaw)!;

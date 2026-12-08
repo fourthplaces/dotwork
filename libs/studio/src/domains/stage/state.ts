@@ -85,6 +85,8 @@ export type StageState = {
   progressDetail: string;
   progressValue: number | null;
   playing: boolean;
+  timelinePlaying: boolean;
+  timelineTimeSeconds: number | null;
   fps: number;
   dotCount: number;
   sceneIndex: number;
@@ -148,6 +150,8 @@ export const initialStageState: StageState = {
   progressDetail: '',
   progressValue: null,
   playing: true,
+  timelinePlaying: false,
+  timelineTimeSeconds: null,
   fps: 0,
   dotCount: 0,
   sceneIndex: 0,

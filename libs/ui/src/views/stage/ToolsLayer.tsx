@@ -50,6 +50,8 @@ export type ToolsLayerProps = {
   placingComment: boolean;
   selected: { id: string; label: string; box: Box; rotationDeg?: number } | null;
   highlighted: { id: string; label: string; box: Box } | null;
+  /** Optional sibling boxes in world coordinates for magnetic edge & center smart-guide snapping. */
+  snapTargets?: readonly Box[];
   /** Engine-owned target-agnostic interaction host (`hitTest`, `measure`, `observeSelection`, `resolveDropTargets`). */
   interaction?: StageInteractionHost | null;
   /** Currently selected scoped NodeRef for drill-in, Option-hover measurements, and 60fps `observeSelection`. */
@@ -1086,6 +1088,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
               ? { x: 0, y: 0, width: props.stageSize.width, height: props.stageSize.height }
               : null
           }
+          snapTargets={props.snapTargets}
           onSnapGuidesChange={setSnapGuides}
           transform={props.transform}
           variant="selected"

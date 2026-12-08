@@ -209,7 +209,59 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     host.send({ kind: 'setHighlight', entityIds: ids });
   }
 
+  let timelineRafId = 0;
+  let timelineLastTs = 0;
+
+  function stopTimelineRaf() {
+    if (timelineRafId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(timelineRafId);
+    }
+    timelineRafId = 0;
+    timelineLastTs = 0;
+  }
+
+  function syncTimelineLoop(state: DotworkState) {
+    const tl = state.stage.playtest?.timeline;
+    const shouldRun = Boolean(
+      activeHost &&
+        state.stage.timelinePlaying &&
+        !state.workspace.previewMode &&
+        tl &&
+        tl.durationSeconds > 0,
+    );
+    if (!shouldRun) {
+      stopTimelineRaf();
+      return;
+    }
+    if (timelineRafId || typeof requestAnimationFrame !== 'function') return;
+    timelineLastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const tick = (now: number) => {
+      timelineRafId = 0;
+      const cur = getState();
+      const curTl = cur.stage.playtest?.timeline;
+      if (
+        !activeHost ||
+        !cur.stage.timelinePlaying ||
+        cur.workspace.previewMode ||
+        !curTl ||
+        curTl.durationSeconds <= 0
+      ) {
+        timelineLastTs = 0;
+        return;
+      }
+      const dt = Math.min(0.1, Math.max(0, (now - timelineLastTs) / 1000));
+      timelineLastTs = now;
+      const prevTime = cur.stage.timelineTimeSeconds ?? curTl.currentTimeSeconds ?? 0;
+      const next = (prevTime + dt) % curTl.durationSeconds;
+      activeHost.send({ kind: 'seek', timeSeconds: next });
+      dispatch({ type: 'stage/timelineTicked', timeSeconds: next });
+      timelineRafId = requestAnimationFrame(tick);
+    };
+    timelineRafId = requestAnimationFrame(tick);
+  }
+
   function detachHost() {
+    stopTimelineRaf();
     unsubscribeHost?.();
     unsubscribeHost = null;
     activeHost = null;
@@ -469,6 +521,15 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       }
 
       if (
+        state.stage.timelinePlaying !== before.stage.timelinePlaying ||
+        state.workspace.previewMode !== before.workspace.previewMode ||
+        state.stage.playtest?.timeline?.durationSeconds !==
+          before.stage.playtest?.timeline?.durationSeconds
+      ) {
+        syncTimelineLoop(state);
+      }
+
+      if (
         event.type === 'catalog/bookLoaded' ||
         state.stage.overridesByProject !== before.stage.overridesByProject ||
         state.stage.runtimePaintings !== before.stage.runtimePaintings ||
@@ -503,6 +564,13 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         case 'ui/cueFired':
           host.send({ kind: 'fireCue', cueId: event.cueId });
+          return;
+        case 'ui/timelineSeeked':
+          stopTimelineRaf();
+          if (event.cueId) {
+            host.send({ kind: 'fireCue', cueId: event.cueId });
+          }
+          host.send({ kind: 'seek', timeSeconds: event.timeSeconds });
           return;
         case 'ui/driverChanged':
           host.send({ kind: 'setDriver', driver: event.driver, value: event.value });

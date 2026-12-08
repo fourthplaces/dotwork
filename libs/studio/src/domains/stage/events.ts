@@ -14,6 +14,9 @@ import type {
 
 export type StageEvent =
   | { type: 'ui/playToggled' }
+  | { type: 'ui/timelinePlayToggled' }
+  | { type: 'ui/timelineSeeked'; timeSeconds: number; cueId?: string }
+  | { type: 'stage/timelineTicked'; timeSeconds: number }
   | { type: 'ui/entityVisibilityToggled'; entityId: string }
   | { type: 'ui/entityDeleted'; entityId: string }
   | {

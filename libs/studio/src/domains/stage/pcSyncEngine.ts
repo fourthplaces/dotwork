@@ -121,7 +121,8 @@ export const stageSessionSyncEngine: EngineCreator<
       ]),
     );
     const treeRev = state.session.pcTree?.revision ?? 0;
-    const evalKey = `${entry}::${canonicalVirtId}::${activeVariants.join(',')}::rev=${treeRev}`;
+    const histKey = `${state.stage.sessionHistoryCursor}/${state.stage.sessionHistory.length}`;
+    const evalKey = `${entry}::${canonicalVirtId}::${activeVariants.join(',')}::rev=${treeRev}::hist=${histKey}`;
     if (evalKey === lastEvalKey) return;
     lastEvalKey = evalKey;
 

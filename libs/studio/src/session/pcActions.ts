@@ -67,14 +67,38 @@ export function createPcActions(deps: PcActionsDeps) {
           }
         }
         deps.recordRecentEdit({ kind: 'dial', target: label ?? ops[ops.length - 1]!.op });
-        void sessionClient
-          .getPcInterface(parentPcPath)
-          .then((iface) => {
-            if (iface) {
-              deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
-            }
-          })
-          .catch(() => {});
+        const postSt = deps.getState();
+        const rawSelId = postSt.selection.focusedEntityId ?? postSt.selection.entityId ?? null;
+        const resolvedSel =
+          rawSelId && postSt.session.pcTree
+            ? resolvePcNodeByRuntimeId(postSt.session.pcTree, rawSelId, postSt.stage.sceneIndex)
+            : null;
+        const inspectVirtId = resolvedSel?.virtId ?? rawSelId;
+        const activeVariants = Array.from(
+          new Set([
+            ...postSt.stage.activeDocVariants,
+            ...(postSt.stage.playtest?.variants ?? []).filter((v) => v.active).map((v) => v.id),
+          ]),
+        );
+        void Promise.all([
+          sessionClient.getPcInterface(parentPcPath).catch(() => null),
+          inspectVirtId
+            ? sessionClient
+                .inspectPcNode({
+                  entry: parentPcPath,
+                  virtId: inspectVirtId,
+                  activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]).then(([iface, inspected]) => {
+          if (iface) {
+            deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
+          }
+          if (inspected) {
+            deps.dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: inspected });
+          }
+        });
       })
       .catch(() => {});
   };

@@ -529,7 +529,10 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
 
   onSeek(timeSeconds, scene, state) {
     syncStateFromScene(scene, state);
-    state.scrubTimeSeconds = Math.max(0, timeSeconds);
+    const clamped = Math.max(0, timeSeconds);
+    state.scrubTimeSeconds = clamped;
+    const dur = Math.max(0.001, state.compiled.durationSeconds);
+    state.runtimeProgressOverride = clamp((clamped % dur) / dur, 0, 1);
   },
 
   onModeChange(_mode, scene, state) {
@@ -1391,7 +1394,27 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     _scene: WebEngineScene,
     state: LottieEngineState,
   ): PlaytestStateSnapshot | null {
+    const doc = state.compiled.json;
+    const fps = Math.max(1, doc.fr || 60);
+    const durationSeconds = Math.max(0.01, state.compiled.durationSeconds || (doc.op - doc.ip) / fps);
+    const currentTimeSeconds =
+      state.scrubTimeSeconds !== null
+        ? clamp(state.scrubTimeSeconds, 0, durationSeconds)
+        : clamp((state.lastFrame - doc.ip) / fps, 0, durationSeconds);
     const markers = state.compiled.markers ?? [];
+    const activeMarker = state.runtimeMarkerOverride ?? state.compiled.playback.marker ?? '';
+    const timeline = {
+      durationSeconds,
+      currentTimeSeconds,
+      fps,
+      markers: markers.map((m) => ({
+        id: m.cm,
+        label: m.cm,
+        timeSeconds: clamp((m.tm - doc.ip) / fps, 0, durationSeconds),
+        durationSeconds: Math.max(0, m.dr / fps),
+        active: activeMarker === m.cm,
+      })),
+    };
     if (markers.length === 0) {
       return {
         scenes: [],
@@ -1404,9 +1427,9 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
         variants: [],
         candidates: [],
         previewCandidateId: null,
+        timeline,
       };
     }
-    const activeMarker = state.runtimeMarkerOverride ?? state.compiled.playback.marker ?? '';
     return {
       scenes: [],
       activeSceneIndex: 0,
@@ -1425,6 +1448,7 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       variants: [],
       candidates: [],
       previewCandidateId: null,
+      timeline,
     };
   },
 

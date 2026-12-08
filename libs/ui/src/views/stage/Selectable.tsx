@@ -25,6 +25,8 @@ export type SelectableProps = {
   rotationDeg?: number;
   /** Optional stage/artboard bounds in world coordinates for magnetic center snapping during Move. */
   snapBounds?: Box | null;
+  /** Optional sibling element boxes in world coordinates for Figma-style edge & center smart guides. */
+  snapTargets?: readonly Box[];
   /** Callback invoked with active snap guide world coordinates while dragging. */
   onSnapGuidesChange?: (guides: SelectableSnapGuides | null) => void;
   onDragMove?: (
@@ -67,6 +69,7 @@ export function Selectable({
   interactive = false,
   rotationDeg = 0,
   snapBounds = null,
+  snapTargets,
   onSnapGuidesChange,
   onDragMove,
   onResize,
@@ -238,14 +241,44 @@ export function Selectable({
     const startY = e.clientY;
     const startBox = { ...box };
     const z = Math.max(0.1, transform.z || 1);
-    const snapCx = snapBounds ? snapBounds.x + snapBounds.width / 2 : null;
-    const snapCy = snapBounds ? snapBounds.y + snapBounds.height / 2 : null;
     const snapThreshWorld = 6 / z;
+    const xTargets: number[] = [];
+    const yTargets: number[] = [];
+    if (snapBounds) {
+      xTargets.push(snapBounds.x + snapBounds.width / 2);
+      yTargets.push(snapBounds.y + snapBounds.height / 2);
+    }
+    if (snapTargets) {
+      for (const sib of snapTargets) {
+        if (sib.width <= 0 || sib.height <= 0) continue;
+        xTargets.push(sib.x, sib.x + sib.width / 2, sib.x + sib.width);
+        yTargets.push(sib.y, sib.y + sib.height / 2, sib.y + sib.height);
+      }
+    }
     seqRef.current += 1;
     const key = `layer-move:${seqRef.current}`;
     let moved = false;
     let lastDx = 0;
     let lastDy = 0;
+
+    const findBestAxisSnap = (
+      anchors: readonly [number, number, number],
+      targets: readonly number[],
+    ): { deltaWorld: number; guide: number } | null => {
+      let bestAbs = snapThreshWorld + 1e-6;
+      let best: { deltaWorld: number; guide: number } | null = null;
+      for (const a of anchors) {
+        for (const t of targets) {
+          const diff = t - a;
+          const abs = Math.abs(diff);
+          if (abs < bestAbs) {
+            bestAbs = abs;
+            best = { deltaWorld: diff, guide: t };
+          }
+        }
+      }
+      return best;
+    };
 
     const resolveDeltas = (ev: PointerEvent) => {
       let dx = ev.clientX - startX;
@@ -256,16 +289,24 @@ export function Selectable({
       }
       let guideX: number | null = null;
       let guideY: number | null = null;
-      if (!ev.altKey && snapCx !== null && snapCy !== null) {
-        const nextCx = startBox.x + dx / z + startBox.width / 2;
-        const nextCy = startBox.y + dy / z + startBox.height / 2;
-        if (Math.abs(nextCx - snapCx) <= snapThreshWorld) {
-          dx = (snapCx - startBox.width / 2 - startBox.x) * z;
-          guideX = snapCx;
+      if (!ev.altKey && (xTargets.length > 0 || yTargets.length > 0)) {
+        const nextLeft = startBox.x + dx / z;
+        const nextTop = startBox.y + dy / z;
+        const snapX = findBestAxisSnap(
+          [nextLeft, nextLeft + startBox.width / 2, nextLeft + startBox.width],
+          xTargets,
+        );
+        if (snapX) {
+          dx += snapX.deltaWorld * z;
+          guideX = snapX.guide;
         }
-        if (Math.abs(nextCy - snapCy) <= snapThreshWorld) {
-          dy = (snapCy - startBox.height / 2 - startBox.y) * z;
-          guideY = snapCy;
+        const snapY = findBestAxisSnap(
+          [nextTop, nextTop + startBox.height / 2, nextTop + startBox.height],
+          yTargets,
+        );
+        if (snapY) {
+          dy += snapY.deltaWorld * z;
+          guideY = snapY.guide;
         }
       }
       return { dx, dy, guideX, guideY };

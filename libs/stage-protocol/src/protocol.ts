@@ -448,6 +448,27 @@ export type AuthoringSnapshot = {
   canRedo: boolean;
 };
 
+export type PlaytestTimelineMarker = {
+  id: string;
+  label: string;
+  /** Marker start timestamp in seconds. */
+  timeSeconds: number;
+  /** Optional segment duration in seconds. */
+  durationSeconds?: number;
+  active?: boolean;
+};
+
+export type PlaytestTimelineSnapshot = {
+  /** Total duration of the scrubbable timeline in seconds. */
+  durationSeconds: number;
+  /** Current playback / scrub position in seconds. */
+  currentTimeSeconds: number;
+  /** Optional composition frame rate for optional frame readout. */
+  fps?: number;
+  /** Optional named timeline markers rendered as clickable ticks on the scrub bar. */
+  markers?: PlaytestTimelineMarker[];
+};
+
 export type PlaytestStateSnapshot = {
   scenes: PlaytestSceneItem[];
   activeSceneIndex: number;
@@ -465,6 +486,8 @@ export type PlaytestStateSnapshot = {
   variantCombos?: VariantComboItem[];
   candidates: PlaytestCandidateItem[];
   previewCandidateId: string | null;
+  /** Optional scrubbable timeline metadata for engines declaring `clockModel: 'scrubbable'`. */
+  timeline?: PlaytestTimelineSnapshot | null;
 };
 
 export type BundleDestination = 'download' | 'embed';

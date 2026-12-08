@@ -846,7 +846,7 @@ export class HtmlPatchSurface {
         typeof el.getBoundingClientRect === 'function'
           ? el.getBoundingClientRect()
           : { left: 0, top: 0, width: 0, height: 0 };
-      const bounds: Box = {
+      let bounds: Box = {
         x: (r.left - rootRect.left) / scaleX,
         y: (r.top - rootRect.top) / scaleY,
         width: r.width / scaleX,
@@ -868,6 +868,34 @@ export class HtmlPatchSurface {
           bottom: parseFloat(cs.marginBottom) || 0,
           left: parseFloat(cs.marginLeft) || 0,
         };
+        // When an element carries a CSS 2D rotation (e.g. `transform: rotate(28deg)`),
+        // `getBoundingClientRect()` returns the expanded AABB; recover the true unrotated
+        // OBB dimensions centered on the visual center so Figma-grade OBB selection handles
+        // hug the rotated element pixel-for-pixel.
+        const rawT = cs.transform;
+        if (rawT && rawT.startsWith('matrix(') && el.offsetWidth > 0 && el.offsetHeight > 0) {
+          const parts = rawT.slice(7, -1).split(',').map((n) => Number.parseFloat(n.trim()));
+          if (parts.length === 6 && parts.every((n) => Number.isFinite(n))) {
+            const [a, b, c, d] = parts as [number, number, number, number, number, number];
+            if (Math.abs(b) > 1e-4 || Math.abs(c) > 1e-4) {
+              const sx = Math.hypot(a, b);
+              const sy = Math.hypot(c, d);
+              // Only un-rotate pure rotation+scale transforms (skip skewed matrices).
+              if (sx > 1e-4 && sy > 1e-4 && Math.abs(a * c + b * d) < 1e-2 * sx * sy) {
+                const unrotW = el.offsetWidth * sx;
+                const unrotH = el.offsetHeight * sy;
+                const cx = bounds.x + bounds.width / 2;
+                const cy = bounds.y + bounds.height / 2;
+                bounds = {
+                  x: cx - unrotW / 2,
+                  y: cy - unrotH / 2,
+                  width: unrotW,
+                  height: unrotH,
+                };
+              }
+            }
+          }
+        }
       }
       const rectEntry: NodeRect = { nodeId, sourceId, bounds, padding, margin, zOrder };
       nodeRects[nodeId] = rectEntry;
