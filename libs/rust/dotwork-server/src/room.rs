@@ -577,6 +577,9 @@ pub struct RoomState {
     pub threads: BTreeMap<String, RoomThread>,
     pub messages: Vec<RoomMessage>,
     seen_message_ids: HashSet<String>,
+    /// Epoch timestamp of the latest non-text human interaction (e.g. canvas doodle stroke,
+    /// prompt answer, or gallery selection) so visual-only workflows reset the loop breaker.
+    last_human_input_ms: u64,
 }
 
 impl Default for RoomState {
@@ -591,9 +594,16 @@ impl RoomState {
             threads: BTreeMap::new(),
             messages: Vec::new(),
             seen_message_ids: HashSet::new(),
+            last_human_input_ms: 0,
         };
         s.ensure_main_thread(now_epoch_ms());
         s
+    }
+
+    /// Record a direct human interaction on the canvas or room (doodle stroke, prompt answer, etc.)
+    /// so delegated agents reacting to visual input do not trip the consecutive-reply loop breaker.
+    pub fn note_human_input(&mut self, now_ms: u64) {
+        self.last_human_input_ms = self.last_human_input_ms.max(now_ms);
     }
 
     pub fn ensure_main_thread(&mut self, now_ms: u64) {
@@ -750,6 +760,9 @@ impl RoomState {
             .rev()
             .filter(|m| m.thread_id == thread_id && m.kind == RoomEntryKind::Message)
         {
+            if self.last_human_input_ms > 0 && m.at_ms < self.last_human_input_ms {
+                break;
+            }
             if m.delegated_origin {
                 consecutive += 1;
                 if consecutive >= max_consecutive {

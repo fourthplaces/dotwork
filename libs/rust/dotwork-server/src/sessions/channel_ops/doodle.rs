@@ -34,7 +34,7 @@ impl SessionStore {
         document: Option<String>,
     ) -> Result<DoodleStroke, String> {
         let now_ms = now_epoch_ms();
-        let (sess_color, author_id, author_name) = {
+        let (sess_color, author_id, author_name, is_delegated) = {
             let guard = self.sessions.read().expect("session lock");
             let s = guard
                 .get(workspace_id)
@@ -51,6 +51,7 @@ impl SessionStore {
                 sess.color.clone(),
                 sess.principal.id.clone(),
                 sess.name.clone(),
+                sess.principal.is_delegated(),
             )
         };
         let (rev, stored) = {
@@ -58,6 +59,9 @@ impl SessionStore {
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            if !is_delegated {
+                s.room.note_human_input(now_ms);
+            }
             let id = stroke_id
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("doodle-{now_ms}-{}", s.doodle.len() + 1));

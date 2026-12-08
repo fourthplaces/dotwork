@@ -211,6 +211,9 @@ impl SessionStore {
                 note,
                 now_ms,
             )?;
+            if !sess.principal.is_delegated() {
+                s.room.note_human_input(now_ms);
+            }
             let reply_msg = if append_reply {
                 let (m, _) = s.room.append_message(
                     RoomMessage {
