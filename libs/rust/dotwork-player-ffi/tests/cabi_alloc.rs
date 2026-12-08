@@ -88,3 +88,67 @@ fn cabi_lifecycle_and_zero_alloc_hot_path() {
         dotwork_player_destroy(handle);
     }
 }
+
+#[test]
+fn cabi_negative_and_control_boundary_safety() {
+    let json_bytes = recipe::harbor_bundle().to_string().into_bytes();
+
+    unsafe {
+        // Null handle & null string frees must never crash
+        dotwork_player_destroy(ptr::null_mut());
+        dotwork_player_string_free(ptr::null_mut());
+        assert_eq!(dotwork_player_set_driver(ptr::null_mut(), ptr::null(), 0.5), -1);
+        assert_eq!(dotwork_player_fire_cue(ptr::null_mut(), ptr::null()), -1);
+        assert_eq!(
+            dotwork_player_eval_frame_into(ptr::null_mut(), ptr::null_mut(), 0, ptr::null_mut(), 0, ptr::null_mut()),
+            -1
+        );
+
+        let handle = dotwork_player_create_from_json(json_bytes.as_ptr(), json_bytes.len(), ptr::null());
+        assert!(!handle.is_null());
+
+        // Invalid UTF-8 & malformed JSON return non-zero error codes without panicking
+        let bad_utf8: [u8; 3] = [0xff, 0xfe, 0x00];
+        assert_ne!(
+            dotwork_player_set_param_json(
+                handle,
+                bad_utf8.as_ptr() as *const std::ffi::c_char,
+                bad_utf8.as_ptr() as *const std::ffi::c_char,
+            ),
+            0
+        );
+        let key = CString::new("density").unwrap();
+        let bad_json = CString::new("{oops").unwrap();
+        assert_ne!(dotwork_player_set_param_json(handle, key.as_ptr(), bad_json.as_ptr()), 0);
+
+        // Open frame plan, then verify undersized arena & null arena return errors cleanly
+        dotwork_player_set_surface(handle, 320.0, 240.0, 1.0, 0.2);
+        let mut arena_len: usize = 0;
+        let mut pass_count: usize = 0;
+        assert_eq!(
+            dotwork_player_open_frame_plan(handle, -1.0, 256, &mut arena_len, &mut pass_count),
+            0
+        );
+        let mut tiny = [0u8; 4];
+        assert_ne!(
+            dotwork_player_eval_frame_into(handle, tiny.as_mut_ptr(), tiny.len(), ptr::null_mut(), 0, ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            dotwork_player_eval_frame_into(handle, ptr::null_mut(), arena_len, ptr::null_mut(), 0, ptr::null_mut()),
+            -1
+        );
+
+        // Valid eval_frame_into clears prior error and succeeds
+        let mut arena = vec![0u8; arena_len];
+        let mut hz: u32 = 999;
+        assert_eq!(
+            dotwork_player_eval_frame_into(handle, arena.as_mut_ptr(), arena.len(), ptr::null_mut(), 0, &mut hz),
+            0
+        );
+        let last_err = CStr::from_ptr(dotwork_player_last_error()).to_str().unwrap();
+        assert!(last_err.is_empty(), "expected clear_last_error on success, got: {last_err}");
+
+        dotwork_player_destroy(handle);
+    }
+}

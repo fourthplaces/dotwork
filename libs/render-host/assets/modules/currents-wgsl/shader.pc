@@ -1,0 +1,21 @@
+target dotwork/skin
+
+import "./theme.pc" as theme
+
+public component Shader {
+namespace ink {
+prop lines = var(theme.ink) { bind: "ink", label: "Lines", role: ink }
+prop deep  = var(theme.deep) { label: "Deep" }
+prop far   = var(theme.far) { label: "Far" }
+prop gap   = var(theme.gap) { label: "Gap", role: paper }
+}
+namespace stream {
+prop hot1 = var(theme.hot1) { label: "Accent 1", role: accent }
+prop hot2 = var(theme.hot2) { label: "Accent 2" }
+prop hot3 = var(theme.hot3) { label: "Accent 3" }
+}
+variant calm trigger { tap }
+render Skin(temporal: continuous, mixSpace: oklab) {
+Pass main(kind: wgsl, entry: "shaders/main.wgsl")
+}
+}

@@ -230,6 +230,9 @@ pub fn literal_union_strings(ty: &TypeExpr) -> Option<Vec<String>> {
 /// Parse `#rgb`, `#rrggbb`, or `#rrggbbaa` into normalized `[0.0, 1.0]` RGBA channels.
 pub fn parse_hex_rgba(hex: &str) -> (f64, f64, f64, f64) {
     let h = hex.trim().trim_start_matches('#');
+    if !h.is_ascii() {
+        return (0.0, 0.0, 0.0, 1.0);
+    }
     let parse_byte = |s: &str| f64::from(u8::from_str_radix(s, 16).unwrap_or(0)) / 255.0;
     match h.len() {
         3 => {

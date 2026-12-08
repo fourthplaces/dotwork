@@ -805,7 +805,14 @@ fn read_next_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
                 .split_once(':')
                 .map(|(_, v)| v.trim())
                 .unwrap_or("0");
+            const MAX_MCP_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
             let content_len = len_str.parse::<usize>().unwrap_or(0);
+            if content_len > MAX_MCP_MESSAGE_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("MCP Content-Length {content_len} exceeds maximum allowed size ({MAX_MCP_MESSAGE_BYTES})"),
+                ));
+            }
             // Consume remaining headers until blank line.
             loop {
                 line.clear();

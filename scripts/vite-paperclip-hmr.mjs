@@ -115,7 +115,7 @@ export function isPcOutputStale(pcPath, seen = new Set()) {
   const cssPath = `${pcPath}.css`;
   if (!existsSync(tsxPath) || !existsSync(cssPath)) return true;
 
-  const outMtime = Math.min(statSync(tsxPath).mtimeMs, statSync(cssPath).mtimeMs);
+  const outMtime = Math.max(statSync(tsxPath).mtimeMs, statSync(cssPath).mtimeMs);
   const newestSourceMtime = newestPcDepMtime(pcPath, seen);
   return newestSourceMtime > outMtime;
 }

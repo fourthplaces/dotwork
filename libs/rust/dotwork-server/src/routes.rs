@@ -116,7 +116,15 @@ fn refuse(config: &ServerConfig, method: &Method, uri: &Uri, headers: &HeaderMap
             ));
         }
     }
-    if header_text(headers, header::HeaderName::from_static("sec-fetch-site")) == Some("cross-site") {
+    let is_surface_iframe_nav = *method == Method::GET
+        && host.is_some_and(crate::session_routes::is_surface_subdomain_host)
+        && crate::session_routes::is_read_only_surface_route(method, uri.path())
+        && header_text(headers, header::HeaderName::from_static("sec-fetch-dest")) == Some("iframe")
+        && header_text(headers, header::HeaderName::from_static("sec-fetch-mode")) == Some("navigate")
+        && header_text(headers, header::REFERER).is_none_or(|r| config.admits_origin(r));
+    if header_text(headers, header::HeaderName::from_static("sec-fetch-site")) == Some("cross-site")
+        && !is_surface_iframe_nav
+    {
         return Some(json_error(
             StatusCode::FORBIDDEN,
             "denied",
@@ -208,4 +216,80 @@ async fn health(State(app): State<App>) -> Json<Value> {
             "watchTicks": app.ticks.load(Ordering::Relaxed),
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        h
+    }
+
+    #[test]
+    fn surface_cross_site_iframe_navigation_admits_loopback_and_blocks_fetch_or_evil_referer() {
+        let config = ServerConfig::default();
+        let uri: Uri = "/api/dotwork/sessions/sess-1/surface/arcade-spa/app.pc"
+            .parse()
+            .unwrap();
+
+        // Real browser 127.0.0.1 / tauri://localhost -> dw-surface-*.localhost iframe navigation
+        let iframe_headers = mk_headers(&[
+            ("host", "dw-surface-gauntlet.localhost:8659"),
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-dest", "iframe"),
+            ("sec-fetch-mode", "navigate"),
+            ("referer", "http://127.0.0.1:5199/"),
+        ]);
+        assert!(
+            refuse(&config, &Method::GET, &uri, &iframe_headers).is_none(),
+            "read-only cross-site iframe navigation from loopback to dw-surface-*.localhost should pass"
+        );
+
+        // No Referer (e.g. Referrer-Policy: no-referrer) still passes because CSP frame-ancestors guards embedding
+        let no_ref_headers = mk_headers(&[
+            ("host", "dw-surface-gauntlet.localhost:8659"),
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-dest", "iframe"),
+            ("sec-fetch-mode", "navigate"),
+        ]);
+        assert!(refuse(&config, &Method::GET, &uri, &no_ref_headers).is_none());
+
+        // External evil.example Referer is refused immediately
+        let evil_ref_headers = mk_headers(&[
+            ("host", "dw-surface-gauntlet.localhost:8659"),
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-dest", "iframe"),
+            ("sec-fetch-mode", "navigate"),
+            ("referer", "https://evil.example/"),
+        ]);
+        assert!(refuse(&config, &Method::GET, &uri, &evil_ref_headers).is_some());
+
+        // Cross-site fetch() (not iframe navigate) is refused
+        let fetch_headers = mk_headers(&[
+            ("host", "dw-surface-gauntlet.localhost:8659"),
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-dest", "empty"),
+            ("sec-fetch-mode", "cors"),
+        ]);
+        assert!(refuse(&config, &Method::GET, &uri, &fetch_headers).is_some());
+
+        // Cross-site POST /tx is refused
+        let tx_uri: Uri = "/api/dotwork/sessions/sess-1/tx".parse().unwrap();
+        let tx_headers = mk_headers(&[
+            ("host", "dw-surface-gauntlet.localhost:8659"),
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-dest", "iframe"),
+            ("sec-fetch-mode", "navigate"),
+            ("content-type", "application/json"),
+        ]);
+        assert!(refuse(&config, &Method::POST, &tx_uri, &tx_headers).is_some());
+    }
 }

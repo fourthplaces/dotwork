@@ -170,7 +170,10 @@ struct Parser<'a> {
     file_id: String,
     id_scope: Vec<String>,
     scope_counters: std::collections::HashMap<(String, String), usize>,
+    depth: usize,
 }
+
+const MAX_PARSE_DEPTH: usize = 128;
 
 impl<'a> Parser<'a> {
     fn new(src: &'a str, file_id: &str) -> Self {
@@ -183,7 +186,21 @@ impl<'a> Parser<'a> {
             file_id: file_id.to_string(),
             id_scope: Vec::new(),
             scope_counters: std::collections::HashMap::new(),
+            depth: 0,
         }
+    }
+
+    fn with_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(self.err("maximum nesting depth exceeded"));
+        }
+        self.depth += 1;
+        let res = f(self);
+        self.depth -= 1;
+        res
     }
 
     fn alloc_id(&mut self, kind: &str) -> String {
@@ -561,6 +578,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_namespace(
+        &mut self,
+        is_public: bool,
+        start: Span,
+    ) -> Result<NamespaceDecl, ParseError> {
+        self.with_depth(|this| this.parse_namespace_inner(is_public, start))
+    }
+
+    fn parse_namespace_inner(
         &mut self,
         is_public: bool,
         start: Span,
@@ -1778,6 +1803,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_element(&mut self, doc: Option<DocComment>) -> Result<ElementNode, ParseError> {
+        self.with_depth(|this| this.parse_element_inner(doc))
+    }
+
+    fn parse_element_inner(&mut self, doc: Option<DocComment>) -> Result<ElementNode, ParseError> {
         self.skip_ws_and_comments();
         let start = self.span_here();
         let (namespace, tag) = if self.peek() == Some('`') {
@@ -2370,51 +2399,55 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_list(&mut self) -> Result<Expr, ParseError> {
-        self.expect_char('[')?;
-        let mut items = Vec::new();
-        loop {
-            self.skip_ws_and_comments();
-            if self.peek() == Some(']') {
-                self.advance();
-                break;
+        self.with_depth(|this| {
+            this.expect_char('[')?;
+            let mut items = Vec::new();
+            loop {
+                this.skip_ws_and_comments();
+                if this.peek() == Some(']') {
+                    this.advance();
+                    break;
+                }
+                items.push(this.parse_single_expr()?);
+                this.skip_ws_and_comments();
+                if this.peek() == Some(',') {
+                    this.advance();
+                    continue;
+                }
+                if this.peek() == Some(']') {
+                    this.advance();
+                    break;
+                }
+                return Err(this.err("expected `,` or `]` in list"));
             }
-            items.push(self.parse_single_expr()?);
-            self.skip_ws_and_comments();
-            if self.peek() == Some(',') {
-                self.advance();
-                continue;
-            }
-            if self.peek() == Some(']') {
-                self.advance();
-                break;
-            }
-            return Err(self.err("expected `,` or `]` in list"));
-        }
-        Ok(Expr::List(items))
+            Ok(Expr::List(items))
+        })
     }
 
     fn parse_map(&mut self) -> Result<Expr, ParseError> {
-        self.expect_char('{')?;
-        let mut entries = Vec::new();
-        loop {
-            self.skip_ws_and_comments();
-            if self.peek() == Some('}') {
-                self.advance();
-                break;
+        self.with_depth(|this| {
+            this.expect_char('{')?;
+            let mut entries = Vec::new();
+            loop {
+                this.skip_ws_and_comments();
+                if this.peek() == Some('}') {
+                    this.advance();
+                    break;
+                }
+                let key = match this.peek() {
+                    Some('"' | '\'') => this.parse_string()?,
+                    _ => this.parse_decl_key()?,
+                };
+                this.expect_char(':')?;
+                let val = this.parse_single_expr()?;
+                entries.push((key, val));
+                this.skip_ws_and_comments();
+                if matches!(this.peek(), Some(',' | ';')) {
+                    this.advance();
+                }
             }
-            let key = match self.peek() {
-                Some('"' | '\'') => self.parse_string()?,
-                _ => self.parse_decl_key()?,
-            };
-            self.expect_char(':')?;
-            let val = self.parse_single_expr()?;
-            entries.push((key, val));
-            self.skip_ws_and_comments();
-            if matches!(self.peek(), Some(',' | ';')) {
-                self.advance();
-            }
-        }
-        Ok(Expr::Map(entries))
+            Ok(Expr::Map(entries))
+        })
     }
 
     fn parse_word_or_call_or_ref(&mut self) -> Result<Expr, ParseError> {
@@ -2447,7 +2480,7 @@ impl<'a> Parser<'a> {
                 }
                 return Ok(Expr::Raw(format!("calc({})", inner.trim())));
             }
-            let args = self.parse_call_args()?;
+            let args = self.with_depth(|this| this.parse_call_args())?;
             return Ok(Expr::FunctionCall { name: word, args });
         }
 

@@ -49,6 +49,10 @@ describe('resolveCssColor', () => {
   it('throws when var(--missing) has no fallback', () => {
     assert.throws(() => resolveCssColor('var(--missing-token)'), RangeError);
   });
+
+  it('rejects circular var() fallback chains without stack overflow', () => {
+    assert.throws(() => resolveCssColor('var(--loop, var(--loop))'), /Circular CSS custom property/);
+  });
 });
 
 describe('WebGL2 VERT <-> Currents GLSL ES 300 parity', () => {

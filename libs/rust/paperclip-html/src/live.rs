@@ -20,26 +20,45 @@ use crate::schema::html_target_schema;
 /// and drops `@import ...;` statements while preserving local relative assets, `var(...)`,
 /// `calc(...)`, gradients, and all normal CSS declarations.
 pub fn sanitize_live_css(css: &str) -> String {
-    // 1. Strip `@import ...;` lines
+    // 1. Strip all `@import ...;` directives (whether at line start or mid-line), UTF-8 safely.
     let mut no_imports = String::with_capacity(css.len());
-    for line in css.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("@import") {
-            continue;
+    let raw_bytes = css.as_bytes();
+    let mut k = 0;
+    while k < raw_bytes.len() {
+        if raw_bytes
+            .get(k..k + 7)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"@import"))
+        {
+            let prev_is_ident = k > 0 && (raw_bytes[k - 1].is_ascii_alphanumeric() || raw_bytes[k - 1] == b'-');
+            let next_is_ident = raw_bytes
+                .get(k + 7)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-');
+            if !prev_is_ident && !next_is_ident {
+                // Skip through the terminating `;` or newline.
+                k += 7;
+                while k < raw_bytes.len() && raw_bytes[k] != b';' && raw_bytes[k] != b'\n' {
+                    k += 1;
+                }
+                if k < raw_bytes.len() {
+                    k += 1;
+                }
+                continue;
+            }
         }
-        no_imports.push_str(line);
-        no_imports.push('\n');
-    }
-    if !css.ends_with('\n') && no_imports.ends_with('\n') {
-        no_imports.pop();
+        let ch = css[k..].chars().next().unwrap();
+        no_imports.push(ch);
+        k += ch.len_utf8();
     }
 
-    // 2. Neutralize external `url(...)` calls case-insensitively
+    // 2. Neutralize external `url(...)` calls case-insensitively (UTF-8 byte-boundary safe)
     let bytes = no_imports.as_bytes();
     let mut out = String::with_capacity(no_imports.len());
     let mut i = 0;
     while i < bytes.len() {
-        if i + 4 <= bytes.len() && no_imports[i..i + 4].eq_ignore_ascii_case("url(") {
+        if bytes
+            .get(i..i + 4)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
+        {
             if let Some(rel_end) = no_imports[i + 4..].find(')') {
                 let inner = no_imports[i + 4..i + 4 + rel_end]
                     .trim()
@@ -271,5 +290,15 @@ public component Card {
                 last_tsx = fresh_tsx;
             }
         }
+    }
+
+    #[test]
+    fn sanitize_live_css_handles_multibyte_utf8_and_midline_imports_without_panic() {
+        let css = "/* 🚀🔥 */ .card { content: \"—é🎉\"; background: url(\"https://evil.example/track.png\"); } @import \"https://evil.example/x.css\"; .ok { background: url(\"./local.png\"); }";
+        let clean = sanitize_live_css(css);
+        assert!(!clean.contains("https://evil.example"));
+        assert!(!clean.contains("@import"));
+        assert!(clean.contains("—é🎉"));
+        assert!(clean.contains("url(\"./local.png\")"));
     }
 }

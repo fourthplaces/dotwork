@@ -528,14 +528,22 @@ impl DotprojArchive {
     }
 
     pub fn write_file(&self, path: &Path) -> Result<(), String> {
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let bytes = self.to_bytes()?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
         }
-        let tmp = path.with_extension("dotproj.tmp");
-        std::fs::write(&tmp, &bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("rename to {}: {e}", path.display()))?;
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("dotproj.{}.{seq}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, &bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("write {}: {e}", tmp.display()));
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("rename to {}: {e}", path.display()));
+        }
         Ok(())
     }
 
@@ -594,11 +602,19 @@ impl DotprojArchive {
                 }
             }
         }
+        static DIR_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
         let manifest_dst = dir.join("project.json");
-        let manifest_tmp = dir.join(format!("project.json.{}.tmp", std::process::id()));
-        std::fs::write(&manifest_tmp, manifest_json).map_err(|e| e.to_string())?;
-        std::fs::rename(&manifest_tmp, &manifest_dst).map_err(|e| e.to_string())?;
+        let seq = DIR_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let manifest_tmp = dir.join(format!("project.json.{}.{seq}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&manifest_tmp, manifest_json) {
+            let _ = std::fs::remove_file(&manifest_tmp);
+            return Err(e.to_string());
+        }
+        if let Err(e) = std::fs::rename(&manifest_tmp, &manifest_dst) {
+            let _ = std::fs::remove_file(&manifest_tmp);
+            return Err(e.to_string());
+        }
         if let Some(ref png) = self.preview_png {
             std::fs::write(dir.join("preview.png"), png).map_err(|e| e.to_string())?;
         }
@@ -792,22 +808,33 @@ impl DotprojArchive {
             });
         }
         let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+        const MAX_PREVIEW_BYTES: u64 = 32 * 1024 * 1024;
         let mut archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| format!("invalid .dotproj ZIP: {e}"))?;
         let manifest: DotprojManifest = {
-            let mut file = archive
+            let file = archive
                 .by_name("project.json")
                 .map_err(|_| "missing project.json inside .dotproj".to_string())?;
-            let mut text = String::new();
-            file.read_to_string(&mut text).map_err(|e| e.to_string())?;
-            serde_json::from_str(&text).map_err(|e| format!("invalid project.json: {e}"))?
+            let mut raw = Vec::new();
+            let n = file
+                .take(MAX_MANIFEST_BYTES + 1)
+                .read_to_end(&mut raw)
+                .map_err(|e| e.to_string())? as u64;
+            if n > MAX_MANIFEST_BYTES {
+                return Err(format!(
+                    "project.json exceeds maximum allowed size ({MAX_MANIFEST_BYTES} bytes)"
+                ));
+            }
+            serde_json::from_slice(&raw).map_err(|e| format!("invalid project.json: {e}"))?
         };
         if manifest.format != DOTPROJ_FORMAT {
             return Err(format!("unexpected project format \"{}\"", manifest.format));
         }
-        let preview_png = archive.by_name("preview.png").ok().and_then(|mut f| {
+        let preview_png = archive.by_name("preview.png").ok().and_then(|f| {
             let mut buf = Vec::new();
-            f.read_to_end(&mut buf).ok().map(|_| buf)
+            let n = f.take(MAX_PREVIEW_BYTES + 1).read_to_end(&mut buf).ok()? as u64;
+            (n <= MAX_PREVIEW_BYTES).then_some(buf)
         });
         Ok(DotprojSummary {
             manifest,
@@ -816,15 +843,24 @@ impl DotprojArchive {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
         let mut archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| format!("invalid .dotproj ZIP: {e}"))?;
         let manifest: DotprojManifest = {
-            let mut file = archive
+            let file = archive
                 .by_name("project.json")
                 .map_err(|_| "missing project.json inside .dotproj".to_string())?;
-            let mut text = String::new();
-            file.read_to_string(&mut text).map_err(|e| e.to_string())?;
-            serde_json::from_str(&text).map_err(|e| format!("invalid project.json: {e}"))?
+            let mut raw = Vec::new();
+            let n = file
+                .take(MAX_MANIFEST_BYTES + 1)
+                .read_to_end(&mut raw)
+                .map_err(|e| e.to_string())? as u64;
+            if n > MAX_MANIFEST_BYTES {
+                return Err(format!(
+                    "project.json exceeds maximum allowed size ({MAX_MANIFEST_BYTES} bytes)"
+                ));
+            }
+            serde_json::from_slice(&raw).map_err(|e| format!("invalid project.json: {e}"))?
         };
         if manifest.format != DOTPROJ_FORMAT {
             return Err(format!("unexpected project format \"{}\"", manifest.format));

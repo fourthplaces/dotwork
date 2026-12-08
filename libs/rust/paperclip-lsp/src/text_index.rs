@@ -234,14 +234,23 @@ pub fn find_ident_in_slice(
     search_end: usize,
     name: &str,
 ) -> Option<(usize, usize)> {
-    let s = search_start.min(text.len());
-    let e = search_end.min(text.len());
+    let mut s = search_start.min(text.len());
+    while s > 0 && !text.is_char_boundary(s) {
+        s -= 1;
+    }
+    let mut e = search_end.min(text.len());
+    while e > s && !text.is_char_boundary(e) {
+        e -= 1;
+    }
     if s >= e || name.is_empty() {
         return None;
     }
     let bytes = text.as_bytes();
     let mut cursor = s;
-    while let Some(rel) = text[cursor..e].find(name) {
+    while cursor < e {
+        let Some(rel) = text[cursor..e].find(name) else {
+            break;
+        };
         let abs = cursor + rel;
         let abs_end = abs + name.len();
         let before_ok = abs == 0 || !is_ident_char(bytes[abs - 1] as char);
@@ -249,7 +258,8 @@ pub fn find_ident_in_slice(
         if before_ok && after_ok {
             return Some((abs, abs_end));
         }
-        cursor = abs + 1;
+        let step = text[abs..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        cursor = abs + step;
     }
     None
 }

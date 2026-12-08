@@ -38,6 +38,12 @@ export class Timeline {
   floor = 0;
 
   // O(1) running clock head so live playback never scans the full control log per frame.
+  private baseAt = 0;
+  private basePlaying: boolean;
+  private baseCalm: boolean;
+  private baseCue = 0;
+  private baseAmbient = 0;
+  private baseLastInput: number | null = null;
   private headAt = 0;
   private headPlaying: boolean;
   private headCalm: boolean;
@@ -49,6 +55,8 @@ export class Timeline {
     readonly initial: { playing: boolean; calm: boolean },
     readonly historySecs: number | null = null,
   ) {
+    this.basePlaying = initial.playing;
+    this.baseCalm = initial.calm;
     this.headPlaying = initial.playing;
     this.headCalm = initial.calm;
   }
@@ -90,9 +98,24 @@ export class Timeline {
   }
 
   private trim(before: number): void {
-    // Playing/calm survive as the state at the cut, so clocks stay right after it.
+    // Playing/calm survive as the state at the cut, so clocks stay exact after pruning old entries.
     if (before <= this.floor) return;
     this.floor = before;
+    let cut = 0;
+    while (cut < this.list.length && this.list[cut]!.at < before) {
+      const { at, control } = this.list[cut]!;
+      const dt = at - this.baseAt;
+      if (this.basePlaying) this.baseCue += dt;
+      if (this.basePlaying && !this.baseCalm) this.baseAmbient += dt;
+      this.baseAt = at;
+      if (control.kind === 'playing') this.basePlaying = control.value;
+      else if (control.kind === 'calm') this.baseCalm = control.value;
+      if (INPUT.has(control.kind)) this.baseLastInput = at;
+      cut += 1;
+    }
+    if (cut > 0) {
+      this.list.splice(0, cut);
+    }
   }
 
   canReplay(t: number): boolean {
@@ -113,12 +136,12 @@ export class Timeline {
         calm: this.headCalm,
       };
     }
-    let playing = this.initial.playing;
-    let calm = this.initial.calm;
-    let cue = 0;
-    let ambient = 0;
-    let lastInput: number | null = null;
-    let prev = 0;
+    let playing = this.basePlaying;
+    let calm = this.baseCalm;
+    let cue = this.baseCue;
+    let ambient = this.baseAmbient;
+    let lastInput: number | null = this.baseLastInput;
+    let prev = this.baseAt;
     for (const { at, control } of this.list) {
       if (at > t) break;
       if (playing) cue += at - prev;

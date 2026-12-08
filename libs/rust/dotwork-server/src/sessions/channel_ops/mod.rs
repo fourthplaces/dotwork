@@ -259,7 +259,7 @@ impl SessionStore {
         }
         let now_ms = now_epoch_ms();
         let (welcome, evicted_leases, rev, joined_session) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -364,7 +364,7 @@ impl SessionStore {
         let now_ms = now_epoch_ms();
         let grace = grace_ms.unwrap_or(DEFAULT_SUSPEND_GRACE_MS);
         let (rev, suspended, roster) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -389,7 +389,7 @@ impl SessionStore {
         session_id: &str,
     ) -> Result<Option<(ParticipantSession, Vec<FieldLease>)>, String> {
         let (rev, out, roster) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -425,7 +425,7 @@ impl SessionStore {
     ) -> Result<Vec<(ParticipantSession, Vec<FieldLease>)>, String> {
         let now_ms = now_ms_override.unwrap_or_else(now_epoch_ms);
         let (rev, evicted_pairs, roster) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -463,7 +463,7 @@ impl SessionStore {
         on_behalf_of_principal_id: &str,
     ) -> Result<Vec<ParticipantSession>, String> {
         let (rev, revoked, released_leases, roster) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -494,7 +494,7 @@ impl SessionStore {
     }
 
     pub fn list_channel_roster(&self, workspace_id: &str) -> Result<Vec<ParticipantSession>, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(workspace_id)
             .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -502,7 +502,7 @@ impl SessionStore {
     }
 
     pub fn workspace_epoch_rev(&self, workspace_id: &str) -> Result<(u64, u64), String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(workspace_id)
             .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -522,18 +522,16 @@ impl SessionStore {
         if let Some(existing) = self
             .mcp_channel_sessions
             .lock()
-            .expect("mcp_channel_sessions lock")
             .get(&key)
             .cloned()
         {
             let alive = self
                 .sessions
                 .read()
-                .expect("session lock")
                 .get(workspace_id)
                 .is_some_and(|s| s.roster.session_by_id(&existing).is_some());
             if alive {
-                if let Some(s) = self.sessions.write().expect("session lock").get_mut(workspace_id) {
+                if let Some(s) = self.sessions.write().get_mut(workspace_id) {
                     s.roster.touch(&existing, now_epoch_ms());
                 }
                 return Ok(existing);
@@ -573,7 +571,6 @@ impl SessionStore {
         )?;
         self.mcp_channel_sessions
             .lock()
-            .expect("mcp_channel_sessions lock")
             .insert(key, welcome.session_id.clone());
         Ok(welcome.session_id)
     }

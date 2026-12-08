@@ -714,14 +714,47 @@ class PlayerImpl {
       const clock = this.timeline.clockAt(time);
       const result = await session.frame(size, clock);
       const plan = (result && 'plan' in result ? result.plan : null) ?? null;
-      const canvas = session.element instanceof HTMLCanvasElement ? session.element : null;
+      const srcCanvas = session.element instanceof HTMLCanvasElement ? session.element : null;
+      // Copy pixels to a detached 2D canvas (or eagerly capture a PNG blob) BEFORE `session.dispose()`
+      // frees the underlying WASM artwork and WebGL/WebGPU context!
+      let snapshotCanvas: HTMLCanvasElement | null = null;
+      if (srcCanvas && typeof document !== 'undefined') {
+        try {
+          const copy = document.createElement('canvas');
+          copy.width = srcCanvas.width || size.width;
+          copy.height = srcCanvas.height || size.height;
+          const ctx2d = copy.getContext('2d');
+          if (ctx2d) {
+            ctx2d.drawImage(srcCanvas, 0, 0);
+            snapshotCanvas = copy;
+          }
+        } catch {
+          snapshotCanvas = null;
+        }
+      }
+      const eagerBlob =
+        !snapshotCanvas && session.capture
+          ? await session.capture(size, clock, 'image/png').catch(() => null)
+          : null;
       return {
-        time, width, height, plan, canvas, events,
+        time,
+        width,
+        height,
+        plan,
+        canvas: snapshotCanvas ?? srcCanvas,
+        events,
         async toBlob(type = 'image/png', quality?: number) {
-          if (session.capture) return session.capture(size, clock, type, quality);
-          if (!canvas) throw new DotworkError('engine', 'This engine cannot capture frames.');
-          return new Promise<Blob>((resolve, reject) =>
-            canvas.toBlob((b) => (b ? resolve(b) : reject(new DotworkError('engine', 'Encode failed.'))), type, quality));
+          if (snapshotCanvas) {
+            return new Promise<Blob>((resolve, reject) =>
+              snapshotCanvas!.toBlob(
+                (b) => (b ? resolve(b) : reject(new DotworkError('engine', 'Encode failed.'))),
+                type,
+                quality,
+              ),
+            );
+          }
+          if (eagerBlob) return eagerBlob;
+          throw new DotworkError('engine', 'This engine cannot capture frames.');
         },
       };
     } finally {

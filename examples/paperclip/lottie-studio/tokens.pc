@@ -1,0 +1,15 @@
+// Pure untargeted design tokens for Dotwork Lottie Studio SPA.
+// Zero logic — live-patched at L0 (<1ms) when switching Studio themes.
+
+public token bg         = #080b14
+public token surface    = #0f1526
+public token surfaceAlt = #161f38
+public token border     = #253358
+public token ink        = #f1f5f9
+public token muted      = #94a3b8
+public token accent     = #52ffd8
+public token accent2    = #a78bfa
+public token warm       = #fbbf24
+public token danger     = #f43f5e
+public token radiusMd   = 12px
+public token radiusLg   = 18px

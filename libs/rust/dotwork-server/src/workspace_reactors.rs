@@ -115,7 +115,27 @@ impl WorkspaceReactorRegistry {
         }
         for reactor in &self.reactors {
             if reactor.interests(changed_paths) {
-                reactor.react(ctx, changed_paths, &mut report);
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    reactor.react(ctx, changed_paths, &mut report);
+                }));
+                if let Err(payload) = res {
+                    let msg = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unknown reactor panic".to_string());
+                    report.bundle_ok = false;
+                    report.pc_diagnostics.push(paperclip::Diagnostic {
+                        severity: paperclip::DiagnosticSeverity::Error,
+                        altitude: paperclip::DiagnosticAltitude::default(),
+                        file: changed_paths.first().cloned().unwrap_or_default(),
+                        line: 1,
+                        col: 1,
+                        code: "reactor.panic".to_string(),
+                        message: format!("Workspace reactor faulted safely: {msg}"),
+                        hint: None,
+                    });
+                }
             }
         }
         report
@@ -177,7 +197,21 @@ impl WorkspaceReactor for PaperclipSyncReactor {
         let mut reg = dotwork_paperclip::dotwork_engine_registry();
         for (path, content) in &engine_files {
             if path.ends_with("schema.json") {
-                let _ = reg.register_json_schema(content);
+                if let Err(err) = reg.register_json_schema(content) {
+                    report.pc_diagnostics.push(paperclip::Diagnostic {
+                        severity: paperclip::DiagnosticSeverity::Warning,
+                        altitude: paperclip::DiagnosticAltitude::default(),
+                        file: format!("engines/{path}"),
+                        line: 1,
+                        col: 1,
+                        code: "engine.invalid_schema".to_string(),
+                        message: format!("Failed to register engine schema engines/{path}: {err}"),
+                        hint: Some(
+                            "Ensure schema.json conforms to TargetSchema (e.g. \"type\"/\"options\" for args and \"runtime\"/\"mountable\" fields)."
+                                .to_string(),
+                        ),
+                    });
+                }
             }
         }
         let schemas = reg.schema_registry();
@@ -186,29 +220,45 @@ impl WorkspaceReactor for PaperclipSyncReactor {
             let full = format!("pc/{rel}");
             let Some(content) = ctx.workspace.read_text(&full) else {
                 ctx.pc_entries.retain(|e| e.path != *rel);
+                ctx.html_cache.remove(rel);
+                ctx.mount_index.artifacts.retain(|_, v| v.artifact_key.source_file != *rel);
                 continue;
             };
-            if let Ok(parsed) = ctx.pc_ast_cache.parse_cached(rel, &content, &mem) {
-                let target = parsed.effective_target().to_string();
-                let stem = Path::new(rel)
-                    .file_stem()
-                    .and_then(OsStr::to_str)
-                    .unwrap_or("main")
-                    .to_string();
-                if let Some(existing) = ctx.pc_entries.iter_mut().find(|e| e.path == *rel) {
-                    existing.target = target;
-                } else {
-                    ctx.pc_entries.push(PcEntrypoint {
-                        id: stem.clone(),
-                        path: rel.clone(),
-                        target,
-                        label: stem,
-                        active: false,
-                    });
+            match ctx.pc_ast_cache.parse_cached(rel, &content, &mem) {
+                Ok(parsed) => {
+                    let target = parsed.effective_target().to_string();
+                    let stem = Path::new(rel)
+                        .file_stem()
+                        .and_then(OsStr::to_str)
+                        .unwrap_or("main")
+                        .to_string();
+                    if let Some(existing) = ctx.pc_entries.iter_mut().find(|e| e.path == *rel) {
+                        existing.target = target;
+                    } else {
+                        ctx.pc_entries.push(PcEntrypoint {
+                            id: stem.clone(),
+                            path: rel.clone(),
+                            target,
+                            label: stem,
+                            active: false,
+                        });
+                    }
+                    if let Ok(graph) = paperclip::PcGraph::load_cached(rel, &mem, ctx.pc_ast_cache) {
+                        let diags = paperclip::validate_graph(&graph, &schemas);
+                        report.pc_diagnostics.extend(diags);
+                    }
                 }
-                if let Ok(graph) = paperclip::PcGraph::load_cached(rel, &mem, ctx.pc_ast_cache) {
-                    let diags = paperclip::validate_graph(&graph, &schemas);
-                    report.pc_diagnostics.extend(diags);
+                Err(err) => {
+                    report.pc_diagnostics.push(paperclip::Diagnostic {
+                        severity: paperclip::DiagnosticSeverity::Error,
+                        altitude: paperclip::DiagnosticAltitude::default(),
+                        file: rel.clone(),
+                        line: 1,
+                        col: 1,
+                        code: "pc.parse_error".to_string(),
+                        message: err,
+                        hint: None,
+                    });
                 }
             }
         }
@@ -901,14 +951,33 @@ impl WorkspaceReactor for CustomEngineReactor {
             let Some(rel) = full.strip_prefix("engines/") else {
                 continue;
             };
+            let is_schema = rel.ends_with("schema.json");
+            let folder = rel.split('/').next().unwrap_or("");
+            let folder_entry = if !folder.is_empty() {
+                ["engine.ts", "engine.tsx", "engine.js", "engine.mjs"]
+                    .iter()
+                    .map(|name| format!("{folder}/{name}"))
+                    .find(|cand| all_engines.contains_key(cand))
+            } else {
+                None
+            };
             let is_script = rel.ends_with(".ts") || rel.ends_with(".tsx") || rel.ends_with(".js");
-            let (bundle_ok, diags) = if is_script && all_engines.contains_key(rel) {
-                let b = bundle_code_entry(&all_engines, rel, BundleTarget::WebEsm);
-                if !b.ok {
-                    report.bundle_ok = false;
+            let bundle_target = if !is_schema {
+                folder_entry.as_deref().or(if is_script { Some(rel) } else { None })
+            } else {
+                None
+            };
+            let (bundle_ok, diags) = if let Some(target_entry) = bundle_target {
+                if all_engines.contains_key(target_entry) {
+                    let b = bundle_code_entry(&all_engines, target_entry, BundleTarget::WebEsm);
+                    if !b.ok {
+                        report.bundle_ok = false;
+                    }
+                    report.code_diagnostics.extend(b.diagnostics.clone());
+                    (b.ok, b.diagnostics)
+                } else {
+                    (true, Vec::new())
                 }
-                report.code_diagnostics.extend(b.diagnostics.clone());
-                (b.ok, b.diagnostics)
             } else {
                 (true, Vec::new())
             };
@@ -916,7 +985,8 @@ impl WorkspaceReactor for CustomEngineReactor {
                 event_type: "engine_updated".to_string(),
                 payload: json!({
                     "path": rel,
-                    "schemaUpdated": rel.ends_with("schema.json"),
+                    "entryPath": bundle_target,
+                    "schemaUpdated": is_schema,
                     "bundleOk": bundle_ok,
                     "diagnostics": diags,
                     "rev": ctx.rev,

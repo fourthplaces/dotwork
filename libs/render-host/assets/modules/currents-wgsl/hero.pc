@@ -1,0 +1,32 @@
+target html
+
+import "./theme.pc" as theme
+
+public style cardSurface {
+background: var(theme.surface)
+color: var(theme.ink)
+border: 1px solid var(theme.border)
+border-radius: var(theme.radius)
+}
+
+/** @frame(x: 40, y: 40, width: 480, height: 260) */
+public component Hero {
+prop title = "Currents (Tame Impala)"
+variant hovered trigger { ":hover", ":focus-visible" }
+render article root {
+style extends cardSurface {
+padding: 24px
+display: flex
+flex-direction: column
+gap: 12px
+}
+style variant hovered {
+border-color: var(theme.hot2)
+}
+h2 heading {
+style { margin: 0; color: var(theme.ink) }
+text title
+}
+slot children
+}
+}

@@ -81,6 +81,7 @@ export type WorkspaceChannelClientOptions = {
 type PendingCommand = {
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout> | null;
 };
 
 export class WorkspaceChannelClient {
@@ -258,6 +259,7 @@ export class WorkspaceChannelClient {
         const entry = this.pending.get(id);
         if (!entry) return;
         this.pending.delete(id);
+        if (entry.timer !== null) clearTimeout(entry.timer);
         if (frame.ok) {
           entry.resolve(frame.result);
         } else {
@@ -267,9 +269,10 @@ export class WorkspaceChannelClient {
     };
 
     socket.onclose = () => {
-      if (this.ws === socket) {
-        this.ws = null;
+      if (this.ws !== socket) {
+        return;
       }
+      this.ws = null;
       this.rejectAllPending('WorkspaceChannel disconnected');
       if (!this.closed) {
         this.scheduleReconnect();
@@ -326,19 +329,33 @@ export class WorkspaceChannelClient {
     }
   }
 
-  sendCommand<T = unknown>(command: string, params: Record<string, unknown> = {}): Promise<T> {
+  sendCommand<T = unknown>(
+    command: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 30_000,
+  ): Promise<T> {
     if (!this.ws || this.ws.readyState !== 1) {
       return Promise.reject(new Error('WorkspaceChannel is not connected'));
     }
     const id = `cmd-${this.nextReqId++}`;
     return new Promise<T>((resolve, reject) => {
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              if (this.pending.delete(id)) {
+                reject(new Error(`WorkspaceChannel command "${command}" timed out after ${timeoutMs}ms`));
+              }
+            }, timeoutMs)
+          : null;
       this.pending.set(id, {
         resolve: (val) => resolve(val as T),
         reject,
+        timer,
       });
       try {
         this.ws!.send(JSON.stringify({ type: 'command', id, command, params }));
       } catch (err) {
+        if (timer !== null) clearTimeout(timer);
         this.pending.delete(id);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
@@ -587,13 +604,24 @@ export class WorkspaceChannelClient {
       headers,
       body,
     });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      let msg = `Failed to upload attachment blob (HTTP ${res.status})`;
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        if (text.trim()) msg = text.trim().slice(0, 240);
+      }
+      throw new Error(msg);
+    }
     const data = (await res.json()) as {
       ok?: boolean;
       error?: string;
       blob?: BlobRef;
       url?: string;
     };
-    if (!res.ok || !data.ok || !data.blob || !data.url) {
+    if (!data.ok || !data.blob || !data.url) {
       throw new Error(data.error ?? 'Failed to upload attachment blob');
     }
     return { blob: data.blob, url: data.url };
@@ -635,6 +663,7 @@ export class WorkspaceChannelClient {
   private rejectAllPending(reason: string): void {
     const err = new Error(reason);
     for (const p of this.pending.values()) {
+      if (p.timer !== null) clearTimeout(p.timer);
       p.reject(err);
     }
     this.pending.clear();
@@ -642,12 +671,13 @@ export class WorkspaceChannelClient {
 
   private scheduleReconnect(): void {
     if (this.closed || this.reconnectTimer !== null) return;
-    const delayMs = Math.min(8000, 350 * Math.pow(2, this.reconnectAttempt));
+    const baseMs = Math.min(8000, 350 * Math.pow(2, this.reconnectAttempt));
+    const jitteredMs = Math.round(baseMs * (0.75 + Math.random() * 0.5));
     this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, delayMs);
+    }, jitteredMs);
   }
 }
 

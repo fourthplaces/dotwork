@@ -172,11 +172,12 @@ describe('Room HTML pin anchoring & thread projection', () => {
     // Ordering A: ui/messageSubmitted -> notes/roomSynced -> designer/turnFinished -> repeated notes/roomSynced
     m.dispatch({
       type: 'ui/messageSubmitted',
-      id: 'local-1',
       projectId: 'watercolor-1',
-      entityId: null,
       text: promptText,
-      at: '2026-12-08T18:00:00.000Z',
+      isRule: false,
+      entityId: null,
+      pinId: null,
+      attachments: [],
     });
     assert.equal(m.getState().notes.items.length, 1);
     const local1Id = m.getState().notes.items[0]!.id;
@@ -212,7 +213,6 @@ describe('Room HTML pin anchoring & thread projection', () => {
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: roomMsgs,
-      at: '2026-12-08T18:00:02.000Z',
     });
 
     assert.equal(m.getState().notes.items.length, 1, 'local optimistic note must merge into Room item');
@@ -242,7 +242,6 @@ describe('Room HTML pin anchoring & thread projection', () => {
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: roomMsgs,
-      at: '2026-12-08T18:00:03.000Z',
     });
     assert.equal(m.getState().notes.items.length, 1);
     assert.equal(m.getState().notes.items[0]?.replies.length, 1);
@@ -253,11 +252,12 @@ describe('Room HTML pin anchoring & thread projection', () => {
     const reply2 = 'Increased wetness to 0.84.';
     m.dispatch({
       type: 'ui/messageSubmitted',
-      id: 'local-2',
       projectId: 'watercolor-1',
-      entityId: null,
       text: prompt2,
-      at: '2026-12-08T18:01:00.000Z',
+      isRule: false,
+      entityId: null,
+      pinId: null,
+      attachments: [],
     });
     const local2Id = m.getState().notes.items[1]!.id;
     m.dispatch({
@@ -293,7 +293,6 @@ describe('Room HTML pin anchoring & thread projection', () => {
           atMs: 4000,
         },
       ],
-      at: '2026-12-08T18:01:03.000Z',
     });
     assert.equal(m.getState().notes.items.length, 2);
     assert.equal(m.getState().notes.items[1]?.id, 'msg-102');
@@ -306,11 +305,12 @@ describe('Room HTML pin anchoring & thread projection', () => {
     const reply3 = 'Added a warm rim glow and verified the render.';
     m.dispatch({
       type: 'ui/messageSubmitted',
-      id: 'local-3',
       projectId: 'watercolor-1',
-      entityId: null,
       text: prompt3,
-      at: '2026-12-08T18:02:00.000Z',
+      isRule: false,
+      entityId: null,
+      pinId: null,
+      attachments: [],
     });
     const local3Id = m.getState().notes.items[2]!.id;
     const msgsWithUser3 = [
@@ -342,7 +342,6 @@ describe('Room HTML pin anchoring & thread projection', () => {
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: msgsWithUser3,
-      at: '2026-12-08T18:02:01.000Z',
     });
     m.dispatch({
       type: 'designer/turnFinished',
@@ -362,7 +361,6 @@ describe('Room HTML pin anchoring & thread projection', () => {
       projectId: 'watercolor-1',
       threads: [mainThread],
       messages: msgsWithUser3,
-      at: '2026-12-08T18:02:02.200Z',
     });
     assert.deepEqual(m.getState().notes.items[2]?.replies[0]?.agentSteps, steps);
     // Final roomMessages sync with msg-105 carries agentSteps onto msg-105 cleanly
@@ -380,7 +378,6 @@ describe('Room HTML pin anchoring & thread projection', () => {
           atMs: 6000,
         },
       ],
-      at: '2026-12-08T18:02:02.500Z',
     });
     assert.equal(m.getState().notes.items.length, 3);
     assert.equal(m.getState().notes.items[2]?.replies.length, 1);

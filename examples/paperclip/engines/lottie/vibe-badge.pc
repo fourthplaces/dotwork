@@ -1,0 +1,105 @@
+target custom/lottie
+
+import "../../themes/midnight.pc" as theme
+
+/**
+ * Vibe-Coded Lottie Badge — 100% authored in Paperclip `.pc` (`src: "procedural"`).
+ * Compiles to a real standard Bodymovin Lottie JSON with cubic-bezier keyframes & markers.
+ * Drag/resize any layer in Design mode, scrub in Filmstrip, or play at 60fps in Preview!
+ * @frame(x: 40, y: 40, width: 540, height: 540)
+ */
+public component VibeCodedBadge {
+  prop progress = 0.35 { range: 0.0..1.0 }
+
+  render Lottie comp(
+    src: "procedural",
+    width: 512,
+    height: 512,
+    fps: 60,
+    duration: 2.4,
+    progress: progress,
+    speed: 1.0,
+    loopMode: "loop",
+    background: var(theme.gap),
+    showGuides: true
+  ) {
+    ShapeLayer outerTrack(
+      shape: "ring",
+      x: 256,
+      y: 236,
+      width: 320,
+      height: 320,
+      stroke: var(theme.far),
+      strokeWidth: 10,
+      trimStart: 0,
+      trimEnd: 78,
+      motion: "draw",
+      motionAmount: 1.0
+    )
+    ShapeLayer innerHalo(
+      shape: "ring",
+      x: 256,
+      y: 236,
+      width: 244,
+      height: 244,
+      stroke: var(theme.hot2),
+      strokeWidth: 6,
+      dashLength: 14,
+      dashGap: 10,
+      motion: "spin",
+      motionAmount: -1.0
+    )
+    ShapeLayer badgeCore(
+      shape: "ellipse",
+      x: 256,
+      y: 236,
+      width: 164,
+      height: 164,
+      fill: var(theme.deep),
+      stroke: var(theme.cyan.ink),
+      strokeWidth: 4,
+      motion: "pulse",
+      motionAmount: 1.15
+    )
+    ShapeLayer energyBolt(
+      shape: "bolt",
+      x: 256,
+      y: 236,
+      radius: 52,
+      fill: var(theme.hot3),
+      motion: "bounce",
+      motionAmount: 0.65
+    )
+    ShapeLayer sparkTop(
+      shape: "star",
+      x: 382,
+      y: 120,
+      radius: 20,
+      points: 4,
+      fill: var(theme.cyan.ink),
+      motion: "orbit",
+      motionAmount: 0.7
+    )
+    ShapeLayer sparkBottom(
+      shape: "star",
+      x: 130,
+      y: 332,
+      radius: 16,
+      points: 4,
+      fill: var(theme.hot2),
+      motion: "wave",
+      motionAmount: 1.4
+    )
+    TextLayer title(
+      text: "VIBE LOTTIE",
+      x: 256,
+      y: 446,
+      size: 24,
+      color: var(theme.ink),
+      motion: "pop"
+    )
+    Marker intro(name: "intro", start: 0, duration: 48)
+    Marker pulse(name: "pulse", start: 48, duration: 60)
+    Marker burst(name: "burst", start: 108, duration: 36)
+  }
+}

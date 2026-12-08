@@ -209,10 +209,15 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
     if (!surf.wgpuRenderer && !options.preserveDrawingBuffer) {
       try {
         const gpu = await acquireWebGPU();
-        if (gpu && !disposed) {
-          surf.wgpuRenderer = await WebGpuRenderer.create(activeBundle, framePlan, surf.canvas, gpu, {
+        if (gpu && !disposed && surfaces.get(surf.surfaceId) === surf && !surf.wgpuRenderer) {
+          const created = await WebGpuRenderer.create(activeBundle, framePlan, surf.canvas, gpu, {
             transparent: Boolean(options.transparent),
           });
+          if (disposed || surfaces.get(surf.surfaceId) !== surf) {
+            created?.dispose();
+            return;
+          }
+          surf.wgpuRenderer = created;
           bindDemoMedia(surf.wgpuRenderer);
         }
       } catch {
@@ -220,6 +225,7 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
       }
     }
 
+    if (disposed || surfaces.get(surf.surfaceId) !== surf) return;
     if (!surf.wgpuRenderer && !surf.glRenderer) {
       try {
         surf.glRenderer = new GraphRenderer(passGraph, {
@@ -435,6 +441,7 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
       void ensureInitialized();
     } else {
       void ensureInitialized().then(async () => {
+        if (disposed || surfaces.get(surfaceId) !== surf) return;
         await attachGpuToSurface(surf);
         renderOnce(0);
         scheduleLoop();
@@ -583,16 +590,29 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
         break;
       }
       case 'fireCue': {
-        if ('cue' in command && typeof command.cue === 'string') {
-          artwork?.fireCue(command.cue);
+        const cueId =
+          typeof command.cueId === 'string'
+            ? command.cueId
+            : 'cue' in command && typeof (command as { cue?: unknown }).cue === 'string'
+              ? (command as { cue: string }).cue
+              : null;
+        if (cueId) {
+          artwork?.fireCue(cueId);
           renderOnce(0);
         }
         break;
       }
       case 'goToScene': {
-        if ('scene' in command && typeof command.scene === 'string') {
-          activeSceneId = command.scene;
-          artwork?.goToScene(command.scene);
+        let targetSceneId: string | null = null;
+        if ('scene' in command && typeof (command as { scene?: unknown }).scene === 'string') {
+          targetSceneId = (command as { scene: string }).scene;
+        } else if (typeof command.sceneIndex === 'number' && loadedMod?.manifest.presets) {
+          const presetIds = Object.keys(loadedMod.manifest.presets);
+          targetSceneId = presetIds[command.sceneIndex] ?? null;
+        }
+        if (targetSceneId) {
+          activeSceneId = targetSceneId;
+          artwork?.goToScene(targetSceneId);
           renderOnce(0);
         }
         break;

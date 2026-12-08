@@ -12,14 +12,43 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENTRY = path.join(ROOT, 'libs/code-runtime/src/surfaceRuntime.ts');
 const OUT = path.join(ROOT, 'libs/rust/dotwork-server/assets/surface-runtime.js');
 
-const require = createRequire(import.meta.url);
-const pnpmDir = path.join(ROOT, 'node_modules/.pnpm');
-const esbuildDir = fs.readdirSync(pnpmDir).find((d) => d.startsWith('esbuild@'));
-if (!esbuildDir) {
-  console.error('Could not locate esbuild in node_modules/.pnpm');
-  process.exit(1);
+function loadEsbuild() {
+  const require = createRequire(import.meta.url);
+  try {
+    return require('esbuild');
+  } catch {
+    // Fallback 1: resolve through workspace packages that depend on Vite/esbuild.
+    for (const pkgJson of [
+      path.join(ROOT, 'designers/dotwork-web/package.json'),
+      path.join(ROOT, 'designers/dotwork-desktop/package.json'),
+    ]) {
+      if (fs.existsSync(pkgJson)) {
+        try {
+          const pkgReq = createRequire(pkgJson);
+          return pkgReq('esbuild');
+        } catch {
+          // Try next workspace package
+        }
+      }
+    }
+    // Fallback 2: deterministic sorted lookup in pnpm virtual store.
+    const pnpmDir = path.join(ROOT, 'node_modules/.pnpm');
+    if (fs.existsSync(pnpmDir)) {
+      const esbuildDir = fs
+        .readdirSync(pnpmDir)
+        .filter((d) => d.startsWith('esbuild@'))
+        .sort()
+        .at(-1);
+      if (esbuildDir) {
+        return require(path.join(pnpmDir, esbuildDir, 'node_modules/esbuild'));
+      }
+    }
+    console.error('Could not locate esbuild via Node resolution or node_modules/.pnpm');
+    process.exit(1);
+  }
 }
-const esbuild = require(path.join(pnpmDir, esbuildDir, 'node_modules/esbuild'));
+
+const esbuild = loadEsbuild();
 
 const result = await esbuild.build({
   entryPoints: [ENTRY],

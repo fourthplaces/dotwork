@@ -37,6 +37,7 @@ export type SessionDomainEvent =
   | { type: 'session/doodleCleared'; docPath?: string | null }
   | { type: 'ui/doodleModeChanged'; mode: 'off' | 'stroke' | 'arrow' }
   | { type: 'ui/doodleColorChanged'; color: string }
+  | { type: 'ui/doodlesDimmedToggled'; dimmed?: boolean }
   | { type: 'session/synthesisProgressReceived'; progress: SessionSynthesisProgress | null }
   | { type: 'session/synthesisProgressCleared' }
   | { type: 'session/workspaceCommitted' }

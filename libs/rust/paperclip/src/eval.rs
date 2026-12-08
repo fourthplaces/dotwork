@@ -930,6 +930,9 @@ pub fn shaded_palette_hex(hex: &str) -> Option<Vec<String>> {
 
 fn parse_hex_rgb(raw: &str) -> Option<(f64, f64, f64)> {
     let s = raw.trim().strip_prefix('#')?;
+    if !s.is_ascii() {
+        return None;
+    }
     if s.len() == 3 {
         let r = u8::from_str_radix(&s[0..1], 16).ok()? * 17;
         let g = u8::from_str_radix(&s[1..2], 16).ok()? * 17;
@@ -997,8 +1000,10 @@ pub fn eval_math_expr(expr: &Expr) -> Expr {
                         eval_args[1].as_f64(),
                         eval_args[2].as_f64(),
                     ) {
-                        let out = v.clamp(lo.min(hi), lo.max(hi));
-                        return make_num_with_unit(out, eval_args[0].unit());
+                        if v.is_finite() && lo.is_finite() && hi.is_finite() {
+                            let out = v.clamp(lo.min(hi), lo.max(hi));
+                            return make_num_with_unit(out, eval_args[0].unit());
+                        }
                     }
                 }
                 "lerp" | "mix" if eval_args.len() == 3 => {
@@ -1203,10 +1208,16 @@ fn eval_simple_arith_str(input: &str) -> Option<(f64, Option<String>)> {
     struct Parser<'a> {
         toks: &'a [Tok],
         pos: usize,
+        depth: usize,
     }
+
+    const MAX_ARITH_DEPTH: usize = 64;
 
     impl<'a> Parser<'a> {
         fn parse_add(&mut self) -> Option<(f64, Option<String>)> {
+            if self.depth > MAX_ARITH_DEPTH {
+                return None;
+            }
             let (mut acc, mut unit) = self.parse_mul()?;
             while let Some(Tok::Op(op @ ('+' | '-'))) = self.toks.get(self.pos) {
                 let op = *op;
@@ -1226,11 +1237,17 @@ fn eval_simple_arith_str(input: &str) -> Option<(f64, Option<String>)> {
                 } else {
                     acc -= rhs;
                 }
+                if !acc.is_finite() {
+                    return None;
+                }
             }
             Some((acc, unit))
         }
 
         fn parse_mul(&mut self) -> Option<(f64, Option<String>)> {
+            if self.depth > MAX_ARITH_DEPTH {
+                return None;
+            }
             let (mut acc, mut unit) = self.parse_primary()?;
             while let Some(Tok::Op(op @ ('*' | '/'))) = self.toks.get(self.pos) {
                 let op = *op;
@@ -1250,6 +1267,9 @@ fn eval_simple_arith_str(input: &str) -> Option<(f64, Option<String>)> {
                         unit = None;
                     }
                 }
+                if !acc.is_finite() {
+                    return None;
+                }
             }
             Some((acc, unit))
         }
@@ -1257,12 +1277,21 @@ fn eval_simple_arith_str(input: &str) -> Option<(f64, Option<String>)> {
         fn parse_primary(&mut self) -> Option<(f64, Option<String>)> {
             match self.toks.get(self.pos)? {
                 Tok::Num(n, u) => {
+                    if !n.is_finite() {
+                        return None;
+                    }
                     self.pos += 1;
                     Some((*n, u.clone()))
                 }
                 Tok::LParen => {
+                    if self.depth >= MAX_ARITH_DEPTH {
+                        return None;
+                    }
                     self.pos += 1;
-                    let inner = self.parse_add()?;
+                    self.depth += 1;
+                    let inner = self.parse_add();
+                    self.depth -= 1;
+                    let inner = inner?;
                     if !matches!(self.toks.get(self.pos), Some(Tok::RParen)) {
                         return None;
                     }
@@ -1277,10 +1306,48 @@ fn eval_simple_arith_str(input: &str) -> Option<(f64, Option<String>)> {
     let mut p = Parser {
         toks: &toks,
         pos: 0,
+        depth: 0,
     };
     let result = p.parse_add()?;
-    if p.pos != toks.len() {
+    if p.pos != toks.len() || !result.0.is_finite() {
         return None;
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn non_ascii_hex_deep_calc_and_nan_clamp_do_not_panic() {
+        assert_eq!(parse_hex_rgb("#éa"), None);
+        assert_eq!(parse_hex_rgb("#ééé"), None);
+        assert_eq!(crate::lower::parse_hex_rgba("#🎉🎉"), (0.0, 0.0, 0.0, 1.0));
+
+        // Deeply nested calc expression returns None instead of overflowing stack
+        let deep = format!("{}1{}", "(".repeat(200), ")".repeat(200));
+        assert_eq!(eval_simple_arith_str(&deep), None);
+
+        // Overflowing arithmetic returns None instead of NaN/Inf
+        assert_eq!(eval_simple_arith_str("1e308 * 10 - 1e308 * 10"), None);
+
+        // clamp() with NaN bounds must never panic
+        let nan_clamp = Expr::FunctionCall {
+            name: "clamp".to_string(),
+            args: vec![
+                crate::ast::CallArg { name: None, value: Expr::Number(1.0) },
+                crate::ast::CallArg { name: None, value: Expr::Number(f64::NAN) },
+                crate::ast::CallArg { name: None, value: Expr::Number(f64::NAN) },
+            ],
+        };
+        let _ = eval_math_expr(&nan_clamp);
+
+        // Deeply nested `.pc` document returns clean ParseError instead of stack overflow
+        let nested_pc = format!(
+            "target html\npublic component Deep {{\n  render {}\n}}",
+            "div { ".repeat(200) + &"}".repeat(200)
+        );
+        assert!(crate::parser::parse_document(&nested_pc, "deep.pc").is_err());
+    }
 }

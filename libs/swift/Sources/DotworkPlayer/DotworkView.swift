@@ -324,9 +324,28 @@ private final class DotworkPortableGpuHostUIView: UIView {
         displayLink?.isPaused = !playing
     }
 
+    private final class WeakDisplayLinkTarget: NSObject {
+        private let onTick: @MainActor (CADisplayLink) -> Bool
+
+        init(onTick: @escaping @MainActor (CADisplayLink) -> Bool) {
+            self.onTick = onTick
+        }
+
+        @MainActor @objc func handleTick(_ link: CADisplayLink) {
+            if !onTick(link) {
+                link.invalidate()
+            }
+        }
+    }
+
     private func ensureDisplayLink() {
         guard displayLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(tick))
+        let proxy = WeakDisplayLinkTarget { [weak self] _ in
+            guard let self else { return false }
+            self.tick()
+            return true
+        }
+        let link = CADisplayLink(target: proxy, selector: #selector(WeakDisplayLinkTarget.handleTick(_:)))
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -342,16 +361,17 @@ private final class DotworkPortableGpuHostUIView: UIView {
         var frameU: [Float] = [Float(w), Float(h), Float(ready.time), Float(scriptHost.fixedStepSecs)]
         let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
         let paramsData = ready.uniforms.withUnsafeBytes { Data($0) }
-        try? renderer.encodeFrame(
+        if (try? renderer.encodeFrame(
             into: cmd,
             target: drawable.texture,
             frameUniforms: frameData,
             paramsUniforms: paramsData,
             instanceBytes: ready.instanceBytes,
             instanceCount: ready.instanceCount
-        )
-        cmd.present(drawable)
-        cmd.commit()
+        )) != nil {
+            cmd.present(drawable)
+            cmd.commit()
+        }
     }
 }
 #elseif os(macOS)
@@ -428,7 +448,11 @@ private final class DotworkPortableGpuHostNSView: NSView {
 
     private func ensureTimer() {
         guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
+            guard let self else {
+                t.invalidate()
+                return
+            }
             Task { @MainActor [weak self] in
                 self?.drawOneFrame()
             }
@@ -446,16 +470,17 @@ private final class DotworkPortableGpuHostNSView: NSView {
         var frameU: [Float] = [Float(w), Float(h), Float(ready.time), Float(scriptHost.fixedStepSecs)]
         let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
         let paramsData = ready.uniforms.withUnsafeBytes { Data($0) }
-        try? renderer.encodeFrame(
+        if (try? renderer.encodeFrame(
             into: cmd,
             target: drawable.texture,
             frameUniforms: frameData,
             paramsUniforms: paramsData,
             instanceBytes: ready.instanceBytes,
             instanceCount: ready.instanceCount
-        )
-        cmd.present(drawable)
-        cmd.commit()
+        )) != nil {
+            cmd.present(drawable)
+            cmd.commit()
+        }
     }
 }
 #endif
@@ -725,9 +750,28 @@ private final class DotworkHostUIView: UIView {
         }
     }
 
+    private final class WeakDisplayLinkTarget: NSObject {
+        private let onTick: @MainActor (CADisplayLink) -> Bool
+
+        init(onTick: @escaping @MainActor (CADisplayLink) -> Bool) {
+            self.onTick = onTick
+        }
+
+        @MainActor @objc func handleTick(_ link: CADisplayLink) {
+            if !onTick(link) {
+                link.invalidate()
+            }
+        }
+    }
+
     private func ensureDisplayLink() {
         if displayLink == nil {
-            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+            let proxy = WeakDisplayLinkTarget { [weak self] link in
+                guard let self else { return false }
+                self.tick(link)
+                return true
+            }
+            let link = CADisplayLink(target: proxy, selector: #selector(WeakDisplayLinkTarget.handleTick(_:)))
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -949,7 +993,11 @@ private final class DotworkHostNSView: NSView {
 
     private func ensureTimer() {
         guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
+            guard let self else {
+                t.invalidate()
+                return
+            }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let now = CACurrentMediaTime()

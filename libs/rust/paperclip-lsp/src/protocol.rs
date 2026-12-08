@@ -46,9 +46,16 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
         }
     }
 
+    const MAX_LSP_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
     let len = content_length.ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "missing Content-Length header")
     })?;
+    if len > MAX_LSP_MESSAGE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Content-Length {len} exceeds maximum allowed size ({MAX_LSP_MESSAGE_BYTES})"),
+        ));
+    }
     let mut body = vec![0u8; len];
     reader.read_exact(&mut body)?;
     let msg: Value = serde_json::from_slice(&body)

@@ -3,129 +3,80 @@ target dotwork/skin
 import "./theme.pc" as theme
 
 /**
- * Flow lines on a tilted plane, parted by a chrome ball and stirred into a wake behind it, with one hot stream through the middle. Study after the Tame Impala Currents cover (art by Robert Beatty).
- * @id("currents")
- * @label("Currents (Tame Impala)")
+ * Two-drum risograph halftone & paper-tooth print pass using Dotwork's GLSL shader libs. Accepts image + Core ML cutout mask + headline text, or live canvas output from another module.
+ * @id("riso-print")
+ * @label("Roots-Art / Riso Print (WebGL2)")
  */
-public component Currents {
-  namespace camera {
-    prop tilt = 47 { label: "Tilt", range: 25..80, step: 0.5, sweet: 40..55 }
-    prop fov = 34 { label: "Lens", range: 15..70, step: 0.5, sweet: 28..42 }
+public component RisoPrint {
+  namespace inks {
+    prop paper = theme.palette.paper { label: "Paper Stock", role: paper }
+    prop inkPrimary = theme.palette.inkprimary { label: "Ink Drum 1", role: ink }
+    prop inkSecondary = theme.palette.inksecondary { label: "Ink Drum 2", role: ink }
   }
-  namespace flow {
-    prop flow = 31 { label: "Flow angle", range: -90..90, step: 1, sweet: 15..40 }
-    prop lines = 118 { label: "Lines", range: 20..260, step: 1, sweet: 80..150 }
-    prop duty = 0.56 { label: "Line weight", range: 0.2..0.9, step: 0.01, sweet: 0.5..0.65 }
-    prop wake = 0.18 { label: "Wake", range: 0..0.3, step: 0.005, sweet: 0.1..0.22 }
-    prop swirl = 3 { label: "Swirl size", range: 1..14, step: 0.1, sweet: 2.2..4.5 }
-    prop fold = 0.9 { label: "Fold", range: 0..1.5, step: 0.02, sweet: 0.5..1.1 }
-    prop islands = 0.12 { label: "Islands", range: 0..1, step: 0.01, sweet: 0.05..0.25 }
-    prop reach = 0.03 { label: "Reach", range: -0.6..0.6, step: 0.01, sweet: -0.1..0.15 }
-    prop bend = 0.05 { label: "Bend", range: 0..0.3, step: 0.005, sweet: 0.02..0.1 }
-    prop speed = 0.18 { label: "Speed", range: 0..1, step: 0.01, sweet: 0..0.35 }
-    prop seed: seed = "currents" { label: "Seed" }
-    prop stir = 1 { label: "Stir", range: 0..1, step: 0.01, hidden: true }
+  namespace screen {
+    prop screenCell = 5.5 { label: "Halftone Cell (px)", range: 2.5..18, step: 0.5 }
+    prop dotGain = 0.22 { label: "Dot Gain", range: 0..0.7, step: 0.02 }
   }
-  namespace ball {
-    prop ballX = 0.545 { label: "Ball across", range: 0.1..0.9, step: 0.005, sweet: 0.4..0.65 }
-    prop ballY = 0.672 { label: "Ball down", range: 0.1..0.9, step: 0.005, sweet: 0.5..0.7 }
-    prop ballSize = 0.086 { label: "Ball size", range: 0.02..0.3, step: 0.002, sweet: 0.08..0.14 }
-    prop pool = 1.08 { label: "Pool", range: 0.8..2.5, step: 0.02, sweet: 1.1..1.5 }
-    prop chrome = theme.palette.chrome { label: "Chrome", sweet: [#b9b9bd, #d8c9a8, #9fb6c9], role: chrome }
+  namespace press {
+    prop misregister = 4.5 { label: "Plate Offset (px)", range: 0..18, step: 0.5 }
+    prop tooth = 0.7 { label: "Paper Tooth", range: 0..1, step: 0.05 }
+    prop contrast = 1.25 { label: "Ink Contrast", range: 0.5..2.4, step: 0.05 }
+    prop seed: seed = "press1" { label: "Seed" }
   }
-  namespace stream {
-    prop stream = 0.0125 { label: "Stream width", range: 0..0.06, step: 0.001, sweet: 0.008..0.02 }
-    prop hot1 = theme.palette.hot1 { label: "Stream far", sweet: [#e3202b, #2bd6c4, #ffe14a], role: accent }
-    prop hot2 = theme.palette.hot2 { label: "Stream at ball", sweet: [#ff5a93, #6ee7ff, #ff9a3c] }
-    prop hot3 = theme.palette.hot3 { label: "Stream near", sweet: [#ffab1f, #b7ff5a, #ff5a5a] }
-  }
-  namespace ink {
-    prop ink = theme.palette.ink { label: "Lines", sweet: [#c9a3ea, #a3d5ea, #eac7a3, #b9eaa3], role: ink }
-    prop deep = theme.palette.deep { label: "Line shade", sweet: [#5a2c96, #1f5d8c, #8c4a1f] }
-    prop far = theme.palette.far { label: "Far tint", sweet: [#7b3fd0, #2f7fd0, #d03f6b] }
-    prop gap = theme.palette.gap { label: "Gaps", sweet: [#0a0410, #041010, #100804], role: paper }
-  }
-  namespace finish {
-    prop relief = 0.9 { label: "Relief", range: 0..1, step: 0.02, sweet: 0.6..1 }
-    prop gloss = 0.6 { label: "Gloss", range: 0..1, step: 0.02, sweet: 0.4..0.8 }
-    prop grain = 0.5 { label: "Grain", range: 0..1, step: 0.02, sweet: 0.3..0.6 }
-    prop dusk = 0.85 { label: "Dusk", range: 0..1, step: 0.02, sweet: 0.6..1 }
+  namespace source {
+    prop invertSource = false { label: "Invert Light-on-Dark" }
+    prop useMask = true { label: "Isolate Cutout Mask" }
   }
 
-  variant water = calm | stirred default stirred
-  variant scroll_sweep = scroll_start | scroll_mid | scroll_end default scroll_start
-  variant currentsClassic
-  variant cyanWake
-  variant amberDusk
-  transition calm -> stirred on tap { motion: spring(duration: 2.4s, bounce: 0) }
-  transition stirred -> calm on tap { motion: spring(duration: 1.6s, bounce: 0) }
-  blend scroll {
-    0 -> scroll_start
-    0.5 -> scroll_mid
-    1 -> scroll_end
-  }
+  variant editorial
+  variant particlepress
+  variant punkzine
+  variant quietbook
 
-  render Skin(temporal: continuous, sizes: ["1:1", "4:5", "9:16"]) {
-    style variant calm {
-      stir: 0
+  render Skin(temporal: continuous) {
+    style variant editorial {
+      contrast: 1.25
+      inkPrimary: #1d3fbb
+      inkSecondary: #e8452c
+      invertSource: false
+      misregister: 4.5
+      paper: #f4efe4
+      screenCell: 5.5
+      tooth: 0.7
     }
-    style variant stirred {
-      stir: 1
+    style variant particlepress {
+      contrast: 1.45
+      inkPrimary: #1b3388
+      inkSecondary: #d94f30
+      invertSource: true
+      misregister: 3.5
+      paper: #f5f0e6
+      screenCell: 4.5
+      tooth: 0.75
     }
-    style variant scroll_start {
-      ballX: 0.545
-      flow: 31
-      tilt: 47
-      wake: 0.18
+    style variant punkzine {
+      contrast: 1.65
+      inkPrimary: #141418
+      inkSecondary: #ff48b0
+      invertSource: false
+      misregister: 8
+      paper: #ede6d6
+      screenCell: 7.5
+      tooth: 0.9
     }
-    style variant scroll_mid {
-      ballX: 0.48
-      flow: 18
-      tilt: 56
-      wake: 0.22
+    style variant quietbook {
+      contrast: 1.1
+      inkPrimary: #182848
+      inkSecondary: #007a5e
+      invertSource: false
+      misregister: 1.5
+      paper: #f7f5f0
+      screenCell: 3.5
+      tooth: 0.45
     }
-    style variant scroll_end {
-      ballX: 0.42
-      flow: 5
-      tilt: 64
-      wake: 0.24
-    }
-    style variant currentsClassic {
-      chrome: #b9b9bd
-      deep: #5a2c96
-      far: #7b3fd0
-      gap: #0a0410
-      hot1: #e3202b
-      hot2: #ff5a93
-      hot3: #ffab1f
-      ink: #c9a3ea
-      lines: 118
-      wake: 0.18
-    }
-    style variant cyanWake {
-      chrome: #9fb6c9
-      deep: #1f5d8c
-      far: #2f7fd0
-      gap: #041010
-      hot1: #2bd6c4
-      hot2: #6ee7ff
-      hot3: #b7ff5a
-      ink: #a3d5ea
-      lines: 132
-      wake: 0.21
-    }
-    style variant amberDusk {
-      chrome: #d8c9a8
-      deep: #8c4a1f
-      far: #d03f6b
-      gap: #100804
-      hot1: #ffe14a
-      hot2: #ff9a3c
-      hot3: #ff5a5a
-      ink: #eac7a3
-      lines: 96
-      wake: 0.16
-    }
-    Pass main(kind: wgsl, entry: "shaders/currents.wgsl", uses: ["lt::hash", "lt::noise"])
+    Slot source(kind: "image", label: "Source Image / Upstream Surface")
+    Slot mask(kind: "mask", label: "Foreground Cutout Mask (Core ML / Vision)")
+    Slot headline(kind: "text", label: "Headline Slot")
+    Pass main(kind: metal, entry: "../../compiled/riso-print/shader.wgsl")
   }
 }

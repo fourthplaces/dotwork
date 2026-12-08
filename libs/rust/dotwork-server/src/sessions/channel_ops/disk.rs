@@ -250,7 +250,7 @@ impl SessionStore {
         let disk_actor = Actor::new("p:filesystem", ParticipantKind::Tool, "Disk");
 
         let (outcome, epoch_bumped, reactor_events) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;

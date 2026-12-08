@@ -1124,7 +1124,10 @@ impl<'a> CssLowerCtx<'a> {
         let mut out = String::with_capacity(raw.len());
         let mut i = 0;
         while i < bytes.len() {
-            if i + 4 <= bytes.len() && raw[i..i + 4].eq_ignore_ascii_case("url(") {
+            if bytes
+                .get(i..i + 4)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
+            {
                 let mut j = i + 4;
                 let mut quote: Option<u8> = None;
                 while j < bytes.len() {
@@ -3043,6 +3046,7 @@ impl<'a> CssLowerCtx<'a> {
         combo: &[TriggerAtom],
         visited: &mut BTreeSet<String>,
     ) -> Vec<CssTriggerBranch> {
+        const MAX_TRIGGER_BRANCHES: usize = 256;
         let mut acc = vec![CssTriggerBranch {
             always_on: true,
             ..CssTriggerBranch::default()
@@ -3052,9 +3056,16 @@ impl<'a> CssLowerCtx<'a> {
             if atom_branches.is_empty() {
                 return Vec::new();
             }
-            let mut next = Vec::new();
-            for left in &acc {
+            let mut next = Vec::with_capacity(
+                acc.len()
+                    .saturating_mul(atom_branches.len())
+                    .min(MAX_TRIGGER_BRANCHES),
+            );
+            'outer: for left in &acc {
                 for right in &atom_branches {
+                    if next.len() >= MAX_TRIGGER_BRANCHES {
+                        break 'outer;
+                    }
                     next.push(left.merge(right));
                 }
             }

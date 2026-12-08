@@ -77,7 +77,7 @@ mod brushwork_bundle_tests {
             .expect("seed hero.pc");
 
         let committed_before = {
-            let g = store.sessions.read().unwrap();
+            let g = store.sessions.read();
             g.get(&sid).unwrap().html_cache.clone()
         };
         assert!(!committed_before.is_empty(), "html_cache must be seeded");
@@ -94,7 +94,7 @@ mod brushwork_bundle_tests {
             .expect("stream partial chunk");
 
         {
-            let g = store.sessions.read().unwrap();
+            let g = store.sessions.read();
             let s = g.get(&sid).unwrap();
             // Committed html_cache MUST remain untouched during ephemeral streaming!
             assert_eq!(s.html_cache, committed_before);
@@ -107,7 +107,7 @@ mod brushwork_bundle_tests {
             .expect("abort stream");
 
         {
-            let g = store.sessions.read().unwrap();
+            let g = store.sessions.read();
             let s = g.get(&sid).unwrap();
             assert!(s.live_html_cache.is_none());
             assert!(s.streaming_pc_buffers.is_empty());
@@ -207,7 +207,7 @@ public component Stage {
 
         // 3. Streaming a drilled-in child `.pc` edit leaves committed mount_index untouched.
         let committed_hash = {
-            let g = store.sessions.read().unwrap();
+            let g = store.sessions.read();
             g.get(&sid)
                 .unwrap()
                 .mount_index
@@ -224,7 +224,7 @@ public component Stage {
             .expect("stream bg.pc");
         assert_eq!(stream_res["applied"], json!(true));
         {
-            let g = store.sessions.read().unwrap();
+            let g = store.sessions.read();
             let after_hash = &g
                 .get(&sid)
                 .unwrap()
@@ -251,7 +251,7 @@ public component Stage {
             iface.mountable_components.iter().map(|c| &c.name).collect::<Vec<_>>()
         );
         {
-            let mut g = store.sessions.write().unwrap();
+            let mut g = store.sessions.write();
             if let Some(s) = g.get_mut(&sid) {
                 for ep in &mut s.pc_entries {
                     ep.active = ep.path == "stage.pc";
@@ -611,5 +611,166 @@ public component StatusBadge {
             .as_str()
             .unwrap()
             .contains("accent"));
+    }
+
+    #[test]
+    fn lottie_custom_engine_and_studio_spa_work_end_to_end() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize()
+            .expect("canonical repo root");
+        let lottie_scene = repo_root.join("examples/paperclip/engines/lottie/scene.pc");
+        let lottie_spa = repo_root.join("examples/paperclip/lottie-studio/app.pc");
+        assert!(lottie_scene.is_file(), "missing {}", lottie_scene.display());
+        assert!(lottie_spa.is_file(), "missing {}", lottie_spa.display());
+
+        let store = test_session_store();
+
+        // 1. Open standalone `target custom/lottie` scene
+        let (sid, _rev, snap) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(lottie_scene.clone()),
+                session_id: Some("lottie-scene-e2e".to_string()),
+                title: None,
+                engine: None,
+                render_module_id: None,
+                dotwork_bytes: None,
+                filename: None,
+                dotproj_bytes: None,
+            })
+            .expect("open lottie scene session");
+
+        // Verify custom engine auto-discovery & in-process oxc bundling (TS + JSON animations)
+        let eng_list = store.list_engine_files(&sid).expect("list engines");
+        let custom = eng_list["customEngines"].as_array().expect("customEngines array");
+        assert!(
+            custom.iter().any(|e| e["targetId"] == "custom/lottie" && e["entryPath"] == "lottie/engine.ts"),
+            "custom/lottie must be auto-discovered: {custom:?}"
+        );
+
+        let bundled = store
+            .bundle_engine_file(&sid, "lottie/engine.ts")
+            .expect("bundle lottie/engine.ts");
+        assert!(
+            bundled.ok,
+            "oxc bundle of engines/lottie/engine.ts failed: {:?}",
+            bundled.diagnostics
+        );
+        assert!(bundled.js.contains("defineWebEngine"));
+
+        // Verify pipeline registration for AI Designer vibe-coding
+        let pipelines = store
+            .describe_session_pipelines(&sid)
+            .expect("describe pipelines");
+        let pipe_list = pipelines["pipelines"].as_array().expect("pipelines array");
+        assert!(
+            pipe_list.iter().any(|p| p["targetId"] == "custom/lottie"),
+            "custom/lottie pipeline must be exposed to AI Designer"
+        );
+
+        // Verify scene.pc compiles cleanly against custom/lottie TargetSchema
+        let scene_pc_path = snap["activePcPath"]
+            .as_str()
+            .unwrap_or("scene.pc");
+        let compiled_scene = store
+            .compile_pc_engine(&sid, scene_pc_path)
+            .expect("compile lottie scene.pc");
+        assert_eq!(compiled_scene["targetId"], json!("custom/lottie"));
+        let scene_errors: Vec<_> = compiled_scene["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["severity"] == "error")
+            .collect();
+        assert!(scene_errors.is_empty(), "lottie scene.pc errors: {scene_errors:?}");
+
+        // Verify multi-file HMR reactor resolves folder entry when editing a bundled animation JSON
+        let rocket_json = store
+            .read_engine_file(&sid, "lottie/animations/rocket-launch.json")
+            .expect("read rocket-launch.json")
+            .expect("rocket-launch.json exists");
+        let write_res = store
+            .write_engine_file(&sid, "lottie/animations/rocket-launch.json", &rocket_json)
+            .expect("write rocket-launch.json");
+        assert_eq!(write_res["bundleOk"], json!(true));
+
+        // 2. Open full HTML Designer SPA mounting `custom/lottie` + `./code/lottie-studio.ts`
+        let (spa_sid, _spa_rev, spa_snap) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(lottie_spa.clone()),
+                session_id: Some("lottie-spa-e2e".to_string()),
+                title: None,
+                engine: None,
+                render_module_id: None,
+                dotwork_bytes: None,
+                filename: None,
+                dotproj_bytes: None,
+            })
+            .expect("open lottie-studio SPA session");
+
+        let spa_pc_path = spa_snap["activePcPath"]
+            .as_str()
+            .unwrap_or("app.pc");
+        let spa_compiled = store
+            .compile_pc_engine(&spa_sid, spa_pc_path)
+            .expect("compile lottie-studio app.pc");
+        assert_eq!(spa_compiled["targetId"], json!("html"));
+        let spa_errors: Vec<_> = spa_compiled["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["severity"] == "error")
+            .collect();
+        assert!(spa_errors.is_empty(), "lottie-studio app.pc errors: {spa_errors:?}");
+        let mounted = spa_compiled["mountedArtifacts"]
+            .as_object()
+            .expect("mountedArtifacts map");
+        assert!(
+            mounted.values().any(|v| v["targetId"] == "custom/lottie"),
+            "lottie-studio/app.pc must mount custom/lottie child artifact: {mounted:?}"
+        );
+
+        let spa_code = store
+            .bundle_code_file(&spa_sid, "lottie-studio.ts", crate::code_bundler::BundleTarget::WebEsm)
+            .expect("bundle lottie-studio.ts");
+        assert!(
+            spa_code.ok,
+            "oxc bundle of lottie-studio.ts failed: {:?}",
+            spa_code.diagnostics
+        );
+
+        // Verify warm Surface::Web HTML generation for the SPA includes custom/lottie engine entry
+        let surface_html = store
+            .render_session_surface_html(
+                &spa_sid,
+                spa_pc_path,
+                &crate::surface_html::SurfaceRenderOptions::default(),
+            )
+            .expect("render lottie-studio Surface::Web HTML");
+        assert!(surface_html.contains("custom/lottie"));
+        assert!(surface_html.contains("lottie/engine.ts"));
+    }
+
+    #[test]
+    fn anti_fragile_security_and_path_traversal_guards() {
+        let store = test_session_store();
+        let allowed_dir = std::env::temp_dir().join(format!("dw-allowed-root-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&allowed_dir);
+        store.set_allowed_roots(vec![allowed_dir.clone()]);
+
+        // Non-existent path containing `..` traversal MUST be rejected!
+        let traversal = allowed_dir.join("..").join("..").join("outside-secret-nonexistent.pc");
+        assert!(
+            store.check_path_allowed(&traversal).is_err(),
+            "check_path_allowed must reject non-existent .. traversal: {}",
+            traversal.display()
+        );
+
+        // Trailing-dot FQDN must still be detected as a surface subdomain host
+        assert!(crate::session_routes::is_surface_subdomain_host("dw-surface-abc.localhost.:8651"));
+        // IPv6 loopback origin must be accepted
+        assert!(crate::session_routes::is_loopback_origin("http://[::1]:8651"));
+
+        let _ = std::fs::remove_dir_all(&allowed_dir);
     }
 }

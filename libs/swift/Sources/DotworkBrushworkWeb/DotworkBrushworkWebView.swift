@@ -260,7 +260,8 @@ final class DotworkBrushworkSchemeHandler: NSObject, WKURLSchemeHandler {
             data = asset
             mime = Self.mimeType(for: path)
         } else {
-            let notFound = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            let notFound: URLResponse = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)
+                ?? URLResponse(url: url, mimeType: "text/plain", expectedContentLength: 0, textEncodingName: nil)
             urlSchemeTask.didReceive(notFound)
             urlSchemeTask.didFinish()
             return
@@ -378,10 +379,12 @@ struct DotworkBrushworkRepresentable: UIViewRepresentable {
 }
 
 @MainActor
-final class DotworkBrushworkHostUIView: UIView {
+final class DotworkBrushworkHostUIView: UIView, WKNavigationDelegate {
     private let webView: WKWebView
     private let bridge = DotworkBrushworkMessageBridge()
     private var posterView: UIImageView?
+    private var isPageLoaded: Bool = false
+    private var pendingCommands: [DotworkBrushworkBridgeCommand] = []
     private var lastSceneId: String?
     private var lastDrivers: [String: Double] = [:]
     private var lastParams: [String: DotworkValue] = [:]
@@ -406,6 +409,7 @@ final class DotworkBrushworkHostUIView: UIView {
         self.webView = WKWebView(frame: .zero, configuration: cfg)
         super.init(frame: .zero)
         backgroundColor = .clear
+        webView.navigationDelegate = self
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.isScrollEnabled = false
@@ -436,6 +440,15 @@ final class DotworkBrushworkHostUIView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isPageLoaded = true
+        let queued = pendingCommands
+        pendingCommands.removeAll()
+        for cmd in queued {
+            evaluate(cmd)
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         webView.frame = bounds
@@ -452,7 +465,7 @@ final class DotworkBrushworkHostUIView: UIView {
             send(.setDriver(id: k, value: v))
         }
         lastDrivers = config.drivers
-        if config.params != lastParams, !config.params.isEmpty {
+        if config.params != lastParams {
             lastParams = config.params
             send(.setLookOverrides(config.params))
         }
@@ -473,6 +486,14 @@ final class DotworkBrushworkHostUIView: UIView {
     }
 
     private func send(_ command: DotworkBrushworkBridgeCommand) {
+        if !isPageLoaded {
+            pendingCommands.append(command)
+            return
+        }
+        evaluate(command)
+    }
+
+    private func evaluate(_ command: DotworkBrushworkBridgeCommand) {
         let js = "window.__dotworkReceive && window.__dotworkReceive(\(command.toJSONString()));"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
@@ -500,10 +521,12 @@ struct DotworkBrushworkRepresentable: NSViewRepresentable {
 }
 
 @MainActor
-final class DotworkBrushworkHostNSView: NSView {
+final class DotworkBrushworkHostNSView: NSView, WKNavigationDelegate {
     private let webView: WKWebView
     private let bridge = DotworkBrushworkMessageBridge()
     private var posterView: NSImageView?
+    private var isPageLoaded: Bool = false
+    private var pendingCommands: [DotworkBrushworkBridgeCommand] = []
     private var lastSceneId: String?
     private var lastDrivers: [String: Double] = [:]
     private var lastParams: [String: DotworkValue] = [:]
@@ -527,6 +550,7 @@ final class DotworkBrushworkHostNSView: NSView {
         self.webView = WKWebView(frame: .zero, configuration: cfg)
         super.init(frame: .zero)
         wantsLayer = true
+        webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
         webView.autoresizingMask = [.width, .height]
         addSubview(webView)
@@ -551,6 +575,15 @@ final class DotworkBrushworkHostNSView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isPageLoaded = true
+        let queued = pendingCommands
+        pendingCommands.removeAll()
+        for cmd in queued {
+            evaluate(cmd)
+        }
+    }
+
     override func layout() {
         super.layout()
         webView.frame = bounds
@@ -567,7 +600,7 @@ final class DotworkBrushworkHostNSView: NSView {
             send(.setDriver(id: k, value: v))
         }
         lastDrivers = config.drivers
-        if config.params != lastParams, !config.params.isEmpty {
+        if config.params != lastParams {
             lastParams = config.params
             send(.setLookOverrides(config.params))
         }
@@ -587,6 +620,14 @@ final class DotworkBrushworkHostNSView: NSView {
     }
 
     private func send(_ command: DotworkBrushworkBridgeCommand) {
+        if !isPageLoaded {
+            pendingCommands.append(command)
+            return
+        }
+        evaluate(command)
+    }
+
+    private func evaluate(_ command: DotworkBrushworkBridgeCommand) {
         let js = "window.__dotworkReceive && window.__dotworkReceive(\(command.toJSONString()));"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }

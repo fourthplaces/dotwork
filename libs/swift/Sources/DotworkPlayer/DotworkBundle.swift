@@ -213,6 +213,7 @@ public struct DotworkBundle: Sendable {
             let blend: String?
             let loadOp: String?
             let isFinalPresent: Bool?
+            let feedback: Bool?
             let scale: Double?
             let instanceLayout: InstanceLayoutSection?
         }
@@ -259,7 +260,7 @@ public struct DotworkBundle: Sendable {
                     blend: blend,
                     loadOp: loadOp,
                     isFinalPresent: p.isFinalPresent ?? false,
-                    feedback: false,
+                    feedback: p.feedback ?? false,
                     scale: p.scale ?? 1.0,
                     instanceStrideBytes: p.instanceLayout?.strideBytes ?? (pg.strideBytes ?? 0),
                     instanceAttributes: attrs
@@ -397,8 +398,11 @@ public struct DotworkBundle: Sendable {
         var i = n - 22
         while i >= minOffset {
             if bytes[i] == 0x50 && bytes[i + 1] == 0x4B && bytes[i + 2] == 0x05 && bytes[i + 3] == 0x06 {
-                eocd = i
-                break
+                let commentLen = Int(readU16(bytes, i + 20))
+                if i + 22 + commentLen == n {
+                    eocd = i
+                    break
+                }
             }
             if i == 0 { break }
             i -= 1
@@ -406,6 +410,10 @@ public struct DotworkBundle: Sendable {
         guard eocd >= 0 else {
             throw DotworkError.invalidBundle("ZIP archive missing end-of-central-directory record.")
         }
+
+        let maxEntryBytes = 64 * 1024 * 1024
+        let maxTotalBytes = 256 * 1024 * 1024
+        var totalDecodedBytes = 0
 
         let totalEntries = Int(readU16(bytes, eocd + 10))
         let cdSize = Int(readU32(bytes, eocd + 12))
@@ -443,6 +451,12 @@ public struct DotworkBundle: Sendable {
             guard Self.isSafePath(name) else {
                 throw DotworkError.invalidBundle("Unsafe ZIP entry path: \(name)")
             }
+            guard uncompSize >= 0, uncompSize <= maxEntryBytes else {
+                throw DotworkError.invalidBundle("ZIP entry \(name) exceeds maximum allowed size (\(maxEntryBytes) bytes).")
+            }
+            guard totalDecodedBytes + uncompSize <= maxTotalBytes else {
+                throw DotworkError.invalidBundle("ZIP archive exceeds maximum total uncompressed size (\(maxTotalBytes) bytes).")
+            }
 
             guard localOffset + 30 <= n else {
                 throw DotworkError.invalidBundle("ZIP local header out of bounds for \(name).")
@@ -460,9 +474,12 @@ public struct DotworkBundle: Sendable {
             }
 
             if method == 0 {
-                result[name] = Data(bytes[dataStart..<dataEnd])
+                let entryData = Data(bytes[dataStart..<dataEnd])
+                totalDecodedBytes += entryData.count
+                result[name] = entryData
             } else if method == 8 {
                 let inflated = try Self.inflateRaw(bytes[dataStart..<dataEnd], expectedSize: uncompSize)
+                totalDecodedBytes += inflated.count
                 result[name] = inflated
             } else {
                 throw DotworkError.invalidBundle("Unsupported ZIP compression method \(method) for \(name).")
@@ -474,21 +491,26 @@ public struct DotworkBundle: Sendable {
     private static func inflateRaw(_ slice: ArraySlice<UInt8>, expectedSize: Int) throws -> Data {
         if expectedSize == 0 { return Data() }
         let src = Array(slice)
+        guard !src.isEmpty else {
+            throw DotworkError.invalidBundle("Empty compressed payload for non-empty DEFLATE ZIP entry.")
+        }
         var dst = [UInt8](repeating: 0, count: max(expectedSize, 64))
-        let decodedSize = src.withUnsafeBufferPointer { srcBuf in
-            dst.withUnsafeMutableBufferPointer { dstBuf in
-                compression_decode_buffer(
-                    dstBuf.baseAddress!,
+        let decodedSize = src.withUnsafeBufferPointer { srcBuf -> Int in
+            guard let srcBase = srcBuf.baseAddress else { return 0 }
+            return dst.withUnsafeMutableBufferPointer { dstBuf -> Int in
+                guard let dstBase = dstBuf.baseAddress else { return 0 }
+                return compression_decode_buffer(
+                    dstBase,
                     dstBuf.count,
-                    srcBuf.baseAddress!,
+                    srcBase,
                     srcBuf.count,
                     nil,
                     COMPRESSION_ZLIB
                 )
             }
         }
-        guard decodedSize > 0 else {
-            throw DotworkError.invalidBundle("Failed to inflate DEFLATE ZIP entry.")
+        guard decodedSize == expectedSize else {
+            throw DotworkError.invalidBundle("Failed to inflate DEFLATE ZIP entry (decoded \(decodedSize) bytes, expected \(expectedSize)).")
         }
         return Data(dst.prefix(decodedSize))
     }

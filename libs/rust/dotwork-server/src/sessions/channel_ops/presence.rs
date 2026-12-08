@@ -12,7 +12,7 @@ impl SessionStore {
     ) -> Result<VolatilePresenceFrame, String> {
         let now_ms = now_epoch_ms();
         let principal_id = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -24,11 +24,10 @@ impl SessionStore {
         };
         self.rate_limiter
             .lock()
-            .expect("rate_limiter lock")
             .check_and_record(&principal_id, RateBucketKind::VolatilePresence, now_ms)?;
 
         let (rev, stored, scoped_thread_id) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -76,7 +75,7 @@ impl SessionStore {
             thread_id.trim()
         };
         let (rev, stored, effective_ttl) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -105,7 +104,7 @@ impl SessionStore {
     ) -> Result<(VolatilePresenceFrame, u64), String> {
         let now_ms = now_epoch_ms();
         let (rev, stored, effective_ttl) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -138,7 +137,7 @@ impl SessionStore {
     ) -> Result<(VolatilePresenceFrame, u64), String> {
         let now_ms = now_epoch_ms();
         let (rev, stored, effective_ttl) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -166,7 +165,7 @@ impl SessionStore {
     ) -> Result<VolatilePresenceFrame, String> {
         let now_ms = now_epoch_ms();
         let (rev, stored) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -194,7 +193,7 @@ impl SessionStore {
     ) -> Result<usize, String> {
         let now_ms = now_ms_override.unwrap_or_else(now_epoch_ms);
         let (rev, changed) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;

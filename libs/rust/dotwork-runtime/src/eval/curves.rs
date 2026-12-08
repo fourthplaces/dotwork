@@ -38,6 +38,9 @@ impl Curve {
             "spring" => Some(Self::Spring { bounce: 0.0 }),
             _ => {
                 let args = arguments(&text);
+                if !args.iter().all(|v| v.is_finite()) {
+                    return None;
+                }
                 if text.starts_with("cubic(") && args.len() == 4 {
                     return Some(Self::Cubic(clamp01(args[0]), args[1], clamp01(args[2]), args[3]));
                 }
@@ -71,7 +74,7 @@ impl Curve {
 
     /// Progress at 0-1 time `t`: 0 at or before 0, 1 at or after 1.
     pub fn eval(self, t: f64) -> f64 {
-        if t <= 0.0 {
+        if !t.is_finite() || t <= 0.0 {
             return 0.0;
         }
         if t >= 1.0 {

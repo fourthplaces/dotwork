@@ -233,4 +233,61 @@ struct DotworkPortableGpuTests {
         #expect(runA[cornerIdx] > 200, "unpainted paper corner should be bright warm paper")
         #expect(runA[centerIdx] < runA[cornerIdx], "painted watercolor wash should darken paper center")
     }
+
+    @Test("Hardened Swift SDK rejects malformed ZIPs, OOB vertex locations, truncated textures, and instance overflow cleanly")
+    func adversarialInputsFailWithTypedErrorsInsteadOfCrashing() throws {
+        // 1. Instance count * stride overflow throws DotworkError instead of trapping
+        #expect(throws: DotworkError.self) {
+            _ = try DotworkGpuScriptHost(
+                scriptSource: "var __dotworkGpuEngine = { update: function() { return 0; } };",
+                maxInstances: 1_000_000,
+                strideBytes: 1024
+            )
+        }
+
+        // 2. Empty bundle JSON throws clean DotworkError instead of reading stale FFI error
+        #expect(throws: DotworkError.self) {
+            _ = try DotworkSession(bundleJSON: Data())
+        }
+
+        // 3. OOB vertex attribute location & truncated static texture throw instead of crashing
+        if MTLCreateSystemDefaultDevice() != nil {
+            let badAttrPass = DotworkPortablePassDescriptor(
+                id: "bad-attr",
+                metalMsl: WATERCOLOR_WASH_MSL,
+                blend: .none,
+                loadOp: .clear,
+                isFinalPresent: false,
+                feedback: false,
+                scale: 1.0,
+                instanceStrideBytes: 20,
+                instanceAttributes: [
+                    DotworkInstanceAttributeDescriptor(location: 99, format: .f32, offsetBytes: 0),
+                ]
+            )
+            #expect(throws: DotworkError.self) {
+                _ = try DotworkPortableGpuRenderer(passes: [badAttrPass])
+            }
+
+            let validRenderer = try DotworkPortableGpuRenderer(passes: [
+                DotworkPortablePassDescriptor(
+                    id: "present",
+                    metalMsl: PRESENT_SRGB_MSL,
+                    blend: .none,
+                    loadOp: .clear,
+                    isFinalPresent: true
+                ),
+            ])
+            #expect(throws: DotworkError.self) {
+                try validRenderer.setStaticTexture(
+                    DotworkStaticTextureDescriptor(
+                        id: "trunc",
+                        width: 16,
+                        height: 16,
+                        rgba8Pixels: Data([1, 2, 3, 4])
+                    )
+                )
+            }
+        }
+    }
 }

@@ -12,7 +12,7 @@ impl SessionStore {
         workspace_id: &str,
         document: Option<&str>,
     ) -> Result<Vec<DoodleStroke>, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(workspace_id)
             .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -35,7 +35,7 @@ impl SessionStore {
     ) -> Result<DoodleStroke, String> {
         let now_ms = now_epoch_ms();
         let (sess_color, author_id, author_name, is_delegated) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -55,7 +55,7 @@ impl SessionStore {
             )
         };
         let (rev, stored) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -112,7 +112,7 @@ impl SessionStore {
         stroke_id: &str,
     ) -> Result<bool, String> {
         {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -126,7 +126,7 @@ impl SessionStore {
             )?;
         }
         let (rev, removed) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -157,7 +157,7 @@ impl SessionStore {
         document: Option<&str>,
     ) -> Result<usize, String> {
         {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -171,7 +171,7 @@ impl SessionStore {
             )?;
         }
         let (rev, cleared) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;

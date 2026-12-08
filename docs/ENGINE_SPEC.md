@@ -126,6 +126,8 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   onSceneUpdate?: (scene: WebEngineScene, state: TState) => void;
   /** Called whenever Studio toggles between Design (`'design'`) and interactive Preview (`'preview'`) mode. */
   onModeChange?: (mode: WebEngineMode, scene: WebEngineScene, state: TState) => void;
+  /** Called whenever Studio or the Motion Filmstrip scrubs to a specific timestamp in seconds. */
+  onSeek?: (timeSeconds: number, scene: WebEngineScene, state: TState) => void;
   /** Render one frame to the managed `<canvas>` (pure visual rendering). */
   render: (frame: WebEngineFrameContext<TState, TRuntime>) => void;
   /**
@@ -193,6 +195,8 @@ export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   dpr: number;
   time: number;
   dt: number;
+  /** True when rendering an explicit `seek` or `captureFrames` timestamp (deterministic scrub frame). */
+  isScrubbed?: boolean;
   /** Current Studio stage mode (`'design'` for scene editing, `'preview'` for interactive playback). */
   mode: WebEngineMode;
   scene: WebEngineScene;
@@ -202,6 +206,8 @@ export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   signals?: SignalBus;
   /** Single canonical write-back channel: emit Paperclip AST mutations to the active `.pc` file. */
   mutate: (ops: PcMutationOp[]) => void;
+  /** Request a coalesced repaint + bounds refresh (useful after async asset/font/image loads in static or Design mode). */
+  invalidate: () => void;
 }
 ```
 

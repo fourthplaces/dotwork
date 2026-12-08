@@ -151,8 +151,8 @@ export function isCanvasBridgeEnvelope(
   const obj = value as Record<string, unknown>;
   if (obj.channel !== CANVAS_BRIDGE_CHANNEL) return false;
   if (typeof obj.sessionId !== 'string' || !obj.sessionId) return false;
-  if (expectedSessionId && obj.sessionId !== expectedSessionId) return false;
-  if (expectedToken && obj.token !== expectedToken) return false;
+  if (expectedSessionId !== undefined && obj.sessionId !== expectedSessionId) return false;
+  if (expectedToken !== undefined && obj.token !== expectedToken) return false;
   if (typeof obj.revision !== 'number') return false;
   if (!obj.message || typeof obj.message !== 'object') return false;
   return typeof (obj.message as Record<string, unknown>).type === 'string';

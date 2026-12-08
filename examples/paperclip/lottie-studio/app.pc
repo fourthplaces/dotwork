@@ -1,0 +1,558 @@
+target html
+
+import "./tokens.pc" as theme
+import "../engines/lottie/scene.pc" as lottie
+
+/**
+ * Dotwork Lottie Studio — End-to-End Interactive Lottie Editor & Vibe-Coding Designer.
+ * Mounts the `custom/lottie` engine directly inside a declarative Paperclip HTML layout:
+ * - Drop or open ANY `.json` or `.lottie` file on disk
+ * - Switch between bundled Bodymovin animations & pure `.pc` vibe-coded compositions
+ * - Scrub frame-by-frame, play/pause, loop/bounce/once, reverse, adjust speed & markers
+ * - Toggle individual layers, recolor detected color swatches live, and export standard Lottie JSON!
+ * @frame(x: 24, y: 24, width: 1160, height: 700)
+ */
+public component LottieStudioApp {
+  script(src: "./code/lottie-studio.ts", target: "web", name: "LottieStudio")
+
+  prop brand = "DOTWORK LOTTIE" { label: "Studio Brand" }
+  prop subtitle = "BODYMOVIN · .JSON & .LOTTIE" { label: "Engine Badge" }
+
+  render section shell(id: "lottie-studio-shell") {
+    style {
+      width: 1160px
+      height: 700px
+      display: flex
+      flex-direction: column
+      background: var(theme.bg)
+      color: var(theme.ink)
+      border-radius: var(theme.radiusLg)
+      border: 1px solid var(theme.border)
+      overflow: hidden
+      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+      box-sizing: border-box
+    }
+
+    // Top Header Bar (with clean top breathing room below Studio's floating Preview pill)
+    header topBar {
+      style {
+        height: 64px
+        padding: 12px 20px 0 20px
+        display: flex
+        align-items: center
+        justify-content: space-between
+        background: var(theme.surface)
+        border-bottom: 1px solid var(theme.border)
+        flex-shrink: 0
+      }
+
+      div brandGroup {
+        style {
+          display: flex
+          align-items: center
+          gap: 10px
+        }
+        div dot {
+          style {
+            width: 10px
+            height: 10px
+            border-radius: 999px
+            background: var(theme.accent)
+          }
+        }
+        span brandTitle {
+          style {
+            font-weight: 800
+            font-size: 14px
+            letter-spacing: 0.08em
+          }
+          text brand
+        }
+        span badge {
+          style {
+            font-size: 10px
+            font-weight: 700
+            padding: 3px 8px
+            border-radius: 999px
+            background: var(theme.surfaceAlt)
+            border: 1px solid var(theme.border)
+            color: var(theme.accent)
+            letter-spacing: 0.06em
+          }
+          text subtitle
+        }
+      }
+
+      // Preset Switcher Pills
+      nav presetTabs {
+        style {
+          display: flex
+          align-items: center
+          gap: 6px
+        }
+        button presetRocket(id: "ls-preset-rocket") {
+          style {
+            padding: 6px 12px
+            border-radius: 9px
+            border: 1px solid var(theme.border)
+            background: var(theme.accent)
+            color: #060913
+            font-size: 12px
+            font-weight: 700
+            cursor: pointer
+          }
+          text "Rocket"
+        }
+        button presetPulse(id: "ls-preset-pulse") {
+          style {
+            padding: 6px 12px
+            border-radius: 9px
+            border: 1px solid var(theme.border)
+            background: var(theme.surfaceAlt)
+            color: var(theme.muted)
+            font-size: 12px
+            font-weight: 600
+            cursor: pointer
+          }
+          text "Pulse Orb"
+        }
+        button presetCheck(id: "ls-preset-check") {
+          style {
+            padding: 6px 12px
+            border-radius: 9px
+            border: 1px solid var(theme.border)
+            background: var(theme.surfaceAlt)
+            color: var(theme.muted)
+            font-size: 12px
+            font-weight: 600
+            cursor: pointer
+          }
+          text "Success Check"
+        }
+        button presetEq(id: "ls-preset-equalizer") {
+          style {
+            padding: 6px 12px
+            border-radius: 9px
+            border: 1px solid var(theme.border)
+            background: var(theme.surfaceAlt)
+            color: var(theme.muted)
+            font-size: 12px
+            font-weight: 600
+            cursor: pointer
+          }
+          text "Equalizer"
+        }
+        button presetVibe(id: "ls-preset-procedural") {
+          style {
+            padding: 6px 12px
+            border-radius: 9px
+            border: 1px solid var(theme.border)
+            background: var(theme.surfaceAlt)
+            color: var(theme.accent2)
+            font-size: 12px
+            font-weight: 700
+            cursor: pointer
+          }
+          text "Vibe .pc"
+        }
+      }
+
+      // File Import & Bodymovin Export Actions
+      div actions {
+        style {
+          display: flex
+          align-items: center
+          gap: 8px
+        }
+        button openFileBtn(id: "ls-btn-open") {
+          style {
+            padding: 7px 12px
+            border-radius: 9px
+            border: 1px solid var(theme.border)
+            background: var(theme.surfaceAlt)
+            color: var(theme.ink)
+            font-size: 12px
+            font-weight: 600
+            cursor: pointer
+          }
+          text "Open .json / .lottie"
+        }
+        button exportBtn(id: "ls-btn-export") {
+          style {
+            padding: 7px 13px
+            border-radius: 9px
+            border: 1px solid var(theme.accent)
+            background: var(theme.accent)
+            color: #060913
+            font-size: 12px
+            font-weight: 700
+            cursor: pointer
+          }
+          text "Export .json"
+        }
+      }
+    }
+
+    // Main Workspace Body: Stage + Inspector Sidebar
+    div body {
+      style {
+        flex: 1
+        display: flex
+        min-height: 0
+      }
+
+      // Left/Center Stage & Transport Column
+      div stageCol {
+        style {
+          flex: 1
+          display: flex
+          flex-direction: column
+          min-width: 0
+          padding: 16px
+          gap: 12px
+        }
+
+        // Interactive Lottie Stage Viewport (Drag & Drop target for .json / .lottie)
+        div stageViewport(id: "ls-drop-zone") {
+          style {
+            flex: 1
+            min-height: 0
+            position: relative
+            border-radius: var(theme.radiusMd)
+            border: 1px solid var(theme.border)
+            background: #0b1020
+            overflow: hidden
+            display: flex
+            align-items: center
+            justify-content: center
+          }
+
+          lottie.LottieShowcase player {
+            style {
+              width: 100%
+              height: 100%
+            }
+          }
+
+          div dropBanner(id: "ls-drop-banner") {
+            style {
+              position: absolute
+              bottom: 12px
+              right: 12px
+              padding: 5px 10px
+              border-radius: 8px
+              background: rgba(10, 15, 30, 0.78)
+              border: 1px solid var(theme.border)
+              font-size: 11px
+              color: var(theme.muted)
+              pointer-events: none
+            }
+            text "Drop any .json or .lottie file here"
+          }
+        }
+
+        // Transport & Timeline Scrubber Card
+        div transportCard {
+          style {
+            display: flex
+            flex-direction: column
+            gap: 10px
+            padding: 12px 14px
+            border-radius: var(theme.radiusMd)
+            background: var(theme.surface)
+            border: 1px solid var(theme.border)
+            flex-shrink: 0
+          }
+
+          // Top Row: Play/Pause, Scrubber, Frame Readout
+          div scrubberRow {
+            style {
+              display: flex
+              align-items: center
+              gap: 10px
+            }
+            button playBtn(id: "ls-btn-play") {
+              style {
+                padding: 6px 14px
+                border-radius: 8px
+                border: 1px solid var(theme.accent)
+                background: var(theme.accent)
+                color: #060913
+                font-size: 12px
+                font-weight: 800
+                cursor: pointer
+                min-width: 72px
+              }
+              text "Pause"
+            }
+            button resetBtn(id: "ls-btn-reset") {
+              style {
+                padding: 6px 10px
+                border-radius: 8px
+                border: 1px solid var(theme.border)
+                background: var(theme.surfaceAlt)
+                color: var(theme.ink)
+                font-size: 12px
+                font-weight: 600
+                cursor: pointer
+              }
+              text "Reset"
+            }
+            div scrubberTrack(id: "ls-scrubber-slot") {
+              style {
+                flex: 1
+                display: flex
+                align-items: center
+              }
+              span scrubberHint(id: "ls-scrubber-fallback") {
+                style {
+                  font-size: 11px
+                  color: var(theme.muted)
+                }
+                text "Timeline Scrubber (Preview Mode)"
+              }
+            }
+            span frameReadout(id: "ls-frame-readout") {
+              style {
+                font-family: ui-monospace, SFMono-Regular, monospace
+                font-size: 11px
+                font-weight: 700
+                color: var(theme.accent)
+                min-width: 124px
+                text-align: right
+              }
+              text "f 30 / 120 · 60fps"
+            }
+          }
+
+          // Bottom Row: Speed, Loop Mode, Direction, Named Markers
+          div controlsRow {
+            style {
+              display: flex
+              align-items: center
+              justify-content: space-between
+              gap: 12px
+              flex-wrap: wrap
+            }
+            div playbackModes {
+              style {
+                display: flex
+                align-items: center
+                gap: 6px
+              }
+              button speedHalf(id: "ls-speed-05") {
+                style {
+                  padding: 4px 8px
+                  border-radius: 6px
+                  border: 1px solid var(theme.border)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.muted)
+                  font-size: 11px
+                  font-weight: 600
+                  cursor: pointer
+                }
+                text "0.5×"
+              }
+              button speedNormal(id: "ls-speed-10") {
+                style {
+                  padding: 4px 8px
+                  border-radius: 6px
+                  border: 1px solid var(theme.accent)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.accent)
+                  font-size: 11px
+                  font-weight: 700
+                  cursor: pointer
+                }
+                text "1×"
+              }
+              button speedFast(id: "ls-speed-20") {
+                style {
+                  padding: 4px 8px
+                  border-radius: 6px
+                  border: 1px solid var(theme.border)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.muted)
+                  font-size: 11px
+                  font-weight: 600
+                  cursor: pointer
+                }
+                text "2×"
+              }
+              button loopBtn(id: "ls-loop-mode") {
+                style {
+                  padding: 4px 10px
+                  border-radius: 6px
+                  border: 1px solid var(theme.border)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.ink)
+                  font-size: 11px
+                  font-weight: 600
+                  cursor: pointer
+                }
+                text "Loop: loop"
+              }
+              button dirBtn(id: "ls-direction") {
+                style {
+                  padding: 4px 10px
+                  border-radius: 6px
+                  border: 1px solid var(theme.border)
+                  background: var(theme.surfaceAlt)
+                  color: var(theme.ink)
+                  font-size: 11px
+                  font-weight: 600
+                  cursor: pointer
+                }
+                text "Dir: forward"
+              }
+            }
+
+            div markerBar(id: "ls-markers-row") {
+              style {
+                display: flex
+                align-items: center
+                gap: 6px
+              }
+              span markerLabel {
+                style {
+                  font-size: 11px
+                  color: var(theme.muted)
+                }
+                text "Markers:"
+              }
+            }
+          }
+        }
+      }
+
+      // Right Lottie Inspector Sidebar (Live Layers + Live Color Swatches + Themes)
+      aside sidebar {
+        style {
+          width: 312px
+          background: var(theme.surface)
+          border-left: 1px solid var(theme.border)
+          padding: 16px
+          display: flex
+          flex-direction: column
+          gap: 16px
+          overflow-y: auto
+          flex-shrink: 0
+        }
+
+        // Composition Summary
+        div metaBox {
+          style {
+            padding: 12px
+            border-radius: var(theme.radiusMd)
+            background: var(theme.surfaceAlt)
+            border: 1px solid var(theme.border)
+            display: flex
+            flex-direction: column
+            gap: 4px
+          }
+          span compName(id: "ls-comp-name") {
+            style {
+              font-size: 13px
+              font-weight: 700
+            }
+            text "Rocket Launch"
+          }
+          span compStats(id: "ls-comp-stats") {
+            style {
+              font-size: 11px
+              font-family: ui-monospace, SFMono-Regular, monospace
+              color: var(theme.muted)
+            }
+            text "512×512 · 60fps · 2.00s · 5 layers"
+          }
+        }
+
+        // Dynamic Color Slots
+        div colorsSection {
+          style {
+            display: flex
+            flex-direction: column
+            gap: 8px
+          }
+          div colorsHead {
+            style {
+              display: flex
+              align-items: center
+              justify-content: space-between
+            }
+            span colorsTitle {
+              style {
+                font-size: 11px
+                font-weight: 700
+                text-transform: uppercase
+                letter-spacing: 0.08em
+                color: var(theme.muted)
+              }
+              text "Color Palette (Live Recolor)"
+            }
+            button resetColorsBtn(id: "ls-btn-reset-colors") {
+              style {
+                padding: 3px 7px
+                border-radius: 6px
+                border: 1px solid var(theme.border)
+                background: transparent
+                color: var(theme.muted)
+                font-size: 10px
+                cursor: pointer
+              }
+              text "Reset"
+            }
+          }
+          div swatchesGrid(id: "ls-swatches-grid") {
+            style {
+              display: flex
+              flex-wrap: wrap
+              gap: 8px
+            }
+          }
+        }
+
+        // Live Lottie Layer Tree
+        div layersSection {
+          style {
+            display: flex
+            flex-direction: column
+            gap: 8px
+            flex: 1
+            min-height: 0
+          }
+          span layersTitle {
+            style {
+              font-size: 11px
+              font-weight: 700
+              text-transform: uppercase
+              letter-spacing: 0.08em
+              color: var(theme.muted)
+            }
+            text "Lottie Layers"
+          }
+          div layersList(id: "ls-layers-list") {
+            style {
+              display: flex
+              flex-direction: column
+              gap: 6px
+            }
+          }
+        }
+
+        // Export Status Toast
+        div statusBox(id: "ls-status") {
+          style {
+            padding: 8px 10px
+            border-radius: 8px
+            background: var(theme.bg)
+            border: 1px solid var(theme.border)
+            font-size: 11px
+            color: var(theme.muted)
+          }
+          text "Ready · Space: play/pause · ←/→: step frame · 1–4: markers"
+        }
+      }
+    }
+  }
+}

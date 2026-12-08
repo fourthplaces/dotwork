@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import CoreGraphics
 import DotworkPlayer
 import Foundation
@@ -89,6 +91,7 @@ func runApp() {
         }
     }
 
+    #if os(macOS)
     // Launch real interactive macOS native SwiftUI window
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
@@ -106,6 +109,9 @@ func runApp() {
     window.makeKeyAndOrderFront(nil)
     app.activate(ignoringOtherApps: true)
     app.run()
+    #else
+    print("SwiftUIArcadeDemo CLI requires macOS; embed ArcadeRootView directly in your iOS SwiftUI App.")
+    #endif
 }
 
 MainActor.assumeIsolated {

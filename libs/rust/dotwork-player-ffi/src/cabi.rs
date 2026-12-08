@@ -750,6 +750,11 @@ pub unsafe extern "C" fn dotwork_player_eval_frame_into(
             set_last_error("Null arena pointer.");
             return -1;
         }
+        if arena_len > isize::MAX as usize {
+            set_last_error("Arena length exceeds isize::MAX.");
+            return -1;
+        }
+        clear_last_error();
         let arena = if arena_len == 0 {
             &mut []
         } else {

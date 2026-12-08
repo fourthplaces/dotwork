@@ -392,13 +392,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       inFlight: boolean;
       timer: ReturnType<typeof setTimeout> | null;
       flush: (() => void) | null;
-      pending: {
-        targetId: string | null;
-        controlId: string;
-        value: import('@dotwork/stage-protocol').InspectorControlValue;
-        seq?: number;
-      } | null;
-    }>({ inFlight: false, timer: null, flush: null, pending: null });
+      pending: Map<
+        string,
+        {
+          targetId: string | null;
+          controlId: string;
+          value: import('@dotwork/stage-protocol').InspectorControlValue;
+          seq?: number;
+        }
+      >;
+    }>({ inFlight: false, timer: null, flush: null, pending: new Map() });
 
     const handleControlDragStateChange = useCallback((controlId: string, dragging: boolean) => {
       if (dragging) {
@@ -898,27 +901,34 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             // AST writes are trailing-debounced during active drags (140ms) and single-flight
             // coalesced so pointer release always commits cleanly with zero slider jumps.
             const queue = pcScrubQueueRef.current;
+            const pendingKey = `${targetId ?? ''}::${controlId}`;
             const drainQueue = async () => {
               if (queue.inFlight) return;
               queue.inFlight = true;
               try {
-                while (queue.pending) {
-                  const next = queue.pending;
-                  queue.pending = null;
-                  await executePcControlChange(next.targetId, next.controlId, next.value, next.seq);
+                while (queue.pending.size > 0) {
+                  const batch = Array.from(queue.pending.values());
+                  queue.pending.clear();
+                  for (const next of batch) {
+                    try {
+                      await executePcControlChange(next.targetId, next.controlId, next.value, next.seq);
+                    } catch {
+                      // Isolate single control write failures so remaining queued controls still flush
+                    }
+                  }
                 }
               } finally {
                 queue.inFlight = false;
               }
             };
             queue.flush = () => {
-              if (queue.pending && !queue.inFlight) {
+              if (queue.pending.size > 0 && !queue.inFlight) {
                 void drainQueue();
               }
             };
 
             if (coalesceKey && draggingControlsRef.current.has(controlId)) {
-              queue.pending = { targetId, controlId, value, seq };
+              queue.pending.set(pendingKey, { targetId, controlId, value, seq });
               // T4 60fps fast-lane: when the live surface already handles ephemeral CSS-var
               // previewing synchronously (`previewControl`), defer AST commits completely until
               // `pointerup` (`handleControlDragStateChange(controlId, false)`) for zero mid-drag
@@ -947,7 +957,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               clearTimeout(queue.timer);
               queue.timer = null;
             }
-            queue.pending = { targetId, controlId, value, seq };
+            queue.pending.set(pendingKey, { targetId, controlId, value, seq });
             await drainQueue();
           },
           onPcControlReset: async (targetId, controlId) => {
@@ -1262,6 +1272,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         setHost: (nextHost) => {
           hostRef.current = nextHost;
           dispatchShell({ type: 'setActiveHost', host: nextHost });
+          for (const cb of [...hostWaitersRef.current]) cb(nextHost);
         },
         getSurfaceElement: () => surfaceRef.current,
         findActiveCanvas: () => {

@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -520,7 +522,7 @@ impl LiveStudioBridge {
         client_id: &str,
     ) -> mpsc::UnboundedReceiver<OutboundCaptureRequest> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut guard = self.clients.lock().expect("bridge clients lock");
+        let mut guard = self.clients.lock();
         let list = guard.entry(session_id.to_string()).or_default();
         list.retain(|(id, sender)| id != client_id && !sender.is_closed());
         list.push((client_id.to_string(), tx));
@@ -529,7 +531,7 @@ impl LiveStudioBridge {
 
     /// Detaches only `client_id` from `session_id`, keeping other open tabs intact.
     pub fn detach_client(&self, session_id: &str, client_id: &str) {
-        let mut guard = self.clients.lock().expect("bridge clients lock");
+        let mut guard = self.clients.lock();
         if let Some(list) = guard.get_mut(session_id) {
             list.retain(|(id, sender)| id != client_id && !sender.is_closed());
             if list.is_empty() {
@@ -548,7 +550,7 @@ impl LiveStudioBridge {
     }
 
     pub fn has_live_client(&self, session_id: &str) -> bool {
-        let mut guard = self.clients.lock().expect("bridge clients lock");
+        let mut guard = self.clients.lock();
         if let Some(list) = guard.get_mut(session_id) {
             list.retain(|(_, sender)| !sender.is_closed());
             if list.is_empty() {
@@ -565,7 +567,6 @@ impl LiveStudioBridge {
         if let Some(tx) = self
             .pending
             .lock()
-            .expect("bridge pending lock")
             .remove(request_id)
         {
             let _ = tx.send(result);
@@ -579,7 +580,7 @@ impl LiveStudioBridge {
         plan: &CapturePlan,
     ) -> Result<Vec<CapturedFrame>, String> {
         let senders: Vec<mpsc::UnboundedSender<OutboundCaptureRequest>> = {
-            let mut guard = self.clients.lock().expect("bridge clients lock");
+            let mut guard = self.clients.lock();
             if let Some(list) = guard.get_mut(session_id) {
                 list.retain(|(_, sender)| !sender.is_closed());
                 let active: Vec<_> = list.iter().rev().map(|(_, s)| s.clone()).collect();
@@ -601,7 +602,6 @@ impl LiveStudioBridge {
         let (tx, rx) = oneshot::channel();
         self.pending
             .lock()
-            .expect("bridge pending lock")
             .insert(req_id.clone(), tx);
 
         let payload = json!({
@@ -621,7 +621,7 @@ impl LiveStudioBridge {
             }
         }
         if !dispatched {
-            self.pending.lock().expect("bridge pending lock").remove(&req_id);
+            self.pending.lock().remove(&req_id);
             return Err("Live Studio WebSocket disconnected before capture.".to_string());
         }
 
@@ -629,7 +629,7 @@ impl LiveStudioBridge {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err("Capture request cancelled.".to_string()),
             Err(_) => {
-                self.pending.lock().expect("bridge pending lock").remove(&req_id);
+                self.pending.lock().remove(&req_id);
                 Err("Timed out waiting for live Studio canvas capture.".to_string())
             }
         }

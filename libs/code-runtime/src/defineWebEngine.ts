@@ -128,6 +128,8 @@ export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   dpr: number;
   time: number;
   dt: number;
+  /** True when rendering an explicit `seek` or `captureFrames` timestamp (deterministic scrub frame). */
+  isScrubbed?: boolean;
   /** Current Studio stage mode (`'design'` for scene editing, `'preview'` for interactive playback). */
   mode: WebEngineMode;
   scene: WebEngineScene;
@@ -137,6 +139,8 @@ export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   signals?: SignalBus;
   /** Single canonical write-back channel: emit Paperclip AST mutations to the active `.pc` file. */
   mutate: (ops: PcMutationOp[]) => void;
+  /** Request a coalesced repaint + bounds refresh (useful after async asset/font/image loads in static or Design mode). */
+  invalidate: () => void;
 }
 
 export interface WebEnginePointerEvent {
@@ -176,6 +180,8 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   onSceneUpdate?: (scene: WebEngineScene, state: TState) => void;
   /** Called whenever Studio toggles between Design (`'design'`) and interactive Preview (`'preview'`) mode. */
   onModeChange?: (mode: WebEngineMode, scene: WebEngineScene, state: TState) => void;
+  /** Called whenever Studio or the Motion Filmstrip scrubs to a specific timestamp in seconds. */
+  onSeek?: (timeSeconds: number, scene: WebEngineScene, state: TState) => void;
   /** Render one frame to the managed `<canvas>` (pure visual rendering). */
   render: (frame: WebEngineFrameContext<TState, TRuntime>) => void;
   /**
@@ -220,6 +226,23 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
 export interface SnapshotCapableHost extends StageHost {
   snapshot?: () => unknown;
   restore?: (saved: unknown) => void;
+}
+
+// Module-level Preview keyboard focus coordinator so multiple mounted controller
+// instances on the same page never collide on global key events (single active
+// host receives keys immediately without requiring a click; with 2+ hosts,
+// clicking or focusing a canvas routes keys exclusively to that instance).
+const activePreviewControllerHosts = new Map<symbol, () => void>();
+let focusedPreviewControllerHost: symbol | null = null;
+
+function claimPreviewControllerFocus(id: symbol): void {
+  if (!activePreviewControllerHosts.has(id)) return;
+  if (focusedPreviewControllerHost === id) return;
+  const prev = focusedPreviewControllerHost;
+  focusedPreviewControllerHost = id;
+  if (prev !== null) {
+    activePreviewControllerHosts.get(prev)?.();
+  }
 }
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -423,7 +446,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
     supportsNodeRects: true,
     supportsComputedProps: true,
     supportsVariants: true,
-    supportsTimeline: animate,
+    supportsTimeline: animate || clockModel === 'scrubbable',
     supportsScenes: false,
     supportsDrivers: true,
     supportsCues: true,
@@ -507,9 +530,11 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
       let runtime: TRuntime | null = null;
       let canvas: HTMLCanvasElement | null = null;
       let rafId = 0;
+      let invalidateRafId = 0;
       let disposed = false;
       let startTime = 0;
       let lastTime = 0;
+      let scrubTimeSeconds: number | null = null;
       let playing = true;
       let mode: WebEngineMode = 'design';
       let revision = 0;
@@ -517,9 +542,11 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
       let cssHeight = 400;
       let currentDpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
 
+      const controllerFocusId = Symbol('dw-preview-controller');
       const keys = new Set<string>();
       const justPressed = new Set<string>();
       let keysAttached = false;
+      let detachCanvasFocusListeners: (() => void) | null = null;
       const CONTROLLER_PREVENT_KEYS = new Set([
         'ArrowUp',
         'ArrowDown',
@@ -527,6 +554,14 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         'ArrowRight',
         'Space',
       ]);
+
+      const clearKeys = () => {
+        keys.clear();
+        justPressed.clear();
+      };
+
+      const hasControllerFocus = (): boolean =>
+        activePreviewControllerHosts.size <= 1 || focusedPreviewControllerHost === controllerFocusId;
 
       const isEditableTarget = (target: EventTarget | null): boolean => {
         if (!target || typeof target !== 'object') return false;
@@ -536,7 +571,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
       };
 
       const onKeyDown = (e: KeyboardEvent) => {
-        if (disposed || mode !== 'preview' || isEditableTarget(e.target)) return;
+        if (disposed || mode !== 'preview' || isEditableTarget(e.target) || !hasControllerFocus()) return;
         if (!e.repeat) justPressed.add(e.code);
         keys.add(e.code);
         if (CONTROLLER_PREVENT_KEYS.has(e.code)) {
@@ -549,12 +584,15 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
       };
 
       const onWindowBlur = () => {
-        keys.clear();
-        justPressed.clear();
+        clearKeys();
       };
 
       const attachPreviewKeys = () => {
         if (!spec.controller || keysAttached || typeof window === 'undefined') return;
+        activePreviewControllerHosts.set(controllerFocusId, clearKeys);
+        if (focusedPreviewControllerHost === null) {
+          focusedPreviewControllerHost = controllerFocusId;
+        }
         window.addEventListener('keydown', onKeyDown);
         window.addEventListener('keyup', onKeyUp);
         window.addEventListener('blur', onWindowBlur);
@@ -562,21 +600,29 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
       };
 
       const detachPreviewKeys = () => {
+        activePreviewControllerHosts.delete(controllerFocusId);
+        if (focusedPreviewControllerHost === controllerFocusId) {
+          focusedPreviewControllerHost = activePreviewControllerHosts.keys().next().value ?? null;
+        }
         if (keysAttached && typeof window !== 'undefined') {
           window.removeEventListener('keydown', onKeyDown);
           window.removeEventListener('keyup', onKeyUp);
           window.removeEventListener('blur', onWindowBlur);
         }
         keysAttached = false;
-        keys.clear();
-        justPressed.clear();
+        clearKeys();
       };
 
       const enterPreviewController = () => {
         if (!spec.controller) return;
         attachPreviewKeys();
         if (runtime === null) {
-          runtime = spec.controller.create(scene, state);
+          try {
+            runtime = spec.controller.create(scene, state);
+          } catch (err) {
+            detachPreviewKeys();
+            throw err;
+          }
         }
       };
 
@@ -609,6 +655,25 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         if (rafId && typeof cancelAnimationFrame === 'function') {
           cancelAnimationFrame(rafId);
           rafId = 0;
+        }
+        if (invalidateRafId && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(invalidateRafId);
+          invalidateRafId = 0;
+        }
+      };
+
+      const invalidate = () => {
+        if (disposed || !canvas || rafId || invalidateRafId) return;
+        if (typeof requestAnimationFrame === 'function') {
+          invalidateRafId = requestAnimationFrame((nowMs) => {
+            invalidateRafId = 0;
+            if (disposed || !canvas) return;
+            renderOneFrame(nowMs);
+            emitRects();
+          });
+        } else {
+          renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+          emitRects();
         }
       };
 
@@ -663,14 +728,33 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         }
       });
 
-      const renderOneFrame = (nowMs: number) => {
+      const renderOneFrame = (
+        nowMs: number,
+        explicitTimeSeconds?: number,
+        allowControllerStep = false,
+      ) => {
         if (disposed || !canvas) return;
-        if (startTime === 0) startTime = nowMs;
-        const dt = lastTime === 0 ? 1 / 60 : Math.min(0.1, Math.max(0, (nowMs - lastTime) / 1000));
-        lastTime = nowMs;
-        if (mode === 'preview' && spec.controller && runtime !== null && playing) {
-          spec.controller.step(runtime, scene, state, dt, { keys, justPressed }, getViewport());
-          justPressed.clear();
+        const isExplicitSeek = typeof explicitTimeSeconds === 'number' && Number.isFinite(explicitTimeSeconds);
+        let dt = 0;
+        let resolvedTime = 0;
+        let isScrubbed = false;
+        if (isExplicitSeek) {
+          resolvedTime = Math.max(0, explicitTimeSeconds);
+          isScrubbed = true;
+        } else if (scrubTimeSeconds !== null && !playing) {
+          resolvedTime = scrubTimeSeconds;
+          isScrubbed = true;
+        } else {
+          if (startTime === 0) startTime = nowMs;
+          if (allowControllerStep) {
+            dt = lastTime === 0 ? 1 / 60 : Math.min(0.1, Math.max(0, (nowMs - lastTime) / 1000));
+            lastTime = nowMs;
+          }
+          resolvedTime = Math.max(0, (nowMs - startTime) / 1000);
+          if (allowControllerStep && mode === 'preview' && spec.controller && runtime !== null && playing) {
+            spec.controller.step(runtime, scene, state, dt, { keys, justPressed }, getViewport());
+            justPressed.clear();
+          }
         }
         const dpr = currentDpr;
         const ctx2d = canvas.getContext('2d');
@@ -680,14 +764,16 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           width: canvas.width,
           height: canvas.height,
           dpr,
-          time: (nowMs - startTime) / 1000,
+          time: resolvedTime,
           dt,
+          isScrubbed,
           mode,
           scene,
           state,
           runtime,
           signals: ctx.signals,
           mutate,
+          invalidate,
         });
       };
 
@@ -697,7 +783,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         rafId = requestAnimationFrame((nowMs) => {
           rafId = 0;
           if (disposed || !canvas) return;
-          renderOneFrame(nowMs);
+          renderOneFrame(nowMs, undefined, true);
           scheduleFrame();
         });
       };
@@ -705,6 +791,8 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
       let ownedCanvas = false;
 
       const mountTargetCanvas = (el: HTMLCanvasElement, w?: number, h?: number) => {
+        detachCanvasFocusListeners?.();
+        detachCanvasFocusListeners = null;
         currentDpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
         const rect = el.getBoundingClientRect?.();
         cssWidth = Math.max(240, Math.round(w || rect?.width || el.clientWidth || 640));
@@ -712,6 +800,22 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         el.width = Math.round(cssWidth * currentDpr);
         el.height = Math.round(cssHeight * currentDpr);
         canvas = el;
+        if (spec.controller && typeof el.addEventListener === 'function') {
+          if (typeof el.tabIndex === 'number' && el.tabIndex < 0) {
+            el.tabIndex = 0;
+          }
+          const onClaimFocus = () => {
+            if (!disposed && mode === 'preview') {
+              claimPreviewControllerFocus(controllerFocusId);
+            }
+          };
+          el.addEventListener('pointerdown', onClaimFocus);
+          el.addEventListener('focus', onClaimFocus);
+          detachCanvasFocusListeners = () => {
+            el.removeEventListener('pointerdown', onClaimFocus);
+            el.removeEventListener('focus', onClaimFocus);
+          };
+        }
         lastTime = 0;
         renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
         emitRects();
@@ -772,10 +876,9 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
 
       const authoring: AuthoringHost = {
         attachCanvasElement(_canvasId: SurfaceId, el: HTMLCanvasElement | null) {
-          if (rafId && typeof cancelAnimationFrame === 'function') {
-            cancelAnimationFrame(rafId);
-            rafId = 0;
-          }
+          stopRaf();
+          detachCanvasFocusListeners?.();
+          detachCanvasFocusListeners = null;
           if (ownedCanvas) canvas?.remove();
           ownedCanvas = false;
           canvas = null;
@@ -783,10 +886,9 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           mountTargetCanvas(el);
         },
         attachSurfaceElement(_surfaceId: SurfaceId, container: HTMLElement | null) {
-          if (rafId && typeof cancelAnimationFrame === 'function') {
-            cancelAnimationFrame(rafId);
-            rafId = 0;
-          }
+          stopRaf();
+          detachCanvasFocusListeners?.();
+          detachCanvasFocusListeners = null;
           if (ownedCanvas) canvas?.remove();
           ownedCanvas = false;
           canvas = null;
@@ -829,10 +931,22 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
 
       const host: SnapshotCapableHost = {
         send(command: RendererCommand) {
+          const resolveSafeDpr = (raw: unknown): number => {
+            if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+              return Math.min(4, raw);
+            }
+            return typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+          };
           if (command.kind === 'mount') {
-            currentDpr =
-              command.dpr || (typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1);
-            if (command.width > 0 && command.height > 0) {
+            currentDpr = resolveSafeDpr(command.dpr);
+            if (
+              typeof command.width === 'number' &&
+              Number.isFinite(command.width) &&
+              command.width > 0 &&
+              typeof command.height === 'number' &&
+              Number.isFinite(command.height) &&
+              command.height > 0
+            ) {
               cssWidth = Math.max(1, command.width);
               cssHeight = Math.max(1, command.height);
               if (canvas) {
@@ -843,9 +957,11 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
           } else if (command.kind === 'setMode') {
+            scrubTimeSeconds = null;
             if (mode !== command.mode) {
               mode = command.mode;
               if (mode === 'preview') {
+                playing = true;
                 enterPreviewController();
                 lastTime = 0;
               } else {
@@ -854,7 +970,11 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               }
               spec.onModeChange?.(mode, scene, state);
             }
-            renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            renderOneFrame(
+              typeof performance !== 'undefined' ? performance.now() : 0,
+              undefined,
+              mode === 'preview',
+            );
             emitRects();
             if (shouldAnimateNow() && !rafId) {
               lastTime = 0;
@@ -862,9 +982,19 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
             }
           } else if (command.kind === 'resetSim') {
             resetPreviewController();
+            startTime = 0;
             lastTime = 0;
-            renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            scrubTimeSeconds = null;
+            if (mode === 'preview') playing = true;
+            renderOneFrame(
+              typeof performance !== 'undefined' ? performance.now() : 0,
+              undefined,
+              mode === 'preview',
+            );
             emitRects();
+            if (shouldAnimateNow() && !rafId) {
+              scheduleFrame();
+            }
           } else if (command.kind === 'setDriver' && typeof command.value === 'number') {
             drivers[command.driver] = command.value;
             scene = buildWebEngineScene(payload, drivers, variants, params);
@@ -885,22 +1015,94 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
           } else if (command.kind === 'resize' && canvas) {
-            currentDpr =
-              command.dpr || (typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1);
-            cssWidth = Math.max(1, command.width);
-            cssHeight = Math.max(1, command.height);
+            currentDpr = resolveSafeDpr(command.dpr);
+            if (typeof command.width === 'number' && Number.isFinite(command.width) && command.width > 0) {
+              cssWidth = Math.max(1, command.width);
+            }
+            if (typeof command.height === 'number' && Number.isFinite(command.height) && command.height > 0) {
+              cssHeight = Math.max(1, command.height);
+            }
             canvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
             canvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
           } else if (command.kind === 'setPlaying') {
-            playing = Boolean(command.playing);
+            const nextPlaying = Boolean(command.playing);
+            const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+            if (!nextPlaying && playing) {
+              // Capture elapsed playback time so resuming does not jump across the paused interval.
+              if (scrubTimeSeconds === null && startTime !== 0) {
+                scrubTimeSeconds = Math.max(0, (nowMs - startTime) / 1000);
+              }
+            } else if (nextPlaying && scrubTimeSeconds !== null) {
+              startTime = nowMs - scrubTimeSeconds * 1000;
+              scrubTimeSeconds = null;
+            }
+            playing = nextPlaying;
             if (shouldAnimateNow() && !rafId) {
               lastTime = 0;
               scheduleFrame();
             } else if (!shouldAnimateNow()) {
               stopRaf();
             }
+          } else if (command.kind === 'seek') {
+            const raw = Number(command.timeSeconds);
+            const targetTime = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+            const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+            scrubTimeSeconds = targetTime;
+            if (playing) {
+              startTime = nowMs - targetTime * 1000;
+              lastTime = nowMs;
+            }
+            spec.onSeek?.(targetTime, scene, state);
+            renderOneFrame(nowMs, targetTime);
+            emitRects();
+          } else if (command.kind === 'captureFrames') {
+            const frames: string[] = [];
+            const prevScrub = scrubTimeSeconds;
+            const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+            const restoreTime =
+              prevScrub !== null
+                ? prevScrub
+                : startTime !== 0
+                  ? Math.max(0, (nowMs - startTime) / 1000)
+                  : 0;
+            const times = Array.isArray(command.times) ? command.times.slice(0, 120) : [];
+            if (canvas && canvas.width > 0 && canvas.height > 0) {
+              try {
+                for (const t of times) {
+                  const raw = Number(t);
+                  const clamped = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+                  spec.onSeek?.(clamped, scene, state);
+                  renderOneFrame(nowMs, clamped);
+                  frames.push(canvas.toDataURL('image/png'));
+                }
+              } finally {
+                try {
+                  spec.onSeek?.(restoreTime, scene, state);
+                  if (prevScrub !== null) {
+                    renderOneFrame(nowMs, prevScrub);
+                  } else {
+                    renderOneFrame(nowMs);
+                  }
+                } catch {
+                  // Ensure framesCaptured still emits even if restore throws
+                }
+              }
+            }
+            emit({ kind: 'framesCaptured', requestId: command.requestId, frames });
+          } else if (command.kind === 'setVariants') {
+            for (const key of Object.keys(variants)) {
+              delete variants[key];
+            }
+            Object.assign(variants, command.variants);
+            scene = buildWebEngineScene(payload, drivers, variants, params);
+            spec.onSceneUpdate?.(scene, state);
+            if (runtime !== null) {
+              spec.controller?.onSceneUpdate?.(runtime, scene, state);
+            }
+            renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            emitRects();
           }
         },
         subscribe(listener) {
@@ -929,14 +1131,25 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           disposed = true;
           const idx = hostAccessors.indexOf(hostAccessor);
           if (idx >= 0) hostAccessors.splice(idx, 1);
-          unsubSignals?.();
-          stopRaf();
-          exitPreviewController();
-          spec.dispose?.(state);
-          if (ownedCanvas) canvas?.remove();
-          ownedCanvas = false;
-          canvas = null;
-          listeners.clear();
+          try {
+            unsubSignals?.();
+          } finally {
+            stopRaf();
+            try {
+              exitPreviewController();
+            } finally {
+              try {
+                spec.dispose?.(state);
+              } finally {
+                if (ownedCanvas) canvas?.remove();
+                detachCanvasFocusListeners?.();
+                detachCanvasFocusListeners = null;
+                ownedCanvas = false;
+                canvas = null;
+                listeners.clear();
+              }
+            }
+          }
         },
         authoring,
         ...(interaction ? { interaction } : {}),

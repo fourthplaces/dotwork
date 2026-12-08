@@ -2062,6 +2062,7 @@ impl Player {
         match plan.eval_frame(&self.setup.modules, &clock, &self.live.surface, self.frame_index, arena) {
             Ok(write) => {
                 self.frame_index = self.frame_index.wrapping_add(1);
+                self.dirty = false;
                 Ok(write)
             }
             Err(e @ FrameError::TooSmall { .. }) => Err(invalid_value(e.to_string())),

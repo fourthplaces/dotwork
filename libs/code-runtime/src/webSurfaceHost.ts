@@ -398,6 +398,12 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
       }
 
       return new Promise<HitTestResult>((resolve) => {
+        const existing = pendingHits.get(request.requestId);
+        if (existing) {
+          if (existing.timer !== null) clearTimeout(existing.timer);
+          existing.resolve({ requestId: request.requestId, revision, target: null, path: [] });
+          pendingHits.delete(request.requestId);
+        }
         const timer = setTimeout(() => {
           pendingHits.delete(request.requestId);
           resolve({ requestId: request.requestId, revision, target: null, path: [] });

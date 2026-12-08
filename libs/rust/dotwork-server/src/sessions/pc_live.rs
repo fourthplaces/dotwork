@@ -165,7 +165,7 @@ impl SessionStore {
         // Compute non-destructive cross-file refactor suggestions from Old AST <-> New AST diff
         // before committing the raw file replace (never silently rewrites other files!).
         let refactor_suggestions = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             guard
                 .get(session_id)
                 .map(|s| {
@@ -229,25 +229,31 @@ impl SessionStore {
     /// Performs all filesystem `stat` calls OUTSIDE the `sessions` read lock and avoids cloning
     /// file contents when listing single-file session paths.
     pub fn watched_pc_targets(&self) -> Vec<WatchedPcTarget> {
-        let snapshots: Vec<(String, PathBuf, Vec<String>)> = {
-            let guard = self.sessions.read().expect("session lock");
+        let snapshots: Vec<(String, PathBuf, Option<String>, Vec<String>)> = {
+            let guard = self.sessions.read();
             guard
                 .iter()
                 .filter_map(|(session_id, s)| {
                     let src_path = s.source_path.as_ref()?.clone();
+                    let active_rel = s
+                        .pc_entries
+                        .iter()
+                        .find(|e| e.active)
+                        .or_else(|| s.pc_entries.first())
+                        .map(|e| e.path.clone());
                     let pc_paths: Vec<String> = s
                         .workspace
                         .list_all()
                         .into_iter()
                         .filter_map(|e| e.path.strip_prefix("pc/").map(str::to_string))
                         .collect();
-                    Some((session_id.clone(), src_path, pc_paths))
+                    Some((session_id.clone(), src_path, active_rel, pc_paths))
                 })
                 .collect()
         };
 
         let mut out = Vec::new();
-        for (session_id, src_path, pc_paths) in snapshots {
+        for (session_id, src_path, active_rel, pc_paths) in snapshots {
             let push_target = |out: &mut Vec<WatchedPcTarget>,
                                session_id: String,
                                root_dir: PathBuf,
@@ -266,8 +272,26 @@ impl SessionStore {
             } else if src_path.is_file()
                 && src_path.extension().and_then(OsStr::to_str) == Some("pc")
             {
-                if let Some(parent) = src_path.parent() {
-                    push_target(&mut out, session_id, parent.to_path_buf(), Some(pc_paths));
+                // Derive the exact common ancestor root used when seeding `pc/<rel>` keys
+                // (crucial when a `.pc` file imports `../...` across directories so `active_rel`
+                // has nested segments like `arcade-spa/app.pc`).
+                let src_canon =
+                    std::fs::canonicalize(&src_path).unwrap_or_else(|_| src_path.clone());
+                let resolved_root = active_rel
+                    .as_deref()
+                    .and_then(|rel| {
+                        let depth = Path::new(rel).components().count();
+                        let mut root = src_canon.clone();
+                        for _ in 0..depth {
+                            if !root.pop() {
+                                return None;
+                            }
+                        }
+                        root.join(rel).is_file().then_some(root)
+                    })
+                    .or_else(|| src_canon.parent().map(Path::to_path_buf));
+                if let Some(root_dir) = resolved_root {
+                    push_target(&mut out, session_id, root_dir, Some(pc_paths));
                 }
             } else if src_path.is_dir() {
                 let pc_sub = src_path.join("pc");
@@ -282,7 +306,7 @@ impl SessionStore {
     /// `watch.rs` keeps `CodeBundlerReactor` and `CustomEngineReactor` warm on external disk edits.
     pub fn watched_code_targets(&self) -> Vec<WatchedCodeTarget> {
         let snapshots: Vec<(String, PathBuf)> = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             guard
                 .iter()
                 .filter_map(|(session_id, s)| {
@@ -353,7 +377,7 @@ impl SessionStore {
         let full_key = format!("{namespace}/{clean}");
         let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
         {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -480,7 +504,7 @@ impl SessionStore {
         }
         let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
         let is_echo_or_stale = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -520,7 +544,7 @@ impl SessionStore {
         // reactor compilation). Fall back to legacy raw write only when the file has a syntax error
         // so parse diagnostics still surface cleanly in Studio.
         if let Ok(disk_out) = self.ingest_disk_pc_change(session_id, clean, content, false) {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             if let Some(s) = guard.get(session_id) {
                 let html_output = s.html_cache.get(clean).cloned();
                 return Ok(Some(WritePcOutcome {
@@ -583,7 +607,7 @@ impl SessionStore {
         include_snapshot: bool,
     ) -> Result<Value, String> {
         let (mut graph, current_rev, current_snap) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -657,7 +681,7 @@ impl SessionStore {
 
         if state_ops.is_empty() {
             let (rev, snap) = {
-                let guard = self.sessions.read().expect("session lock");
+                let guard = self.sessions.read();
                 let s = guard.get(session_id);
                 (
                     s.map(|x| x.rev).unwrap_or(0),
@@ -691,7 +715,7 @@ impl SessionStore {
             ReconcileStatus::Committed { .. } => {
                 // Rewrite Room comment anchors atomically so pins survive file/component renames
                 if !graph_outcome.anchor_rewrites.is_empty() {
-                    let mut guard = self.sessions.write().expect("session lock");
+                    let mut guard = self.sessions.write();
                     if let Some(s) = guard.get_mut(session_id) {
                         for rw in &graph_outcome.anchor_rewrites {
                             for thread in s.room.threads.values_mut() {
@@ -815,7 +839,7 @@ impl SessionStore {
     /// - `embeddableWidgets` (public components mountable inside engines with `supportsChildMounts`)
     /// - `allTokens` (merged map of universal token values across all Token Files)
     pub fn project_pc_index(&self, session_id: &str) -> Result<Value, String> {
-        let sessions = self.sessions.read().expect("session lock");
+        let sessions = self.sessions.read();
         let s = sessions
             .get(session_id)
             .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
@@ -997,7 +1021,7 @@ impl SessionStore {
         author: &str,
     ) -> Result<(String, WritePcOutcome), String> {
         let (title, sources, existing_files) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1146,7 +1170,7 @@ public component {comp_name} {{\n\
     /// For `target html`, also seeds `html_cache` so subsequent edits stream minimal [`HtmlPatch`]es!
     pub fn compile_pc_engine(&self, session_id: &str, pc_path: &str) -> Result<Value, String> {
         let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");
-        let mut sessions = self.sessions.write().expect("session lock");
+        let mut sessions = self.sessions.write();
         let s = sessions
             .get_mut(session_id)
             .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
@@ -1256,7 +1280,7 @@ public component {comp_name} {{\n\
     }
 
     pub fn read_pc_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1268,7 +1292,7 @@ public component {comp_name} {{\n\
         &self,
         session_id: &str,
     ) -> Result<(Vec<PcEntrypoint>, BTreeMap<String, String>), String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1315,7 +1339,7 @@ public component {comp_name} {{\n\
         opts: &paperclip::OutlineOptions,
     ) -> Result<paperclip::AstOutline, String> {
         let graph = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1337,7 +1361,7 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
     ) -> Result<paperclip::GraphInterface, String> {
         let (graph, workspace_docs, mountable_targets) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1425,7 +1449,7 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcSemanticIndex, String> {
         let (entry, parsed_docs) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1456,7 +1480,7 @@ public component {comp_name} {{\n\
         package: Option<&str>,
     ) -> Result<Value, String> {
         let (entry, graph, rev) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1633,7 +1657,7 @@ public component {comp_name} {{\n\
             .trim_start_matches("./")
             .to_string();
         let (src, doc, idx, token_values) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1673,7 +1697,7 @@ public component {comp_name} {{\n\
         entry_path: Option<&str>,
     ) -> Result<paperclip::PcLayerTree, String> {
         let (entry, rev, graph_opt) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1758,7 +1782,7 @@ public component {comp_name} {{\n\
 
         if mode == "commit" {
             let (final_content, effective_base_rev) = {
-                let mut guard = self.sessions.write().expect("session lock");
+                let mut guard = self.sessions.write();
                 let s = guard
                     .get_mut(session_id)
                     .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1819,7 +1843,7 @@ public component {comp_name} {{\n\
 
         if mode == "abort" {
             let (rev, payload) = {
-                let mut guard = self.sessions.write().expect("session lock");
+                let mut guard = self.sessions.write();
                 let s = guard
                     .get_mut(session_id)
                     .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1885,7 +1909,7 @@ public component {comp_name} {{\n\
 
         // Streaming ephemeral update ("replace" or "append")
         let (rev, applied, recovered, patch_count, diagnostics, emit_payload) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2112,7 +2136,7 @@ public component {comp_name} {{\n\
         active_variants: &[String],
     ) -> Result<paperclip::InspectedNode, String> {
         let (rev, graph, engine_files) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2148,7 +2172,7 @@ public component {comp_name} {{\n\
         author: &str,
     ) -> Result<(u64, WritePcOutcome, BTreeMap<String, String>), String> {
         let (entry, old_tree, fallback_children) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2204,7 +2228,7 @@ public component {comp_name} {{\n\
     }
 
     pub fn list_code_files(&self, session_id: &str) -> Result<BTreeMap<String, String>, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2213,7 +2237,7 @@ public component {comp_name} {{\n\
 
     pub fn read_code_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2253,7 +2277,7 @@ public component {comp_name} {{\n\
     ) -> Result<crate::code_bundler::BundleOutput, String> {
         let clean = crate::code_bundler::normalize_code_path(rel_path)?;
         let code_files = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2266,7 +2290,7 @@ public component {comp_name} {{\n\
     /// fallback `code/behavior.ts` / `code/behavior.js`) into a portable ES2020 `behavior.js`.
     pub fn bundle_session_behavior_js(&self, session_id: &str) -> Result<Option<String>, String> {
         let (pc_files, code_files) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2358,7 +2382,7 @@ public component {comp_name} {{\n\
         check_code: bool,
     ) -> Result<Value, String> {
         let (pc_files, code_files, engine_files) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2438,7 +2462,7 @@ public component {comp_name} {{\n\
 
     pub fn list_engine_files(&self, session_id: &str) -> Result<Value, String> {
         let engine_files = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2488,7 +2512,7 @@ public component {comp_name} {{\n\
 
     pub fn read_engine_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
         let clean = normalize_engine_path(rel_path)?;
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -2530,7 +2554,7 @@ public component {comp_name} {{\n\
     ) -> Result<crate::code_bundler::BundleOutput, String> {
         let clean = normalize_engine_path(rel_path)?;
         let engine_files = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;

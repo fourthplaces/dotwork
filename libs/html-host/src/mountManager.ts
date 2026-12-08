@@ -152,6 +152,7 @@ export class HtmlMountManager {
   private readonly artifacts = new Map<string, CompiledMountArtifact>();
   private activeDocVariants: string[] = [];
   private activeScopeVirtId: string | null = null;
+  private renderMode: 'design' | 'preview' = 'design';
 
   constructor(opts: {
     doc: Document;
@@ -205,6 +206,28 @@ export class HtmlMountManager {
     }
     if (virtId && this.mountsByVirtId.has(virtId)) {
       void this.budget.touch(virtId, { priority: 100, visible: true });
+    }
+  }
+
+  /** Forward Studio Design/Preview mode transitions to all live mounted child hosts. */
+  setMode(mode: 'design' | 'preview'): void {
+    this.renderMode = mode;
+    for (const mount of this.mountsByVirtId.values()) {
+      mount.host?.send({ kind: 'setMode', mode });
+    }
+  }
+
+  /** Forward play/pause transport commands to all live mounted child hosts. */
+  setPlaying(playing: boolean): void {
+    for (const mount of this.mountsByVirtId.values()) {
+      mount.host?.send({ kind: 'setPlaying', playing });
+    }
+  }
+
+  /** Forward simulation reset to all live mounted child hosts. */
+  resetSim(): void {
+    for (const mount of this.mountsByVirtId.values()) {
+      mount.host?.send({ kind: 'resetSim' });
     }
   }
 
@@ -448,6 +471,10 @@ export class HtmlMountManager {
       return;
     }
 
+    if (this.renderMode === 'preview') {
+      childHost?.send({ kind: 'setMode', mode: 'preview' });
+    }
+
     // Record initial params already delivered via `ctx.mount.params` so we don't redundantly re-push unchanged values.
     mount.lastPushedValues.clear();
     for (const [k, v] of Object.entries(resolvedParams)) {
@@ -483,6 +510,10 @@ export class HtmlMountManager {
           if (mount.host?.captureFrame) {
             const cap = await mount.host.captureFrame({ format: 'png' });
             poster = cap?.dataUrl ?? null;
+          }
+          // Guard against disposal or remount while async captureFrame was in flight
+          if (this.mountsByElement.get(mount.container) !== mount) {
+            return null;
           }
           const canvas = mount.container.querySelector?.('canvas') as HTMLCanvasElement | null;
           if (!poster && canvas && canvas.width > 0 && canvas.height > 0) {

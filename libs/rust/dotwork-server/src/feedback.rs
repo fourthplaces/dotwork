@@ -10,7 +10,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+
+use parking_lot::RwLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -190,7 +191,7 @@ impl FeedbackStore {
 
     pub fn record(&self, item: FeedbackItem) -> Result<FeedbackItem, String> {
         {
-            let mut guard = self.items.write().expect("feedback lock");
+            let mut guard = self.items.write();
             guard.push(item.clone());
             append_jsonl(&self.log_path, &item)?;
         }
@@ -202,7 +203,7 @@ impl FeedbackStore {
     }
 
     pub fn list(&self, status_filter: Option<FeedbackStatus>, limit: usize) -> Vec<FeedbackItem> {
-        let guard = self.items.read().expect("feedback lock");
+        let guard = self.items.read();
         guard
             .iter()
             .rev()
@@ -213,7 +214,7 @@ impl FeedbackStore {
     }
 
     pub fn get(&self, id: &str) -> Option<FeedbackItem> {
-        let guard = self.items.read().expect("feedback lock");
+        let guard = self.items.read();
         guard.iter().find(|i| i.id == id).cloned()
     }
 
@@ -224,7 +225,7 @@ impl FeedbackStore {
         resolution_note: Option<String>,
     ) -> Result<FeedbackItem, String> {
         let updated = {
-            let mut guard = self.items.write().expect("feedback lock");
+            let mut guard = self.items.write();
             let Some(item) = guard.iter_mut().find(|i| i.id == id) else {
                 return Err(format!("Feedback item \"{id}\" not found."));
             };
@@ -249,7 +250,7 @@ impl FeedbackStore {
 
     pub fn set_github_issue_url(&self, id: &str, url: String) -> Result<FeedbackItem, String> {
         let updated = {
-            let mut guard = self.items.write().expect("feedback lock");
+            let mut guard = self.items.write();
             let Some(item) = guard.iter_mut().find(|i| i.id == id) else {
                 return Err(format!("Feedback item \"{id}\" not found."));
             };
@@ -356,7 +357,7 @@ impl FeedbackStore {
     }
 
     pub fn summary_json(&self) -> Value {
-        let guard = self.items.read().expect("feedback lock");
+        let guard = self.items.read();
         let open_count = guard
             .iter()
             .filter(|i| i.status == FeedbackStatus::Open || i.status == FeedbackStatus::InProgress)

@@ -1,0 +1,13 @@
+
+target html
+token accent = #52ffd8
+public component Badge {
+  prop label = "Live"
+  render div root {
+    style {
+      padding: 20px
+      color: var(accent)
+    }
+    text label
+  }
+}

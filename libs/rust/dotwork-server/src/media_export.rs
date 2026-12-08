@@ -376,16 +376,29 @@ pub fn finalize_loop_frames(
 }
 
 fn blend_rgba(a: &RgbaImage, b: &RgbaImage, w_b: f32) -> RgbaImage {
+    let w_b = w_b.clamp(0.0, 1.0);
     let w_a = 1.0 - w_b;
     let raw_a = a.as_raw();
-    let raw_b = b.as_raw();
+    let resized_b;
+    let raw_b = if a.dimensions() == b.dimensions() {
+        b.as_raw()
+    } else {
+        resized_b = image::imageops::resize(
+            b,
+            a.width().max(1),
+            a.height().max(1),
+            image::imageops::FilterType::Triangle,
+        );
+        resized_b.as_raw()
+    };
+    let len = raw_a.len().min(raw_b.len());
     let mut out = vec![0u8; raw_a.len()];
-    for i in 0..raw_a.len() {
+    for i in 0..len {
         out[i] = ((raw_a[i] as f32) * w_a + (raw_b[i] as f32) * w_b)
             .round()
             .clamp(0.0, 255.0) as u8;
     }
-    RgbaImage::from_raw(a.width(), a.height(), out).expect("valid blended RGBA dimensions")
+    RgbaImage::from_raw(a.width(), a.height(), out).unwrap_or_else(|| a.clone())
 }
 
 /// Pure-Rust animated GIF encoder (infinite repeat, zero external dependencies).

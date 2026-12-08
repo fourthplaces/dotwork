@@ -143,6 +143,46 @@ export function guardEnginePlugin(
           }
         }
       : undefined,
+    selectionManipulator: plugin.selectionManipulator
+      ? {
+          describeSelection: (ctx) => {
+            try {
+              return plugin.selectionManipulator!.describeSelection(ctx);
+            } catch (err) {
+              reportStatic('update', err);
+              return { canMove: false, canResizeBox: false, canScale: false };
+            }
+          },
+          planTransform: (gesture, ctx) => {
+            try {
+              return plugin.selectionManipulator!.planTransform(gesture, ctx);
+            } catch (err) {
+              reportStatic('update', err);
+              return null;
+            }
+          },
+          buildFrameHeaders: plugin.selectionManipulator.buildFrameHeaders
+            ? (args) => {
+                try {
+                  return plugin.selectionManipulator!.buildFrameHeaders!(args);
+                } catch (err) {
+                  reportStatic('update', err);
+                  return [];
+                }
+              }
+            : undefined,
+          planFrameHeaderMove: plugin.selectionManipulator.planFrameHeaderMove
+            ? (args) => {
+                try {
+                  return plugin.selectionManipulator!.planFrameHeaderMove!(args);
+                } catch (err) {
+                  reportStatic('update', err);
+                  return null;
+                }
+              }
+            : undefined,
+        }
+      : undefined,
     createHost(ctx: RenderEngineHostContext): StageHost {
       let inner: SnapshotCapableHost | null = null;
       let lastContainer: HTMLElement | null = null;
@@ -227,25 +267,44 @@ export function guardEnginePlugin(
 
       const guardedAuthoring = wrapAuthoring(inner?.authoring);
       const rawInteraction = inner?.interaction;
+      const interactionFallbackValue = (prop: string | symbol, args: unknown[]): unknown => {
+        if (prop === 'hitTest') {
+          const req = args[0] as { requestId?: number } | undefined;
+          return {
+            requestId: typeof req?.requestId === 'number' ? req.requestId : 0,
+            revision: 0,
+            target: null,
+            path: [],
+          };
+        }
+        if (prop === 'resolveOverlays' || prop === 'measure' || prop === 'listDropTargets') {
+          return [];
+        }
+        return undefined;
+      };
+      const interactionFallback = (prop: string | symbol, args: unknown[]): unknown => {
+        const val = interactionFallbackValue(prop, args);
+        return val !== undefined ? Promise.resolve(val) : undefined;
+      };
       const guardedInteraction = rawInteraction
         ? new Proxy(rawInteraction, {
             get(obj, prop, receiver) {
               const val = Reflect.get(obj, prop, receiver);
               if (typeof val !== 'function') return val;
               return (...args: unknown[]) => {
-                if (!inner || faulted) return undefined;
+                if (!inner || faulted) return interactionFallback(prop, args);
                 try {
                   const res = val.apply(obj, args);
                   if (res && typeof (res as Promise<unknown>).catch === 'function') {
                     return (res as Promise<unknown>).catch((err) => {
                       report('update', err);
-                      return null;
+                      return interactionFallbackValue(prop, args);
                     });
                   }
                   return res;
                 } catch (err) {
                   report('update', err);
-                  return undefined;
+                  return interactionFallback(prop, args);
                 }
               };
             },
@@ -298,7 +357,7 @@ export function guardEnginePlugin(
           const val = Reflect.get(obj, prop, receiver);
           if (typeof val !== 'function') return val;
           return (...args: unknown[]) => {
-            if (!inner) return undefined;
+            if (!inner || faulted) return undefined;
             return withGuardedRaf('update', () => val.apply(obj, args));
           };
         },

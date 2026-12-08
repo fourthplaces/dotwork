@@ -1,0 +1,6 @@
+target custom/watercolor
+public component Lagoon {
+  render Paper sheet(tint: "#f5f0e6", wetness: 0.7) {
+    Wash bloom(color: "#2a9d8f", x: 0.5, y: 0.5, radius: 0.25)
+  }
+}

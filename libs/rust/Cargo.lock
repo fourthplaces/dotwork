@@ -731,6 +731,7 @@ dependencies = [
  "paperclip",
  "paperclip-html",
  "paperclip-lsp",
+ "parking_lot",
  "reqwest",
  "serde",
  "serde_json",

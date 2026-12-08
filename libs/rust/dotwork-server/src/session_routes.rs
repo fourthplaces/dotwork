@@ -71,6 +71,8 @@ pub fn standalone_session_router(store: Arc<SessionStore>) -> Router {
 pub fn session_router_with_config(store: Arc<SessionStore>, config: SessionRouterConfig) -> Router {
     let limit = config.max_body_bytes.unwrap_or(MAX_SESSION_BODY);
     let extra_origins = Arc::new(config.allowed_origins);
+    let sec_store = store.clone();
+    let sec_extra = extra_origins.clone();
     let health_store = store.clone();
     let health_route = Router::new()
         .route("/api/dotwork/health", get(standalone_health))
@@ -78,6 +80,11 @@ pub fn session_router_with_config(store: Arc<SessionStore>, config: SessionRoute
     session_routes_inner(store)
         .merge(health_route)
         .layer(DefaultBodyLimit::max(limit))
+        .layer(axum::middleware::from_fn(move |req, next| {
+            let st = sec_store.clone();
+            let extra = sec_extra.clone();
+            standalone_security_middleware(req, next, st, extra)
+        }))
         .layer(axum::middleware::from_fn(move |req, next| {
             let extra = extra_origins.clone();
             cors_middleware(req, next, extra)
@@ -307,6 +314,7 @@ fn extract_host_name(raw: &str) -> String {
         .split(':')
         .next()
         .unwrap_or_default()
+        .trim_end_matches('.')
         .to_ascii_lowercase()
 }
 
@@ -343,6 +351,87 @@ pub fn is_mutating_method(method: &Method) -> bool {
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
+fn extract_session_id_from_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/dotwork/sessions/")?;
+    let (sid, _) = rest.split_once('/')?;
+    if sid.is_empty() { None } else { Some(sid) }
+}
+
+fn extract_referer_session_id(referer: &str) -> Option<&str> {
+    let after_scheme = referer.split_once("://").map(|(_, r)| r).unwrap_or(referer);
+    let path_start = after_scheme.find('/')?;
+    let path = after_scheme[path_start..].split('?').next().unwrap_or("");
+    extract_session_id_from_path(path)
+}
+
+async fn standalone_security_middleware(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+    store: Arc<SessionStore>,
+    extra_origins: Arc<Vec<String>>,
+) -> Response {
+    if request.method() == Method::OPTIONS {
+        return next.run(request).await;
+    }
+    let sec = store.security_config();
+    let host_hdr = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.validate_host(host_hdr) {
+        return err_json(StatusCode::FORBIDDEN, err);
+    }
+    if let Some(origin) = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let origin_allowed = origin.eq_ignore_ascii_case("null")
+            || is_loopback_origin(origin)
+            || sec
+                .allowed_origins
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(origin))
+            || extra_origins
+                .iter()
+                .any(|a| a == "*" || a.eq_ignore_ascii_case(origin));
+        if !origin_allowed {
+            return err_json(
+                StatusCode::FORBIDDEN,
+                format!("Rejected disallowed Origin \"{origin}\"."),
+            );
+        }
+    }
+    let sec_fetch_site = request
+        .headers()
+        .get(header::HeaderName::from_static("sec-fetch-site"))
+        .and_then(|v| v.to_str().ok());
+    if sec_fetch_site == Some("cross-site") {
+        let is_surface_iframe_nav = *request.method() == Method::GET
+            && host_hdr.is_some_and(is_surface_subdomain_host)
+            && is_read_only_surface_route(request.method(), request.uri().path())
+            && request
+                .headers()
+                .get(header::HeaderName::from_static("sec-fetch-dest"))
+                .and_then(|v| v.to_str().ok())
+                == Some("iframe")
+            && request
+                .headers()
+                .get(header::HeaderName::from_static("sec-fetch-mode"))
+                .and_then(|v| v.to_str().ok())
+                == Some("navigate");
+        if !is_surface_iframe_nav {
+            return err_json(
+                StatusCode::FORBIDDEN,
+                "This server refuses cross-site requests.",
+            );
+        }
+    }
+    next.run(request).await
+}
+
 async fn surface_host_isolation_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -370,13 +459,32 @@ async fn surface_host_isolation_middleware(
         );
     }
 
-    if (host_is_surface || origin_is_surface)
-        && !is_read_only_surface_route(request.method(), request.uri().path())
-    {
-        return err_json(
-            StatusCode::FORBIDDEN,
-            "Isolated surface origins may only access read-only surface, ESM, asset, and event routes.",
-        );
+    if host_is_surface || origin_is_surface {
+        if !is_read_only_surface_route(request.method(), request.uri().path()) {
+            return err_json(
+                StatusCode::FORBIDDEN,
+                "Isolated surface origins may only access read-only surface, ESM, asset, and event routes.",
+            );
+        }
+        // Prevent an isolated surface iframe for session A from reading another open session B.
+        if let Some(target_sid) = extract_session_id_from_path(request.uri().path()) {
+            if let Some(referer) = request
+                .headers()
+                .get(header::REFERER)
+                .and_then(|v| v.to_str().ok())
+            {
+                if is_surface_subdomain_host(referer) {
+                    if let Some(ref_sid) = extract_referer_session_id(referer) {
+                        if ref_sid != target_sid {
+                            return err_json(
+                                StatusCode::FORBIDDEN,
+                                "Isolated surface origin may not read resources from another session.",
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     next.run(request).await
@@ -420,15 +528,19 @@ pub fn is_loopback_origin(origin: &str) -> bool {
     if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "tauri") {
         return false;
     }
-    let host = rest
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    host == "localhost" || host == "127.0.0.1" || host == "tauri.localhost" || host.ends_with(".localhost")
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    }
+    .trim_end_matches('.')
+    .to_ascii_lowercase();
+    host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "tauri.localhost"
+        || host.ends_with(".localhost")
 }
 
 pub fn attach_cors(headers: &mut HeaderMap, origin: Option<&str>) {
@@ -1118,7 +1230,15 @@ async fn session_events(
                         return Some((Ok(Event::default().data(data)), rx));
                     }
                     Ok(_) => continue,
-                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Lagged(missed)) => {
+                        let data = json!({
+                            "eventType": "resync_required",
+                            "sessionId": filter_id,
+                            "missed": missed,
+                        })
+                        .to_string();
+                        return Some((Ok(Event::default().data(data)), rx));
+                    }
                     Err(RecvError::Closed) => return None,
                 }
             }
@@ -1127,11 +1247,45 @@ async fn session_events(
     Sse::new(ready.chain(updates)).keep_alive(KeepAlive::default())
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct WsAuthQuery {
+    #[serde(default)]
+    token: Option<String>,
+}
+
+fn verify_ws_handshake(
+    store: &SessionStore,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<(), Response> {
+    let sec = store.security_config();
+    let host_hdr = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.validate_host(host_hdr) {
+        return Err(err_json(StatusCode::FORBIDDEN, err));
+    }
+    let origin_hdr = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.validate_ws_origin(origin_hdr) {
+        return Err(err_json(StatusCode::FORBIDDEN, err));
+    }
+    let auth_hdr = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.verify_bearer(auth_hdr, query_token) {
+        return Err(err_json(StatusCode::UNAUTHORIZED, err));
+    }
+    Ok(())
+}
+
 async fn session_ws(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
+    Query(query): Query<WsAuthQuery>,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    if let Err(resp) = verify_ws_handshake(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
     ws.on_upgrade(move |socket| drive_session_ws(socket, store, id))
 }
 
@@ -1282,7 +1436,7 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
                             }
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     _ => {}
                 }
             }
@@ -1293,7 +1447,15 @@ async fn drive_session_ws(mut socket: WebSocket, store: Arc<SessionStore>, sessi
     store.remove_presence(&session_id, &participant_id);
 }
 
-async fn bridge_ws(State(store): State<Arc<SessionStore>>, ws: WebSocketUpgrade) -> Response {
+async fn bridge_ws(
+    State(store): State<Arc<SessionStore>>,
+    Query(query): Query<WsAuthQuery>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(resp) = verify_ws_handshake(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
     ws.on_upgrade(move |socket| drive_bridge_ws(socket, store))
 }
 

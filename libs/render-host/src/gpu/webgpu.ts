@@ -105,7 +105,10 @@ export async function acquireWebGPU(): Promise<SharedGpu | null> {
     sharedPromise = (async () => {
       try {
         const adapter = await nav.gpu!.requestAdapter({ powerPreference: 'high-performance' });
-        if (!adapter) return null;
+        if (!adapter) {
+          sharedPromise = null;
+          return null;
+        }
         const device = await adapter.requestDevice();
         const format = nav.gpu!.getPreferredCanvasFormat();
         const alignment = Math.max(256, device.limits.minUniformBufferOffsetAlignment ?? 256);
@@ -131,6 +134,7 @@ export async function acquireWebGPU(): Promise<SharedGpu | null> {
           clearView: clear.view,
         };
       } catch {
+        sharedPromise = null;
         return null;
       }
     })();
@@ -144,6 +148,7 @@ interface PassResources {
   pipelineOffscreen: WgpuPipeline | null;
   hasTextures: boolean;
   staticBindGroup: unknown | null;
+  staticBindGroupOffscreen: unknown | null;
 }
 
 interface PassTarget {
@@ -230,13 +235,11 @@ export class WebGpuRenderer {
       wgslByPass.push(code);
     }
 
-    const context = canvas.getContext('webgpu') as WgpuCanvasContext | null;
-    if (!context) return null;
-
+    let arenaBuf: WgpuBuffer | null = null;
     try {
       const device = shared.device;
       const arenaBytes = Math.max(256, Math.ceil(plan.arenaLen / 256) * 256);
-      const arenaBuf = device.createBuffer({
+      arenaBuf = device.createBuffer({
         size: arenaBytes,
         usage: GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_COPY_DST,
       });
@@ -267,6 +270,7 @@ export class WebGpuRenderer {
           const texInputs = pass.inputs.filter((i) => i.textureSlot !== null);
           const hasTextures = texInputs.length > 0;
           let staticBindGroup: unknown | null = null;
+          let staticBindGroupOffscreen: unknown | null = null;
           if (!hasTextures) {
             const entries: Array<{ binding: number; resource: unknown }> = [
               {
@@ -292,6 +296,12 @@ export class WebGpuRenderer {
               layout: pipelineOut.getBindGroupLayout(0),
               entries,
             });
+            if (pipelineOffscreen) {
+              staticBindGroupOffscreen = device.createBindGroup({
+                layout: pipelineOffscreen.getBindGroupLayout(0),
+                entries,
+              });
+            }
           }
 
           return {
@@ -300,14 +310,24 @@ export class WebGpuRenderer {
             pipelineOffscreen,
             hasTextures,
             staticBindGroup,
+            staticBindGroupOffscreen,
           };
         }),
       );
+
+      // Acquire canvas WebGPU context ONLY after all pipelines compile so a shader error
+      // never locks the `<canvas>` to `'webgpu'` and breaks WebGL2/2D fallback.
+      const context = canvas.getContext('webgpu') as WgpuCanvasContext | null;
+      if (!context) {
+        arenaBuf.destroy();
+        return null;
+      }
 
       const renderer = new WebGpuRenderer(shared, canvas, context, arenaBuf, arenaBytes, compiled);
       renderer.transparent = Boolean(opts?.transparent);
       return renderer;
     } catch {
+      arenaBuf?.destroy();
       return null;
     }
   }
@@ -383,7 +403,9 @@ export class WebGpuRenderer {
         if (passRes.pipelineOffscreen) pipeline = passRes.pipelineOffscreen;
       }
 
-      const bindGroup = passRes.staticBindGroup ?? this.makeDynamicBindGroup(passRes, pipeline, idx, feedbackClear);
+      const selectedStaticBg =
+        pipeline === passRes.pipelineOffscreen ? passRes.staticBindGroupOffscreen : passRes.staticBindGroup;
+      const bindGroup = selectedStaticBg ?? this.makeDynamicBindGroup(passRes, pipeline, idx, feedbackClear);
 
       const rp = encoder.beginRenderPass({
         colorAttachments: [

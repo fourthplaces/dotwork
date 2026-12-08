@@ -203,3 +203,15 @@ test('wall 22 + wall 23 + wall 24 enforce surface isolation, zero inline JS in R
   assert.match(run.output, /wall 24 .*examples\/paperclip\/engines\/demo\/engine\.ts/, run.output);
   assert.match(run.output, /wall 24 .*examples\/paperclip\/engines\/demo\/model\.ts/, run.output);
 });
+
+test('hardened walls resist string-URL comment blinding, workspace dep bypass, and nested-paren wildcard postMessage', () => {
+  const run = check({
+    'libs/studio/src/UrlBlind.ts': 'export const u = "https://example.com"; localStorage.setItem("a", "b");\n',
+    'libs/rust/dotwork-runtime/Cargo.toml': '[package]\nname = "dotwork-runtime"\n[dependencies]\nwgpu.workspace = true\n',
+    'libs/code-runtime/src/bad_nested.ts': 'export const send = (w: Window, x: unknown) => w.postMessage(JSON.stringify(x), "*");\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 17 .*libs\/studio\/src\/UrlBlind\.ts/, run.output);
+  assert.match(run.output, /wall 15 .*libs\/rust\/dotwork-runtime\/Cargo\.toml/, run.output);
+  assert.match(run.output, /wall 24 .*libs\/code-runtime\/src\/bad_nested\.ts/, run.output);
+});

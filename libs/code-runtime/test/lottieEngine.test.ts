@@ -1,0 +1,442 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+
+import {
+  buildWebEngineScene,
+  compileSchemaToControls,
+  synthesizeAiManifest,
+  type EngineTargetSchema,
+} from '../src/index.ts';
+import {
+  compileSceneToLottieDocument,
+  evalMulti,
+  evalNumber,
+  exportLottieJson,
+  parseLottieJson,
+  parseSvgPathToLottieBezier,
+  resolveFrameForTime,
+  solveCubicBezier,
+  unpackDotLottie,
+  type LottieJson,
+} from '../../../examples/paperclip/engines/lottie/model.ts';
+import { renderLottieFrame } from '../../../examples/paperclip/engines/lottie/renderer.ts';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const LOTTIE_DIR = path.join(ROOT, 'examples/paperclip/engines/lottie');
+
+function makeMinimalStoredZip(entries: Array<{ name: string; data: Uint8Array; deflate?: boolean }>): Uint8Array {
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = new TextEncoder().encode(entry.name);
+    const body = entry.deflate ? new Uint8Array(zlib.deflateRawSync(entry.data)) : entry.data;
+    const method = entry.deflate ? 8 : 0;
+
+    const local = new Uint8Array(30 + nameBytes.length + body.length);
+    const ldv = new DataView(local.buffer);
+    ldv.setUint32(0, 0x04034b50, true);
+    ldv.setUint16(4, 20, true);
+    ldv.setUint16(8, method, true);
+    ldv.setUint32(18, body.length, true);
+    ldv.setUint32(22, entry.data.length, true);
+    ldv.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    local.set(body, 30 + nameBytes.length);
+    localParts.push(local);
+
+    const central = new Uint8Array(46 + nameBytes.length);
+    const cdv = new DataView(central.buffer);
+    cdv.setUint32(0, 0x02014b50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
+    cdv.setUint16(10, method, true);
+    cdv.setUint32(20, body.length, true);
+    cdv.setUint32(24, entry.data.length, true);
+    cdv.setUint16(28, nameBytes.length, true);
+    cdv.setUint32(42, offset, true);
+    central.set(nameBytes, 46);
+    centralParts.push(central);
+
+    offset += local.length;
+  }
+
+  const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
+  const eocd = new Uint8Array(22);
+  const edv = new DataView(eocd.buffer);
+  edv.setUint32(0, 0x06054b50, true);
+  edv.setUint16(8, entries.length, true);
+  edv.setUint16(10, entries.length, true);
+  edv.setUint32(12, centralSize, true);
+  edv.setUint32(16, offset, true);
+
+  const total = offset + centralSize + eocd.length;
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of [...localParts, ...centralParts, eocd]) {
+    out.set(p, pos);
+    pos += p.length;
+  }
+  return out;
+}
+
+function createMock2DContext() {
+  const ops: string[] = [];
+  const ctx = {
+    fillStyle: '' as unknown,
+    strokeStyle: '' as unknown,
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    miterLimit: 10,
+    lineDashOffset: 0,
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    save: () => ops.push('save'),
+    restore: () => ops.push('restore'),
+    setTransform: () => {},
+    transform: () => {},
+    translate: () => {},
+    scale: () => {},
+    clearRect: () => ops.push('clearRect'),
+    fillRect: () => ops.push('fillRect'),
+    strokeRect: () => ops.push('strokeRect'),
+    beginPath: () => ops.push('beginPath'),
+    moveTo: () => {},
+    lineTo: () => {},
+    bezierCurveTo: () => ops.push('bezierCurveTo'),
+    rect: () => {},
+    roundRect: () => {},
+    closePath: () => {},
+    clip: () => ops.push('clip'),
+    fill: () => ops.push('fill'),
+    stroke: () => ops.push('stroke'),
+    setLineDash: () => {},
+    fillText: (t: string) => ops.push(`fillText:${t}`),
+    measureText: (t: string) => ({ width: t.length * 8 }),
+    createLinearGradient: () => ({ addColorStop: () => {} }),
+    createRadialGradient: () => ({ addColorStop: () => {} }),
+  };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, ops };
+}
+
+test('Lottie schema.json synthesizes Inspector controls, AI manifest, and pipeline metadata', () => {
+  const raw = JSON.parse(fs.readFileSync(path.join(LOTTIE_DIR, 'schema.json'), 'utf8')) as EngineTargetSchema & {
+    pipeline?: { promptGuide?: string; styles?: unknown[]; stages?: unknown[] };
+  };
+  assert.equal(raw.id, 'custom/lottie');
+  assert.equal(raw.mountable, true);
+  assert.ok(raw.pipeline?.promptGuide && raw.pipeline.promptGuide.length > 40);
+  assert.ok((raw.pipeline?.styles?.length ?? 0) >= 3);
+
+  const lottieSections = compileSchemaToControls(raw, 'Lottie', {
+    src: 'rocket-launch',
+    progress: 0.4,
+    speed: 1.25,
+    loopMode: 'bounce',
+  });
+  assert.equal(lottieSections.length, 1);
+  const controls = lottieSections[0]!.controls;
+  assert.equal(controls.find((c) => c.id === 'schemaArg.src')?.kind, 'select');
+  assert.equal(controls.find((c) => c.id === 'schemaArg.progress')?.kind, 'slider');
+  assert.equal(controls.find((c) => c.id === 'schemaArg.playing')?.kind, 'toggle');
+  assert.equal(controls.find((c) => c.id === 'schemaArg.background')?.kind, 'color');
+
+  const shapeSections = compileSchemaToControls(raw, 'ShapeLayer', {
+    shape: 'bolt',
+    motion: 'bounce',
+    fill: '#ff5a93',
+  });
+  assert.equal(shapeSections.length, 1);
+  assert.equal(shapeSections[0]!.controls.find((c) => c.id === 'schemaArg.motion')?.kind, 'select');
+
+  const manifest = synthesizeAiManifest(raw);
+  assert.equal(manifest.targetId, 'custom/lottie');
+  assert.ok(manifest.examplePc?.includes('target custom/lottie'));
+});
+
+test('Bundled Lottie JSON animations parse cleanly and render frames without errors', () => {
+  const animFiles = ['rocket-launch.json', 'pulse-orb.json', 'success-check.json', 'music-equalizer.json'];
+  for (const file of animFiles) {
+    const raw = fs.readFileSync(path.join(LOTTIE_DIR, 'animations', file), 'utf8');
+    const parsed = parseLottieJson(raw);
+    assert.ok(parsed, `Expected ${file} to parse as valid LottieJson`);
+    assert.ok(parsed.layers.length >= 3, `${file} should contain multiple layers`);
+    assert.ok((parsed.markers?.length ?? 0) >= 2, `${file} should define timeline markers`);
+
+    const scene = buildWebEngineScene(
+      { root: { id: 'r1', tag: 'Lottie', args: { src: file.replace('.json', '') }, children: [] } },
+      {},
+      {},
+      {},
+    );
+    const presets: Record<string, LottieJson> = { [file.replace('.json', '')]: parsed };
+    const compiled = compileSceneToLottieDocument(scene, presets, null, {});
+    const { ctx, ops } = createMock2DContext();
+    const res = renderLottieFrame(ctx, {
+      compiled,
+      frame: (parsed.ip + parsed.op) * 0.5,
+      width: 512,
+      height: 512,
+      dpr: 1,
+      mode: 'design',
+    });
+    assert.ok(ops.includes('fill') || ops.includes('stroke'), `${file} should draw vector geometry`);
+    assert.ok(res.compTransform.scaleX > 0);
+  }
+});
+
+test('Cubic Bezier easing, keyframe interpolation, spatial paths, and SVG path conversion work accurately', () => {
+  assert.equal(solveCubicBezier(0.42, 0, 0.58, 1, 0), 0);
+  assert.equal(solveCubicBezier(0.42, 0, 0.58, 1, 1), 1);
+  assert.ok(Math.abs(solveCubicBezier(0.42, 0, 0.58, 1, 0.5) - 0.5) < 0.02);
+
+  const valMid = evalNumber(
+    {
+      a: 1,
+      k: [
+        { t: 0, s: [0], e: [100], o: { x: 0.42, y: 0 }, i: { x: 0.58, y: 1 } },
+        { t: 60, s: [100] },
+      ],
+    },
+    30,
+    0,
+  );
+  assert.ok(valMid > 45 && valMid < 55);
+
+  // Separated X/Y tracks
+  const sepPos = evalMulti(
+    {
+      a: 1,
+      s: true,
+      k: [0, 0],
+      x: { a: 0, k: 120 },
+      y: { a: 0, k: 240 },
+    },
+    10,
+    [0, 0],
+  );
+  assert.deepEqual(sepPos, [120, 240]);
+
+  // SVG path parser -> Lottie cubic Bezier
+  const bez = parseSvgPathToLottieBezier('M 0 0 L 100 0 C 120 20 120 80 100 100 Z');
+  assert.equal(bez.c, true);
+  assert.equal(bez.v.length, 3);
+  assert.deepEqual(bez.v[0], [0, 0]);
+  assert.deepEqual(bez.v[2], [100, 100]);
+});
+
+test('Pure TS .lottie (dotLottie ZIP) unpacker extracts stored and deflate-raw archives', async () => {
+  const rocketRaw = fs.readFileSync(path.join(LOTTIE_DIR, 'animations', 'rocket-launch.json'));
+  const manifest = new TextEncoder().encode(
+    JSON.stringify({ version: '1.0', animations: [{ id: 'rocket', name: 'Rocket ZIP' }] }),
+  );
+
+  // Stored ZIP
+  const storedZip = makeMinimalStoredZip([
+    { name: 'manifest.json', data: manifest, deflate: false },
+    { name: 'animations/rocket.json', data: rocketRaw, deflate: false },
+  ]);
+  const storedEntries = await unpackDotLottie(storedZip);
+  assert.equal(storedEntries.length, 1);
+  assert.equal(storedEntries[0]!.id, 'rocket');
+  assert.equal(storedEntries[0]!.name, 'Rocket ZIP');
+  assert.equal(storedEntries[0]!.data.layers.length, 5);
+
+  // Deflate-raw ZIP (when Web DecompressionStream is available in Node 22+)
+  if (typeof DecompressionStream !== 'undefined') {
+    const deflateZip = makeMinimalStoredZip([
+      { name: 'manifest.json', data: manifest, deflate: true },
+      { name: 'animations/rocket.json', data: rocketRaw, deflate: true },
+    ]);
+    const deflateEntries = await unpackDotLottie(deflateZip);
+    assert.equal(deflateEntries.length, 1);
+    assert.equal(deflateEntries[0]!.data.nm, 'Rocket Launch');
+  }
+});
+
+test('Declarative .pc vibe-coded Lottie compiles to valid Bodymovin JSON and exports cleanly', () => {
+  const scene = buildWebEngineScene(
+    {
+      tokens: { accent: '#52ffd8', surface: '#0b1020' },
+      root: {
+        id: 'root',
+        sourceId: 'root',
+        tag: 'Lottie',
+        args: { src: 'procedural', width: 512, height: 512, fps: 60, duration: 2.0 },
+        children: [
+          {
+            id: 's1',
+            sourceId: 's1',
+            tag: 'ShapeLayer',
+            name: 'ringTrack',
+            args: { shape: 'ring', x: 256, y: 256, width: 240, height: 240, stroke: '#52ffd8', strokeWidth: 8, motion: 'draw' },
+            children: [],
+          },
+          {
+            id: 's2',
+            sourceId: 's2',
+            tag: 'ShapeLayer',
+            name: 'bolt',
+            args: { shape: 'bolt', x: 256, y: 256, radius: 50, fill: '#fbbf24', motion: 'bounce' },
+            children: [],
+          },
+          {
+            id: 't1',
+            sourceId: 't1',
+            tag: 'TextLayer',
+            name: 'headline',
+            args: { text: 'VIBE LOTTIE', x: 256, y: 420, size: 24, color: '#f8fafc', motion: 'pop' },
+            children: [],
+          },
+          {
+            id: 'm1',
+            sourceId: 'm1',
+            tag: 'Marker',
+            name: 'intro',
+            args: { name: 'intro', start: 0, duration: 40 },
+            children: [],
+          },
+        ],
+      },
+    },
+    {},
+    {},
+    {},
+  );
+
+  const compiled = compileSceneToLottieDocument(scene, {}, null, {});
+  assert.equal(compiled.json.w, 512);
+  assert.equal(compiled.json.fr, 60);
+  assert.equal(compiled.json.layers.length, 3);
+  assert.equal(compiled.markers.length, 1);
+  assert.equal(compiled.markers[0]!.cm, 'intro');
+
+  // Render & track exact layer bounds for Studio direct manipulation
+  const { ctx, ops } = createMock2DContext();
+  const res = renderLottieFrame(ctx, {
+    compiled,
+    frame: 30,
+    width: 512,
+    height: 512,
+    dpr: 1,
+    mode: 'design',
+  });
+  assert.ok(ops.includes('fillText:VIBE LOTTIE'));
+  assert.ok(res.boundsBySourceId['s1'], 'ringTrack should report canvas bounds');
+  assert.ok(res.boundsBySourceId['s2'], 'bolt should report canvas bounds');
+  assert.ok(res.boundsBySourceId['t1'], 'headline should report canvas bounds');
+
+  // Export clean standard Bodymovin JSON with runtime color override baked in
+  const exportedStr = exportLottieJson(compiled, { '#fbbf24': '#ff5a93' });
+  assert.ok(!exportedStr.includes('_dwSourceId'), 'exported JSON must strip internal metadata');
+  const reparsed = parseLottieJson(exportedStr);
+  assert.ok(reparsed, 'exported Lottie JSON must re-parse cleanly');
+  assert.equal(reparsed.layers.length, 3);
+
+  // Marker segment resolution
+  const seg = resolveFrameForTime(reparsed, 0.25, {
+    speed: 1,
+    loopMode: 'loop',
+    direction: 'forward',
+    marker: 'intro',
+  });
+  assert.ok(seg.frame >= 0 && seg.frame <= 40);
+
+  // Runtime preset switching to 'procedural' overrides static src cleanly
+  const rocketRaw = fs.readFileSync(path.join(LOTTIE_DIR, 'animations', 'rocket-launch.json'), 'utf8');
+  const rocketDoc = parseLottieJson(rocketRaw)!;
+  const presetScene = buildWebEngineScene(
+    {
+      root: {
+        id: 'root',
+        sourceId: 'root',
+        tag: 'Lottie',
+        args: { src: 'rocket-launch' },
+        children: [
+          {
+            id: 's1',
+            sourceId: 's1',
+            tag: 'ShapeLayer',
+            name: 'badge',
+            args: { shape: 'star', x: 256, y: 256, radius: 60, fill: '#52ffd8', motion: 'pulse' },
+            children: [],
+          },
+        ],
+      },
+    },
+    {},
+    {},
+    {},
+  );
+  const withRocket = compileSceneToLottieDocument(presetScene, { 'rocket-launch': rocketDoc }, null, {}, null);
+  assert.equal(withRocket.json.layers.length, 6);
+  const switchedToProcedural = compileSceneToLottieDocument(
+    presetScene,
+    { 'rocket-launch': rocketDoc },
+    null,
+    {},
+    'procedural',
+  );
+  assert.equal(switchedToProcedural.json.layers.length, 1);
+  assert.equal(switchedToProcedural.json.layers[0]!.nm, 'badge');
+});
+
+test('Large (>140KB) deflate-compressed .lottie ZIP unpacks without DecompressionStream deadlock', async () => {
+  if (typeof DecompressionStream === 'undefined') return;
+  const rocketRaw = JSON.parse(
+    fs.readFileSync(path.join(LOTTIE_DIR, 'animations', 'rocket-launch.json'), 'utf8'),
+  ) as LottieJson;
+  rocketRaw.markers = Array.from({ length: 1200 }, (_, i) => ({
+    cm: `marker-${i}-${'x'.repeat(110)}`,
+    tm: i % 60,
+    dr: 10,
+  }));
+  const largeBytes = new TextEncoder().encode(JSON.stringify(rocketRaw));
+  assert.ok(largeBytes.byteLength > 140_000);
+  const manifest = new TextEncoder().encode(
+    JSON.stringify({ version: '1.0', animations: [{ id: 'large', name: 'Large Rocket' }] }),
+  );
+  const zip = makeMinimalStoredZip([
+    { name: 'manifest.json', data: manifest, deflate: true },
+    { name: 'animations/large.json', data: largeBytes, deflate: true },
+  ]);
+  const entries = await unpackDotLottie(zip);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0]!.id, 'large');
+  assert.equal(entries[0]!.data.markers?.length, 1200);
+});
+
+test('Lottie engine selectionManipulator adheres to StageProtocol SelectionTransformGesture and pcMutate contract', () => {
+  const engineSrc = fs.readFileSync(path.join(LOTTIE_DIR, 'engine.ts'), 'utf8');
+  assert.ok(!engineSrc.includes('deltaWorld'), 'engine.ts must not read nonexistent gesture.deltaWorld');
+  assert.ok(engineSrc.includes("gesture.kind === 'resizeBox'"), 'engine.ts must handle resizeBox gesture');
+  assert.ok(engineSrc.includes("gesture.kind === 'scale'"), 'engine.ts must handle scale gesture');
+  assert.ok(engineSrc.includes("kind: 'pcMutate'"), 'engine.ts must return kind: pcMutate plans');
+
+  // Verify reverse + once playback at t=0 starts at progress 1.0 and advances cleanly without halting on frame 0
+  const rocketRaw = fs.readFileSync(path.join(LOTTIE_DIR, 'animations', 'rocket-launch.json'), 'utf8');
+  const rocket = parseLottieJson(rocketRaw)!;
+  const atZero = resolveFrameForTime(rocket, 0, {
+    speed: 1,
+    loopMode: 'once',
+    direction: 'reverse',
+    marker: '',
+  });
+  const atMid = resolveFrameForTime(rocket, 0.5, {
+    speed: 1,
+    loopMode: 'once',
+    direction: 'reverse',
+    marker: '',
+  });
+  assert.ok(atZero.progress >= 0.99);
+  assert.ok(atMid.frame < atZero.frame, 'reverse playback must advance backward from out-frame');
+});

@@ -19,7 +19,9 @@ function readText(rel) {
 
 function extractInterfaceBlock(source, keywordAndName) {
   const idx = source.indexOf(keywordAndName);
-  if (idx === -1) return '';
+  if (idx === -1) {
+    throw new Error(`generate-engine-spec: symbol "${keywordAndName}" not found; update scripts/generate-engine-spec.mjs.`);
+  }
   let depth = 0;
   let started = false;
   for (let i = idx; i < source.length; i += 1) {
@@ -34,7 +36,7 @@ function extractInterfaceBlock(source, keywordAndName) {
       }
     }
   }
-  return '';
+  throw new Error(`generate-engine-spec: unterminated block for "${keywordAndName}".`);
 }
 
 export function buildEngineSpecMarkdown() {
@@ -203,7 +205,7 @@ ${gpuFrameBlock}
 `;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   const checkOnly = process.argv.includes('--check');
   const next = buildEngineSpecMarkdown();
   if (checkOnly) {

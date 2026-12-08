@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+
+use parking_lot::{Mutex, RwLock};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -353,13 +355,12 @@ struct ActiveTurnGuard<'a> {
 
 impl<'a> Drop for ActiveTurnGuard<'a> {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.store.active_turns.lock() {
-            if guard
-                .get(&self.session_id)
-                .is_some_and(|h| h.turn_id == self.turn_id)
-            {
-                guard.remove(&self.session_id);
-            }
+        let mut guard = self.store.active_turns.lock();
+        if guard
+            .get(&self.session_id)
+            .is_some_and(|h| h.turn_id == self.turn_id)
+        {
+            guard.remove(&self.session_id);
         }
     }
 }
@@ -376,8 +377,8 @@ pub struct SessionStore {
     reactors: Arc<WorkspaceReactorRegistry>,
     live_bridge: Arc<LiveStudioBridge>,
     fallback_renderer: Option<Arc<dyn FrameRenderer>>,
-    active_exports: std::sync::Mutex<HashMap<String, (String, ExportFormat)>>,
-    active_turns: std::sync::Mutex<HashMap<String, ActiveTurnHandle>>,
+    active_exports: Mutex<HashMap<String, (String, ExportFormat)>>,
+    active_turns: Mutex<HashMap<String, ActiveTurnHandle>>,
     feedback: Arc<crate::feedback::FeedbackStore>,
     live_host: live_view::Host,
     grpc_enabled: bool,
@@ -385,13 +386,13 @@ pub struct SessionStore {
     http_base: RwLock<Option<String>>,
     server_mode: RwLock<String>,
     studio_ui_dir: RwLock<Option<PathBuf>>,
-    mcp_clients: std::sync::Mutex<HashMap<String, String>>,
-    mcp_channel_sessions: std::sync::Mutex<HashMap<(String, String), String>>,
+    mcp_clients: Mutex<HashMap<String, String>>,
+    mcp_channel_sessions: Mutex<HashMap<(String, String), String>>,
     avatars: Arc<AvatarStore>,
     blobs: Arc<BlobStore>,
     grants: Arc<ChannelGrantRegistry>,
     security: RwLock<ChannelSecurityConfig>,
-    rate_limiter: std::sync::Mutex<RateLimiter>,
+    rate_limiter: Mutex<RateLimiter>,
 }
 
 impl SessionStore {
@@ -425,8 +426,8 @@ impl SessionStore {
             reactors: Arc::new(WorkspaceReactorRegistry::with_builtins()),
             live_bridge: shared_live_bridge(),
             fallback_renderer,
-            active_exports: std::sync::Mutex::new(HashMap::new()),
-            active_turns: std::sync::Mutex::new(HashMap::new()),
+            active_exports: Mutex::new(HashMap::new()),
+            active_turns: Mutex::new(HashMap::new()),
             feedback: Arc::new(crate::feedback::FeedbackStore::from_env()),
             live_host: crate::live_views::build_live_host(),
             grpc_enabled,
@@ -434,13 +435,13 @@ impl SessionStore {
             http_base: RwLock::new(None),
             server_mode: RwLock::new("standalone".to_string()),
             studio_ui_dir: RwLock::new(None),
-            mcp_clients: std::sync::Mutex::new(HashMap::new()),
-            mcp_channel_sessions: std::sync::Mutex::new(HashMap::new()),
+            mcp_clients: Mutex::new(HashMap::new()),
+            mcp_channel_sessions: Mutex::new(HashMap::new()),
             avatars: Arc::new(AvatarStore::new()),
             blobs: Arc::new(BlobStore::new()),
             grants: Arc::new(ChannelGrantRegistry::new()),
             security: RwLock::new(ChannelSecurityConfig::default()),
-            rate_limiter: std::sync::Mutex::new(RateLimiter::default()),
+            rate_limiter: Mutex::new(RateLimiter::default()),
         })
     }
 
@@ -459,7 +460,7 @@ impl SessionStore {
         ttl_ms: Option<u64>,
     ) -> Result<ChannelGrant, String> {
         {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             if !guard.contains_key(workspace_id) {
                 return Err(format!("Workspace \"{workspace_id}\" not found."));
             }
@@ -482,7 +483,7 @@ impl SessionStore {
 
     /// Return the workspace's backing directory (`.dotproj` dir) if present on disk, for blob persistence.
     pub fn workspace_source_dir(&self, workspace_id: &str) -> Option<PathBuf> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         guard
             .get(workspace_id)
             .and_then(|s| s.source_path.clone())
@@ -490,16 +491,16 @@ impl SessionStore {
     }
 
     pub fn security_config(&self) -> ChannelSecurityConfig {
-        self.security.read().expect("security lock").clone()
+        self.security.read().clone()
     }
 
     pub fn set_security_config(&self, cfg: ChannelSecurityConfig) {
-        *self.security.write().expect("security lock") = cfg;
+        *self.security.write() = cfg;
     }
 
     /// Configure workspace access roots enforced when opening sessions by filesystem path.
     pub fn set_allowed_roots(&self, roots: Vec<PathBuf>) {
-        let mut guard = self.allowed_roots.write().expect("allowed_roots lock");
+        let mut guard = self.allowed_roots.write();
         *guard = if roots.is_empty() { None } else { Some(roots) };
     }
 
@@ -507,7 +508,6 @@ impl SessionStore {
     pub fn allowed_roots(&self) -> Vec<PathBuf> {
         self.allowed_roots
             .read()
-            .expect("allowed_roots lock")
             .clone()
             .unwrap_or_default()
     }
@@ -515,29 +515,29 @@ impl SessionStore {
     /// Record the server's bound loopback HTTP base URL (e.g. `http://127.0.0.1:8651`).
     pub fn set_http_base(&self, base: impl Into<String>) {
         let clean = base.into().trim_end_matches('/').to_string();
-        let mut guard = self.http_base.write().expect("http_base lock");
+        let mut guard = self.http_base.write();
         *guard = if clean.is_empty() { None } else { Some(clean) };
     }
 
     /// Bound HTTP base URL, if known.
     pub fn http_base(&self) -> Option<String> {
-        self.http_base.read().expect("http_base lock").clone()
+        self.http_base.read().clone()
     }
 
     /// Record server mode (`"standalone"` or `"embedded"`).
     pub fn set_server_mode(&self, mode: impl Into<String>) {
-        let mut guard = self.server_mode.write().expect("server_mode lock");
+        let mut guard = self.server_mode.write();
         *guard = mode.into();
     }
 
     /// Server mode (`"standalone"` or `"embedded"`).
     pub fn server_mode(&self) -> String {
-        self.server_mode.read().expect("server_mode lock").clone()
+        self.server_mode.read().clone()
     }
 
     /// Override the built Studio UI directory served at `/studio`.
     pub fn set_studio_ui_dir(&self, dir: Option<PathBuf>) {
-        let mut guard = self.studio_ui_dir.write().expect("studio_ui_dir lock");
+        let mut guard = self.studio_ui_dir.write();
         *guard = dir;
     }
 
@@ -545,7 +545,6 @@ impl SessionStore {
     pub fn studio_ui_dir(&self) -> Option<PathBuf> {
         self.studio_ui_dir
             .read()
-            .expect("studio_ui_dir lock")
             .clone()
             .or_else(crate::config::resolve_default_studio_ui_dir)
     }
@@ -564,29 +563,61 @@ impl SessionStore {
 
     /// Register a Streamable HTTP MCP session's client display name (from `initialize.params.clientInfo.name`).
     pub fn register_mcp_client(&self, mcp_session_id: String, client_name: String) {
-        if let Ok(mut guard) = self.mcp_clients.lock() {
-            guard.insert(mcp_session_id, client_name);
-        }
+        self.mcp_clients.lock().insert(mcp_session_id, client_name);
     }
 
     /// Look up the client display name registered for a Streamable HTTP `Mcp-Session-Id`.
     pub fn mcp_client_name(&self, mcp_session_id: &str) -> Option<String> {
-        self.mcp_clients
-            .lock()
-            .ok()
-            .and_then(|guard| guard.get(mcp_session_id).cloned())
+        self.mcp_clients.lock().get(mcp_session_id).cloned()
+    }
+
+    fn normalize_lexical(path: &Path) -> PathBuf {
+        use std::path::Component;
+        let mut out = PathBuf::new();
+        for comp in path.components() {
+            match comp {
+                Component::Prefix(p) => out.push(p.as_os_str()),
+                Component::RootDir => out.push(comp.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::Normal(seg) => out.push(seg),
+            }
+        }
+        out
     }
 
     fn canonical_or_absolute(path: &Path) -> PathBuf {
-        std::fs::canonicalize(path)
-            .or_else(|_| std::path::absolute(path))
-            .unwrap_or_else(|_| path.to_path_buf())
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            return canon;
+        }
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let normalized = Self::normalize_lexical(&abs);
+        // Canonicalize the deepest existing ancestor so symlinked roots match canonical allowed_roots.
+        let mut cur = normalized.as_path();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while !cur.exists() {
+            let Some(name) = cur.file_name() else {
+                return normalized;
+            };
+            tail.push(name.to_os_string());
+            let Some(parent) = cur.parent() else {
+                return normalized;
+            };
+            cur = parent;
+        }
+        let mut resolved = std::fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+        for seg in tail.into_iter().rev() {
+            resolved.push(seg);
+        }
+        Self::normalize_lexical(&resolved)
     }
 
     /// Enforce configured `allowed_roots` for path-based session opens.
     pub fn check_path_allowed(&self, path: &Path) -> Result<PathBuf, String> {
         let resolved = Self::canonical_or_absolute(path);
-        let guard = self.allowed_roots.read().expect("allowed_roots lock");
+        let guard = self.allowed_roots.read();
         if let Some(ref roots) = *guard {
             if !roots.is_empty() {
                 let allowed = roots.iter().any(|root| {
@@ -607,7 +638,7 @@ impl SessionStore {
     /// Find an already-open session matching `path` (by canonicalized path comparison).
     pub fn find_session_by_source_path(&self, path: &Path) -> Option<(String, u64, Value)> {
         let target = Self::canonical_or_absolute(path);
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         for session in guard.values() {
             if let Some(ref sp) = session.source_path {
                 if Self::canonical_or_absolute(sp) == target {
@@ -752,7 +783,8 @@ impl SessionStore {
             rev,
             payload,
         };
-        if let Ok(mut guard) = self.sessions.write() {
+        {
+            let mut guard = self.sessions.write();
             if let Some(s) = guard.get_mut(session_id) {
                 s.durable_log.push_back(ev.clone());
                 while s.durable_log.len() > MAX_DURABLE_REPLAY_EVENTS {
@@ -776,7 +808,7 @@ impl SessionStore {
     }
 
     pub fn list_sessions(&self) -> Vec<SessionSummaryInfo> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let mut out: Vec<_> = guard
             .values()
             .map(|s| SessionSummaryInfo {
@@ -1210,13 +1242,13 @@ impl SessionStore {
         let initial_meta = session.capture_meta();
         session.workspace.set_meta_silent(initial_meta);
         let snap = session.snapshot_json();
-        self.sessions.write().expect("session lock").insert(id.clone(), session);
+        self.sessions.write().insert(id.clone(), session);
         self.emit(&id, "session_opened", 1, json!({ "sessionId": id }));
         Ok((id, 1, snap))
     }
 
     pub fn close_session(&self, session_id: &str) -> Result<(), String> {
-        let removed = self.sessions.write().expect("session lock").remove(session_id);
+        let removed = self.sessions.write().remove(session_id);
         if removed.is_none() {
             return Err(format!("Session \"{session_id}\" not found."));
         }
@@ -1225,7 +1257,7 @@ impl SessionStore {
     }
 
     pub fn snapshot(&self, session_id: &str) -> Result<(u64, Value), String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1233,7 +1265,7 @@ impl SessionStore {
     }
 
     pub fn get_asset(&self, session_id: &str, key: &str) -> Result<Option<Vec<u8>>, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1283,6 +1315,67 @@ impl Session {
                 .push(stored.to_legacy_conversation_message());
             if let Some(ref sp) = self.source_path {
                 let _ = self.room.persist_to_dotproj_dir(sp);
+            }
+        }
+    }
+
+    /// Flush committed `.pc` text writes and deletions back to disk when this session is backed
+    /// by an exploded `.dotproj/` directory, a `.pc` folder, or a single `.pc` file.
+    /// Call ONLY after `workspace.commit` + `recent_studio_pc_hashes` update, and NEVER for
+    /// `tool:fs-watch` / `p:filesystem` disk-originated edits.
+    pub(crate) fn persist_pc_changes_to_disk(
+        &self,
+        written: &[(String, String)],
+        removed: &[String],
+    ) {
+        if written.is_empty() && removed.is_empty() {
+            return;
+        }
+        let Some(ref sp) = self.source_path else {
+            return;
+        };
+        let is_safe_rel = |rel: &str| {
+            let p = Path::new(rel);
+            !rel.is_empty()
+                && !p.is_absolute()
+                && !p
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+        };
+
+        if sp.is_dir() {
+            let base = if sp.join("project.json").is_file() || sp.join("pc").is_dir() {
+                sp.join("pc")
+            } else {
+                sp.clone()
+            };
+            for (clean, content) in written {
+                if !is_safe_rel(clean) {
+                    continue;
+                }
+                let dst = base.join(clean);
+                if let Some(parent) = dst.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&dst, content.as_bytes());
+            }
+            for clean in removed {
+                if !is_safe_rel(clean) {
+                    continue;
+                }
+                let dst = base.join(clean);
+                if dst.is_file() {
+                    let _ = std::fs::remove_file(&dst);
+                }
+            }
+        } else if sp.is_file() && sp.extension().and_then(OsStr::to_str) == Some("pc") {
+            let target_name = sp.file_name().and_then(OsStr::to_str).unwrap_or("");
+            for (clean, content) in written {
+                if clean == target_name
+                    || Path::new(clean).file_name().and_then(OsStr::to_str) == Some(target_name)
+                {
+                    let _ = std::fs::write(sp, content.as_bytes());
+                }
             }
         }
     }

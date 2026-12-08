@@ -50,6 +50,8 @@ export type SessionSliceState = {
   doodleStrokes: DoodleStroke[];
   doodleMode: 'off' | 'stroke' | 'arrow';
   doodleColor: string;
+  /** True after the AI fulfills the current canvas sketch; gently dims ink until cleared, shown, or drawn again. */
+  doodlesDimmed: boolean;
   synthesisProgress: SessionSynthesisProgress | null;
   readCursorsByThread: Record<string, Record<string, string>>;
 };
@@ -70,6 +72,7 @@ export const initialSessionState: SessionSliceState = {
   doodleStrokes: [],
   doodleMode: 'off',
   doodleColor: '#6ee7b7',
+  doodlesDimmed: false,
   synthesisProgress: null,
   readCursorsByThread: {},
 };

@@ -47,6 +47,7 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
 
     private let compiledPasses: [CompiledPass]
     private var pipelines: [PipelineKey: MTLRenderPipelineState] = [:]
+    private var copyPipelines: [UInt: MTLRenderPipelineState] = [:]
     private var passTargets: [Int: PassTargets] = [:]
     private var slotTextures: [String: MTLTexture] = [:]
     private var flagsStorage: [DotworkPassFrameFlags]
@@ -261,17 +262,57 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         }
         let pso = try device.makeRenderPipelineState(descriptor: desc)
         pipelines[key] = pso
-        if let archive = binaryArchive, let archiveURL = binaryArchiveURL {
-            if (try? archive.addRenderPipelineFunctions(descriptor: desc)) != nil {
-                scheduleArchiveSerialization(archive: archive, destinationURL: archiveURL)
-            }
+        if let archive = binaryArchive, let archiveURL = binaryArchiveURL,
+           let descCopy = desc.copy() as? MTLRenderPipelineDescriptor {
+            scheduleArchiveAddAndSerialize(archive: archive, descriptor: descCopy, destinationURL: archiveURL)
         }
         return pso
     }
 
-    private func scheduleArchiveSerialization(archive: MTLBinaryArchive, destinationURL: URL) {
+    private static let copyBlitMSL = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct CopyOut { float4 pos [[position]]; float2 uv; };
+    vertex CopyOut dw_copy_vs(uint vid [[vertex_id]]) {
+        float2 p = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? 3.0 : -1.0);
+        CopyOut o;
+        o.pos = float4(p, 0.0, 1.0);
+        o.uv = float2((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5);
+        return o;
+    }
+    fragment float4 dw_copy_fs(CopyOut in [[stage_in]], texture2d<float> src [[texture(0)]], sampler samp [[sampler(0)]]) {
+        return src.sample(samp, in.uv);
+    }
+    """
+
+    private func copyPipeline(for pixelFormat: MTLPixelFormat) throws -> MTLRenderPipelineState {
+        let key = pixelFormat.rawValue
+        if let existing = copyPipelines[key] { return existing }
+        let lib = try device.makeLibrary(source: Self.copyBlitMSL, options: nil)
+        guard let vs = lib.makeFunction(name: "dw_copy_vs"),
+              let fs = lib.makeFunction(name: "dw_copy_fs") else {
+            throw DotworkError.shaderCompile("Failed to build internal format-conversion copy shader.")
+        }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vs
+        desc.fragmentFunction = fs
+        desc.colorAttachments[0].pixelFormat = pixelFormat
+        let pso = try device.makeRenderPipelineState(descriptor: desc)
+        copyPipelines[key] = pso
+        return pso
+    }
+
+    private func scheduleArchiveAddAndSerialize(
+        archive: MTLBinaryArchive,
+        descriptor: MTLRenderPipelineDescriptor,
+        destinationURL: URL
+    ) {
         nonisolated(unsafe) let boxedArchive = archive
+        nonisolated(unsafe) let boxedDesc = descriptor
         archiveWriteQueue.async {
+            guard (try? boxedArchive.addRenderPipelineFunctions(descriptor: boxedDesc)) != nil else {
+                return
+            }
             let dir = destinationURL.deletingLastPathComponent()
             let tmpURL = dir.appendingPathComponent("pipelines.\(UUID().uuidString).tmp.metallib")
             do {
@@ -404,23 +445,39 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
 
-            // If the final pass has feedback enabled, blit its output into `target`.
+            // If the final pass has feedback enabled, copy into `target`: fast blit when formats
+            // match, or GPU format-converting fullscreen copy when they differ (e.g. rgba16Float -> bgra8Unorm).
             if isFinal && info.feedback != nil && destTex !== target {
-                if let blit = commandBuffer.makeBlitCommandEncoder() {
-                    let copyW = min(destTex.width, target.width)
-                    let copyH = min(destTex.height, target.height)
-                    blit.copy(
-                        from: destTex,
-                        sourceSlice: 0,
-                        sourceLevel: 0,
-                        sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                        sourceSize: MTLSize(width: copyW, height: copyH, depth: 1),
-                        to: target,
-                        destinationSlice: 0,
-                        destinationLevel: 0,
-                        destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
-                    )
-                    blit.endEncoding()
+                if destTex.pixelFormat == target.pixelFormat {
+                    if let blit = commandBuffer.makeBlitCommandEncoder() {
+                        let copyW = min(destTex.width, target.width)
+                        let copyH = min(destTex.height, target.height)
+                        blit.copy(
+                            from: destTex,
+                            sourceSlice: 0,
+                            sourceLevel: 0,
+                            sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                            sourceSize: MTLSize(width: copyW, height: copyH, depth: 1),
+                            to: target,
+                            destinationSlice: 0,
+                            destinationLevel: 0,
+                            destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                        )
+                        blit.endEncoding()
+                    }
+                } else {
+                    let copyPso = try copyPipeline(for: target.pixelFormat)
+                    let rp = MTLRenderPassDescriptor()
+                    rp.colorAttachments[0].texture = target
+                    rp.colorAttachments[0].loadAction = .dontCare
+                    rp.colorAttachments[0].storeAction = .store
+                    if let copyEnc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) {
+                        copyEnc.setRenderPipelineState(copyPso)
+                        copyEnc.setFragmentTexture(destTex, index: 0)
+                        copyEnc.setFragmentSamplerState(sampler, index: 0)
+                        copyEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                        copyEnc.endEncoding()
+                    }
                 }
             }
         }
@@ -489,6 +546,9 @@ public final class DotworkMetalRenderer: @unchecked Sendable {
         _ = try encodeFrame(into: cmd, target: target, stopAtPass: stopAtPass)
         cmd.commit()
         cmd.waitUntilCompleted()
+        if cmd.status == .error {
+            throw DotworkError.render("Metal offscreen command buffer failed: \(cmd.error?.localizedDescription ?? "unknown error")")
+        }
 
         var bytes = [UInt8](repeating: 0, count: pxW * pxH * 4)
         target.getBytes(&bytes, bytesPerRow: pxW * 4, from: MTLRegionMake2D(0, 0, pxW, pxH), mipmapLevel: 0)

@@ -182,6 +182,8 @@ class GlPool {
   readonly clear: WebGLTexture;
   readonly floatTargets: boolean;
   generation = 0;
+  frameUboAllocated = false;
+  paramsUboSize = 0;
 
   constructor(targetCanvas?: HTMLCanvasElement, transparent = false, preserveDrawingBuffer = false) {
     this.canvas =
@@ -242,15 +244,28 @@ class GlPool {
       return shader;
     };
     const program = gl.createProgram()!;
-    const vs = compile(gl.VERTEX_SHADER, VERT);
-    const fs = compile(gl.FRAGMENT_SHADER, source);
-    gl.attachShader(program, vs);
-    gl.attachShader(program, fs);
-    gl.linkProgram(program);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      throw new GpuRendererError('engine', `A pass's shader doesn't link: ${gl.getProgramInfoLog(program)}`);
+    let vs: WebGLShader | null = null;
+    let fs: WebGLShader | null = null;
+    try {
+      vs = compile(gl.VERTEX_SHADER, VERT);
+      fs = compile(gl.FRAGMENT_SHADER, source);
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      gl.deleteShader(vs);
+      vs = null;
+      gl.deleteShader(fs);
+      fs = null;
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(program);
+        gl.deleteProgram(program);
+        throw new GpuRendererError('engine', `A pass's shader doesn't link: ${log}`);
+      }
+    } catch (err) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      gl.deleteProgram(program);
+      throw err;
     }
     const frame = gl.getUniformBlockIndex(program, 'FrameUniforms_block_0Fragment');
     const params = gl.getUniformBlockIndex(program, 'Params_block_1Fragment');
@@ -338,8 +353,6 @@ export class GraphRenderer {
   private generation = -1;
   private readonly frame = new ArrayBuffer(48);
   private directPool: GlPool | null = null;
-  private frameUboAllocated = false;
-  private paramsUboSize = 0;
 
   constructor(
     private readonly graph: PassGraph,
@@ -532,8 +545,6 @@ export class GraphRenderer {
         m.tex = null;
         m.uploaded = false;
       }
-      this.frameUboAllocated = false;
-      this.paramsUboSize = 0;
       this.generation = p.generation;
     }
 
@@ -576,9 +587,9 @@ export class GraphRenderer {
       if (prog.frame !== gl.INVALID_INDEX) {
         const frameSlice = arena.subarray(pass.frame.offset, pass.frame.offset + pass.frame.size);
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, p.frameUbo);
-        if (!this.frameUboAllocated) {
+        if (!p.frameUboAllocated) {
           gl.bufferData(gl.UNIFORM_BUFFER, frameSlice, gl.DYNAMIC_DRAW);
-          this.frameUboAllocated = true;
+          p.frameUboAllocated = true;
         } else {
           gl.bufferSubData(gl.UNIFORM_BUFFER, 0, frameSlice);
         }
@@ -586,9 +597,9 @@ export class GraphRenderer {
       if (prog.params !== gl.INVALID_INDEX && pass.params.size > 0) {
         const paramSlice = arena.subarray(pass.params.offset, pass.params.offset + pass.params.size);
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, p.paramsUbo);
-        if (this.paramsUboSize < paramSlice.byteLength) {
+        if (p.paramsUboSize < paramSlice.byteLength) {
           gl.bufferData(gl.UNIFORM_BUFFER, paramSlice, gl.DYNAMIC_DRAW);
-          this.paramsUboSize = paramSlice.byteLength;
+          p.paramsUboSize = paramSlice.byteLength;
         } else {
           gl.bufferSubData(gl.UNIFORM_BUFFER, 0, paramSlice);
         }
@@ -685,6 +696,18 @@ export class GraphRenderer {
     this.targets.clear();
     this.media.clear();
     if (this.directPool) {
+      const dp = this.directPool;
+      try {
+        dp.gl.deleteBuffer(dp.frameUbo);
+        dp.gl.deleteBuffer(dp.paramsUbo);
+        dp.gl.deleteTexture(dp.white);
+        dp.gl.deleteTexture(dp.clear);
+        for (const prog of dp.programs.values()) dp.gl.deleteProgram(prog.program);
+        dp.programs.clear();
+        dp.gl.getExtension('WEBGL_lose_context')?.loseContext();
+      } catch {
+        // Ignore teardown faults on already-lost contexts
+      }
       this.directPool = null;
       directContexts = Math.max(0, directContexts - 1);
     }

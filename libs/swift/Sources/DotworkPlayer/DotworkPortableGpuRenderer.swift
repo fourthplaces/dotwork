@@ -225,6 +225,16 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
             if !pass.instanceAttributes.isEmpty && pass.instanceStrideBytes > 0 {
                 let d = MTLVertexDescriptor()
                 for attr in pass.instanceAttributes {
+                    guard attr.location >= 0 && attr.location < 31 else {
+                        throw DotworkError.shaderCompile(
+                            "Pass \"\(pass.id)\" attribute location \(attr.location) out of Metal bounds (0..<31)."
+                        )
+                    }
+                    guard attr.offsetBytes >= 0 && attr.offsetBytes < pass.instanceStrideBytes else {
+                        throw DotworkError.shaderCompile(
+                            "Pass \"\(pass.id)\" attribute offset \(attr.offsetBytes) out of stride bounds (\(pass.instanceStrideBytes))."
+                        )
+                    }
                     d.attributes[attr.location].format = attr.format.metalVertexFormat
                     d.attributes[attr.location].offset = attr.offsetBytes
                     d.attributes[attr.location].bufferIndex = Self.instanceBufferIndex
@@ -256,6 +266,12 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
               spec.width <= Self.maxTextureDimension, spec.height <= Self.maxTextureDimension else {
             throw DotworkError.render(
                 "Static texture \"\(spec.id)\" (\(spec.width)x\(spec.height)) exceeds portable-gpu limit of \(Self.maxTextureDimension)px."
+            )
+        }
+        let expectedPixelBytes = spec.width * spec.height * 4
+        guard spec.rgba8Pixels.count >= expectedPixelBytes else {
+            throw DotworkError.render(
+                "Static texture \"\(spec.id)\" pixel buffer truncated (\(spec.rgba8Pixels.count) < \(expectedPixelBytes) bytes)."
             )
         }
         let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -400,9 +416,13 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
                 texSlot += 1
             }
 
-            if !desc.isFinalPresent, let ib = instBuffer, instanceCount > 0, compiled.vertexDescriptor != nil {
-                enc.setVertexBuffer(ib, offset: 0, index: Self.instanceBufferIndex)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: instanceCount)
+            if !desc.isFinalPresent, let ib = instBuffer, instanceCount > 0, compiled.vertexDescriptor != nil, desc.instanceStrideBytes > 0 {
+                let maxSafeInstances = ib.length / desc.instanceStrideBytes
+                let safeCount = min(instanceCount, maxSafeInstances)
+                if safeCount > 0 {
+                    enc.setVertexBuffer(ib, offset: 0, index: Self.instanceBufferIndex)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: safeCount)
+                }
             } else {
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
@@ -451,6 +471,9 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
             )
             cmd.commit()
             cmd.waitUntilCompleted()
+            if cmd.status == .error {
+                throw DotworkError.render("Metal offscreen command buffer failed: \(cmd.error?.localizedDescription ?? "unknown error")")
+            }
         }
 
         var pixels = [UInt8](repeating: 0, count: w * h * 4)

@@ -288,7 +288,6 @@ async fn drive_workspace_channel(
     let mut clean_bye = false;
     loop {
         tokio::select! {
-            biased;
             Some(cap_req) = async {
                 match cap_rx.as_mut() {
                     Some(rx) => rx.recv().await,
@@ -323,11 +322,13 @@ async fn drive_workspace_channel(
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         if let Ok((epoch, rev)) = store.workspace_epoch_rev(&workspace_id) {
-                            let _ = socket.send(Message::Text(
+                            if socket.send(Message::Text(
                                 json!({ "type": "resync_required", "epoch": epoch, "rev": rev })
                                     .to_string()
                                     .into(),
-                            )).await;
+                            )).await.is_err() {
+                                break;
+                            }
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -512,16 +513,94 @@ async fn drive_workspace_channel(
     }
 }
 
+/// Coalesced per-workspace volatile expiry sweeper: at most ONE background timer task per workspace
+/// regardless of how many 60 Hz volatile presence frames arrive, waking early via `Notify` whenever
+/// a shorter-TTL volatile signal arrives while a longer sleep is pending.
 fn schedule_volatile_expiry(store: Arc<SessionStore>, workspace_id: String, ttl_ms: u64) {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    use tokio::sync::Notify;
+
+    struct SweepEntry {
+        earliest_ms: u64,
+        latest_ms: u64,
+        notify: Arc<Notify>,
+    }
+
+    static SCHEDULED_SWEEPERS: OnceLock<parking_lot::Mutex<HashMap<String, SweepEntry>>> =
+        OnceLock::new();
+
     if ttl_ms == 0 {
         return;
     }
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(ttl_ms.saturating_add(30))).await;
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let now_ms = crate::observe::now_epoch_ms();
+    let target_ms = now_ms.saturating_add(ttl_ms.saturating_add(30));
+    let map = SCHEDULED_SWEEPERS.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
+    let spawn_notify = {
+        let mut guard = map.lock();
+        if let Some(entry) = guard.get_mut(&workspace_id) {
+            if target_ms > entry.latest_ms {
+                entry.latest_ms = target_ms;
+            }
+            if target_ms < entry.earliest_ms {
+                entry.earliest_ms = target_ms;
+                entry.notify.notify_one();
+            }
+            None
+        } else {
+            let notify = Arc::new(Notify::new());
+            guard.insert(
+                workspace_id.clone(),
+                SweepEntry {
+                    earliest_ms: target_ms,
+                    latest_ms: target_ms,
+                    notify: notify.clone(),
+                },
+            );
+            Some(notify)
+        }
+    };
+    let Some(notify) = spawn_notify else {
+        return;
+    };
+    handle.spawn(async move {
+        loop {
+            let next_wake = {
+                let guard = map.lock();
+                guard.get(&workspace_id).map(|e| e.earliest_ms)
+            };
+            let Some(earliest_ms) = next_wake else {
+                break;
+            };
+            let now = crate::observe::now_epoch_ms();
+            if earliest_ms > now {
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(earliest_ms - now)) => {}
+                    _ = notify.notified() => {
+                        continue;
+                    }
+                }
+            }
             let _ = store.prune_expired_volatile_signals(&workspace_id, None);
-        });
-    }
+            let after_now = crate::observe::now_epoch_ms();
+            let mut guard = map.lock();
+            match guard.get_mut(&workspace_id) {
+                Some(entry) => {
+                    if entry.latest_ms <= after_now {
+                        guard.remove(&workspace_id);
+                        break;
+                    }
+                    if entry.earliest_ms <= after_now {
+                        entry.earliest_ms = entry.latest_ms;
+                    }
+                }
+                None => break,
+            }
+        }
+    });
 }
 
 async fn handle_channel_command(

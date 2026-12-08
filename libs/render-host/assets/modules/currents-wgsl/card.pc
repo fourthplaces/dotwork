@@ -1,0 +1,7 @@
+target html
+public component InteractiveCard {
+  script("../code/orb-snap.ts", target: "behavior")
+  render div root {
+    text "Interactive"
+  }
+}

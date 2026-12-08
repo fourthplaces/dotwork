@@ -6,7 +6,7 @@ import {
   applyVolatileFrameToPresence,
   projectChannelSessionToPresence,
   WorkspaceChannelClient,
-  type WorkspaceChannelOptions,
+  type WorkspaceChannelClientOptions,
 } from '../../session/channelClient.ts';
 import type { DoodleStroke, ParticipantPresence, RoomMessage } from '../../session/types.ts';
 
@@ -14,7 +14,7 @@ export type ChannelEngineDeps = {
   sessionClient?: DotworkSessionClient | null;
   channelName?: string;
   /** Optional factory override for headless unit testing without a live WebSocket. */
-  createChannelClient?: (opts: WorkspaceChannelOptions) => WorkspaceChannelClient;
+  createChannelClient?: (opts: WorkspaceChannelClientOptions) => WorkspaceChannelClient;
   onChannelClientChanged?: (client: WorkspaceChannelClient | null) => void;
   onPresenceChange?: (participants: ParticipantPresence[]) => void;
   onRoomEntryUpdated?: (message: RoomMessage) => void;

@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Cursor as IoCursor;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use parking_lot::RwLock;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -615,12 +615,17 @@ impl ChannelSecurityConfig {
                 .unwrap_or(raw)
                 .to_ascii_lowercase()
         } else {
-            raw.split(':').next().unwrap_or(raw).to_ascii_lowercase()
+            raw.split(':')
+                .next()
+                .unwrap_or(raw)
+                .trim_end_matches('.')
+                .to_ascii_lowercase()
         };
         if self
             .allowed_hosts
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(&host_only))
+            || host_only.ends_with(".localhost")
         {
             Ok(())
         } else {
@@ -799,10 +804,36 @@ impl ChannelGrantRegistry {
         ttl_ms: u64,
         now_ms: u64,
     ) -> ChannelGrant {
+        static GRANT_SECRET: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+        let secret = GRANT_SECRET.get_or_init(|| {
+            let mut key = [0u8; 32];
+            #[cfg(unix)]
+            {
+                use std::io::Read;
+                if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+                    if f.read_exact(&mut key).is_ok() {
+                        return key;
+                    }
+                }
+            }
+            let mut h = Sha256::new();
+            h.update(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos().to_le_bytes())
+                    .unwrap_or([0u8; 16]),
+            );
+            h.update(std::process::id().to_le_bytes());
+            let stack_addr = (&key as *const [u8; 32] as usize).to_le_bytes();
+            h.update(stack_addr);
+            key.copy_from_slice(&h.finalize());
+            key
+        });
         let workspace_id = workspace_id.into();
         let seq = NEXT_CHANNEL_SEQ.fetch_add(1, Ordering::Relaxed);
         let mut hasher = Sha256::new();
         hasher.update(b"dotwork/channel-grant/v1:");
+        hasher.update(secret);
         hasher.update(workspace_id.as_bytes());
         hasher.update(principal.id.as_bytes());
         hasher.update(now_ms.to_le_bytes());
@@ -818,9 +849,10 @@ impl ChannelGrantRegistry {
             issued_at_ms: now_ms,
             expires_at_ms: now_ms.saturating_add(ttl_ms.max(1_000)),
         };
-        let mut map = self.grants.write().expect("grants lock");
-        let mut order = self.order.write().expect("grants order lock");
+        let mut map = self.grants.write();
+        let mut order = self.order.write();
         map.retain(|_, g| g.expires_at_ms > now_ms);
+        order.retain(|tok| map.contains_key(tok));
         while map.len() >= MAX_CHANNEL_GRANTS {
             if let Some(evict) = order.pop_front() {
                 map.remove(&evict);
@@ -834,7 +866,7 @@ impl ChannelGrantRegistry {
     }
 
     pub fn resolve(&self, workspace_id: &str, token: &str, now_ms: u64) -> Option<Principal> {
-        let map = self.grants.read().expect("grants lock");
+        let map = self.grants.read();
         let grant = map.get(token)?;
         if grant.workspace_id != workspace_id || grant.expires_at_ms <= now_ms {
             return None;
@@ -845,7 +877,6 @@ impl ChannelGrantRegistry {
     pub fn revoke(&self, token: &str) -> bool {
         self.grants
             .write()
-            .expect("grants lock")
             .remove(token)
             .is_some()
     }
@@ -918,8 +949,8 @@ impl AvatarStore {
         let digest = Sha256::digest(&encoded);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let hash = format!("sha256:{hex}");
-        let mut blobs = self.blobs.write().expect("avatar store lock");
-        let mut order = self.order.write().expect("avatar order lock");
+        let mut blobs = self.blobs.write();
+        let mut order = self.order.write();
         if !blobs.contains_key(&hash) {
             while blobs.len() >= MAX_AVATAR_ENTRIES {
                 if let Some(evict) = order.pop_front() {
@@ -935,7 +966,7 @@ impl AvatarStore {
     }
 
     pub fn len(&self) -> usize {
-        self.blobs.read().expect("avatar store lock").len()
+        self.blobs.read().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -945,7 +976,6 @@ impl AvatarStore {
     pub fn get(&self, avatar_hash: &str) -> Option<Vec<u8>> {
         self.blobs
             .read()
-            .expect("avatar store lock")
             .get(avatar_hash)
             .cloned()
     }
@@ -953,7 +983,6 @@ impl AvatarStore {
     pub fn contains(&self, avatar_hash: &str) -> bool {
         self.blobs
             .read()
-            .expect("avatar store lock")
             .contains_key(avatar_hash)
     }
 }
@@ -1021,8 +1050,8 @@ impl BlobStore {
         }
 
         let key = (workspace_id.to_string(), sha256.clone());
-        let mut map = self.blobs.write().expect("blob store lock");
-        let mut order = self.order.write().expect("blob order lock");
+        let mut map = self.blobs.write();
+        let mut order = self.order.write();
         if !map.contains_key(&key) {
             while map.len() >= MAX_BLOB_ENTRIES {
                 if let Some(evict) = order.pop_front() {
@@ -1062,7 +1091,6 @@ impl BlobStore {
         if let Some(found) = self
             .blobs
             .read()
-            .expect("blob store lock")
             .get(&key)
             .cloned()
         {
@@ -1086,8 +1114,8 @@ impl BlobStore {
         let declared = std::fs::read_to_string(&mime_path).ok();
         let media_type = Self::validate_safe_media_type(&raw, declared.as_deref()).ok()?;
 
-        let mut map = self.blobs.write().expect("blob store lock");
-        let mut order = self.order.write().expect("blob order lock");
+        let mut map = self.blobs.write();
+        let mut order = self.order.write();
         if !map.contains_key(&key) {
             while map.len() >= MAX_BLOB_ENTRIES {
                 if let Some(evict) = order.pop_front() {

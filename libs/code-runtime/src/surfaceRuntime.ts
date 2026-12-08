@@ -79,6 +79,29 @@ function resolveValidOrigin(raw: string | null | undefined): string | null {
   }
 }
 
+function safeToString(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'symbol') return value.toString();
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  try {
+    return String(value);
+  } catch {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return '[Unprintable]';
+    }
+  }
+}
+
+function escapeCssAttrValue(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, '\\$&');
+}
+
 function encodePathSegments(raw: string): string {
   return raw
     .replace(/^\/+/, '')
@@ -86,6 +109,415 @@ function encodePathSegments(raw: string): string {
     .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
     .map((seg) => encodeURIComponent(seg))
     .join('/');
+}
+
+const UNSAFE_HTML_TAGS = new Set([
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'base',
+  'meta',
+  'link',
+  'style',
+  'template',
+]);
+
+const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster']);
+
+function isSafeHtmlTag(tag: string): boolean {
+  if (!/^[a-zA-Z][a-zA-Z0-9-]*$/.test(tag)) return false;
+  return !UNSAFE_HTML_TAGS.has(tag.toLowerCase());
+}
+
+function isSafeHtmlAttr(name: string, value: string): boolean {
+  if (!/^[a-zA-Z0-9_:-]+$/.test(name)) return false;
+  const lower = name.toLowerCase();
+  if (lower.startsWith('on') || lower === 'srcdoc') return false;
+  if (URL_ATTRS.has(lower)) {
+    const compact = value.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+    if (
+      compact.startsWith('javascript:') ||
+      compact.startsWith('vbscript:') ||
+      compact.startsWith('data:text/html')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface HtmlNodeJson {
+  kind?: string;
+  tag?: string;
+  className?: string | null;
+  sourceId?: string | null;
+  virtId?: string | null;
+  attrs?: Record<string, string>;
+  children?: HtmlNodeJson[];
+  value?: string;
+  name?: string;
+  target?: string;
+  componentName?: string;
+  sourceFile?: string;
+}
+
+interface HtmlCssOutputJson {
+  css?: string;
+  frames?: Array<[string, HtmlNodeJson]>;
+  components?: Array<{
+    name: string;
+    root: HtmlNodeJson;
+    scripts?: Array<{ src?: string; target?: string; name?: string | null }>;
+  }>;
+}
+
+function appendHtmlNodeSequence(doc: Document, container: Node, nodes: HtmlNodeJson[]): void {
+  const stack: Node[] = [container];
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    const parent = stack[stack.length - 1] ?? container;
+    if (node.kind === 'slotStart') {
+      const span = doc.createElement('span');
+      span.setAttribute('data-pc-slot', String(node.name ?? ''));
+      if (node.virtId) span.setAttribute('data-pc-virt-id', node.virtId);
+      if (node.sourceId) span.setAttribute('data-pc-source-id', node.sourceId);
+      parent.appendChild(span);
+      stack.push(span);
+      continue;
+    }
+    if (node.kind === 'slotEnd') {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    const built = buildSafeHtmlNode(doc, node);
+    if (built) parent.appendChild(built);
+  }
+}
+
+function buildSafeHtmlNode(doc: Document, node: HtmlNodeJson): Node | null {
+  if (!node || typeof node !== 'object') return null;
+  if (node.kind === 'element') {
+    const rawTag = typeof node.tag === 'string' ? node.tag : 'div';
+    const el = doc.createElement(isSafeHtmlTag(rawTag) ? rawTag : 'div');
+    if (node.className) el.setAttribute('class', node.className);
+    const sourceId = node.sourceId ?? '';
+    const effectiveVirt = node.virtId || sourceId;
+    if (effectiveVirt) el.setAttribute('data-pc-virt-id', effectiveVirt);
+    if (sourceId) {
+      el.setAttribute('data-pc-source-id', sourceId);
+      el.setAttribute('data-pc-id', sourceId);
+    }
+    if (node.attrs && typeof node.attrs === 'object') {
+      for (const [k, v] of Object.entries(node.attrs)) {
+        if (typeof v === 'string' && isSafeHtmlAttr(k, v)) {
+          el.setAttribute(k, v);
+        }
+      }
+    }
+    if (Array.isArray(node.children) && node.children.length > 0) {
+      appendHtmlNodeSequence(doc, el, node.children);
+    }
+    return el;
+  }
+  if (node.kind === 'text') {
+    const textVal = typeof node.value === 'string' ? node.value : '';
+    if (node.className) {
+      const span = doc.createElement('span');
+      span.setAttribute('class', node.className);
+      const sourceId = node.sourceId ?? '';
+      const effectiveVirt = node.virtId || sourceId;
+      if (effectiveVirt) span.setAttribute('data-pc-virt-id', effectiveVirt);
+      if (sourceId) {
+        span.setAttribute('data-pc-source-id', sourceId);
+        span.setAttribute('data-pc-id', sourceId);
+      }
+      span.textContent = textVal;
+      return span;
+    }
+    return doc.createTextNode(textVal);
+  }
+  if (node.kind === 'mountedTarget') {
+    const div = doc.createElement('div');
+    if (node.className) div.setAttribute('class', node.className);
+    div.setAttribute('data-pc-mount', String(node.componentName ?? ''));
+    div.setAttribute('data-pc-target', String(node.target ?? ''));
+    div.setAttribute('data-pc-source-file', String(node.sourceFile ?? ''));
+    const sourceId = node.sourceId ?? '';
+    const effectiveVirt = node.virtId || sourceId;
+    if (effectiveVirt) div.setAttribute('data-pc-virt-id', effectiveVirt);
+    if (sourceId) {
+      div.setAttribute('data-pc-source-id', sourceId);
+      div.setAttribute('data-pc-id', sourceId);
+    }
+    return div;
+  }
+  return null;
+}
+
+export function buildHtmlOutputFragment(doc: Document, out: HtmlCssOutputJson): DocumentFragment | null {
+  const hasFrames = Array.isArray(out.frames) && out.frames.length > 0;
+  const hasComps = Array.isArray(out.components) && out.components.length > 0;
+  if (!hasFrames && !hasComps) return null;
+  const frag = doc.createDocumentFragment();
+  if (hasFrames) {
+    for (const pair of out.frames!) {
+      if (Array.isArray(pair) && pair[1]) {
+        const built = buildSafeHtmlNode(doc, pair[1]);
+        if (built) frag.appendChild(built);
+      }
+    }
+  } else {
+    for (const comp of out.components!) {
+      if (!comp || !comp.root) continue;
+      const wrap = doc.createElement('div');
+      wrap.setAttribute('data-pc-component', String(comp.name ?? ''));
+      const built = buildSafeHtmlNode(doc, comp.root);
+      if (built) wrap.appendChild(built);
+      frag.appendChild(wrap);
+    }
+  }
+  return frag;
+}
+
+export async function resolveImportErrorDiagnostic(
+  url: string,
+  fallbackFile: string,
+  err: unknown,
+  fetchImpl: typeof fetch | undefined = typeof fetch === 'function' ? fetch : undefined,
+): Promise<CanvasSurfaceDiagnostic> {
+  if (fetchImpl) {
+    try {
+      const resp = await fetchImpl(url, { headers: { accept: 'application/json' } });
+      if (!resp.ok) {
+        const text = await resp.text();
+        try {
+          const parsed = JSON.parse(text) as {
+            error?: string;
+            diagnostics?: Array<{
+              file?: string;
+              line?: number;
+              column?: number;
+              message?: string;
+            }>;
+          };
+          const first = Array.isArray(parsed.diagnostics) ? parsed.diagnostics[0] : undefined;
+          if (first && typeof first.message === 'string' && first.message.trim().length > 0) {
+            return {
+              file: first.file || fallbackFile,
+              line: typeof first.line === 'number' ? first.line : undefined,
+              column: typeof first.column === 'number' ? first.column : undefined,
+              message: first.message,
+            };
+          }
+          if (typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
+            return { file: fallbackFile, message: parsed.error };
+          }
+        } catch {
+          if (text.trim().length > 0) {
+            return { file: fallbackFile, message: text.trim().slice(0, 400) };
+          }
+        }
+      }
+    } catch {
+      // Fall through to original import error
+    }
+  }
+  return {
+    file: fallbackFile,
+    message: err instanceof Error ? err.message : String(err),
+    stack: err instanceof Error ? err.stack : undefined,
+  };
+}
+
+function snapshotElementAttrs(el: Element): Map<string, string> {
+  const map = new Map<string, string>();
+  const attrs = el.attributes;
+  if (attrs) {
+    for (let i = 0; i < attrs.length; i++) {
+      const attr = attrs[i];
+      if (attr) map.set(attr.name, attr.value);
+    }
+  }
+  return map;
+}
+
+export function seedPcAttrBaseline(root: Node, tracker: WeakMap<Element, Map<string, string>>): void {
+  if (root.nodeType === 1) {
+    const el = root as Element;
+    tracker.set(el, snapshotElementAttrs(el));
+    if (el.hasAttribute('data-pc-mount') && el.hasAttribute('data-pc-target')) {
+      return;
+    }
+  }
+  for (let i = 0; i < root.childNodes.length; i++) {
+    const ch = root.childNodes[i];
+    if (ch) seedPcAttrBaseline(ch, tracker);
+  }
+}
+
+function splitClasses(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .trim()
+    .split(/\s+/)
+    .filter((c) => c.length > 0);
+}
+
+function syncMorphedAttributes(
+  liveEl: Element,
+  nextEl: Element,
+  tracker: WeakMap<Element, Map<string, string>>,
+): void {
+  const prevAttrs = tracker.get(liveEl) ?? snapshotElementAttrs(liveEl);
+  const nextAttrs = snapshotElementAttrs(nextEl);
+
+  for (const [name, nextVal] of nextAttrs.entries()) {
+    const prevVal = prevAttrs.get(name);
+    if (prevVal === nextVal) continue;
+    if (name === 'class') {
+      const prevSet = new Set(splitClasses(prevVal));
+      const nextList = splitClasses(nextVal);
+      const nextSet = new Set(nextList);
+      const currentList = splitClasses(liveEl.getAttribute('class') ?? undefined);
+      const runtimeAdded = currentList.filter((cls) => !prevSet.has(cls) && !nextSet.has(cls));
+      const merged = [...nextList, ...runtimeAdded].join(' ');
+      if ((liveEl.getAttribute('class') ?? '') !== merged) {
+        liveEl.setAttribute('class', merged);
+      }
+    } else {
+      liveEl.setAttribute(name, nextVal);
+    }
+  }
+
+  for (const [name, prevVal] of prevAttrs.entries()) {
+    if (nextAttrs.has(name)) continue;
+    if (name === 'class') {
+      const prevSet = new Set(splitClasses(prevVal));
+      const remaining = splitClasses(liveEl.getAttribute('class') ?? undefined).filter(
+        (cls) => !prevSet.has(cls),
+      );
+      if (remaining.length > 0) liveEl.setAttribute('class', remaining.join(' '));
+      else liveEl.removeAttribute('class');
+    } else {
+      liveEl.removeAttribute(name);
+    }
+  }
+
+  tracker.set(liveEl, nextAttrs);
+}
+
+function elementMorphKey(el: Element): string | null {
+  const virt = el.getAttribute('data-pc-virt-id');
+  if (virt) return `v:${el.tagName}:${virt}`;
+  const comp = el.getAttribute('data-pc-component');
+  if (comp) return `c:${el.tagName}:${comp}`;
+  const slot = el.getAttribute('data-pc-slot');
+  if (slot) return `s:${el.tagName}:${slot}`;
+  const id = el.getAttribute('id');
+  if (id) return `i:${el.tagName}:${id}`;
+  return null;
+}
+
+function isSameMountedTarget(liveEl: Element, nextEl: Element): boolean {
+  return (
+    liveEl.hasAttribute('data-pc-mount') &&
+    liveEl.hasAttribute('data-pc-target') &&
+    liveEl.getAttribute('data-pc-mount') === nextEl.getAttribute('data-pc-mount') &&
+    liveEl.getAttribute('data-pc-target') === nextEl.getAttribute('data-pc-target') &&
+    (liveEl.getAttribute('data-pc-source-file') ?? '') ===
+      (nextEl.getAttribute('data-pc-source-file') ?? '')
+  );
+}
+
+/**
+ * Virt-ID-keyed in-place DOM morpher for `target html` live `.pc` hot-reload.
+ * Preserves live element identities (active SPA tabs, click listeners, input focus/value,
+ * scroll offsets, and running `[data-pc-mount]` child engine canvases) while updating only
+ * changed text nodes, changed Paperclip attributes/classes, and added/removed/reordered nodes.
+ */
+export function morphHtmlContainer(
+  liveParent: Node,
+  nextParent: Node,
+  tracker: WeakMap<Element, Map<string, string>>,
+): void {
+  const existingByKey = new Map<string, Element>();
+  for (let i = 0; i < liveParent.childNodes.length; i++) {
+    const child = liveParent.childNodes[i];
+    if (child && child.nodeType === 1) {
+      const key = elementMorphKey(child as Element);
+      if (key && !existingByKey.has(key)) {
+        existingByKey.set(key, child as Element);
+      }
+    }
+  }
+
+  const nextNodes = Array.from(nextParent.childNodes);
+  const kept = new Set<Node>();
+
+  for (let idx = 0; idx < nextNodes.length; idx++) {
+    const nextNode = nextNodes[idx]!;
+    const currentAtIdx = liveParent.childNodes[idx] ?? null;
+
+    if (nextNode.nodeType === 3) {
+      if (currentAtIdx && currentAtIdx.nodeType === 3 && !kept.has(currentAtIdx)) {
+        if (currentAtIdx.nodeValue !== nextNode.nodeValue) {
+          currentAtIdx.nodeValue = nextNode.nodeValue;
+        }
+        kept.add(currentAtIdx);
+      } else {
+        liveParent.insertBefore(nextNode, currentAtIdx);
+        kept.add(nextNode);
+      }
+      continue;
+    }
+
+    if (nextNode.nodeType === 1) {
+      const nextEl = nextNode as Element;
+      const key = elementMorphKey(nextEl);
+      let match: Element | null = key ? (existingByKey.get(key) ?? null) : null;
+      if (match && kept.has(match)) {
+        match = null;
+      }
+      if (
+        !match &&
+        !key &&
+        currentAtIdx &&
+        currentAtIdx.nodeType === 1 &&
+        !kept.has(currentAtIdx) &&
+        (currentAtIdx as Element).tagName === nextEl.tagName &&
+        !elementMorphKey(currentAtIdx as Element)
+      ) {
+        match = currentAtIdx as Element;
+      }
+
+      if (match) {
+        kept.add(match);
+        if (currentAtIdx !== match) {
+          liveParent.insertBefore(match, currentAtIdx);
+        }
+        syncMorphedAttributes(match, nextEl, tracker);
+        if (!isSameMountedTarget(match, nextEl)) {
+          morphHtmlContainer(match, nextEl, tracker);
+        }
+      } else {
+        seedPcAttrBaseline(nextEl, tracker);
+        liveParent.insertBefore(nextEl, currentAtIdx);
+        kept.add(nextEl);
+      }
+      continue;
+    }
+
+    liveParent.insertBefore(nextNode, currentAtIdx);
+    kept.add(nextNode);
+  }
+
+  for (let i = liveParent.childNodes.length - 1; i >= 0; i--) {
+    const child = liveParent.childNodes[i];
+    if (child && !kept.has(child)) {
+      liveParent.removeChild(child);
+    }
+  }
 }
 
 export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: () => void } {
@@ -121,6 +553,11 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
   let controllerGen = 0;
   let engineBootGen = 0;
   let mountHydrateGen = 0;
+  let moduleBustSeq = 0;
+  let pcFetchGen = 0;
+  let htmlRectsRafId = 0;
+  let htmlRectsQueued = false;
+  const nextCacheBust = () => `${Date.now()}-${++moduleBustSeq}`;
   const localRegistry = new RenderEngineRegistry();
   const mountedHtmlControllers: MountedHtmlController[] = [];
   const mountedChildHosts: Array<{
@@ -134,7 +571,11 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
   };
 
   const rootEl = typeof document !== 'undefined' ? document.getElementById('dw-surface-root') : null;
-  const initialHtmlMarkup = boot.targetId === 'html' && rootEl ? rootEl.innerHTML : '';
+  let initialHtmlMarkup = boot.targetId === 'html' && rootEl ? rootEl.innerHTML : '';
+  const pcAttrTracker = new WeakMap<Element, Map<string, string>>();
+  if (boot.targetId === 'html' && rootEl) {
+    seedPcAttrBaseline(rootEl, pcAttrTracker);
+  }
   const errorBoxEl = typeof document !== 'undefined' ? document.getElementById('dw-surface-error') : null;
   const hudEl = typeof document !== 'undefined' ? document.getElementById('dw-standalone-hud') : null;
   const hudBadgeEl = typeof document !== 'undefined' ? document.getElementById('dw-hud-badge') : null;
@@ -157,7 +598,7 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     if (errorBoxEl) {
       errorBoxEl.style.display = 'block';
       const loc = diagnostic.file
-        ? `${diagnostic.file}${diagnostic.line ? `:${diagnostic.line}` : ''}`
+        ? `${diagnostic.file}${diagnostic.line ? `:${diagnostic.line}${diagnostic.column ? `:${diagnostic.column}` : ''}` : ''}`
         : boot.targetId;
       errorBoxEl.textContent = `Surface error (${loc}):\n${diagnostic.message}`;
     }
@@ -197,6 +638,23 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     postToParent({ type: 'rectsUpdated', revision, rects });
   };
 
+  const scheduleHtmlRects = () => {
+    if (disposed || htmlRectsQueued) return;
+    htmlRectsQueued = true;
+    if (typeof requestAnimationFrame === 'function') {
+      htmlRectsRafId = requestAnimationFrame(() => {
+        htmlRectsRafId = 0;
+        htmlRectsQueued = false;
+        emitHtmlRects();
+      });
+    } else {
+      queueMicrotask(() => {
+        htmlRectsQueued = false;
+        emitHtmlRects();
+      });
+    }
+  };
+
   const unmountHtmlControllers = (restoreMarkup: boolean) => {
     controllerGen += 1;
     while (mountedHtmlControllers.length > 0) {
@@ -208,7 +666,9 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
       }
     }
     if (restoreMarkup && rootEl && boot.targetId === 'html') {
+      disposeMountedChildHosts();
       rootEl.innerHTML = initialHtmlMarkup;
+      seedPcAttrBaseline(rootEl, pcAttrTracker);
     }
   };
 
@@ -244,8 +704,8 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
           .replace(/^code\//, ''),
       );
       if (!cleanRel) continue;
+      const url = `/api/dotwork/sessions/${encodeURIComponent(boot.sessionId)}/code-esm/${cleanRel}?v=${nextCacheBust()}`;
       try {
-        const url = `/api/dotwork/sessions/${encodeURIComponent(boot.sessionId)}/code-esm/${cleanRel}?v=${Date.now()}`;
         const mod = (await import(/* @vite-ignore */ url)) as {
           mount?: (
             ctx: Record<string, unknown>,
@@ -256,7 +716,7 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
         if (typeof mod.mount !== 'function') continue;
 
         const outlet =
-          rootEl.querySelector(`[data-pc-component="${s.component}"]`) ??
+          rootEl.querySelector(`[data-pc-component="${escapeCssAttrValue(s.component)}"]`) ??
           rootEl.querySelector('[data-pc-slot]')?.parentElement ??
           rootEl;
         const slotNodes = new Map<string, Element>();
@@ -283,7 +743,7 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
             target.appendChild(node);
             return () => {
               if (origParent) {
-                origParent.insertBefore(node, origNext);
+                origParent.insertBefore(node, origNext && origNext.parentNode === origParent ? origNext : null);
               }
             };
           },
@@ -299,13 +759,9 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
         }
         if (inst) mountedHtmlControllers.push(inst);
       } catch (err) {
-        showError(
-          {
-            message: err instanceof Error ? err.message : String(err),
-            file: s.src,
-          },
-          false,
-        );
+        const diag = await resolveImportErrorDiagnostic(url, s.src, err);
+        if (gen !== controllerGen || disposed) return;
+        showError(diag, false);
       }
     }
     emitHtmlRects();
@@ -378,9 +834,9 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     const gen = ++engineBootGen;
     clearError();
     const savedSnap = preserveState ? captureEngineSnapshot(activeHost) : undefined;
+    const encodedEntry = encodePathSegments(entry);
+    const url = `/api/dotwork/sessions/${encodeURIComponent(boot.sessionId)}/engines-esm/${encodedEntry}?v=${nextCacheBust()}`;
     try {
-      const encodedEntry = encodePathSegments(entry);
-      const url = `/api/dotwork/sessions/${encodeURIComponent(boot.sessionId)}/engines-esm/${encodedEntry}?v=${Date.now()}`;
       const mod = (await import(/* @vite-ignore */ url)) as {
         default?: RenderEnginePlugin;
         engine?: RenderEnginePlugin;
@@ -399,9 +855,10 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
             false,
           ),
       });
+      // Always boot with the latest `lastPayload` in case Studio's `applyPayload` arrived during `await import()`
       const nextHost = guarded.createHost({
         registry: localRegistry,
-        initialPayload: payload,
+        initialPayload: lastPayload ?? payload,
       });
       if (disposed || gen !== engineBootGen) {
         nextHost.dispose();
@@ -419,18 +876,15 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
       if (savedSnap !== undefined) {
         restoreEngineSnapshot(nextHost, savedSnap);
       }
+      if (Object.keys(currentVariants).length > 0) {
+        nextHost.send({ kind: 'setVariants', variants: currentVariants });
+      }
       nextHost.send({ kind: 'setMode', mode });
       nextHost.send({ kind: 'setPlaying', playing: !paused });
     } catch (err) {
-      if (gen !== engineBootGen) return;
-      showError(
-        {
-          message: err instanceof Error ? err.message : String(err),
-          file: entry,
-          stack: err instanceof Error ? err.stack : undefined,
-        },
-        !activeHost,
-      );
+      const diag = await resolveImportErrorDiagnostic(url, entry, err);
+      if (gen !== engineBootGen || disposed) return;
+      showError(diag, !activeHost);
     }
   };
 
@@ -461,12 +915,74 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     return null;
   };
 
-  const hydrateMountedTargets = async (preserveState = false) => {
+  const hydrateSingleMountElement = async (
+    el: HTMLElement,
+    gen: number,
+    savedByKey: Map<string, unknown>,
+  ): Promise<boolean> => {
+    const entries = boot.engineEntries ?? {};
+    const targetId = el.getAttribute('data-pc-target') ?? '';
+    const componentName = el.getAttribute('data-pc-mount') ?? '';
+    const sourceFile = el.getAttribute('data-pc-source-file');
+    const entryPath = entries[targetId];
+    if (!entryPath) return true;
+    const encodedEntry = encodePathSegments(entryPath);
+    const url = `/api/dotwork/sessions/${encodeURIComponent(boot.sessionId)}/engines-esm/${encodedEntry}?v=${nextCacheBust()}`;
+    try {
+      const mod = (await import(/* @vite-ignore */ url)) as {
+        default?: RenderEnginePlugin;
+        engine?: RenderEnginePlugin;
+        plugin?: RenderEnginePlugin;
+      };
+      if (disposed || gen !== mountHydrateGen) return true;
+      const rawPlugin = mod.default ?? mod.engine ?? mod.plugin;
+      if (!rawPlugin || typeof rawPlugin.createHost !== 'function') return true;
+      const guarded = guardEnginePlugin(rawPlugin, {
+        sourceFile: `engines/${entryPath}`,
+        onError: (e) =>
+          showError(
+            { message: e.message, file: e.file, line: e.line, column: e.column, stack: e.stack },
+            false,
+          ),
+      });
+      const childPayload = findArtifactPayload(targetId, componentName, sourceFile);
+      const childHost = guarded.createHost({
+        registry: localRegistry,
+        initialPayload: childPayload,
+      });
+      if (disposed || gen !== mountHydrateGen) {
+        childHost.dispose();
+        return true;
+      }
+      childHost.authoring?.attachSurfaceElement?.(`mount:${componentName}`, el);
+      const prevSnap = savedByKey.get(`${targetId}:${componentName}`);
+      if (prevSnap !== undefined) {
+        restoreEngineSnapshot(childHost, prevSnap);
+      }
+      if (Object.keys(currentVariants).length > 0) {
+        childHost.send({ kind: 'setVariants', variants: currentVariants });
+      }
+      childHost.send({ kind: 'setMode', mode });
+      childHost.send({ kind: 'setPlaying', playing: !paused });
+      mountedChildHosts.push({ el, targetId, componentName, host: childHost });
+      return true;
+    } catch (err) {
+      const diag = await resolveImportErrorDiagnostic(url, entryPath, err);
+      if (disposed || gen !== mountHydrateGen) return false;
+      showError(diag, false);
+      return false;
+    }
+  };
+
+  const hydrateMountedTargets = async (
+    preserveState = false,
+    externalSaved?: Map<string, unknown>,
+  ) => {
     if (disposed || boot.targetId !== 'html' || !rootEl) return;
     const mountEls = Array.from(rootEl.querySelectorAll<HTMLElement>('[data-pc-mount][data-pc-target]'));
     if (mountEls.length === 0) return;
 
-    const savedByKey = new Map<string, unknown>();
+    const savedByKey = new Map<string, unknown>(externalSaved ?? []);
     if (preserveState) {
       for (const m of mountedChildHosts) {
         const snap = captureEngineSnapshot(m.host);
@@ -475,58 +991,65 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     }
     disposeMountedChildHosts();
     const gen = ++mountHydrateGen;
-    const entries = boot.engineEntries ?? {};
+    let hadMountError = false;
 
     for (const el of mountEls) {
-      const targetId = el.getAttribute('data-pc-target') ?? '';
-      const componentName = el.getAttribute('data-pc-mount') ?? '';
-      const sourceFile = el.getAttribute('data-pc-source-file');
-      const entryPath = entries[targetId];
-      if (!entryPath) continue;
-      try {
-        const encodedEntry = encodePathSegments(entryPath);
-        const url = `/api/dotwork/sessions/${encodeURIComponent(boot.sessionId)}/engines-esm/${encodedEntry}?v=${Date.now()}`;
-        const mod = (await import(/* @vite-ignore */ url)) as {
-          default?: RenderEnginePlugin;
-          engine?: RenderEnginePlugin;
-          plugin?: RenderEnginePlugin;
-        };
-        if (disposed || gen !== mountHydrateGen) return;
-        const rawPlugin = mod.default ?? mod.engine ?? mod.plugin;
-        if (!rawPlugin || typeof rawPlugin.createHost !== 'function') continue;
-        const guarded = guardEnginePlugin(rawPlugin, {
-          sourceFile: `engines/${entryPath}`,
-          onError: (e) =>
-            showError(
-              { message: e.message, file: e.file, line: e.line, column: e.column, stack: e.stack },
-              false,
-            ),
-        });
-        const childPayload = findArtifactPayload(targetId, componentName, sourceFile);
-        const childHost = guarded.createHost({
-          registry: localRegistry,
-          initialPayload: childPayload,
-        });
-        if (disposed || gen !== mountHydrateGen) {
-          childHost.dispose();
-          return;
-        }
-        childHost.authoring?.attachSurfaceElement?.(`mount:${componentName}`, el);
-        const prevSnap = savedByKey.get(`${targetId}:${componentName}`);
-        if (prevSnap !== undefined) {
-          restoreEngineSnapshot(childHost, prevSnap);
-        }
-        childHost.send({ kind: 'setMode', mode });
-        childHost.send({ kind: 'setPlaying', playing: !paused });
-        mountedChildHosts.push({ el, targetId, componentName, host: childHost });
-      } catch (err) {
-        showError(
-          { message: err instanceof Error ? err.message : String(err), file: entryPath },
-          false,
-        );
-      }
+      const ok = await hydrateSingleMountElement(el, gen, savedByKey);
+      if (!ok) hadMountError = true;
+    }
+    if (!hadMountError && gen === mountHydrateGen) {
+      clearError();
     }
     emitHtmlRects();
+  };
+
+  /**
+   * Reconcile mounted child engines in-place after `morphHtmlContainer`:
+   * - Kept `[data-pc-mount]` containers keep their live canvas running with zero flicker
+   *   and receive an in-place `applyPayload` update if their compiled artifact changed.
+   * - Removed `[data-pc-mount]` containers dispose cleanly.
+   * - Newly added `[data-pc-mount]` containers hydrate without disturbing existing ones.
+   */
+  const reconcileMountedTargets = async () => {
+    if (disposed || boot.targetId !== 'html' || !rootEl) return;
+    const mountEls = Array.from(rootEl.querySelectorAll<HTMLElement>('[data-pc-mount][data-pc-target]'));
+    const liveSet = new Set<HTMLElement>(mountEls);
+
+    for (let i = mountedChildHosts.length - 1; i >= 0; i--) {
+      const entry = mountedChildHosts[i]!;
+      if (!liveSet.has(entry.el)) {
+        mountedChildHosts.splice(i, 1);
+        try {
+          entry.host.dispose();
+        } catch {
+          // Ignore teardown faults
+        }
+      } else {
+        const sourceFile = entry.el.getAttribute('data-pc-source-file');
+        const nextPayload = findArtifactPayload(entry.targetId, entry.componentName, sourceFile);
+        if (nextPayload !== null) {
+          try {
+            entry.host.send({ kind: 'applyPayload', payload: nextPayload });
+          } catch {
+            // Guarded host reports its own runtime errors
+          }
+        }
+      }
+    }
+
+    const alreadyMounted = new Set<HTMLElement>(mountedChildHosts.map((m) => m.el));
+    const missing = mountEls.filter((el) => !alreadyMounted.has(el));
+    if (missing.length === 0) return;
+    const gen = ++mountHydrateGen;
+    const emptySaved = new Map<string, unknown>();
+    let hadError = false;
+    for (const el of missing) {
+      const ok = await hydrateSingleMountElement(el, gen, emptySaved);
+      if (!ok) hadError = true;
+    }
+    if (!hadError && gen === mountHydrateGen) {
+      clearError();
+    }
   };
 
   // --- Exhaustive CanvasBridge Studio -> Surface Dispatcher ---
@@ -580,13 +1103,30 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
         lastPayload = msg.payload;
         try {
           if (boot.targetId === 'html') {
-            const p = msg.payload as { css?: string } | null;
+            const p = msg.payload as HtmlCssOutputJson | null;
             if (p && typeof p.css === 'string') {
               const styleTag = document.getElementById('dw-surface-pc-css');
               if (styleTag) styleTag.textContent = p.css;
             }
+            if (p && rootEl && typeof document !== 'undefined') {
+              const frag = buildHtmlOutputFragment(document, p);
+              if (frag) {
+                const nextHostDiv = document.createElement('div');
+                nextHostDiv.appendChild(frag);
+                initialHtmlMarkup = nextHostDiv.innerHTML;
+                morphHtmlContainer(rootEl, nextHostDiv, pcAttrTracker);
+                clearError();
+                await reconcileMountedTargets();
+                if (mode === 'preview' && mountedHtmlControllers.length === 0) {
+                  await syncHtmlControllers();
+                }
+              } else {
+                clearError();
+              }
+            }
             emitHtmlRects();
           } else if (activeHost) {
+            clearError();
             activeHost.send({ kind: 'applyPayload', payload: msg.payload });
           }
           postToParent({ type: 'updated', revision, outcome: 'hot' });
@@ -603,6 +1143,12 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
             if (v) rootEl.setAttribute(`data-pc-variant-${k}`, 'true');
             else rootEl.removeAttribute(`data-pc-variant-${k}`);
           }
+        }
+        if (activeHost) {
+          activeHost.send({ kind: 'setVariants', variants: currentVariants });
+        }
+        for (const child of mountedChildHosts) {
+          child.host.send({ kind: 'setVariants', variants: currentVariants });
         }
         for (const inst of mountedHtmlControllers) {
           try {
@@ -668,7 +1214,7 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
       origConsole[level] = console[level].bind(console);
       console[level] = (...args: unknown[]) => {
         origConsole[level]?.(...args);
-        postToParent({ type: 'log', level, text: args.map(String).join(' ') });
+        postToParent({ type: 'log', level, text: args.map(safeToString).join(' ') });
       };
     }
   }
@@ -742,11 +1288,11 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
   let ro: ResizeObserver | null = null;
   let mo: MutationObserver | null = null;
   if (boot.targetId === 'html' && rootEl && typeof ResizeObserver !== 'undefined') {
-    ro = new ResizeObserver(() => emitHtmlRects());
+    ro = new ResizeObserver(() => scheduleHtmlRects());
     ro.observe(rootEl);
   }
   if (boot.targetId === 'html' && rootEl && typeof MutationObserver !== 'undefined') {
-    mo = new MutationObserver(() => emitHtmlRects());
+    mo = new MutationObserver(() => scheduleHtmlRects());
     mo.observe(rootEl, { childList: true, subtree: true, attributes: true });
   }
   if (boot.targetId === 'html' && typeof document !== 'undefined' && document.fonts?.ready) {
@@ -777,13 +1323,32 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
           const parsed = JSON.parse(ev.data) as { eventType?: string; rev?: number };
           const kind = parsed.eventType;
           if (kind === 'pc_updated') {
+            const gen = ++pcFetchGen;
             const encodedPc = encodePathSegments(boot.entryPath);
             void fetch(
               `/api/dotwork/sessions/${encodeURIComponent(boot.sessionId)}/pc-compile/${encodedPc}`,
             )
-              .then((r) => r.json())
-              .then((json: { ok?: boolean; compiled?: { payload?: unknown } }) => {
+              .then(async (r) => {
+                if (r.ok) return r.json();
+                const text = await r.text().catch(() => '');
+                try {
+                  const parsedErr = JSON.parse(text) as { error?: string };
+                  if (typeof parsedErr.error === 'string' && parsedErr.error.trim().length > 0) {
+                    throw new Error(parsedErr.error);
+                  }
+                } catch (inner) {
+                  if (inner instanceof Error && inner.message && !inner.message.startsWith('Unexpected')) {
+                    throw inner;
+                  }
+                }
+                throw new Error(text.trim() || `HTTP ${r.status}`);
+              })
+              .then((json: { ok?: boolean; compiled?: { payload?: unknown; mountedArtifacts?: Record<string, MountedArtifactBootstrap> } }) => {
+                if (disposed || gen !== pcFetchGen) return;
                 if (json?.ok && json.compiled) {
+                  if (json.compiled.mountedArtifacts && typeof json.compiled.mountedArtifacts === 'object') {
+                    mountedArtifactsMap = { ...json.compiled.mountedArtifacts };
+                  }
                   void handleStudioMessage({
                     type: 'applyPayload',
                     payload: json.compiled.payload,
@@ -791,7 +1356,10 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
                   });
                 }
               })
-              .catch(() => {});
+              .catch((err) => {
+                if (disposed || gen !== pcFetchGen) return;
+                showError({ message: err instanceof Error ? err.message : String(err), file: boot.entryPath }, false);
+              });
           } else if (kind === 'engine_updated') {
             if (boot.targetId !== 'html') {
               void bootCustomEngine(lastPayload, true);
@@ -827,6 +1395,10 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (htmlRectsRafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(htmlRectsRafId);
+        htmlRectsRafId = 0;
+      }
       ro?.disconnect();
       mo?.disconnect();
       eventSource?.close();

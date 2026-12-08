@@ -135,7 +135,7 @@ impl SessionStore {
         session_id: &str,
         include_private: bool,
     ) -> Result<StagingSet, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(workspace_id)
             .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -175,7 +175,7 @@ impl SessionStore {
     ) -> Result<(u64, VariationProposal), String> {
         let now_ms = now_epoch_ms();
         let (principal_id, policy) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -188,7 +188,6 @@ impl SessionStore {
         };
         self.rate_limiter
             .lock()
-            .expect("rate_limiter lock")
             .check_and_record(&principal_id, RateBucketKind::DocMutate, now_ms)?;
 
         // Upfront path firewall on assetWrites & codeWrites before touching staging state!
@@ -200,7 +199,7 @@ impl SessionStore {
         }
 
         let (rev, stored, emit_public) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -259,7 +258,7 @@ impl SessionStore {
         pc_path: &str,
         pc_content: &str,
     ) -> Result<Value, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(workspace_id)
             .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -353,7 +352,7 @@ impl SessionStore {
         variation_id: &str,
     ) -> Result<Value, String> {
         let now_ms = now_epoch_ms();
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(workspace_id)
             .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -544,7 +543,7 @@ impl SessionStore {
     ) -> Result<ChannelBatchOutcome, String> {
         let now_ms = now_epoch_ms();
         let (proposal, ops, effective_base_rev, effective_thread, effective_tx_group, is_private) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -602,7 +601,7 @@ impl SessionStore {
         // ONLY remove from staging on Committed — preserve other participants' concurrent private drafts!
         if let ChannelBatchOutcome::Committed { rev, .. } = &outcome {
             {
-                let mut guard = self.sessions.write().expect("session lock");
+                let mut guard = self.sessions.write();
                 if let Some(s) = guard.get_mut(workspace_id) {
                     if is_private {
                         s.staging.proposals.retain(|p| p.id != variation_id);
@@ -639,7 +638,7 @@ impl SessionStore {
         variation_id: Option<&str>,
     ) -> Result<(u64, usize), String> {
         let (principal_id, policy) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -651,7 +650,7 @@ impl SessionStore {
             (sess.principal.id.clone(), sess.principal.policy)
         };
         let (rev, removed) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;

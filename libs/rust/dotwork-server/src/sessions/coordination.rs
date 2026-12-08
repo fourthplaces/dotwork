@@ -63,7 +63,7 @@ impl SessionStore {
         }
         let now_ms = now_epoch_ms();
         let (rev, status, snap, reactor_events, write_outcome) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -260,6 +260,7 @@ impl SessionStore {
                     tx.style_id = s.last_style_id.clone();
                     let mut changed_paths = Vec::new();
                     let mut committed_pc_hashes: Vec<(String, String)> = Vec::new();
+                    let mut written_pc_files: Vec<(String, String)> = Vec::new();
                     let mut touched_pc_paths: Vec<String> = Vec::new();
                     for (clean, doc) in &staged_pc {
                         let full = format!("pc/{clean}");
@@ -282,11 +283,12 @@ impl SessionStore {
                         }
                         let serialized = paperclip::serialize_document(doc);
                         touched_pc_paths.push(clean.clone());
-                        if actor.id != "tool:fs-watch" {
+                        if actor.id != "tool:fs-watch" && actor.id != "p:filesystem" {
                             committed_pc_hashes.push((
                                 clean.clone(),
                                 crate::dotproj::sha256_hex(serialized.as_bytes()),
                             ));
+                            written_pc_files.push((clean.clone(), serialized.clone()));
                         }
                         tx.ops.push(DocOp::PutText {
                             path: full.clone(),
@@ -318,11 +320,12 @@ impl SessionStore {
                             }
                         }
                         touched_pc_paths.push(clean.clone());
-                        if actor.id != "tool:fs-watch" {
+                        if actor.id != "tool:fs-watch" && actor.id != "p:filesystem" {
                             committed_pc_hashes.push((
                                 clean.clone(),
                                 crate::dotproj::sha256_hex(raw.as_bytes()),
                             ));
+                            written_pc_files.push((clean.clone(), raw.clone()));
                         }
                         tx.ops.push(DocOp::PutText {
                             path: full.clone(),
@@ -343,8 +346,9 @@ impl SessionStore {
                     let commit = s.workspace.commit(tx)?;
                     s.rev = commit.rev;
 
-                    // Update pending Studio hash frontier ONLY AFTER `workspace.commit` succeeded.
-                    if actor.id == "tool:fs-watch" {
+                    // Update pending Studio hash frontier ONLY AFTER `workspace.commit` succeeded,
+                    // then flush committed `.pc` edits back to disk so changes survive restarts.
+                    if actor.id == "tool:fs-watch" || actor.id == "p:filesystem" {
                         for clean in touched_pc_paths {
                             s.recent_studio_pc_hashes.remove(&clean);
                         }
@@ -364,6 +368,7 @@ impl SessionStore {
                                 }
                             }
                         }
+                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed);
                     }
 
                     let report = if changed_paths.is_empty() {
@@ -506,7 +511,7 @@ impl SessionStore {
     ) -> Result<FieldLease, String> {
         let now_ms = now_epoch_ms();
         let (rev, lease) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -527,7 +532,7 @@ impl SessionStore {
         lease_id: &str,
     ) -> Result<Vec<ReconcileOutcome>, String> {
         let (rev, lease, deferred) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -567,7 +572,7 @@ impl SessionStore {
         locked: bool,
     ) -> Result<(u64, Value), String> {
         let (rev, snap) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -595,7 +600,7 @@ impl SessionStore {
         actor: Actor,
     ) -> Result<Option<ReconcileOutcome>, String> {
         let target = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -626,7 +631,7 @@ impl SessionStore {
         actor: Actor,
     ) -> Result<Option<ReconcileOutcome>, String> {
         let target = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -659,7 +664,7 @@ impl SessionStore {
         by_actor: Actor,
     ) -> Result<ReconcileOutcome, String> {
         let entry = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;

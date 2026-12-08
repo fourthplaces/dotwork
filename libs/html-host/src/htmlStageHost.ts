@@ -416,6 +416,18 @@ export function createHtmlStageHost(
         }
         break;
       }
+      case 'setPlaying': {
+        for (const s of surfaces.values()) {
+          s.getMountManager().setPlaying(Boolean(command.playing));
+        }
+        break;
+      }
+      case 'resetSim': {
+        for (const s of surfaces.values()) {
+          s.getMountManager().resetSim();
+        }
+        break;
+      }
       case 'inspectNode': {
         selectedNodeId = command.nodeId;
         for (const s of surfaces.values()) {

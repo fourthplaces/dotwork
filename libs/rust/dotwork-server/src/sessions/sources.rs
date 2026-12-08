@@ -25,7 +25,7 @@ impl SessionStore {
         }
 
         let (added_items, suggestions, rev, snap) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -161,7 +161,7 @@ impl SessionStore {
         role: SourceRole,
     ) -> Result<Value, String> {
         let (rev, snap) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -189,7 +189,7 @@ impl SessionStore {
         session_id: &str,
         rel_path: &str,
     ) -> Result<Option<Vec<u8>>, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -201,7 +201,7 @@ impl SessionStore {
 
     /// Return all ingested sources, style suggestions, and embedded/derived file bytes.
     pub fn list_sources(&self, session_id: &str) -> Result<ProjectSourcesListing, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -215,7 +215,7 @@ impl SessionStore {
 
     /// List all documents currently stored in the session's unified [`WorkspaceDocumentStore`].
     pub fn list_workspace_docs(&self, session_id: &str) -> Result<Vec<WorkspaceDocListing>, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -228,7 +228,7 @@ impl SessionStore {
         session_id: &str,
         path: &str,
     ) -> Result<Option<(DocRef, Vec<u8>)>, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -252,7 +252,7 @@ impl SessionStore {
         let label = tx.label.clone();
         let author = tx.author.clone();
         let (commit, report, snap) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -343,7 +343,7 @@ impl SessionStore {
         checkpoint_label: Option<String>,
     ) -> Result<(SynthesizedOutput, Value, String), String> {
         let (title, sources, sources_files, rev_now) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -451,7 +451,7 @@ impl SessionStore {
         checkpoint_label: Option<String>,
     ) -> Result<(SynthesizedOutput, Value, String), String> {
         let (rev, snap, checkpoint_id, reactor_events) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -627,7 +627,7 @@ impl SessionStore {
         author: &str,
     ) -> Result<(Vec<ProjectSourceItem>, StyleSuggestionSet, Value), String> {
         let persist_dir = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             guard
                 .get(workspace_id)
                 .and_then(|s| s.source_path.clone())
@@ -675,7 +675,7 @@ impl SessionStore {
     ///   completely custom engines follow their own pipeline with zero Rust/Studio edits).
     pub fn describe_session_pipelines(&self, workspace_id: &str) -> Result<Value, String> {
         let (active_target, sources, engine_files, doodle_count) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -737,7 +737,7 @@ impl SessionStore {
     ) -> Result<crate::synthesis::SynthesisProgress, String> {
         let now_ms = now_epoch_ms();
         let (principal_id, rev) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -753,7 +753,6 @@ impl SessionStore {
         };
         self.rate_limiter
             .lock()
-            .expect("rate_limiter lock")
             .check_and_record(&principal_id, crate::channel::RateBucketKind::ThreadPost, now_ms)?;
         progress.fraction = progress.fraction.clamp(0.0, 1.0);
         if progress.total_steps == 0 && !progress.steps.is_empty() {
@@ -776,7 +775,7 @@ impl SessionStore {
     ) -> Result<Value, String> {
         let now_ms = now_epoch_ms();
         let (principal_id, persist_dir) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -792,7 +791,6 @@ impl SessionStore {
         };
         self.rate_limiter
             .lock()
-            .expect("rate_limiter lock")
             .check_and_record(&principal_id, crate::channel::RateBucketKind::DocMutate, now_ms)?;
         let (_mime, input_bytes) = self
             .blobs
@@ -859,7 +857,7 @@ impl SessionStore {
     ) -> Result<Value, String> {
         let now_ms = now_epoch_ms();
         let (principal_id, persist_dir) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -875,7 +873,6 @@ impl SessionStore {
         };
         self.rate_limiter
             .lock()
-            .expect("rate_limiter lock")
             .check_and_record(&principal_id, crate::channel::RateBucketKind::DocMutate, now_ms)?;
         let mut refs = Vec::new();
         for sha in reference_blob_shas {
@@ -925,7 +922,7 @@ impl SessionStore {
         author: &str,
     ) -> Result<Value, String> {
         if let Some(sid) = session_id {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;

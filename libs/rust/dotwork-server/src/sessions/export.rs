@@ -14,7 +14,7 @@ impl SessionStore {
         let mut design = design_from_dotwork_bytes(bytes, Some(stem), None)?;
 
         let (rev, snap, design_id) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -52,7 +52,7 @@ impl SessionStore {
         targets: Option<Vec<String>>,
     ) -> Result<ExportedDotwork, String> {
         let brushwork_export = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -82,7 +82,7 @@ impl SessionStore {
         }
 
         let design = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -182,7 +182,7 @@ impl SessionStore {
         session_id: &str,
         design_id: Option<&str>,
     ) -> Result<String, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -228,7 +228,7 @@ impl SessionStore {
         session_id: &str,
         format: ExportFormat,
     ) -> Result<String, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -250,7 +250,6 @@ impl SessionStore {
         let active = {
             self.active_exports
                 .lock()
-                .expect("active_exports lock")
                 .get(session_id)
                 .cloned()
         };
@@ -282,8 +281,8 @@ impl SessionStore {
         let rev = self
             .sessions
             .read()
-            .ok()
-            .and_then(|g| g.get(&prog.session_id).map(|s| s.rev))
+            .get(&prog.session_id)
+            .map(|s| s.rev)
             .unwrap_or(0);
         let payload = serde_json::to_value(&prog).unwrap_or_else(|_| json!({}));
         self.emit(&prog.session_id, "export_progress", rev, payload);
@@ -308,7 +307,7 @@ impl SessionStore {
         export_id: Option<&str>,
     ) -> Result<ExportArtifact, String> {
         let (title, stem, bundle_json, cached_preview) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -339,7 +338,6 @@ impl SessionStore {
         {
             self.active_exports
                 .lock()
-                .expect("active_exports lock")
                 .insert(session_id.to_string(), (eid.clone(), req.format));
         }
         self.emit_export_progress(ExportProgress {
@@ -631,7 +629,6 @@ impl SessionStore {
         {
             self.active_exports
                 .lock()
-                .expect("active_exports lock")
                 .remove(session_id);
         }
 
@@ -656,7 +653,7 @@ impl SessionStore {
     /// Pack the entire session into a `.dotproj` ZIP archive (ready to write to disk by Desktop host).
     pub fn export_dotproj(&self, session_id: &str, preview_png: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
         let session = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             guard
                 .get(session_id)
                 .cloned()

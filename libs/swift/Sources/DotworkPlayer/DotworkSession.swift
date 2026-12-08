@@ -73,6 +73,9 @@ public final class DotworkSession: @unchecked Sendable {
         let optsData = try JSONEncoder().encode(options)
         let optsStr = String(decoding: optsData, as: UTF8.self)
 
+        guard !bundleJSON.isEmpty else {
+            throw DotworkError.invalidBundle("Empty bundle JSON.")
+        }
         let created: OpaquePointer? = bundleJSON.withUnsafeBytes { raw in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
             return optsStr.withCString { cOpts in

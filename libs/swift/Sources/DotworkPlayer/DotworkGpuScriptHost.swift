@@ -113,13 +113,19 @@ public final class DotworkGpuScriptHost: @unchecked Sendable {
                 "Refusing to execute third-party ScriptArtifact JS without explicit host opt-in (allowThirdPartyScripts: true)."
             )
         }
-        self.maxInstances = max(1, maxInstances)
-        self.strideBytes = max(4, strideBytes)
+        self.maxInstances = max(1, min(maxInstances, 1_000_000))
+        self.strideBytes = max(4, min(strideBytes, 1024))
         self.fixedStepSecs = fixedStepSecs > 0 ? fixedStepSecs : (1.0 / 60.0)
         self.frameDeadlineMs = max(1.0, frameDeadlineMs)
         self.serialQueue = DispatchQueue(label: "art.dotwork.gpu-script-host.\(UUID().uuidString)")
 
-        let capacityBytes = self.maxInstances * self.strideBytes
+        let (capacityBytes, overflow) = self.maxInstances.multipliedReportingOverflow(by: self.strideBytes)
+        let maxBufferBytes = 64 * 1024 * 1024
+        guard !overflow, capacityBytes > 0, capacityBytes <= maxBufferBytes else {
+            throw DotworkError.render(
+                "Portable GPU instance buffer size (\(self.maxInstances) * \(self.strideBytes)) exceeds 64 MiB limit."
+            )
+        }
         let harness = """
         (function() {
           "use strict";
@@ -244,11 +250,26 @@ public final class DotworkGpuScriptHost: @unchecked Sendable {
         return ringSlots[latestSlotIndex]
     }
 
+    private var stepInFlight: Bool = false
+
     /// Schedules a 1-frame-ahead update asynchronously on the dedicated serial JSC queue.
+    /// Coalesces calls while a step is already running so slow scripts cannot build an unbounded backlog.
     public func scheduleStepAsync(docJSON: String = "{}", width: Double, height: Double, dpr: Double = 1.0) {
-        if isQuarantined { return }
+        stateLock.lock()
+        if quarantined || stepInFlight {
+            stateLock.unlock()
+            return
+        }
+        stepInFlight = true
+        stateLock.unlock()
         serialQueue.async { [weak self] in
-            _ = self?.stepOnSerialQueue(docJSON: docJSON, width: width, height: height, dpr: dpr)
+            guard let self else { return }
+            defer {
+                self.stateLock.lock()
+                self.stepInFlight = false
+                self.stateLock.unlock()
+            }
+            _ = self.stepOnSerialQueue(docJSON: docJSON, width: width, height: height, dpr: dpr)
         }
     }
 

@@ -1,11 +1,6 @@
 target any
 public namespace palette {
-  token chrome = #b9b9bd
-  token hot1 = #e3202b
-  token hot2 = #ff5a93
-  token hot3 = #ffab1f
-  token ink = #c9a3ea
-  token deep = #5a2c96
-  token far = #7b3fd0
-  token gap = #0a0410
+  token paper = #f4efe4
+  token inkprimary = #1d3fbb
+  token inksecondary = #e8452c
 }

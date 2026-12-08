@@ -482,6 +482,7 @@ export class HtmlPatchSurface {
   setRenderMode(mode: RenderMode): void {
     if (this.renderMode === mode) return;
     this.renderMode = mode;
+    this.mountManager.setMode(mode === 'preview' ? 'preview' : 'design');
     for (const bm of this.backingMounts) {
       bm.handle.update(bm.props, this.forcedVariants, this.renderMode);
     }
@@ -765,7 +766,8 @@ export class HtmlPatchSurface {
       minLeft !== 0 || minTop !== 0
         ? `position:absolute;left:${-minLeft}px;top:${-minTop}px;`
         : '';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"${variantAttr} style="width:${width}px;height:${height}px;background:var(--bg, transparent);color:var(--ink, #f3f2ed);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden;position:relative;"><style><![CDATA[\n${cssText}\n]]></style><div style="${offsetStyle}">${xhtml}</div></div></foreignObject></svg>`;
+    const safeCssText = cssText.replaceAll(']]>', ']]]]><![CDATA[>');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject x="0" y="0" width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml"${variantAttr} style="width:${width}px;height:${height}px;background:var(--bg, transparent);color:var(--ink, #f3f2ed);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;overflow:hidden;position:relative;"><style><![CDATA[\n${safeCssText}\n]]></style><div style="${offsetStyle}">${xhtml}</div></div></foreignObject></svg>`;
     const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
     const win = this.doc.defaultView;

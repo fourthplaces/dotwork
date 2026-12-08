@@ -1787,9 +1787,10 @@ pub fn book_theme_to_pc(book: &BookDocument) -> Document {
 
     let mut push_hex = |s: &str| {
         let trimmed = s.trim();
-        if trimmed.len() >= 7
-            && trimmed.starts_with('#')
-            && trimmed[1..7].chars().all(|c| c.is_ascii_hexdigit())
+        let b = trimmed.as_bytes();
+        if b.len() >= 7
+            && b[0] == b'#'
+            && b[1..7].iter().all(|c| c.is_ascii_hexdigit())
         {
             let hx = trimmed[..7].to_ascii_lowercase();
             if seen.insert(hx.clone()) {

@@ -102,7 +102,7 @@ fn is_safe_stylesheet_href(href: &str) -> bool {
     let trimmed = href.trim();
     trimmed.starts_with("https://")
         || trimmed.starts_with("http://")
-        || trimmed.starts_with('/')
+        || (trimmed.starts_with('/') && !trimmed.starts_with("//"))
 }
 
 fn is_safe_relative_script_src(src: &str) -> bool {

@@ -1,0 +1,50 @@
+target custom/lottie
+
+import "../../themes/midnight.pc" as theme
+
+/**
+ * Lottie Showcase — Live Bodymovin `.json` / `.lottie` player & editor.
+ * Binds Paperclip design tokens directly into Lottie layers via `<ColorSlot>`,
+ * overlays vibe-coded `<ShapeLayer>`s, and supports scrubbing, markers, and variants.
+ * @frame(x: 40, y: 40, width: 560, height: 560)
+ */
+public component LottieShowcase {
+  prop progress = 0.25 { range: 0.0..1.0 }
+  prop speed = 1.0 { range: 0.1..4.0 }
+  variant pulse
+  variant check
+  variant equalizer
+  variant fast
+
+  render Lottie stage(
+    src: "rocket-launch",
+    progress: progress,
+    speed: speed,
+    loopMode: "loop",
+    direction: "forward",
+    fit: "contain",
+    background: var(theme.surface),
+    showGuides: true
+  ) {
+    ColorSlot finAccent(match: "Fin", color: var(theme.hot2), target: "fill")
+    ColorSlot orbitTint(match: "Orbit", color: var(theme.ink), target: "stroke")
+    ShapeLayer beaconOrb(
+      shape: "star",
+      x: 410,
+      y: 376,
+      radius: 22,
+      points: 4,
+      fill: var(theme.hot3),
+      motion: "pulse",
+      motionAmount: 1.3
+    )
+    TextLayer caption(
+      text: "LOTTIE LIVE",
+      x: 256,
+      y: 468,
+      size: 20,
+      color: var(theme.cyan.ink),
+      motion: "float"
+    )
+  }
+}

@@ -35,7 +35,10 @@ interface MockDomNode {
   appendChild: (child: unknown) => unknown;
   remove: () => void;
   getBoundingClientRect: () => { width: number; height: number };
+  tabIndex: number;
   addEventListener: (type: string, cb: () => void) => void;
+  removeEventListener: (type: string, cb: () => void) => void;
+  dispatch: (type: string) => void;
   click: () => void;
   getContext: (kind: string) => unknown;
   toDataURL: () => string;
@@ -75,10 +78,20 @@ function createMockCanvasEnv() {
       getBoundingClientRect() {
         return { width: 640, height: 400 };
       },
+      tabIndex: -1,
       addEventListener(type: string, cb: () => void) {
         const list = listeners.get(type) ?? [];
         list.push(cb);
         listeners.set(type, list);
+      },
+      removeEventListener(type: string, cb: () => void) {
+        const list = listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(cb);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatch(type: string) {
+        for (const cb of [...(listeners.get(type) ?? [])]) cb();
       },
       click() {
         for (const cb of listeners.get('click') ?? []) cb();
@@ -621,6 +634,308 @@ test('defineWebEngine controller is strictly dormant in Design mode, steps with 
     assert.equal(seenRuntimes[seenRuntimes.length - 1], null);
 
     host.dispose();
+  } finally {
+    (globalThis as Record<string, unknown>).window = prevWindow;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancel;
+  }
+});
+
+test('defineWebEngine supports scrubbable seek, captureFrames filmstrip, and setVariants', () => {
+  const renderedTimes: number[] = [];
+  const seekedTimes: number[] = [];
+  const seenVariants: Array<Record<string, boolean | string>> = [];
+
+  const plugin = defineWebEngine<{ lastTime: number }>({
+    targetId: 'custom/scrubbable-demo',
+    clockModel: 'scrubbable',
+    animate: false,
+    init() {
+      return { lastTime: 0 };
+    },
+    onSeek(t, _scene, state) {
+      seekedTimes.push(t);
+      state.lastTime = t;
+    },
+    render({ time, scene, state }) {
+      renderedTimes.push(time);
+      state.lastTime = time;
+      seenVariants.push({ ...scene.variants });
+    },
+  });
+
+  assert.equal(plugin.capabilities.clockModel, 'scrubbable');
+  assert.equal(plugin.capabilities.supportsTimeline, true);
+
+  const registry = new RenderEngineRegistry();
+  const env = createMockCanvasEnv();
+  const host = plugin.createHost({ registry });
+  const captured: Array<{ requestId: string; frames: string[] }> = [];
+  host.subscribe((fact) => {
+    if (fact.kind === 'framesCaptured') {
+      captured.push({ requestId: fact.requestId, frames: fact.frames });
+    }
+  });
+  host.authoring?.attachSurfaceElement?.('main', env.container as unknown as HTMLElement);
+
+  host.send({ kind: 'seek', timeSeconds: 1.25 });
+  assert.equal(seekedTimes[seekedTimes.length - 1], 1.25);
+  assert.equal(renderedTimes[renderedTimes.length - 1], 1.25);
+
+  host.send({ kind: 'captureFrames', requestId: 'req-strip-1', times: [0, 0.5, 1.0, 1.5] });
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0]!.requestId, 'req-strip-1');
+  assert.equal(captured[0]!.frames.length, 4);
+  assert.ok(captured[0]!.frames.every((f) => f.startsWith('data:image/png;base64,')));
+
+  host.send({ kind: 'setVariants', variants: { burst: true } });
+  assert.equal(seenVariants[seenVariants.length - 1]?.burst, true);
+
+  host.dispose();
+});
+
+test('defineWebEngine clock stays crisp across pause/resume, seek-while-playing, NaN resize, and captureFrames faults', async () => {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+  const queuedRaf: FrameRequestCallback[] = [];
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    queuedRaf.push(cb);
+    return queuedRaf.length;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = () => {};
+
+  const prevPerf = globalThis.performance;
+  let fakeNowMs = 1000;
+  globalThis.performance = { now: () => fakeNowMs } as Performance;
+
+  try {
+    const renderedTimes: number[] = [];
+    const plugin = defineWebEngine<{ ok: boolean }>({
+      targetId: 'custom/clock-hardening',
+      animate: true,
+      init: () => ({ ok: true }),
+      onSeek(t) {
+        if (t === 99) throw new Error('boom on seek');
+      },
+      render({ time }) {
+        renderedTimes.push(time);
+      },
+      getNodeBounds() {
+        return { n1: { x: 0, y: 0, width: 50, height: 50 } };
+      },
+    });
+
+    const registry = new RenderEngineRegistry();
+    const env = createMockCanvasEnv();
+    const host = plugin.createHost({ registry });
+    const captured: Array<{ requestId: string; frames: string[] }> = [];
+    host.subscribe((fact) => {
+      if (fact.kind === 'framesCaptured') {
+        captured.push({ requestId: fact.requestId, frames: fact.frames });
+      }
+    });
+    host.authoring?.attachSurfaceElement?.('main', env.container as unknown as HTMLElement);
+
+    // Advance while playing: 1000ms -> 2000ms => t = 1.0s
+    fakeNowMs = 2000;
+    queuedRaf.shift()!(fakeNowMs);
+    assert.ok(Math.abs(renderedTimes.at(-1)! - 1.0) < 1e-6);
+
+    // Pause for 10 seconds, then resume -> must NOT jump to 11.0s!
+    host.send({ kind: 'setPlaying', playing: false });
+    fakeNowMs = 12000;
+    host.send({ kind: 'setPlaying', playing: true });
+    fakeNowMs = 12500;
+    queuedRaf.shift()!(fakeNowMs);
+    assert.ok(
+      Math.abs(renderedTimes.at(-1)! - 1.5) < 1e-6,
+      `expected ~1.5s after 10s pause + 0.5s play, got ${renderedTimes.at(-1)}`,
+    );
+
+    // Seek while playing -> next rAF continues from sought time instead of snapping back
+    host.send({ kind: 'seek', timeSeconds: 5.0 });
+    assert.ok(Math.abs(renderedTimes.at(-1)! - 5.0) < 1e-6);
+    fakeNowMs = 12750;
+    queuedRaf.shift()!(fakeNowMs);
+    assert.ok(
+      Math.abs(renderedTimes.at(-1)! - 5.25) < 1e-6,
+      `expected ~5.25s after seek while playing, got ${renderedTimes.at(-1)}`,
+    );
+
+    // NaN / negative resize must never zero out canvas dimensions
+    host.send({ kind: 'resize', width: Number.NaN, height: -50, dpr: -2 });
+    const canvasEl = env.container.children[0] as { width: number; height: number };
+    assert.ok(canvasEl.width > 0 && canvasEl.height > 0);
+
+    // Throwing interaction / selectionManipulator inside guardEnginePlugin stays isolated
+    let caughtErrors = 0;
+    const broken = guardEnginePlugin(
+      {
+        targetId: 'custom/broken-manip',
+        capabilities: plugin.capabilities,
+        selectionManipulator: {
+          describeSelection() {
+            throw new Error('manip boom');
+          },
+          planTransform() {
+            throw new Error('plan boom');
+          },
+        },
+        createHost() {
+          return {
+            send() {},
+            subscribe: () => () => {},
+            dispose() {},
+            interaction: {
+              async hitTest() {
+                throw new Error('hit boom');
+              },
+            },
+          };
+        },
+      },
+      { onError: () => { caughtErrors += 1; } },
+    );
+    const desc = broken.selectionManipulator!.describeSelection({} as never);
+    assert.deepEqual(desc, { canMove: false, canResizeBox: false, canScale: false });
+    assert.equal(broken.selectionManipulator!.planTransform({} as never, {} as never), null);
+    const brokenHost = broken.createHost({ registry });
+    const hitRes = await brokenHost.interaction!.hitTest({
+      requestId: 42,
+      surfaceId: 'main',
+      point: { x: 10, y: 10 },
+      intent: 'hover',
+    });
+    assert.equal(hitRes.requestId, 42);
+    assert.equal(hitRes.target, null);
+    assert.deepEqual(hitRes.path, []);
+    assert.ok(caughtErrors >= 3);
+
+    host.dispose();
+    brokenHost.dispose();
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancel;
+    globalThis.performance = prevPerf;
+  }
+});
+
+test('defineWebEngine isolates Preview keyboard input across multiple simultaneously mounted controller hosts', () => {
+  const winListeners = new Map<string, Set<(e: unknown) => void>>();
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+  const queuedRaf: FrameRequestCallback[] = [];
+
+  (globalThis as Record<string, unknown>).window = {
+    devicePixelRatio: 1,
+    addEventListener(type: string, cb: (e: unknown) => void) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type)!.add(cb);
+    },
+    removeEventListener(type: string, cb: (e: unknown) => void) {
+      winListeners.get(type)?.delete(cb);
+    },
+  };
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    queuedRaf.push(cb);
+    return queuedRaf.length;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+  const fireKeyDown = (code: string) => {
+    for (const cb of [...(winListeners.get('keydown') ?? [])]) {
+      cb({ code, repeat: false, target: null, preventDefault() {} });
+    }
+  };
+  const fireKeyUp = (code: string) => {
+    for (const cb of [...(winListeners.get('keyup') ?? [])]) {
+      cb({ code });
+    }
+  };
+  const drainFrame = (t: number) => {
+    const batch = queuedRaf.splice(0, queuedRaf.length);
+    for (const cb of batch) cb(t);
+  };
+
+  try {
+    const registry = new RenderEngineRegistry();
+    const envA = createMockCanvasEnv();
+    const envB = createMockCanvasEnv();
+    const snapsA: Array<{ jumps: number; heldRight: number }> = [];
+    const snapsB: Array<{ jumps: number; heldRight: number }> = [];
+
+    const pluginA = defineWebEngine<Record<string, unknown>, { jumps: number; heldRight: number }>({
+      targetId: 'custom/multi-a',
+      animate: true,
+      controller: {
+        create: () => ({ jumps: 0, heldRight: 0 }),
+        step(rt, _scene, _state, _dt, input) {
+          if (input.justPressed.has('Space')) rt.jumps += 1;
+          if (input.keys.has('ArrowRight')) rt.heldRight += 1;
+        },
+      },
+      render({ runtime }) {
+        if (runtime) snapsA.push({ ...runtime });
+      },
+    });
+    const pluginB = defineWebEngine<Record<string, unknown>, { jumps: number; heldRight: number }>({
+      targetId: 'custom/multi-b',
+      animate: true,
+      controller: {
+        create: () => ({ jumps: 0, heldRight: 0 }),
+        step(rt, _scene, _state, _dt, input) {
+          if (input.justPressed.has('Space')) rt.jumps += 1;
+          if (input.keys.has('ArrowRight')) rt.heldRight += 1;
+        },
+      },
+      render({ runtime }) {
+        if (runtime) snapsB.push({ ...runtime });
+      },
+    });
+
+    const hostA = pluginA.createHost({ registry });
+    const hostB = pluginB.createHost({ registry });
+    hostA.authoring?.attachSurfaceElement?.('main', envA.container as unknown as HTMLElement);
+    hostB.authoring?.attachSurfaceElement?.('main', envB.container as unknown as HTMLElement);
+
+    const canvasA = envA.container.children[0] as MockDomNode;
+    const canvasB = envB.container.children[0] as MockDomNode;
+    assert.equal(canvasA.tabIndex, 0);
+    assert.equal(canvasB.tabIndex, 0);
+
+    // Both enter Preview -> hostA (first active) gets initial focus
+    hostA.send({ kind: 'setMode', mode: 'preview' });
+    hostB.send({ kind: 'setMode', mode: 'preview' });
+
+    // Press Space + hold ArrowRight -> ONLY hostA should receive them!
+    fireKeyDown('Space');
+    fireKeyDown('ArrowRight');
+    drainFrame(16.6);
+    assert.equal(snapsA[snapsA.length - 1]?.jumps, 1);
+    assert.equal(snapsA[snapsA.length - 1]?.heldRight, 1);
+    assert.equal(snapsB[snapsB.length - 1]?.jumps, 0);
+    assert.equal(snapsB[snapsB.length - 1]?.heldRight, 0);
+
+    // Click canvasB -> clears held keys on hostA and transfers focus exclusively to hostB!
+    canvasB.dispatch('pointerdown');
+    fireKeyDown('Space');
+    drainFrame(33.3);
+    assert.equal(snapsA[snapsA.length - 1]?.jumps, 1, 'hostA must not receive Space after hostB focused');
+    assert.equal(snapsA[snapsA.length - 1]?.heldRight, 1, 'hostA held ArrowRight must clear on focus transfer');
+    assert.equal(snapsB[snapsB.length - 1]?.jumps, 1, 'hostB must receive Space after pointerdown');
+
+    fireKeyUp('Space');
+    fireKeyUp('ArrowRight');
+
+    // Disposing focused hostB hands focus cleanly back to remaining hostA
+    hostB.dispose();
+    fireKeyDown('Space');
+    drainFrame(50.0);
+    assert.equal(snapsA[snapsA.length - 1]?.jumps, 2, 'hostA regains focus after hostB disposes');
+
+    hostA.dispose();
+    assert.equal(winListeners.get('keydown')?.size ?? 0, 0, 'zero leaked window keydown listeners');
   } finally {
     (globalThis as Record<string, unknown>).window = prevWindow;
     globalThis.requestAnimationFrame = prevRaf;

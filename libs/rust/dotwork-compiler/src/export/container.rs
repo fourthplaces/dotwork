@@ -393,6 +393,12 @@ impl PackedBundle {
         let (index, size) = *entries
             .get(BUNDLE_ENTRY)
             .ok_or_else(|| ExportError::Container(format!("The ZIP has no {BUNDLE_ENTRY}.")))?;
+        if size > limits.max_manifest_bytes {
+            return Err(ExportError::Container(format!(
+                "{BUNDLE_ENTRY} is {size} bytes; this reader takes at most {}.",
+                limits.max_manifest_bytes
+            )));
+        }
         let text = String::from_utf8(read_entry(&mut archive, BUNDLE_ENTRY, index, size)?)
             .map_err(|_| ExportError::Container(format!("{BUNDLE_ENTRY} isn't UTF-8.")))?;
         let bundle = DotworkBundle::from_json(&text)?;

@@ -1,0 +1,8 @@
+target html
+import "./tokens.pc" as theme
+public component Panel {
+  render div root {
+    style { color: theme.accent }
+    text "Committed Live"
+  }
+}

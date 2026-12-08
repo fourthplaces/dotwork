@@ -54,12 +54,25 @@ export class ScrollSpring {
  * Resolve a color string that may use CSS custom properties (`var(--name)` or `var(--name, #fallback)`)
  * against `element` (falling back to `document.documentElement`), returning normalized `#rrggbb`.
  */
-export function resolveCssColor(input: string, element?: Element | null): string {
+export function resolveCssColor(
+  input: string,
+  element?: Element | null,
+  seen: Set<string> = new Set(),
+  depth = 0,
+): string {
+  if (depth > 16) {
+    throw new RangeError(`CSS custom property resolution exceeded max depth for "${input}".`);
+  }
   const trimmed = input.trim();
   const varMatch = /^var\(\s*(--[^,\s)]+)\s*(?:,\s*(.+))?\)$/.exec(trimmed);
   if (!varMatch) return normalizeColor(trimmed);
 
   const prop = varMatch[1]!;
+  if (seen.has(prop)) {
+    throw new RangeError(`Circular CSS custom property reference detected for "${prop}".`);
+  }
+  const nextSeen = new Set(seen);
+  nextSeen.add(prop);
   const fallback = varMatch[2]?.trim();
   let resolved = '';
   if (typeof getComputedStyle === 'function') {
@@ -72,10 +85,14 @@ export function resolveCssColor(input: string, element?: Element | null): string
   }
   if (resolved) {
     // Support nested var(--a) -> var(--b)
-    return resolved.startsWith('var(') ? resolveCssColor(resolved, element) : normalizeColor(resolved);
+    return resolved.startsWith('var(')
+      ? resolveCssColor(resolved, element, nextSeen, depth + 1)
+      : normalizeColor(resolved);
   }
   if (fallback) {
-    return fallback.startsWith('var(') ? resolveCssColor(fallback, element) : normalizeColor(fallback);
+    return fallback.startsWith('var(')
+      ? resolveCssColor(fallback, element, nextSeen, depth + 1)
+      : normalizeColor(fallback);
   }
   throw new RangeError(`CSS custom property "${prop}" resolved to empty and has no fallback.`);
 }

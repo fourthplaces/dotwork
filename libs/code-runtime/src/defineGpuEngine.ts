@@ -644,24 +644,30 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         send(cmd) {
           switch (cmd.kind) {
             case 'mount': {
-              dpr = cmd.dpr || 1;
-              width = Math.max(1, cmd.width || 640);
-              height = Math.max(1, cmd.height || 420);
+              dpr = typeof cmd.dpr === 'number' && Number.isFinite(cmd.dpr) && cmd.dpr > 0 ? Math.min(4, cmd.dpr) : 1;
+              width = typeof cmd.width === 'number' && Number.isFinite(cmd.width) && cmd.width > 0 ? Math.max(1, cmd.width) : 640;
+              height = typeof cmd.height === 'number' && Number.isFinite(cmd.height) && cmd.height > 0 ? Math.max(1, cmd.height) : 420;
               if (canvas) {
-                canvas.width = Math.round(width * dpr);
-                canvas.height = Math.round(height * dpr);
+                canvas.width = Math.max(1, Math.round(width * dpr));
+                canvas.height = Math.max(1, Math.round(height * dpr));
               }
               renderFrame(descriptor.fixedStepSecs);
               scheduleTick();
               return;
             }
             case 'resize': {
-              width = Math.max(1, cmd.width);
-              height = Math.max(1, cmd.height);
-              dpr = cmd.dpr || 1;
+              if (typeof cmd.width === 'number' && Number.isFinite(cmd.width) && cmd.width > 0) {
+                width = Math.max(1, cmd.width);
+              }
+              if (typeof cmd.height === 'number' && Number.isFinite(cmd.height) && cmd.height > 0) {
+                height = Math.max(1, cmd.height);
+              }
+              if (typeof cmd.dpr === 'number' && Number.isFinite(cmd.dpr) && cmd.dpr > 0) {
+                dpr = Math.min(4, cmd.dpr);
+              }
               if (canvas) {
-                canvas.width = Math.round(width * dpr);
-                canvas.height = Math.round(height * dpr);
+                canvas.width = Math.max(1, Math.round(width * dpr));
+                canvas.height = Math.max(1, Math.round(height * dpr));
               }
               renderFrame(0);
               return;

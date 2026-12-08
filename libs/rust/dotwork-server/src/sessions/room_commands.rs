@@ -20,7 +20,7 @@ impl SessionStore {
             msg.at_ms = now;
         }
         let (rev, inserted, legacy_out) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -68,7 +68,7 @@ impl SessionStore {
         } else {
             thread.trim()
         };
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -87,7 +87,7 @@ impl SessionStore {
         status_filter: Option<ThreadStatus>,
     ) -> Result<Vec<RoomThread>, String> {
         let now = now_epoch_ms();
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -102,7 +102,7 @@ impl SessionStore {
         session_id: &str,
         thread_id: Option<&str>,
     ) -> Result<Vec<RoomMessage>, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -123,7 +123,7 @@ impl SessionStore {
     ) -> Result<(RoomThread, Option<RoomMessage>), String> {
         let now = now_epoch_ms();
         let (rev, thread, initial_msg, inserted_msg) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -236,7 +236,7 @@ impl SessionStore {
         };
         let now = now_epoch_ms();
         let (rev, stored, inserted) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -318,7 +318,7 @@ impl SessionStore {
         };
         let now = now_epoch_ms();
         let (rev, stored, inserted) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -388,7 +388,7 @@ impl SessionStore {
         let now = now_epoch_ms();
         let path = FieldPath::room_thread(thread_id);
         let (rev, lease) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -424,7 +424,7 @@ impl SessionStore {
         let now = now_epoch_ms();
         let path = FieldPath::room_thread(thread_id);
         let (rev, updated, released_lease) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -497,6 +497,8 @@ impl SessionStore {
             Ok((threads, msgs, has_new))
         };
 
+        // Subscribe BEFORE checking current state so events published during `check_new()` are never missed.
+        let mut rx = self.subscribe();
         let (threads, msgs, has_new) = check_new()?;
         if has_new || timeout_ms == 0 {
             return Ok(json!({
@@ -507,7 +509,6 @@ impl SessionStore {
             }));
         }
 
-        let mut rx = self.subscribe();
         let deadline = tokio::time::Instant::now()
             + std::time::Duration::from_millis(timeout_ms.clamp(100, 30_000));
         loop {
@@ -567,7 +568,7 @@ impl SessionStore {
     }
 
     pub fn read_staging(&self, session_id: &str) -> Result<StagingSet, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -583,7 +584,7 @@ impl SessionStore {
         expected_rev: Option<u64>,
     ) -> Result<(u64, Value), String> {
         let (rev, snap, restored_payload, restored_events) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1515,7 +1516,7 @@ impl SessionStore {
     }
 
     pub fn history(&self, session_id: &str) -> Result<Value, String> {
-        let guard = self.sessions.read().expect("session lock");
+        let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1531,7 +1532,7 @@ impl SessionStore {
 
     pub fn undo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
         let (rev, cp, payload, events, snap) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1571,7 +1572,7 @@ impl SessionStore {
 
     pub fn redo(&self, session_id: &str) -> Result<(Option<ProjectCheckpointSummary>, Value), String> {
         let (rev, cp, payload, events, snap) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
@@ -1616,7 +1617,7 @@ impl SessionStore {
         cursor: Option<usize>,
     ) -> Result<(ProjectCheckpointSummary, Value), String> {
         let (rev, cp, payload, events, snap) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;

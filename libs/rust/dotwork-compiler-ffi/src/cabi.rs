@@ -91,3 +91,45 @@ pub unsafe extern "C" fn dotwork_compiler_inspect_json(path: *const c_char) -> *
         Err(payload) => panic_json(payload),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr;
+
+    unsafe fn take_json(ptr: *mut c_char) -> Value {
+        assert!(!ptr.is_null());
+        let text = CStr::from_ptr(ptr).to_str().expect("valid utf8").to_string();
+        dotwork_compiler_string_free(ptr);
+        serde_json::from_str(&text).expect("valid json")
+    }
+
+    #[test]
+    fn compiler_cabi_handles_null_invalid_utf8_and_bad_json_safely() {
+        unsafe {
+            dotwork_compiler_string_free(ptr::null_mut());
+
+            let c_null = take_json(dotwork_compiler_compile_json(ptr::null()));
+            assert_eq!(c_null["ok"], false);
+            assert!(c_null["error"].as_str().unwrap().contains("Null"));
+
+            let bad_utf8: [u8; 3] = [0xff, 0xfe, 0x00];
+            let c_utf8 = take_json(dotwork_compiler_compile_json(bad_utf8.as_ptr() as *const c_char));
+            assert_eq!(c_utf8["ok"], false);
+
+            let bad_json = CString::new("{not-json").unwrap();
+            let c_bad = take_json(dotwork_compiler_compile_json(bad_json.as_ptr()));
+            assert_eq!(c_bad["ok"], false);
+
+            let chk_null = take_json(dotwork_compiler_check_json(ptr::null()));
+            assert_eq!(chk_null["ok"], false);
+
+            let insp_null = take_json(dotwork_compiler_inspect_json(ptr::null()));
+            assert_eq!(insp_null["ok"], false);
+
+            let missing = CString::new("/nonexistent/dotwork-missing-file.dotwork").unwrap();
+            let insp_missing = take_json(dotwork_compiler_inspect_json(missing.as_ptr()));
+            assert_eq!(insp_missing["ok"], false);
+        }
+    }
+}

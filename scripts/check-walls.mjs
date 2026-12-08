@@ -5,7 +5,58 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 // --root is used by the boundary regression tests against disposable fixtures.
-const root = resolve(process.argv[2] === '--root' ? process.argv[3] : join(import.meta.dirname, '..'));
+let root;
+if (process.argv[2] === '--root') {
+  if (!process.argv[3]) throw new Error('--root requires a directory path');
+  root = resolve(process.argv[3]);
+} else {
+  root = resolve(join(import.meta.dirname, '..'));
+}
+
+/**
+ * Strip `//` and `/* ... *\/` comments while preserving string literals (`"..."`, `'...'`, `` `...` ``)
+ * so URLs like `"https://..."` inside strings never blind wall checks on the remainder of the line.
+ */
+function stripCommentsPreservingStrings(text) {
+  let out = '';
+  let i = 0;
+  const n = text.length;
+  let quote = '';
+  while (i < n) {
+    const ch = text[i];
+    const next = i + 1 < n ? text[i + 1] : '';
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < n) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < n && text[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(text[i] === '*' && i + 1 < n && text[i + 1] === '/')) {
+        if (text[i] === '\n') out += '\n';
+        i += 1;
+      }
+      if (i < n) i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
 
 const TARGET_ROOTS = [
   'libs/stage-protocol',
@@ -64,7 +115,7 @@ function importTarget(path, spec) {
 function parseFile(path) {
   const rel = relative(root, path);
   const text = readFileSync(path, 'utf8');
-  const code = text.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  const code = stripCommentsPreservingStrings(text);
   const imports = [];
   const re = /^\s*(import|export)\s+(type\s+)?[^'"]*?from\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/gm;
   for (const m of text.matchAll(re)) {
@@ -225,20 +276,20 @@ for (const f of all) {
   if (f.rel.startsWith('libs/rust/dotwork-runtime/')) {
     if (f.rel.endsWith('Cargo.toml')) {
       for (const bad of ['dotwork-studio', 'dotwork-compiler', 'dotwork-headless-render', 'naga', 'zip', 'image', 'wgpu', 'winit', 'tokio', 'reqwest']) {
-        if (new RegExp(`^\\s*${bad}\\s*=`, 'm').test(f.text)) {
+        if (new RegExp(`^\\s*(?:${bad}(?:\\.workspace)?\\s*=|\\[(?:dev-|build-)?dependencies\\.${bad}\\])`, 'm').test(f.text)) {
           fail(15, f, `dotwork-runtime Cargo.toml depends on ${bad} (must stay pure zero-I/O)`);
         }
       }
     } else if (f.rel.startsWith('libs/rust/dotwork-runtime/src/') && f.rel.endsWith('.rs')) {
       for (const [label, re] of [
-        ['std::fs', /\bstd::fs\b/],
-        ['std::net', /\bstd::net\b/],
-        ['std::process', /\bstd::process\b/],
+        ['std::fs', /\bstd::(?:fs\b|\{[^}]*\bfs\b)/],
+        ['std::net', /\bstd::(?:net\b|\{[^}]*\bnet\b)/],
+        ['std::process', /\bstd::(?:process\b|\{[^}]*\bprocess\b)/],
         ['dotwork_studio', /\bdotwork_studio\b/],
         ['dotwork_compiler', /\bdotwork_compiler\b/],
         ['dotwork_headless_render', /\bdotwork_headless_render\b/],
-        ['naga', /\bnaga::/],
-        ['wgpu', /\bwgpu::/],
+        ['naga', /\bnaga(?:::|\b\s*;)/],
+        ['wgpu', /\bwgpu(?:::|\b\s*;)/],
       ]) {
         if (re.test(f.code)) fail(15, f, `dotwork-runtime/src uses ${label} (must stay pure zero-I/O)`);
       }
@@ -249,7 +300,7 @@ for (const f of all) {
   }
   // Wall 15b (Wave 5): Swift `DotworkPlayer` stays 100% pure Metal + lazy JavaScriptCore (zero WebKit).
   if (f.rel.startsWith('libs/swift/Sources/DotworkPlayer/') && f.rel.endsWith('.swift')) {
-    if (/^\s*import\s+WebKit\b/m.test(f.code)) {
+    if (/\bimport\b[^\n]*\bWebKit\b/.test(f.code)) {
       fail(15, f, 'DotworkPlayer imports WebKit (must stay pure Metal + JSC; WebKit lives in optional DotworkBrushworkWeb)');
     }
   }
@@ -331,10 +382,10 @@ for (const f of all) {
   // Wall 23: Single source of truth for Surface::Web runtime — zero inline JS engine/bridge shims in Rust
   // and zero wildcard postMessage(..., '*') across code-runtime and dotwork-server.
   if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('.rs')) {
-    const prodRust = f.text.split('#[cfg(test)]')[0] ?? f.text;
+    const prodRust = f.code.split(/^\s*#\[cfg\(test\)\]/m)[0] ?? f.code;
     if (
       (f.rel.includes('surface') || f.rel.includes('session_routes') || f.rel.includes('pc_live')) &&
-      /<script\s+type="module"\s*>/.test(prodRust)
+      /<script\b(?![^>]*\bsrc\s*=)[^>]*\btype\s*=\s*["']module["'][^>]*>/.test(prodRust)
     ) {
       fail(23, f, 'embeds inline <script type="module"> JS in Rust surface server (bundle from libs/code-runtime/src/surfaceRuntime.ts instead)');
     }
@@ -344,7 +395,7 @@ for (const f of all) {
     if (/['"]dotwork\.canvas-bridge\//.test(prodRust)) {
       fail(23, f, 'hardcodes CanvasBridge channel string in Rust (single source of truth is libs/stage-protocol/src/canvasBridge.ts)');
     }
-    if (/\.postMessage\([^)]*,\s*['"]\*['"]\s*\)/.test(prodRust)) {
+    if (/\.postMessage\([\s\S]{0,240}?,\s*['"]\*['"]\s*\)/.test(prodRust)) {
       fail(23, f, 'uses wildcard postMessage(..., "*") in Rust (pin explicit parentOrigin)');
     }
   }
@@ -354,7 +405,7 @@ for (const f of all) {
     if (/as\s+unknown\s+as\s+RendererFact\b/.test(f.code)) {
       fail(24, f, 'uses contract-bypass cast "as unknown as RendererFact" (add proper variant to RendererFact)');
     }
-    if (/\.postMessage\([^)]*,\s*['"]\*['"]\s*\)/.test(f.code)) {
+    if (/\.postMessage\([\s\S]{0,240}?,\s*['"]\*['"]\s*\)/.test(f.code)) {
       fail(24, f, 'uses wildcard postMessage(..., "*") (pin explicit targetOrigin / parentOrigin)');
     }
     if (/['"]dotwork\.canvas-bridge\//.test(f.code)) {
@@ -373,6 +424,11 @@ for (const f of all) {
   }
   // Wall 18b: paperclip-html and html-host stay Dotwork-agnostic (no hardcoded "dotwork/*"
   // target IDs, no dotwork_* crate deps, and no DotworkCanvas leakage).
+  if (f.rel === 'libs/rust/paperclip-html/Cargo.toml') {
+    if (/^\s*dotwork-[a-z-]*(?:\.workspace)?\s*=/m.test(f.text)) {
+      fail(18, f, 'paperclip-html Cargo.toml depends on a dotwork-* crate (must stay Dotwork-agnostic)');
+    }
+  }
   if (f.rel.startsWith('libs/rust/paperclip-html/src/') && !f.rel.includes('/bin/')) {
     for (const [label, re] of [
       ['dotwork_*', /\bdotwork_[a-z_]+\b/],
@@ -702,7 +758,7 @@ for (const engFile of walkFiles(join(root, 'examples'))) {
   const rel = relative(root, engFile);
   if (!/\/engines\/[^/]+\/(engine|model)\.ts$/.test(rel)) continue;
   const text = readFileSync(engFile, 'utf8');
-  const code = text.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  const code = stripCommentsPreservingStrings(text);
   if (rel.endsWith('/engine.ts')) {
     if (/window\.addEventListener\(\s*['"](keydown|keyup)['"]/.test(code)) {
       fail(24, { rel }, 'engine.ts registers global keyboard listeners (move gameplay input to controller.ts via WebEngineController)');

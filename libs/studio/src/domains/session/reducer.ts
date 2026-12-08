@@ -120,6 +120,7 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
     }
     case 'session/doodleStrokesReplaced': {
       ss.doodleStrokes = event.strokes;
+      if (event.strokes.length === 0) ss.doodlesDimmed = false;
       return;
     }
     case 'session/doodleStrokeUpserted': {
@@ -129,10 +130,12 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       } else {
         ss.doodleStrokes.push(event.stroke);
       }
+      ss.doodlesDimmed = false;
       return;
     }
     case 'session/doodleStrokeErased': {
       ss.doodleStrokes = ss.doodleStrokes.filter((s) => s.id !== event.strokeId);
+      if (ss.doodleStrokes.length === 0) ss.doodlesDimmed = false;
       return;
     }
     case 'session/doodleCleared': {
@@ -144,14 +147,26 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       } else {
         ss.doodleStrokes = [];
       }
+      ss.doodlesDimmed = false;
       return;
     }
     case 'ui/doodleModeChanged': {
       ss.doodleMode = event.mode;
+      if (event.mode !== 'off') ss.doodlesDimmed = false;
       return;
     }
     case 'ui/doodleColorChanged': {
       ss.doodleColor = event.color;
+      return;
+    }
+    case 'ui/doodlesDimmedToggled': {
+      ss.doodlesDimmed = event.dimmed ?? !ss.doodlesDimmed;
+      return;
+    }
+    case 'designer/turnFinished': {
+      if (ss.doodleStrokes.length > 0) {
+        ss.doodlesDimmed = true;
+      }
       return;
     }
     case 'session/synthesisProgressReceived': {

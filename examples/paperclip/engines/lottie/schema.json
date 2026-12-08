@@ -1,0 +1,250 @@
+{
+  "id": "custom/lottie",
+  "label": "Lottie Motion",
+  "description": "Full Bodymovin Lottie (.json / .lottie) rendering, live layer & token-color editing, and declarative vibe-coded Lottie authoring engine.",
+  "runtime": "web-dom",
+  "mountable": true,
+  "embedModes": ["layer"],
+  "allowUnknownElements": false,
+  "elements": [
+    {
+      "tag": "Lottie",
+      "description": "Root Lottie composition stage. Load any bundled preset, external .json / .lottie asset, or set src=\"procedural\" to vibe-code a Lottie animation declaratively in Paperclip.",
+      "allowedArgs": [
+        "src",
+        "width",
+        "height",
+        "fps",
+        "duration",
+        "inFrame",
+        "outFrame",
+        "playing",
+        "progress",
+        "speed",
+        "loopMode",
+        "direction",
+        "marker",
+        "fit",
+        "background",
+        "showGuides"
+      ],
+      "args": [
+        {
+          "name": "src",
+          "type": "enum",
+          "options": ["rocket-launch", "pulse-orb", "success-check", "music-equalizer", "procedural"],
+          "default": "rocket-launch",
+          "doc": "Bundled Lottie preset, \"procedural\" for pure .pc-authored Lottie, or a .json/.lottie URL"
+        },
+        { "name": "playing", "type": "boolean", "default": true, "doc": "Play animation automatically in Preview mode" },
+        { "name": "progress", "type": "number", "default": 0.25, "min": 0.0, "max": 1.0, "step": 0.005, "doc": "Normalized playback position (0..1) for Design-mode scrubbing" },
+        { "name": "speed", "type": "number", "default": 1.0, "min": 0.1, "max": 4.0, "step": 0.05, "doc": "Playback speed multiplier" },
+        {
+          "name": "loopMode",
+          "type": "enum",
+          "options": ["loop", "bounce", "once"],
+          "default": "loop",
+          "doc": "Loop behavior at composition or marker boundaries"
+        },
+        {
+          "name": "direction",
+          "type": "enum",
+          "options": ["forward", "reverse"],
+          "default": "forward",
+          "doc": "Playback direction"
+        },
+        { "name": "marker", "type": "string", "default": "", "doc": "Optional named Lottie marker segment (e.g. \"idle\", \"launch\", \"burst\")" },
+        {
+          "name": "fit",
+          "type": "enum",
+          "options": ["contain", "cover", "fill"],
+          "default": "contain",
+          "doc": "How the Lottie composition fits inside the surface"
+        },
+        { "name": "background", "type": "color", "default": "#0b1020", "doc": "Stage backdrop color (or \"transparent\")" },
+        { "name": "width", "type": "number", "default": 512, "min": 64, "max": 2048, "step": 16, "doc": "Composition width (used for procedural Lottie)" },
+        { "name": "height", "type": "number", "default": 512, "min": 64, "max": 2048, "step": 16, "doc": "Composition height (used for procedural Lottie)" },
+        { "name": "fps", "type": "number", "default": 60, "min": 12, "max": 120, "step": 1, "doc": "Frames per second (used for procedural Lottie)" },
+        { "name": "duration", "type": "number", "default": 2.4, "min": 0.25, "max": 20.0, "step": 0.1, "doc": "Duration in seconds (used for procedural Lottie)" },
+        { "name": "showGuides", "type": "boolean", "default": true, "doc": "Show composition frame & frame readout in Design mode" }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "ColorSlot",
+      "description": "Live token-bound color override rule targeting Lottie layers, shapes, or original hex swatches.",
+      "allowedArgs": ["match", "color", "opacity", "target"],
+      "args": [
+        { "name": "match", "type": "string", "default": "*", "doc": "Layer name, shape/fill name, original hex color (e.g. \"#f43f5e\"), or \"*\"" },
+        { "name": "color", "type": "color", "default": "#52ffd8", "doc": "Replacement color (supports Paperclip var(...) tokens)" },
+        { "name": "opacity", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Opacity multiplier for matched fills/strokes" },
+        { "name": "target", "type": "enum", "options": ["all", "fill", "stroke"], "default": "all", "doc": "Whether to recolor fills, strokes, or both" }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Layer",
+      "description": "Non-destructive transform, visibility, timing, and paint override for a layer inside a loaded Lottie file.",
+      "allowedArgs": ["match", "x", "y", "scale", "rotation", "opacity", "visible", "fill", "stroke", "strokeWidth", "timeOffset"],
+      "args": [
+        { "name": "match", "type": "string", "default": "", "doc": "Exact or wildcard layer name (or 0-based index like \"0\")" },
+        { "name": "x", "type": "number", "default": 256, "min": -512, "max": 1536, "step": 2, "doc": "Override X position in composition space" },
+        { "name": "y", "type": "number", "default": 256, "min": -512, "max": 1536, "step": 2, "doc": "Override Y position in composition space" },
+        { "name": "scale", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05, "doc": "Uniform scale multiplier" },
+        { "name": "rotation", "type": "number", "default": 0, "min": -360, "max": 360, "step": 1, "doc": "Additive rotation in degrees" },
+        { "name": "opacity", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Opacity multiplier" },
+        { "name": "visible", "type": "boolean", "default": true, "doc": "Toggle layer visibility" },
+        { "name": "fill", "type": "color", "default": "", "doc": "Optional fill override color" },
+        { "name": "stroke", "type": "color", "default": "", "doc": "Optional stroke override color" },
+        { "name": "strokeWidth", "type": "number", "default": 4, "min": 0, "max": 48, "step": 0.5, "doc": "Optional stroke width override" },
+        { "name": "timeOffset", "type": "number", "default": 0, "min": -120, "max": 120, "step": 1, "doc": "Per-layer frame offset" }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "TextSlot",
+      "description": "Live text replacement for a Lottie Text layer (ty: 5).",
+      "allowedArgs": ["match", "text", "color", "size"],
+      "args": [
+        { "name": "match", "type": "string", "default": "*", "doc": "Text layer name or wildcard" },
+        { "name": "text", "type": "string", "default": "Dotwork", "doc": "Replacement string" },
+        { "name": "color", "type": "color", "default": "#f8fafc", "doc": "Text fill color" },
+        { "name": "size", "type": "number", "default": 28, "min": 8, "max": 160, "step": 1, "doc": "Font size in composition px" }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "ShapeLayer",
+      "description": "Declarative vibe-coded Lottie vector shape layer that compiles to standard Bodymovin ty:4 JSON with cubic-bezier keyframes.",
+      "allowedArgs": [
+        "name",
+        "shape",
+        "x",
+        "y",
+        "width",
+        "height",
+        "radius",
+        "points",
+        "innerRadius",
+        "cornerRadius",
+        "fill",
+        "stroke",
+        "strokeWidth",
+        "opacity",
+        "rotation",
+        "scale",
+        "trimStart",
+        "trimEnd",
+        "trimOffset",
+        "dashLength",
+        "dashGap",
+        "motion",
+        "motionAmount",
+        "delay",
+        "inFrame",
+        "outFrame",
+        "pathData"
+      ],
+      "args": [
+        {
+          "name": "shape",
+          "type": "enum",
+          "options": ["ellipse", "rect", "ring", "star", "polygon", "heart", "bolt", "check", "path"],
+          "default": "ellipse",
+          "doc": "Vector primitive kind"
+        },
+        { "name": "x", "type": "number", "default": 256, "min": 0, "max": 1024, "step": 2, "doc": "Center X in composition space" },
+        { "name": "y", "type": "number", "default": 256, "min": 0, "max": 1024, "step": 2, "doc": "Center Y in composition space" },
+        { "name": "width", "type": "number", "default": 120, "min": 8, "max": 1024, "step": 2, "doc": "Shape width" },
+        { "name": "height", "type": "number", "default": 120, "min": 8, "max": 1024, "step": 2, "doc": "Shape height" },
+        { "name": "radius", "type": "number", "default": 60, "min": 4, "max": 512, "step": 2, "doc": "Outer radius for stars, polygons, icons" },
+        { "name": "cornerRadius", "type": "number", "default": 16, "min": 0, "max": 256, "step": 2, "doc": "Rounded corner radius for rect" },
+        { "name": "points", "type": "number", "default": 5, "min": 3, "max": 16, "step": 1, "doc": "Vertex count for star/polygon" },
+        { "name": "fill", "type": "color", "default": "#7c3aed", "doc": "Fill color (or \"none\")" },
+        { "name": "stroke", "type": "color", "default": "#52ffd8", "doc": "Stroke color (or \"none\")" },
+        { "name": "strokeWidth", "type": "number", "default": 0, "min": 0, "max": 48, "step": 0.5, "doc": "Stroke thickness" },
+        { "name": "opacity", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Layer opacity" },
+        { "name": "rotation", "type": "number", "default": 0, "min": -360, "max": 360, "step": 1, "doc": "Base rotation in degrees" },
+        { "name": "scale", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05, "doc": "Uniform scale" },
+        {
+          "name": "motion",
+          "type": "enum",
+          "options": ["none", "pulse", "float", "spin", "bounce", "orbit", "draw", "pop", "wave", "wiggle"],
+          "default": "pulse",
+          "doc": "Keyframed Bodymovin motion preset"
+        },
+        { "name": "motionAmount", "type": "number", "default": 1.0, "min": 0.1, "max": 3.0, "step": 0.05, "doc": "Motion amplitude multiplier" },
+        { "name": "trimStart", "type": "number", "default": 0, "min": 0, "max": 100, "step": 1, "doc": "Trim path start %" },
+        { "name": "trimEnd", "type": "number", "default": 100, "min": 0, "max": 100, "step": 1, "doc": "Trim path end %" },
+        { "name": "trimOffset", "type": "number", "default": 0, "min": -360, "max": 360, "step": 5, "doc": "Trim path offset degrees" },
+        { "name": "pathData", "type": "string", "default": "", "doc": "SVG path string (M/L/H/V/C/Q/Z) when shape=\"path\"" }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "TextLayer",
+      "description": "Declarative vibe-coded Lottie text layer (compiles to standard Bodymovin ty:5 JSON).",
+      "allowedArgs": ["name", "text", "x", "y", "size", "color", "align", "motion", "opacity", "font"],
+      "args": [
+        { "name": "text", "type": "string", "default": "DOTWORK", "doc": "Display text" },
+        { "name": "x", "type": "number", "default": 256, "min": 0, "max": 1024, "step": 2, "doc": "Center X" },
+        { "name": "y", "type": "number", "default": 420, "min": 0, "max": 1024, "step": 2, "doc": "Center Y" },
+        { "name": "size", "type": "number", "default": 28, "min": 10, "max": 140, "step": 1, "doc": "Font size" },
+        { "name": "color", "type": "color", "default": "#f8fafc", "doc": "Text fill color" },
+        { "name": "align", "type": "enum", "options": ["left", "center", "right"], "default": "center", "doc": "Horizontal alignment" },
+        { "name": "motion", "type": "enum", "options": ["none", "pulse", "float", "pop", "fade"], "default": "float", "doc": "Keyframed text motion" },
+        { "name": "opacity", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Layer opacity" }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Marker",
+      "description": "Named Lottie timeline marker segment (cm, tm, dr) for interactive state transitions.",
+      "allowedArgs": ["name", "start", "duration"],
+      "args": [
+        { "name": "name", "type": "string", "default": "intro", "doc": "Marker segment name" },
+        { "name": "start", "type": "number", "default": 0, "min": 0, "max": 600, "step": 1, "doc": "Start frame (or 0..1 fraction)" },
+        { "name": "duration", "type": "number", "default": 45, "min": 1, "max": 600, "step": 1, "doc": "Segment length in frames" }
+      ],
+      "strictArgs": false
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "signal",
+      "example": "\"signal:progress\"",
+      "description": "Drives normalized Lottie timeline scrubbing (0..1) from SignalBus drivers or scroll/hover bindings."
+    }
+  ],
+  "pipeline": {
+    "supportsDoodleInput": true,
+    "supportsMotionArrows": true,
+    "supportsLayerSlicing": false,
+    "supportsPrivateDrafts": true,
+    "promptGuide": "Author real Bodymovin Lottie animations declaratively in Paperclip using <Lottie src=\"procedural\"> with <ShapeLayer> (ellipse, rect, ring, star, polygon, heart, bolt, check, path + pathData), <TextLayer>, <Marker>, and keyframed motion presets (pulse, float, spin, bounce, orbit, draw, pop, wave, wiggle) — OR load an existing Lottie file (<Lottie src=\"rocket-launch\" | \"pulse-orb\" | \"success-check\" | \"music-equalizer\">) and layer non-destructive <ColorSlot>, <Layer>, and <TextSlot> overrides wired to Paperclip var(...) tokens. Convert rough canvas doodles into positioned <ShapeLayer> elements and hand-drawn directional arrows into matching motion presets.",
+    "styles": [
+      {
+        "id": "lottie-neon-micro",
+        "label": "Neon Micro-Interaction",
+        "description": "Snappy cyan & violet trim-path strokes with pop/bounce easing on deep midnight backdrop",
+        "recommended": true
+      },
+      {
+        "id": "lottie-editorial-minimal",
+        "label": "Editorial Minimal",
+        "description": "Crisp monochrome geometric forms with slow floating/orbital cubic-bezier curves"
+      },
+      {
+        "id": "lottie-playful-burst",
+        "label": "Playful Confetti Burst",
+        "description": "Warm coral, amber, and mint shapes with springy bounce, stars, and celebratory markers"
+      }
+    ],
+    "stages": [
+      { "id": "read-brief", "label": "Inspecting Canvas & Motion Intent" },
+      { "id": "compose-lottie", "label": "Composing Bodymovin Layers & Keyframes", "hostCapability": "ai_json" },
+      { "id": "verify-draft", "label": "Verifying Custom Lottie Schema Off-Screen", "hostCapability": "draft_staging", "private": true },
+      { "id": "publish", "label": "Publishing Live Lottie Scene" }
+    ]
+  }
+}

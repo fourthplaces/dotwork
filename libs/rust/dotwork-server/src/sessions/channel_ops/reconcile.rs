@@ -74,7 +74,7 @@ impl SessionStore {
         }
         let now_ms = now_epoch_ms();
         let (sess_snapshot, actor) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -89,7 +89,6 @@ impl SessionStore {
         };
         self.rate_limiter
             .lock()
-            .expect("rate_limiter lock")
             .check_and_record(&sess_snapshot.principal.id, RateBucketKind::DocMutate, now_ms)?;
 
         let (doc_hint, source_ids_hint) = extract_source_ids_from_ops(&ops);
@@ -100,7 +99,7 @@ impl SessionStore {
             minted_entries,
             reactor_events,
         ) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -395,6 +394,7 @@ impl SessionStore {
                     let mut changed_files = Vec::new();
                     let mut changed_full_paths = Vec::new();
                     let mut committed_pc_hashes: Vec<(String, String)> = Vec::new();
+                    let mut written_pc_files: Vec<(String, String)> = Vec::new();
                     let mut combined_remap = BTreeMap::new();
 
                     for (clean, mut doc) in staged_pc {
@@ -413,6 +413,7 @@ impl SessionStore {
                             clean.clone(),
                             crate::dotproj::sha256_hex(serialized.as_bytes()),
                         ));
+                        written_pc_files.push((clean.clone(), serialized.clone()));
                         doc_ops.push(DocOp::PutText {
                             path: full.clone(),
                             content: serialized,
@@ -437,6 +438,7 @@ impl SessionStore {
                             clean.clone(),
                             crate::dotproj::sha256_hex(raw.as_bytes()),
                         ));
+                        written_pc_files.push((clean.clone(), raw.clone()));
                         doc_ops.push(DocOp::PutText {
                             path: full.clone(),
                             content: raw,
@@ -521,8 +523,12 @@ impl SessionStore {
                     let rev = s.rev;
                     let epoch = s.epoch;
 
-                    // Record SHA-256 hash frontier so disk watcher suppresses self-echoes.
+                    // Record SHA-256 hash frontier so disk watcher suppresses self-echoes,
+                    // then flush committed `.pc` files to disk.
                     record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
+                    if actor.id != "tool:fs-watch" && actor.id != "p:filesystem" {
+                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed);
+                    }
 
                     // Run workspace reactors so live Studio tabs receive `pc_updated` HMR patches.
                     let reactor_report = if changed_full_paths.is_empty() {
@@ -727,7 +733,7 @@ impl SessionStore {
         session_id: &str,
     ) -> Result<Option<ChannelBatchOutcome>, String> {
         let (actor, group_entries, min_rev) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -775,7 +781,7 @@ impl SessionStore {
         session_id: &str,
     ) -> Result<Option<ChannelBatchOutcome>, String> {
         let (actor, group_entries, undo_rev) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -824,7 +830,7 @@ impl SessionStore {
         tx_group_id: &str,
     ) -> Result<ChannelBatchOutcome, String> {
         let (actor, group_entries, min_rev) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -870,7 +876,7 @@ impl SessionStore {
     ) -> Result<ChannelBatchOutcome, String> {
         let now_ms = now_epoch_ms();
         let (outcome, reactor_events) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -1125,6 +1131,7 @@ impl SessionStore {
                     let mut changed_files = Vec::new();
                     let mut changed_full_paths = Vec::new();
                     let mut committed_pc_hashes: Vec<(String, String)> = Vec::new();
+                    let mut written_pc_files: Vec<(String, String)> = Vec::new();
                     for (clean, doc) in staged_pc {
                         let present_ids = collect_doc_source_ids(&doc);
                         s.room.reattach_or_remap_anchors(
@@ -1139,6 +1146,7 @@ impl SessionStore {
                             clean.clone(),
                             crate::dotproj::sha256_hex(serialized.as_bytes()),
                         ));
+                        written_pc_files.push((clean.clone(), serialized.clone()));
                         doc_ops.push(DocOp::PutText {
                             path: full.clone(),
                             content: serialized,
@@ -1163,6 +1171,7 @@ impl SessionStore {
                             clean.clone(),
                             crate::dotproj::sha256_hex(raw.as_bytes()),
                         ));
+                        written_pc_files.push((clean.clone(), raw.clone()));
                         doc_ops.push(DocOp::PutText {
                             path: full.clone(),
                             content: raw,
@@ -1248,6 +1257,9 @@ impl SessionStore {
                     let epoch = s.epoch;
 
                     record_studio_pc_hashes(s, committed_pc_hashes, &staged_pc_removed);
+                    if actor.id != "tool:fs-watch" && actor.id != "p:filesystem" {
+                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed);
+                    }
                     let reactor_report = if changed_full_paths.is_empty() {
                         ReactorReport::default()
                     } else {

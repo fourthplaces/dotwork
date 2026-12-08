@@ -65,7 +65,7 @@ impl SessionStore {
     ) -> Result<RoomMessage, String> {
         let now_ms = now_epoch_ms();
         let (sess, actor) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -89,7 +89,6 @@ impl SessionStore {
         };
         self.rate_limiter
             .lock()
-            .expect("rate_limiter lock")
             .check_and_record(&sess.principal.id, RateBucketKind::ThreadPost, now_ms)?;
 
         let tid = if thread_id.trim().is_empty() {
@@ -98,7 +97,7 @@ impl SessionStore {
             thread_id.trim()
         };
         let (rev, stored, inserted, cleared_typing) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -181,7 +180,7 @@ impl SessionStore {
     ) -> Result<(RoomMessage, Option<RoomMessage>), String> {
         let now_ms = now_epoch_ms();
         let (sess, actor) = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -197,7 +196,7 @@ impl SessionStore {
             (sess.clone(), actor_from_session(&sess))
         };
         let (rev, updated, reply_msg) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -283,7 +282,7 @@ impl SessionStore {
     ) -> Result<RoomMessage, String> {
         let now_ms = now_epoch_ms();
         {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -297,7 +296,7 @@ impl SessionStore {
             )?;
         }
         let (rev, updated) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -329,7 +328,7 @@ impl SessionStore {
     ) -> Result<RoomMessage, String> {
         let now_ms = now_epoch_ms();
         let principal_id = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -344,7 +343,7 @@ impl SessionStore {
             sess.principal.id.clone()
         };
         let (rev, updated) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -375,7 +374,7 @@ impl SessionStore {
     ) -> Result<BTreeMap<String, String>, String> {
         let now_ms = now_epoch_ms();
         let principal_id = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -386,7 +385,7 @@ impl SessionStore {
             sess.principal.id.clone()
         };
         let (rev, cursors) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -416,7 +415,7 @@ impl SessionStore {
     ) -> Result<RoomMessage, String> {
         let now_ms = now_epoch_ms();
         let (rev, updated) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -454,7 +453,7 @@ impl SessionStore {
         let now_ms = now_epoch_ms();
         let path = FieldPath::room_thread(thread_id);
         let (rev, lease) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -507,7 +506,7 @@ impl SessionStore {
     ) -> Result<FieldLease, String> {
         let now_ms = now_epoch_ms();
         let (rev, lease) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -542,7 +541,7 @@ impl SessionStore {
         path: &FieldPath,
     ) -> Result<Vec<FieldLease>, String> {
         let (rev, stolen) = {
-            let mut guard = self.sessions.write().expect("session lock");
+            let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
@@ -573,7 +572,7 @@ impl SessionStore {
         thread_id: &str,
     ) -> Result<u64, String> {
         let rev = {
-            let guard = self.sessions.read().expect("session lock");
+            let guard = self.sessions.read();
             let s = guard
                 .get(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
