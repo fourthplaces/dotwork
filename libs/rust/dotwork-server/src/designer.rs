@@ -807,6 +807,7 @@ async fn call_claude_cli_raw(
         .arg("-p")
         .arg("--tools")
         .arg("")
+        .arg("--strict-mcp-config")
         .arg("--input-format")
         .arg("stream-json")
         .arg("--output-format")

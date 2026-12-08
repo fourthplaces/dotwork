@@ -331,10 +331,16 @@ impl SessionStore {
                 }));
             }
         }
+        let ok = diagnostics.is_empty();
         Ok(json!({
-            "ok": diagnostics.is_empty(),
+            "ok": ok,
             "path": clean,
             "diagnostics": diagnostics,
+            "nextStep": if ok {
+                "Draft passed off-screen validation! Call `project_write_pc` with this exact `path` and `content` to publish live."
+            } else {
+                "Fix the diagnostics above and re-run `verify_pc_draft`."
+            },
         }))
     }
 
