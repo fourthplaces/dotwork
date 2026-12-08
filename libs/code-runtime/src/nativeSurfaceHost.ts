@@ -189,11 +189,26 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let latestLogicalWidth = device.width;
   let latestLogicalHeight = device.height;
   let latestNativeRects: Record<string, Box> = {};
+  let latestRectSourceIds: Record<string, string> = {};
+  const selectedRuntimeBySource = new Map<string, string>();
   let latestNativePreview: NativePreviewPayload | null = null;
   let projectedRects: Record<string, Box> = {};
 
   const emit = (fact: RendererFact) => {
     for (const fn of listeners) fn(fact);
+  };
+
+  const buildStudioRectsMap = (): Record<string, Box> => {
+    const out: Record<string, Box> = { ...projectedRects };
+    for (const [runtimeId, box] of Object.entries(projectedRects)) {
+      const srcId = latestRectSourceIds[runtimeId];
+      if (!srcId || srcId === runtimeId) continue;
+      const preferred = selectedRuntimeBySource.get(srcId);
+      if (preferred === runtimeId || !(srcId in out)) {
+        out[srcId] = box;
+      }
+    }
+    return out;
   };
 
   const getActiveMediaEl = (): HTMLElement | null => {
@@ -217,7 +232,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         containerRect,
       );
     }
-    emit({ kind: 'rectsUpdated', rects: projectedRects });
+    emit({ kind: 'rectsUpdated', rects: buildStudioRectsMap() });
   };
 
   const setErrorView = (message: string | null, diagnostics: NativePreviewDiagnostic[] = []) => {
@@ -445,7 +460,23 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       if (typeof msg.width === 'number' && msg.width > 0) latestLogicalWidth = msg.width;
       if (typeof msg.height === 'number' && msg.height > 0) latestLogicalHeight = msg.height;
       if (msg.rects && typeof msg.rects === 'object') {
-        latestNativeRects = msg.rects as Record<string, Box>;
+        const nextRects: Record<string, Box> = {};
+        const nextSources: Record<string, string> = {};
+        for (const [runtimeId, raw] of Object.entries(
+          msg.rects as Record<string, Box & { sourceId?: string }>,
+        )) {
+          if (!raw) continue;
+          nextRects[runtimeId] = {
+            x: raw.x,
+            y: raw.y,
+            width: raw.width,
+            height: raw.height,
+          };
+          nextSources[runtimeId] =
+            typeof raw.sourceId === 'string' && raw.sourceId.length > 0 ? raw.sourceId : runtimeId;
+        }
+        latestNativeRects = nextRects;
+        latestRectSourceIds = nextSources;
         syncProjectedRects();
       }
     } else if (type === 'clientState') {
@@ -526,10 +557,15 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 
       sock.onerror = () => {
         if (disposed || myGen !== streamGen) return;
-        if (!hasReceivedStreamFrame && !hasEverPaintedCanvas) {
-          closeStream();
-          setVisualMode(false);
-          void requestNativeRender();
+        if (!hasReceivedStreamFrame) {
+          if (!hasEverPaintedCanvas) {
+            closeStream();
+            setVisualMode(false);
+            void requestNativeRender();
+          } else {
+            // Surface structured compiler diagnostics during hot-reload while preserving last good canvas
+            void probeHotReloadDiagnostics();
+          }
         }
       };
 
@@ -539,6 +575,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         if (!hasReceivedStreamFrame && !hasEverPaintedCanvas) {
           setVisualMode(false);
           void requestNativeRender();
+        } else if (!hasReceivedStreamFrame && hasEverPaintedCanvas) {
+          void probeHotReloadDiagnostics();
         } else if (statusEl) {
           statusEl.textContent = `${displayLabel} · stream closed`;
         }
@@ -548,6 +586,30 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         setVisualMode(false);
         void requestNativeRender();
       }
+    }
+  };
+
+  const probeHotReloadDiagnostics = async () => {
+    if (disposed || !fetchFn || !options.buildPreviewUrl) return;
+    try {
+      const url = options.buildPreviewUrl({
+        component: selectedComponent,
+        width: device.width,
+        height: device.height,
+        scale: device.scale,
+        colorScheme,
+      });
+      const resp = await fetchFn(url, { headers: { accept: 'application/json' } });
+      if (disposed || resp.ok) return;
+      const body = (await resp.json()) as NativePreviewResponse;
+      if (disposed) return;
+      const msg = body.error || `Native hot-reload failed (HTTP ${resp.status})`;
+      const diags = Array.isArray(body.diagnostics) ? body.diagnostics : [];
+      setErrorView(msg, diags);
+      if (statusEl) statusEl.textContent = `${displayLabel} · compile error`;
+      options.onError?.(msg, diags);
+    } catch {
+      /* ignore transient probe failures */
     }
   };
 
@@ -991,32 +1053,40 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         }
       }
       hits.sort((a, b) => b.area - a.area);
-      const path: HitCandidate[] = hits.map(({ id, box }) => ({
-        ref: {
-          targetId: options.targetId,
-          surfaceId: request.surfaceId,
-          mountPath: [],
-          runtimeId: id,
-          virtId: id,
-          sourceId: id,
-        },
-        label: id,
-        role: 'object',
-        selectable: true,
-        drillable: false,
-        overlays: [
-          {
-            id: `hit:${id}`,
-            shape: { kind: 'rect', box },
-            tone: request.intent === 'hover' ? 'hover' : 'selection',
-            label: id,
+      const path: HitCandidate[] = hits.map(({ id, box }) => {
+        const srcId = latestRectSourceIds[id] ?? id;
+        return {
+          ref: {
+            targetId: options.targetId,
+            surfaceId: request.surfaceId,
+            mountPath: [],
+            runtimeId: id,
+            virtId: srcId,
+            sourceId: srcId,
           },
-        ],
-      }));
+          label: srcId,
+          role: 'object',
+          selectable: true,
+          drillable: false,
+          overlays: [
+            {
+              id: `hit:${id}`,
+              shape: { kind: 'rect', box },
+              tone: request.intent === 'hover' ? 'hover' : 'selection',
+              label: srcId,
+            },
+          ],
+        };
+      });
+      const target = path.length > 0 ? path[path.length - 1]! : null;
+      if (request.intent === 'select' && target?.ref.sourceId && target.ref.runtimeId) {
+        selectedRuntimeBySource.set(target.ref.sourceId, target.ref.runtimeId);
+        emit({ kind: 'rectsUpdated', rects: buildStudioRectsMap() });
+      }
       return {
         requestId: request.requestId,
         revision,
-        target: path.length > 0 ? path[path.length - 1]! : null,
+        target,
         path,
       };
     },
@@ -1154,7 +1224,7 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
       measurements: [],
       dropPlacements: [],
     },
-    clockModel: 'realtime',
+    clockModel: 'simulation',
     supportsNodeRects: true,
     supportsComputedProps: false,
     supportsVariants: true,

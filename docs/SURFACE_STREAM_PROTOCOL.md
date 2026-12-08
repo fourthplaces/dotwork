@@ -49,7 +49,7 @@ Every binary WebSocket message carries a **12-byte little-endian header** follow
 
 ### Server → Client
 - **`hello`:** `{ "type": "hello", "target": "swiftui", "capabilities": { "h264": true, "losslessSettle": true, "input": true, "rects": true }, "components": [...], "component": "...", "width": 393, "height": 852, "pixelWidth": 786, "pixelHeight": 1704, "scale": 2, "colorScheme": "dark" }`
-- **`rects`:** `{ "type": "rects", "width": 393, "height": 852, "scale": 2, "rects": { "<sourceId>": { "x": 20, "y": 80, "width": 140, "height": 64 } } }` — 1:1 logical coordinates feeding Studio's Design Mode hover/selection & `hitTest`.
+- **`rects`:** `{ "type": "rects", "width": 393, "height": 852, "scale": 2, "rects": { "<runtimeId>": { "x": 20, "y": 80, "width": 140, "height": 64, "sourceId": "<sourceId>" } } }` — 1:1 logical coordinates feeding Studio's Design Mode hover/selection & `hitTest` (optional `sourceId` maps repeated component instances `<sourceId>@0`, `<sourceId>@1` back to their canonical `.pc` AST node).
 - **`stats`:** `{ "type": "stats", "idle": true, "framesEncoded": 26, "avgCaptureMs": 2.1, "avgEncodeMs": 0.16 }`
 
 ### Client → Server

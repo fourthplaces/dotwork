@@ -23,11 +23,16 @@ public enum DotworkStreamHost {
     }
 }
 
-// MARK: - Bounds Collector
+// MARK: - Per-Instance Bounds Collector (supports repeated component instances cleanly!)
+private struct _DWRectItem: Equatable {
+    let sourceId: String
+    let rect: CGRect
+}
+
 private struct _DWBoundsKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    static var defaultValue: [_DWRectItem] = []
+    static func reduce(value: inout [_DWRectItem], nextValue: () -> [_DWRectItem]) {
+        value.append(contentsOf: nextValue())
     }
 }
 
@@ -37,7 +42,7 @@ extension View {
             GeometryReader { geo in
                 Color.clear.preference(
                     key: _DWBoundsKey.self,
-                    value: [id: geo.frame(in: .named("_dw_root"))]
+                    value: [_DWRectItem(sourceId: id, rect: geo.frame(in: .named("_dw_root")))]
                 )
             }
         )
@@ -84,7 +89,7 @@ private final class _DWRunnerModel: ObservableObject {
     @Published var darkMode: Bool = true
     @Published var logicalWidth: CGFloat = 393
     @Published var logicalHeight: CGFloat = 852
-    var rects: [String: CGRect] = [:]
+    var rects: [_DWRectItem] = []
     var onRectsChanged: (() -> Void)?
 }
 
@@ -566,13 +571,23 @@ private final class _DWStreamRunnerServer {
     }
 
     private func rectsPayload() -> [String: Any] {
-        var mapped: [String: [String: Double]] = [:]
-        for (k, r) in model.rects {
-            mapped[k] = [
-                "x": Double(r.origin.x),
-                "y": Double(r.origin.y),
-                "width": Double(r.size.width),
-                "height": Double(r.size.height),
+        var counts: [String: Int] = [:]
+        for item in model.rects {
+            counts[item.sourceId, default: 0] += 1
+        }
+        var seen: [String: Int] = [:]
+        var mapped: [String: [String: Any]] = [:]
+        for item in model.rects {
+            let total = counts[item.sourceId] ?? 1
+            let idx = seen[item.sourceId, default: 0]
+            seen[item.sourceId] = idx + 1
+            let key = total > 1 ? "\(item.sourceId)@\(idx)" : item.sourceId
+            mapped[key] = [
+                "x": Double(item.rect.origin.x),
+                "y": Double(item.rect.origin.y),
+                "width": Double(item.rect.size.width),
+                "height": Double(item.rect.size.height),
+                "sourceId": item.sourceId,
             ]
         }
         return [

@@ -289,7 +289,7 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     assert.equal(plugin.capabilities.label, 'Jetpack Compose');
     assert.equal(plugin.capabilities.categoryLabel, 'Android');
 
-    const host = plugin.createHost({ targetId: 'compose' });
+    const host = plugin.createHost({ registry: new RenderEngineRegistry() });
     const container = new MockEl('div');
     container.rect = { left: 0, top: 0, width: 900, height: 1000 };
     // Patch createElement so canvas supports getContext('2d'), focus(), and event payloads
@@ -318,13 +318,17 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
     await new Promise((r) => setTimeout(r, 10));
 
-    assert.ok(wsInstance, 'WebSocket stream should connect');
-    assert.match(wsInstance.url, /width=412&height=915/);
+    const getWs = (): FakeWebSocket => {
+      assert.ok(wsInstance, 'WebSocket stream should connect');
+      return wsInstance;
+    };
+    const ws = getWs();
+    assert.match(ws.url, /width=412&height=915/);
     assert.ok(container.findByAttr('data-device-id', 'pixel'), 'custom Android preset rendered');
     assert.ok(container.findByAttr('data-device-id', 'tablet'), 'custom Tablet preset rendered');
 
     // Simulate hello + live rects + lossless 0x02 PNG frame from runner
-    wsInstance.onmessage?.({
+    ws.onmessage?.({
       data: JSON.stringify({
         type: 'hello',
         target: 'compose',
@@ -334,12 +338,15 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
         height: 915,
       }),
     });
-    wsInstance.onmessage?.({
+    ws.onmessage?.({
       data: JSON.stringify({
         type: 'rects',
         width: 412,
         height: 915,
-        rects: { 'compose-cta': { x: 20, y: 100, width: 200, height: 50 } },
+        rects: {
+          'compose-cta@0': { x: 20, y: 100, width: 200, height: 50, sourceId: 'compose-cta' },
+          'compose-cta@1': { x: 20, y: 220, width: 200, height: 50, sourceId: 'compose-cta' },
+        },
       }),
     });
     const pngPacket = new ArrayBuffer(16);
@@ -347,20 +354,30 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     dv.setUint8(0, 0x02);
     dv.setUint16(4, 824, true);
     dv.setUint16(6, 1830, true);
-    wsInstance.onmessage?.({ data: pngPacket });
+    ws.onmessage?.({ data: pngPacket });
     await new Promise((r) => setTimeout(r, 10));
 
     assert.equal(drawnFrames.length, 1);
     assert.deepEqual(drawnFrames[0], { w: 824, h: 1830 });
 
-    // Live hitTest maps through projected rects
-    const hit = await host.interaction!.hitTest({
+    // Live per-instance hitTest distinguishes repeated instances while mapping to canonical sourceId
+    const hit0 = await host.interaction!.hitTest({
       requestId: 1,
       surfaceId: 'main',
       point: { x: 80, y: 130 },
       intent: 'select',
     });
-    assert.equal(hit.target?.ref.sourceId, 'compose-cta');
+    assert.equal(hit0.target?.ref.runtimeId, 'compose-cta@0');
+    assert.equal(hit0.target?.ref.sourceId, 'compose-cta');
+
+    const hit1 = await host.interaction!.hitTest({
+      requestId: 2,
+      surfaceId: 'main',
+      point: { x: 80, y: 250 },
+      intent: 'select',
+    });
+    assert.equal(hit1.target?.ref.runtimeId, 'compose-cta@1');
+    assert.equal(hit1.target?.ref.sourceId, 'compose-cta');
 
     // Toolbar preset switch sends WS resize (zero reconnect!)
     container.findByAttr('data-device-id', 'tablet')!.dispatch('click');
@@ -383,7 +400,7 @@ test('defineStreamSurfacePlugin supports custom target presets, binary WS stream
     // Client state preservation + zero-flicker hot-reload:
     // Save runner clientState, trigger applyPayload (first is init, second is hot-reload),
     // verify canvas stays visible (`display: block`) and `restoreState` is sent automatically!
-    wsInstance.onmessage?.({
+    ws.onmessage?.({
       data: JSON.stringify({ type: 'clientState', state: { tab: 'Workouts' } }),
     });
     host.send({ kind: 'applyPayload', payload: {} }); // initial payload sync
