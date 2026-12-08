@@ -41,8 +41,13 @@ impl OpenDocument {
     }
 
     pub fn apply_range_edit(&mut self, version: i64, range: Range, replacement: &str) {
-        let start = self.index.offset_at(&self.text, range.start);
-        let end = self.index.offset_at(&self.text, range.end);
+        let raw_start = self.index.offset_at(&self.text, range.start);
+        let raw_end = self.index.offset_at(&self.text, range.end);
+        let (start, end) = if raw_start <= raw_end {
+            (raw_start, raw_end)
+        } else {
+            (raw_end, raw_start)
+        };
         let mut next = String::with_capacity(self.text.len() + replacement.len());
         next.push_str(&self.text[..start]);
         next.push_str(replacement);
@@ -401,5 +406,30 @@ fn collect_pc_files_bounded(dir: &Path, out: &mut BTreeSet<String>, depth: usize
         } else if path.extension().and_then(|e| e.to_str()) == Some("pc") {
             out.insert(normalize_path(&path.to_string_lossy()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::Position;
+
+    #[test]
+    fn apply_range_edit_normalizes_inverted_ranges_without_panicking() {
+        let mut doc = OpenDocument::new(
+            "file:///test.pc".to_string(),
+            1,
+            "hello world".to_string(),
+        );
+        doc.apply_range_edit(
+            2,
+            Range {
+                start: Position { line: 0, character: 11 },
+                end: Position { line: 0, character: 6 },
+            },
+            "dotwork",
+        );
+        assert_eq!(doc.text, "hello dotwork");
+        assert_eq!(doc.version, 2);
     }
 }

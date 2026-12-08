@@ -41,18 +41,24 @@ thread_local! {
     static LAST_ERROR: RefCell<CString> = RefCell::new(CString::new("").unwrap_or_default());
 }
 
+static EMPTY_CSTR: &[u8] = b"\0";
+
 fn set_last_error(message: impl AsRef<str>) {
     let clean = message.as_ref().replace('\0', " ");
     let cstr = CString::new(clean).unwrap_or_else(|_| CString::new("invalid error string").unwrap());
-    LAST_ERROR.with(|slot| {
-        *slot.borrow_mut() = cstr;
+    let _ = LAST_ERROR.try_with(|slot| {
+        if let Ok(mut guard) = slot.try_borrow_mut() {
+            *guard = cstr;
+        }
     });
 }
 
 fn clear_last_error() {
-    LAST_ERROR.with(|slot| {
-        if !slot.borrow().as_bytes().is_empty() {
-            *slot.borrow_mut() = CString::new("").unwrap_or_default();
+    let _ = LAST_ERROR.try_with(|slot| {
+        if let Ok(mut guard) = slot.try_borrow_mut() {
+            if !guard.as_bytes().is_empty() {
+                *guard = CString::new("").unwrap_or_default();
+            }
         }
     });
 }
@@ -231,7 +237,13 @@ pub unsafe extern "C" fn dotwork_player_string_free(ptr: *mut c_char) {
 
 #[no_mangle]
 pub extern "C" fn dotwork_player_last_error() -> *const c_char {
-    LAST_ERROR.with(|slot| slot.borrow().as_ptr())
+    LAST_ERROR
+        .try_with(|slot| {
+            slot.try_borrow()
+                .map(|g| g.as_ptr())
+                .unwrap_or(EMPTY_CSTR.as_ptr() as *const c_char)
+        })
+        .unwrap_or(EMPTY_CSTR.as_ptr() as *const c_char)
 }
 
 #[no_mangle]
@@ -240,6 +252,9 @@ pub unsafe extern "C" fn dotwork_player_preflight_json(bytes: *const u8, len: us
         clear_last_error();
         if bytes.is_null() || len == 0 {
             return Err("Empty bundle bytes.".to_string());
+        }
+        if len > isize::MAX as usize {
+            return Err("Bundle length exceeds isize::MAX.".to_string());
         }
         let data = slice::from_raw_parts(bytes, len);
         if data.starts_with(b"PK\x03\x04") {
@@ -285,6 +300,9 @@ pub unsafe extern "C" fn dotwork_player_create_from_json(
         clear_last_error();
         if bytes.is_null() || len == 0 {
             return Err("Empty bundle bytes.".to_string());
+        }
+        if len > isize::MAX as usize {
+            return Err("Bundle length exceeds isize::MAX.".to_string());
         }
         let data = slice::from_raw_parts(bytes, len);
         let opts_str = read_optional_c_str(options_json_or_null, "options_json")?;
