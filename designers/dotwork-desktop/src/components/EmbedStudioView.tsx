@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { loadCustomEnginePlugin } from '@dotwork/code-runtime';
+import {
+  buildIsolatedSurfaceUrl,
+  defineWebSurfacePlugin,
+  generateBridgeToken,
+  loadCustomEnginePlugin,
+} from '@dotwork/code-runtime';
 import type { RenderEnginePlugin } from '@dotwork/stage-protocol';
 import { DotworkStudio, type StudioSessionSnapshot } from '@dotwork/studio';
 import {
@@ -260,6 +265,52 @@ export function EmbedStudioView(): React.ReactElement {
           // Custom engine discovery is optional
         }
         if (signal.aborted) return;
+        const snapMeta = snapshot as StudioSessionSnapshot & {
+          engine?: string | null;
+          renderModuleId?: string | null;
+          targetId?: string | null;
+          activePcPath?: string | null;
+        };
+        const isSkinOrBrushwork =
+          Boolean(snapMeta.renderModuleId) ||
+          snapMeta.engine === 'render-module' ||
+          snapMeta.targetId === 'dotwork/skin' ||
+          snapMeta.targetId === 'dotwork/brushwork';
+        if (params.surface === 'isolated' && snapMeta.activePcPath && !isSkinOrBrushwork) {
+          const isolatedTargetId =
+            snapMeta.targetId && snapMeta.targetId !== 'any'
+              ? snapMeta.targetId
+              : 'html';
+          const matchedCustom = customPlugins.find((p) => p.targetId === isolatedTargetId) ?? null;
+          const entryPath = snapMeta.activePcPath;
+          const isolatedPlugin = defineWebSurfacePlugin({
+            targetId: isolatedTargetId,
+            label: matchedCustom?.capabilities.label
+              ? `${matchedCustom.capabilities.label} (Isolated)`
+              : isolatedTargetId === 'html'
+                ? 'HTML Surface (Isolated)'
+                : `${isolatedTargetId} (Isolated)`,
+            resolveSurface: () => {
+              const bridgeToken = generateBridgeToken();
+              return {
+                sessionId,
+                bridgeToken,
+                surfaceUrl: buildIsolatedSurfaceUrl({
+                  apiBase: params.server,
+                  sessionId,
+                  entryPath,
+                  surfaceId: `${sessionId}-${isolatedTargetId}`,
+                  mode: 'design',
+                  parentOrigin: window.location.origin,
+                  bridgeToken,
+                }),
+              };
+            },
+          });
+          const existingIdx = customPlugins.findIndex((p) => p.targetId === isolatedTargetId);
+          if (existingIdx >= 0) customPlugins[existingIdx] = isolatedPlugin;
+          else customPlugins.push(isolatedPlugin);
+        }
         setResolved({
           sessionId,
           endpoint,
@@ -277,7 +328,7 @@ export function EmbedStudioView(): React.ReactElement {
         }
       }
     },
-    [params.openPath, params.sessionId, params.server],
+    [params.openPath, params.sessionId, params.server, params.surface],
   );
 
   useEffect(() => {

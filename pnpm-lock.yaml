@@ -15,7 +15,7 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
       typescript:
-        specifier: ^5.6.0
+        specifier: ^5.8.0
         version: 5.9.3
 
   designers/dotwork-desktop:
@@ -75,6 +75,9 @@ importers:
 
   designers/dotwork-web/app:
     dependencies:
+      '@dotwork/code-runtime':
+        specifier: workspace:*
+        version: link:../../../libs/code-runtime
       '@dotwork/particle-host':
         specifier: workspace:*
         version: link:../../../libs/particle-host

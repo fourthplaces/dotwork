@@ -5,6 +5,7 @@ export interface EmbedParams {
   chrome: 'auto' | 'fixed';
   showChat: boolean;
   rightTab: 'design' | 'properties' | 'chat';
+  surface: 'default' | 'isolated';
   server: string;
 }
 
@@ -42,6 +43,10 @@ export function parseEmbedParams(
         ? 'properties'
         : 'design';
 
+  const surfaceRaw = qs.get('surface')?.trim().toLowerCase();
+  const surface: 'default' | 'isolated' =
+    surfaceRaw === 'isolated' || qs.get('sandbox')?.trim() === '1' ? 'isolated' : 'default';
+
   const explicitServer = qs.get('server')?.trim().replace(/\/+$/, '');
   const pathname = loc?.pathname ?? '';
   const studioIdx = pathname.indexOf('/studio');
@@ -59,6 +64,7 @@ export function parseEmbedParams(
     chrome,
     showChat,
     rightTab,
+    surface,
     server,
   };
 }

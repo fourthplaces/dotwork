@@ -12,6 +12,7 @@ describe('parseEmbedParams', () => {
       chrome: 'auto',
       showChat: false,
       rightTab: 'design',
+      surface: 'default',
       server: 'http://127.0.0.1:8651',
     });
   });
@@ -36,12 +37,15 @@ describe('parseEmbedParams', () => {
       chrome: 'fixed',
       showChat: true,
       rightTab: 'chat',
+      surface: 'default',
       server: 'http://127.0.0.1:8777',
     });
 
-    const canvasOnly = parseEmbedParams('?session=sess-3&layout=canvas&chat=0&rightTab=chat');
+    const canvasOnly = parseEmbedParams('?session=sess-3&layout=canvas&chat=0&rightTab=chat&surface=isolated');
     assert.equal(canvasOnly.layout, 'canvas');
     assert.equal(canvasOnly.showChat, false);
     assert.equal(canvasOnly.rightTab, 'design');
+    assert.equal(canvasOnly.surface, 'isolated');
+    assert.equal(parseEmbedParams('?sandbox=1').surface, 'isolated');
   });
 });

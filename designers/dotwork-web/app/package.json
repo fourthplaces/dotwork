@@ -10,6 +10,7 @@
     "walls": "node ../../../scripts/check-walls.mjs"
   },
   "dependencies": {
+    "@dotwork/code-runtime": "workspace:*",
     "@dotwork/studio": "workspace:*",
     "@dotwork/ui": "workspace:*",
     "@fourthplaces/machine": "https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz",

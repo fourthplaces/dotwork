@@ -5,6 +5,11 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@dotwork/ui/styles.css';
+import {
+  buildIsolatedSurfaceUrl,
+  defineWebSurfacePlugin,
+  generateBridgeToken,
+} from '@dotwork/code-runtime';
 import type { RenderEnginePlugin } from '@dotwork/stage-protocol';
 import {
   createBrushworkProject,
@@ -29,6 +34,9 @@ async function resolveInitialSession(): Promise<ActiveSession> {
   const requestedSession = params.get('session');
   const openPath = params.get('open');
   const requestedModule = params.get('module');
+  const isolatedSurface =
+    params.get('surface')?.trim().toLowerCase() === 'isolated' ||
+    params.get('sandbox')?.trim() === '1';
 
   if (requestedModule) {
     return {
@@ -122,6 +130,63 @@ async function resolveInitialSession(): Promise<ActiveSession> {
     const matchedCustom = targetId
       ? enginePlugins.find((p) => p.targetId === targetId) ?? null
       : null;
+
+    const isSkinOrBrushwork =
+      Boolean(renderModuleId) ||
+      engine === 'render-module' ||
+      targetId === 'dotwork/skin' ||
+      targetId === 'dotwork/brushwork';
+
+    if (isolatedSurface && activePcPath && !isSkinOrBrushwork) {
+      const isolatedTargetId =
+        matchedCustom?.targetId ??
+        (engine === 'html' || targetId === 'html' || targetId === 'any' || !targetId
+          ? 'html'
+          : targetId);
+      const apiBase = serverBase || window.location.origin;
+      const isolatedPlugin = defineWebSurfacePlugin({
+        targetId: isolatedTargetId,
+        label: matchedCustom?.capabilities.label
+          ? `${matchedCustom.capabilities.label} (Isolated)`
+          : isolatedTargetId === 'html'
+            ? 'HTML Surface (Isolated)'
+            : `${isolatedTargetId} (Isolated)`,
+        resolveSurface: () => {
+          const bridgeToken = generateBridgeToken();
+          return {
+            sessionId,
+            bridgeToken,
+            surfaceUrl: buildIsolatedSurfaceUrl({
+              apiBase,
+              sessionId,
+              entryPath: activePcPath,
+              surfaceId: `${sessionId}-${isolatedTargetId}`,
+              mode: 'design',
+              parentOrigin: window.location.origin,
+              bridgeToken,
+            }),
+          };
+        },
+        onError: (diag) => {
+          console.warn(
+            `[dotwork:surface] ${diag.file ?? isolatedTargetId}${diag.line ? `:${diag.line}` : ''}: ${diag.message}`,
+          );
+        },
+      });
+      const existingIdx = enginePlugins.findIndex((p) => p.targetId === isolatedTargetId);
+      if (existingIdx >= 0) enginePlugins[existingIdx] = isolatedPlugin;
+      else enginePlugins.push(isolatedPlugin);
+
+      const project = createTargetProject({
+        id: sessionId,
+        title,
+        targetId: isolatedTargetId,
+        surfaceKind: 'dom',
+        pcPath: activePcPath,
+        badge: isolatedPlugin.capabilities.label,
+      });
+      return { project, sessionId, endpoint, enginePlugins };
+    }
 
     const project = matchedCustom
       ? createTargetProject({
