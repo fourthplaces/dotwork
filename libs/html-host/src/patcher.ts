@@ -200,9 +200,18 @@ export function rewriteArtboardMediaRule(cssText: string): string {
 export function formatCssRuleText(rule: HtmlCssRule, artboardScoped = true): string {
   const decls = rule.declarations.map(([k, v]) => `${k}: ${v};`).join(' ');
   let inner = `${rule.selector} { ${decls} }`;
-  if (rule.supports) inner = `${rule.supports} { ${inner} }`;
-  if (rule.container) inner = `${rule.container} { ${inner} }`;
-  if (rule.media) inner = `${rule.media} { ${inner} }`;
+  if (rule.supports) {
+    const s = rule.supports.trim();
+    inner = s.startsWith('@supports') ? `${s} { ${inner} }` : `@supports ${s} { ${inner} }`;
+  }
+  if (rule.container) {
+    const c = rule.container.trim();
+    inner = c.startsWith('@container') ? `${c} { ${inner} }` : `@container ${c} { ${inner} }`;
+  }
+  if (rule.media) {
+    const m = rule.media.trim();
+    inner = m.startsWith('@media') ? `${m} { ${inner} }` : `@media ${m} { ${inner} }`;
+  }
   return artboardScoped ? rewriteArtboardMediaRule(inner) : inner;
 }
 
@@ -1281,12 +1290,17 @@ export class HtmlPatchSurface {
   }
 
   private insertCssRule(index: number, cssText: string): void {
-    const safeIdx = Math.max(0, Math.min(index, this.currentRulesText.length));
+    const expectedPrevLen = this.currentRulesText.length;
+    const safeIdx = Math.max(0, Math.min(index, expectedPrevLen));
     this.currentRulesText.splice(safeIdx, 0, cssText);
     const sheet = this.adoptedRulesSheet ?? this.rulesStyleEl.sheet;
-    if (sheet && typeof sheet.insertRule === 'function') {
+    if (
+      sheet &&
+      typeof sheet.insertRule === 'function' &&
+      sheet.cssRules.length === expectedPrevLen
+    ) {
       try {
-        sheet.insertRule(cssText, Math.min(safeIdx, sheet.cssRules.length));
+        sheet.insertRule(cssText, safeIdx);
         return;
       } catch {
         // Fallback to full sheet sync if browser rejects an experimental at-rule
@@ -1296,10 +1310,15 @@ export class HtmlPatchSurface {
   }
 
   private deleteCssRule(index: number): void {
-    if (index < 0 || index >= this.currentRulesText.length) return;
+    const expectedPrevLen = this.currentRulesText.length;
+    if (index < 0 || index >= expectedPrevLen) return;
     this.currentRulesText.splice(index, 1);
     const sheet = this.adoptedRulesSheet ?? this.rulesStyleEl.sheet;
-    if (sheet && typeof sheet.deleteRule === 'function' && index < sheet.cssRules.length) {
+    if (
+      sheet &&
+      typeof sheet.deleteRule === 'function' &&
+      sheet.cssRules.length === expectedPrevLen
+    ) {
       try {
         sheet.deleteRule(index);
         return;
@@ -1311,7 +1330,8 @@ export class HtmlPatchSurface {
   }
 
   private replaceCssRule(index: number, cssText: string): void {
-    if (index < 0 || index >= this.currentRulesText.length) {
+    const expectedPrevLen = this.currentRulesText.length;
+    if (index < 0 || index >= expectedPrevLen) {
       this.insertCssRule(index, cssText);
       return;
     }
@@ -1321,7 +1341,7 @@ export class HtmlPatchSurface {
       sheet &&
       typeof sheet.deleteRule === 'function' &&
       typeof sheet.insertRule === 'function' &&
-      index < sheet.cssRules.length
+      sheet.cssRules.length === expectedPrevLen
     ) {
       try {
         sheet.deleteRule(index);

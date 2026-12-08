@@ -4,6 +4,7 @@ import { RenderEngineRegistry, type StageHost } from '@dotwork/stage-protocol';
 import {
   HtmlPatchSurface,
   createHtmlStageHost,
+  formatCssRuleText,
   htmlEnginePlugin,
   rewriteArtboardMediaRule,
   type HtmlCssOutput,
@@ -762,4 +763,99 @@ test('HtmlStageHost setHighlight (dim/isolate) and targetId-scoped setVariants i
   assert.equal(rootHost.getAttribute('data-pc-workshop-mode'), null);
   assert.equal(frame0.getAttribute('data-pc-workshop-target'), null);
   host.dispose();
+});
+
+test('formatCssRuleText wraps bare media/container/supports conditions identically to Rust diff.rs', () => {
+  const bareMedia = formatCssRuleText({
+    selector: '._pc_Card_root',
+    media: '(max-width: 640px)',
+    declarations: [['grid-template-columns', '1fr']],
+  });
+  assert.equal(
+    bareMedia,
+    '@container (max-width: 640px) { ._pc_Card_root { grid-template-columns: 1fr; } }',
+  );
+
+  const rawMedia = formatCssRuleText(
+    {
+      selector: '._pc_Card_root',
+      media: '(max-width: 640px)',
+      declarations: [['grid-template-columns', '1fr']],
+    },
+    false,
+  );
+  assert.equal(
+    rawMedia,
+    '@media (max-width: 640px) { ._pc_Card_root { grid-template-columns: 1fr; } }',
+  );
+
+  const nestedAtRules = formatCssRuleText({
+    selector: '._pc_Card_root',
+    supports: '(display: grid)',
+    container: '(min-width: 480px)',
+    media: '@media (prefers-color-scheme: dark)',
+    declarations: [['display', 'grid']],
+  });
+  assert.equal(
+    nestedAtRules,
+    '@media (prefers-color-scheme: dark) { @container (min-width: 480px) { @supports (display: grid) { ._pc_Card_root { display: grid; } } } }',
+  );
+});
+
+test('HtmlPatchSurface CSSOM delete/replace falls back to full sync when browser cssRules length drifts', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+  const surface = new HtmlPatchSurface(container, {
+    registry,
+    doc: doc as unknown as Document,
+    useShadowDom: false,
+  });
+
+  const initial: HtmlCssOutput = {
+    css: '',
+    rules: [
+      { selector: '._pc_base', declarations: [['color', 'lavender']] },
+      { selector: '._pc_override', declarations: [['color', 'hotpink']] },
+    ],
+    keyframes: ['@keyframes pc_spin { from { opacity: 0; } to { opacity: 1; } }'],
+    components: [],
+    frames: [
+      [
+        null,
+        {
+          kind: 'element',
+          tag: 'div',
+          className: '_pc_base',
+          attrs: {},
+          children: [],
+        },
+      ],
+    ],
+  };
+  surface.renderInitial(initial);
+
+  // Simulate a browser CSSOM sheet where 1 rule was dropped on parse (cssRules.length = 2 vs 3)
+  const rulesStyleEl = (container as unknown as MockElement).childNodes.find(
+    (n): n is MockElement =>
+      n instanceof MockElement && n.getAttribute('data-pc-sheet') === 'rules',
+  )!;
+  let deleteRuleCalled = false;
+  (rulesStyleEl as unknown as { sheet: unknown }).sheet = {
+    cssRules: ['._pc_base { color: lavender; }', '@keyframes pc_spin { from { opacity: 0; } to { opacity: 1; } }'],
+    deleteRule: () => {
+      deleteRuleCalled = true;
+    },
+    insertRule: () => {},
+  };
+
+  // Delete rule index 1 (._pc_override). Because sheet.cssRules.length (2) !== expectedPrevLen (3),
+  // patcher MUST NOT call sheet.deleteRule(1) (which would wrongly delete @keyframes); instead it
+  // resyncs the full stylesheet text without ._pc_override and preserves @keyframes!
+  surface.applyPatches([{ op: 'deleteCssRule', index: 1 }]);
+  assert.equal(deleteRuleCalled, false);
+  assert.equal(rulesStyleEl.textContent.includes('_pc_override'), false);
+  assert.equal(rulesStyleEl.textContent.includes('_pc_base'), true);
+  assert.equal(rulesStyleEl.textContent.includes('@keyframes pc_spin'), true);
+  surface.dispose();
 });
