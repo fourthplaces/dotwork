@@ -55,5 +55,36 @@
       "example": "\"signal:wet\"",
       "description": "Activates when a live SignalBus driver crosses threshold."
     }
-  ]
+  ],
+  "pipeline": {
+    "supportsDoodleInput": true,
+    "supportsMotionArrows": true,
+    "supportsLayerSlicing": false,
+    "supportsPrivateDrafts": true,
+    "promptGuide": "Convert rough canvas strokes and loops into <Wash> blooms at matching normalized (x, y, radius) positions, and convert hand-drawn directional arrows into <Wind dx dy strength> drift forces.",
+    "styles": [
+      {
+        "id": "watercolor-lagoon",
+        "label": "Midnight Lagoon",
+        "description": "Deep cyan & coral pigment blooms on warm cold-press paper",
+        "recommended": true
+      },
+      {
+        "id": "watercolor-dawn",
+        "label": "Golden Dawn",
+        "description": "Amber, peach, and soft rose washes drifting on ivory paper"
+      },
+      {
+        "id": "watercolor-storm",
+        "label": "Stormy Ink",
+        "description": "High-wetness indigo & slate washes with strong diagonal wind"
+      }
+    ],
+    "stages": [
+      { "id": "read-doodle", "label": "Inspecting Canvas Doodle" },
+      { "id": "map-pigments", "label": "Mapping Washes & GPU Wind Vector", "hostCapability": "ai_json" },
+      { "id": "verify-draft", "label": "Verifying Custom Engine Schema Off-Screen", "hostCapability": "draft_staging", "private": true },
+      { "id": "publish", "label": "Publishing Live Portable-GPU Scene" }
+    ]
+  }
 }

@@ -131,7 +131,33 @@ pub(crate) fn run_new_cli(arguments: &[String]) -> u8 {
                 ],
                 "strictArgs": false
             }
-        ]
+        ],
+        "pipeline": {
+            "supportsDoodleInput": true,
+            "supportsMotionArrows": true,
+            "supportsLayerSlicing": false,
+            "supportsPrivateDrafts": true,
+            "promptGuide": format!("Map rough canvas doodles and hand-drawn directional arrows onto valid `{target_id}` elements and args from this schema.json, then verify off-screen via `staging.verifyDraft` before publishing."),
+            "styles": [
+                {
+                    "id": format!("{slug}-default"),
+                    "label": format!("{label} Studio"),
+                    "description": "Balanced signature palette and motion feel",
+                    "recommended": true
+                },
+                {
+                    "id": format!("{slug}-vivid"),
+                    "label": format!("{label} Vivid"),
+                    "description": "High-contrast saturated look with energetic motion"
+                }
+            ],
+            "stages": [
+                { "id": "read-doodle", "label": "Inspecting Canvas Doodle" },
+                { "id": "synthesize", "label": "Synthesizing Scene", "hostCapability": "ai_json" },
+                { "id": "verify", "label": "Verifying Custom Engine Schema Off-Screen", "hostCapability": "draft_staging", "private": true },
+                { "id": "publish", "label": "Publishing Live Scene" }
+            ]
+        }
     }))
     .unwrap_or_else(|_| "{}".to_string());
 

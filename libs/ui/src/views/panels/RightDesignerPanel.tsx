@@ -129,8 +129,6 @@ export type RightDesignerPanelProps = {
   projectSources?: ProjectSourceChip[];
   liveOptions?: LiveChatOptionsProps | null;
   liveAgentSteps?: ChatAgentStepItem[];
-  activeGesturePathCount?: number;
-  onClearGesturePath?: () => void;
   workingPhase: 'drafting' | 'watching' | 'refining' | null;
   agentBusy?: boolean;
   queuedMessages?: QueuedMessageItem[];
@@ -1206,23 +1204,6 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
               >
                 <IconClose />
               </button>
-            </div>
-          ) : null}
-
-          {props.activeGesturePathCount && props.activeGesturePathCount >= 2 ? (
-            <div className="dw-gesture-path-chip" data-testid="chat-gesture-path-chip">
-              <span className="dw-gesture-path-dot" aria-hidden="true" />
-              <span>Motion path ready · {props.activeGesturePathCount} pts</span>
-              {props.onClearGesturePath ? (
-                <button
-                  type="button"
-                  className="dw-attach-chip-x"
-                  title="Clear sketched motion path"
-                  onClick={props.onClearGesturePath}
-                >
-                  <IconClose />
-                </button>
-              ) : null}
             </div>
           ) : null}
 

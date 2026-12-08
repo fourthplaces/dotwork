@@ -3385,3 +3385,253 @@ async fn l19_pressure_test_multi_agent_private_drafts_stale_conflicts_verify_and
     agent_a.close();
     agent_b.close();
 }
+
+/// Litmus L20: Visual-Input Loop Breaker, Shared Off-Screen `.pc` Dry-Run, & Built-In Designer Parity.
+/// Proves:
+/// 1. Pure delegated ping-pong still trips the 2-reply loop breaker (`L9`).
+/// 2. Direct human visual input on canvas (`doodle.upsertStroke`) resets the loop breaker without text chat.
+/// 3. Direct human `MessageBlock::Prompt` click (`thread.answerPrompt`, even with `appendReply: false`) resets it.
+/// 4. Built-in Vision Designer shares `dry_run_verify_pc_text`, `post_room_message_with_blocks`, and
+///    `brief_session` (`doodleStrokes` + discovered `pipelines`) with `/channel` agents.
+#[tokio::test]
+async fn l20_visual_input_loop_breaker_and_unified_designer_offscreen_verify() {
+    use dotwork_server::channel::{ChannelPolicy, Principal, PrincipalBadge};
+    use dotwork_server::channel_client::{ChannelClient, ChannelClientConfig};
+    use dotwork_server::workspace_store::{DocOp, RetentionPolicy, WorkspaceTransaction};
+    use dotwork_server::{
+        Actor, DoodleStrokeKind, MessageBlock, ParticipantKind, PromptKind, PromptOption,
+    };
+
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    // Register a strict custom engine with a declarative pipeline in this workspace.
+    let mut seed_tx = WorkspaceTransaction::new("designer", "user", "Add custom/prism engine");
+    seed_tx.ops.push(DocOp::PutText {
+        path: "engines/prism/schema.json".into(),
+        content: r#"{
+          "id": "custom/prism",
+          "label": "Prism Light",
+          "description": "Custom prism shader engine.",
+          "runtime": "portable-gpu",
+          "allowUnknownElements": false,
+          "elements": [
+            {
+              "tag": "Beam",
+              "description": "Prism light beam",
+              "allowedArgs": ["hue", "intensity"],
+              "args": [],
+              "strictArgs": false
+            }
+          ],
+          "pipeline": {
+            "supportsDoodleInput": true,
+            "supportsMotionArrows": true,
+            "supportsPrivateDrafts": true,
+            "promptGuide": "Map canvas arrows to <Beam> rays.",
+            "styles": [{ "id": "prism-solar", "label": "Solar Flare", "recommended": true }],
+            "stages": [{ "id": "verify", "label": "Verifying Prism Schema", "private": true }]
+          }
+        }"#
+        .into(),
+        media_type: Some("application/json".into()),
+        retention: Some(RetentionPolicy::Versioned),
+    });
+    store.apply_workspace_transaction(&ws_id, seed_tx).unwrap();
+
+    let host = spawn_test_server(store.clone()).await;
+    let base_http = format!("http://{host}");
+    let g_owner = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:owner"), None)
+        .unwrap();
+    let g_agent = store
+        .issue_channel_grant(
+            &ws_id,
+            Principal {
+                id: "agent:prism".into(),
+                badge: PrincipalBadge::Delegated,
+                policy: ChannelPolicy::Editor,
+                on_behalf_of: Some("p:owner".into()),
+            },
+            None,
+        )
+        .unwrap();
+
+    let mut c_o = ChannelClientConfig::new(&base_http, &ws_id, "Owner");
+    c_o.grant_token = Some(g_owner.token);
+    let owner = ChannelClient::connect(c_o).await.unwrap();
+
+    let mut c_a = ChannelClientConfig::new(&base_http, &ws_id, "PrismBot");
+    c_a.grant_token = Some(g_agent.token);
+    let agent = ChannelClient::connect(c_a).await.unwrap();
+
+    // 1. Two consecutive delegated replies succeed; 3rd is blocked by loop breaker.
+    agent.post_entry("main", "First automated check", vec![], vec![]).await.unwrap();
+    agent.post_entry("main", "Second automated check", vec![], vec![]).await.unwrap();
+    let third = agent.post_entry("main", "Third spam reply", vec![], vec![]).await;
+    assert!(
+        third.is_err() && third.unwrap_err().contains("Loop breaker"),
+        "3rd consecutive delegated reply without human input must trip loop breaker"
+    );
+
+    // 2. Human draws a doodle stroke on canvas -> counts as human input -> resets loop breaker!
+    // Sleep 2ms so the doodle timestamp strictly exceeds prior agent messages.
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    owner
+        .doodle_upsert(
+            None,
+            DoodleStrokeKind::Stroke,
+            vec![[100.0, 200.0], [260.0, 140.0]],
+            Some("#f472b6"),
+            Some(3.0),
+            None,
+            Some("header.pc"),
+        )
+        .await
+        .unwrap();
+
+    let after_doodle_1 = agent
+        .post_entry("main", "Spotted your doodle!", vec![], vec![])
+        .await;
+    assert!(
+        after_doodle_1.is_ok(),
+        "human canvas doodle must reset loop breaker: {after_doodle_1:?}"
+    );
+    let prompt_entry = agent
+        .post_entry(
+            "main",
+            "Pick a prism mood:",
+            vec![],
+            vec![MessageBlock::Prompt {
+                prompt_id: "p-prism-1".into(),
+                kind: PromptKind::SingleSelect,
+                question: "Which prism mood?".into(),
+                subtitle: None,
+                multi_select: false,
+                options: vec![PromptOption {
+                    id: "prism-solar".into(),
+                    label: "Solar Flare".into(),
+                    detail: None,
+                    swatch: Some("#fcd34d".into()),
+                    palette: vec![],
+                    blob: None,
+                }],
+                slider: None,
+                allow_custom: false,
+                default_ids: vec![],
+                answer: None,
+                superseded: false,
+            }],
+        )
+        .await
+        .unwrap();
+    let prompt_entry_id = prompt_entry.id.clone();
+
+    // 3. Two replies reached again -> 3rd blocked until human clicks the Prompt card!
+    let blocked_again = agent.post_entry("main", "Too eager", vec![], vec![]).await;
+    assert!(blocked_again.is_err());
+
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    // Call server directly with `append_reply = false` to verify visual-only click resets loop breaker
+    // even when no text reply entry is appended!
+    store
+        .answer_channel_prompt(
+            &ws_id,
+            &owner.welcome().session_id,
+            &prompt_entry_id,
+            "p-prism-1",
+            vec!["prism-solar".into()],
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+    let after_prompt_click = agent
+        .post_entry("main", "Published Solar Flare!", vec![], vec![])
+        .await;
+    assert!(
+        after_prompt_click.is_ok(),
+        "human prompt answer (even without appended text) must reset loop breaker: {after_prompt_click:?}"
+    );
+
+    // 4. Built-in Vision Designer shared off-screen dry-run validator catches invalid custom tags
+    //    without mutating the live workspace, and passes valid custom/prism scenes.
+    let bad = store
+        .dry_run_verify_pc_text(
+            &ws_id,
+            "prism.pc",
+            "target custom/prism\npublic component Scene {\n  render BogusNode {}\n}\n",
+        )
+        .unwrap();
+    assert_eq!(bad["ok"], false, "invalid custom/prism tag must fail off-screen verify");
+    assert!(
+        store.read_workspace_doc(&ws_id, "pc/prism.pc").unwrap().is_none(),
+        "dry_run_verify_pc_text must never mutate live workspace"
+    );
+
+    let good = store
+        .dry_run_verify_pc_text(
+            &ws_id,
+            "prism.pc",
+            "target custom/prism\npublic component Scene {\n  render Beam(hue: \"#fcd34d\", intensity: 0.9)\n}\n",
+        )
+        .unwrap();
+    assert_eq!(good["ok"], true, "valid custom/prism scene must pass off-screen verify: {good}");
+
+    // 5. Built-in Vision Designer `post_room_message_with_blocks` & `brief_session` surface
+    //    structured Prompt blocks, active `doodleStrokes`, and discovered `pipelines`.
+    let built_in_prompt = store
+        .post_room_message_with_blocks(
+            &ws_id,
+            "main",
+            Actor::new("agent:designer", ParticipantKind::Agent, "Dotwork Designer"),
+            "Choose next look:".into(),
+            None,
+            None,
+            vec![],
+            vec![],
+            vec![MessageBlock::Prompt {
+                prompt_id: "p-builtin-1".into(),
+                kind: PromptKind::SingleSelect,
+                question: "Built-in Designer Prompt?".into(),
+                subtitle: None,
+                multi_select: false,
+                options: vec![PromptOption {
+                    id: "opt-a".into(),
+                    label: "Option A".into(),
+                    detail: None,
+                    swatch: None,
+                    palette: vec![],
+                    blob: None,
+                }],
+                slider: None,
+                allow_custom: false,
+                default_ids: vec![],
+                answer: None,
+                superseded: false,
+            }],
+        )
+        .unwrap();
+    assert_eq!(built_in_prompt.blocks.len(), 1);
+    let answered_builtin = owner
+        .answer_prompt(&built_in_prompt.id, "p-builtin-1", vec!["opt-a".into()], None, None)
+        .await;
+    assert!(
+        answered_builtin.is_ok(),
+        "owner must be able to answer Prompt blocks posted by built-in Vision Designer"
+    );
+
+    let (brief, _) = store.brief_session(&ws_id, None, Some(4_000)).unwrap();
+    assert_eq!(
+        brief["doodleStrokes"].as_array().map(|a| a.len()),
+        Some(1),
+        "brief_session must include active doodleStrokes"
+    );
+    assert!(
+        brief["pipelines"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|p| p["targetId"] == "custom/prism")),
+        "brief_session must include discovered custom/prism EnginePipelineSpec"
+    );
+
+    owner.close();
+    agent.close();
+}
