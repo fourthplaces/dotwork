@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use paperclip::semantic::normalize_path;
 use paperclip::{
-    is_external_or_data_url, AssetPolicy, DotworkProjectConfig, FsAssetResolver, FsFileLoader,
+    is_external_or_data_url, AssetPolicy, DotworkProjectConfig, FsAssetResolver, PackageFileLoader,
     ParsedDocCache, PcGraph, TargetEmitConfig,
 };
 use paperclip_html::{
@@ -297,10 +297,11 @@ fn main() {
         .map(|te| canonical_key(&project_cfg.resolve_path(te).to_string_lossy()));
     let global_styles = resolve_global_styles(&project_cfg);
 
-    let loader = FsFileLoader;
+    let loader = PackageFileLoader::from_config(&project_cfg);
     let mut cache = ParsedDocCache::default();
     let mut drifted = Vec::new();
     let mut reports: Vec<CompiledEntryReport> = Vec::new();
+    let mut warned_exports = std::collections::BTreeSet::new();
 
     for target_cfg in &active_targets {
         let want_tsx = target_wants(target_cfg, "react.tsx");
@@ -319,6 +320,7 @@ fn main() {
             global_styles: &global_styles,
             token_prefix: project_cfg.paperclip.token_prefix.as_deref(),
             emit_imported_tokens: want_html && !want_tsx,
+            emit_imported_component_css: want_html && !want_tsx,
         };
 
         let mut main_css_chunks: Vec<String> = Vec::new();
@@ -345,6 +347,14 @@ fn main() {
                 eprintln!("pc-react: failed to lower {path_str}: {e}");
                 std::process::exit(1);
             });
+
+            for imp in &lowered.imports {
+                if let Some(ref warn) = imp.exports_warning {
+                    if warned_exports.insert(warn.clone()) {
+                        eprintln!("pc-react: warning: {warn}");
+                    }
+                }
+            }
 
             // Write any non-inlined emitted assets (fonts, images) to disk cleanly.
             for (asset_rel, bytes) in &lowered.emitted_assets {

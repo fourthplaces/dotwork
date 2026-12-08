@@ -161,6 +161,10 @@ export interface PcComponentInterface {
   importAlias?: string | null;
   suggestedImportPath?: string | null;
   suggestedImportAlias?: string | null;
+  /** Owning Paperclip package name (e.g. `"@mothership/kit"`) when external/workspace-linked. */
+  package?: string | null;
+  /** True when the owning package is read-only (`node_modules`). */
+  readOnly?: boolean;
   label?: string;
   docText?: string;
   rootTag?: string;

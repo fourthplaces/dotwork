@@ -22,7 +22,7 @@ use oxc::codegen::{Codegen, CodegenOptions};
 use oxc::parser::Parser;
 use oxc::semantic::SemanticBuilder;
 use oxc::span::{GetSpan, SourceType};
-use oxc::transformer::{TransformOptions, Transformer};
+use oxc::transformer::{JsxOptions, JsxRuntime, TransformOptions, Transformer};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +245,58 @@ fn transpile_single_file(
         .build(&program);
     let map_json = codegen_ret.map.map(|m| m.to_json_string());
     Ok((codegen_ret.code, map_json))
+}
+
+/// Transpile a single TypeScript/TSX module to publishable ESM JavaScript (`React.createElement`
+/// classic JSX runtime, TypeScript types stripped, ES module `import`/`export` preserved).
+///
+/// Used by `dotwork build --package` so published npm Paperclip packages ship precompiled
+/// `.pc.js` + `.pc.d.ts` + `.pc.css` modules that work in every bundler and Node/Vite/Next host
+/// without requiring downstream TSX transpilation of `node_modules`.
+pub fn transpile_tsx_to_esm(rel_path: &str, tsx_src: &str) -> Result<String, String> {
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path(rel_path).unwrap_or_else(|_| SourceType::tsx());
+    let ret = Parser::new(&allocator, tsx_src, source_type).parse();
+    if !ret.errors.is_empty() {
+        let msg = oxc_errors_to_diagnostics(rel_path, tsx_src, &ret.errors)
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(format!("TSX parse failed for {rel_path}: {msg}"));
+    }
+
+    let mut program = ret.program;
+    let semantic_ret = SemanticBuilder::new().build(&program);
+    if !semantic_ret.errors.is_empty() {
+        let msg = oxc_errors_to_diagnostics(rel_path, tsx_src, &semantic_ret.errors)
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(format!("TSX semantic analysis failed for {rel_path}: {msg}"));
+    }
+    let scoping = semantic_ret.semantic.into_scoping();
+    let transform_opts = TransformOptions {
+        jsx: JsxOptions {
+            runtime: JsxRuntime::Classic,
+            ..JsxOptions::default()
+        },
+        ..TransformOptions::default()
+    };
+    let trans_ret = Transformer::new(&allocator, Path::new(rel_path), &transform_opts)
+        .build_with_scoping(scoping, &mut program);
+    if !trans_ret.errors.is_empty() {
+        let msg = oxc_errors_to_diagnostics(rel_path, tsx_src, &trans_ret.errors)
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(format!("TSX transform failed for {rel_path}: {msg}"));
+    }
+
+    let codegen_ret = Codegen::new().build(&program);
+    Ok(codegen_ret.code)
 }
 
 fn link_module_js(
@@ -756,5 +808,31 @@ export default plugin;
         assert!(!bad.diagnostics.is_empty());
         assert_eq!(bad.diagnostics[0].file.as_deref(), Some("broken.ts"));
         assert!(bad.diagnostics[0].line.is_some());
+    }
+
+    #[test]
+    fn transpiles_tsx_to_publishable_esm_js() {
+        let tsx = r#"import React from "react";
+import "./buttons.pc.css";
+import type * as tokens from "./tokens.pc.js";
+
+export type BaseButtonProps = {
+  label?: string;
+  size?: tokens.Size;
+};
+
+export const Button = React.forwardRef<HTMLButtonElement, BaseButtonProps>(
+  ({ label = "Click" }, ref) => (
+    <button ref={ref} className="ms-btn">{label}</button>
+  )
+);
+"#;
+        let js = transpile_tsx_to_esm("buttons.pc.tsx", tsx).expect("transpile tsx");
+        assert!(js.contains("import React from \"react\""), "js:\n{js}");
+        assert!(js.contains("import \"./buttons.pc.css\""), "js:\n{js}");
+        assert!(js.contains("React.createElement"), "expected classic JSX transform:\n{js}");
+        assert!(!js.contains("export type BaseButtonProps"), "types must be stripped:\n{js}");
+        assert!(!js.contains("import type"), "type-only imports must be stripped:\n{js}");
+        assert!(!js.contains("<button"), "JSX tags must be transformed:\n{js}");
     }
 }

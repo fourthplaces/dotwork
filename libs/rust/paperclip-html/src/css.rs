@@ -41,6 +41,8 @@ pub struct FrameBounds {
 pub struct CssRule {
     pub selector: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
@@ -90,6 +92,15 @@ pub struct PcModuleImport {
     pub has_tokens: bool,
     #[serde(default)]
     pub has_public_types: bool,
+    /// Resolved JS/TSX module specifier when importing from a Paperclip package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub react_import: Option<String>,
+    /// Resolved CSS module specifier when importing tokens from a Paperclip package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css_import: Option<String>,
+    /// Actionable warning when the target package's `package.json#exports` blocks the emitted subpath.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exports_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +263,11 @@ pub struct HtmlLowerOptions<'a> {
     /// React/CSS builds), only emit `:root` rules for tokens defined by the entry file and let
     /// React codegen emit `import "./tokens.pc.css";` for imported token files.
     pub emit_imported_tokens: bool,
+    /// When `true` (default, for self-contained Shadow DOM / live previews), emit base CSS rules
+    /// for imported components inline. When `false` (multi-file React/CSS builds), only emit base
+    /// CSS for components declared in `graph.entry` (wrapped in `@layer pc.base`), while keeping
+    /// instance `override` rules unlayered so overrides beat kit variants regardless of CSS order.
+    pub emit_imported_component_css: bool,
 }
 
 static NOOP_ASSET_RESOLVER: NoopAssetResolver = NoopAssetResolver;
@@ -264,6 +280,7 @@ impl Default for HtmlLowerOptions<'static> {
             global_styles: &[],
             token_prefix: None,
             emit_imported_tokens: true,
+            emit_imported_component_css: true,
         }
     }
 }
@@ -335,6 +352,7 @@ pub fn lower_html_css_with_options(
         asset_resolver: options.asset_resolver,
         token_prefix: options.token_prefix,
         emit_imported_tokens: options.emit_imported_tokens,
+        emit_imported_component_css: options.emit_imported_component_css,
         emitted_assets: Vec::new(),
         emitted_asset_paths: BTreeSet::new(),
         rules: Vec::new(),
@@ -382,11 +400,12 @@ pub fn lower_html_css_with_options(
         let mut decls = Vec::new();
         let mut seen_owners: BTreeMap<String, String> = BTreeMap::new();
         for (owner_file, var_key_raw, v) in canonical_tokens {
-            let var_key = format!("--{}", format_token_css_var(options.token_prefix, &var_key_raw));
+            let eff_prefix = graph.effective_token_prefix(&owner_file, options.token_prefix);
+            let var_key = format!("--{}", format_token_css_var(eff_prefix, &var_key_raw));
             if let Some(prev_owner) = seen_owners.get(&var_key) {
                 if prev_owner != &owner_file {
                     return Err(format!(
-                        "CSS token variable collision `{var_key}` defined in both `{prev_owner}` and `{owner_file}` (use a namespace or distinct token names)"
+                        "CSS token variable collision `{var_key}` defined in both `{prev_owner}` and `{owner_file}` (import one shared token file directly or set `tokenPrefix` on one package)"
                     ));
                 }
                 continue;
@@ -399,6 +418,7 @@ pub fn lower_html_css_with_options(
         if !decls.is_empty() {
             ctx.rules.push(CssRule {
                 selector: ":root".to_string(),
+                layer: None,
                 media: None,
                 container: None,
                 supports: None,
@@ -568,9 +588,10 @@ pub fn lower_html_css_with_options(
 
     let mut imports = Vec::new();
     for imp in &doc.imports {
-        let resolved_imp = paperclip::semantic::normalize_path(
-            &paperclip::semantic::resolve_relative_path(&graph.entry, &imp.path),
-        );
+        let resolved_imp = graph.resolve_import_path(&graph.entry, imp);
+        let target_info = graph
+            .resolved_import_targets
+            .get(&(graph.entry.clone(), imp.namespace.clone()));
         let (has_html_components, has_tokens, has_public_types) = graph
             .documents
             .get(&resolved_imp)
@@ -598,15 +619,19 @@ pub fn lower_html_css_with_options(
             has_html_components,
             has_tokens,
             has_public_types,
+            react_import: target_info.and_then(|t| t.react_import.clone()),
+            css_import: target_info.and_then(|t| t.css_import.clone()),
+            exports_warning: target_info.and_then(|t| t.exports_warning.clone()),
         });
     }
 
+    let entry_token_prefix = graph.effective_token_prefix(&graph.entry, options.token_prefix);
     let mut public_tokens = Vec::new();
     for tok in &doc.tokens {
         if tok.is_public {
             public_tokens.push((
                 tok.name.clone(),
-                format!("--{}", format_token_css_var(options.token_prefix, &tok.name)),
+                format!("--{}", format_token_css_var(entry_token_prefix, &tok.name)),
             ));
         }
     }
@@ -616,7 +641,7 @@ pub fn lower_html_css_with_options(
                 let full = format!("{}_{}", sanitize_ident(&ns.name), sanitize_ident(&tok.name));
                 let var = format!(
                     "--{}",
-                    format_token_css_var(options.token_prefix, &format!("{}-{}", ns.name, tok.name))
+                    format_token_css_var(entry_token_prefix, &format!("{}-{}", ns.name, tok.name))
                 );
                 public_tokens.push((full, var));
             }
@@ -770,7 +795,7 @@ pub fn lower_html_css_with_options(
         for tok in &doc.tokens {
             collect_tok_card(
                 tok.name.clone(),
-                format_token_css_var(options.token_prefix, &tok.name),
+                format_token_css_var(entry_token_prefix, &tok.name),
                 &tok.value,
                 &tok.id,
             );
@@ -779,7 +804,7 @@ pub fn lower_html_css_with_options(
             for tok in &ns.tokens {
                 collect_tok_card(
                     format!("{}.{}", ns.name, tok.name),
-                    format_token_css_var(options.token_prefix, &format!("{}-{}", ns.name, tok.name)),
+                    format_token_css_var(entry_token_prefix, &format!("{}-{}", ns.name, tok.name)),
                     &tok.value,
                     &tok.id,
                 );
@@ -1004,6 +1029,7 @@ struct CssLowerCtx<'a> {
     asset_resolver: &'a dyn AssetResolver,
     token_prefix: Option<&'a str>,
     emit_imported_tokens: bool,
+    emit_imported_component_css: bool,
     emitted_assets: Vec<(String, Vec<u8>)>,
     emitted_asset_paths: BTreeSet<String>,
     rules: Vec<CssRule>,
@@ -1018,8 +1044,19 @@ struct CssLowerCtx<'a> {
 }
 
 impl<'a> CssLowerCtx<'a> {
-    fn token_css_var(&self, canonical_var: &str) -> String {
-        format_token_css_var(self.token_prefix, canonical_var)
+    fn token_css_var(&self, owner_file: &str, canonical_var: &str) -> String {
+        let eff_prefix = self
+            .graph
+            .effective_token_prefix(owner_file, self.token_prefix);
+        format_token_css_var(eff_prefix, canonical_var)
+    }
+
+    fn base_rule_layer(&self) -> Option<String> {
+        // Keep base/variant rules unlayered so they never lose to unlayered host CSS resets
+        // (`button { ... }` in `base.css` / `primitives.css`). Instance `override` rules instead
+        // repeat their instance scope class (`.{scope}.{scope}.{scope}`) to guarantee higher
+        // specificity than kit base + variant + pseudo rules regardless of bundler CSS chunk order.
+        None
     }
     fn resolve_asset_href(&mut self, from_file: &str, raw_ref: &str) -> Option<String> {
         let resolved = self.asset_resolver.resolve_asset(from_file, raw_ref)?;
@@ -1370,10 +1407,11 @@ fn resolve_expr_preserving_token_vars(
 ) -> Expr {
     match expr {
         Expr::Var(path) | Expr::Reference(path) => {
-            if let Some((_, canonical_var, _)) = graph.resolve_token_canonical(file, path) {
+            if let Some((owner_file, canonical_var, _)) = graph.resolve_token_canonical(file, path) {
+                let eff_prefix = graph.effective_token_prefix(&owner_file, token_prefix);
                 return Expr::Str(format!(
                     "var(--{})",
-                    format_token_css_var(token_prefix, &canonical_var)
+                    format_token_css_var(eff_prefix, &canonical_var)
                 ));
             }
             graph.resolve_expr(file, expr)
@@ -1806,9 +1844,13 @@ impl<'a> CssLowerCtx<'a> {
                     });
                 }
 
-                // Emit the target component's base CSS rules exactly ONCE per compiled graph,
-                // even when the component is imported from another `.pc` file!
-                let need_target_base_css = self.emitted_component_css.insert(comp_key.clone());
+                // Emit the target component's base CSS rules at most once per compiled graph.
+                // In multi-file React/CSS builds (`emit_imported_component_css == false`),
+                // imported components own their own `.pc.css` so consumers only emit overrides!
+                let emit_this_target =
+                    self.emit_imported_component_css || target_file == self.graph.entry;
+                let need_target_base_css =
+                    emit_this_target && self.emitted_component_css.insert(comp_key.clone());
                 let saved_dynamic_vars = std::mem::take(&mut self.current_dynamic_vars);
                 let saved_dynamic_formats = std::mem::take(&mut self.current_dynamic_var_formats);
                 let saved_dynamic_guards = std::mem::take(&mut self.current_dynamic_var_guards);
@@ -1938,12 +1980,8 @@ impl<'a> CssLowerCtx<'a> {
                     } else {
                         self.graph.documents.get(&self.graph.entry).and_then(|entry_doc| {
                             entry_doc.imports.iter().find_map(|imp| {
-                                let resolved_imp = paperclip::semantic::normalize_path(
-                                    &paperclip::semantic::resolve_relative_path(
-                                        &self.graph.entry,
-                                        &imp.path,
-                                    ),
-                                );
+                                let resolved_imp =
+                                    self.graph.resolve_import_path(&self.graph.entry, imp);
                                 (resolved_imp == target_file).then(|| imp.namespace.clone())
                             })
                         })
@@ -2347,16 +2385,23 @@ impl<'a> CssLowerCtx<'a> {
 
         let style_pseudo = style.pseudo.as_deref().map(str::trim).unwrap_or("");
 
+        let rule_layer = if instance_scope.is_none() {
+            self.base_rule_layer()
+        } else {
+            None
+        };
+
         if style.variant_combos.is_empty() {
             let selector = match instance_scope {
                 Some(scope) if elem_class == root_class => {
-                    format!(".{root_class}.{scope}{style_pseudo}")
+                    format!(".{root_class}.{scope}.{scope}.{scope}{style_pseudo}")
                 }
-                Some(scope) => format!(".{scope} .{elem_class}{style_pseudo}"),
+                Some(scope) => format!(".{scope}.{scope}.{scope} .{elem_class}{style_pseudo}"),
                 None => format!(".{elem_class}{style_pseudo}"),
             };
             self.rules.push(CssRule {
                 selector,
+                layer: rule_layer,
                 media: None,
                 container: None,
                 supports: None,
@@ -2396,7 +2441,7 @@ impl<'a> CssLowerCtx<'a> {
             let mods = format!("{}{}", branch.classes.join(""), branch.pseudos.join(""));
             let elem_pseudos = format!("{}{}", branch.pseudo_elements.join(""), style_pseudo);
             let root_with_scope = match instance_scope {
-                Some(scope) => format!(".{root_class}.{scope}{mods}"),
+                Some(scope) => format!(".{root_class}.{scope}.{scope}.{scope}{mods}"),
                 None => format!(".{root_class}{mods}"),
             };
             let base_sel = if elem_class == root_class {
@@ -2428,6 +2473,7 @@ impl<'a> CssLowerCtx<'a> {
         for ((media, container, supports), selectors) in grouped {
             self.rules.push(CssRule {
                 selector: selectors.join(", "),
+                layer: rule_layer.clone(),
                 media,
                 container,
                 supports,
@@ -2483,8 +2529,10 @@ impl<'a> CssLowerCtx<'a> {
                 _ => None,
             };
             let var_name = if let Some(ref path) = token_ref_path {
-                if let Some((_, canonical_var, _)) = self.graph.resolve_token_canonical(from_file, path) {
-                    Some(self.token_css_var(&canonical_var))
+                if let Some((tok_owner, canonical_var, _)) =
+                    self.graph.resolve_token_canonical(from_file, path)
+                {
+                    Some(self.token_css_var(&tok_owner, &canonical_var))
                 } else if let Some((prop_name, sub_path)) =
                     match_component_prop_path(owner_comp, &decl.value)
                 {
@@ -2542,11 +2590,13 @@ impl<'a> CssLowerCtx<'a> {
     ) -> Expr {
         match expr {
             Expr::Var(path) | Expr::Reference(path) => {
-                if let Some((_, canonical_var, _)) = self.graph.resolve_token_canonical(from_file, path) {
+                if let Some((tok_owner, canonical_var, _)) =
+                    self.graph.resolve_token_canonical(from_file, path)
+                {
                     let resolved = self.graph.resolve_expr(from_file, expr);
                     return Expr::Raw(format!(
                         "var(--{}, {})",
-                        self.token_css_var(&canonical_var),
+                        self.token_css_var(&tok_owner, &canonical_var),
                         format_css_value(&resolved)
                     ));
                 }
@@ -2563,13 +2613,13 @@ impl<'a> CssLowerCtx<'a> {
             }
             Expr::Keyword(word) => {
                 let single = RefPath::single(word.as_str());
-                if let Some((_, canonical_var, _)) =
+                if let Some((tok_owner, canonical_var, _)) =
                     self.graph.resolve_token_canonical(from_file, &single)
                 {
                     let resolved = self.graph.resolve_expr(from_file, expr);
                     return Expr::Raw(format!(
                         "var(--{}, {})",
-                        self.token_css_var(&canonical_var),
+                        self.token_css_var(&tok_owner, &canonical_var),
                         format_css_value(&resolved)
                     ));
                 }
@@ -2780,18 +2830,18 @@ impl<'a> CssLowerCtx<'a> {
             }
             let mut declarations: Vec<(String, String)> = Vec::new();
             for ov in &block.overrides {
-                if let Some((_, canonical_var, _)) =
+                if let Some((tok_owner, canonical_var, _)) =
                     self.graph.resolve_token_canonical(&owner_file, &ov.target)
                 {
                     let val_css = match &ov.value {
                         Expr::Var(p) | Expr::Reference(p) => {
-                            if let Some((_, ref_var, _)) =
+                            if let Some((ref_owner, ref_var, _)) =
                                 self.graph.resolve_token_canonical(&owner_file, p)
                             {
                                 let fallback = self.graph.resolve_expr(&owner_file, &ov.value);
                                 format!(
                                     "var(--{}, {})",
-                                    self.token_css_var(&ref_var),
+                                    self.token_css_var(&ref_owner, &ref_var),
                                     format_css_value(&fallback)
                                 )
                             } else {
@@ -2800,13 +2850,13 @@ impl<'a> CssLowerCtx<'a> {
                         }
                         Expr::Keyword(word) => {
                             let single = RefPath::single(word.as_str());
-                            if let Some((_, ref_var, _)) =
+                            if let Some((ref_owner, ref_var, _)) =
                                 self.graph.resolve_token_canonical(&owner_file, &single)
                             {
                                 let fallback = self.graph.resolve_expr(&owner_file, &ov.value);
                                 format!(
                                     "var(--{}, {})",
-                                    self.token_css_var(&ref_var),
+                                    self.token_css_var(&ref_owner, &ref_var),
                                     format_css_value(&fallback)
                                 )
                             } else {
@@ -2815,7 +2865,10 @@ impl<'a> CssLowerCtx<'a> {
                         }
                         _ => format_css_value(&self.graph.resolve_expr(&owner_file, &ov.value)),
                     };
-                    declarations.push((format!("--{}", self.token_css_var(&canonical_var)), val_css));
+                    declarations.push((
+                        format!("--{}", self.token_css_var(&tok_owner, &canonical_var)),
+                        val_css,
+                    ));
                 }
             }
             if declarations.is_empty() {
@@ -2876,6 +2929,7 @@ impl<'a> CssLowerCtx<'a> {
             for ((media, container, supports), selectors) in grouped {
                 self.rules.push(CssRule {
                     selector: selectors.join(", "),
+                    layer: None,
                     media,
                     container,
                     supports,
@@ -3114,8 +3168,10 @@ impl<'a> CssLowerCtx<'a> {
                 }
             }
             if let Some(t_val) = css_transition {
+                let layer = self.base_rule_layer();
                 self.rules.push(CssRule {
                     selector: format!(".{root_class}"),
+                    layer,
                     media: None,
                     container: None,
                     supports: None,
@@ -3169,8 +3225,10 @@ impl<'a> CssLowerCtx<'a> {
             } else {
                 "view()"
             };
+            let layer = self.base_rule_layer();
             self.rules.push(CssRule {
                 selector: format!(".{root_class}"),
+                layer,
                 media: None,
                 container: None,
                 supports: None,
@@ -3662,6 +3720,9 @@ fn render_css(rules: &[CssRule], keyframes: &[String]) -> String {
     let mut out = String::new();
     for rule in rules {
         let mut wrappers = Vec::new();
+        if let Some(ref l) = rule.layer {
+            wrappers.push(format!("@layer {l}"));
+        }
         if let Some(ref m) = rule.media {
             wrappers.push(format!("@media {m}"));
         }
@@ -3752,6 +3813,9 @@ pub struct ReactCodegenOptions {
     /// are design-time canvas previews only and omitted in production JSX (`{props.name}`).
     /// When `true`, compiled JSX falls back to them at runtime (`{props.name ?? (<>...</>)}`).
     pub slot_fallbacks_at_runtime: bool,
+    /// Extension appended to relative `.pc` module imports (defaults to `".tsx"` when `None`).
+    /// Published npm package builds (`dotwork build --package`) set this to `Some(".js")`.
+    pub relative_pc_import_ext: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -4252,7 +4316,7 @@ pub fn emit_react_tsx_with(
         css_import_path,
         &ReactCodegenOptions {
             mount: mount.clone(),
-            slot_fallbacks_at_runtime: false,
+            ..ReactCodegenOptions::default()
         },
     )
 }
@@ -4457,10 +4521,15 @@ pub fn emit_react_tsx_with_options(
     if output.external_token_imports {
         let mut emitted_token_css = BTreeSet::new();
         for imp in &output.imports {
-            if imp.has_tokens && imp.path.ends_with(".pc") {
-                let tok_css = format!("{}.css", imp.path);
-                if emitted_token_css.insert(tok_css.clone()) {
-                    out.push_str(&format!("import \"{tok_css}\";\n"));
+            if imp.has_tokens {
+                let tok_css = imp
+                    .css_import
+                    .clone()
+                    .or_else(|| imp.path.ends_with(".pc").then(|| format!("{}.css", imp.path)));
+                if let Some(tok_css) = tok_css {
+                    if emitted_token_css.insert(tok_css.clone()) {
+                        out.push_str(&format!("import \"{tok_css}\";\n"));
+                    }
                 }
             }
         }
@@ -4478,9 +4547,12 @@ pub fn emit_react_tsx_with_options(
     }
     let ts_usage = collect_output_ts_type_usage(output);
     let mut emitted_pc_imports = BTreeSet::new();
+    let rel_pc_ext = opts.relative_pc_import_ext.as_deref().unwrap_or(".tsx");
     for imp in &output.imports {
-        let tsx_imp = if imp.path.ends_with(".pc") {
-            format!("{}.tsx", imp.path)
+        let tsx_imp = if let Some(ref pkg_imp) = imp.react_import {
+            pkg_imp.clone()
+        } else if imp.path.ends_with(".pc") {
+            format!("{}{rel_pc_ext}", imp.path)
         } else {
             imp.path.clone()
         };
@@ -4763,16 +4835,55 @@ pub fn emit_react_tsx_with_options(
 
 /// Emit standalone `.d.ts` TypeScript declarations for a lowered [`HtmlCssOutput`].
 pub fn emit_react_dts(output: &HtmlCssOutput) -> String {
+    emit_react_dts_with_import_ext(output, None)
+}
+
+/// Emit standalone `.d.ts` TypeScript declarations with an optional extension suffix for relative
+/// `.pc` type imports (e.g. `Some(".js")` for published ESM packages).
+pub fn emit_react_dts_with_import_ext(
+    output: &HtmlCssOutput,
+    relative_pc_import_ext: Option<&str>,
+) -> String {
     let mut out = String::new();
     if !output.components.is_empty() {
         out.push_str("import type React from \"react\";\n");
     }
     let ts_usage = collect_output_ts_type_usage(output);
+    let mut comp_metas: Vec<(&LoweredComponent, ComponentReactMeta)> =
+        Vec::with_capacity(output.components.len());
+    let mut referenced_comp_namespaces: BTreeSet<String> = BTreeSet::new();
+    for comp in &output.components {
+        let mut meta = ComponentReactMeta::default();
+        collect_component_react_meta(&comp.root, &mut meta);
+        prune_shadowed_named_nodes(comp, &mut meta);
+        for kind in meta.named_nodes.values() {
+            if let NamedTargetKind::ComponentRef(cref) = kind {
+                if let Some((ns, _)) = cref.split_once('.') {
+                    referenced_comp_namespaces.insert(ns.to_string());
+                }
+            }
+        }
+        comp_metas.push((comp, meta));
+    }
     for imp in &output.imports {
-        if imp.has_public_types && ts_usage.used_namespaces.contains(&imp.namespace) {
+        let needs_types = imp.has_public_types && ts_usage.used_namespaces.contains(&imp.namespace);
+        let needs_comps =
+            imp.has_html_components && referenced_comp_namespaces.contains(&imp.namespace);
+        if needs_types || needs_comps {
+            let dts_imp = if let Some(ref pkg_imp) = imp.react_import {
+                pkg_imp.clone()
+            } else if let Some(ext) = relative_pc_import_ext {
+                if imp.path.ends_with(".pc") {
+                    format!("{}{ext}", imp.path)
+                } else {
+                    imp.path.clone()
+                }
+            } else {
+                imp.path.clone()
+            };
             out.push_str(&format!(
-                "import type * as {} from \"{}\";\n",
-                imp.namespace, imp.path
+                "import type * as {} from \"{dts_imp}\";\n",
+                imp.namespace
             ));
         }
     }
@@ -4780,11 +4891,8 @@ pub fn emit_react_dts(output: &HtmlCssOutput) -> String {
         out.push('\n');
     }
     write_ts_type_decls(&mut out, output, &ts_usage);
-    for comp in &output.components {
-        let mut meta = ComponentReactMeta::default();
-        collect_component_react_meta(&comp.root, &mut meta);
-        prune_shadowed_named_nodes(comp, &mut meta);
-        write_base_props_type(&mut out, comp, &meta);
+    for (comp, meta) in &comp_metas {
+        write_base_props_type(&mut out, comp, meta);
         if comp.is_public {
             out.push_str(&format!(
                 "export declare const {}: React.ComponentType<Base{}Props & React.RefAttributes<HTMLElement>>;\n\n",

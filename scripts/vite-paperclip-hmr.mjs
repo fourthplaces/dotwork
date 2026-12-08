@@ -7,13 +7,90 @@
 //   on style/token edits) and broadcasts `paperclip:bundler-confirm` to reconcile active Studio overlays.
 
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { loadDotworkConfig, resolvePaperclipPaths } from './dotwork-config.mjs';
 import { buildBinCommand } from './pc-bin.mjs';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Split a bare package specifier into `[pkgName, subpath]`, supporting `@scope/pkg`.
+ * @param {string} spec
+ * @returns {[string, string] | null}
+ */
+function splitPackageSpecifier(spec) {
+  const s = spec.trim();
+  if (!s || s.startsWith('.') || s.startsWith('/') || s.includes('://')) return null;
+  if (s.startsWith('@')) {
+    const parts = s.split('/');
+    if (parts.length < 2) return null;
+    return [`${parts[0]}/${parts[1]}`, parts.slice(2).join('/')];
+  }
+  const idx = s.indexOf('/');
+  return idx === -1 ? [s, ''] : [s.slice(0, idx), s.slice(idx + 1)];
+}
+
+/**
+ * Resolve a bare package `.pc` specifier (e.g. `@mothership/kit/buttons` or `@mothership/kit/pc/buttons.pc`)
+ * upward through `node_modules`, honoring `package.json#paperclip.dir`.
+ * @param {string} fromFile
+ * @param {string} spec
+ * @returns {{ absPath: string, pcDir: string, isWorkspaceLink: boolean } | null}
+ */
+function resolvePackagePcFile(fromFile, spec) {
+  const split = splitPackageSpecifier(spec);
+  if (!split) return null;
+  const [pkgName, subpath] = split;
+  let dir = dirname(resolve(fromFile));
+  while (true) {
+    const candidate = resolve(dir, 'node_modules', pkgName);
+    if (existsSync(candidate)) {
+      let canonRoot = candidate;
+      let isWorkspaceLink = false;
+      try {
+        const isSymlink = lstatSync(candidate).isSymbolicLink();
+        canonRoot = realpathSync(candidate);
+        isWorkspaceLink = isSymlink && !canonRoot.split(/[\\/]/).includes('node_modules');
+      } catch {
+        // Keep candidate path if realpath fails
+      }
+      let pcRel = existsSync(resolve(canonRoot, 'pc')) ? 'pc' : '';
+      let entry = 'index.pc';
+      const pkgJsonPath = resolve(canonRoot, 'package.json');
+      if (existsSync(pkgJsonPath)) {
+        try {
+          const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+          if (pkgJson?.paperclip?.dir) pcRel = String(pkgJson.paperclip.dir);
+          if (pkgJson?.paperclip?.entry) entry = String(pkgJson.paperclip.entry);
+        } catch {
+          // Ignore malformed package.json
+        }
+      }
+      const pcDir = pcRel ? resolve(canonRoot, pcRel) : canonRoot;
+      const cleanSub = subpath.replace(/^\/+/, '');
+      const candidates = cleanSub
+        ? [
+            resolve(pcDir, cleanSub),
+            resolve(pcDir, `${cleanSub}.pc`),
+            resolve(pcDir, cleanSub, 'index.pc'),
+            resolve(canonRoot, cleanSub),
+            resolve(canonRoot, `${cleanSub}.pc`),
+          ]
+        : [resolve(pcDir, entry)];
+      for (const c of candidates) {
+        if (existsSync(c) && statSync(c).isFile() && c.endsWith('.pc')) {
+          return { absPath: realpathSync(c), pcDir, isWorkspaceLink };
+        }
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
 
 /**
  * Strip `?query` / `#hash` suffix from a Vite module specifier.
@@ -28,7 +105,7 @@ function stripQuery(id) {
 
 /**
  * Check whether a `.pc` file's generated `.pc.tsx` / `.pc.css` artifacts are missing or older
- * than the `.pc` source (or any transitive local relative `.pc` import).
+ * than the `.pc` source (or any transitive relative or package `.pc` import).
  * @param {string} pcPath
  * @param {Set<string>} [seen]
  * @returns {boolean}
@@ -44,7 +121,7 @@ export function isPcOutputStale(pcPath, seen = new Set()) {
 }
 
 /**
- * Compute the newest mtime across `pcPath` and its transitive local relative `.pc` imports.
+ * Compute the newest mtime across `pcPath` and its transitive relative & package `.pc` imports.
  * @param {string} pcPath
  * @param {Set<string>} seen
  * @returns {number}
@@ -56,11 +133,17 @@ function newestPcDepMtime(pcPath, seen) {
   let newest = statSync(abs).mtimeMs;
   try {
     const src = readFileSync(abs, 'utf8');
-    const importRe = /^\s*import\s+["']([^"']+\.pc)["']/gm;
+    const importRe = /^\s*import\s+["']([^"']+)["']/gm;
     for (const m of src.matchAll(importRe)) {
       const spec = m[1];
-      if (!spec.startsWith('.')) continue;
-      const dep = resolve(dirname(abs), spec);
+      let dep = null;
+      if (spec.startsWith('.')) {
+        dep = resolve(dirname(abs), spec.endsWith('.pc') ? spec : `${spec}.pc`);
+      } else {
+        const pkgRes = resolvePackagePcFile(abs, spec);
+        if (pkgRes) dep = pkgRes.absPath;
+      }
+      if (!dep) continue;
       const depMtime = newestPcDepMtime(dep, seen);
       if (depMtime > newest) newest = depMtime;
     }
@@ -244,11 +327,22 @@ export function paperclipHmrPlugin(options = {}) {
       let pcPath;
       if (isAbsolute(cleanSource)) {
         pcPath = resolve(cleanSource);
-      } else if (importer) {
-        const cleanImporter = stripQuery(importer);
-        pcPath = resolve(dirname(cleanImporter), cleanSource);
+      } else if (cleanSource.startsWith('.')) {
+        if (importer) {
+          const cleanImporter = stripQuery(importer);
+          pcPath = resolve(dirname(cleanImporter), cleanSource);
+        } else {
+          pcPath = resolve(repoRoot, cleanSource);
+        }
       } else {
-        pcPath = resolve(repoRoot, cleanSource);
+        const anchor = importer ? stripQuery(importer) : resolve(repoRoot, 'index.ts');
+        const pkgRes = resolvePackagePcFile(anchor, cleanSource);
+        if (!pkgRes) return null;
+        pcPath = pkgRes.absPath;
+        if (pkgRes.isWorkspaceLink && !watchDirs.has(pkgRes.pcDir)) {
+          watchDirs.add(pkgRes.pcDir);
+          if (devServer) devServer.watcher.add(pkgRes.pcDir);
+        }
       }
 
       if (!existsSync(pcPath)) return null;

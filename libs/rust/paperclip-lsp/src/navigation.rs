@@ -15,7 +15,7 @@ use crate::protocol::{
 };
 use crate::text_index::{
     dotted_path_at, find_ident_in_slice, is_ident_char, is_valid_pc_ident, normalize_path,
-    resolve_relative_path, LineIndex,
+    LineIndex,
 };
 use crate::workspace::Workspace;
 
@@ -487,10 +487,10 @@ pub fn goto_definition(ws: &mut Workspace, doc_path: &str, pos: Position) -> Opt
     let graph = ws.load_graph_tolerant(&norm)?;
     let doc = graph.documents.get(&norm)?;
 
-    // 1. Clicking on an `import "./path.pc" as alias` statement -> jump to target file
+    // 1. Clicking on an `import "./path.pc" as alias` or `import "@pkg/mod" as alias` statement -> jump to target file
     for imp in &doc.imports {
         if offset >= imp.span.start && offset <= imp.span.end {
-            let target = resolve_relative_path(&norm, &imp.path);
+            let target = graph.resolve_import_path(&norm, imp);
             return Some(Location {
                 uri: ws.uri_for_path(&target),
                 range: Range::point(0, 0),

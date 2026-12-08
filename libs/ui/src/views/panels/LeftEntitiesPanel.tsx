@@ -358,6 +358,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           c.name.toLowerCase().includes(q) ||
           Boolean(c.docText?.toLowerCase().includes(q)) ||
           Boolean(c.file?.toLowerCase().includes(q)) ||
+          Boolean(c.packageName?.toLowerCase().includes(q)) ||
           c.slotNames.some((s) => s.toLowerCase().includes(q))
         );
       })

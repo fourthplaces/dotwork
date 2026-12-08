@@ -78,6 +78,10 @@ export type LeftComponentDefinition = {
   targetId?: string;
   docText?: string;
   file?: string;
+  /** Owning Paperclip package name (e.g. `"@mothership/kit"`), omitted for project-local files. */
+  packageName?: string;
+  /** True when the owning package is read-only (`node_modules`). */
+  readOnly?: boolean;
   usedIn?: LeftComponentUsage[];
   layers: LayerNode[];
 };

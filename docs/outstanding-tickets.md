@@ -609,3 +609,30 @@ Author a drop-in Lottie custom rendering engine using Dotwork's custom engine ar
 
 ### Done when
 A Paperclip `target html` page can `<Mount>` a Lottie animation from `engines/lottie/`, scrub playback and recolor layers live in Dotwork Studio, and export a working bundle with zero changes to Rust core or `@dotwork/studio`.
+
+---
+
+## T37 — First-Class Paperclip Packages & Module Loading (Monorepo + `node_modules` + Multi-Target) *(Landed)*
+**Priority:** P1 · **Size:** L  
+**Scope:** `libs/rust/paperclip`, `libs/rust/paperclip-html`, `libs/rust/paperclip-native`, `libs/rust/paperclip-lsp`, `libs/rust/dotwork-compiler`, `libs/rust/dotwork-cli`, `libs/rust/dotwork-server`, `scripts/vite-paperclip-hmr.mjs`, `libs/stage-protocol`, `libs/studio`, `libs/ui`
+
+### Goal
+Enable authoring, consuming, designing, hot-reloading, and publishing reusable Paperclip (`.pc`) UI kit packages (such as Mothership's `@mothership/kit`) with zero ceremony in monorepos and drop-in ergonomics for published packages — across `pc-react`, `dotwork build`, Vite, `tsc`, Studio, `pc-lsp`, SwiftUI, and Jetpack Compose.
+
+### Requirements
+- **Wave 1 — Pure Core Resolver, Deterministic Identity & Clean Multi-File Codegen:**
+  - [x] Canonical logical `ModuleId` (`pkg:<name>@<band>/<rel_path>` for package files, local path preserved for non-package `.dotproj` files) so `source_id`s and CSS class hashes are 100% deterministic across machines, CI, and `pnpm` symlinks (zero `.dotproj` `source_id` churn).
+  - [x] Owner-scoped `token_prefix`: each package owns its own optional `tokenPrefix` (never overwritten by the consumer's `token_prefix`), supporting both shared-theme kits (unprefixed `--surface` for live theme engines) and isolated third-party kits (`--acme-surface`) with zero silent renaming across package boundaries.
+  - [x] Unified `PackageFileLoader` in pure `paperclip` (Wall 3 clean) supporting `[paperclip.packages]` in `dotwork.toml`/`.dotproj`, zero-config `package.json#paperclip` + importer-relative `node_modules` walk (`@scope/pkg`, extensionless subpaths, symlink canonicalization, diamond version disambiguation, O(direct deps) discovery), replacing direct `resolve_relative_path` bypasses across `paperclip`, `paperclip-html`, `paperclip-lsp`, `dotwork-cli`, and `dotwork-server`.
+  - [x] Single-owner multi-file CSS (`emit_imported_component_css: false` in `pc-react`/`dotwork build`) + boosted instance-scope specificity (`.scope.scope.scope`) so consumer `override`s always win regardless of bundler CSS chunk order while keeping base rules unlayered (never clobbered by unlayered host `button { ... }` resets), plus `package.json#exports` validation for plain Vite/`tsc` compatibility.
+  - [x] `PackageAccess::ReadOnly` vs `WorkspaceLink` guards in `graph_mutate` (never mutating `node_modules`, preserving bare package specifiers on `RenameFile`/`MoveComponent`), plus bare package `.pc` resolution & transitive watching in `scripts/vite-paperclip-hmr.mjs`.
+- **Wave 2 — Studio, LSP & Server Ergonomics:**
+  - [x] `SessionPcLoader` in `dotwork-server` (root-bounded via `allowed_roots`) resolving bare package imports in live Studio sessions and indexing direct Paperclip packages in `pc_interface`.
+  - [x] Grouped Component Library in Studio (*Project* vs. per-package sections with `read-only` badge) with bare package `suggested_import_path` for drag/click auto-import.
+  - [x] `paperclip-lsp` bare package import path autocomplete (`@scope/pkg/module` with `(workspace)` / `(read-only)` detail), cross-package `F12` jump-to-definition, hover, and zero-error diagnostics.
+- **Wave 3 — Published Package Builds & Native Modules:**
+  - [x] `dotwork build --package` emitting ready-to-publish `.pc.js` (in-process `oxc` classic JSX ESM), `.pc.d.ts` (ESM `.pc.js` type imports), `.pc.css`, assets, `--check` drift gate, and `package.json#exports` validation.
+  - [x] `paperclip-native` `swift_module` (`import <Module>`, qualified `<Module>.<Tokens>.*`, no duplicated external kit decls) and `kotlin_package` (`import <pkg>.*`, no duplicated external kit decls) cross-package import emission.
+
+### Done when
+A consumer app (like Mothership `apps/desktop`) imports `@mothership/kit/buttons` and `@mothership/kit/theme` directly in `.pc` with zero duplicated kit files, compiles cleanly with plain Vite + `tsc` and `dotwork build`, preserves `override` precedence regardless of CSS order, hot-reloads live on kit edits, surfaces kit components in Studio & `pc-lsp`, and passes `pnpm check:all`.

@@ -8,7 +8,9 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -227,6 +229,67 @@ public component HeroCard {
       if (prevBinDir === undefined) delete process.env.DOTWORK_BIN_DIR;
       else process.env.DOTWORK_BIN_DIR = prevBinDir;
     }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('vite-paperclip-hmr resolves bare package .pc imports and invalidates on transitive package edits', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'dw-hmr-pkg-'));
+  try {
+    const kitRoot = join(work, 'packages/mothership-kit');
+    const kitPc = join(kitRoot, 'pc');
+    mkdirSync(kitPc, { recursive: true });
+    writeFileSync(
+      join(kitRoot, 'package.json'),
+      JSON.stringify({ name: '@mothership/kit', paperclip: { dir: 'pc' } }),
+    );
+    const themePc = join(kitPc, 'theme.pc');
+    const buttonsPc = join(kitPc, 'buttons.pc');
+    writeFileSync(themePc, 'target html\npublic token accent = #3a7d5c\n');
+    writeFileSync(
+      buttonsPc,
+      'target html\nimport "./theme.pc" as theme\npublic component KitButton { render button root { style { background: theme.accent } text "Go" } }\n',
+    );
+
+    const appRoot = join(work, 'apps/desktop');
+    const appUi = join(appRoot, 'src/ui');
+    mkdirSync(appUi, { recursive: true });
+    mkdirSync(join(appRoot, 'node_modules/@mothership'), { recursive: true });
+    symlinkSync(kitRoot, join(appRoot, 'node_modules/@mothership/kit'));
+
+    const chatPc = join(appUi, 'chat.pc');
+    writeFileSync(
+      chatPc,
+      'target html\nimport "@mothership/kit/buttons" as buttons\npublic component Chat { render buttons.KitButton {} }\n',
+    );
+
+    // Fake compile runner so this unit test verifies resolution + staleness without depending on release binary mtime
+    const compiled = [];
+    const plugin = paperclipHmrPlugin({
+      repoRoot: appRoot,
+      compileRunner: async (_root, args) => {
+        const target = args[args.length - 1];
+        compiled.push(target);
+        writeFileSync(`${target}.tsx`, 'export const KitButton = () => null;\n');
+        writeFileSync(`${target}.css`, '/* ok */\n');
+        return JSON.stringify({ compiled: [{ file: target, cssChanged: true, tsxChanged: true }] });
+      },
+    });
+
+    const importer = join(appRoot, 'src/App.tsx');
+    const resolved = await plugin.resolveId('@mothership/kit/buttons.pc', importer);
+    assert.equal(resolved, `${realpathSync(buttonsPc)}.tsx`);
+    assert.equal(compiled.length, 1);
+
+    // Pre-populate chat.pc outputs and verify touching `@mothership/kit/theme.pc` marks `chat.pc` stale!
+    writeFileSync(`${chatPc}.tsx`, 'export const Chat = () => null;\n');
+    writeFileSync(`${chatPc}.css`, '/* ok */\n');
+    assert.equal(isPcOutputStale(chatPc), false);
+
+    const future = new Date(Date.now() + 5_000);
+    utimesSync(themePc, future, future);
+    assert.equal(isPcOutputStale(chatPc), true);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

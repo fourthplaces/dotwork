@@ -14,7 +14,7 @@ use std::path::Path;
 use paperclip::serialize::format_expr;
 use paperclip::{
     extract_discriminated_union, infer_component_interface, ComponentDecl, Document, NamespaceDecl,
-    PcGraph, TypeExpr, VariantKind,
+    PackageFileLoader, PcGraph, TypeExpr, VariantKind,
 };
 
 use crate::colors::expr_to_color;
@@ -1040,46 +1040,75 @@ fn complete_dotted_components(
 }
 
 fn complete_import_paths(current_file: &str, typed_prefix: &str) -> Vec<CompletionItem> {
-    let base_dir = Path::new(current_file)
-        .parent()
-        .unwrap_or_else(|| Path::new("."));
-    let (search_dir, rel_dir_prefix) = if let Some((dir_part, _)) = typed_prefix.rsplit_once('/') {
-        (base_dir.join(dir_part), format!("{dir_part}/"))
-    } else {
-        (base_dir.to_path_buf(), "./".to_string())
-    };
-    let Ok(entries) = fs::read_dir(&search_dir) else {
-        return Vec::new();
-    };
     let mut items = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        let p = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        if p.is_dir() {
-            items.push(CompletionItem {
-                label: format!("{rel_dir_prefix}{name}/"),
-                kind: completion_kind::FOLDER,
-                detail: Some("directory".to_string()),
-                documentation: None,
-                insert_text: None,
-                sort_text: None,
-            });
-        } else if p.extension().and_then(|e| e.to_str()) == Some("pc")
-            && normalize_path(&p.to_string_lossy()) != current_file
-        {
-            items.push(CompletionItem {
-                label: format!("{rel_dir_prefix}{name}"),
-                kind: completion_kind::FILE,
-                detail: Some("Paperclip file".to_string()),
-                documentation: None,
-                insert_text: None,
-                sort_text: None,
-            });
+    let wants_relative = typed_prefix.is_empty() || typed_prefix.starts_with('.');
+    let wants_packages = typed_prefix.is_empty() || !typed_prefix.starts_with('.');
+
+    if wants_relative {
+        let base_dir = Path::new(current_file)
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let (search_dir, rel_dir_prefix) =
+            if let Some((dir_part, _)) = typed_prefix.rsplit_once('/') {
+                (base_dir.join(dir_part), format!("{dir_part}/"))
+            } else {
+                (base_dir.to_path_buf(), "./".to_string())
+            };
+        if let Ok(entries) = fs::read_dir(&search_dir) {
+            for entry in entries.filter_map(Result::ok) {
+                let p = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if p.is_dir() {
+                    items.push(CompletionItem {
+                        label: format!("{rel_dir_prefix}{name}/"),
+                        kind: completion_kind::FOLDER,
+                        detail: Some("directory".to_string()),
+                        documentation: None,
+                        insert_text: None,
+                        sort_text: Some(format!("1_{name}")),
+                    });
+                } else if p.extension().and_then(|e| e.to_str()) == Some("pc")
+                    && normalize_path(&p.to_string_lossy()) != current_file
+                {
+                    items.push(CompletionItem {
+                        label: format!("{rel_dir_prefix}{name}"),
+                        kind: completion_kind::FILE,
+                        detail: Some("Paperclip file".to_string()),
+                        documentation: None,
+                        insert_text: None,
+                        sort_text: Some(format!("0_{name}")),
+                    });
+                }
+            }
         }
     }
+
+    if wants_packages {
+        let loader = PackageFileLoader::for_path(Path::new(current_file));
+        for pkg in loader.discover_direct_packages() {
+            let access_tag = if pkg.is_read_only() {
+                "read-only"
+            } else {
+                "workspace"
+            };
+            for (_, spec) in PackageFileLoader::list_package_pc_files(&pkg) {
+                if typed_prefix.is_empty() || spec.starts_with(typed_prefix) {
+                    items.push(CompletionItem {
+                        label: spec.clone(),
+                        kind: completion_kind::MODULE,
+                        detail: Some(format!("{} ({access_tag})", pkg.name)),
+                        documentation: None,
+                        insert_text: None,
+                        sort_text: Some(format!("2_{spec}")),
+                    });
+                }
+            }
+        }
+    }
+
     dedup_completions(items)
 }
 

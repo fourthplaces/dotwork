@@ -334,6 +334,13 @@ pub struct ComponentInterface {
     /// already imported, or a clean derived identifier like `"primitives"` when unimported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested_import_alias: Option<String>,
+    /// Owning Paperclip package name when this component lives in an external/workspace package
+    /// (e.g. `"@mothership/kit"`), `None` for project-local components.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    /// True when this component belongs to a read-only installed package (`node_modules`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_text: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -663,6 +670,9 @@ fn infer_graph_interface_inner(
             entry: graph.entry.clone(),
             documents: docs,
             resolved_imports: graph.resolved_imports.clone(),
+            resolved_import_targets: graph.resolved_import_targets.clone(),
+            file_packages: graph.file_packages.clone(),
+            file_module_ids: graph.file_module_ids.clone(),
         }
     });
     let active_graph = merged_holder.as_ref().unwrap_or(graph);
@@ -765,7 +775,17 @@ fn infer_graph_interface_inner(
             if public_comps.is_empty() {
                 continue;
             }
-            let rel_path = crate::graph_mutate::compute_relative_import(&active_graph.entry, doc_file);
+            let rel_path = if let Some(pkg) = active_graph.file_packages.get(doc_file) {
+                let rel = std::path::Path::new(doc_file)
+                    .strip_prefix(&pkg.pc_dir)
+                    .or_else(|_| std::path::Path::new(doc_file).strip_prefix(&pkg.root_dir))
+                    .map(|p| crate::semantic::normalize_path(&p.to_string_lossy()))
+                    .unwrap_or_else(|_| doc_file.clone());
+                let stem = rel.strip_suffix(".pc").unwrap_or(&rel);
+                format!("{}/{}", pkg.name, stem.trim_start_matches('/'))
+            } else {
+                crate::graph_mutate::compute_relative_import(&active_graph.entry, doc_file)
+            };
             let alias = derive_unique_import_alias(doc_file, &mut used_aliases);
             for comp in public_comps {
                 let mut ci = infer_component_interface(
@@ -1341,6 +1361,7 @@ pub fn infer_component_interface(
         .map(|d| d.text.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let pkg_meta = graph.file_packages.get(file);
     ComponentInterface {
         file: file.to_string(),
         id: comp.id.clone(),
@@ -1353,6 +1374,8 @@ pub fn infer_component_interface(
         import_alias,
         suggested_import_path: None,
         suggested_import_alias: None,
+        package: pkg_meta.map(|p| p.name.clone()),
+        read_only: pkg_meta.is_some_and(|p| p.is_read_only()),
         doc_text,
         props,
         variants,

@@ -13,10 +13,11 @@ pub mod live;
 pub mod schema;
 
 pub use css::{
-    emit_html_preview, emit_html_preview_with, emit_react_dts, emit_react_tsx, emit_react_tsx_with,
-    emit_react_tsx_with_options, lower_html_css, lower_html_css_with_options, render_fonts_css,
-    CompiledFont, CssRule, FrameBounds, HtmlCssOutput, HtmlLowerOptions, HtmlNode,
-    LoweredComponent, LoweredScript, MountCodegen, ReactCodegenOptions, ReactComponentCall,
+    emit_html_preview, emit_html_preview_with, emit_react_dts, emit_react_dts_with_import_ext,
+    emit_react_tsx, emit_react_tsx_with, emit_react_tsx_with_options, lower_html_css,
+    lower_html_css_with_options, render_fonts_css, CompiledFont, CssRule, FrameBounds,
+    HtmlCssOutput, HtmlLowerOptions, HtmlNode, LoweredComponent, LoweredScript, MountCodegen,
+    ReactCodegenOptions, ReactComponentCall,
 };
 pub use diff::{
     build_html_rendered_tree, collect_non_root_css_rules, diff_html, effective_frames,

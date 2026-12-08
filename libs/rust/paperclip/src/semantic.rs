@@ -7,12 +7,39 @@ use std::path::{Component, Path, PathBuf};
 use crate::ast::*;
 use crate::parser::parse_document;
 
-/// Pluggable file loader so `paperclip` works both on disk (`FsFileLoader`) and in-memory
-/// (`MemoryFileLoader` for tests, WASM, or virtual editors).
+/// Pluggable file loader so `paperclip` works both on disk (`FsFileLoader` / `PackageFileLoader`)
+/// and in-memory (`MemoryFileLoader` for tests, WASM, or virtual editors).
 pub trait FileLoader {
     fn load_source(&self, canonical_path: &str) -> Result<String, String>;
     fn resolve_import(&self, from_file: &str, import_path: &str) -> String {
         resolve_relative_path(from_file, import_path)
+    }
+    /// Fallible import resolution used by [`PcGraph`] to report actionable diagnostics (e.g.
+    /// `"Did you mean ..."` for typoed package or module names). Defaults to `Ok(resolve_import)`.
+    fn resolve_import_checked(
+        &self,
+        from_file: &str,
+        import_path: &str,
+    ) -> Result<String, String> {
+        Ok(self.resolve_import(from_file, import_path))
+    }
+    /// Logical, machine-independent module identifier used as `file_id` for deterministic AST /
+    /// CSS hashing (e.g. `pkg:@mothership/kit/buttons.pc`). Defaults to `normalize_path(canonical_path)`.
+    fn module_id(&self, canonical_path: &str) -> String {
+        normalize_path(canonical_path)
+    }
+    /// Optional owning package metadata when `canonical_path` belongs to a Paperclip package.
+    fn package_meta(&self, _canonical_path: &str) -> Option<crate::resolver::PackageMeta> {
+        None
+    }
+    /// Optional full resolution details (module ID, owning package, emitted JS/CSS specifiers,
+    /// `package.json#exports` warnings) for an import edge.
+    fn resolve_import_target(
+        &self,
+        _from_file: &str,
+        _import_path: &str,
+    ) -> Option<crate::resolver::ResolvedImportTarget> {
+        None
     }
 }
 
@@ -59,6 +86,7 @@ pub struct ParsedDocCache {
 #[derive(Debug, Clone)]
 struct CachedDocEntry {
     fingerprint: (u64, usize),
+    module_id: String,
     doc: Document,
     imports: Vec<String>,
 }
@@ -98,13 +126,18 @@ impl ParsedDocCache {
         loader: &dyn FileLoader,
     ) -> Result<&Document, String> {
         let key = normalize_path(canonical_path);
+        let module_id = loader.module_id(&key);
         let fp = fnv1a_fingerprint(source);
-        if self.entries.get(&key).is_some_and(|e| e.fingerprint == fp) {
+        if self
+            .entries
+            .get(&key)
+            .is_some_and(|e| e.fingerprint == fp && e.module_id == module_id)
+        {
             self.parse_hits += 1;
             return Ok(&self.entries.get(&key).expect("checked").doc);
         }
         self.parse_misses += 1;
-        let doc = parse_document(source, &key).map_err(|e| format!("{key}: {e}"))?;
+        let doc = parse_document(source, &module_id).map_err(|e| format!("{key}: {e}"))?;
         let imports: Vec<String> = doc
             .imports
             .iter()
@@ -114,6 +147,7 @@ impl ParsedDocCache {
             key.clone(),
             CachedDocEntry {
                 fingerprint: fp,
+                module_id,
                 doc,
                 imports,
             },
@@ -215,6 +249,12 @@ pub struct PcGraph {
     /// Populated by `load_recursive_cached` so custom `FileLoader::resolve_import` implementations
     /// are honored by `resolve_import_doc` instead of falling back solely to relative paths.
     pub resolved_imports: BTreeMap<(String, String), String>,
+    /// Full package/import resolution metadata per `(from_file_norm, import_namespace)` edge.
+    pub resolved_import_targets: BTreeMap<(String, String), crate::resolver::ResolvedImportTarget>,
+    /// Owning package metadata per loaded canonical file path (populated when loaded via `PackageFileLoader`).
+    pub file_packages: BTreeMap<String, crate::resolver::PackageMeta>,
+    /// Logical machine-independent `ModuleId` per loaded canonical file path.
+    pub file_module_ids: BTreeMap<String, String>,
 }
 
 impl PcGraph {
@@ -222,7 +262,8 @@ impl PcGraph {
         let canonical = entry
             .canonicalize()
             .unwrap_or_else(|_| entry.to_path_buf());
-        Self::load(&canonical.to_string_lossy(), &FsFileLoader)
+        let loader = crate::resolver::PackageFileLoader::for_path(&canonical);
+        Self::load(&canonical.to_string_lossy(), &loader)
     }
 
     pub fn load(entry: &str, loader: &dyn FileLoader) -> Result<Self, String> {
@@ -251,6 +292,9 @@ impl PcGraph {
             entry: entry_norm.clone(),
             documents: BTreeMap::new(),
             resolved_imports: BTreeMap::new(),
+            resolved_import_targets: BTreeMap::new(),
+            file_packages: BTreeMap::new(),
+            file_module_ids: BTreeMap::new(),
         };
         let mut visiting = BTreeSet::new();
         graph.load_recursive_cached(&entry_norm, loader, cache, overlays, &mut visiting)?;
@@ -266,36 +310,93 @@ impl PcGraph {
         visiting: &mut BTreeSet<String>,
     ) -> Result<(), String> {
         let key = normalize_path(file_path);
+        if visiting.contains(&key) {
+            return Err(format!("circular `.pc` import involving `{key}`"));
+        }
         if self.documents.contains_key(&key) {
             return Ok(());
         }
-        if !visiting.insert(key.clone()) {
-            return Err(format!("circular `.pc` import involving `{key}`"));
-        }
+        visiting.insert(key.clone());
         let doc = if let Some(ov) = overlays.get(&key) {
             ov.clone()
         } else {
             let source = loader.load_source(&key)?;
             cache.parse_cached(&key, &source, loader)?.clone()
         };
-        let imports: Vec<(String, String)> = doc
-            .imports
-            .iter()
-            .map(|imp| {
-                let target = normalize_path(&loader.resolve_import(&key, &imp.path));
-                (imp.namespace.clone(), target)
-            })
-            .collect();
-        for (ns, target) in &imports {
+        self.file_module_ids
+            .insert(key.clone(), loader.module_id(&key));
+        if let Some(pkg) = loader.package_meta(&key) {
+            self.file_packages.insert(key.clone(), pkg);
+        }
+        let mut imports: Vec<(String, String, Option<crate::resolver::ResolvedImportTarget>)> =
+            Vec::with_capacity(doc.imports.len());
+        for imp in &doc.imports {
+            let target_info = loader.resolve_import_target(&key, &imp.path);
+            let target = match target_info.as_ref() {
+                Some(t) => t.canonical_path.clone(),
+                None => normalize_path(&loader.resolve_import_checked(&key, &imp.path)?),
+            };
+            imports.push((imp.namespace.clone(), target, target_info));
+        }
+        for (ns, target, target_info) in &imports {
             self.resolved_imports
                 .insert((key.clone(), ns.clone()), target.clone());
+            if let Some(info) = target_info {
+                if let Some(ref pkg) = info.package {
+                    self.file_packages.insert(target.clone(), pkg.clone());
+                }
+                self.resolved_import_targets
+                    .insert((key.clone(), ns.clone()), info.clone());
+            }
         }
         self.documents.insert(key.clone(), doc);
-        for (_, target) in imports {
+        for (_, target, _) in imports {
             self.load_recursive_cached(&target, loader, cache, overlays, visiting)?;
         }
         visiting.remove(&key);
         Ok(())
+    }
+
+    /// Resolve an import declaration to its canonical loaded file key, honoring loader-resolved
+    /// package imports before falling back to relative paths.
+    pub fn resolve_import_path(&self, from_file: &str, imp: &ImportDecl) -> String {
+        let from_norm = normalize_path(from_file);
+        if let Some(resolved) = self
+            .resolved_imports
+            .get(&(from_norm, imp.namespace.clone()))
+        {
+            return resolved.clone();
+        }
+        normalize_path(&resolve_relative_path(from_file, &imp.path))
+    }
+
+    /// Returns `true` when `file` belongs to a read-only external package (`node_modules`).
+    pub fn is_read_only_file(&self, file: &str) -> bool {
+        let norm = normalize_path(file);
+        self.file_packages
+            .get(&norm)
+            .or_else(|| self.file_packages.get(file))
+            .is_some_and(|p| p.is_read_only())
+    }
+
+    /// Effective CSS token prefix for a token owned by `owner_file`:
+    /// - If `owner_file` belongs to a Paperclip package, ALWAYS use that package's own `token_prefix`
+    ///   (never overwritten by the downstream consumer's `consumer_prefix`).
+    /// - Otherwise, use `consumer_prefix`.
+    pub fn effective_token_prefix<'a>(
+        &'a self,
+        owner_file: &str,
+        consumer_prefix: Option<&'a str>,
+    ) -> Option<&'a str> {
+        let norm = normalize_path(owner_file);
+        if let Some(pkg) = self
+            .file_packages
+            .get(&norm)
+            .or_else(|| self.file_packages.get(owner_file))
+        {
+            return pkg.token_prefix.as_deref();
+        }
+        consumer_prefix
     }
 
     pub fn entry_doc(&self) -> Result<&Document, String> {
@@ -439,10 +540,23 @@ impl PcGraph {
         } else {
             format!("{}-{tok_name}", ns_prefix.join("-"))
         };
+        // Package-owned tokens must NEVER be context-dependently renamed based on what other
+        // files a downstream consumer happens to load (would break parity with precompiled CSS).
+        let owner_norm = normalize_path(owner_file);
+        if self.file_packages.contains_key(&owner_norm)
+            || self.file_packages.contains_key(owner_file)
+        {
+            return base;
+        }
         let mut full_segs: Vec<String> = ns_prefix.to_vec();
         full_segs.push(tok_name.to_string());
         let mut declarer_count = 0usize;
-        for doc in self.documents.values() {
+        for (doc_file, doc) in &self.documents {
+            // Only count same-scope non-package siblings for local stem disambiguation;
+            // cross-package prefix differences are isolated by `effective_token_prefix`.
+            if self.file_packages.contains_key(doc_file) {
+                continue;
+            }
             if find_token_in_doc(doc, &full_segs, false).is_some() {
                 declarer_count += 1;
                 if declarer_count > 1 {
@@ -1117,7 +1231,7 @@ impl PcGraph {
                 return;
             };
             for imp in &doc.imports {
-                let resolved = normalize_path(&resolve_relative_path(file, &imp.path));
+                let resolved = graph.resolve_import_path(file, imp);
                 visit(graph, &resolved, false, visited, out);
             }
             let require_public = !is_entry;

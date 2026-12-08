@@ -5,12 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use paperclip::{
-    parse_document, parse_document_streaming, Document, FileLoader, ParseError, ParsedDocCache,
-    PcGraph, TargetSchemaRegistry,
+    parse_document, parse_document_streaming, Document, FileLoader, PackageFileLoader, PackageMeta,
+    ParseError, ParsedDocCache, PcGraph, ResolvedImportTarget, TargetSchemaRegistry,
 };
 
 use crate::protocol::Range;
-use crate::text_index::{normalize_path, path_to_uri, resolve_relative_path, uri_to_path, LineIndex};
+use crate::text_index::{normalize_path, path_to_uri, uri_to_path, LineIndex};
 
 #[derive(Debug, Clone)]
 pub struct OpenDocument {
@@ -51,14 +51,19 @@ impl OpenDocument {
     }
 }
 
-/// FileLoader that serves unsaved in-memory editor overlays first and falls back to disk.
+/// FileLoader that serves unsaved in-memory editor overlays first and falls back to disk,
+/// resolving both relative imports and external Paperclip packages (`PackageFileLoader`).
 pub struct OverlayFileLoader<'a> {
     overlays: &'a BTreeMap<String, OpenDocument>,
+    packages: PackageFileLoader,
 }
 
 impl<'a> OverlayFileLoader<'a> {
-    pub fn new(overlays: &'a BTreeMap<String, OpenDocument>) -> Self {
-        Self { overlays }
+    pub fn new(overlays: &'a BTreeMap<String, OpenDocument>, anchor: &Path) -> Self {
+        Self {
+            overlays,
+            packages: PackageFileLoader::for_path(anchor),
+        }
     }
 }
 
@@ -72,7 +77,31 @@ impl<'a> FileLoader for OverlayFileLoader<'a> {
     }
 
     fn resolve_import(&self, from_file: &str, import_path: &str) -> String {
-        resolve_relative_path(from_file, import_path)
+        self.packages.resolve_import(from_file, import_path)
+    }
+
+    fn resolve_import_checked(
+        &self,
+        from_file: &str,
+        import_path: &str,
+    ) -> Result<String, String> {
+        self.packages.resolve_import_checked(from_file, import_path)
+    }
+
+    fn module_id(&self, canonical_path: &str) -> String {
+        self.packages.module_id(canonical_path)
+    }
+
+    fn package_meta(&self, canonical_path: &str) -> Option<PackageMeta> {
+        self.packages.package_meta(canonical_path)
+    }
+
+    fn resolve_import_target(
+        &self,
+        from_file: &str,
+        import_path: &str,
+    ) -> Option<ResolvedImportTarget> {
+        self.packages.resolve_import_target(from_file, import_path)
     }
 }
 
@@ -226,13 +255,19 @@ impl Workspace {
         self.load_graph_tolerant_at(entry_path, None)
     }
 
+    /// Resolve an import specifier from `from_file` honoring `[paperclip.packages]` and `node_modules`.
+    pub fn resolve_import_path(&self, from_file: &str, import_path: &str) -> String {
+        let loader = PackageFileLoader::for_path(Path::new(from_file));
+        normalize_path(&loader.resolve_import(from_file, import_path))
+    }
+
     pub fn load_graph_tolerant_at(
         &mut self,
         entry_path: &str,
         cursor_offset: Option<usize>,
     ) -> Option<PcGraph> {
         let key = normalize_path(entry_path);
-        let loader = OverlayFileLoader::new(&self.open_docs);
+        let loader = OverlayFileLoader::new(&self.open_docs, Path::new(&key));
         if let Ok(graph) = PcGraph::load_cached(&key, &loader, &mut self.cache) {
             return Some(graph);
         }
@@ -245,11 +280,14 @@ impl Workspace {
             documents: BTreeMap::new(),
             ..Default::default()
         };
-        let mut queue: Vec<String> = entry_doc
-            .imports
-            .iter()
-            .map(|imp| resolve_relative_path(&key, &imp.path))
-            .collect();
+        let mut queue: Vec<String> = Vec::new();
+        for imp in &entry_doc.imports {
+            let resolved = normalize_path(&loader.resolve_import(&key, &imp.path));
+            graph
+                .resolved_imports
+                .insert((key.clone(), imp.namespace.clone()), resolved.clone());
+            queue.push(resolved);
+        }
         graph.documents.insert(key, entry_doc);
 
         let mut visited = BTreeSet::new();
@@ -265,7 +303,11 @@ impl Workspace {
                 continue;
             };
             for imp in &doc.imports {
-                queue.push(resolve_relative_path(&norm, &imp.path));
+                let resolved = normalize_path(&loader.resolve_import(&norm, &imp.path));
+                graph
+                    .resolved_imports
+                    .insert((norm.clone(), imp.namespace.clone()), resolved.clone());
+                queue.push(resolved);
             }
             graph.documents.insert(norm, doc);
         }
@@ -276,7 +318,7 @@ impl Workspace {
     /// Strict graph load (used by diagnostics so broken imports surface as explicit diagnostics).
     pub fn load_graph_strict(&mut self, entry_path: &str) -> Result<PcGraph, String> {
         let key = normalize_path(entry_path);
-        let loader = OverlayFileLoader::new(&self.open_docs);
+        let loader = OverlayFileLoader::new(&self.open_docs, Path::new(&key));
         PcGraph::load_cached(&key, &loader, &mut self.cache)
     }
 

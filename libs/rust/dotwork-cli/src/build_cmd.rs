@@ -14,16 +14,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use dotwork_compiler::code_bundler::transpile_tsx_to_esm;
 use dotwork_paperclip::{dotwork_mount_codegen_for_graph_with_schemas, dotwork_schema_registry};
 use paperclip::lower::to_pascal_case;
 use paperclip::{
-    export_tokens, is_external_or_data_url, validate_graph, DiagnosticSeverity,
-    DotworkProjectConfig, FsAssetResolver, FsFileLoader, ParsedDocCache, PcGraph, TargetEmitConfig,
-    TargetRuntimeKind, TargetSchemaRegistry, TokenExportFormat,
+    export_tokens, is_external_or_data_url, validate_graph, validate_package_exports,
+    DiagnosticSeverity, DotworkProjectConfig, FsAssetResolver, PackageFileLoader, ParsedDocCache,
+    PcGraph, TargetEmitConfig, TargetRuntimeKind, TargetSchemaRegistry, TokenExportFormat,
 };
 use paperclip_html::{
-    emit_html_preview, emit_react_dts, emit_react_tsx_with_options, lower_html_css_with_options,
-    render_fonts_css, HtmlLowerOptions, ReactCodegenOptions,
+    emit_html_preview, emit_react_dts, emit_react_dts_with_import_ext, emit_react_tsx_with_options,
+    lower_html_css_with_options, render_fonts_css, HtmlLowerOptions, ReactCodegenOptions,
 };
 use paperclip_native::{compile_compose_with_options, compile_swiftui, ComposeOptions};
 use serde_json::{json, Value};
@@ -31,10 +32,11 @@ use serde_json::{json, Value};
 use crate::exit;
 
 const BUILD_USAGE: &str = "\
-Usage: dotwork build [--target <name>] [--check] [--watch] [--json] [<dir-or-dotwork.toml-or-file.pc>]";
+Usage: dotwork build [--package] [--target <name>] [--check] [--watch] [--json] [<dir-or-dotwork.toml-or-file.pc>]";
 
 pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
     let mut target_filter: Option<String> = None;
+    let mut package_mode = false;
     let mut check_only = false;
     let mut watch_mode = false;
     let mut watch_interval_ms: u64 = 250;
@@ -45,6 +47,7 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
     let mut i = 0;
     while i < arguments.len() {
         match arguments[i].as_str() {
+            "--package" | "-p" => package_mode = true,
             "--target" | "-t" => {
                 i += 1;
                 let Some(val) = arguments.get(i) else {
@@ -108,6 +111,7 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
         return run_build_once(
             explicit_path.as_ref(),
             target_filter.as_deref(),
+            package_mode,
             check_only,
             json_output,
             false,
@@ -123,6 +127,7 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
     let _ = run_build_once(
         explicit_path.as_ref(),
         target_filter.as_deref(),
+        package_mode,
         check_only,
         json_output,
         true,
@@ -144,6 +149,7 @@ pub(crate) fn run_build_cli(arguments: &[String]) -> u8 {
         let _ = run_build_once(
             explicit_path.as_ref(),
             target_filter.as_deref(),
+            package_mode,
             check_only,
             json_output,
             true,
@@ -195,6 +201,7 @@ fn snapshot_watch_sigs(explicit_path: Option<&PathBuf>) -> BTreeMap<PathBuf, (u6
 fn run_build_once(
     explicit_path: Option<&PathBuf>,
     target_filter: Option<&str>,
+    package_mode: bool,
     check_only: bool,
     json_output: bool,
     ndjson_line: bool,
@@ -204,10 +211,27 @@ fn run_build_once(
         .cloned()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let project_cfg = DotworkProjectConfig::load(&start_dir);
+    let pkg_loader = PackageFileLoader::from_config(&project_cfg);
 
     let files: Vec<PathBuf> = match explicit_path {
         Some(p) if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("pc") => {
             vec![p.clone()]
+        }
+        _ if package_mode => {
+            if let Some(ref meta) = pkg_loader.self_package {
+                PackageFileLoader::list_package_pc_files(meta)
+                    .into_iter()
+                    .map(|(abs, _)| abs)
+                    .collect()
+            } else {
+                match project_cfg.collect_pc_files() {
+                    Ok(collected) => collected,
+                    Err(e) => {
+                        eprintln!("dotwork build --package: {e}");
+                        return exit::COMMAND_ERROR;
+                    }
+                }
+            }
         }
         _ => match project_cfg.collect_pc_files() {
             Ok(collected) => collected,
@@ -225,7 +249,33 @@ fn run_build_once(
         return exit::COMMAND_ERROR;
     }
 
-    let active_targets: Vec<TargetEmitConfig> = if !project_cfg.paperclip.targets.is_empty() {
+    let package_out_dir_rel: Option<String> = if package_mode {
+        Some(
+            pkg_loader
+                .self_package
+                .as_ref()
+                .and_then(|m| m.out_dir.as_deref())
+                .map(|s| s.trim().trim_matches('/').to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "dist/pc".to_string()),
+        )
+    } else {
+        None
+    };
+
+    let active_targets: Vec<TargetEmitConfig> = if package_mode {
+        vec![TargetEmitConfig {
+            name: Some("package".to_string()),
+            emit: vec![
+                "react.js".to_string(),
+                "react.d.ts".to_string(),
+                "css".to_string(),
+            ],
+            out_dir: package_out_dir_rel.clone(),
+            emit_dts: true,
+            ..TargetEmitConfig::default()
+        }]
+    } else if !project_cfg.paperclip.targets.is_empty() {
         let filtered: Vec<TargetEmitConfig> = project_cfg
             .paperclip
             .targets
@@ -264,7 +314,7 @@ fn run_build_once(
 
     for path in &files {
         let path_str = path.to_string_lossy().into_owned();
-        match PcGraph::load_cached(&path_str, &FsFileLoader, cache) {
+        match PcGraph::load_cached(&path_str, &pkg_loader, cache) {
             Ok(graph) => {
                 for d in validate_graph(&graph, &registry) {
                     if matches!(d.severity, DiagnosticSeverity::Error) {
@@ -312,6 +362,52 @@ fn run_build_once(
     let mut emitted_reports: Vec<Value> = Vec::new();
     let mut drifted: Vec<String> = Vec::new();
     let mut compile_errors: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut seen_warnings: BTreeSet<String> = BTreeSet::new();
+
+    // Load self `package.json#exports` for publisher validation in `--package` mode.
+    let self_pkg_exports: Option<(String, Value)> = if package_mode {
+        if let Some(ref meta) = pkg_loader.self_package {
+            meta.exports
+                .as_ref()
+                .map(|exp| (meta.name.clone(), exp.clone()))
+        } else {
+            let pkg_json_path = project_cfg.root_dir.join("package.json");
+            fs::read_to_string(&pkg_json_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|val| {
+                    let exp = val.get("exports")?.clone();
+                    let name = val
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("package")
+                        .to_string();
+                    Some((name, exp))
+                })
+        }
+    } else {
+        None
+    };
+
+    let package_pc_dir: Option<PathBuf> = if package_mode {
+        Some(
+            pkg_loader
+                .self_package
+                .as_ref()
+                .map(|m| m.pc_dir.clone())
+                .unwrap_or_else(|| {
+                    let candidate = project_cfg.root_dir.join("pc");
+                    if candidate.is_dir() {
+                        candidate
+                    } else {
+                        project_cfg.root_dir.clone()
+                    }
+                }),
+        )
+    } else {
+        None
+    };
 
     for target_cfg in &active_targets {
         let target_name = target_cfg
@@ -319,6 +415,7 @@ fn run_build_once(
             .clone()
             .unwrap_or_else(|| target_cfg.emit.join("+"));
         let want_tsx = target_wants(target_cfg, "react.tsx");
+        let want_js = target_wants(target_cfg, "react.js");
         let want_css = target_wants(target_cfg, "css");
         let want_dts = target_cfg.emit_dts || target_wants(target_cfg, "react.d.ts");
         let want_html = target_wants(target_cfg, "html");
@@ -326,7 +423,7 @@ fn run_build_once(
         let want_compose = target_wants(target_cfg, "compose");
         let token_formats = target_token_formats(target_cfg);
 
-        let needs_web_lower = want_tsx || want_css || want_dts || want_html;
+        let needs_web_lower = want_tsx || want_js || want_css || want_dts || want_html;
         let effective_assets = target_cfg.effective_asset_policy(&project_cfg.paperclip.assets);
         let mut main_css_chunks: Vec<String> = Vec::new();
         let mut wrote_main_fonts = false;
@@ -393,22 +490,43 @@ fn run_build_once(
 
             // 2. Web / React / CSS / HTML lowering (strict target routing: only `html` or `any`)
             if needs_web_lower && matches!(entry_target, "html" | "any") {
-                let base_out = output_base_path(&project_cfg, target_cfg, pc_path);
+                let base_out = if let Some(ref pc_dir) = package_pc_dir {
+                    package_output_base_path(&project_cfg, target_cfg, pc_dir, pc_path)
+                } else {
+                    output_base_path(&project_cfg, target_cfg, pc_path)
+                };
                 let file_name = Path::new(&base_out)
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("component.pc");
                 let asset_resolver =
                     FsAssetResolver::new(&project_cfg.root_dir, effective_assets.clone());
+                let effective_token_prefix = if package_mode {
+                    pkg_loader
+                        .self_package
+                        .as_ref()
+                        .and_then(|m| m.token_prefix.as_deref())
+                        .or(project_cfg.paperclip.token_prefix.as_deref())
+                } else {
+                    project_cfg.paperclip.token_prefix.as_deref()
+                };
                 let lower_opts = HtmlLowerOptions {
                     asset_resolver: &asset_resolver,
                     extra_fonts: &project_cfg.paperclip.fonts,
                     global_styles: &global_styles,
-                    token_prefix: project_cfg.paperclip.token_prefix.as_deref(),
-                    emit_imported_tokens: want_html && !want_tsx,
+                    token_prefix: effective_token_prefix,
+                    emit_imported_tokens: want_html && !want_tsx && !want_js,
+                    emit_imported_component_css: want_html && !want_tsx && !want_js,
                 };
                 match lower_html_css_with_options(graph, &lower_opts) {
                     Ok(lowered) => {
+                        for imp in &lowered.imports {
+                            if let Some(ref warn) = imp.exports_warning {
+                                if seen_warnings.insert(warn.clone()) {
+                                    warnings.push(warn.clone());
+                                }
+                            }
+                        }
                         for (asset_rel, bytes) in &lowered.emitted_assets {
                             let asset_abs = project_cfg.resolve_path(asset_rel);
                             record_bytes_artifact(
@@ -475,8 +593,39 @@ fn run_build_once(
                                 &mut compile_errors,
                             );
                         }
+                        if want_js {
+                            let css_import = format!("./{file_name}.css");
+                            let react_opts = ReactCodegenOptions {
+                                mount: dotwork_mount_codegen_for_graph_with_schemas(
+                                    graph, &registry,
+                                ),
+                                relative_pc_import_ext: Some(".js".to_string()),
+                                ..ReactCodegenOptions::default()
+                            };
+                            let tsx = emit_react_tsx_with_options(&lowered, &css_import, &react_opts);
+                            let virtual_tsx_name = format!("{file_name}.tsx");
+                            match transpile_tsx_to_esm(&virtual_tsx_name, &tsx) {
+                                Ok(js) => {
+                                    record_artifact(
+                                        &PathBuf::from(format!("{base_out}.js")),
+                                        &js,
+                                        &target_name,
+                                        "react.js",
+                                        check_only,
+                                        &mut emitted_reports,
+                                        &mut drifted,
+                                        &mut compile_errors,
+                                    );
+                                }
+                                Err(e) => compile_errors.push(format!("{path_str} (react.js): {e}")),
+                            }
+                        }
                         if want_dts {
-                            let dts = emit_react_dts(&lowered);
+                            let dts = if want_js {
+                                emit_react_dts_with_import_ext(&lowered, Some(".js"))
+                            } else {
+                                emit_react_dts(&lowered)
+                            };
                             record_artifact(
                                 &PathBuf::from(format!("{base_out}.d.ts")),
                                 &dts,
@@ -487,6 +636,26 @@ fn run_build_once(
                                 &mut drifted,
                                 &mut compile_errors,
                             );
+                        }
+                        if let (Some((ref pkg_name, ref exports_val)), Some(ref out_rel)) =
+                            (&self_pkg_exports, &package_out_dir_rel)
+                        {
+                            let out_root = project_cfg.resolve_path(out_rel);
+                            let rel_emitted = Path::new(&base_out)
+                                .strip_prefix(&out_root)
+                                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_else(|_| file_name.to_string());
+                            let js_subpath = format!("./{out_rel}/{rel_emitted}.js");
+                            let css_subpath = format!("./{out_rel}/{rel_emitted}.css");
+                            for sub in [&js_subpath, &css_subpath] {
+                                if let Some(warn) =
+                                    validate_package_exports(exports_val, pkg_name, sub)
+                                {
+                                    if seen_warnings.insert(warn.clone()) {
+                                        warnings.push(warn);
+                                    }
+                                }
+                            }
                         }
                         if want_html {
                             let title = pc_path
@@ -585,6 +754,8 @@ fn run_build_once(
         let payload = json!({
             "ok": ok,
             "config": project_cfg.config_path.as_ref().map(|p| p.display().to_string()),
+            "packageMode": package_mode,
+            "outDir": package_out_dir_rel,
             "checkOnly": check_only,
             "inputCount": graphs.len(),
             "targetCount": active_targets.len(),
@@ -592,6 +763,7 @@ fn run_build_once(
             "cacheMisses": cache.parse_misses(),
             "files": emitted_reports,
             "drifted": drifted,
+            "warnings": warnings,
             "errors": compile_errors,
         });
         let encoded = if ndjson_line {
@@ -601,6 +773,9 @@ fn run_build_once(
         };
         println!("{}", encoded.unwrap_or_else(|_| "{}".to_string()));
     } else {
+        for warn in &warnings {
+            eprintln!("dotwork build: warning: {warn}");
+        }
         for err in &compile_errors {
             eprintln!("dotwork build: {err}");
         }
@@ -701,6 +876,7 @@ fn target_wants(target: &TargetEmitConfig, kind: &str) -> bool {
         let base = e.split(':').next().unwrap_or(e.as_str()).to_ascii_lowercase();
         match kind {
             "react.tsx" => matches!(base.as_str(), "react.tsx" | "react" | "tsx"),
+            "react.js" => matches!(base.as_str(), "react.js" | "js" | "esm"),
             "react.d.ts" => matches!(base.as_str(), "react.d.ts" | "dts" | "d.ts"),
             "swiftui" => matches!(base.as_str(), "swiftui" | "swift"),
             "compose" => matches!(base.as_str(), "compose" | "kotlin" | "kt"),
@@ -728,6 +904,30 @@ fn canonical_key(p: &Path) -> String {
         .unwrap_or_else(|_| p.to_path_buf())
         .to_string_lossy()
         .into_owned()
+}
+
+fn package_output_base_path(
+    cfg: &DotworkProjectConfig,
+    target: &TargetEmitConfig,
+    pc_dir: &Path,
+    pc_path: &Path,
+) -> String {
+    let out_dir = target.out_dir.as_deref().unwrap_or("dist/pc");
+    let out_root = cfg.resolve_path(out_dir);
+    let rel = pc_path
+        .strip_prefix(pc_dir)
+        .map(Path::to_path_buf)
+        .or_else(|_| {
+            let cp = fs::canonicalize(pc_path)?;
+            let cd = fs::canonicalize(pc_dir)?;
+            Ok::<PathBuf, std::io::Error>(
+                cp.strip_prefix(&cd)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|_| PathBuf::from(pc_path.file_name().unwrap_or_default())),
+            )
+        })
+        .unwrap_or_else(|_| PathBuf::from(pc_path.file_name().unwrap_or_default()));
+    out_root.join(rel).to_string_lossy().into_owned()
 }
 
 fn output_base_path(

@@ -235,7 +235,7 @@ pub struct HtmlDiffBatch {
 /// updates for canvases already seeded in `html_cache` (omitting full `htmlOutputsByCanvas`
 /// payloads on incremental diffs for a 95–99% WS bandwidth cut).
 pub fn lower_and_diff_html_entries(
-    mem: &paperclip::MemoryFileLoader,
+    mem: &dyn paperclip::FileLoader,
     html_entries: &[String],
     html_cache: &mut BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pc_ast_cache: &mut paperclip::ParsedDocCache,
@@ -253,7 +253,7 @@ pub fn lower_and_diff_html_entries(
 /// ephemeral streaming [`paperclip::Document`] overlays directly without re-serializing or
 /// re-parsing streaming buffers.
 pub fn lower_and_diff_html_entries_with_overlays(
-    mem: &paperclip::MemoryFileLoader,
+    mem: &dyn paperclip::FileLoader,
     html_entries: &[String],
     html_cache: &mut BTreeMap<String, paperclip_html::HtmlCssOutput>,
     pc_ast_cache: &mut paperclip::ParsedDocCache,
@@ -355,7 +355,7 @@ pub fn lower_and_diff_html_entries_with_overlays(
 /// state.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_mounted_artifacts_for_canvases(
-    mem: &paperclip::MemoryFileLoader,
+    mem: &dyn paperclip::FileLoader,
     canvases: &[String],
     changed_rels: &[String],
     pc_ast_cache: &mut paperclip::ParsedDocCache,

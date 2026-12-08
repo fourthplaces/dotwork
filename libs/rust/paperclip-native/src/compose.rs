@@ -95,6 +95,30 @@ impl<'a> ComposeCtx<'a> {
         // 1. Identify discriminated union arms & shared properties via shared target-agnostic IR.
         self.union_arm_membership = index_discriminated_union_arms(self.graph);
 
+        let current_kt_pkg = self.options.package.trim();
+        let external_kotlin_pkg = |file: &str| -> Option<&str> {
+            if file == self.graph.entry {
+                return None;
+            }
+            let kp = self
+                .graph
+                .file_packages
+                .get(file)
+                .and_then(|p| p.kotlin_package.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            if kp == current_kt_pkg {
+                return None;
+            }
+            Some(kp)
+        };
+        let mut external_packages: BTreeSet<String> = BTreeSet::new();
+        for file in self.graph.documents.keys() {
+            if let Some(kp) = external_kotlin_pkg(file) {
+                external_packages.insert(kp.to_string());
+            }
+        }
+
         let mut body = String::new();
 
         // 2. Design tokens
@@ -104,7 +128,10 @@ impl<'a> ComposeCtx<'a> {
                 continue;
             }
             let obj_name = kotlin_tokens_obj_name(file);
-            body.push_str(&format!("object {obj_name} {{\n"));
+            let is_external = external_kotlin_pkg(file).is_some();
+            if !is_external {
+                body.push_str(&format!("object {obj_name} {{\n"));
+            }
             let mut seen = BTreeSet::new();
             for (ns, tok) in toks {
                 let key = match ns {
@@ -115,13 +142,17 @@ impl<'a> ComposeCtx<'a> {
                 if !seen.insert(ident.clone()) {
                     continue;
                 }
-                let resolved = self.graph.resolve_expr(file, &tok.value);
-                let (ty, lit) = kotlin_token_type_and_literal(&resolved, tok.type_expr.as_ref());
-                body.push_str(&format!("    val {ident}: {ty} = {lit}\n"));
+                if !is_external {
+                    let resolved = self.graph.resolve_expr(file, &tok.value);
+                    let (ty, lit) = kotlin_token_type_and_literal(&resolved, tok.type_expr.as_ref());
+                    body.push_str(&format!("    val {ident}: {ty} = {lit}\n"));
+                }
                 self.token_refs
                     .insert((file.clone(), key), format!("{obj_name}.{ident}"));
             }
-            body.push_str("}\n\n");
+            if !is_external {
+                body.push_str("}\n\n");
+            }
         }
 
         // 3. Emit `sealed interface` discriminated unions first, then `data class` records & enums.
@@ -129,6 +160,9 @@ impl<'a> ComposeCtx<'a> {
         let mut seen_types = BTreeSet::new();
         for pass in 0..2 {
             for file in &ordered_files {
+                if external_kotlin_pkg(file).is_some() {
+                    continue;
+                }
                 let Some(doc) = self.graph.documents.get(file) else {
                     continue;
                 };
@@ -149,6 +183,9 @@ impl<'a> ComposeCtx<'a> {
         // 4. Components
         let mut seen_comps = BTreeSet::new();
         for file in &ordered_files {
+            if external_kotlin_pkg(file).is_some() {
+                continue;
+            }
             let Some(doc) = self.graph.documents.get(file) else {
                 continue;
             };
@@ -166,6 +203,9 @@ impl<'a> ComposeCtx<'a> {
         let pkg = self.options.package.trim();
         if !pkg.is_empty() {
             out.push_str(&format!("package {pkg}\n\n"));
+        }
+        for ext_pkg in &external_packages {
+            out.push_str(&format!("import {ext_pkg}.*\n"));
         }
         out.push_str("import androidx.compose.foundation.background\n");
         out.push_str("import androidx.compose.foundation.border\n");

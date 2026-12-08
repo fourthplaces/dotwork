@@ -1116,3 +1116,143 @@ fn portable_gpu_end_to_end_compile_and_metal_preview() {
 
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn dotwork_build_package_emits_esm_js_dts_css_and_validates_exports() {
+    let work = scratch("build-package-publisher");
+    let pc_forms = work.join("pc/forms");
+    std::fs::create_dir_all(&pc_forms).unwrap();
+
+    std::fs::write(
+        work.join("dotwork.toml"),
+        r#"[paperclip.package]
+name = "@acme/kit"
+dir = "pc"
+token_prefix = "acme"
+out_dir = "dist/pc"
+"#,
+    )
+    .unwrap();
+    // Missing `./dist/pc/*` export initially -> should surface actionable warning!
+    std::fs::write(
+        work.join("package.json"),
+        r#"{
+  "name": "@acme/kit",
+  "version": "1.0.0",
+  "exports": {
+    ".": "./dist/index.js"
+  }
+}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        work.join("pc/tokens.pc"),
+        r#"target html
+public token accent #2563eb
+public type FieldSize = "sm" | "md"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pc_forms.join("input.pc"),
+        r#"target html
+import "../tokens.pc" as tokens
+
+public component TextInput {
+  prop size?: tokens.FieldSize
+  prop placeholder: string = "Type..."
+  render input root(placeholder: placeholder) {
+    style {
+      borderColor: tokens.accent
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Run `dotwork build --package --json`
+    let (code, res, stderr) =
+        run_json(&["build", "--package", "--json", work.to_str().unwrap()], None);
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {res}");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["packageMode"], json!(true));
+    assert_eq!(res["outDir"], json!("dist/pc"));
+
+    // Actionable exports warning surfaced because `./dist/pc/*` wasn't exported yet
+    let warnings = res["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("./dist/pc/")),
+        "expected exports warning for missing ./dist/pc/*, got: {warnings:?}"
+    );
+
+    // 2. Verify emitted `.pc.js`, `.pc.d.ts`, `.pc.css` under `dist/pc/`
+    let input_js = std::fs::read_to_string(work.join("dist/pc/forms/input.pc.js"))
+        .expect("read dist/pc/forms/input.pc.js");
+    let input_dts = std::fs::read_to_string(work.join("dist/pc/forms/input.pc.d.ts"))
+        .expect("read dist/pc/forms/input.pc.d.ts");
+    let input_css = std::fs::read_to_string(work.join("dist/pc/forms/input.pc.css"))
+        .expect("read dist/pc/forms/input.pc.css");
+    let tokens_css = std::fs::read_to_string(work.join("dist/pc/tokens.pc.css"))
+        .expect("read dist/pc/tokens.pc.css");
+
+    assert!(
+        input_js.contains("React.createElement"),
+        "emitted .pc.js must be transpiled JS (no raw JSX):\n{input_js}"
+    );
+    assert!(
+        !input_js.contains("export type "),
+        "emitted .pc.js must strip TypeScript types:\n{input_js}"
+    );
+    assert!(
+        input_js.contains("\"./input.pc.css\""),
+        "emitted .pc.js must import sibling CSS:\n{input_js}"
+    );
+    assert!(
+        input_dts.contains("import type * as tokens from \"../tokens.pc.js\";"),
+        "emitted .pc.d.ts must reference relative .pc.js module:\n{input_dts}"
+    );
+    assert!(
+        input_css.contains("var(--acme-accent"),
+        "package token_prefix must be respected:\n{input_css}"
+    );
+    assert!(
+        tokens_css.contains("--acme-accent: #2563eb;"),
+        "tokens.pc.css must declare --acme-accent:\n{tokens_css}"
+    );
+
+    // 3. Add `"./dist/pc/*": "./dist/pc/*"` to package.json#exports and run `--package --check`
+    std::fs::write(
+        work.join("package.json"),
+        r#"{
+  "name": "@acme/kit",
+  "version": "1.0.0",
+  "exports": {
+    ".": "./dist/index.js",
+    "./dist/pc/*": "./dist/pc/*"
+  }
+}"#,
+    )
+    .unwrap();
+    let (code2, res2, stderr2) = run_json(
+        &[
+            "build",
+            "--package",
+            "--check",
+            "--json",
+            work.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(code2, 0, "stderr: {stderr2}\nres: {res2}");
+    assert_eq!(res2["ok"], json!(true));
+    assert!(
+        res2["warnings"].as_array().unwrap().is_empty(),
+        "expected zero exports warnings once ./dist/pc/* is exported: {}",
+        res2["warnings"]
+    );
+
+    let _ = std::fs::remove_dir_all(&work);
+}

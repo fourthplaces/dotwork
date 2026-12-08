@@ -22,6 +22,10 @@ export type AvailableComponentOption = {
   isPublic?: boolean;
   file?: string;
   target?: string;
+  /** Owning Paperclip package name (e.g. `"@mothership/kit"`), omitted for project-local components. */
+  package?: string | null;
+  /** True when the owning package is read-only (`node_modules`). */
+  readOnly?: boolean;
   /** True when this component belongs to a different target engine and mounts via `<Mount>`. */
   isCrossTargetMount?: boolean;
 };
@@ -750,6 +754,8 @@ export function splitPcLayerTree(
       targetId: ifaceComp.target ?? pcInterface?.target ?? tree.target,
       docText: ifaceComp.docText,
       file: ifaceComp.file,
+      packageName: ifaceComp.package ?? undefined,
+      readOnly: ifaceComp.readOnly ? true : undefined,
       usedIn: graphUsages.map((u) => ({
         file: u.file,
         inComponent: u.inComponent ?? null,
@@ -876,6 +882,8 @@ export function listAvailableComponents(
       isPublic: comp.isPublic,
       file: comp.file,
       target: comp.target,
+      package: comp.package ?? null,
+      readOnly: Boolean(comp.readOnly),
       isCrossTargetMount: mountableCrossTarget,
     });
   }

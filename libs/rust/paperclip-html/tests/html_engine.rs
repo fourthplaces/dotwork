@@ -246,6 +246,7 @@ public component StatusToast {
         &ReactCodegenOptions {
             mount: MountCodegen::default(),
             slot_fallbacks_at_runtime: true,
+            ..ReactCodegenOptions::default()
         },
     );
     assert!(tsx_fallback.contains("{props.icon ?? ("));

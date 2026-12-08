@@ -117,6 +117,64 @@ fn default_paperclip_target() -> String {
     "react".to_string()
 }
 
+/// Package self-metadata declared by a reusable Paperclip package in `[paperclip.package]`
+/// (`dotwork.toml`) or `"paperclip"` (`package.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageSelfConfig {
+    /// Package name (e.g. `"@mothership/kit"`). Falls back to `package.json#name` or directory name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Directory containing `.pc` source files relative to the package root (defaults to `"pc"` if present, else `"."`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    /// Optional single-file package entry relative to `dir` (defaults to `"index.pc"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    /// Owner-scoped CSS token prefix for tokens declared by this package (e.g. `"ms"` -> `--ms-surface`).
+    /// Never overwritten by a downstream consumer's `token_prefix`.
+    #[serde(default, alias = "token_prefix", skip_serializing_if = "Option::is_none")]
+    pub token_prefix: Option<String>,
+    /// Compiled output directory for published packages (e.g. `"dist/pc"`).
+    #[serde(default, alias = "out_dir", skip_serializing_if = "Option::is_none")]
+    pub out_dir: Option<String>,
+    /// Optional SwiftPM module name for `paperclip-native` SwiftUI imports (e.g. `"MothershipKit"`).
+    #[serde(default, alias = "swift_module", skip_serializing_if = "Option::is_none")]
+    pub swift_module: Option<String>,
+    /// Optional Kotlin package name for `paperclip-native` Jetpack Compose imports (e.g. `"com.mothership.kit"`).
+    #[serde(default, alias = "kotlin_package", skip_serializing_if = "Option::is_none")]
+    pub kotlin_package: Option<String>,
+}
+
+/// Explicit external Paperclip package mount configured by a consumer in `dotwork.toml`
+/// (`[paperclip.packages]` or `[[paperclip.packages]]`) or `.dotproj/project.json` (`"packages"`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageMountConfig {
+    /// Bare package specifier (e.g. `"@mothership/kit"`).
+    pub name: String,
+    /// Path to the package root (relative to config root or absolute).
+    pub path: String,
+    /// Optional override for the package's `.pc` source directory relative to `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    /// Optional override for the package's CSS token prefix.
+    #[serde(default, alias = "token_prefix", skip_serializing_if = "Option::is_none")]
+    pub token_prefix: Option<String>,
+    /// Explicit read-only guard override (`false` by default for local mounts, `true` for `node_modules`).
+    #[serde(default, alias = "read_only", skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+    /// Optional override for the package's compiled output directory.
+    #[serde(default, alias = "out_dir", skip_serializing_if = "Option::is_none")]
+    pub out_dir: Option<String>,
+    /// Optional override for SwiftUI module import name.
+    #[serde(default, alias = "swift_module", skip_serializing_if = "Option::is_none")]
+    pub swift_module: Option<String>,
+    /// Optional override for Jetpack Compose package name.
+    #[serde(default, alias = "kotlin_package", skip_serializing_if = "Option::is_none")]
+    pub kotlin_package: Option<String>,
+}
+
 /// `[paperclip]` project configuration shared across `dotwork.toml` and `.dotproj/project.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,6 +202,18 @@ pub struct PaperclipProjectConfig {
     pub assets: AssetPolicy,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<TargetEmitConfig>,
+    /// Self-metadata when this repo/folder is itself a reusable Paperclip package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<PackageSelfConfig>,
+    /// Explicitly mounted external Paperclip packages (`[paperclip.packages]` / `[[paperclip.packages]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<PackageMountConfig>,
+    /// Enable automatic `node_modules` package resolution (defaults to `true` when omitted).
+    #[serde(default, alias = "resolve_node_modules", skip_serializing_if = "Option::is_none")]
+    pub resolve_node_modules: Option<bool>,
+    /// Directories searched when resolving bare package imports (defaults to `["node_modules"]`).
+    #[serde(default, alias = "module_dirs", skip_serializing_if = "Vec::is_empty")]
+    pub module_dirs: Vec<String>,
 }
 
 impl Default for PaperclipProjectConfig {
@@ -160,6 +230,10 @@ impl Default for PaperclipProjectConfig {
             global_styles: Vec::new(),
             assets: AssetPolicy::default(),
             targets: Vec::new(),
+            package: None,
+            packages: Vec::new(),
+            resolve_node_modules: None,
+            module_dirs: Vec::new(),
         }
     }
 }
@@ -274,6 +348,9 @@ impl DotworkProjectConfig {
             PaperclipAssets,
             PaperclipFont,
             PaperclipTarget,
+            PaperclipPackageSelf,
+            PaperclipPackagesMap,
+            PaperclipPackageArray,
             Export,
             Mcp,
         }
@@ -299,6 +376,10 @@ impl DotworkProjectConfig {
                         self.paperclip.targets.push(TargetEmitConfig::default());
                         ActiveTable::PaperclipTarget
                     }
+                    "paperclip.packages" => {
+                        self.paperclip.packages.push(PackageMountConfig::default());
+                        ActiveTable::PaperclipPackageArray
+                    }
                     _ => ActiveTable::None,
                 };
                 idx += 1;
@@ -309,6 +390,13 @@ impl DotworkProjectConfig {
                 active = match name {
                     "paperclip" => ActiveTable::Paperclip,
                     "paperclip.assets" => ActiveTable::PaperclipAssets,
+                    "paperclip.package" => {
+                        if self.paperclip.package.is_none() {
+                            self.paperclip.package = Some(PackageSelfConfig::default());
+                        }
+                        ActiveTable::PaperclipPackageSelf
+                    }
+                    "paperclip.packages" => ActiveTable::PaperclipPackagesMap,
                     "export" => ActiveTable::Export,
                     "mcp" => ActiveTable::Mcp,
                     _ => ActiveTable::None,
@@ -336,6 +424,7 @@ impl DotworkProjectConfig {
                             "entries" => self.paperclip.entries = items,
                             "watch" => self.paperclip.watch = items,
                             "global_styles" | "globalStyles" => self.paperclip.global_styles = items,
+                            "module_dirs" | "moduleDirs" => self.paperclip.module_dirs = items,
                             _ => {}
                         },
                         ActiveTable::PaperclipTarget => {
@@ -364,8 +453,78 @@ impl DotworkProjectConfig {
                             "emit_dts" | "emitDts" => {
                                 self.paperclip.emit_dts = val.trim() == "true";
                             }
+                            "resolve_node_modules" | "resolveNodeModules" => {
+                                self.paperclip.resolve_node_modules = Some(val.trim() == "true");
+                            }
                             _ => {}
                         },
+                        ActiveTable::PaperclipPackageSelf => {
+                            if let Some(p) = self.paperclip.package.as_mut() {
+                                match key {
+                                    "name" => p.name = parse_opt_string(&val),
+                                    "dir" => p.dir = parse_opt_string(&val),
+                                    "entry" => p.entry = parse_opt_string(&val),
+                                    "token_prefix" | "tokenPrefix" => {
+                                        p.token_prefix = parse_opt_string(&val);
+                                    }
+                                    "out_dir" | "outDir" => p.out_dir = parse_opt_string(&val),
+                                    "swift_module" | "swiftModule" => {
+                                        p.swift_module = parse_opt_string(&val);
+                                    }
+                                    "kotlin_package" | "kotlinPackage" => {
+                                        p.kotlin_package = parse_opt_string(&val);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        ActiveTable::PaperclipPackagesMap => {
+                            let pkg_name = parse_opt_string(key).unwrap_or_else(|| key.to_string());
+                            if let Some(path) = parse_opt_string(&val) {
+                                if let Some(existing) =
+                                    self.paperclip.packages.iter_mut().find(|p| p.name == pkg_name)
+                                {
+                                    existing.path = path;
+                                } else {
+                                    self.paperclip.packages.push(PackageMountConfig {
+                                        name: pkg_name,
+                                        path,
+                                        ..PackageMountConfig::default()
+                                    });
+                                }
+                            }
+                        }
+                        ActiveTable::PaperclipPackageArray => {
+                            if let Some(p) = self.paperclip.packages.last_mut() {
+                                match key {
+                                    "name" => {
+                                        if let Some(s) = parse_opt_string(&val) {
+                                            p.name = s;
+                                        }
+                                    }
+                                    "path" => {
+                                        if let Some(s) = parse_opt_string(&val) {
+                                            p.path = s;
+                                        }
+                                    }
+                                    "dir" => p.dir = parse_opt_string(&val),
+                                    "token_prefix" | "tokenPrefix" => {
+                                        p.token_prefix = parse_opt_string(&val);
+                                    }
+                                    "read_only" | "readOnly" => {
+                                        p.read_only = Some(val.trim() == "true");
+                                    }
+                                    "out_dir" | "outDir" => p.out_dir = parse_opt_string(&val),
+                                    "swift_module" | "swiftModule" => {
+                                        p.swift_module = parse_opt_string(&val);
+                                    }
+                                    "kotlin_package" | "kotlinPackage" => {
+                                        p.kotlin_package = parse_opt_string(&val);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
                         ActiveTable::PaperclipAssets => match key {
                             "embed_max_bytes" | "embedMaxBytes" => {
                                 self.paperclip.assets.embed_max_bytes = val.trim().parse::<i64>().ok();
@@ -502,6 +661,10 @@ impl DotworkProjectConfig {
                 "globalStyles": self.paperclip.global_styles,
                 "assets": self.paperclip.assets,
                 "targets": self.paperclip.targets,
+                "package": self.paperclip.package,
+                "packages": self.paperclip.packages,
+                "resolveNodeModules": self.paperclip.resolve_node_modules,
+                "moduleDirs": self.paperclip.module_dirs,
             },
             "export": {
                 "playerJs": self.export.player_js,

@@ -1,5 +1,131 @@
 use super::*;
 
+/// Hybrid session Paperclip loader: serves live in-memory `.pc` workspace files first and
+/// resolves bare external package imports (e.g. `@mothership/kit/buttons`) via
+/// [`paperclip::PackageFileLoader`] bounded by the server's configured `allowed_roots`.
+struct SessionPcLoader {
+    memory: paperclip::MemoryFileLoader,
+    packages: Option<paperclip::PackageFileLoader>,
+    anchor_dir: Option<PathBuf>,
+}
+
+impl SessionPcLoader {
+    fn for_session(
+        session: &Session,
+        files: &BTreeMap<String, String>,
+        allowed_roots: Vec<PathBuf>,
+    ) -> Self {
+        let mut memory = paperclip::MemoryFileLoader::default();
+        for (k, v) in files {
+            memory = memory.with_file(k.clone(), v.clone());
+        }
+        let anchor_dir = session
+            .project_root
+            .clone()
+            .or_else(|| {
+                session.source_path.as_ref().map(|p| {
+                    if p.is_file() {
+                        p.parent().unwrap_or(p).to_path_buf()
+                    } else {
+                        p.clone()
+                    }
+                })
+            });
+        let packages = anchor_dir.as_ref().map(|dir| {
+            let loader = paperclip::PackageFileLoader::for_path(dir);
+            if allowed_roots.is_empty() {
+                loader
+            } else {
+                loader.with_allowed_roots(allowed_roots)
+            }
+        });
+        Self {
+            memory,
+            packages,
+            anchor_dir,
+        }
+    }
+
+    fn resolve_anchor_path(&self, from_file: &str) -> String {
+        if Path::new(from_file).is_absolute() {
+            return from_file.to_string();
+        }
+        if let Some(ref dir) = self.anchor_dir {
+            return dir.join("pc").join(from_file).to_string_lossy().into_owned();
+        }
+        from_file.to_string()
+    }
+}
+
+impl paperclip::FileLoader for SessionPcLoader {
+    fn load_source(&self, canonical_path: &str) -> Result<String, String> {
+        if let Ok(src) = self.memory.load_source(canonical_path) {
+            return Ok(src);
+        }
+        if let Some(ref pkgs) = self.packages {
+            return pkgs.load_source(canonical_path);
+        }
+        self.memory.load_source(canonical_path)
+    }
+
+    fn resolve_import(&self, from_file: &str, import_path: &str) -> String {
+        if paperclip::is_bare_specifier(import_path) || Path::new(from_file).is_absolute() {
+            if let Some(ref pkgs) = self.packages {
+                let anchor = self.resolve_anchor_path(from_file);
+                return pkgs.resolve_import(&anchor, import_path);
+            }
+        }
+        self.memory.resolve_import(from_file, import_path)
+    }
+
+    fn resolve_import_checked(
+        &self,
+        from_file: &str,
+        import_path: &str,
+    ) -> Result<String, String> {
+        if paperclip::is_bare_specifier(import_path) || Path::new(from_file).is_absolute() {
+            if let Some(ref pkgs) = self.packages {
+                let anchor = self.resolve_anchor_path(from_file);
+                return pkgs.resolve_import_checked(&anchor, import_path);
+            }
+        }
+        Ok(self.memory.resolve_import(from_file, import_path))
+    }
+
+    fn module_id(&self, canonical_path: &str) -> String {
+        if self.memory.load_source(canonical_path).is_ok() {
+            return paperclip::semantic::normalize_path(canonical_path);
+        }
+        if let Some(ref pkgs) = self.packages {
+            return pkgs.module_id(canonical_path);
+        }
+        paperclip::semantic::normalize_path(canonical_path)
+    }
+
+    fn package_meta(&self, canonical_path: &str) -> Option<paperclip::PackageMeta> {
+        if self.memory.load_source(canonical_path).is_ok() {
+            return None;
+        }
+        self.packages
+            .as_ref()
+            .and_then(|p| p.package_meta(canonical_path))
+    }
+
+    fn resolve_import_target(
+        &self,
+        from_file: &str,
+        import_path: &str,
+    ) -> Option<paperclip::ResolvedImportTarget> {
+        if paperclip::is_bare_specifier(import_path) || Path::new(from_file).is_absolute() {
+            if let Some(ref pkgs) = self.packages {
+                let anchor = self.resolve_anchor_path(from_file);
+                return pkgs.resolve_import_target(&anchor, import_path);
+            }
+        }
+        None
+    }
+}
+
 impl SessionStore {
     /// Write or update a `.pc` source file inside the session's `pc/` directory via the unified
     /// [`SessionReconciler`] + [`WorkspaceDocumentStore`] pipeline (enforcing locks, active leases,
@@ -618,10 +744,11 @@ impl SessionStore {
             let Ok(doc) = paperclip::parse_document(src, path) else {
                 continue;
             };
+            let pc_loader = SessionPcLoader::for_session(s, &pc_files, self.allowed_roots());
             let mut ns_to_file: BTreeMap<String, String> = BTreeMap::new();
             for imp in &doc.imports {
                 let resolved = paperclip::semantic::normalize_path(
-                    &paperclip::semantic::resolve_relative_path(path, &imp.path),
+                    &paperclip::FileLoader::resolve_import(&pc_loader, path, &imp.path),
                 );
                 ns_to_file.insert(imp.namespace.clone(), resolved.clone());
                 let list = importers_by_file.entry(resolved).or_default();
@@ -928,11 +1055,8 @@ public component {comp_name} {{\n\
         if !pc_files.contains_key(clean) {
             return Err(format!("Paperclip file \"{clean}\" not found."));
         }
-        let mut mem = paperclip::MemoryFileLoader::default();
-        for (k, v) in &pc_files {
-            mem = mem.with_file(k.clone(), v.clone());
-        }
-        let graph = paperclip::PcGraph::load_cached(clean, &mem, &mut s.pc_ast_cache)?;
+        let loader = SessionPcLoader::for_session(s, &pc_files, self.allowed_roots());
+        let graph = paperclip::PcGraph::load_cached(clean, &loader, &mut s.pc_ast_cache)?;
         let reg = session_engine_registry(&engine_files);
         let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
         let asset_base = match self.http_base() {
@@ -1055,10 +1179,7 @@ public component {comp_name} {{\n\
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let files = s.workspace.text_map_under("pc/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
-            let mut loader = paperclip::MemoryFileLoader::default();
-            for (k, v) in files {
-                loader = loader.with_file(k, v);
-            }
+            let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
             paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?
         };
         paperclip::outline_graph(&graph, opts)
@@ -1081,11 +1202,8 @@ public component {comp_name} {{\n\
             let files = s.effective_pc_files();
             let engine_files = s.workspace.text_map_under("engines/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
-            let mut loader = paperclip::MemoryFileLoader::default();
-            for (k, v) in &files {
-                loader = loader.with_file(k.clone(), v.clone());
-            }
-            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
+            let mut graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
             let entry_target = graph
                 .entry_doc()
                 .map(|d| d.effective_target().to_string())
@@ -1125,6 +1243,24 @@ public component {comp_name} {{\n\
                     workspace_docs.insert(rel_path.clone(), doc.clone());
                 } else if let Ok((doc, _)) = paperclip::parse_document_streaming(src, rel_path) {
                     workspace_docs.insert(rel_path.clone(), doc);
+                }
+            }
+            // Also index direct Paperclip package components (O(direct deps)) so Studio's Component
+            // Library lists target-compatible kit components with bare package auto-imports!
+            if let Some(ref pkgs) = loader.packages {
+                for pkg in pkgs.discover_direct_packages() {
+                    for (abs_pc, _) in paperclip::PackageFileLoader::list_package_pc_files(&pkg) {
+                        let key = paperclip::semantic::normalize_path(&abs_pc.to_string_lossy());
+                        graph.file_packages.insert(key.clone(), pkg.clone());
+                        if workspace_docs.contains_key(&key) {
+                            continue;
+                        }
+                        if let Ok(src) = std::fs::read_to_string(&abs_pc) {
+                            if let Ok(doc) = s.pc_ast_cache.parse_cached(&key, &src, &loader) {
+                                workspace_docs.insert(key, doc.clone());
+                            }
+                        }
+                    }
                 }
             }
             (graph, workspace_docs, mountable_targets)
@@ -1184,10 +1320,7 @@ public component {comp_name} {{\n\
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let files = s.effective_pc_files();
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
-            let mut loader = paperclip::MemoryFileLoader::default();
-            for (k, v) in &files {
-                loader = loader.with_file(k.clone(), v.clone());
-            }
+            let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
             let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
             (entry, graph, s.rev)
         };
@@ -1416,10 +1549,7 @@ public component {comp_name} {{\n\
                     ..paperclip::PcLayerTree::default()
                 });
             };
-            let mut loader = paperclip::MemoryFileLoader::default();
-            for (k, v) in files {
-                loader = loader.with_file(k, v);
-            }
+            let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
             let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache).ok();
             (entry, rev, graph)
         };
@@ -1693,10 +1823,8 @@ public component {comp_name} {{\n\
             }
 
             let target = parsed_doc.effective_target().to_string();
-            let mut mem = paperclip::MemoryFileLoader::default();
-            for (k, v) in s.workspace.text_map_under("pc/") {
-                mem = mem.with_file(k, v);
-            }
+            let ws_files = s.workspace.text_map_under("pc/");
+            let mem = SessionPcLoader::for_session(s, &ws_files, self.allowed_roots());
             let overlays = s.active_streaming_overlays(now);
 
             let engine_files = s.workspace.text_map_under("engines/");
@@ -1850,10 +1978,7 @@ public component {comp_name} {{\n\
             let files = s.effective_pc_files();
             let engine_files = s.workspace.text_map_under("engines/");
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
-            let mut loader = paperclip::MemoryFileLoader::default();
-            for (k, v) in files {
-                loader = loader.with_file(k, v);
-            }
+            let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
             let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
             (rev, graph, engine_files)
         };
@@ -1887,10 +2012,7 @@ public component {comp_name} {{\n\
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             let files = s.effective_pc_files();
             let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
-            let mut loader = paperclip::MemoryFileLoader::default();
-            for (k, v) in files {
-                loader = loader.with_file(k, v);
-            }
+            let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
             let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
             let old_tree = paperclip::project_layer_tree(&graph);
             let doc = graph.entry_doc()?;

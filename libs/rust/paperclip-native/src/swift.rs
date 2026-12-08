@@ -91,9 +91,39 @@ impl<'a> SwiftCtx<'a> {
             }
         }
 
+        let entry_swift_mod = self
+            .graph
+            .file_packages
+            .get(&self.graph.entry)
+            .and_then(|p| p.swift_module.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let external_swift_module = |file: &str| -> Option<&str> {
+            if file == self.graph.entry {
+                return None;
+            }
+            let m = self
+                .graph
+                .file_packages
+                .get(file)
+                .and_then(|p| p.swift_module.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            if entry_swift_mod == Some(m) {
+                return None;
+            }
+            Some(m)
+        };
+        let mut external_modules: BTreeSet<String> = BTreeSet::new();
+        for file in self.graph.documents.keys() {
+            if let Some(m) = external_swift_module(file) {
+                external_modules.insert(m.to_string());
+            }
+        }
+
         let mut body = String::new();
 
-        // 3. Emit design tokens for every file that declares tokens.
+        // 3. Emit design tokens for every file that declares tokens (referencing external Swift modules without duplicating them).
         let mut token_enums = String::new();
         for (file, doc) in &self.graph.documents {
             let toks = collect_doc_tokens(doc);
@@ -101,7 +131,10 @@ impl<'a> SwiftCtx<'a> {
                 continue;
             }
             let enum_name = token_enum_name_for_file(file);
-            token_enums.push_str(&format!("public enum {enum_name} {{\n"));
+            let ext_mod = external_swift_module(file);
+            if ext_mod.is_none() {
+                token_enums.push_str(&format!("public enum {enum_name} {{\n"));
+            }
             let mut emitted_tok_names = BTreeSet::new();
             for (ns, tok) in toks {
                 let key = match ns {
@@ -112,17 +145,26 @@ impl<'a> SwiftCtx<'a> {
                 if !emitted_tok_names.insert(swift_ident.clone()) {
                     continue;
                 }
-                let resolved = self.graph.resolve_expr(file, &tok.value);
-                let (ty, lit) = swift_token_type_and_literal(&resolved, tok.type_expr.as_ref());
-                token_enums.push_str(&format!(
-                    "    public static let {swift_ident}: {ty} = {lit}\n"
-                ));
-                self.token_refs.insert(
-                    (file.clone(), key),
-                    format!("{enum_name}.{swift_ident}"),
-                );
+                if let Some(m) = ext_mod {
+                    self.token_refs.insert(
+                        (file.clone(), key),
+                        format!("{m}.{enum_name}.{swift_ident}"),
+                    );
+                } else {
+                    let resolved = self.graph.resolve_expr(file, &tok.value);
+                    let (ty, lit) = swift_token_type_and_literal(&resolved, tok.type_expr.as_ref());
+                    token_enums.push_str(&format!(
+                        "    public static let {swift_ident}: {ty} = {lit}\n"
+                    ));
+                    self.token_refs.insert(
+                        (file.clone(), key),
+                        format!("{enum_name}.{swift_ident}"),
+                    );
+                }
             }
-            token_enums.push_str("}\n\n");
+            if ext_mod.is_none() {
+                token_enums.push_str("}\n\n");
+            }
         }
         body.push_str(&token_enums);
 
@@ -130,6 +172,9 @@ impl<'a> SwiftCtx<'a> {
         let ordered_files = self.ordered_files();
         let mut seen_type_names = BTreeSet::new();
         for file in &ordered_files {
+            if external_swift_module(file).is_some() {
+                continue;
+            }
             let Some(doc) = self.graph.documents.get(file) else {
                 continue;
             };
@@ -145,6 +190,9 @@ impl<'a> SwiftCtx<'a> {
         // 5. Emit components (dependencies first, then entry components).
         let mut seen_comps = BTreeSet::new();
         for file in &ordered_files {
+            if external_swift_module(file).is_some() {
+                continue;
+            }
             let Some(doc) = self.graph.documents.get(file) else {
                 continue;
             };
@@ -162,6 +210,9 @@ impl<'a> SwiftCtx<'a> {
         out.push_str("import SwiftUI\n");
         if self.uses_simd {
             out.push_str("import simd\n");
+        }
+        for ext_mod in &external_modules {
+            out.push_str(&format!("import {ext_mod}\n"));
         }
         out.push('\n');
         out.push_str(&body);

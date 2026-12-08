@@ -652,3 +652,140 @@ public component HeroCard {
         compose_out.kotlin
     );
 }
+
+#[test]
+fn cross_package_swift_module_and_kotlin_package_imports() {
+    let tmp = std::env::temp_dir().join(format!(
+        "pc_native_pkg_imports_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let kit_dir = tmp.join("packages/mothership-kit");
+    let kit_pc = kit_dir.join("pc");
+    std::fs::create_dir_all(&kit_pc).unwrap();
+    std::fs::write(
+        kit_dir.join("dotwork.toml"),
+        r#"[paperclip.package]
+name = "@mothership/kit"
+dir = "pc"
+swift_module = "MothershipKit"
+kotlin_package = "com.mothership.kit"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kit_pc.join("theme.pc"),
+        r#"target any
+public token accent #2563eb
+public token pad 12px
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        kit_pc.join("buttons.pc"),
+        r#"target any
+import "./theme.pc" as theme
+
+public component KitButton {
+  prop label: string = "Send"
+  render div {
+    style {
+      background: theme.accent
+      padding: theme.pad
+    }
+    text {label}
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let app_dir = tmp.join("apps/mobile");
+    let app_pc = app_dir.join("pc");
+    std::fs::create_dir_all(&app_pc).unwrap();
+    std::fs::write(
+        app_dir.join("dotwork.toml"),
+        r#"[paperclip.packages]
+"@mothership/kit" = "../../packages/mothership-kit"
+"#,
+    )
+    .unwrap();
+    let screen_pc = app_pc.join("screen.pc");
+    std::fs::write(
+        &screen_pc,
+        r#"target any
+import "@mothership/kit/theme" as theme
+import "@mothership/kit/buttons" as buttons
+
+public component AppScreen {
+  render div {
+    style {
+      background: theme.accent
+      padding: 16px
+    }
+    buttons.KitButton(label: "Go")
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let cfg = paperclip::DotworkProjectConfig::load(&app_dir);
+    let loader = paperclip::PackageFileLoader::from_config(&cfg);
+    let graph = PcGraph::load(&screen_pc.to_string_lossy(), &loader).expect("load package graph");
+
+    // 1. SwiftUI emits `import MothershipKit`, qualifies tokens as `MothershipKit.ThemeTokens.accent`,
+    //    and does NOT duplicate `struct KitButton` or `enum ThemeTokens`!
+    let swift_out = compile_swiftui(&graph).expect("compile swiftui with external module");
+    assert!(
+        swift_out.swift.contains("import MothershipKit"),
+        "expected `import MothershipKit`:\n{}",
+        swift_out.swift
+    );
+    assert!(
+        swift_out.swift.contains("MothershipKit.ThemeTokens.accent"),
+        "expected module-qualified external token reference:\n{}",
+        swift_out.swift
+    );
+    assert!(
+        !swift_out.swift.contains("struct KitButton"),
+        "external package component must NOT be duplicated into consumer Swift:\n{}",
+        swift_out.swift
+    );
+    assert!(
+        !swift_out.swift.contains("enum ThemeTokens"),
+        "external package token enum must NOT be duplicated into consumer Swift:\n{}",
+        swift_out.swift
+    );
+
+    // 2. Jetpack Compose emits `import com.mothership.kit.*` and does NOT duplicate external kit decls!
+    let compose_out = paperclip_native::compile_compose_with_options(
+        &graph,
+        &paperclip_native::ComposeOptions {
+            package: "com.mothership.app".to_string(),
+        },
+    )
+    .expect("compile compose with external kotlin package");
+    assert!(
+        compose_out.kotlin.contains("import com.mothership.kit.*"),
+        "expected `import com.mothership.kit.*`:\n{}",
+        compose_out.kotlin
+    );
+    assert!(
+        !compose_out.kotlin.contains("fun KitButton("),
+        "external package component must NOT be duplicated into consumer Kotlin:\n{}",
+        compose_out.kotlin
+    );
+    assert!(
+        !compose_out.kotlin.contains("object ThemeTokens"),
+        "external package token object must NOT be duplicated into consumer Kotlin:\n{}",
+        compose_out.kotlin
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

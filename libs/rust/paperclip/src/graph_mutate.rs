@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::ast::*;
+use crate::resolver::is_bare_specifier;
 use crate::semantic::{normalize_path, resolve_relative_path, PcGraph};
 
 /// Deletion / visibility-narrowing policy when cross-file or same-file usages exist.
@@ -457,6 +458,17 @@ pub fn apply_graph_op(
     for path in all_paths {
         match (before.documents.get(&path), staged.documents.get(&path)) {
             (Some(b), Some(s)) if b != s => {
+                if before.is_read_only_file(&path) {
+                    let pkg = before
+                        .file_packages
+                        .get(&path)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("external package");
+                    return Err(err(
+                        "pc.readonly_package",
+                        format!("Cannot modify `{path}`: belongs to read-only package `{pkg}`."),
+                    ));
+                }
                 changed_files.push(path.clone());
                 prev_files.insert(path, Some(b.clone()));
             }
@@ -465,6 +477,17 @@ pub fn apply_graph_op(
                 prev_files.insert(path, None);
             }
             (Some(b), None) => {
+                if before.is_read_only_file(&path) {
+                    let pkg = before
+                        .file_packages
+                        .get(&path)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("external package");
+                    return Err(err(
+                        "pc.readonly_package",
+                        format!("Cannot delete or move `{path}`: belongs to read-only package `{pkg}`."),
+                    ));
+                }
                 removed_files.push(path.clone());
                 prev_files.insert(path, Some(b.clone()));
             }
@@ -554,7 +577,7 @@ pub fn check_acyclic(graph: &PcGraph) -> Result<(), GraphMutationError> {
         stack.push(node.to_string());
         if let Some(doc) = graph.documents.get(node) {
             for imp in &doc.imports {
-                let target = normalize_path(&resolve_relative_path(node, &imp.path));
+                let target = graph.resolve_import_path(node, imp);
                 if !graph.documents.contains_key(&target) {
                     continue;
                 }
@@ -631,9 +654,21 @@ fn sanitize_alias_stem(file_path: &str) -> String {
 }
 
 fn ensure_import_for(doc: &mut Document, from_file: &str, target_file: &str) -> String {
+    ensure_import_for_with_spec(doc, from_file, target_file, None, None)
+}
+
+fn ensure_import_for_with_spec(
+    doc: &mut Document,
+    from_file: &str,
+    target_file: &str,
+    bare_spec: Option<&str>,
+    graph: Option<&PcGraph>,
+) -> String {
     let target_norm = normalize_path(target_file);
     for imp in &doc.imports {
-        let resolved = normalize_path(&resolve_relative_path(from_file, &imp.path));
+        let resolved = graph
+            .map(|g| g.resolve_import_path(from_file, imp))
+            .unwrap_or_else(|| normalize_path(&resolve_relative_path(from_file, &imp.path)));
         if resolved == target_norm {
             return imp.namespace.clone();
         }
@@ -651,10 +686,13 @@ fn ensure_import_for(doc: &mut Document, from_file: &str, target_file: &str) -> 
         candidate = format!("{base}_{idx}");
         idx += 1;
     }
-    let rel = compute_relative_import(from_file, &target_norm);
+    let import_path = bare_spec
+        .filter(|s| is_bare_specifier(s))
+        .map(str::to_string)
+        .unwrap_or_else(|| compute_relative_import(from_file, &target_norm));
     doc.imports.push(ImportDecl {
         id: format!("imp:{candidate}"),
-        path: rel,
+        path: import_path,
         namespace: candidate.clone(),
         span: Span::default(),
     });
@@ -686,20 +724,45 @@ fn apply_graph_op_inner(
                 return Err(err("pc.file_exists", format!("Target file `{to}` already exists")));
             }
             let mut moved_doc = staged.documents.remove(&from).expect("checked");
-            // Recompute outgoing relative imports inside the moved file itself
+            // Recompute outgoing relative imports inside the moved file itself; preserve bare
+            // package specifiers (e.g. `@mothership/kit/buttons`) intact!
             for imp in &mut moved_doc.imports {
-                let resolved = normalize_path(&resolve_relative_path(&from, &imp.path));
+                if is_bare_specifier(&imp.path) {
+                    let resolved = before.resolve_import_path(&from, imp);
+                    staged
+                        .resolved_imports
+                        .insert((to.clone(), imp.namespace.clone()), resolved);
+                    if let Some(target_info) = before
+                        .resolved_import_targets
+                        .get(&(from.clone(), imp.namespace.clone()))
+                    {
+                        staged
+                            .resolved_import_targets
+                            .insert((to.clone(), imp.namespace.clone()), target_info.clone());
+                    }
+                    continue;
+                }
+                let resolved = before.resolve_import_path(&from, imp);
                 let target = if resolved == from { &to } else { &resolved };
                 imp.path = compute_relative_import(&to, target);
+                staged
+                    .resolved_imports
+                    .insert((to.clone(), imp.namespace.clone()), target.clone());
             }
             // Recompute incoming relative imports in all other files
             let other_paths: Vec<String> = staged.documents.keys().cloned().collect();
             for other in other_paths {
                 let doc = staged.documents.get_mut(&other).expect("exists");
                 for imp in &mut doc.imports {
-                    let resolved = normalize_path(&resolve_relative_path(&other, &imp.path));
+                    if is_bare_specifier(&imp.path) {
+                        continue;
+                    }
+                    let resolved = before.resolve_import_path(&other, imp);
                     if resolved == from {
                         imp.path = compute_relative_import(&other, &to);
+                        staged
+                            .resolved_imports
+                            .insert((other.clone(), imp.namespace.clone()), to.clone());
                         impact.sites.push(ImpactSite {
                             file: other.clone(),
                             component: None,
@@ -784,9 +847,7 @@ fn apply_graph_op_inner(
                             continue;
                         }
                         if let Some(doc) = staged.documents.get_mut(&other) {
-                            doc.imports.retain(|imp| {
-                                normalize_path(&resolve_relative_path(&other, &imp.path)) != target
-                            });
+                            doc.imports.retain(|imp| before.resolve_import_path(&other, imp) != target);
                         }
                     }
                     staged.documents.remove(&target);
@@ -810,9 +871,7 @@ fn apply_graph_op_inner(
                             continue;
                         }
                         if let Some(doc) = staged.documents.get_mut(&other) {
-                            doc.imports.retain(|imp| {
-                                normalize_path(&resolve_relative_path(&other, &imp.path)) != target
-                            });
+                            doc.imports.retain(|imp| before.resolve_import_path(&other, imp) != target);
                         }
                     }
                     staged.documents.remove(&target);
@@ -2341,12 +2400,14 @@ fn move_component_inner(
         if !used_aliases.contains(&imp.namespace) {
             continue;
         }
-        let resolved = normalize_path(&resolve_relative_path(&from, &imp.path));
+        let resolved = before.resolve_import_path(&from, imp);
         if resolved == to {
             // Now local to `to`! Strip alias inside `comp`
             alias_remaps.push((imp.namespace.clone(), String::new()));
         } else {
-            let new_alias = ensure_import_for(to_doc, &to, &resolved);
+            let bare = is_bare_specifier(&imp.path).then_some(imp.path.as_str());
+            let new_alias =
+                ensure_import_for_with_spec(to_doc, &to, &resolved, bare, Some(before));
             if new_alias != imp.namespace {
                 alias_remaps.push((imp.namespace.clone(), new_alias));
             }
@@ -2450,12 +2511,12 @@ fn detach_component_instances(
         let mut remap_plan: Vec<(String, Option<String>)> = Vec::new();
         if cur_file != target_file {
             for imp in &target_imports {
-                let resolved = normalize_path(&resolve_relative_path(target_file, &imp.path));
+                let resolved = snap.resolve_import_path(target_file, imp);
                 if resolved == cur_file {
                     remap_plan.push((imp.namespace.clone(), None));
                 } else {
                     let existing_alias = doc.imports.iter().find_map(|ci| {
-                        let cres = normalize_path(&resolve_relative_path(&cur_file, &ci.path));
+                        let cres = snap.resolve_import_path(&cur_file, ci);
                         (cres == resolved).then(|| ci.namespace.clone())
                     });
                     if let Some(a) = existing_alias {
@@ -2507,9 +2568,16 @@ fn detach_component_instances(
         if detached_any && cur_file != target_file {
             for imp in &target_imports {
                 if needed_aliases.contains(&imp.namespace) {
-                    let resolved = normalize_path(&resolve_relative_path(target_file, &imp.path));
+                    let resolved = snap.resolve_import_path(target_file, imp);
                     if resolved != cur_file {
-                        let new_alias = ensure_import_for(doc, &cur_file, &resolved);
+                        let bare = is_bare_specifier(&imp.path).then_some(imp.path.as_str());
+                        let new_alias = ensure_import_for_with_spec(
+                            doc,
+                            &cur_file,
+                            &resolved,
+                            bare,
+                            Some(snap),
+                        );
                         if new_alias != imp.namespace {
                             let mut dummy_imp = ImpactReport::default();
                             rewrite_doc_leading_alias(doc, &imp.namespace, &new_alias, &cur_file, &mut dummy_imp);
@@ -2931,7 +2999,7 @@ fn collect_file_importers(graph: &PcGraph, target_file: &str) -> Vec<ImpactSite>
             continue;
         }
         for imp in &doc.imports {
-            let resolved = normalize_path(&resolve_relative_path(cur_file, &imp.path));
+            let resolved = graph.resolve_import_path(cur_file, imp);
             if resolved == target_file {
                 out.push(ImpactSite {
                     file: cur_file.clone(),

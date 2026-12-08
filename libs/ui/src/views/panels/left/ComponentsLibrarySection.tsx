@@ -1,4 +1,4 @@
-import type { Dispatch, RefObject } from 'react';
+import { Fragment, type Dispatch, type RefObject } from 'react';
 import type { ComponentPreviewProvider, DropSource } from '@dotwork/stage-protocol';
 import { IconChevron, IconSearch } from '../../../primitives/Icons.tsx';
 import { SidebarSectionPanel } from '../../../studio-ui.dotproj/pc/primitives.pc.tsx';
@@ -45,6 +45,45 @@ export function ComponentsLibrarySection(props: ComponentsLibrarySectionProps) {
     selectedSignature,
     drillIntoComponent,
   } = props;
+
+  const workspaceGlobalComponents = globalComponents.filter((c) => !c.packageName);
+  const packageGroups = Array.from(
+    globalComponents
+      .filter((c) => Boolean(c.packageName))
+      .reduce((acc, comp) => {
+        const key = comp.packageName!;
+        const list = acc.get(key) ?? [];
+        list.push(comp);
+        acc.set(key, list);
+        return acc;
+      }, new Map<string, LeftComponentDefinition[]>())
+      .entries(),
+  ).sort(([a], [b]) => a.localeCompare(b));
+
+  const renderTile = (comp: LeftComponentDefinition) => (
+    <ComponentPreviewTile
+      key={comp.id}
+      comp={comp}
+      defaultTargetId={props.activeEngineId ?? 'html'}
+      previewProvider={props.previewProvider}
+      previewRevision={props.previewRevision}
+      previewEnvironmentKey={props.previewEnvironmentKey}
+      onInspect={() => drillIntoComponent(comp.id, comp.name, comp.file)}
+      onQuickInsert={
+        actions?.onInsertComponent
+          ? () => {
+              actions.onInsertComponent!(comp.name, defaultInsertParentId, comp.file);
+              dispatch({
+                type: 'expandLayers',
+                selectionSig: selectedSignature,
+              });
+            }
+          : undefined
+      }
+      onDragStart={props.onComponentDragStart}
+      onDragEnd={props.onComponentDragEnd}
+    />
+  );
 
   return (
     <SidebarSectionPanel
@@ -159,70 +198,28 @@ export function ComponentsLibrarySection(props: ComponentsLibrarySectionProps) {
               {localComponents.length > 0 ? (
                 <>
                   <ComponentGroupHeading>This File</ComponentGroupHeading>
-                  {localComponents.map((comp) => (
-                    <ComponentPreviewTile
-                      key={comp.id}
-                      comp={comp}
-                      defaultTargetId={props.activeEngineId ?? 'html'}
-                      previewProvider={props.previewProvider}
-                      previewRevision={props.previewRevision}
-                      previewEnvironmentKey={props.previewEnvironmentKey}
-                      onInspect={() => drillIntoComponent(comp.id, comp.name, comp.file)}
-                      onQuickInsert={
-                        actions?.onInsertComponent
-                          ? () => {
-                              actions.onInsertComponent!(
-                                comp.name,
-                                defaultInsertParentId,
-                                comp.file,
-                              );
-                              dispatch({
-                                type: 'expandLayers',
-                                selectionSig: selectedSignature,
-                              });
-                            }
-                          : undefined
-                      }
-                      onDragStart={props.onComponentDragStart}
-                      onDragEnd={props.onComponentDragEnd}
-                    />
-                  ))}
+                  {localComponents.map(renderTile)}
                 </>
               ) : null}
 
-              {globalComponents.length > 0 ? (
+              {workspaceGlobalComponents.length > 0 ? (
                 <>
                   <ComponentGroupHeading>Global Components</ComponentGroupHeading>
-                  {globalComponents.map((comp) => (
-                    <ComponentPreviewTile
-                      key={comp.id}
-                      comp={comp}
-                      defaultTargetId={props.activeEngineId ?? 'html'}
-                      previewProvider={props.previewProvider}
-                      previewRevision={props.previewRevision}
-                      previewEnvironmentKey={props.previewEnvironmentKey}
-                      onInspect={() => drillIntoComponent(comp.id, comp.name, comp.file)}
-                      onQuickInsert={
-                        actions?.onInsertComponent
-                          ? () => {
-                              actions.onInsertComponent!(
-                                comp.name,
-                                defaultInsertParentId,
-                                comp.file,
-                              );
-                              dispatch({
-                                type: 'expandLayers',
-                                selectionSig: selectedSignature,
-                              });
-                            }
-                          : undefined
-                      }
-                      onDragStart={props.onComponentDragStart}
-                      onDragEnd={props.onComponentDragEnd}
-                    />
-                  ))}
+                  {workspaceGlobalComponents.map(renderTile)}
                 </>
               ) : null}
+
+              {packageGroups.map(([pkgName, pkgComps]) => {
+                const isReadOnly = pkgComps.every((c) => c.readOnly);
+                return (
+                  <Fragment key={`pkg:${pkgName}`}>
+                    <ComponentGroupHeading>
+                      {isReadOnly ? `${pkgName} · read-only` : pkgName}
+                    </ComponentGroupHeading>
+                    {pkgComps.map(renderTile)}
+                  </Fragment>
+                );
+              })}
             </>
           )}
         </div>

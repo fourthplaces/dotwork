@@ -3,7 +3,7 @@
 use paperclip::{validate_graph, DiagnosticSeverity};
 
 use crate::protocol::{diagnostic_severity, LspDiagnostic, Range};
-use crate::text_index::{normalize_path, resolve_relative_path};
+use crate::text_index::normalize_path;
 use crate::workspace::Workspace;
 
 /// Compute LSP diagnostics for a single open document path (covering syntax errors, broken
@@ -61,7 +61,7 @@ pub fn compute_diagnostics(ws: &mut Workspace, doc_path: &str) -> Vec<LspDiagnos
             // Locate which import caused the graph load failure, if any.
             let mut attributed = false;
             for imp in &parsed_doc.imports {
-                let target = resolve_relative_path(&norm, &imp.path);
+                let target = ws.resolve_import_path(&norm, &imp.path);
                 if ws.read_source(&target).is_err()
                     || err_msg.contains(&target)
                     || err_msg.contains(&imp.path)

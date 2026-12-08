@@ -1190,3 +1190,141 @@ public component Card {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[cfg(unix)]
+#[test]
+fn lsp_resolves_bare_package_imports_for_diagnostics_definition_hover_and_completion() {
+    let tmp = std::env::temp_dir().join(format!(
+        "pc_lsp_pkg_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let kit_root = tmp.join("packages/mothership-kit");
+    let kit_pc = kit_root.join("pc");
+    fs::create_dir_all(&kit_pc).unwrap();
+    fs::write(
+        kit_root.join("package.json"),
+        r#"{ "name": "@mothership/kit", "version": "0.2.0", "paperclip": { "dir": "pc" } }"#,
+    )
+    .unwrap();
+    let kit_buttons = kit_pc.join("buttons.pc");
+    fs::write(
+        &kit_buttons,
+        "target html\n\n/** Primary action button from Mothership Kit. */\npublic component KitButton {\n  variant kind = primary | secondary\n  render button root {\n    slot children\n  }\n}\n",
+    )
+    .unwrap();
+
+    let app_root = tmp.join("apps/desktop");
+    let app_ui = app_root.join("src/ui");
+    fs::create_dir_all(&app_ui).unwrap();
+    fs::write(
+        app_root.join("package.json"),
+        r#"{ "name": "@mothership/desktop", "dependencies": { "@mothership/kit": "workspace:*" } }"#,
+    )
+    .unwrap();
+    fs::create_dir_all(app_root.join("node_modules/@mothership")).unwrap();
+    std::os::unix::fs::symlink(&kit_root, app_root.join("node_modules/@mothership/kit")).unwrap();
+
+    let chat_path = app_ui.join("chat.pc");
+    let chat_src = "target html\nimport \"@mothership/kit/buttons\" as buttons\n\npublic component Chat {\n  render buttons.KitButton(kind: \"primary\") {\n    text \"Send\"\n  }\n}\n";
+    fs::write(&chat_path, chat_src).unwrap();
+
+    let mut server = new_test_server();
+    init_server(&mut server, &app_root);
+    let (chat_uri, _, diags) = open_file(&mut server, &chat_path);
+
+    // 1. Zero error diagnostics for bare `@mothership/kit/buttons` import
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d["severity"].as_u64() == Some(1))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected zero LSP error diagnostics for bare package import, got: {errors:?}"
+    );
+
+    // 2. Go-to-Definition on the `import "@mothership/kit/buttons"` statement jumps to real kit file
+    let imp_pos = find_pos(chat_src, "@mothership/kit/buttons");
+    let def_imp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 90,
+        "method": "textDocument/definition",
+        "params": { "textDocument": { "uri": chat_uri }, "position": imp_pos }
+    }));
+    let def_uri = def_imp[0]["result"]["uri"]
+        .as_str()
+        .expect("definition URI for package import");
+    assert!(
+        def_uri.ends_with("packages/mothership-kit/pc/buttons.pc"),
+        "expected F12 on import to jump to real kit buttons.pc, got: {def_uri}"
+    );
+
+    // 3. Go-to-Definition on `buttons.KitButton` jumps to `KitButton` inside real kit file
+    let comp_pos = find_pos(chat_src, "KitButton");
+    let def_comp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 91,
+        "method": "textDocument/definition",
+        "params": { "textDocument": { "uri": chat_uri }, "position": comp_pos }
+    }));
+    let comp_uri = def_comp[0]["result"]["uri"]
+        .as_str()
+        .expect("definition URI for buttons.KitButton");
+    assert!(
+        comp_uri.ends_with("packages/mothership-kit/pc/buttons.pc"),
+        "expected F12 on buttons.KitButton to jump to real kit buttons.pc, got: {comp_uri}"
+    );
+
+    // 4. Hover on `buttons.KitButton` surfaces component signature/doc from kit
+    let hover = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 92,
+        "method": "textDocument/hover",
+        "params": { "textDocument": { "uri": chat_uri }, "position": comp_pos }
+    }));
+    let hover_val = hover[0]["result"]["contents"]["value"]
+        .as_str()
+        .expect("hover contents for buttons.KitButton");
+    assert!(
+        hover_val.contains("KitButton"),
+        "expected hover to mention KitButton, got: {hover_val}"
+    );
+
+    // 5. Import path autocomplete suggests discovered Paperclip package modules (`@mothership/kit/buttons`)
+    let draft_path = app_ui.join("draft.pc");
+    let draft_src = "target html\nimport \"@mothership/\"\n";
+    fs::write(&draft_path, draft_src).unwrap();
+    let (draft_uri, _, _) = open_file(&mut server, &draft_path);
+    let comp_resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 93,
+        "method": "textDocument/completion",
+        "params": {
+            "textDocument": { "uri": draft_uri },
+            "position": { "line": 1, "character": 20 }
+        }
+    }));
+    let items = comp_resp[0]["result"]
+        .as_array()
+        .expect("completion items for package import path");
+    let kit_item = items
+        .iter()
+        .find(|i| i["label"].as_str() == Some("@mothership/kit/buttons"))
+        .unwrap_or_else(|| {
+            panic!("expected `@mothership/kit/buttons` import path completion, got: {items:?}")
+        });
+    assert!(
+        kit_item["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("workspace"),
+        "expected workspace detail on symlinked kit completion, got: {kit_item}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

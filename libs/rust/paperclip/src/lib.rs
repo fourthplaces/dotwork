@@ -25,6 +25,7 @@ pub mod lower;
 pub mod mutate;
 pub mod outline;
 pub mod parser;
+pub mod resolver;
 pub mod schema;
 pub mod semantic;
 pub mod serialize;
@@ -49,7 +50,8 @@ pub use ast::{
 };
 pub use config::{
     AssetPolicy, DotworkProjectConfig, ExportProjectConfig, FontConfig, McpProjectConfig,
-    PaperclipProjectConfig, TargetEmitConfig, DOTWORK_CONFIG_FILENAME,
+    PackageMountConfig, PackageSelfConfig, PaperclipProjectConfig, TargetEmitConfig,
+    DOTWORK_CONFIG_FILENAME,
 };
 pub use doc_diff::{
     apply_refactor_after_raw_edit, diff_documents, suggest_graph_refactors, RefactorSuggestion,
@@ -92,6 +94,10 @@ pub use inspect::{
 pub use mutate::{apply_mutation, apply_mutation_with_inverse, MovePosition, MutationOp};
 pub use outline::{outline_graph, AstOutline, OutlineOptions};
 pub use parser::{parse_document, parse_document_streaming, ParseError};
+pub use resolver::{
+    is_bare_specifier, split_package_specifier, validate_package_exports, PackageAccess,
+    PackageFileLoader, PackageMeta, ResolvedImportTarget,
+};
 pub use schema::{
     validate_graph, ArgSpec, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, ElementRole,
     ElementSchema, EmbedMode, InstanceFieldSpec, PlatformAdapterBinding, PointerMode,

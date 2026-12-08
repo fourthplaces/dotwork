@@ -270,9 +270,24 @@ impl AssetResolver for FsAssetResolver {
             .strip_prefix(&self.root_dir)
             .ok()
             .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|| raw_ref.trim().replace('\\', "/"));
+            .unwrap_or_else(|| sanitize_fallback_asset_rel(raw_ref));
         let source_str = abs.to_string_lossy().into_owned();
         Some(build_emitted_asset(&self.policy, &logical_rel, &source_str, bytes))
+    }
+}
+
+/// Strip leading `./` and `../` segments from a fallback relative asset reference so assets
+/// living inside external packages never escape `out_dir` when emitted.
+fn sanitize_fallback_asset_rel(raw_ref: &str) -> String {
+    let norm = raw_ref.trim().replace('\\', "/");
+    let parts: Vec<&str> = norm
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .collect();
+    if parts.is_empty() {
+        "asset".to_string()
+    } else {
+        parts.join("/")
     }
 }
 
