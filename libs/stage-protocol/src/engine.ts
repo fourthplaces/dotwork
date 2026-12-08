@@ -680,6 +680,8 @@ export interface RenderEnginePlugin {
   readonly pcStyleSchema?: EnginePcStyleSchema;
   /** Optional engine-owned direct canvas manipulation & frame header provider. */
   readonly selectionManipulator?: EngineSelectionManipulator;
+  /** Optional starter `.pc` template builder invoked when Studio creates a new page for this target. */
+  readonly buildStarterPage?: (componentName: string) => string;
   /** Declarative canvas toolbar tools contributed by this engine (rendered agnostically by Studio). */
   readonly canvasTools?: readonly CanvasToolSpec[];
   /**

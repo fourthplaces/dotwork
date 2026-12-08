@@ -193,6 +193,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let colorScheme: 'dark' | 'light' = options.initialColorScheme ?? 'dark';
   let activePcPath: string | undefined = options.initialPcPath;
   let selectedComponent: string | undefined = undefined;
+  let snapshotFallbackComponent: string | undefined = undefined;
+  let componentLabels: Record<string, string> = {};
   let availableComponents: string[] = [];
 
   let latestLogicalWidth = device.width;
@@ -289,10 +291,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     if (statusEl) {
       statusEl.textContent = `${displayLabel} · All ${presets.length} devices · rendering…`;
     }
-    const snapshotComponent =
-      selectedComponent === 'DotworkPreviewRoot'
-        ? availableComponents.find((c) => c !== 'DotworkPreviewRoot')
-        : selectedComponent;
+    const snapshotComponent = snapshotFallbackComponent ?? selectedComponent;
     let okCount = 0;
     await Promise.all(
       multiDeviceCards.map(async (entry) => {
@@ -353,7 +352,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     for (const comp of availableComponents) {
       const opt = componentSelectEl.ownerDocument.createElement('option');
       opt.value = comp;
-      opt.textContent = comp === 'DotworkPreviewRoot' ? 'Interactive App' : comp;
+      opt.textContent = componentLabels[comp] ?? comp;
       if (comp === current) opt.selected = true;
       componentSelectEl.appendChild(opt);
     }
@@ -408,6 +407,17 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       }
       if (typeof msg.component === 'string' && msg.component) {
         selectedComponent = msg.component;
+      }
+      snapshotFallbackComponent =
+        typeof msg.snapshotComponent === 'string' && msg.snapshotComponent
+          ? msg.snapshotComponent
+          : undefined;
+      if (msg.componentLabels && typeof msg.componentLabels === 'object') {
+        const nextLabels: Record<string, string> = {};
+        for (const [k, v] of Object.entries(msg.componentLabels as Record<string, unknown>)) {
+          if (typeof v === 'string' && v) nextLabels[k] = v;
+        }
+        componentLabels = nextLabels;
       }
       syncComponentOptions();
       syncDeviceFrameChrome();
@@ -1321,8 +1331,23 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   };
 }
 
+export interface SurfacePrimitivesDescriptor {
+  stack: string;
+  row: string;
+  text: string;
+  icon?: string;
+  iconArgName?: string;
+}
+
+const DEFAULT_SURFACE_PRIMITIVES: SurfacePrimitivesDescriptor = {
+  stack: 'Box',
+  row: 'Row',
+  text: 'Text',
+  icon: 'Icon',
+};
+
 export interface NativeSurfacePluginSpec {
-  /** Target ID owned by this plugin (e.g. `'swiftui'`, `'compose'`, `'flutter'`). */
+  /** Target ID owned by this plugin (e.g. a native or streamed target). */
   targetId: string;
   /** Human-readable label shown in Studio. */
   label?: string;
@@ -1332,6 +1357,8 @@ export interface NativeSurfacePluginSpec {
   pluralLabel?: string;
   /** Device presets supplied by this target engine. */
   presets?: readonly NativeDevicePreset[];
+  /** Declarative element primitive names supplied by this target engine. */
+  primitives?: SurfacePrimitivesDescriptor;
   /** Resolve snapshot/stream URL builders for each mounted host instance. */
   resolvePreview: (ctx: RenderEngineHostContext) => {
     buildPreviewUrl: NativeSurfaceHostOptions['buildPreviewUrl'];
@@ -1451,25 +1478,27 @@ export const NATIVE_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
 export function buildNativeToolGestureOps(
   gesture: CanvasToolGesture,
   context: { targetId: string; parentId: string; sceneIndex?: number; scopeLabel?: string },
+  primitives: SurfacePrimitivesDescriptor = DEFAULT_SURFACE_PRIMITIVES,
 ): CanvasToolCommitPlan | null {
   const toolId = gesture.toolId;
   if (!toolId || toolId === 'select') return null;
   const uid = `${Date.now().toString(36).slice(-4)}${Math.floor(Math.random() * 1296).toString(36)}`;
-  const isCompose = context.targetId === 'compose';
-  const stackTag = isCompose ? 'Column' : 'VStack';
-  const rowTag = isCompose ? 'Row' : 'HStack';
+  const stackTag = primitives.stack || DEFAULT_SURFACE_PRIMITIVES.stack;
+  const rowTag = primitives.row || DEFAULT_SURFACE_PRIMITIVES.row;
+  const textTag = primitives.text || DEFAULT_SURFACE_PRIMITIVES.text;
+  const iconTag = primitives.icon || DEFAULT_SURFACE_PRIMITIVES.icon || 'Icon';
 
   if (toolId === 'text') {
     const id = `text_${uid}`;
     return {
-      label: 'Insert Text',
+      label: `Insert ${textTag}`,
       ops: [
         {
           op: 'insertChildElement',
           parentId: context.parentId,
           element: {
             id,
-            tag: 'Text',
+            tag: textTag,
             name: null,
             args: [],
             styles: [],
@@ -1509,23 +1538,23 @@ export function buildNativeToolGestureOps(
   if (toolId === 'image') {
     const id = `icon_${uid}`;
     return {
-      label: 'Insert Icon',
+      label: `Insert ${iconTag}`,
       ops: [
         {
           op: 'insertChildElement',
           parentId: context.parentId,
           element: {
             id,
-            tag: 'Image',
+            tag: iconTag,
             name: null,
-            args: isCompose
-              ? []
-              : [
+            args: primitives.iconArgName
+              ? [
                   {
-                    name: 'systemName',
+                    name: primitives.iconArgName,
                     value: { kind: 'str', value: 'sparkles' },
                   },
-                ],
+                ]
+              : [],
             styles: [],
             overrides: [],
             children: [],
@@ -1566,7 +1595,7 @@ export function buildNativeToolGestureOps(
             {
               kind: 'element',
               id: `${id}_lbl`,
-              tag: 'Text',
+              tag: textTag,
               name: null,
               args: [],
               styles: [],
@@ -1636,11 +1665,12 @@ export function buildNativeToolGestureOps(
 }
 
 /**
- * Wrap any external native/streaming runner (SwiftUI, Jetpack Compose, Android `scrcpy`, Flutter,
- * Godot, etc.) into a universal, target-agnostic `RenderEnginePlugin` — zero Studio core coupling.
+ * Wrap any external native/streaming runner into a universal, target-agnostic
+ * `RenderEnginePlugin` — zero Studio core coupling and zero hardcoded target IDs.
  */
 export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): RenderEnginePlugin {
   const label = spec.label ?? spec.targetId;
+  const primitives: SurfacePrimitivesDescriptor = spec.primitives ?? DEFAULT_SURFACE_PRIMITIVES;
   let activeLogicalScale = { x: 1, y: 1 };
   const capabilities: EngineCapabilities = {
     targetId: spec.targetId,
@@ -1648,7 +1678,7 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
     categoryLabel: spec.categoryLabel ?? 'Native',
     pluralLabel: spec.pluralLabel ?? 'Views',
     surfaceKind: 'dom',
-    defaultElementTag: spec.targetId === 'compose' ? 'Column' : 'VStack',
+    defaultElementTag: primitives.stack,
     interaction: {
       hitTest: true,
       drillIn: false,
@@ -1676,8 +1706,10 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
     targetId: spec.targetId,
     capabilities,
     selectionManipulator: createNativeSelectionManipulator(() => activeLogicalScale),
+    buildStarterPage: (compName: string) =>
+      `target ${spec.targetId}\n\npublic component ${compName} {\n  render ${primitives.stack} {\n    style {\n      width: 100%\n      height: 100%\n      padding: 20px\n      gap: 14px\n      background: #0b0e14\n    }\n    ${primitives.text} {\n      style {\n        color: #f8fafc\n        fontSize: 26px\n        fontWeight: 700\n      }\n      text "${compName}"\n    }\n  }\n}\n`,
     canvasTools: NATIVE_CANVAS_TOOLS,
-    buildToolGestureOps: buildNativeToolGestureOps,
+    buildToolGestureOps: (gesture, context) => buildNativeToolGestureOps(gesture, context, primitives),
     createHost(ctx: RenderEngineHostContext): StageHost {
       const resolved = spec.resolvePreview(ctx);
       return createNativeSurfaceHost({
@@ -1711,6 +1743,7 @@ export interface SurfaceRunnerDescriptor {
   supportsStream?: boolean;
   supportsSnapshot?: boolean;
   presets?: NativeDevicePreset[];
+  primitives?: SurfacePrimitivesDescriptor;
 }
 
 /**
@@ -1745,6 +1778,7 @@ export function createStreamSurfacePluginFromDescriptor(
     categoryLabel: descriptor.categoryLabel,
     pluralLabel: descriptor.pluralLabel,
     presets: descriptor.presets && descriptor.presets.length > 0 ? descriptor.presets : undefined,
+    primitives: descriptor.primitives,
     resolvePreview: () => ({
       initialPcPath: activePcPath,
       buildPreviewUrl: (p) => `${base}/native-preview/${encodePcPath(p.pcPath ?? activePcPath)}?${buildQs(p)}`,

@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 
 use crate::native_preview::{parse_swiftc_diagnostics, strip_swift_imports};
 use crate::surface_runner::{
-    PreparedRunner, SurfacePresetDescriptor, SurfaceRunnerBackend, SurfaceRunnerDescriptor,
-    SurfaceRunnerError, SurfaceRunnerLaunch,
+    PreparedRunner, SurfacePresetDescriptor, SurfacePrimitivesDescriptor, SurfaceRunnerBackend,
+    SurfaceRunnerDescriptor, SurfaceRunnerError, SurfaceRunnerLaunch,
 };
 
 pub struct SwiftUiRunnerBackend;
@@ -65,6 +65,13 @@ impl SurfaceRunnerBackend for SwiftUiRunnerBackend {
                     corner_radius: 12,
                 },
             ],
+            primitives: Some(SurfacePrimitivesDescriptor {
+                stack: "VStack".to_string(),
+                row: "HStack".to_string(),
+                text: "Text".to_string(),
+                icon: Some("Image".to_string()),
+                icon_arg_name: Some("systemName".to_string()),
+            }),
         }
     }
 

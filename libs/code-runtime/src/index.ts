@@ -70,6 +70,7 @@ export {
   type NativePreviewResponse,
   type NativeSurfaceHostOptions,
   type NativeSurfacePluginSpec,
+  type SurfacePrimitivesDescriptor,
   type SurfaceRunnerDescriptor,
   type SurfaceUrlParams,
 } from './nativeSurfaceHost.ts';

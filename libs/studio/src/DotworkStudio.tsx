@@ -1424,6 +1424,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           getProject: () => projectRef.current,
           getHost: () => hostRef.current,
           getActiveEngineId: () => activeEngineId,
+          getEnginePlugin: (targetId) => engineRegistry.get(targetId),
           onSelectEngine,
           syncSnapshot: (snap) => syncSnapshotRef.current?.(snap),
           recordRecentEdit,

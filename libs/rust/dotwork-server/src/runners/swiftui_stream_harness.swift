@@ -272,7 +272,7 @@ private final class _DWStreamRunnerServer {
     }
 
     private func helloPayload() -> [String: Any] {
-        [
+        var payload: [String: Any] = [
             "type": "hello",
             "target": "swiftui",
             "capabilities": [
@@ -283,6 +283,7 @@ private final class _DWStreamRunnerServer {
             ],
             "components": components,
             "component": model.componentName,
+            "componentLabels": ["DotworkPreviewRoot": "Interactive App"],
             "width": Int(model.logicalWidth),
             "height": Int(model.logicalHeight),
             "pixelWidth": pixelW,
@@ -290,6 +291,11 @@ private final class _DWStreamRunnerServer {
             "scale": Double(scale),
             "colorScheme": model.darkMode ? "dark" : "light",
         ]
+        if model.componentName == "DotworkPreviewRoot",
+           let fallback = components.first(where: { $0 != "DotworkPreviewRoot" }) {
+            payload["snapshotComponent"] = fallback
+        }
+        return payload
     }
 
     private func sendHello(to conn: NWConnection) {

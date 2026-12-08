@@ -8,6 +8,7 @@
     { "id": "tablet", "label": "Galaxy Tab", "width": 800, "height": 1120, "scale": 1, "cornerRadius": 20 },
     { "id": "desktop", "label": "Desktop", "width": 960, "height": 640, "scale": 1, "cornerRadius": 12 }
   ],
+  "primitives": { "stack": "Column", "row": "Row", "text": "Text", "icon": "Image" },
   "runtime": "node",
   "entry": "runner.mjs",
   "args": ["{port}"]

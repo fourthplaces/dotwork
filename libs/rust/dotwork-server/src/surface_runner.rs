@@ -91,8 +91,23 @@ fn default_preset_corner_radius() -> u32 {
     24
 }
 
+/// Declarative native primitive element names owned by a target engine (e.g. SwiftUI `VStack`/
+/// `HStack`/`Text`/`Image(systemName:)` or Compose `Column`/`Row`/`Text`/`Image`), so Studio and
+/// `@dotwork/code-runtime` stay 100% free of target-ID conditionals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfacePrimitivesDescriptor {
+    pub stack: String,
+    pub row: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_arg_name: Option<String>,
+}
+
 /// Target-agnostic runner capabilities & device presets advertised in session snapshots so
-/// Studio shells never hardcode target IDs (`swiftui`, `compose`, `flutter`, etc.).
+/// Studio shells never hardcode target IDs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SurfaceRunnerDescriptor {
@@ -104,6 +119,8 @@ pub struct SurfaceRunnerDescriptor {
     pub supports_snapshot: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presets: Vec<SurfacePresetDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primitives: Option<SurfacePrimitivesDescriptor>,
 }
 
 /// Target-specific adapter trait. Implementations live outside the broker (e.g. `runners/swiftui.rs`).
@@ -350,6 +367,8 @@ struct ExternalRunnerManifest {
     #[serde(default)]
     presets: Vec<SurfacePresetDescriptor>,
     #[serde(default)]
+    primitives: Option<SurfacePrimitivesDescriptor>,
+    #[serde(default)]
     runtime: Option<String>,
     entry: String,
     #[serde(default)]
@@ -391,6 +410,7 @@ pub fn describe_runner(target_id: &str, pc_path: Option<&Path>) -> Option<Surfac
                                             supports_stream: true,
                                             supports_snapshot: false,
                                             presets: m.presets,
+                                            primitives: m.primitives,
                                         });
                                     }
                                 }
