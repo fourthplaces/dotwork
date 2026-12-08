@@ -28,6 +28,7 @@ mod ident;
 mod source_text;
 
 pub mod manifest;
+pub mod portable_gpu;
 pub mod reflect;
 pub mod spices;
 pub mod spirv;
@@ -37,6 +38,15 @@ pub mod wgsl_layout;
 pub use error::{Diagnostic, ShaderError, SpiceNameProblem};
 pub use ident::{metal_identifier, wgsl_member_name};
 pub use manifest::{InputView, ModuleView, ParamView, TargetView};
+pub use portable_gpu::{
+    compile_instance_layout, compile_portable_gpu_pass, validate_portable_gpu_wgsl,
+    CompiledInstanceAttribute, CompiledInstanceLayout, CompiledPortableGpuPass, InstanceFieldSpec,
+    InstanceFormat, PortableAssetTextureSpec, PortableBlendMode, PortableGpuDiagnostic,
+    PortableGpuPassRequest, PortableLoadOp, PortableTextureColorSpace, PortableTextureFilter,
+    PortableTextureWrap, ReflectedUniformBlock, ReflectedUniformField, MAX_PORTABLE_TEXTURE_DIM,
+    MAX_PORTABLE_VARYINGS, MAX_PORTABLE_VERTEX_ATTRIBS, METAL_INSTANCE_BUFFER_INDEX,
+    PORTABLE_GPU_PROFILE_VERSION,
+};
 pub use reflect::{reflect_wgsl, ReflectedEntryPoint, ReflectedLocation, ReflectedMember, ReflectedResource, Reflection};
 pub use spices::{ResolvedSpice, SourceFiles, SpiceLang};
 pub use spirv::{

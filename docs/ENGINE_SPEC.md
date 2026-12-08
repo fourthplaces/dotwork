@@ -210,3 +210,106 @@ export default plugin;
 3. **Live Schema Reload:** Saving `schema.json` immediately re-registers the `TargetSchema`, revalidates every `.pc` file in the workspace, and refreshes Inspector controls.
 4. **Single Write-Back Channel:** Emit Paperclip AST mutations exclusively via `ctx.mutate(ops: PcMutationOp[])`.
 5. **Cross-Engine Composability:** Any `target html`, `target swiftui`, or `target compose` file can import and mount a `target custom/<name>` component directly with typed props & live token bindings.
+
+---
+
+## 5. `portable-gpu` Native Metal + WebGPU + WebGL2 Profile (`defineGpuEngine`)
+
+Set `"runtime": "portable-gpu"` in `schema.json` and author `engine.ts` with `defineGpuEngine()` plus WGSL passes under `passes/*.wgsl` so the exact same engine runs **natively on Apple Metal (iOS/macOS, zero `WKWebView`), WebGPU, and WebGL2**:
+
+```ts
+export interface GpuEngineSpec<TState = Record<string, unknown>> {
+  schema: EngineTargetSchema;
+  instanceLayout?: GpuInstanceFieldSpec[];
+  maxInstances?: number;
+  maxTriangles?: number;
+  fixedStepSecs?: number;
+  seed?: number;
+  passes: GpuPassManifest[];
+  assets?: GpuAssetTextureManifest[];
+  init?: (seed: number) => TState;
+  /**
+   * Pure zero-DOM simulation tick. Writes instances into `ctx.instances` (or triangles into
+   * `ctx.triangles`) and returns the number of instances to draw this frame.
+   */
+  update: (state: TState, doc: WebEngineScene, dt: number, ctx: GpuFrameContext) => number;
+  /** Optional fallback 2D preview painter used when running in headless DOM/test environments without WebGL2/Metal. */
+  fallbackPaint2d?: (
+    ctx2d: CanvasRenderingContext2D,
+    state: TState,
+    doc: WebEngineScene,
+    frame: GpuFrameContext,
+    instanceCount: number,
+  ) => void;
+  bounds?: (doc: WebEngineScene, width: number, height: number) => Record<string, Box>;
+  hitTest?: (x: number, y: number, doc: WebEngineScene, width: number, height: number) => string | null;
+  getGizmos?: (selectedId: string | null, doc: WebEngineScene, width: number, height: number) => GizmoSpec[];
+  dropActions?: DropActionSpec[];
+  snapshot?: (state: TState) => unknown;
+  restore?: (state: TState, saved: unknown) => void;
+  dispose?: (state: TState) => void;
+}
+
+export interface GpuPassManifest {
+  id: string;
+  wgsl: string;
+  /** Optional compiled outputs attached by `dotwork-compiler` for bundled/native execution. */
+  compiled?: {
+    metalMsl?: string;
+    glslEs300Vs?: string;
+    glslEs300Fs?: string;
+    glslVertexUboBlocks?: string[];
+    glslFragmentUboBlocks?: string[];
+    glslUsesFirstInstanceUniform?: boolean;
+  };
+  blend?: GpuBlendMode;
+  /** Offscreen passes only (`load` preserves previous frames across draws & compatible HMR). */
+  loadOp?: GpuLoadOp;
+  /** Size expression such as `"canvas"` or `"canvas*0.5"`. */
+  size?: string;
+  onResize?: GpuResizePolicy;
+  /** Strictly `"rgba16float"` when ping-pong feedback is enabled. */
+  feedback?: 'rgba16float';
+  /** True for the explicit final sRGB swapchain present copy pass. */
+  isFinalPresent?: boolean;
+  /** Optional geometry draw mode (`instanced-quads` default, or `indexed-triangles`). */
+  drawMode?: 'instanced-quads' | 'indexed-triangles';
+}
+
+export interface GpuFrameContext {
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
+  readonly time: number;
+  readonly frame: number;
+  readonly dt: number;
+  /** Deterministic seeded PRNG matching `libs/spices/js/rng.js` (0 <= x < 1). */
+  readonly rng: () => number;
+  /** Coalesced pointer/stylus samples captured since the previous fixed tick. */
+  readonly pointerSamples: readonly PointerSample[];
+  /** Preallocated zero-alloc per-instance vertex buffer view. */
+  readonly instances: GpuInstanceWriter;
+  /** Preallocated dynamic 2D indexed triangle buffer (for ribbons, vector paths, Lottie subsets). */
+  readonly triangles: GpuTriangleWriter;
+  /** Write std140 uniform floats for the current frame (offset in floats). */
+  readonly setUniforms: (values: ArrayLike<number>) => void;
+}
+```
+
+### Strict `portable-gpu` Compile-Time Profile Rules (Enforced by `dotwork-compiler`)
+
+| Rule | Budget / Requirement | Diagnostic Code |
+|---|---|---|
+| Entry points | Both `@vertex fn vs_main` and `@fragment fn fs_main` required | `portable_gpu.missing_stage` |
+| Storage buffers | Disallowed (`var<storage>`); use `var<uniform>`, `instanceLayout`, or `rgba16float` feedback | `portable_gpu.no_storage_buffer` |
+| Compute shaders | Disallowed (`@compute`); use fragment feedback passes | `portable_gpu.no_compute_stage` |
+| Atomics & storage textures | Disallowed (`atomic<T>`, `texture_storage_*`) | `portable_gpu.no_atomics`, `portable_gpu.no_storage_texture` |
+| Runtime-sized arrays | Disallowed (`arrayLength`, `array<T>`) | `portable_gpu.no_array_length` |
+| Vertex attributes | **≤ 16** per-instance/vertex `@location`s (`f32`, `f32x2`, `f32x3`, `f32x4`, `unorm8x4`, `u32`) | `portable_gpu.max_vertex_attribs` |
+| Inter-stage varyings | **≤ 15** `@location` outputs from `vs_main` | `portable_gpu.max_varyings` |
+| Feedback targets | Strictly linear **`rgba16float`** (never 32-bit float or silent `rgba8` fallback) | `portable_gpu.feedback_format` |
+| Offscreen `loadOp` | `loadOp: "load"` allowed on offscreen passes ONLY (preserved across HMR when pass layout is unchanged) | `portable_gpu.present_load_op` |
+| Static asset textures | **≤ 2048 px** max dimension (`colorSpace: "srgb" | "linear"`, `filter`, `wrap`) | `portable_gpu.max_texture_dim` |
+| Blend modes | `"none" | "premultiplied-alpha" | "additive" | "multiply"` | — |
+| Native JSC execution | Zero DOM globals in `update()`; no-JIT iOS budget **≤ 2 ms/frame** (verify with `JSC_useJIT=false jsc`) | — |
+| Native preview & diff | `dotwork preview <bundle.dotwork> --metal` and `--diff` (parity SLO: **99.9% ≤ 1/255, max Δ ≤ 2/255**) | — |

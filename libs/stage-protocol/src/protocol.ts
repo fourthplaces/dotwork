@@ -605,6 +605,20 @@ export type AuthoringHost = {
   ) => void | Promise<void>;
 };
 
+export type PointerSamplePhase = 'began' | 'moved' | 'ended' | 'cancelled';
+
+/** Coalesced high-frequency pointer/stylus sample (supports 240 Hz Apple Pencil & trackpads). */
+export type PointerSample = {
+  x: number;
+  y: number;
+  pressure: number;
+  tiltX: number;
+  tiltY: number;
+  velocity: number;
+  phase: PointerSamplePhase;
+  timestampMs?: number;
+};
+
 export type StageHost = {
   send: (command: RendererCommand) => void;
   subscribe: (listener: (fact: RendererFact) => void) => () => void;
@@ -617,6 +631,8 @@ export type StageHost = {
     opts?: { preview?: boolean; targetId?: string | null },
   ) => void;
   invokeAction?: (actionId: string, payload?: Record<string, unknown>) => void | Promise<unknown>;
+  /** Push coalesced pointer/stylus samples (gated by Studio's active tool) into interactive/portable-gpu engines. */
+  pushPointerSamples?: (samples: readonly PointerSample[]) => void;
   /** Engine-owned frame capture for AI Live Eyes, thumbnails, filmstrips, and media export. */
   captureFrame?: (opts?: {
     width?: number;

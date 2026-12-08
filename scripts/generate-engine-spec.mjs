@@ -39,11 +39,15 @@ function extractInterfaceBlock(source, keywordAndName) {
 
 export function buildEngineSpecMarkdown() {
   const defineWebSrc = readText('libs/code-runtime/src/defineWebEngine.ts');
+  const defineGpuSrc = readText('libs/code-runtime/src/defineGpuEngine.ts');
   const schemaKitSrc = readText('libs/code-runtime/src/schemaKit.ts');
 
   const webEngineSpecBlock = extractInterfaceBlock(defineWebSrc, 'export interface WebEngineSpec');
   const webEngineFrameBlock = extractInterfaceBlock(defineWebSrc, 'export interface WebEngineFrameContext');
   const webEngineSceneBlock = extractInterfaceBlock(defineWebSrc, 'export interface WebEngineScene');
+  const gpuEngineSpecBlock = extractInterfaceBlock(defineGpuSrc, 'export interface GpuEngineSpec');
+  const gpuFrameBlock = extractInterfaceBlock(defineGpuSrc, 'export interface GpuFrameContext');
+  const gpuPassBlock = extractInterfaceBlock(defineGpuSrc, 'export interface GpuPassManifest');
   const schemaBlock = extractInterfaceBlock(schemaKitSrc, 'export interface EngineTargetSchema');
   const elementBlock = extractInterfaceBlock(schemaKitSrc, 'export interface EngineElementSchema');
   const argBlock = extractInterfaceBlock(schemaKitSrc, 'export interface EngineArgSpec');
@@ -164,6 +168,38 @@ export default plugin;
 3. **Live Schema Reload:** Saving \`schema.json\` immediately re-registers the \`TargetSchema\`, revalidates every \`.pc\` file in the workspace, and refreshes Inspector controls.
 4. **Single Write-Back Channel:** Emit Paperclip AST mutations exclusively via \`ctx.mutate(ops: PcMutationOp[])\`.
 5. **Cross-Engine Composability:** Any \`target html\`, \`target swiftui\`, or \`target compose\` file can import and mount a \`target custom/<name>\` component directly with typed props & live token bindings.
+
+---
+
+## 5. \`portable-gpu\` Native Metal + WebGPU + WebGL2 Profile (\`defineGpuEngine\`)
+
+Set \`"runtime": "portable-gpu"\` in \`schema.json\` and author \`engine.ts\` with \`defineGpuEngine()\` plus WGSL passes under \`passes/*.wgsl\` so the exact same engine runs **natively on Apple Metal (iOS/macOS, zero \`WKWebView\`), WebGPU, and WebGL2**:
+
+\`\`\`ts
+${gpuEngineSpecBlock}
+
+${gpuPassBlock}
+
+${gpuFrameBlock}
+\`\`\`
+
+### Strict \`portable-gpu\` Compile-Time Profile Rules (Enforced by \`dotwork-compiler\`)
+
+| Rule | Budget / Requirement | Diagnostic Code |
+|---|---|---|
+| Entry points | Both \`@vertex fn vs_main\` and \`@fragment fn fs_main\` required | \`portable_gpu.missing_stage\` |
+| Storage buffers | Disallowed (\`var<storage>\`); use \`var<uniform>\`, \`instanceLayout\`, or \`rgba16float\` feedback | \`portable_gpu.no_storage_buffer\` |
+| Compute shaders | Disallowed (\`@compute\`); use fragment feedback passes | \`portable_gpu.no_compute_stage\` |
+| Atomics & storage textures | Disallowed (\`atomic<T>\`, \`texture_storage_*\`) | \`portable_gpu.no_atomics\`, \`portable_gpu.no_storage_texture\` |
+| Runtime-sized arrays | Disallowed (\`arrayLength\`, \`array<T>\`) | \`portable_gpu.no_array_length\` |
+| Vertex attributes | **≤ 16** per-instance/vertex \`@location\`s (\`f32\`, \`f32x2\`, \`f32x3\`, \`f32x4\`, \`unorm8x4\`, \`u32\`) | \`portable_gpu.max_vertex_attribs\` |
+| Inter-stage varyings | **≤ 15** \`@location\` outputs from \`vs_main\` | \`portable_gpu.max_varyings\` |
+| Feedback targets | Strictly linear **\`rgba16float\`** (never 32-bit float or silent \`rgba8\` fallback) | \`portable_gpu.feedback_format\` |
+| Offscreen \`loadOp\` | \`loadOp: "load"\` allowed on offscreen passes ONLY (preserved across HMR when pass layout is unchanged) | \`portable_gpu.present_load_op\` |
+| Static asset textures | **≤ 2048 px** max dimension (\`colorSpace: "srgb" | "linear"\`, \`filter\`, \`wrap\`) | \`portable_gpu.max_texture_dim\` |
+| Blend modes | \`"none" | "premultiplied-alpha" | "additive" | "multiply"\` | — |
+| Native JSC execution | Zero DOM globals in \`update()\`; no-JIT iOS budget **≤ 2 ms/frame** (verify with \`JSC_useJIT=false jsc\`) | — |
+| Native preview & diff | \`dotwork preview <bundle.dotwork> --metal\` and \`--diff\` (parity SLO: **99.9% ≤ 1/255, max Δ ≤ 2/255**) | — |
 `;
 }
 

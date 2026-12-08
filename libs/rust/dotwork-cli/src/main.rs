@@ -9,6 +9,7 @@ mod catalog;
 mod config;
 mod export_cmd;
 mod mcp_cmd;
+mod preview_cmd;
 mod render_cmd;
 mod scaffold_cmd;
 
@@ -52,6 +53,9 @@ dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip proj
   dotwork render <in> --out <file.png> [--width <px>] [--height <px>] [--time <secs>]
                       [--seed <seed>] [--scene <id>] [--frames <n>] [--set k=v] [--role r=#hex]
                                          Render a skin, .dotwork bundle, image, look, or .pc file to PNG
+  dotwork preview <in.dotwork> --metal [--ws <url>] [--headless] [--width <px>] [--height <px>] [--frames <n>] [--out <png>]
+  dotwork preview <in.dotwork> --diff [--width <px>] [--height <px>] [--frames <n>] [--out-diff <png>] [--json]
+                                         Preview natively on Apple Metal or diff Metal vs reference GPU parity
   dotwork mcp [--url <http://...>] [--standalone]
                                          Serve JSON-RPC 2.0 MCP on stdin/stdout (standalone + HTTP bridge)
 
@@ -77,6 +81,7 @@ fn main() -> ExitCode {
         Some("config") => show_config(rest),
         Some("export") => export_cmd::run_export_cli(rest),
         Some("render") => render_cmd::run_render_cli(rest),
+        Some("preview") => preview_cmd::run_preview_cli(rest),
         Some("mcp") => mcp_cmd::run_mcp_cli(rest),
         Some("call") => {
             eprintln!("dotwork call is not wired yet; use `dotwork mcp` for tool invocation.");

@@ -1,10 +1,16 @@
 {
   "id": "custom/watercolor",
   "label": "Watercolor Pigment Sim",
-  "description": "Vibe-coded custom painting engine demonstrating zero-Rust TargetSchema + defineWebEngine() (canvasTools, gizmos, dropActions, SignalBus, snapshot/restore HMR, captureFrame).",
-  "runtime": "web-dom",
+  "description": "Portable GPU watercolor engine running identically on Apple Metal (MSL 2.4 + JSC), WebGPU, and WebGL2 with zero-Rust TargetSchema + defineGpuEngine().",
+  "runtime": "portable-gpu",
   "mountable": true,
-  "embedModes": ["layer"],
+  "embedModes": ["layer", "texture"],
+  "instanceLayout": [
+    { "name": "pos", "format": "f32x2" },
+    { "name": "radius", "format": "f32" },
+    { "name": "color", "format": "unorm8x4" },
+    { "name": "seed", "format": "u32" }
+  ],
   "allowUnknownElements": false,
   "elements": [
     {

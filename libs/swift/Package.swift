@@ -20,6 +20,10 @@ let package = Package(
             name: "DotworkCompiler",
             targets: ["DotworkCompiler"]
         ),
+        .executable(
+            name: "dotwork-metal-preview",
+            targets: ["DotworkMetalPreview"]
+        ),
     ],
     targets: [
         .binaryTarget(
@@ -53,6 +57,15 @@ let package = Package(
             dependencies: [
                 "DotworkPlayer",
                 .target(name: "DotworkCompilerFFI", condition: .when(platforms: [.macOS])),
+            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .executableTarget(
+            name: "DotworkMetalPreview",
+            dependencies: [
+                "DotworkPlayer",
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),

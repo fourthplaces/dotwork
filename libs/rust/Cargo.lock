@@ -646,6 +646,7 @@ dependencies = [
  "paperclip-lsp",
  "paperclip-native",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

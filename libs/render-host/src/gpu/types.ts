@@ -52,7 +52,16 @@ export interface GpuBundleLike {
   };
 }
 
-export type GpuErrorCode = 'invalid-bundle' | 'webgl-unavailable' | 'engine';
+export type GpuErrorCode =
+  | 'invalid-bundle'
+  | 'webgl-unavailable'
+  | 'engine'
+  | 'float-rt-unavailable'
+  | 'webgl2-init'
+  | 'invalid-pass-config'
+  | 'texture-too-large'
+  | 'shader-compile'
+  | 'shader-link';
 
 export class GpuRendererError extends Error {
   readonly code: GpuErrorCode;

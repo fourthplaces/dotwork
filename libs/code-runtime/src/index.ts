@@ -8,6 +8,26 @@ export {
 } from './backing.ts';
 export { createBehaviorRunner } from './behavior.ts';
 export {
+  computeInstanceStride,
+  computePassLayoutSignature,
+  createDeterministicRng,
+  createPortableGpuStepper,
+  defineGpuEngine,
+  formatByteSize,
+  type GpuAssetTextureManifest,
+  type GpuBlendMode,
+  type GpuEngineSpec,
+  type GpuFrameContext,
+  type GpuInstanceFieldSpec,
+  type GpuInstanceFormat,
+  type GpuInstanceWriter,
+  type GpuLoadOp,
+  type GpuPassManifest,
+  type GpuResizePolicy,
+  type GpuTriangleWriter,
+  type PortableGpuDescriptor,
+} from './defineGpuEngine.ts';
+export {
   buildWebEngineScene,
   defineWebEngine,
   type SnapshotCapableHost,

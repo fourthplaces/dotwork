@@ -22,3 +22,15 @@ export {
 } from './gl.ts';
 export { acquireWebGPU, WebGpuRenderer, type SharedGpu } from './webgpu.ts';
 export { createDemoSourceMedia, type DemoSourceSample } from './demoSources.ts';
+export {
+  computePortablePassSignature,
+  MAX_PORTABLE_TEXTURE_DIM,
+  PortableGpuWebGL2Runner,
+  type PortableGpuBlendMode,
+  type PortableGpuDrawInput,
+  type PortableGpuInstanceAttr,
+  type PortableGpuInstanceFormat,
+  type PortableGpuLoadOp,
+  type PortableGpuPassSpec,
+  type PortableGpuStaticTextureSpec,
+} from './portableGpu.ts';

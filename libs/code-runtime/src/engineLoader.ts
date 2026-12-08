@@ -15,6 +15,11 @@ import {
   type SnapshotCapableHost,
 } from './defineWebEngine.ts';
 import {
+  createDeterministicRng,
+  createPortableGpuStepper,
+  defineGpuEngine,
+} from './defineGpuEngine.ts';
+import {
   compileSchemaToControls,
   createSchemaPcStyleSchema,
   generateEngineDts,
@@ -31,6 +36,9 @@ export function installGlobalEngineKit(): void {
   const g = globalThis as Record<string, unknown>;
   g.__dotworkEngineKit = {
     defineWebEngine,
+    defineGpuEngine,
+    createDeterministicRng,
+    createPortableGpuStepper,
     buildWebEngineScene,
     compileSchemaToControls,
     createSchemaPcStyleSchema,

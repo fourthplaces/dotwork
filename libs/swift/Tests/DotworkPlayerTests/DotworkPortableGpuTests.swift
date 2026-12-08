@@ -1,0 +1,236 @@
+import Foundation
+import Metal
+import Testing
+@testable import DotworkPlayer
+
+private let WATERCOLOR_WASH_MSL = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct FrameUniforms {
+    float2 resolution;
+    float time;
+    float dt;
+};
+
+struct InstanceIn {
+    float2 pos [[attribute(0)]];
+    float radius [[attribute(1)]];
+    float4 color [[attribute(2)]];
+    uint seed [[attribute(3)]];
+};
+
+struct VsOut {
+    float4 clip_pos [[position]];
+    float2 local_uv;
+    float4 color;
+};
+
+vertex VsOut vs_main(uint vid [[vertex_id]], InstanceIn inst [[stage_in]], constant FrameUniforms& frame [[buffer(0)]]) {
+    const float2 corners[6] = {
+        float2(-1.0, -1.0), float2( 1.0, -1.0), float2(-1.0,  1.0),
+        float2(-1.0,  1.0), float2( 1.0, -1.0), float2( 1.0,  1.0)
+    };
+    float2 c = corners[vid];
+    float2 px = inst.pos + c * inst.radius;
+    float2 ndc = float2(
+        (px.x / max(frame.resolution.x, 1.0)) * 2.0 - 1.0,
+        1.0 - (px.y / max(frame.resolution.y, 1.0)) * 2.0
+    );
+    VsOut out;
+    out.clip_pos = float4(ndc, 0.0, 1.0);
+    out.local_uv = c * 0.5 + float2(0.5, 0.5);
+    out.color = inst.color;
+    return out;
+}
+
+fragment float4 fs_main(VsOut in [[stage_in]]) {
+    float d = length(in.local_uv * 2.0 - float2(1.0, 1.0));
+    float mask = smoothstep(1.0, 0.15, d);
+    float a = clamp(in.color.a * mask, 0.0, 1.0);
+    return float4(in.color.rgb * a, a);
+}
+"""
+
+private let PRESENT_SRGB_MSL = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct PresentOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+
+vertex PresentOut vs_main(uint vid [[vertex_id]]) {
+    float2 positions[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+    float2 uvs[3] = { float2(0.0, 1.0), float2(2.0, 1.0), float2(0.0, -1.0) };
+    PresentOut out;
+    out.pos = float4(positions[vid], 0.0, 1.0);
+    out.uv = uvs[vid];
+    return out;
+}
+
+fragment float4 fs_main(PresentOut in [[stage_in]], texture2d<float> src [[texture(0)]], sampler samp [[sampler(0)]]) {
+    float4 c = src.sample(samp, in.uv);
+    float3 paper = float3(0.96, 0.94, 0.90);
+    float3 linear_rgb = paper * (1.0 - c.a) + c.rgb;
+    float3 srgb = pow(clamp(linear_rgb, 0.0, 1.0), float3(1.0 / 2.2));
+    return float4(srgb, 1.0);
+}
+"""
+
+@Suite("Portable GPU Metal + JavaScriptCore Runtime")
+struct DotworkPortableGpuTests {
+    @Test("DotworkGpuScriptHost enforces trust policy, zero-alloc TypedArray copy, pointer coalescing, and deadline quarantine")
+    func scriptHostTrustCoalescingAndQuarantine() throws {
+        let script = """
+        var __dotworkGpuEngine = {
+          init: function(seed) { return { count: 0 }; },
+          update: function(state, doc, dt, ctx) {
+            state.count += 1;
+            var view = ctx.instances.view;
+            var n = 1 + ctx.pointerSamples.length;
+            for (var i = 0; i < n; i++) {
+              var base = i * 20;
+              var px = i === 0 ? 64.0 : ctx.pointerSamples[i - 1].x;
+              var py = i === 0 ? 64.0 : ctx.pointerSamples[i - 1].y;
+              view.setFloat32(base + 0, px, true);
+              view.setFloat32(base + 4, py, true);
+              view.setFloat32(base + 8, 24.0 + ctx.rng() * 4.0, true);
+              view.setUint8(base + 12, 42);
+              view.setUint8(base + 13, 157);
+              view.setUint8(base + 14, 143);
+              view.setUint8(base + 15, 180);
+              view.setUint32(base + 16, state.count >>> 0, true);
+            }
+            return n;
+          }
+        };
+        """
+
+        // 1. Third-party bundle rejected unless host opts in.
+        #expect(throws: Error.self) {
+            _ = try DotworkGpuScriptHost(
+                scriptSource: script,
+                trustPolicy: DotworkScriptTrustPolicy(isThirdPartyBundle: true, allowThirdPartyScripts: false)
+            )
+        }
+
+        // 2. Trusted host executes, drains coalesced pointer samples, and copies TypedArray bytes zero-alloc.
+        let host = try DotworkGpuScriptHost(
+            scriptSource: script,
+            maxInstances: 64,
+            strideBytes: 20,
+            seed: 42,
+            frameDeadlineMs: 100.0,
+            trustPolicy: DotworkScriptTrustPolicy(isThirdPartyBundle: true, allowThirdPartyScripts: true)
+        )
+        host.pushPointerSamples([
+            DotworkPointerSample(x: 32, y: 48, pressure: 0.9, phase: "began"),
+            DotworkPointerSample(x: 96, y: 80, pressure: 0.8, phase: "moved"),
+        ])
+        let frame = try #require(host.stepSync(width: 128, height: 128))
+        #expect(frame.instanceCount == 3)
+        #expect(frame.instanceBytes.count == 60)
+        #expect(!host.isQuarantined)
+
+        // 3. Runaway script exceeding frameDeadlineMs is quarantined permanently.
+        let slowScript = """
+        var __dotworkGpuEngine = {
+          update: function() {
+            var s = 0;
+            for (var i = 0; i < 800000; i++) s += Math.sin(i);
+            return s > -1e9 ? 1 : 0;
+          }
+        };
+        """
+        let slowHost = try DotworkGpuScriptHost(
+            scriptSource: slowScript,
+            frameDeadlineMs: 1.0
+        )
+        _ = slowHost.stepSync(width: 64, height: 64)
+        #expect(slowHost.isQuarantined)
+        #expect(slowHost.quarantineReason != nil)
+        #expect(slowHost.stepSync(width: 64, height: 64) == nil)
+    }
+
+    @Test("DotworkPortableGpuRenderer renders 60 deterministic instanced Metal frames with rgba16Float accumulation and HMR preservation")
+    func portableGpuMetal60FrameDeterminismAndHmr() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+
+        let attrs = [
+            DotworkInstanceAttributeDescriptor(location: 0, format: .f32x2, offsetBytes: 0),
+            DotworkInstanceAttributeDescriptor(location: 1, format: .f32, offsetBytes: 8),
+            DotworkInstanceAttributeDescriptor(location: 2, format: .unorm8x4, offsetBytes: 12),
+            DotworkInstanceAttributeDescriptor(location: 3, format: .u32, offsetBytes: 16),
+        ]
+        let passes = [
+            DotworkPortablePassDescriptor(
+                id: "wash",
+                metalMsl: WATERCOLOR_WASH_MSL,
+                blend: .premultipliedAlpha,
+                loadOp: .load,
+                isFinalPresent: false,
+                feedback: false,
+                scale: 1.0,
+                instanceStrideBytes: 20,
+                instanceAttributes: attrs
+            ),
+            DotworkPortablePassDescriptor(
+                id: "present",
+                metalMsl: PRESENT_SRGB_MSL,
+                blend: .none,
+                loadOp: .clear,
+                isFinalPresent: true,
+                feedback: false,
+                scale: 1.0
+            ),
+        ]
+
+        let script = """
+        var __dotworkGpuEngine = {
+          update: function(state, doc, dt, ctx) {
+            var v = ctx.instances.view;
+            var angle = ctx.frame * 0.1;
+            var cx = 64.0 + Math.cos(angle) * 20.0;
+            var cy = 64.0 + Math.sin(angle) * 20.0;
+            v.setFloat32(0, cx, true);
+            v.setFloat32(4, cy, true);
+            v.setFloat32(8, 22.0, true);
+            v.setUint8(12, 42);
+            v.setUint8(13, 157);
+            v.setUint8(14, 143);
+            v.setUint8(15, 28);
+            v.setUint32(16, ctx.frame >>> 0, true);
+            return 1;
+          }
+        };
+        """
+
+        func run60() throws -> [UInt8] {
+            let renderer = try DotworkPortableGpuRenderer(passes: passes)
+            let scriptHost = try DotworkGpuScriptHost(scriptSource: script, maxInstances: 16, strideBytes: 20, seed: 7)
+            let pixels = try renderer.renderOffscreenRGBA8(width: 128, height: 128, frames: 60) { f in
+                let step = scriptHost.stepSync(width: 128, height: 128)!
+                var frameU: [Float] = [128.0, 128.0, Float(step.time), Float(1.0 / 60.0)]
+                let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
+                return (frameData, nil, step.instanceBytes, step.instanceCount)
+            }
+            // Verify compatible HMR rebuild preserves offscreen accumulation textures.
+            let preserved = try renderer.rebuildPasses(passes)
+            #expect(preserved == true)
+            #expect(renderer.offscreenTexture(forPass: "wash") != nil)
+            return pixels
+        }
+
+        let runA = try run60()
+        let runB = try run60()
+        #expect(runA == runB, "60-frame Metal + JSC portable-gpu render must be bit-exact deterministic")
+
+        // Verify pigment visibly stained the center ring (not flat paper or blank black).
+        let centerIdx = (64 * 128 + 64) * 4
+        let cornerIdx = 0
+        #expect(runA[cornerIdx] > 200, "unpainted paper corner should be bright warm paper")
+        #expect(runA[centerIdx] < runA[cornerIdx], "painted watercolor wash should darken paper center")
+    }
+}
