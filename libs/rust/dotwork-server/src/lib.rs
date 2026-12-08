@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod channel;
+pub mod channel_routes;
 pub mod code_bundler;
 pub mod config;
 pub mod designer;
@@ -60,9 +62,16 @@ pub use reconciler::{
 pub use routes::{router, App};
 pub use server::{RunningServer, Server, StartError};
 pub use session_routes::{session_router_with_config, standalone_session_router, SessionRouterConfig};
+pub use channel::{
+    ActivityScope, AvatarStore, ChannelPolicy, ChannelSecurityConfig, CursorState, FeedTopic,
+    HelloProfile, HelloRequest, ParticipantSession, Principal, PrincipalBadge, RateBucketKind,
+    RateLimiter, SessionActivity, SessionLifecycleState, SessionRoster, ThreadParticipantActivity,
+    ViewportState, VolatilePresenceFrame, WelcomeResponse, WorkspaceCommandKind,
+    WorkspaceManifestSummary, CHANNEL_PROTOCOL_VERSION, DEFAULT_SUSPEND_GRACE_MS,
+};
 pub use sessions::{
-    ExportedDotwork, OpenSessionInput, ReconcileOutcome, ReconcileStatus, ServerCapabilities,
-    SessionEvent, SessionStore, TriggerInfo,
+    ChannelBatchOutcome, DiskIngestOutcome, ExportedDotwork, OpenSessionInput, ReconcileOutcome,
+    ReconcileStatus, ServerCapabilities, SessionEvent, SessionStore, TriggerInfo,
 };
 pub use vision::{AutoVisionProvider, VisionCapabilities, VisionOp, VisionProvider, VisionResult};
 

@@ -207,6 +207,30 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             "/api/dotwork/sessions/{id}/room/threads/{thread_id}/resolve",
             post(resolve_room_thread),
         )
+        .route(
+            "/api/dotwork/sessions/{id}/room/threads/{thread_id}/cancel",
+            post(crate::channel_routes::cancel_room_thread_http),
+        )
+        .route(
+            "/api/dotwork/workspaces/{id}/channel",
+            get(crate::channel_routes::workspace_channel_ws),
+        )
+        .route(
+            "/api/dotwork/workspaces/{id}/roster",
+            get(crate::channel_routes::workspace_roster_http),
+        )
+        .route(
+            "/api/dotwork/avatars",
+            post(crate::channel_routes::upload_avatar),
+        )
+        .route(
+            "/api/dotwork/avatars/{hash}",
+            get(crate::channel_routes::serve_avatar),
+        )
+        .route(
+            "/api/dotwork/channel/schema",
+            get(|| async { Json(crate::channel_routes::channel_protocol_schema_summary()) }),
+        )
         .route("/api/dotwork/sessions/{id}/brief", get(get_session_brief))
         .route(
             "/api/dotwork/sessions/{id}/simulate-input",

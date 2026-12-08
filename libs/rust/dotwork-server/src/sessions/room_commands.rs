@@ -80,7 +80,7 @@ impl SessionStore {
     }
 
     /// List Room threads (both unanchored Chat `"main"` and anchored canvas comment pins) with
-    /// live `SessionReconciler` leases projected onto `active_claim`.
+    /// live `SessionReconciler` leases and `SessionRoster` thread-scoped activity projected on read.
     pub fn list_room_threads(
         &self,
         session_id: &str,
@@ -92,7 +92,8 @@ impl SessionStore {
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
         let leases = s.reconciler.active_leases();
-        Ok(s.room.project_threads(status_filter, &leases, now))
+        Ok(s.room
+            .project_threads_with_roster(status_filter, &leases, Some(&s.roster), now))
     }
 
     /// List immutable append-only Room messages (all threads or one `thread_id`).
@@ -136,10 +137,18 @@ impl SessionStore {
                             .unwrap_or_else(|| next_room_id("msg")),
                         thread_id: thread.id.clone(),
                         actor,
+                        kind: crate::room::RoomEntryKind::Message,
                         text,
                         at_ms: now,
+                        client_msg_id: None,
                         tx_id: None,
+                        tx_group_id: None,
                         rev: Some(s.rev),
+                        step: None,
+                        streaming: false,
+                        refs: Vec::new(),
+                        mentions: Vec::new(),
+                        delegated_origin: false,
                         source_ids: Vec::new(),
                         pc_files_touched: Vec::new(),
                         quick_replies: Vec::new(),
@@ -206,10 +215,18 @@ impl SessionStore {
                         .unwrap_or_else(|| next_room_id("msg")),
                     thread_id: tid.to_string(),
                     actor,
+                    kind: crate::room::RoomEntryKind::Message,
                     text,
                     at_ms: now,
+                    client_msg_id: None,
                     tx_id,
+                    tx_group_id: None,
                     rev: Some(s.rev),
+                    step: None,
+                    streaming: false,
+                    refs: Vec::new(),
+                    mentions: Vec::new(),
+                    delegated_origin: false,
                     source_ids: Vec::new(),
                     pc_files_touched,
                     quick_replies,

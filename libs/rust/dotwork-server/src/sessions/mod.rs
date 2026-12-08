@@ -24,6 +24,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::broadcast;
 
+use crate::channel::{
+    AvatarStore, ChannelSecurityConfig, RateLimiter, SessionRoster,
+};
 use crate::designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, DesignerTurnInput, DesignerTurnOutput};
 use crate::dotproj::{
     sha256_hex, ConversationMessage, DotprojArchive, PcEntrypoint, ProjectSourceItem, SourceRole,
@@ -57,6 +60,7 @@ use crate::workspace_store::{
 };
 
 
+mod channel_ops;
 mod coordination;
 mod designer;
 mod export;
@@ -68,6 +72,7 @@ mod sources;
 #[cfg(test)]
 mod tests;
 
+pub use channel_ops::{ChannelBatchOutcome, DiskIngestOutcome};
 pub use export::pack_brushwork_dotwork;
 use coordination::{finish_reconciled_command, parse_conflict_policy};
 use helpers::*;
@@ -155,6 +160,7 @@ pub struct Session {
     pub project_global_styles: Vec<String>,
     pub project_assets_policy: Option<paperclip::AssetPolicy>,
     pub project_targets: Vec<paperclip::TargetEmitConfig>,
+    pub epoch: u64,
     pub rev: u64,
     pub active_design_id: String,
     pub designs: Vec<SessionDesign>,
@@ -177,6 +183,7 @@ pub struct Session {
     pub room: RoomState,
     pub focus: StudioFocus,
     pub awareness: AwarenessState,
+    pub roster: SessionRoster,
     pub staging: StagingSet,
     pub reconciler: SessionReconciler,
     /// Bounded history of recent Studio-authored `.pc` SHA-256 digests per relative `.pc` path,
@@ -348,6 +355,10 @@ pub struct SessionStore {
     server_mode: RwLock<String>,
     studio_ui_dir: RwLock<Option<PathBuf>>,
     mcp_clients: std::sync::Mutex<HashMap<String, String>>,
+    mcp_channel_sessions: std::sync::Mutex<HashMap<(String, String), String>>,
+    avatars: Arc<AvatarStore>,
+    security: RwLock<ChannelSecurityConfig>,
+    rate_limiter: std::sync::Mutex<RateLimiter>,
 }
 
 impl SessionStore {
@@ -389,7 +400,23 @@ impl SessionStore {
             server_mode: RwLock::new("standalone".to_string()),
             studio_ui_dir: RwLock::new(None),
             mcp_clients: std::sync::Mutex::new(HashMap::new()),
+            mcp_channel_sessions: std::sync::Mutex::new(HashMap::new()),
+            avatars: Arc::new(AvatarStore::new()),
+            security: RwLock::new(ChannelSecurityConfig::default()),
+            rate_limiter: std::sync::Mutex::new(RateLimiter::default()),
         })
+    }
+
+    pub fn avatars(&self) -> &Arc<AvatarStore> {
+        &self.avatars
+    }
+
+    pub fn security_config(&self) -> ChannelSecurityConfig {
+        self.security.read().expect("security lock").clone()
+    }
+
+    pub fn set_security_config(&self, cfg: ChannelSecurityConfig) {
+        *self.security.write().expect("security lock") = cfg;
     }
 
     /// Configure workspace access roots enforced when opening sessions by filesystem path.
@@ -1020,6 +1047,7 @@ impl SessionStore {
             project_global_styles,
             project_assets_policy,
             project_targets,
+            epoch: 1,
             rev: 1,
             active_design_id,
             designs,
@@ -1035,6 +1063,7 @@ impl SessionStore {
             room,
             focus: StudioFocus::default(),
             awareness: AwarenessState::default(),
+            roster: SessionRoster::new(),
             staging: StagingSet::default(),
             reconciler: SessionReconciler::new(),
             recent_studio_pc_hashes: BTreeMap::new(),

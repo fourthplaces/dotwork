@@ -275,6 +275,10 @@ pub struct FieldLease {
     pub id: String,
     pub path: FieldPath,
     pub holder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
     #[serde(default)]
     pub lease_token: u64,
     pub expires_at_ms: u64,
@@ -336,6 +340,10 @@ pub struct ReconcileEntry {
     pub rev: u64,
     pub at_ms: u64,
     pub actor: Actor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_group_id: Option<String>,
     pub label: String,
     pub forward_ops: Vec<StateOp>,
     pub inverse_ops: Vec<StateOp>,
@@ -414,11 +422,39 @@ impl SessionReconciler {
         ttl_ms: u64,
         now_ms: u64,
     ) -> Result<FieldLease, FieldConflict> {
+        self.acquire_lease_for_session(holder, None, None, path, ttl_ms, now_ms)
+    }
+
+    /// Acquire a fenced [`FieldLease`] optionally bound to a resumable `session_id` and
+    /// transient `channel_id`, enforcing breadth caps (no root `/` lease).
+    pub fn acquire_lease_for_session(
+        &mut self,
+        holder: impl Into<String>,
+        session_id: Option<String>,
+        channel_id: Option<String>,
+        path: FieldPath,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> Result<FieldLease, FieldConflict> {
         self.prune_expired_leases(now_ms);
         let holder = holder.into();
-        // Check if another actor already holds a conflicting lease
+        // Breadth cap: refuse root/empty or single-domain-only leases (e.g. "/" or "pc").
+        if path.0.len() < 2 {
+            return Err(FieldConflict {
+                path: path.display(),
+                detail: ConflictReason::Locked {
+                    lock_path: "/".to_string(),
+                    owner: Some("system:lease-breadth-cap".to_string()),
+                },
+            });
+        }
+        // Check if another session/actor already holds a conflicting lease.
         for lease in self.leases.values() {
-            if lease.holder != holder && lease.path.conflicts_with(&path) {
+            let same_owner = match (&session_id, &lease.session_id) {
+                (Some(a), Some(b)) => a == b,
+                _ => lease.holder == holder,
+            };
+            if !same_owner && lease.path.conflicts_with(&path) {
                 return Err(FieldConflict {
                     path: path.display(),
                     detail: ConflictReason::HeldByLease {
@@ -429,13 +465,18 @@ impl SessionReconciler {
                 });
             }
         }
-        // Renew existing identical lease by the same holder if present
-        if let Some(existing) = self
-            .leases
-            .values_mut()
-            .find(|l| l.holder == holder && l.path == path)
-        {
+        // Renew existing identical lease by the same session/holder if present.
+        if let Some(existing) = self.leases.values_mut().find(|l| {
+            let same_owner = match (&session_id, &l.session_id) {
+                (Some(a), Some(b)) => a == b,
+                _ => l.holder == holder,
+            };
+            same_owner && l.path == path
+        }) {
             existing.expires_at_ms = now_ms.saturating_add(ttl_ms.max(500));
+            if channel_id.is_some() {
+                existing.channel_id = channel_id;
+            }
             return Ok(existing.clone());
         }
         self.next_lease_seq += 1;
@@ -445,12 +486,77 @@ impl SessionReconciler {
             id: id.clone(),
             path,
             holder,
+            session_id,
+            channel_id,
             lease_token: token,
             expires_at_ms: now_ms.saturating_add(ttl_ms.max(500)),
             deferred: Vec::new(),
         };
         self.leases.insert(id, lease.clone());
         Ok(lease)
+    }
+
+    /// Release every lease bound to an evicted resumable `session_id`.
+    pub fn release_leases_for_session(&mut self, session_id: &str) -> Vec<FieldLease> {
+        let ids: Vec<String> = self
+            .leases
+            .iter()
+            .filter(|(_, l)| l.session_id.as_deref() == Some(session_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.leases.remove(&id))
+            .collect()
+    }
+
+    /// Owner override/steal: forcibly break any active lease colliding with `path`.
+    pub fn steal_leases_on_path(&mut self, path: &FieldPath) -> Vec<FieldLease> {
+        let ids: Vec<String> = self
+            .leases
+            .iter()
+            .filter(|(_, l)| l.path.conflicts_with(path))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.leases.remove(&id))
+            .collect()
+    }
+
+    /// Invalidate all active leases and prior-epoch undo entries on a workspace `epoch` bump
+    /// (e.g. `git checkout` / branch switch / gross external rewrite).
+    pub fn invalidate_for_epoch_bump(&mut self) -> Vec<FieldLease> {
+        let revoked: Vec<FieldLease> = self.leases.values().cloned().collect();
+        self.leases.clear();
+        for entry in &mut self.entries {
+            entry.undone = true;
+            entry.forward_ops.clear();
+            entry.inverse_ops.clear();
+        }
+        revoked
+    }
+
+    /// Remap element `source_id` segments on active leases and locks when structural `idRemap` occurs.
+    pub fn remap_paths_for_file(&mut self, rel_file: &str, id_remap: &BTreeMap<String, String>) {
+        if id_remap.is_empty() {
+            return;
+        }
+        let clean = rel_file.trim_start_matches('/').trim_start_matches("pc/");
+        let remap_fp = |fp: &mut FieldPath| {
+            if fp.0.len() >= 4 && fp.0[0] == "pc" && fp.0[1] == clean && fp.0[2] == "el" {
+                if let Some(next) = id_remap.get(&fp.0[3]) {
+                    fp.0[3] = next.clone();
+                }
+            }
+        };
+        for lease in self.leases.values_mut() {
+            remap_fp(&mut lease.path);
+        }
+        let mut rebuilt_locks = BTreeMap::new();
+        for (_, mut lock) in std::mem::take(&mut self.locks) {
+            remap_fp(&mut lock.path);
+            rebuilt_locks.insert(lock.path.display(), lock);
+        }
+        self.locks = rebuilt_locks;
     }
 
     /// Verify a caller still owns an active lease with the exact fencing `lease_token`.
@@ -515,12 +621,27 @@ impl SessionReconciler {
         self.leases.values().cloned().collect()
     }
 
-    /// Evaluate an incoming batch from ANY actor against locks, leases, and concurrent commits
-    /// since `base_rev`. Pure policy — zero actor-role hardcoding.
+    /// Evaluate an incoming batch from ANY actor/session against locks, leases, and concurrent
+    /// commits since `base_rev`. Pure policy — zero actor-role hardcoding.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_batch(
         &mut self,
         actor: &Actor,
+        label: &str,
+        base_rev: Option<u64>,
+        current_rev: u64,
+        ops: &[StateOp],
+        policy: ConflictPolicy,
+        now_ms: u64,
+    ) -> ReconcileDecision {
+        self.prepare_batch_for_session(actor, None, label, base_rev, current_rev, ops, policy, now_ms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_batch_for_session(
+        &mut self,
+        actor: &Actor,
+        session_id: Option<&str>,
         label: &str,
         base_rev: Option<u64>,
         current_rev: u64,
@@ -553,10 +674,14 @@ impl SessionReconciler {
             return ReconcileDecision::Blocked { conflicts };
         }
 
-        // 2. Check active leases held by other actors
+        // 2. Check active leases held by other sessions/actors
         for p in &paths {
             for lease in self.leases.values() {
-                if lease.holder != actor.id && lease.path.conflicts_with(p) {
+                let same_owner = match (session_id, lease.session_id.as_deref()) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => lease.holder == actor.id,
+                };
+                if !same_owner && lease.path.conflicts_with(p) {
                     if blocking_lease_id.is_none() {
                         blocking_lease_id = Some((lease.id.clone(), lease.holder.clone()));
                     }
@@ -597,7 +722,11 @@ impl SessionReconciler {
             Some(base) => {
                 if policy != ConflictPolicy::LastWriteWins {
                     for entry in self.entries.iter().filter(|e| e.rev > base) {
-                        if entry.actor.id == actor.id {
+                        let same_owner = match (session_id, entry.session_id.as_deref()) {
+                            (Some(a), Some(b)) => a == b,
+                            _ => entry.actor.id == actor.id,
+                        };
+                        if same_owner {
                             continue;
                         }
                         for p in &paths {
@@ -641,6 +770,32 @@ impl SessionReconciler {
         inverse_ops: Vec<StateOp>,
         reverts_tx_id: Option<String>,
     ) -> ReconcileEntry {
+        self.record_committed_with_meta(
+            rev,
+            at_ms,
+            actor,
+            None,
+            None,
+            label,
+            forward_ops,
+            inverse_ops,
+            reverts_tx_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_committed_with_meta(
+        &mut self,
+        rev: u64,
+        at_ms: u64,
+        actor: Actor,
+        session_id: Option<String>,
+        tx_group_id: Option<String>,
+        label: impl Into<String>,
+        forward_ops: Vec<StateOp>,
+        inverse_ops: Vec<StateOp>,
+        reverts_tx_id: Option<String>,
+    ) -> ReconcileEntry {
         self.next_tx_seq += 1;
         let touched_paths = forward_ops.iter().map(StateOp::field_path).collect();
         let entry = ReconcileEntry {
@@ -648,6 +803,8 @@ impl SessionReconciler {
             rev,
             at_ms,
             actor,
+            session_id,
+            tx_group_id,
             label: label.into(),
             forward_ops,
             inverse_ops,
@@ -657,6 +814,118 @@ impl SessionReconciler {
         };
         self.entries.push(entry.clone());
         entry
+    }
+
+    /// Find the most recent non-undone forward transaction group authored by `session_id` (or
+    /// falling back to `actor_id` for legacy callers). Returns entries in reverse-commit order
+    /// so applying their `inverse_ops` in sequence cleanly reverts the entire `txGroupId`
+    /// atomically, plus `base_rev` (earliest rev in the group) for conflict-checked undo!
+    pub fn latest_undoable_group(
+        &self,
+        session_id: Option<&str>,
+        actor_id: &str,
+    ) -> Option<(Vec<ReconcileEntry>, u64)> {
+        let matches_owner = |e: &ReconcileEntry| -> bool {
+            match (session_id, e.session_id.as_deref()) {
+                (Some(s), Some(es)) => s == es,
+                (Some(_), None) => false,
+                (None, _) => e.actor.id == actor_id,
+            }
+        };
+        let latest = self.entries.iter().rev().find(|e| {
+            matches_owner(e)
+                && !e.undone
+                && e.reverts_tx_id.is_none()
+                && !e.inverse_ops.is_empty()
+        })?;
+        let entries: Vec<ReconcileEntry> = if let Some(ref gid) = latest.tx_group_id {
+            self.entries
+                .iter()
+                .rev()
+                .filter(|e| {
+                    matches_owner(e)
+                        && !e.undone
+                        && e.reverts_tx_id.is_none()
+                        && e.tx_group_id.as_deref() == Some(gid.as_str())
+                        && !e.inverse_ops.is_empty()
+                })
+                .cloned()
+                .collect()
+        } else {
+            vec![latest.clone()]
+        };
+        let min_rev = entries.iter().map(|e| e.rev).min().unwrap_or(latest.rev);
+        Some((entries, min_rev))
+    }
+
+    /// Find the most recently undone forward transaction group authored by `session_id` / `actor_id`.
+    pub fn latest_redoable_group(
+        &self,
+        session_id: Option<&str>,
+        actor_id: &str,
+    ) -> Option<(Vec<ReconcileEntry>, u64)> {
+        let matches_owner = |e: &ReconcileEntry| -> bool {
+            match (session_id, e.session_id.as_deref()) {
+                (Some(s), Some(es)) => s == es,
+                (Some(_), None) => false,
+                (None, _) => e.actor.id == actor_id,
+            }
+        };
+        let latest = self.entries.iter().rev().find(|e| {
+            matches_owner(e)
+                && e.undone
+                && e.reverts_tx_id.is_none()
+                && !e.forward_ops.is_empty()
+        })?;
+        let entries: Vec<ReconcileEntry> = if let Some(ref gid) = latest.tx_group_id {
+            self.entries
+                .iter()
+                .filter(|e| {
+                    matches_owner(e)
+                        && e.undone
+                        && e.reverts_tx_id.is_none()
+                        && e.tx_group_id.as_deref() == Some(gid.as_str())
+                        && !e.forward_ops.is_empty()
+                })
+                .cloned()
+                .collect()
+        } else {
+            vec![latest.clone()]
+        };
+        // Find the undo entry rev (if recorded) so redo checks conflicts since the undo occurred.
+        let undo_rev = self
+            .entries
+            .iter()
+            .rev()
+            .find(|e| {
+                e.reverts_tx_id
+                    .as_deref()
+                    .is_some_and(|rid| entries.iter().any(|x| x.id == rid))
+            })
+            .map(|e| e.rev)
+            .unwrap_or_else(|| entries.iter().map(|e| e.rev).max().unwrap_or(latest.rev));
+        Some((entries, undo_rev))
+    }
+
+    /// Find a specific `tx_group_id` group across the op log (for server-minted "Undo turn" chips).
+    pub fn undoable_group_by_id(&self, tx_group_id: &str) -> Option<(Vec<ReconcileEntry>, u64)> {
+        let entries: Vec<ReconcileEntry> = self
+            .entries
+            .iter()
+            .rev()
+            .filter(|e| {
+                !e.undone
+                    && e.reverts_tx_id.is_none()
+                    && e.tx_group_id.as_deref() == Some(tx_group_id)
+                    && !e.inverse_ops.is_empty()
+            })
+            .cloned()
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        let min_rev = entries.iter().map(|e| e.rev).min().unwrap_or(0);
+        Some((entries, min_rev))
     }
 
     /// Find the most recent non-undone forward transaction authored by `actor_id` (per-actor Undo).

@@ -1,0 +1,734 @@
+//! Two-Lane `WorkspaceChannel` WebSocket endpoint (`/api/dotwork/workspaces/{id}/channel`),
+//! content-addressed raster Avatar endpoints (`/api/dotwork/avatars`), and Room cancel/roster
+//! HTTP routes enforcing Blueprint §4 & §5 (Origin/Host/Bearer localhost threat model).
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{Path, Query, State, WebSocketUpgrade};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::{json, Value};
+
+use crate::channel::{
+    ChannelPolicy, FeedTopic, HelloRequest, Principal, VolatilePresenceFrame,
+    DEFAULT_SUSPEND_GRACE_MS,
+};
+use crate::reconciler::{FieldPath, StateOp};
+use crate::room::{RoomEntryKind, RoomRef, RoomStepMeta, ThreadAnchor, ThreadStatus};
+use crate::sessions::SessionStore;
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ChannelQuery {
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub policy: Option<String>,
+    #[serde(default)]
+    pub principal: Option<String>,
+    #[serde(default)]
+    pub on_behalf_of: Option<String>,
+    #[serde(default)]
+    pub grace_ms: Option<u64>,
+}
+
+fn event_topic(event_type: &str) -> Option<FeedTopic> {
+    match event_type {
+        "reconcile_committed"
+        | "reconcile_reverted"
+        | "pc_updated"
+        | "pc_stream_chunk"
+        | "undo"
+        | "redo"
+        | "epoch_bumped"
+        | "command_applied"
+        | "session_opened"
+        | "session_restored" => Some(FeedTopic::Docs),
+        "room_thread_created"
+        | "room_thread_updated"
+        | "room_message_appended"
+        | "room_thread_cancel_requested"
+        | "room_anchors_updated"
+        | "lease_acquired"
+        | "lease_released" => Some(FeedTopic::Threads),
+        "participant_joined"
+        | "participant_resumed"
+        | "participant_suspended"
+        | "participant_left"
+        | "presence_volatile"
+        | "presence_changed" => Some(FeedTopic::Presence),
+        "staging_updated"
+        | "variation_proposed"
+        | "variation_previewed"
+        | "variation_applied"
+        | "variation_dismissed" => Some(FeedTopic::Staging),
+        _ => None,
+    }
+}
+
+/// `GET /api/dotwork/workspaces/{id}/channel` — Two-Lane WorkspaceChannel WebSocket upgrade.
+/// Enforces Blueprint §5 localhost threat model: `Host` validation, WS `Origin` allowlist,
+/// and optional per-launch bearer token.
+pub async fn workspace_channel_ws(
+    State(store): State<Arc<SessionStore>>,
+    Path(workspace_id): Path<String>,
+    Query(query): Query<ChannelQuery>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let sec = store.security_config();
+    let host_hdr = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.validate_host(host_hdr) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response();
+    }
+    let origin_hdr = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.validate_ws_origin(origin_hdr) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response();
+    }
+    let auth_hdr = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if let Err(err) = sec.verify_bearer(auth_hdr, query.token.as_deref()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response();
+    }
+
+    // Derive transport-level Principal (never trusted from WS JSON frames).
+    let policy = match query.policy.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        Some("viewer") => ChannelPolicy::Viewer,
+        Some("commenter") => ChannelPolicy::Commenter,
+        Some("editor") => ChannelPolicy::Editor,
+        _ => ChannelPolicy::Owner,
+    };
+    let principal_id = query
+        .principal
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("p:local-owner")
+        .to_string();
+    let principal = if let Some(obo) = query
+        .on_behalf_of
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Principal::delegated(principal_id, obo.to_string(), policy)
+    } else {
+        Principal {
+            id: principal_id,
+            policy,
+            on_behalf_of: None,
+            badge: if policy == ChannelPolicy::Viewer || policy == ChannelPolicy::Commenter {
+                crate::channel::PrincipalBadge::Guest
+            } else {
+                crate::channel::PrincipalBadge::Local
+            },
+        }
+    };
+    let grace_ms = query.grace_ms.unwrap_or(DEFAULT_SUSPEND_GRACE_MS);
+
+    ws.on_upgrade(move |socket| drive_workspace_channel(socket, store, workspace_id, principal, grace_ms))
+}
+
+async fn drive_workspace_channel(
+    mut socket: WebSocket,
+    store: Arc<SessionStore>,
+    workspace_id: String,
+    principal: Principal,
+    grace_ms: u64,
+) {
+    // 1. Await initial `Hello` handshake frame.
+    let hello: HelloRequest = loop {
+        match socket.recv().await {
+            Some(Ok(Message::Text(text))) => {
+                let Ok(val) = serde_json::from_str::<Value>(&text) else {
+                    let _ = socket
+                        .send(Message::Text(
+                            json!({ "type": "error", "error": "Invalid JSON in handshake." })
+                                .to_string()
+                                .into(),
+                        ))
+                        .await;
+                    return;
+                };
+                let frame_type = val.get("type").and_then(Value::as_str).unwrap_or("hello");
+                if frame_type != "hello" {
+                    let _ = socket
+                        .send(Message::Text(
+                            json!({ "type": "error", "error": "First frame must be `hello`." })
+                                .to_string()
+                                .into(),
+                        ))
+                        .await;
+                    return;
+                }
+                match serde_json::from_value::<HelloRequest>(val) {
+                    Ok(mut req) => {
+                        if req.workspace_id.is_empty() {
+                            req.workspace_id = workspace_id.clone();
+                        }
+                        break req;
+                    }
+                    Err(e) => {
+                        let _ = socket
+                            .send(Message::Text(
+                                json!({ "type": "error", "error": format!("Invalid hello payload: {e}") })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await;
+                        return;
+                    }
+                }
+            }
+            Some(Ok(Message::Ping(p))) => {
+                let _ = socket.send(Message::Pong(p)).await;
+            }
+            _ => return,
+        }
+    };
+
+    let subscribed_topics: HashSet<FeedTopic> = if hello.topics.is_empty() {
+        [FeedTopic::Docs, FeedTopic::Threads, FeedTopic::Presence]
+            .into_iter()
+            .collect()
+    } else {
+        hello.topics.iter().copied().collect()
+    };
+
+    let welcome = match store.join_channel(&workspace_id, principal.clone(), &hello) {
+        Ok(w) => w,
+        Err(err) => {
+            let _ = socket
+                .send(Message::Text(
+                    json!({ "type": "error", "error": err }).to_string().into(),
+                ))
+                .await;
+            return;
+        }
+    };
+
+    let session_id = welcome.session_id.clone();
+    let channel_id = welcome.channel_id.clone();
+    let mut rx = store.subscribe();
+
+    if socket
+        .send(Message::Text(
+            json!({ "type": "welcome", "welcome": welcome })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .is_err()
+    {
+        let _ = store.suspend_channel(&workspace_id, &channel_id, Some(grace_ms));
+        return;
+    }
+
+    let mut clean_bye = false;
+    loop {
+        tokio::select! {
+            ev = rx.recv() => {
+                match ev {
+                    Ok(event) if event.session_id == workspace_id => {
+                        if let Some(topic) = event_topic(&event.event_type) {
+                            if !subscribed_topics.contains(&topic) {
+                                continue;
+                            }
+                            let lane = if event.event_type == "presence_volatile" {
+                                "volatile"
+                            } else {
+                                "durable"
+                            };
+                            let wire = json!({
+                                "type": "feed",
+                                "lane": lane,
+                                "topic": topic,
+                                "seq": event.seq,
+                                "eventType": event.event_type,
+                                "rev": event.rev,
+                                "payload": event.payload,
+                            });
+                            if socket.send(Message::Text(wire.to_string().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if let Ok((epoch, rev)) = store.workspace_epoch_rev(&workspace_id) {
+                            let _ = socket.send(Message::Text(
+                                json!({ "type": "resync_required", "epoch": epoch, "rev": rev })
+                                    .to_string()
+                                    .into(),
+                            )).await;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let Ok(val) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+                        match kind {
+                            "bye" => {
+                                clean_bye = true;
+                                break;
+                            }
+                            "volatile" => {
+                                let frame_val = val.get("frame").cloned().unwrap_or(val.clone());
+                                match serde_json::from_value::<VolatilePresenceFrame>(frame_val) {
+                                    Ok(frame) => {
+                                        if let Err(err) = store.publish_volatile_presence(&workspace_id, &session_id, frame) {
+                                            let _ = socket.send(Message::Text(
+                                                json!({ "type": "error", "error": err }).to_string().into()
+                                            )).await;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = socket.send(Message::Text(
+                                            json!({ "type": "error", "error": format!("Invalid volatile frame: {e}") }).to_string().into()
+                                        )).await;
+                                    }
+                                }
+                            }
+                            "command" => {
+                                let req_id = val.get("id").cloned().unwrap_or(Value::Null);
+                                let cmd = val.get("command").and_then(Value::as_str).unwrap_or("");
+                                let params = val.get("params").cloned().unwrap_or_else(|| json!({}));
+                                let reply = handle_channel_command(&store, &workspace_id, &session_id, cmd, &params);
+                                let resp = match reply {
+                                    Ok(data) => json!({ "type": "reply", "id": req_id, "ok": true, "result": data }),
+                                    Err((status, err)) => json!({ "type": "reply", "id": req_id, "ok": false, "status": status.as_u16(), "error": err }),
+                                };
+                                if socket.send(Message::Text(resp.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = socket.send(Message::Pong(p)).await;
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if clean_bye {
+        let _ = store.evict_channel_session(&workspace_id, &session_id);
+    } else {
+        let _ = store.suspend_channel(&workspace_id, &channel_id, Some(grace_ms));
+        let store_bg = store.clone();
+        let ws_bg = workspace_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(grace_ms.saturating_add(50))).await;
+            let _ = store_bg.prune_expired_channel_sessions(&ws_bg, None);
+        });
+    }
+}
+
+fn handle_channel_command(
+    store: &SessionStore,
+    workspace_id: &str,
+    session_id: &str,
+    command: &str,
+    params: &Value,
+) -> Result<Value, (StatusCode, String)> {
+    let map_err = |err: String| {
+        let code = if err.starts_with("Permission denied") {
+            StatusCode::FORBIDDEN
+        } else if err.starts_with("Rate limit") {
+            StatusCode::TOO_MANY_REQUESTS
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        (code, err)
+    };
+    match command {
+        "doc.mutate" => {
+            let label = params
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Edit");
+            let base_rev = params.get("baseRev").and_then(Value::as_u64);
+            let tx_group_id = params
+                .get("txGroupId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let ops: Vec<StateOp> = serde_json::from_value(
+                params.get("ops").cloned().unwrap_or_else(|| json!([])),
+            )
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid ops: {e}")))?;
+            let out = store
+                .reconcile_channel_batch(
+                    workspace_id,
+                    session_id,
+                    label,
+                    base_rev,
+                    ops,
+                    tx_group_id,
+                    thread_id,
+                )
+                .map_err(map_err)?;
+            Ok(serde_json::to_value(out).unwrap_or(Value::Null))
+        }
+        "history.undoSelf" => {
+            let out = store
+                .undo_channel_session(workspace_id, session_id)
+                .map_err(map_err)?;
+            Ok(serde_json::to_value(out).unwrap_or(Value::Null))
+        }
+        "history.redoSelf" => {
+            let out = store
+                .redo_channel_session(workspace_id, session_id)
+                .map_err(map_err)?;
+            Ok(serde_json::to_value(out).unwrap_or(Value::Null))
+        }
+        "history.revertGroup" => {
+            let gid = params
+                .get("txGroupId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing txGroupId.".to_string()))?;
+            let out = store
+                .revert_channel_tx_group(workspace_id, session_id, gid)
+                .map_err(map_err)?;
+            Ok(serde_json::to_value(out).unwrap_or(Value::Null))
+        }
+        "thread.create" => {
+            let sess = store
+                .list_channel_roster(workspace_id)
+                .map_err(map_err)?
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::ThreadCreate,
+            )
+            .map_err(map_err)?;
+            let tid = params
+                .get("threadId")
+                .or_else(|| params.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let anchor = params
+                .get("anchor")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value::<ThreadAnchor>(v.clone()))
+                .transpose()
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid anchor: {e}")))?;
+            let text = params
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let msg_id = params
+                .get("messageId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let is_delegated = sess.principal.is_delegated();
+            let actor = crate::reconciler::Actor::new(
+                sess.principal.id,
+                if is_delegated {
+                    crate::observe::ParticipantKind::Agent
+                } else {
+                    crate::observe::ParticipantKind::Human
+                },
+                sess.name,
+            );
+            let (thread, msg) = store
+                .create_room_thread(workspace_id, tid, anchor, actor, text, msg_id)
+                .map_err(map_err)?;
+            Ok(json!({ "thread": thread, "message": msg }))
+        }
+        "thread.postEntry" => {
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .unwrap_or("main");
+            let kind: RoomEntryKind = params
+                .get("kind")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or(RoomEntryKind::Message);
+            let text = params
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let client_msg_id = params
+                .get("clientMsgId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let step: Option<RoomStepMeta> = params
+                .get("step")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let streaming = params
+                .get("streaming")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mentions: Vec<String> = params
+                .get("mentions")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let refs: Vec<RoomRef> = params
+                .get("refs")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let quick_replies: Vec<crate::dotproj::QuickReplyOption> = params
+                .get("quickReplies")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let msg = store
+                .post_channel_entry(
+                    workspace_id,
+                    session_id,
+                    thread_id,
+                    kind,
+                    text,
+                    client_msg_id,
+                    step,
+                    streaming,
+                    mentions,
+                    refs,
+                    quick_replies,
+                )
+                .map_err(map_err)?;
+            Ok(json!({ "message": msg }))
+        }
+        "thread.upsertEntry" => {
+            let entry_id = params
+                .get("entryId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing entryId.".to_string()))?;
+            let text = params.get("text").and_then(Value::as_str).map(str::to_string);
+            let step: Option<RoomStepMeta> = params
+                .get("step")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let streaming = params.get("streaming").and_then(Value::as_bool);
+            let msg = store
+                .upsert_channel_entry(workspace_id, session_id, entry_id, text, step, streaming)
+                .map_err(map_err)?;
+            Ok(json!({ "message": msg }))
+        }
+        "thread.claim" => {
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing threadId.".to_string()))?;
+            let ttl_ms = params.get("ttlMs").and_then(Value::as_u64).unwrap_or(60_000);
+            let lease = store
+                .claim_channel_thread(workspace_id, session_id, thread_id, ttl_ms)
+                .map_err(map_err)?;
+            Ok(json!({ "lease": lease }))
+        }
+        "thread.resolve" => {
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing threadId.".to_string()))?;
+            let resolved = params
+                .get("resolved")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let expected_version = params.get("expectedVersion").and_then(Value::as_u64);
+            let lease_token = params.get("leaseToken").and_then(Value::as_u64);
+            let sess = store
+                .list_channel_roster(workspace_id)
+                .map_err(map_err)?
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Unknown session.".to_string()))?;
+            let actor = crate::reconciler::Actor::new(
+                sess.principal.id,
+                crate::observe::ParticipantKind::Human,
+                sess.name,
+            );
+            let thread = store
+                .resolve_room_thread(
+                    workspace_id,
+                    thread_id,
+                    &actor,
+                    if resolved {
+                        ThreadStatus::Resolved
+                    } else {
+                        ThreadStatus::Open
+                    },
+                    expected_version,
+                    lease_token,
+                )
+                .map_err(map_err)?;
+            Ok(json!({ "thread": thread }))
+        }
+        "thread.requestCancel" => {
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing threadId.".to_string()))?;
+            let rev = store
+                .cancel_channel_thread(workspace_id, Some(session_id), thread_id)
+                .map_err(map_err)?;
+            Ok(json!({ "ok": true, "rev": rev }))
+        }
+        "lease.acquire" => {
+            let path_str = params
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing path.".to_string()))?;
+            let ttl_ms = params.get("ttlMs").and_then(Value::as_u64).unwrap_or(15_000);
+            let lease = store
+                .acquire_channel_lease(workspace_id, session_id, FieldPath::parse(path_str), ttl_ms)
+                .map_err(map_err)?;
+            Ok(json!({ "lease": lease }))
+        }
+        "lease.steal" => {
+            let path_str = params
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing path.".to_string()))?;
+            let stolen = store
+                .steal_channel_lease(workspace_id, session_id, &FieldPath::parse(path_str))
+                .map_err(map_err)?;
+            Ok(json!({ "stolen": stolen }))
+        }
+        other => Err((
+            StatusCode::BAD_REQUEST,
+            format!("Unknown WorkspaceChannel command \"{other}\"."),
+        )),
+    }
+}
+
+/// `POST /api/dotwork/avatars` — Ingest raster avatar (PNG/JPEG/WebP only), re-encode ≤128×128 PNG.
+pub async fn upload_avatar(
+    State(store): State<Arc<SessionStore>>,
+    body: Bytes,
+) -> Response {
+    match store.avatars().ingest_raster(&body) {
+        Ok(hash) => Json(json!({
+            "ok": true,
+            "avatarHash": hash,
+            "url": format!("/api/dotwork/avatars/{hash}"),
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/dotwork/avatars/{hash}` — Serve content-addressed re-encoded PNG avatar.
+pub async fn serve_avatar(
+    State(store): State<Arc<SessionStore>>,
+    Path(hash): Path<String>,
+) -> Response {
+    match store.avatars().get(&hash) {
+        Some(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Avatar not found." })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/dotwork/sessions/{id}/room/threads/{thread_id}/cancel` — Cooperative cancel HTTP route.
+pub async fn cancel_room_thread_http(
+    State(store): State<Arc<SessionStore>>,
+    Path((workspace_id, thread_id)): Path<(String, String)>,
+) -> Response {
+    match store.cancel_channel_thread(&workspace_id, None, &thread_id) {
+        Ok(rev) => Json(json!({ "ok": true, "threadId": thread_id, "rev": rev })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/dotwork/workspaces/{id}/roster` — Current live `ParticipantSession` roster + `(epoch, rev)`.
+pub async fn workspace_roster_http(
+    State(store): State<Arc<SessionStore>>,
+    Path(workspace_id): Path<String>,
+) -> Response {
+    let roster = match store.list_channel_roster(&workspace_id) {
+        Ok(r) => r,
+        Err(err) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": err })),
+            )
+                .into_response();
+        }
+    };
+    let (epoch, rev) = store.workspace_epoch_rev(&workspace_id).unwrap_or((1, 1));
+    Json(json!({
+        "ok": true,
+        "workspaceId": workspace_id,
+        "epoch": epoch,
+        "rev": rev,
+        "roster": roster,
+    }))
+    .into_response()
+}
+
+/// Export minimal canonical channel protocol JSON Schema metadata for single-source Rust/TS/Swift sync.
+pub fn channel_protocol_schema_summary() -> Value {
+    let mut commands: BTreeMap<&str, &str> = BTreeMap::new();
+    commands.insert("doc.mutate", "Atomic multi-file StateOp batch (binary Committed | Rejected, optional txGroupId & threadId)");
+    commands.insert("history.undoSelf", "All-or-nothing per-Session group Undo checking baseRev = target.rev");
+    commands.insert("history.redoSelf", "All-or-nothing per-Session group Redo checking baseRev = undo.rev");
+    commands.insert("history.revertGroup", "Server-authorized revert of a txGroupId");
+    commands.insert("thread.create", "Create anchored stage comment pin or main thread");
+    commands.insert("thread.postEntry", "Post message/step entry (revision & system are strictly server-minted)");
+    commands.insert("thread.upsertEntry", "Update in-flight step or streaming message entry in place");
+    commands.insert("thread.claim", "Atomic fenced FieldLease claim on a thread");
+    commands.insert("thread.resolve", "CAS-guarded resolve/reopen of a thread");
+    commands.insert("thread.requestCancel", "Cooperative cancel signal on an active thread");
+    commands.insert("lease.acquire", "Acquire session-bound FieldLease (enforces breadth cap)");
+    commands.insert("lease.steal", "Owner override/steal of stuck FieldLease");
+    json!({
+        "protocolVersion": crate::channel::CHANNEL_PROTOCOL_VERSION,
+        "suspendGraceMs": DEFAULT_SUSPEND_GRACE_MS,
+        "topics": ["docs", "threads", "presence", "staging"],
+        "entryKinds": ["message", "step", "revision", "system"],
+        "serverMintedEntryKinds": ["revision", "system"],
+        "commands": commands,
+    })
+}

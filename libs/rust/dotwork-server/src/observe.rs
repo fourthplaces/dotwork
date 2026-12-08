@@ -113,8 +113,15 @@ pub enum ParticipantKind {
 #[serde(rename_all = "camelCase")]
 pub enum ActivityStatus {
     Idle,
+    Viewing,
+    Typing,
+    Selecting,
+    Inspecting,
     Observing,
     Thinking,
+    Editing,
+    Working,
+    Running,
     Proposing,
     Previewing,
 }

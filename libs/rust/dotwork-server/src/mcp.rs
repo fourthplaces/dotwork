@@ -1725,11 +1725,54 @@ pub async fn dispatch_session_tool(
             let label = args
                 .get("label")
                 .and_then(Value::as_str)
-                .unwrap_or("AI mutation");
+                .unwrap_or("Edit");
+            let base_rev = args.get("baseRev").and_then(Value::as_u64);
+            let tx_group_id = args
+                .get("txGroupId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let thread_id = args
+                .get("threadId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let channel_policy = match ctx.policy {
+                crate::room::ToolPolicy::Owner => crate::channel::ChannelPolicy::Owner,
+                crate::room::ToolPolicy::Editor | crate::room::ToolPolicy::ScopedAgent => {
+                    crate::channel::ChannelPolicy::Editor
+                }
+                crate::room::ToolPolicy::Commenter => crate::channel::ChannelPolicy::Commenter,
+            };
+            let _ = store.ensure_mcp_channel_session(
+                &sid,
+                &ctx.connection_id,
+                &ctx.actor.name,
+                channel_policy,
+            );
+            if tx_group_id.is_some() || thread_id.is_some() {
+                let ch_sess = store.ensure_mcp_channel_session(
+                    &sid,
+                    &ctx.connection_id,
+                    &ctx.actor.name,
+                    channel_policy,
+                )?;
+                let out = store.reconcile_channel_batch(
+                    &sid,
+                    &ch_sess,
+                    label,
+                    base_rev,
+                    ops,
+                    tx_group_id,
+                    thread_id,
+                )?;
+                let (_, snap) = store.snapshot(&sid)?;
+                return Ok(ToolReply::json(&json!({
+                    "result": out,
+                    "snapshot": snap,
+                })));
+            }
             let actor = crate::reconciler::Actor::from_origin(
                 args.get("actorId").and_then(Value::as_str).unwrap_or("agent:claude"),
             );
-            let base_rev = args.get("baseRev").and_then(Value::as_u64);
             let policy = args
                 .get("policy")
                 .and_then(|v| serde_json::from_value::<crate::reconciler::ConflictPolicy>(v.clone()).ok())

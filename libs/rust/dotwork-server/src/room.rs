@@ -21,11 +21,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::channel::{SessionRoster, ThreadParticipantActivity};
 use crate::dotproj::{ConversationMessage, QuickReplyOption};
 use crate::observe::{now_epoch_ms, ParticipantKind};
 use crate::reconciler::{Actor, FieldLease, FieldPath};
 
 pub const MAIN_THREAD_ID: &str = "main";
+/// Default loop-breaker cap: max consecutive delegated replies in a thread without human input.
+pub const MAX_CONSECUTIVE_DELEGATED_REPLIES: usize = 2;
 
 static NEXT_ROOM_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -197,9 +200,66 @@ pub enum ThreadStatus {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadClaimView {
     pub holder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub lease_id: String,
     pub lease_token: u64,
     pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RoomEntryKind {
+    #[default]
+    Message,
+    Step,
+    /// Strictly server-minted when a transaction commits with an explicit `thread_id`.
+    Revision,
+    /// Strictly server-minted lifecycle record (resolved, reopened, claim stolen, epoch bump).
+    System,
+}
+
+impl RoomEntryKind {
+    pub fn is_server_minted_only(self) -> bool {
+        matches!(self, RoomEntryKind::Revision | RoomEntryKind::System)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StepStatus {
+    Running,
+    Ok,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomStepMeta {
+    pub action: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub status: StepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomRef {
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadEntryPreview {
+    pub id: String,
+    pub actor_name: String,
+    pub kind: RoomEntryKind,
+    pub text: String,
+    pub at_ms: u64,
 }
 
 /// Mutable Room thread metadata. Chat is `id == "main"` with `anchor: None`; canvas comments have
@@ -217,27 +277,52 @@ pub struct RoomThread {
     pub created_by: Actor,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    #[serde(default)]
+    pub note_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_claim: Option<ThreadClaimView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_participants: Vec<ThreadParticipantActivity>,
+    #[serde(default)]
+    pub entry_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_entry_preview: Option<ThreadEntryPreview>,
 }
 
 fn default_thread_version() -> u64 {
     1
 }
 
-/// Strictly immutable, append-only message belonging to a [`RoomThread`].
+/// Strictly immutable (except in-place `Step` / `streaming` completion), append-only timeline entry
+/// belonging to a [`RoomThread`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomMessage {
     pub id: String,
     pub thread_id: String,
     pub actor: Actor,
+    #[serde(default)]
+    pub kind: RoomEntryKind,
     pub text: String,
     pub at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_msg_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tx_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<RoomStepMeta>,
+    #[serde(default)]
+    pub streaming: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<RoomRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    #[serde(default)]
+    pub delegated_origin: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -296,10 +381,18 @@ impl RoomMessage {
             },
             thread_id: thread_id.to_string(),
             actor: Actor::new(actor_id, kind, author_clean),
+            kind: RoomEntryKind::Message,
             text: legacy.text.clone(),
             at_ms: legacy.at_ms,
+            client_msg_id: None,
             tx_id: None,
+            tx_group_id: None,
             rev: legacy.rev,
+            step: None,
+            streaming: false,
+            refs: Vec::new(),
+            mentions: Vec::new(),
+            delegated_origin: false,
             source_ids: legacy.source_ids.clone(),
             pc_files_touched: legacy.pc_files_touched.clone(),
             quick_replies: legacy.quick_replies.clone(),
@@ -343,7 +436,11 @@ impl RoomState {
                 created_by: Actor::new("human:designer", ParticipantKind::Human, "Designer"),
                 created_at_ms: now_ms,
                 updated_at_ms: now_ms,
+                note_only: false,
                 active_claim: None,
+                active_participants: Vec::new(),
+                entry_count: 0,
+                last_entry_preview: None,
             });
     }
 
@@ -370,14 +467,18 @@ impl RoomState {
             created_by,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
+            note_only: false,
             active_claim: None,
+            active_participants: Vec::new(),
+            entry_count: 0,
+            last_entry_preview: None,
         };
         self.threads.insert(id, thread.clone());
         thread
     }
 
-    /// Append a message with server-enforced idempotency on `msg.id`.
-    /// Returns `(message, inserted)` where `inserted == false` means a duplicate `id` was deduped.
+    /// Append a message with server-enforced idempotency on `msg.id` and `(thread_id, actor, client_msg_id)`.
+    /// Returns `(message, inserted)` where `inserted == false` means a duplicate was deduped.
     pub fn append_message(&mut self, mut msg: RoomMessage, now_ms: u64) -> (RoomMessage, bool) {
         let thread_id = if msg.thread_id.trim().is_empty() {
             MAIN_THREAD_ID.to_string()
@@ -396,6 +497,17 @@ impl RoomState {
                 return (existing.clone(), false);
             }
         }
+        if let Some(ref ckey) = msg.client_msg_id {
+            if !ckey.trim().is_empty() {
+                if let Some(existing) = self.messages.iter().find(|m| {
+                    m.thread_id == thread_id
+                        && m.actor.id == msg.actor.id
+                        && m.client_msg_id.as_deref() == Some(ckey.as_str())
+                }) {
+                    return (existing.clone(), false);
+                }
+            }
+        }
         if !self.threads.contains_key(&thread_id) {
             self.create_thread(Some(thread_id.clone()), None, msg.actor.clone(), now_ms);
         }
@@ -405,6 +517,122 @@ impl RoomState {
         self.seen_message_ids.insert(msg.id.clone());
         self.messages.push(msg.clone());
         (msg, true)
+    }
+
+    /// Update an existing in-flight `Step` or `streaming` `Message` entry in place by `entry_id`
+    /// (so `LiveView` `ordered_list` diffs emit a clean in-place replace splice).
+    pub fn upsert_entry(
+        &mut self,
+        entry_id: &str,
+        actor_id: &str,
+        text: Option<String>,
+        step: Option<RoomStepMeta>,
+        streaming: Option<bool>,
+        now_ms: u64,
+    ) -> Result<RoomMessage, String> {
+        let entry = self
+            .messages
+            .iter_mut()
+            .find(|m| m.id == entry_id)
+            .ok_or_else(|| format!("Room entry \"{entry_id}\" not found."))?;
+        if entry.actor.id != actor_id {
+            return Err(format!(
+                "Only author \"{}\" may update entry \"{entry_id}\".",
+                entry.actor.id
+            ));
+        }
+        if entry.kind != RoomEntryKind::Step && !entry.streaming {
+            return Err(format!(
+                "Room entry \"{entry_id}\" is finalized and immutable."
+            ));
+        }
+        if let Some(t) = text {
+            entry.text = t;
+        }
+        if let Some(s) = step {
+            entry.step = Some(s);
+        }
+        if let Some(st) = streaming {
+            entry.streaming = st;
+        }
+        let tid = entry.thread_id.clone();
+        let out = entry.clone();
+        if let Some(t) = self.threads.get_mut(&tid) {
+            t.updated_at_ms = now_ms;
+        }
+        Ok(out)
+    }
+
+    /// Loop-breaker guard (Blueprint §5 & Litmus L9): prevents two delegated/automated participants
+    /// from ping-ponging infinitely in a thread without human input.
+    pub fn check_delegated_loop_breaker(
+        &self,
+        thread_id: &str,
+        max_consecutive: usize,
+    ) -> Result<(), String> {
+        let mut consecutive = 0usize;
+        for m in self
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.thread_id == thread_id && m.kind == RoomEntryKind::Message)
+        {
+            if m.delegated_origin {
+                consecutive += 1;
+                if consecutive >= max_consecutive {
+                    return Err(format!(
+                        "Loop breaker: thread \"{thread_id}\" reached {max_consecutive} consecutive delegated replies without human input."
+                    ));
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Automatically re-attach orphaned HTML pin anchors when a deleted node is restored via undo
+    /// or a structural `idRemap` maps its `source_id_hint`.
+    pub fn reattach_or_remap_anchors(
+        &mut self,
+        rel_file: &str,
+        present_source_ids: &HashSet<String>,
+        id_remap: &BTreeMap<String, String>,
+        now_ms: u64,
+    ) -> bool {
+        let clean = rel_file.trim_start_matches('/').trim_start_matches("pc/");
+        let mut changed = false;
+        for thread in self.threads.values_mut() {
+            if let Some(ThreadAnchor::Html {
+                ref file,
+                ref mut source_id_hint,
+                ref mut orphaned,
+                ..
+            }) = thread.anchor
+            {
+                let f_clean = file.trim_start_matches('/').trim_start_matches("pc/");
+                if f_clean != clean {
+                    continue;
+                }
+                if let Some(ref mut sid) = source_id_hint {
+                    if let Some(next) = id_remap.get(sid.as_str()) {
+                        *sid = next.clone();
+                        changed = true;
+                    }
+                    let exists = present_source_ids.contains(sid.as_str());
+                    if *orphaned && exists {
+                        *orphaned = false;
+                        thread.updated_at_ms = now_ms;
+                        changed = true;
+                    } else if !*orphaned && !exists && !present_source_ids.is_empty() {
+                        *orphaned = true;
+                        thread.updated_at_ms = now_ms;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
     }
 
     /// Atomically update thread status (`Open` / `Resolved`) with optional CAS on `expected_version`.
@@ -433,11 +661,22 @@ impl RoomState {
         Ok(thread.clone())
     }
 
-    /// Project all threads with live `active_claim` hydrated from `SessionReconciler` leases.
+    /// Project all threads with live `active_claim`, `active_participants`, `entry_count`, and
+    /// `last_entry_preview` hydrated on read (never stale on disconnect).
     pub fn project_threads(
         &self,
         status_filter: Option<ThreadStatus>,
         leases: &[FieldLease],
+        now_ms: u64,
+    ) -> Vec<RoomThread> {
+        self.project_threads_with_roster(status_filter, leases, None, now_ms)
+    }
+
+    pub fn project_threads_with_roster(
+        &self,
+        status_filter: Option<ThreadStatus>,
+        leases: &[FieldLease],
+        roster: Option<&SessionRoster>,
         now_ms: u64,
     ) -> Vec<RoomThread> {
         let mut out: Vec<RoomThread> = self
@@ -454,10 +693,30 @@ impl RoomState {
                     })
                     .map(|l| ThreadClaimView {
                         holder: l.holder.clone(),
+                        session_id: l.session_id.clone(),
                         lease_id: l.id.clone(),
                         lease_token: l.lease_token,
                         expires_at_ms: l.expires_at_ms,
                     });
+                cloned.active_participants = roster
+                    .map(|r| r.active_for_thread(&t.id))
+                    .unwrap_or_default();
+                let mut count = 0usize;
+                let mut last: Option<&RoomMessage> = None;
+                for m in &self.messages {
+                    if m.thread_id == t.id {
+                        count += 1;
+                        last = Some(m);
+                    }
+                }
+                cloned.entry_count = count;
+                cloned.last_entry_preview = last.map(|m| ThreadEntryPreview {
+                    id: m.id.clone(),
+                    actor_name: m.actor.name.clone(),
+                    kind: m.kind,
+                    text: m.text.chars().take(120).collect(),
+                    at_ms: m.at_ms,
+                });
                 cloned
             })
             .collect();
@@ -579,10 +838,18 @@ mod tests {
                 id: "op-1".to_string(),
                 thread_id: "main".to_string(),
                 actor: actor.clone(),
+                kind: RoomEntryKind::Message,
                 text: "Hello room".to_string(),
                 at_ms: 100,
+                client_msg_id: None,
                 tx_id: None,
+                tx_group_id: None,
                 rev: Some(1),
+                step: None,
+                streaming: false,
+                refs: Vec::new(),
+                mentions: Vec::new(),
+                delegated_origin: false,
                 source_ids: Vec::new(),
                 pc_files_touched: Vec::new(),
                 quick_replies: Vec::new(),
@@ -594,10 +861,18 @@ mod tests {
                 id: "op-1".to_string(),
                 thread_id: "main".to_string(),
                 actor,
+                kind: RoomEntryKind::Message,
                 text: "Duplicate retry".to_string(),
                 at_ms: 105,
+                client_msg_id: None,
                 tx_id: None,
+                tx_group_id: None,
                 rev: Some(1),
+                step: None,
+                streaming: false,
+                refs: Vec::new(),
+                mentions: Vec::new(),
+                delegated_origin: false,
                 source_ids: Vec::new(),
                 pc_files_touched: Vec::new(),
                 quick_replies: Vec::new(),
@@ -634,6 +909,8 @@ mod tests {
             id: "lease-1".to_string(),
             path: FieldPath::room_thread("pin-1"),
             holder: "mcp:antigravity".to_string(),
+            session_id: Some("sess-1".to_string()),
+            channel_id: Some("ch-1".to_string()),
             lease_token: 7,
             expires_at_ms: 5_000,
             deferred: Vec::new(),
