@@ -167,6 +167,31 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
       ss.doodleVisibility = event.visibility;
       return;
     }
+    case 'ui/doodleCommitToThreadRequested': {
+      ss.doodleMode = 'off';
+      return;
+    }
+    case 'session/synthesisProgressReceived': {
+      ss.synthesisProgress = event.progress;
+      if (event.progress && event.progress.fraction >= 1 && ss.doodleStrokes.length > 0) {
+        ss.doodleVisibility = 'dim';
+      }
+      return;
+    }
+    case 'session/synthesisProgressCleared': {
+      ss.synthesisProgress = null;
+      return;
+    }
+    case 'session/workspaceCommitted': {
+      if (ss.doodleStrokes.length > 0) {
+        ss.doodleVisibility = 'dim';
+      }
+      return;
+    }
+    case 'session/readCursorsUpdated': {
+      ss.readCursorsByThread[event.threadId] = { ...event.cursors };
+      return;
+    }
     default:
       return;
   }

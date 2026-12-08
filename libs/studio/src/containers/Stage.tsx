@@ -77,22 +77,6 @@ export function Stage(props: {
   onDragActiveChange?: (dragging: boolean) => void;
   onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
   resolveBlobUrl?: (sha256: string) => string;
-  onDoodleLiveStroke?: (stroke: import('../session/types.ts').LiveDoodleStroke | null) => void;
-  onDoodleStrokeCommit?: (req: {
-    kind: import('../session/types.ts').DoodleStrokeKind;
-    points: Array<[number, number]>;
-    color?: string;
-    width?: number;
-    document?: string;
-  }) => void;
-  onDoodleClear?: (document?: string | null) => void;
-  onDoodleCommitToThread?: (req: {
-    threadId?: string;
-    title?: string;
-    document?: string;
-    clearBoard?: boolean;
-    pngBlob?: Blob | null;
-  }) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -116,6 +100,7 @@ export function Stage(props: {
   const doodleStrokes = useDotwork((s) => s.session.doodleStrokes);
   const doodleMode = useDotwork((s) => s.session.doodleMode);
   const doodleVisibility = useDotwork((s) => s.session.doodleVisibility);
+  const readCursorsByThread = useDotwork((s) => s.session.readCursorsByThread);
   const liveDoodleStrokes = useMemo(
     () =>
       collaborators
@@ -463,6 +448,9 @@ export function Stage(props: {
       resolved: Boolean(n.resolved),
       entries,
       activePeers,
+      seenBy: Object.keys(readCursorsByThread[n.id] ?? {})
+        .map((pid) => collaborators.find((c) => c.id === pid)?.name ?? null)
+        .filter((name): name is string => Boolean(name)),
       active: activePinId === n.id,
       label: n.text,
     };
@@ -1035,9 +1023,18 @@ export function Stage(props: {
                   }
                 : undefined
             }
-            onPinClick={(pinId) =>
-              send({ type: 'ui/pinSelected', pinId: activePinId === pinId ? null : pinId })
-            }
+            onPinClick={(pinId) => {
+              const nextPinId = activePinId === pinId ? null : pinId;
+              send({ type: 'ui/pinSelected', pinId: nextPinId });
+              if (nextPinId) {
+                const targetPin = visiblePins.find((p) => p.id === nextPinId);
+                const lastEntryId =
+                  targetPin?.replies[targetPin.replies.length - 1]?.id ?? targetPin?.id;
+                if (lastEntryId) {
+                  send({ type: 'ui/threadReadMarked', threadId: nextPinId, lastEntryId });
+                }
+              }
+            }}
             onPinClose={() => send({ type: 'ui/pinSelected', pinId: null })}
             onPinReply={(pinId, text) => {
               if (!project) return;
@@ -1081,6 +1078,9 @@ export function Stage(props: {
             onPinReact={(entryId, emoji) =>
               send({ type: 'ui/entryReacted', entryId, emoji })
             }
+            onPinUploadFile={(pinId, file) =>
+              send({ type: 'ui/threadFileUploadRequested', threadId: pinId, file })
+            }
             resolveBlobUrl={props.resolveBlobUrl}
             doodleMode={doodleMode}
             doodleVisibility={doodleVisibility}
@@ -1095,22 +1095,30 @@ export function Stage(props: {
               send({ type: 'ui/doodleVisibilityChanged', visibility })
             }
             onDoodleLiveStroke={(stroke) =>
-              props.onDoodleLiveStroke?.(
-                stroke ? { ...stroke, document: localActivePcPath ?? null } : null,
-              )
-            }
-            onDoodleStrokeCommit={(req) =>
-              props.onDoodleStrokeCommit?.({
-                ...req,
-                document: localActivePcPath ?? undefined,
+              send({
+                type: 'ui/doodleLiveStrokeUpdated',
+                stroke: stroke ? { ...stroke, document: localActivePcPath ?? null } : null,
               })
             }
-            onDoodleClear={() => props.onDoodleClear?.(localActivePcPath ?? null)}
+            onDoodleStrokeCommit={(req) =>
+              send({
+                type: 'ui/doodleStrokeCommitted',
+                kind: req.kind,
+                color: req.color,
+                width: req.width,
+                points: req.points,
+                docPath: localActivePcPath ?? undefined,
+              })
+            }
+            onDoodleClear={() =>
+              send({ type: 'ui/doodleClearRequested', docPath: localActivePcPath ?? null })
+            }
             onDoodleCommitToThread={(pngBlob) =>
-              props.onDoodleCommitToThread?.({
+              send({
+                type: 'ui/doodleCommitToThreadRequested',
                 threadId: activePinId ?? 'main',
                 title: localActivePcPath ? `Doodle on ${localActivePcPath}` : 'Canvas Doodle',
-                document: localActivePcPath ?? undefined,
+                docPath: localActivePcPath ?? undefined,
                 clearBoard: false,
                 pngBlob,
               })

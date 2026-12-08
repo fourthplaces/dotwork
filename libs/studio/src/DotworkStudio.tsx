@@ -1068,6 +1068,56 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!channelClientRef.current) return;
             await channelClientRef.current.react(entryId, emoji);
           },
+          onRoomMarkRead: async ({ threadId, lastEntryId }) => {
+            if (!channelClientRef.current) return;
+            await channelClientRef.current.markRead(threadId, lastEntryId);
+          },
+          onThreadUploadFile: async ({ threadId, file }) => {
+            const ch = channelClientRef.current;
+            if (!ch) return;
+            const uploaded = await ch.uploadBlob(
+              file,
+              file.name || 'attachment',
+              file.type || 'application/octet-stream',
+            );
+            await ch.postThreadEntry({
+              threadId,
+              text: `Attached ${uploaded.blob.name}`,
+              attachments: [uploaded.blob],
+              blocks: [{ type: 'attachment', blob: uploaded.blob }],
+            });
+          },
+          onDoodleLiveStroke: (liveStroke) => {
+            channelClientRef.current?.publishVolatile({ liveStroke });
+          },
+          onDoodleStrokeCommit: async (req) => {
+            if (!channelClientRef.current) return;
+            await channelClientRef.current.doodleUpsertStroke(req);
+          },
+          onDoodleClear: async (docPath) => {
+            if (!channelClientRef.current) return;
+            await channelClientRef.current.doodleClear(docPath ?? undefined);
+          },
+          onDoodleCommitToThread: async (req) => {
+            const ch = channelClientRef.current;
+            if (!ch) return;
+            let uploadedBlob: import('./session/types.ts').BlobRef | undefined;
+            if (req.pngBlob) {
+              try {
+                const res = await ch.uploadBlob(req.pngBlob, 'doodle.png', 'image/png');
+                uploadedBlob = res.blob;
+              } catch {
+                // Fall back to pure vector strokes if PNG upload is unavailable
+              }
+            }
+            await ch.doodleCommitToThread({
+              threadId: req.threadId,
+              title: req.title,
+              document: req.document,
+              blob: uploadedBlob,
+              clearBoard: req.clearBoard ?? false,
+            });
+          },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
             if (!sessionClient) return { ready: false, provider: null, model: null };
@@ -1281,17 +1331,40 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               machine.dispatch({ type: 'session/doodleCleared', docPath });
               return;
             }
-            if (
-              ev.eventType === 'reconcile_committed' ||
-              ev.eventType === 'style_synthesized' ||
-              (ev.eventType === 'synthesis_progress' &&
-                typeof ev.payload.fraction === 'number' &&
-                ev.payload.fraction >= 1)
-            ) {
-              // E12: Auto-dim the raw doodle overlay once rendered art lands (stays toggleable!).
-              if (machine.getState().session.doodleStrokes.length > 0) {
-                machine.dispatch({ type: 'ui/doodleVisibilityChanged', visibility: 'dim' });
+            if (ev.eventType === 'synthesis_progress') {
+              const p = ev.payload;
+              if (p && typeof p.label === 'string') {
+                machine.dispatch({
+                  type: 'session/synthesisProgressReceived',
+                  progress: {
+                    runId: typeof p.runId === 'string' ? p.runId : 'run',
+                    targetId: typeof p.targetId === 'string' ? p.targetId : 'engine',
+                    styleId: typeof p.styleId === 'string' ? p.styleId : '',
+                    styleLabel: typeof p.styleLabel === 'string' ? p.styleLabel : '',
+                    stepIndex: typeof p.stepIndex === 'number' ? p.stepIndex : 0,
+                    totalSteps: typeof p.totalSteps === 'number' ? p.totalSteps : 1,
+                    steps: Array.isArray(p.steps) ? (p.steps as string[]) : [],
+                    label: p.label,
+                    detail: typeof p.detail === 'string' ? p.detail : null,
+                    fraction: typeof p.fraction === 'number' ? p.fraction : 0,
+                  },
+                });
               }
+              return;
+            }
+            if (ev.eventType === 'room_read_updated') {
+              const threadId = typeof ev.payload.threadId === 'string' ? ev.payload.threadId : 'main';
+              const cursors =
+                ev.payload.readCursors && typeof ev.payload.readCursors === 'object'
+                  ? (ev.payload.readCursors as Record<string, string>)
+                  : null;
+              if (cursors) {
+                machine.dispatch({ type: 'session/readCursorsUpdated', threadId, cursors });
+              }
+              return;
+            }
+            if (ev.eventType === 'reconcile_committed' || ev.eventType === 'style_synthesized') {
+              machine.dispatch({ type: 'session/workspaceCommitted' });
             }
             if (ev.eventType === 'room_entry_updated') {
               const rawMsg = ev.payload.message;
@@ -1859,50 +1932,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onSaveColorToken={sessionClient ? handleSaveColorToken : undefined}
             onSendFeedback={sessionClient ? handleSendFeedback : undefined}
             resolveBlobUrl={(sha256) => channelClientRef.current?.blobUrl(sha256) ?? ''}
-            onDoodleLiveStroke={(liveStroke) => {
-              channelClientRef.current?.publishVolatile({ liveStroke });
-            }}
-            onDoodleStrokeCommit={(req) => {
-              void channelClientRef.current?.doodleUpsertStroke(req).catch((err) => {
-                if (typeof console !== 'undefined' && console.warn) {
-                  console.warn('[DotworkStudio] doodleUpsertStroke failed', err);
-                }
-              });
-            }}
-            onDoodleClear={(document) => {
-              void channelClientRef.current?.doodleClear(document ?? undefined).catch((err) => {
-                if (typeof console !== 'undefined' && console.warn) {
-                  console.warn('[DotworkStudio] doodleClear failed', err);
-                }
-              });
-            }}
-            onDoodleCommitToThread={(req) => {
-              void (async () => {
-                const ch = channelClientRef.current;
-                if (!ch) return;
-                let uploadedBlob: import('./session/types.ts').BlobRef | undefined;
-                if (req.pngBlob) {
-                  try {
-                    const res = await ch.uploadBlob(req.pngBlob, 'doodle.png', 'image/png');
-                    uploadedBlob = res.blob;
-                  } catch {
-                    // Proceed with pure vector strokes if PNG upload is unavailable
-                  }
-                }
-                await ch.doodleCommitToThread({
-                  threadId: req.threadId,
-                  title: req.title,
-                  document: req.document,
-                  blob: uploadedBlob,
-                  clearBoard: req.clearBoard ?? false,
-                });
-                machine.dispatch({ type: 'ui/doodleModeChanged', mode: 'off' });
-              })().catch((err) => {
-                if (typeof console !== 'undefined' && console.warn) {
-                  console.warn('[DotworkStudio] doodleCommitToThread failed', err);
-                }
-              });
-            }}
             onPreviewVariation={(id) => {
               void sessionClient?.previewVariation(id).catch(() => {});
             }}

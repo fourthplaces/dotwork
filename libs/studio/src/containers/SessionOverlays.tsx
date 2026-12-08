@@ -664,6 +664,7 @@ export function SessionOverlays(props: {
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const staging = useDotwork((s) => s.session.staging);
+  const synthesisProgress = useDotwork((s) => s.session.synthesisProgress);
   const refactorSuggestions = useDotwork((s) => s.session.refactorSuggestions);
   const { sessionClient, onRecordRecentEdit } = props;
 
@@ -679,6 +680,84 @@ export function SessionOverlays(props: {
           style={{ boxShadow: `inset 0 0 0 2px ${peerAccentColor(followedPeer.id).stroke}` }}
           aria-hidden="true"
         />
+      ) : null}
+
+      {synthesisProgress ? (
+        <div
+          data-testid="live-pipeline-progress"
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'fixed',
+            bottom: 72,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 45,
+            minWidth: 280,
+            maxWidth: 460,
+            padding: '8px 12px',
+            borderRadius: 12,
+            background: 'var(--dw-glass, rgba(16, 17, 22, 0.94))',
+            border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.14))',
+            backdropFilter: 'blur(16px)',
+            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.45)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 5,
+            fontSize: 11,
+            color: 'var(--dw-ink, #f8fafc)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <span style={{ fontWeight: 600 }}>
+              {synthesisProgress.label}
+              {synthesisProgress.totalSteps > 1
+                ? ` (${Math.min(synthesisProgress.stepIndex + 1, synthesisProgress.totalSteps)}/${synthesisProgress.totalSteps})`
+                : ''}
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--dw-muted, #94a3b8)' }}>
+              <span>{synthesisProgress.targetId}</span>
+              <button
+                type="button"
+                aria-label="Dismiss pipeline progress"
+                onClick={() => send({ type: 'session/synthesisProgressCleared' })}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'inherit',
+                  cursor: 'pointer',
+                  padding: '0 2px',
+                  fontSize: 11,
+                }}
+              >
+                ✕
+              </button>
+            </span>
+          </div>
+          {synthesisProgress.detail ? (
+            <div style={{ color: 'var(--dw-muted, #94a3b8)', fontSize: 10 }}>
+              {synthesisProgress.detail}
+            </div>
+          ) : null}
+          <div
+            style={{
+              height: 4,
+              borderRadius: 999,
+              background: 'rgba(255,255,255,0.1)',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                width: `${Math.round(Math.max(0, Math.min(1, synthesisProgress.fraction)) * 100)}%`,
+                height: '100%',
+                borderRadius: 999,
+                background: synthesisProgress.fraction >= 1 ? '#6ee7b7' : '#7dd3fc',
+                transition: 'width 180ms ease',
+              }}
+            />
+          </div>
+        </div>
       ) : null}
 
       {staging.proposals.some((p) => !p.private) ? (

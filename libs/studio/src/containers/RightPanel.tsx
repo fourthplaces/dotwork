@@ -134,6 +134,7 @@ export function RightPanel(props: {
   const turn = useDotwork((s) => s.designer.turn);
   const queuedMessages = useDotwork((s) => s.designer.queuedMessages);
   const collaborators = useDotwork((s) => s.session.collaborators);
+  const readCursorsByThread = useDotwork((s) => s.session.readCursorsByThread);
   const playtest = useDotwork((s) => s.stage.playtest);
   const rollMode = useDotwork((s) => s.stage.rollMode);
   const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
@@ -795,6 +796,12 @@ export function RightPanel(props: {
               onReact={(entryId, emoji) =>
                 send({ type: 'ui/entryReacted', entryId, emoji })
               }
+              seenBy={Object.keys(readCursorsByThread[pin.id] ?? {})
+                .map((pid) => collaborators.find((c) => c.id === pid)?.name ?? null)
+                .filter((n): n is string => Boolean(n))}
+              onUploadFile={(file) =>
+                send({ type: 'ui/threadFileUploadRequested', threadId: pin.id, file })
+              }
             />
           );
         })()
@@ -803,6 +810,9 @@ export function RightPanel(props: {
   const activeThreadTypingLabels = collaborators
     .filter((c) => c.typingThreadId === (pinId ?? 'main'))
     .map((c) => `${c.name} is typing…`);
+  const activeThreadSeenBy = Object.keys(readCursorsByThread[pinId ?? 'main'] ?? {})
+    .map((pid) => collaborators.find((c) => c.id === pid)?.name ?? null)
+    .filter((n): n is string => Boolean(n));
 
   return (
     <RightDesignerPanel
@@ -816,6 +826,10 @@ export function RightPanel(props: {
       messages={syncedNotes}
       pinnedThreadView={pinnedThreadView}
       typingLabels={activeThreadTypingLabels}
+      seenBy={activeThreadSeenBy}
+      onUploadFile={(file) =>
+        send({ type: 'ui/threadFileUploadRequested', threadId: pinId ?? 'main', file })
+      }
       onComposerTyping={(typing) =>
         send({ type: 'ui/typingChanged', threadId: pinId ?? 'main', typing })
       }

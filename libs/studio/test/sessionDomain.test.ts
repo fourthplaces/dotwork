@@ -286,4 +286,153 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     m.dispatch({ type: 'ui/refactorSuggestionDismissed', suggestionId: 'rename:Badge->Pill' });
     assert.deepEqual(m.getState().session.refactorSuggestions, []);
   });
+
+  it('purely reduces doodle visibility auto-dim, synthesisProgress, and readCursors', () => {
+    const m = makeMachine();
+
+    // Drawing activates show visibility; committing a stroke records it cleanly.
+    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'arrow' });
+    assert.equal(m.getState().session.doodleMode, 'arrow');
+    assert.equal(m.getState().session.doodleVisibility, 'show');
+
+    m.dispatch({
+      type: 'session/doodleStrokeUpserted',
+      stroke: {
+        id: 'st-1',
+        kind: 'arrow',
+        authorId: 'p:human',
+        authorName: 'Designer',
+        color: '#7dd3fc',
+        width: 3,
+        points: [
+          [10, 20],
+          [80, 40],
+        ],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      },
+    });
+    assert.equal(m.getState().session.doodleStrokes.length, 1);
+
+    // Committing doodle to thread purely exits draw mode.
+    m.dispatch({
+      type: 'ui/doodleCommitToThreadRequested',
+      threadId: 'main',
+      title: 'Flow arrow',
+    });
+    assert.equal(m.getState().session.doodleMode, 'off');
+
+    // Mid-flight synthesisProgress keeps doodle visible; completion (fraction >= 1) auto-dims it!
+    m.dispatch({
+      type: 'session/synthesisProgressReceived',
+      progress: {
+        runId: 'r1',
+        targetId: 'custom/comic-strip',
+        styleId: 'noir',
+        styleLabel: 'Noir',
+        stepIndex: 1,
+        totalSteps: 3,
+        steps: ['Read', 'Ink', 'Polish'],
+        label: 'Inking Panels',
+        detail: 'Pass 1/2',
+        fraction: 0.5,
+      },
+    });
+    assert.equal(m.getState().session.doodleVisibility, 'show');
+    assert.equal(m.getState().session.synthesisProgress?.label, 'Inking Panels');
+
+    m.dispatch({
+      type: 'session/synthesisProgressReceived',
+      progress: {
+        runId: 'r1',
+        targetId: 'custom/comic-strip',
+        styleId: 'noir',
+        styleLabel: 'Noir',
+        stepIndex: 2,
+        totalSteps: 3,
+        steps: ['Read', 'Ink', 'Polish'],
+        label: 'Published',
+        fraction: 1.0,
+      },
+    });
+    assert.equal(m.getState().session.doodleVisibility, 'dim');
+
+    // Re-entering doodle mode restores 'show'; workspaceCommitted auto-dims again.
+    m.dispatch({ type: 'ui/doodleModeChanged', mode: 'stroke' });
+    assert.equal(m.getState().session.doodleVisibility, 'show');
+    m.dispatch({ type: 'session/workspaceCommitted' });
+    assert.equal(m.getState().session.doodleVisibility, 'dim');
+
+    // Read cursors track per-thread watermarks purely.
+    m.dispatch({
+      type: 'session/readCursorsUpdated',
+      threadId: 'main',
+      cursors: { 'p:nova': 'msg-42' },
+    });
+    assert.deepEqual(m.getState().session.readCursorsByThread.main, { 'p:nova': 'msg-42' });
+
+    m.dispatch({ type: 'session/synthesisProgressCleared' });
+    assert.equal(m.getState().session.synthesisProgress, null);
+  });
+
+  it('routes doodle, upload, and read side effects exclusively through roomEngine', async () => {
+    const { roomEngine } = await import('../src/domains/notes/roomEngine.ts');
+    const calls: string[] = [];
+    const m = createMachine<DotworkState, DotworkEvent, any>({
+      reducer: rootReducer,
+      engines: [roomEngine],
+      initialState,
+      deps: {
+        onDoodleLiveStroke: (st: unknown) => calls.push(`live:${Boolean(st)}`),
+        onDoodleStrokeCommit: async (req: { kind: string }) => {
+          calls.push(`commit:${req.kind}`);
+        },
+        onDoodleClear: async (doc?: string | null) => {
+          calls.push(`clear:${doc ?? 'all'}`);
+        },
+        onDoodleCommitToThread: async (req: { threadId: string }) => {
+          calls.push(`send:${req.threadId}`);
+        },
+        onThreadUploadFile: async (req: { threadId: string; file: File }) => {
+          calls.push(`upload:${req.threadId}:${req.file.name}`);
+        },
+        onRoomMarkRead: async (req: { threadId: string; lastEntryId: string }) => {
+          calls.push(`read:${req.threadId}:${req.lastEntryId}`);
+        },
+      },
+    });
+
+    m.dispatch({
+      type: 'ui/doodleLiveStrokeUpdated',
+      stroke: { strokeId: 's1', kind: 'stroke', color: '#6ee7b7', width: 3, points: [[0, 0]] },
+    });
+    m.dispatch({
+      type: 'ui/doodleStrokeCommitted',
+      kind: 'arrow',
+      points: [
+        [0, 0],
+        [10, 10],
+      ],
+      docPath: 'scene.pc',
+    });
+    m.dispatch({ type: 'ui/doodleCommitToThreadRequested', threadId: 'main', docPath: 'scene.pc' });
+    m.dispatch({ type: 'ui/doodleClearRequested', docPath: 'scene.pc' });
+    m.dispatch({
+      type: 'ui/threadFileUploadRequested',
+      threadId: 'main',
+      file: new File(['hello'], 'mood.png', { type: 'image/png' }),
+    });
+    m.dispatch({ type: 'ui/threadReadMarked', threadId: 'main', lastEntryId: 'msg-9' });
+
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(calls, [
+      'live:true',
+      'commit:arrow',
+      'send:main',
+      'clear:scene.pc',
+      'upload:main:mood.png',
+      'read:main:msg-9',
+    ]);
+    m.dispose();
+  });
 });

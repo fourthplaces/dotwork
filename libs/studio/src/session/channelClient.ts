@@ -442,6 +442,19 @@ export class WorkspaceChannelClient {
     return this.sendCommand('presence.read', { threadId, lastEntryId });
   }
 
+  /** Post a rich Room entry (`attachments`, `blocks`, `replyTo`, `to`) on any `threadId`. */
+  postThreadEntry(req: {
+    threadId: string;
+    text: string;
+    kind?: 'message' | 'step';
+    attachments?: BlobRef[];
+    blocks?: unknown[];
+    replyTo?: string;
+    to?: string[];
+  }): Promise<unknown> {
+    return this.sendCommand('thread.postEntry', req);
+  }
+
   /** Add or update a freehand stroke, directional motion arrow, or callout on the shared doodle board. */
   doodleUpsertStroke(req: {
     strokeId?: string;

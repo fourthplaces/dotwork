@@ -21,6 +21,19 @@ export type SessionFilmstripFrame = {
   url: string;
 };
 
+export type SessionSynthesisProgress = {
+  runId: string;
+  targetId: string;
+  styleId: string;
+  styleLabel: string;
+  stepIndex: number;
+  totalSteps: number;
+  steps: string[];
+  label: string;
+  detail?: string | null;
+  fraction: number;
+};
+
 export type SessionSliceState = {
   staging: StagingSet;
   pcTree: PcLayerTree | null;
@@ -39,6 +52,8 @@ export type SessionSliceState = {
   doodleStrokes: DoodleStroke[];
   doodleMode: 'off' | 'stroke' | 'arrow';
   doodleVisibility: 'show' | 'dim' | 'hide';
+  synthesisProgress: SessionSynthesisProgress | null;
+  readCursorsByThread: Record<string, Record<string, string>>;
 };
 
 export const initialSessionState: SessionSliceState = {
@@ -59,4 +74,6 @@ export const initialSessionState: SessionSliceState = {
   doodleStrokes: [],
   doodleMode: 'off',
   doodleVisibility: 'show',
+  synthesisProgress: null,
+  readCursorsByThread: {},
 };

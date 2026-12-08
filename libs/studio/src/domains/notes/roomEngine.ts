@@ -7,7 +7,13 @@ import type { EngineCreator } from '@fourthplaces/machine';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import type { DotworkSessionClient } from '../../session/client.ts';
-import type { RoomMessage, RoomThread, ThreadAnchor } from '../../session/types.ts';
+import type {
+  DoodleStrokeKind,
+  LiveDoodleStroke,
+  RoomMessage,
+  RoomThread,
+  ThreadAnchor,
+} from '../../session/types.ts';
 
 export type RoomEngineDeps = {
   sessionClient?: DotworkSessionClient | null;
@@ -51,6 +57,30 @@ export type RoomEngineDeps = {
   onRoomReact?: (req: {
     entryId: string;
     emoji: string;
+  }) => Promise<void>;
+  onRoomMarkRead?: (req: {
+    threadId: string;
+    lastEntryId: string;
+  }) => Promise<void>;
+  onThreadUploadFile?: (req: {
+    threadId: string;
+    file: File;
+  }) => Promise<void>;
+  onDoodleLiveStroke?: (stroke: LiveDoodleStroke | null) => void;
+  onDoodleStrokeCommit?: (req: {
+    kind: DoodleStrokeKind;
+    points: Array<[number, number]>;
+    color?: string;
+    width?: number;
+    document?: string;
+  }) => Promise<void>;
+  onDoodleClear?: (docPath?: string | null) => Promise<void>;
+  onDoodleCommitToThread?: (req: {
+    threadId: string;
+    title?: string;
+    document?: string;
+    clearBoard?: boolean;
+    pngBlob?: Blob | null;
   }) => Promise<void>;
 };
 
@@ -207,6 +237,76 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
           .catch((err) => {
             if (typeof console !== 'undefined' && console.warn) {
               console.warn('[roomEngine] react failed', err);
+            }
+          });
+        return;
+      }
+
+      if (event.type === 'ui/threadReadMarked' && deps.onRoomMarkRead) {
+        void deps
+          .onRoomMarkRead({ threadId: event.threadId, lastEntryId: event.lastEntryId })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] markRead failed', err);
+            }
+          });
+        return;
+      }
+
+      if (event.type === 'ui/threadFileUploadRequested' && deps.onThreadUploadFile) {
+        void deps
+          .onThreadUploadFile({ threadId: event.threadId, file: event.file })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] uploadFile failed', err);
+            }
+          });
+        return;
+      }
+
+      if (event.type === 'ui/doodleLiveStrokeUpdated' && deps.onDoodleLiveStroke) {
+        deps.onDoodleLiveStroke(event.stroke);
+        return;
+      }
+
+      if (event.type === 'ui/doodleStrokeCommitted' && deps.onDoodleStrokeCommit) {
+        void deps
+          .onDoodleStrokeCommit({
+            kind: event.kind,
+            points: event.points,
+            color: event.color,
+            width: event.width,
+            document: event.docPath,
+          })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] doodleStrokeCommit failed', err);
+            }
+          });
+        return;
+      }
+
+      if (event.type === 'ui/doodleClearRequested' && deps.onDoodleClear) {
+        void deps.onDoodleClear(event.docPath).catch((err) => {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[roomEngine] doodleClear failed', err);
+          }
+        });
+        return;
+      }
+
+      if (event.type === 'ui/doodleCommitToThreadRequested' && deps.onDoodleCommitToThread) {
+        void deps
+          .onDoodleCommitToThread({
+            threadId: event.threadId,
+            title: event.title,
+            document: event.docPath,
+            clearBoard: event.clearBoard,
+            pngBlob: event.pngBlob,
+          })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] doodleCommitToThread failed', err);
             }
           });
         return;

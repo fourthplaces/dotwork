@@ -1,4 +1,10 @@
-import type { RoomMessage, RoomThread, ThreadAnchor } from '../../session/types.ts';
+import type {
+  DoodleStrokeKind,
+  LiveDoodleStroke,
+  RoomMessage,
+  RoomThread,
+  ThreadAnchor,
+} from '../../session/types.ts';
 import type { AttachmentRef, NoteItem } from './state.ts';
 
 export type NotesEvent =
@@ -51,6 +57,40 @@ export type NotesEvent =
       type: 'ui/entryReacted';
       entryId: string;
       emoji: string;
+    }
+  | {
+      type: 'ui/threadFileUploadRequested';
+      threadId: string;
+      file: File;
+    }
+  | {
+      type: 'ui/threadReadMarked';
+      threadId: string;
+      lastEntryId: string;
+    }
+  | {
+      type: 'ui/doodleLiveStrokeUpdated';
+      stroke: LiveDoodleStroke | null;
+    }
+  | {
+      type: 'ui/doodleStrokeCommitted';
+      kind: DoodleStrokeKind;
+      points: Array<[number, number]>;
+      color?: string;
+      width?: number;
+      docPath?: string;
+    }
+  | {
+      type: 'ui/doodleClearRequested';
+      docPath?: string | null;
+    }
+  | {
+      type: 'ui/doodleCommitToThreadRequested';
+      threadId: string;
+      title?: string;
+      docPath?: string;
+      clearBoard?: boolean;
+      pngBlob?: Blob | null;
     }
   | {
       type: 'ui/messageSubmitted';

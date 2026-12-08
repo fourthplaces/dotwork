@@ -7,7 +7,11 @@ import type {
   PcRefactorSuggestion,
   StagingSet,
 } from '../../session/types.ts';
-import type { SessionAgentStepItem, SessionFilmstripFrame } from './state.ts';
+import type {
+  SessionAgentStepItem,
+  SessionFilmstripFrame,
+  SessionSynthesisProgress,
+} from './state.ts';
 
 export type SessionDomainEvent =
   | { type: 'session/stagingUpdated'; staging: StagingSet }
@@ -35,4 +39,8 @@ export type SessionDomainEvent =
   | { type: 'session/doodleStrokeErased'; strokeId: string }
   | { type: 'session/doodleCleared'; docPath?: string | null }
   | { type: 'ui/doodleModeChanged'; mode: 'off' | 'stroke' | 'arrow' }
-  | { type: 'ui/doodleVisibilityChanged'; visibility: 'show' | 'dim' | 'hide' };
+  | { type: 'ui/doodleVisibilityChanged'; visibility: 'show' | 'dim' | 'hide' }
+  | { type: 'session/synthesisProgressReceived'; progress: SessionSynthesisProgress | null }
+  | { type: 'session/synthesisProgressCleared' }
+  | { type: 'session/workspaceCommitted' }
+  | { type: 'session/readCursorsUpdated'; threadId: string; cursors: Record<string, string> };

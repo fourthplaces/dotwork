@@ -185,6 +185,10 @@ export type RightDesignerPanelProps = {
   pinnedThreadView?: ReactNode;
   /** Live participant typing labels scoped to the active thread (e.g. `["Nova is typing…"]`). */
   typingLabels?: string[];
+  /** Peer names whose read cursor has reached this thread (`"Seen by …"`). */
+  seenBy?: string[];
+  /** Upload a binary file directly into the active thread's workspace BlobStore. */
+  onUploadFile?: (file: File) => void;
   /** Notifies the WorkspaceChannel of local typing activity (Rust server manages the 3.5s TTL). */
   onComposerTyping?: (typing: boolean) => void;
 } & ThreadBlockActionCallbacks;
@@ -465,6 +469,10 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
   const readFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return;
     Array.from(files).forEach((file) => {
+      if (props.onUploadFile) {
+        props.onUploadFile(file);
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') {
@@ -1133,6 +1141,19 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
           {props.typingLabels && props.typingLabels.length > 0 && !props.pinnedThreadView ? (
             <div className="dw-typing-banner" data-testid="chat-typing-indicator" role="status">
               <MotesSpinner label={props.typingLabels.join(' · ')} />
+            </div>
+          ) : null}
+          {props.seenBy && props.seenBy.length > 0 && !props.pinnedThreadView ? (
+            <div
+              data-testid="chat-seen-by"
+              style={{
+                fontSize: 10,
+                color: 'var(--dw-muted, #94a3b8)',
+                textAlign: 'right',
+                padding: '2px 6px',
+              }}
+            >
+              Seen by {props.seenBy.join(', ')}
             </div>
           ) : null}
           <div ref={threadEndRef} />

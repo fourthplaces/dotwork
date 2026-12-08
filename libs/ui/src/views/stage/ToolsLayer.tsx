@@ -57,6 +57,7 @@ export type StagePinItem = {
   resolved?: boolean;
   entries?: ThreadViewEntry[];
   activePeers?: ThreadViewActivePeer[];
+  seenBy?: string[];
   active: boolean;
   label: string;
 };
@@ -178,6 +179,7 @@ export type ToolsLayerProps = {
   ) => void;
   onPinSelectGallery?: (entryId: string, galleryId: string, itemId: string) => void;
   onPinReact?: (entryId: string, emoji: string) => void;
+  onPinUploadFile?: (pinId: string, file: File) => void;
   resolveBlobUrl?: (sha256: string) => string;
   onDraftPinSubmit: (text: string, isRule: boolean) => void;
   onDraftPinDismiss: () => void;
@@ -1545,6 +1547,12 @@ export function ToolsLayer(props: ToolsLayerProps) {
                     onAnswerPrompt={props.onPinAnswerPrompt}
                     onSelectGallery={props.onPinSelectGallery}
                     onReact={props.onPinReact}
+                    seenBy={pin.seenBy}
+                    onUploadFile={
+                      props.onPinUploadFile
+                        ? (file) => props.onPinUploadFile?.(pin.id, file)
+                        : undefined
+                    }
                     onClose={props.onPinClose}
                   />
                 }
