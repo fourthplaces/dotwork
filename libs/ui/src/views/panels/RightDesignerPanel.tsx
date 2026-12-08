@@ -31,6 +31,12 @@ import {
   RoomActionBtn,
   RoomThreadBar,
 } from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
+import {
+  EntryRichBody,
+  type ThreadBlockActionCallbacks,
+  type ThreadViewBlobRef,
+  type ThreadViewBlock,
+} from '../room/ThreadBlocks.tsx';
 
 export type ChatAttachmentItem = {
   id: string;
@@ -68,6 +74,9 @@ export type ThreadMessage = {
   id: string;
   text: string;
   attachments?: ChatAttachmentItem[];
+  blobAttachments?: ThreadViewBlobRef[];
+  blocks?: ThreadViewBlock[];
+  reactions?: Record<string, string[]>;
   replies: Array<{
     id: string;
     author: 'user' | 'designer';
@@ -76,6 +85,9 @@ export type ThreadMessage = {
     choices?: ChatChoiceItem[];
     selectedChoiceId?: string | null;
     quickReplies?: ChatQuickReplyItem[];
+    attachments?: ThreadViewBlobRef[];
+    blocks?: ThreadViewBlock[];
+    reactions?: Record<string, string[]>;
     agentSteps?: ChatAgentStepItem[];
   }>;
 };
@@ -175,7 +187,7 @@ export type RightDesignerPanelProps = {
   typingLabels?: string[];
   /** Notifies the WorkspaceChannel of local typing activity (Rust server manages the 3.5s TTL). */
   onComposerTyping?: (typing: boolean) => void;
-};
+} & ThreadBlockActionCallbacks;
 
 type LightboxItem = {
   url: string;
@@ -829,6 +841,16 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                   </div>
                 ) : null}
                 {m.text ? <div className="dw-msg-user-text">{m.text}</div> : null}
+                <EntryRichBody
+                  entryId={m.id}
+                  attachments={m.blobAttachments}
+                  blocks={m.blocks}
+                  reactions={m.reactions}
+                  resolveBlobUrl={props.resolveBlobUrl}
+                  onAnswerPrompt={props.onAnswerPrompt}
+                  onSelectGallery={props.onSelectGallery}
+                  onReact={props.onReact}
+                />
                 <div className="dw-msg-user-meta">
                   <button
                     type="button"
@@ -872,6 +894,16 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                     </details>
                   ) : null}
                   {r.text ? <div className="dw-msg-ai-text">{renderCleanProse(r.text)}</div> : null}
+                  <EntryRichBody
+                    entryId={r.id}
+                    attachments={r.attachments}
+                    blocks={r.blocks}
+                    reactions={r.reactions}
+                    resolveBlobUrl={props.resolveBlobUrl}
+                    onAnswerPrompt={props.onAnswerPrompt}
+                    onSelectGallery={props.onSelectGallery}
+                    onReact={props.onReact}
+                  />
 
                   {props.onSendFeedback ? (
                     <div className="dw-msg-ai-actions">

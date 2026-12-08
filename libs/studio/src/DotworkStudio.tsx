@@ -1301,6 +1301,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               }
               return;
             }
+            if (ev.eventType === 'room_entry_updated') {
+              const rawMsg = ev.payload.message;
+              const pid = projectRef.current?.id ?? '';
+              if (rawMsg && typeof rawMsg === 'object' && pid) {
+                machine.dispatch({
+                  type: 'notes/roomEntryUpdated',
+                  projectId: pid,
+                  message: rawMsg as import('./session/types.ts').RoomMessage,
+                });
+              }
+              return;
+            }
             if (ev.eventType === 'reconcile_committed' || ev.eventType === 'undo' || ev.eventType === 'redo') {
               void sessionClient
                 .getSnapshot()

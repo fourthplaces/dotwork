@@ -359,13 +359,25 @@ export class WorkspaceChannelClient {
     return this.sendCommand('presence.read', { threadId, lastEntryId });
   }
 
+  private parseChannelHttpEndpoint(): { httpBase: string; token: string | null } {
+    const httpUrl = this.opts.url
+      .replace(/^ws:\/\//i, 'http://')
+      .replace(/^wss:\/\//i, 'https://');
+    const qIdx = httpUrl.indexOf('?');
+    let token: string | null = null;
+    if (qIdx >= 0) {
+      const sp = new URLSearchParams(httpUrl.slice(qIdx + 1));
+      token = sp.get('token');
+    }
+    const httpBase = (qIdx >= 0 ? httpUrl.slice(0, qIdx) : httpUrl).replace(/\/channel$/, '');
+    return { httpBase, token };
+  }
+
   /** Build the immutable HTTP URL for a content-addressed attachment blob. */
   blobUrl(sha256: string): string {
-    const httpBase = this.opts.url
-      .replace(/^ws:\/\//i, 'http://')
-      .replace(/^wss:\/\//i, 'https://')
-      .replace(/\/channel(\?.*)?$/, '');
-    return `${httpBase}/blobs/${encodeURIComponent(sha256)}`;
+    const { httpBase, token } = this.parseChannelHttpEndpoint();
+    const tokQs = token ? `?token=${encodeURIComponent(token)}` : '';
+    return `${httpBase}/blobs/${encodeURIComponent(sha256)}${tokQs}`;
   }
 
   /** Upload a content-addressed attachment blob (`BlobRef`, SVG/HTML XSS rejected by server). */
@@ -374,18 +386,17 @@ export class WorkspaceChannelClient {
     name: string,
     mediaType = 'application/octet-stream',
   ): Promise<{ blob: BlobRef; url: string }> {
-    const httpBase = this.opts.url
-      .replace(/^ws:\/\//i, 'http://')
-      .replace(/^wss:\/\//i, 'https://')
-      .replace(/\/channel(\?.*)?$/, '');
+    const { httpBase, token } = this.parseChannelHttpEndpoint();
     const qs = `?name=${encodeURIComponent(name)}&mediaType=${encodeURIComponent(mediaType)}`;
     const body: BodyInit =
       bytes instanceof Uint8Array
         ? new Uint8Array(bytes).buffer
         : bytes;
+    const headers: Record<string, string> = { 'Content-Type': mediaType };
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`${httpBase}/blobs${qs}`, {
       method: 'POST',
-      headers: { 'Content-Type': mediaType },
+      headers,
       body,
     });
     const data = (await res.json()) as {

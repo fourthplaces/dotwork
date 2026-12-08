@@ -544,3 +544,200 @@ const _QueuedMessageCard = React.forwardRef<HTMLElement, BaseQueuedMessageCardPr
 export type QueuedMessageCardProps = BaseQueuedMessageCardProps;
 export const QueuedMessageCard = React.memo(_QueuedMessageCard);
 
+export type BaseRoomAttachmentChipProps = {
+  detail?: React.ReactNode;
+  name?: React.ReactNode;
+  preview?: React.ReactNode;
+  meta?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _RoomAttachmentChip = React.forwardRef<HTMLElement, BaseRoomAttachmentChipProps>(function _RoomAttachmentChip(props, ref) {
+  const _metaTag = (props.meta?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_RoomAttachmentChip_div_ac9b89f0_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.preview}
+      <_metaTag {..._omit(props.meta as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_RoomAttachmentChip_div_7996f3e9_0", props.meta?.className].filter(Boolean).join(" ")}>
+        <span className="_pc_RoomAttachmentChip_span_68b69fd2_0">
+          {props.name}
+        </span>
+        <span className="_pc_RoomAttachmentChip_span_63833ec8_0">
+          {props.detail}
+        </span>
+      </_metaTag>
+    </_rootTag>
+  );
+});
+
+export type RoomAttachmentChipProps = BaseRoomAttachmentChipProps;
+export const RoomAttachmentChip = React.memo(_RoomAttachmentChip);
+
+export type BaseRoomPromptCardProps = {
+  answered?: boolean;
+  superseded?: boolean;
+  meta?: React.ReactNode;
+  question?: React.ReactNode;
+  subtitle?: React.ReactNode;
+  headingRow?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _RoomPromptCard = React.forwardRef<HTMLElement, BaseRoomPromptCardProps>(function _RoomPromptCard(props, ref) {
+  const _headingRowTag = (props.headingRow?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_RoomPromptCard_div_f06c15f7_0", props.answered ? "v-answered" : "", props.superseded ? "v-superseded" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_headingRowTag {..._omit(props.headingRow as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_RoomPromptCard_div_171258bd_0", props.headingRow?.className].filter(Boolean).join(" ")}>
+        <div className="_pc_RoomPromptCard_div_a6c144df_0">
+          {props.question}
+        </div>
+        <span className="_pc_RoomPromptCard_span_b780cf5d_0">
+          {props.meta}
+        </span>
+      </_headingRowTag>
+      <div className="_pc_RoomPromptCard_div_9212e377_0">
+        {props.subtitle}
+      </div>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type RoomPromptCardProps = BaseRoomPromptCardProps;
+export const RoomPromptCard = React.memo(_RoomPromptCard);
+
+export type BaseRoomPromptAnsweredBannerProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _RoomPromptAnsweredBanner = React.forwardRef<HTMLElement, BaseRoomPromptAnsweredBannerProps>(function _RoomPromptAnsweredBanner(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_RoomPromptAnsweredBanner_div_69ab80dc_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type RoomPromptAnsweredBannerProps = BaseRoomPromptAnsweredBannerProps;
+export const RoomPromptAnsweredBanner = React.memo(_RoomPromptAnsweredBanner);
+
+export type BaseRoomPromptOptionBtnProps = {
+  selected?: boolean;
+  hovered?: boolean;
+  detail?: React.ReactNode;
+  label?: React.ReactNode;
+  media?: React.ReactNode;
+  trailing?: React.ReactNode;
+  copy?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _RoomPromptOptionBtn = React.forwardRef<HTMLElement, BaseRoomPromptOptionBtnProps>(function _RoomPromptOptionBtn(props, ref) {
+  const _copyTag = (props.copy?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_RoomPromptOptionBtn_button_12c03e6f_0", props.selected ? "v-selected" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.media}
+      <_copyTag {..._omit(props.copy as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_RoomPromptOptionBtn_div_ab46cab1_0", props.copy?.className].filter(Boolean).join(" ")}>
+        <span className="_pc_RoomPromptOptionBtn_span_cff463c7_0">
+          {props.label}
+        </span>
+        <span className="_pc_RoomPromptOptionBtn_span_326c2d3e_0">
+          {props.detail}
+        </span>
+      </_copyTag>
+      {props.trailing}
+    </_rootTag>
+  );
+});
+
+export type RoomPromptOptionBtnProps = BaseRoomPromptOptionBtnProps;
+export const RoomPromptOptionBtn = React.memo(_RoomPromptOptionBtn);
+
+export type BaseRoomGalleryCardProps = {
+  selected?: boolean;
+  hovered?: boolean;
+  badge?: React.ReactNode;
+  detail?: React.ReactNode;
+  label?: React.ReactNode;
+  preview?: React.ReactNode;
+  foot?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _RoomGalleryCard = React.forwardRef<HTMLElement, BaseRoomGalleryCardProps>(function _RoomGalleryCard(props, ref) {
+  const _footTag = (props.foot?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_RoomGalleryCard_button_2d481b7c_0", props.selected ? "v-selected" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.preview}
+      <_footTag {..._omit(props.foot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_RoomGalleryCard_div_46132830_0", props.foot?.className].filter(Boolean).join(" ")}>
+        <span className="_pc_RoomGalleryCard_span_90a7ab4c_0">
+          {props.label}
+        </span>
+        {props.badge}
+      </_footTag>
+      <div className="_pc_RoomGalleryCard_div_faea14dd_0">
+        {props.detail}
+      </div>
+    </_rootTag>
+  );
+});
+
+export type RoomGalleryCardProps = BaseRoomGalleryCardProps;
+export const RoomGalleryCard = React.memo(_RoomGalleryCard);
+
+export type BaseRoomReactionPillProps = {
+  hovered?: boolean;
+  count?: React.ReactNode;
+  emoji?: React.ReactNode;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _RoomReactionPill = React.forwardRef<HTMLElement, BaseRoomReactionPillProps>(function _RoomReactionPill(props, ref) {
+  const _rootTag = (props.root?.as ?? "button") as React.ElementType;
+  const rootClasses = ["_pc_RoomReactionPill_button_9a267b88_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.emoji}
+      <span className="_pc_RoomReactionPill_span_53de6958_0">
+        {props.count}
+      </span>
+    </_rootTag>
+  );
+});
+
+export type RoomReactionPillProps = BaseRoomReactionPillProps;
+export const RoomReactionPill = React.memo(_RoomReactionPill);
+

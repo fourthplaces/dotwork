@@ -971,6 +971,17 @@ impl BlobStore {
         name: &str,
         declared_media_type: Option<&str>,
     ) -> Result<crate::room::BlobRef, String> {
+        self.put_in_dir(raw, name, declared_media_type, None)
+    }
+
+    /// Store a safe content-addressed blob in RAM and optionally persist under `<dotproj_dir>/blobs/<sha256>`.
+    pub fn put_in_dir(
+        &self,
+        raw: &[u8],
+        name: &str,
+        declared_media_type: Option<&str>,
+        persist_dir: Option<&std::path::Path>,
+    ) -> Result<crate::room::BlobRef, String> {
         if raw.is_empty() {
             return Err("Attachment blob is empty.".to_string());
         }
@@ -984,6 +995,20 @@ impl BlobStore {
         let clean_name = sanitize_display_name(name, "attachment");
         let digest = Sha256::digest(raw);
         let sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+
+        if let Some(dir) = persist_dir.filter(|p| p.is_dir()) {
+            let blobs_dir = dir.join("blobs");
+            if std::fs::create_dir_all(&blobs_dir).is_ok() {
+                let data_path = blobs_dir.join(&sha256);
+                let mime_path = blobs_dir.join(format!("{sha256}.mime"));
+                if !data_path.exists() {
+                    let _ = std::fs::write(&data_path, raw);
+                }
+                if !mime_path.exists() {
+                    let _ = std::fs::write(&mime_path, media_type.as_bytes());
+                }
+            }
+        }
 
         let mut map = self.blobs.write().expect("blob store lock");
         let mut order = self.order.write().expect("blob order lock");
@@ -1006,12 +1031,61 @@ impl BlobStore {
         })
     }
 
+    fn is_valid_sha256_hex(s: &str) -> bool {
+        s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
     pub fn get(&self, sha256: &str) -> Option<(String, Vec<u8>)> {
-        self.blobs
+        self.get_with_dir(sha256, None)
+    }
+
+    /// Retrieve a blob from RAM, falling back to `<dotproj_dir>/blobs/<sha256>` on disk (with SHA-256 verification).
+    pub fn get_with_dir(
+        &self,
+        sha256: &str,
+        persist_dir: Option<&std::path::Path>,
+    ) -> Option<(String, Vec<u8>)> {
+        if let Some(found) = self
+            .blobs
             .read()
             .expect("blob store lock")
             .get(sha256)
             .cloned()
+        {
+            return Some(found);
+        }
+        if !Self::is_valid_sha256_hex(sha256) {
+            return None;
+        }
+        let dir = persist_dir.filter(|p| p.is_dir())?;
+        let data_path = dir.join("blobs").join(sha256);
+        let raw = std::fs::read(&data_path).ok()?;
+        if raw.is_empty() || raw.len() > MAX_BLOB_BYTES {
+            return None;
+        }
+        let digest = Sha256::digest(&raw);
+        let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        if actual != sha256 {
+            return None;
+        }
+        let mime_path = dir.join("blobs").join(format!("{sha256}.mime"));
+        let declared = std::fs::read_to_string(&mime_path).ok();
+        let media_type = Self::validate_safe_media_type(&raw, declared.as_deref()).ok()?;
+
+        let mut map = self.blobs.write().expect("blob store lock");
+        let mut order = self.order.write().expect("blob order lock");
+        if !map.contains_key(sha256) {
+            while map.len() >= MAX_BLOB_ENTRIES {
+                if let Some(evict) = order.pop_front() {
+                    map.remove(&evict);
+                } else {
+                    break;
+                }
+            }
+            map.insert(sha256.to_string(), (media_type.clone(), raw.clone()));
+            order.push_back(sha256.to_string());
+        }
+        Some((media_type, raw))
     }
 
     fn validate_safe_media_type(raw: &[u8], declared: Option<&str>) -> Result<String, String> {

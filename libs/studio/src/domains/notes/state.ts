@@ -77,6 +77,9 @@ export type NoteItem = {
   text: string;
   at: string;
   attachments?: AttachmentRef[];
+  blobAttachments?: BlobRef[];
+  blocks?: MessageBlock[];
+  reactions?: Record<string, string[]>;
   replies: NoteReply[];
 };
 

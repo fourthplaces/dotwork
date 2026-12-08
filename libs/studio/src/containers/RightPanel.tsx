@@ -819,6 +819,23 @@ export function RightPanel(props: {
       onComposerTyping={(typing) =>
         send({ type: 'ui/typingChanged', threadId: pinId ?? 'main', typing })
       }
+      resolveBlobUrl={props.resolveBlobUrl}
+      onAnswerPrompt={(entryId, promptId, answer) =>
+        send({
+          type: 'ui/promptAnswered',
+          entryId,
+          promptId,
+          selectedIds: answer.selectedIds,
+          value: answer.value,
+          note: answer.note,
+        })
+      }
+      onSelectGallery={(entryId, galleryId, itemId) =>
+        send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
+      }
+      onReact={(entryId, emoji) =>
+        send({ type: 'ui/entryReacted', entryId, emoji })
+      }
       pendingAttachments={attachments}
       projectSources={sessionSources}
       liveOptions={liveOptions}

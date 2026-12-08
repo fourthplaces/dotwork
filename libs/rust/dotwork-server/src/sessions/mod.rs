@@ -470,6 +470,15 @@ impl SessionStore {
         &self.avatars
     }
 
+    /// Return the workspace's backing directory (`.dotproj` dir) if present on disk, for blob persistence.
+    pub fn workspace_source_dir(&self, workspace_id: &str) -> Option<PathBuf> {
+        let guard = self.sessions.read().expect("session lock");
+        guard
+            .get(workspace_id)
+            .and_then(|s| s.source_path.clone())
+            .filter(|p| p.is_dir())
+    }
+
     pub fn security_config(&self) -> ChannelSecurityConfig {
         self.security.read().expect("security lock").clone()
     }

@@ -1081,7 +1081,11 @@ pub async fn upload_workspace_blob(
         .map(|s| s.split(';').next().unwrap_or(s).trim().to_string());
     let declared_mt = query.media_type.as_deref().or(header_ct.as_deref());
     let name = query.name.as_deref().unwrap_or("attachment");
-    match store.blobs().put(&body, name, declared_mt) {
+    let persist_dir = store.workspace_source_dir(&workspace_id);
+    match store
+        .blobs()
+        .put_in_dir(&body, name, declared_mt, persist_dir.as_deref())
+    {
         Ok(blob) => {
             let url = format!("/api/dotwork/workspaces/{workspace_id}/blobs/{}", blob.sha256);
             Json(json!({
@@ -1102,9 +1106,10 @@ pub async fn upload_workspace_blob(
 /// `GET /api/dotwork/workspaces/{id}/blobs/{sha256}` — Serve immutable content-addressed Room attachment blob.
 pub async fn serve_workspace_blob(
     State(store): State<Arc<SessionStore>>,
-    Path((_workspace_id, sha256)): Path<(String, String)>,
+    Path((workspace_id, sha256)): Path<(String, String)>,
 ) -> Response {
-    match store.blobs().get(&sha256) {
+    let persist_dir = store.workspace_source_dir(&workspace_id);
+    match store.blobs().get_with_dir(&sha256, persist_dir.as_deref()) {
         Some((media_type, bytes)) => {
             let ct = axum::http::HeaderValue::from_str(&media_type)
                 .unwrap_or_else(|_| axum::http::HeaderValue::from_static("application/octet-stream"));

@@ -937,3 +937,324 @@ public component QueuedMessageCard {
     }
   }
 }
+
+/**
+ * Content-addressed attachment chip (`BlobRef`) rendered inside Room threads and main Chat.
+ * @aka("attachment chip", "blob chip", "file pill")
+ * @region("right-panel")
+ */
+public component RoomAttachmentChip {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space03, y: theme.space01 }
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.04)
+      maxWidth: 100%
+    }
+
+    slot preview
+
+    div meta {
+      style {
+        minWidth: 0
+        display: flex
+        flexDirection: column
+        gap: 1px
+      }
+      span name {
+        style {
+          font: { size: theme.textXs, weight: 550 }
+          color: theme.ink
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        slot name {
+          text "sketch.png"
+        }
+      }
+      span detail {
+        style {
+          font: { size: theme.text2xs }
+          color: theme.muted
+        }
+        slot detail {
+          text "12.4 KB"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Structured interactive prompt card (`MessageBlock::Prompt`) supporting single/multi-select,
+ * sliders, palette swatches, and deterministic first-wins answer locking.
+ * @aka("prompt card", "agent question", "choice prompt", "interactive card")
+ * @region("right-panel")
+ */
+public component RoomPromptCard {
+  variant answered
+  variant superseded
+
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      padding: { x: theme.space03, y: theme.space03 }
+      radius: 9px
+      border: { width: 1px, style: solid, color: rgba(125, 211, 252, 0.28) }
+      background: rgba(15, 23, 42, 0.42)
+      color: theme.ink
+    }
+    style variant answered {
+      borderColor: rgba(110, 231, 183, 0.36)
+      background: rgba(110, 231, 183, 0.07)
+    }
+    style variant superseded {
+      borderColor: theme.border
+      opacity: 0.72
+    }
+    style variant theme.light {
+      background: theme.surface
+      borderColor: theme.borderStrong
+    }
+
+    div headingRow {
+      style {
+        display: flex
+        alignItems: baseline
+        justifyContent: space-between
+        gap: theme.space02
+      }
+      div question {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.ink
+          lineHeight: 1.4
+        }
+        slot question {
+          text "Which style direction should we apply?"
+        }
+      }
+      span meta {
+        style {
+          font: { size: theme.text2xs, weight: 500 }
+          color: theme.muted
+          flexShrink: 0
+        }
+        slot meta
+      }
+    }
+
+    div subtitle {
+      style {
+        font: { size: theme.text2xs }
+        color: theme.muted
+        lineHeight: 1.35
+      }
+      slot subtitle
+    }
+
+    slot children
+  }
+}
+
+/**
+ * Locked first-wins confirmation banner displayed inside an answered `RoomPromptCard`.
+ * @aka("prompt answered badge", "decision banner")
+ */
+public component RoomPromptAnsweredBanner {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space03, y: theme.space01 }
+      radius: theme.radiusSm
+      background: rgba(110, 231, 183, 0.13)
+      color: theme.canvasGreen
+      font: { size: theme.textXs, weight: 560 }
+    }
+    slot children {
+      text "✓ Answered"
+    }
+  }
+}
+
+/**
+ * Clickable option button inside a `RoomPromptCard` with optional swatch, palette strip, or thumbnail.
+ * @aka("prompt option", "choice button")
+ */
+public component RoomPromptOptionBtn {
+  variant selected
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      alignItems: center
+      gap: theme.space02
+      width: 100%
+      textAlign: left
+      padding: { x: theme.space03, y: theme.space02 }
+      radius: theme.radiusSm
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.035)
+      color: theme.ink
+      font: { family: inherit, size: theme.textXs, weight: 520 }
+      cursor: pointer
+      transition: background 110ms ease, border-color 110ms ease
+    }
+    style variant hovered {
+      background: rgba(255, 255, 255, 0.08)
+      borderColor: rgba(125, 211, 252, 0.45)
+    }
+    style variant selected {
+      borderColor: rgba(110, 231, 183, 0.58)
+      background: rgba(110, 231, 183, 0.14)
+    }
+
+    slot media
+
+    div copy {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 1px
+        minWidth: 0
+        flex: 1
+      }
+      span label {
+        style {
+          font: { size: theme.textXs, weight: 560 }
+          color: theme.ink
+        }
+        slot label {
+          text "Painterly Oil"
+        }
+      }
+      span detail {
+        style {
+          font: { size: theme.text2xs }
+          color: theme.muted
+        }
+        slot detail
+      }
+    }
+
+    slot trailing
+  }
+}
+
+/**
+ * Selectable visual study card inside a `MessageBlock::Gallery` grid.
+ * @aka("gallery card", "study option", "variation tile")
+ */
+public component RoomGalleryCard {
+  variant selected
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: flex
+      flexDirection: column
+      alignItems: stretch
+      gap: theme.space01
+      padding: theme.space02
+      radius: theme.radiusMd
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.03)
+      color: theme.ink
+      textAlign: left
+      font: { family: inherit, size: theme.textXs }
+      cursor: pointer
+      transition: background 110ms ease, border-color 110ms ease
+    }
+    style variant hovered {
+      background: rgba(255, 255, 255, 0.07)
+      borderColor: rgba(125, 211, 252, 0.42)
+    }
+    style variant selected {
+      borderColor: rgba(110, 231, 183, 0.75)
+      background: rgba(110, 231, 183, 0.11)
+    }
+
+    slot preview
+
+    div foot {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space01
+      }
+      span label {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.ink
+          overflow: hidden
+          textOverflow: ellipsis
+          whiteSpace: nowrap
+        }
+        slot label {
+          text "Study A"
+        }
+      }
+      slot badge
+    }
+
+    div detail {
+      style {
+        font: { size: theme.text2xs }
+        color: theme.muted
+        lineHeight: 1.3
+      }
+      slot detail
+    }
+  }
+}
+
+/**
+ * Compact toggleable emoji reaction pill on any RoomMessage entry.
+ * @aka("reaction pill", "emoji chip")
+ */
+public component RoomReactionPill {
+  variant hovered trigger { hover }
+
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space01
+      padding: { x: theme.space02, y: 1px }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(255, 255, 255, 0.05)
+      color: theme.ink
+      font: { family: inherit, size: theme.text2xs, weight: 550 }
+      cursor: pointer
+      transition: background 110ms ease, border-color 110ms ease
+    }
+    style variant hovered {
+      background: rgba(255, 255, 255, 0.11)
+      borderColor: rgba(255, 255, 255, 0.3)
+    }
+
+    slot emoji {
+      text "🔥"
+    }
+    span count {
+      style {
+        color: theme.muted
+      }
+      slot count {
+        text "1"
+      }
+    }
+  }
+}

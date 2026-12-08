@@ -1,0 +1,426 @@
+//! `p:filesystem` Disk Participant AST-diff lowering, duplicate ID remapping, and epoch-bump ingestion.
+
+use super::*;
+
+pub(super) fn collect_doc_source_ids(doc: &paperclip::Document) -> HashSet<String> {
+    fn walk_el(el: &paperclip::ElementNode, out: &mut HashSet<String>) {
+        if !el.id.is_empty() {
+            out.insert(el.id.clone());
+        }
+        if let Some(ref name) = el.name {
+            if !name.is_empty() {
+                out.insert(name.clone());
+            }
+        }
+        for child in &el.children {
+            match child {
+                paperclip::ChildNode::Element(c) => walk_el(c, out),
+                paperclip::ChildNode::Text { id, name, .. } => {
+                    if !id.is_empty() {
+                        out.insert(id.clone());
+                    }
+                    if let Some(n) = name {
+                        if !n.is_empty() {
+                            out.insert(n.clone());
+                        }
+                    }
+                }
+                paperclip::ChildNode::Slot { id, children, .. }
+                | paperclip::ChildNode::Insert { id, children, .. } => {
+                    if !id.is_empty() {
+                        out.insert(id.clone());
+                    }
+                    for c in children {
+                        if let paperclip::ChildNode::Element(e) = c {
+                            walk_el(e, out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut ids = HashSet::new();
+    for comp in &doc.components {
+        if !comp.id.is_empty() {
+            ids.insert(comp.id.clone());
+        }
+        if let Some(ref root) = comp.render {
+            walk_el(root, &mut ids);
+        }
+    }
+    ids
+}
+
+/// Detect and deterministically reassign duplicate element names/IDs within a parsed `.pc` document,
+/// returning an `idRemap` table (`old -> new`) for reassigned duplicates (Blueprint §6 & L7).
+pub(super) fn dedupe_element_names(doc: &mut paperclip::Document) -> BTreeMap<String, String> {
+    fn walk_el(
+        el: &mut paperclip::ElementNode,
+        seen_names: &mut HashSet<String>,
+        remap: &mut BTreeMap<String, String>,
+    ) {
+        if let Some(ref name) = el.name {
+            if !name.is_empty() && !seen_names.insert(name.clone()) {
+                let mut n = 2usize;
+                loop {
+                    let cand = format!("{name}_{n}");
+                    if seen_names.insert(cand.clone()) {
+                        remap.insert(format!("{name}#dup{n}"), cand.clone());
+                        el.name = Some(cand);
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+        }
+        for child in &mut el.children {
+            if let paperclip::ChildNode::Element(c) = child {
+                walk_el(c, seen_names, remap);
+            }
+        }
+    }
+
+    let mut seen_names = HashSet::new();
+    let mut remap = BTreeMap::new();
+    for comp in &mut doc.components {
+        if let Some(ref mut root) = comp.render {
+            walk_el(root, &mut seen_names, &mut remap);
+        }
+    }
+    remap
+}
+
+/// Lower simple external token/style edits between two parsed `.pc` documents into fine-grained
+/// `MutationOp`s so concurrent disjoint edits survive cleanly (Blueprint §6 & PT-03).
+/// Returns `None` when structural changes exceed fine-grained lowering (indicating a gross rewrite).
+fn lower_ast_diff_to_ops(
+    rel_file: &str,
+    old_doc: &paperclip::Document,
+    new_doc: &paperclip::Document,
+) -> Option<Vec<StateOp>> {
+    // Component set must match by name for fine-grained lowering; otherwise treat as structural/gross.
+    let old_comp_names: Vec<&str> = old_doc.components.iter().map(|c| c.name.as_str()).collect();
+    let new_comp_names: Vec<&str> = new_doc.components.iter().map(|c| c.name.as_str()).collect();
+    if old_comp_names != new_comp_names {
+        return None;
+    }
+
+    let mut ops = Vec::new();
+    // 1. Token changes
+    let old_tokens: BTreeMap<&str, &paperclip::Expr> = old_doc
+        .tokens
+        .iter()
+        .map(|t| (t.name.as_str(), &t.value))
+        .collect();
+    for nt in &new_doc.tokens {
+        if old_tokens.get(nt.name.as_str()) != Some(&&nt.value) {
+            ops.push(StateOp::Pc {
+                path: rel_file.to_string(),
+                op: paperclip::MutationOp::SetToken {
+                    name: nt.name.clone(),
+                    value: nt.value.clone(),
+                },
+            });
+        }
+    }
+
+    // 2. Root/named element style declaration changes per component
+    fn diff_element(
+        rel_file: &str,
+        old_el: &paperclip::ElementNode,
+        new_el: &paperclip::ElementNode,
+        ops: &mut Vec<StateOp>,
+    ) -> bool {
+        if old_el.tag != new_el.tag || old_el.children.len() != new_el.children.len() {
+            return false;
+        }
+        let target_id = if !old_el.id.is_empty() {
+            old_el.id.clone()
+        } else if let Some(ref name) = old_el.name {
+            name.clone()
+        } else {
+            return old_el == new_el;
+        };
+        // Compare base style block declarations
+        if old_el.styles != new_el.styles {
+            if old_el.styles.len() != new_el.styles.len() {
+                return false;
+            }
+            for (os, ns) in old_el.styles.iter().zip(new_el.styles.iter()) {
+                if os.variant_combos != ns.variant_combos
+                    || os.extends != ns.extends
+                    || os.variant_combos.len() > 1
+                {
+                    return false;
+                }
+                let combo = ns.variant_combos.first().cloned().unwrap_or_default();
+                let old_decls: BTreeMap<&str, &paperclip::Expr> = os
+                    .declarations
+                    .iter()
+                    .map(|d| (d.name.as_str(), &d.value))
+                    .collect();
+                let new_decls: BTreeMap<&str, &paperclip::Expr> = ns
+                    .declarations
+                    .iter()
+                    .map(|d| (d.name.as_str(), &d.value))
+                    .collect();
+                for (k, v) in &new_decls {
+                    if old_decls.get(k) != Some(v) {
+                        ops.push(StateOp::Pc {
+                            path: rel_file.to_string(),
+                            op: paperclip::MutationOp::SetElementStyleDecl {
+                                element_id: target_id.clone(),
+                                variant_combo: combo.clone(),
+                                property: (*k).to_string(),
+                                value: (*v).clone(),
+                            },
+                        });
+                    }
+                }
+                for k in old_decls.keys() {
+                    if !new_decls.contains_key(k) {
+                        ops.push(StateOp::Pc {
+                            path: rel_file.to_string(),
+                            op: paperclip::MutationOp::RemoveElementStyleDecl {
+                                element_id: target_id.clone(),
+                                variant_combo: combo.clone(),
+                                property: (*k).to_string(),
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        if old_el.args != new_el.args {
+            return false;
+        }
+        for (oc, nc) in old_el.children.iter().zip(new_el.children.iter()) {
+            match (oc, nc) {
+                (paperclip::ChildNode::Element(oe), paperclip::ChildNode::Element(ne)) => {
+                    if !diff_element(rel_file, oe, ne, ops) {
+                        return false;
+                    }
+                }
+                (a, b) if a == b => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    for (oc, nc) in old_doc.components.iter().zip(new_doc.components.iter()) {
+        match (&oc.render, &nc.render) {
+            (Some(or), Some(nr)) => {
+                if !diff_element(rel_file, or, nr, &mut ops) {
+                    return None;
+                }
+            }
+            (None, None) => {}
+            _ => return None,
+        }
+    }
+
+    if ops.is_empty() {
+        None
+    } else {
+        Some(ops)
+    }
+}
+
+
+impl SessionStore {
+    /// `p:filesystem` Disk Participant ingestion (Blueprint §6 & Litmus L7):
+    /// 1. Parses incoming `.pc` file, detects & deterministically reassigns duplicate IDs (`idRemap`).
+    /// 2. Attempts AST tree-diff lowering into fine-grained `MutationOp`s (preserving disjoint edits!).
+    /// 3. On gross external rewrites (`force_epoch_bump` or structural/branch switch), bumps workspace
+    ///    `epoch`, revokes active leases, invalidates prior-epoch undo stacks, and re-resolves/orphans
+    ///    comment anchors cleanly.
+    pub fn ingest_disk_pc_change(
+        &self,
+        workspace_id: &str,
+        rel_path: &str,
+        content: &str,
+        force_epoch_bump: bool,
+    ) -> Result<DiskIngestOutcome, String> {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() || has_parent_dir_component(Path::new(clean)) {
+            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+        }
+        let now_ms = now_epoch_ms();
+        let disk_actor = Actor::new("p:filesystem", ParticipantKind::Tool, "Disk");
+
+        let (outcome, epoch_bumped, reactor_events) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let full = format!("pc/{clean}");
+            let old_src = s.workspace.read_text(&full);
+            let mut new_doc = paperclip::parse_document(content, clean)
+                .map_err(|e| format!("Disk parse error in pc/{clean}: {e}"))?;
+            // Compute non-destructive cross-file refactor suggestions (e.g. Card -> PanelCard)
+            // from Old AST <-> New AST before committing the disk edit.
+            let refactor_suggestions = {
+                let pc_files = s.workspace.text_map_under("pc/");
+                let mut docs = BTreeMap::new();
+                for (rel, src) in &pc_files {
+                    if let Ok(d) = paperclip::parse_document(src, rel) {
+                        docs.insert(paperclip::semantic::normalize_path(rel), d);
+                    }
+                }
+                let graph_before = paperclip::PcGraph {
+                    entry: paperclip::semantic::normalize_path(clean),
+                    documents: docs,
+                    ..Default::default()
+                };
+                paperclip::suggest_graph_refactors(&graph_before, clean, &new_doc)
+            };
+            let id_remap = dedupe_element_names(&mut new_doc);
+            let normalized_text = if id_remap.is_empty() {
+                content.to_string()
+            } else {
+                paperclip::serialize_document(&new_doc)
+            };
+
+            let lowered_ops = if force_epoch_bump {
+                None
+            } else {
+                old_src
+                    .as_deref()
+                    .and_then(|src| paperclip::parse_document(src, clean).ok())
+                    .and_then(|old_doc| lower_ast_diff_to_ops(clean, &old_doc, &new_doc))
+            };
+
+            let is_gross_rewrite = force_epoch_bump || (old_src.is_some() && lowered_ops.is_none());
+            let mut revoked_lease_count = 0usize;
+
+            if is_gross_rewrite {
+                s.epoch = s.epoch.saturating_add(1);
+                revoked_lease_count = s.reconciler.invalidate_for_epoch_bump().len();
+            }
+
+            if !id_remap.is_empty() {
+                s.roster.apply_id_remap(clean, &id_remap);
+                s.reconciler.remap_paths_for_file(clean, &id_remap);
+            }
+
+            let present_ids = collect_doc_source_ids(&new_doc);
+            s.room
+                .reattach_or_remap_anchors(clean, &present_ids, &id_remap, now_ms);
+
+            let lowered_count = lowered_ops.as_ref().map(|v| v.len()).unwrap_or(0);
+            let forward_ops = lowered_ops.unwrap_or_else(|| {
+                vec![StateOp::PcReplace {
+                    path: clean.to_string(),
+                    content: normalized_text.clone(),
+                }]
+            });
+
+            let disk_label = if is_gross_rewrite {
+                format!("Disk rewrite: {clean}")
+            } else {
+                format!("Disk edit: {clean}")
+            };
+            let mut disk_tx =
+                WorkspaceTransaction::new(disk_actor.id.clone(), disk_actor.history_by(), disk_label);
+            disk_tx.ops = vec![DocOp::PutText {
+                path: full.clone(),
+                content: normalized_text,
+                media_type: None,
+                retention: Some(RetentionPolicy::Versioned),
+            }];
+            disk_tx.next_meta = Some(s.capture_meta());
+            s.workspace.commit(disk_tx)?;
+            s.rev = s.rev.saturating_add(1);
+            let rev = s.rev;
+            let epoch = s.epoch;
+
+            // External disk edit caught up: clear pending self-echo frontier for this file.
+            s.recent_studio_pc_hashes.remove(clean);
+
+            // Recompile HTML cache & compute live HMR patches for connected Studio tabs.
+            let reactor_report = s.run_reactors(
+                &self.reactors,
+                &[full],
+                WorkspaceChangeReason::Commit,
+            );
+
+            if !is_gross_rewrite {
+                s.reconciler.record_committed_with_meta(
+                    rev,
+                    now_ms,
+                    disk_actor,
+                    Some("p:filesystem".to_string()),
+                    None,
+                    format!("Disk edit: {clean}"),
+                    forward_ops,
+                    Vec::new(),
+                    None,
+                );
+            }
+
+            let affected_files = compute_affected_pc_files(s, &[clean.to_string()]);
+            (
+                DiskIngestOutcome {
+                    epoch,
+                    rev,
+                    epoch_bumped: is_gross_rewrite,
+                    lowered_op_count: lowered_count,
+                    id_remap,
+                    affected_files,
+                    revoked_lease_count,
+                    refactor_suggestions,
+                },
+                is_gross_rewrite,
+                reactor_report.events,
+            )
+        };
+
+        if epoch_bumped {
+            self.emit(
+                workspace_id,
+                "epoch_bumped",
+                outcome.rev,
+                json!({
+                    "epoch": outcome.epoch,
+                    "rev": outcome.rev,
+                    "reason": "external_disk_rewrite",
+                    "affectedFiles": outcome.affected_files,
+                    "idRemap": outcome.id_remap,
+                    "revokedLeaseCount": outcome.revoked_lease_count,
+                }),
+            );
+        }
+        let mut emitted_pc_updated = false;
+        for ev in reactor_events {
+            let mut payload = ev.payload;
+            if ev.event_type == "pc_updated" {
+                emitted_pc_updated = true;
+                if !outcome.refactor_suggestions.is_empty() {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert(
+                            "refactorSuggestions".to_string(),
+                            json!(&outcome.refactor_suggestions),
+                        );
+                    }
+                }
+            }
+            self.emit(workspace_id, &ev.event_type, outcome.rev, payload);
+        }
+        if !emitted_pc_updated {
+            let mut payload = json!({
+                "epoch": outcome.epoch,
+                "rev": outcome.rev,
+                "origin": "p:filesystem",
+                "affectedFiles": outcome.affected_files,
+                "idRemap": outcome.id_remap,
+            });
+            if !outcome.refactor_suggestions.is_empty() {
+                payload["refactorSuggestions"] = json!(&outcome.refactor_suggestions);
+            }
+            self.emit(workspace_id, "pc_updated", outcome.rev, payload);
+        }
+        Ok(outcome)
+    }
+
+}

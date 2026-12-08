@@ -177,7 +177,8 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
             })),
           });
         } else {
-          // Unanchored room thread (e.g. "main" Chat) — preserves humans, Chat agent, and external MCP agents.
+          // Unanchored room thread (e.g. "main" Chat) — preserves humans, Chat agent, and external MCP agents
+          // along with all Wave 3A content-addressed attachments, interactive blocks, and reactions.
           for (const m of tMsgs) {
             const msgAt = m.atMs ? new Date(m.atMs).toISOString() : event.at;
             if (m.actor.kind === 'human') {
@@ -189,6 +190,9 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
                 resolved: false,
                 text: m.text,
                 at: msgAt,
+                ...(m.attachments && m.attachments.length > 0 ? { blobAttachments: m.attachments } : {}),
+                ...(m.blocks && m.blocks.length > 0 ? { blocks: m.blocks } : {}),
+                ...(m.reactions && Object.keys(m.reactions).length > 0 ? { reactions: m.reactions } : {}),
                 replies: [],
               });
             } else {
@@ -198,9 +202,13 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
               const replyObj = {
                 id: m.id,
                 author: 'designer' as const,
+                authorName: m.actor.name || undefined,
                 text: m.actor.name && m.actor.name !== 'Chat Designer' ? `${m.actor.name}: ${m.text}` : m.text,
                 at: msgAt,
                 ...(m.quickReplies && m.quickReplies.length > 0 ? { quickReplies: m.quickReplies } : {}),
+                ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
+                ...(m.blocks && m.blocks.length > 0 ? { blocks: m.blocks } : {}),
+                ...(m.reactions && Object.keys(m.reactions).length > 0 ? { reactions: m.reactions } : {}),
               };
               if (isReplyToLastHuman) {
                 last.replies.push(replyObj);
@@ -229,6 +237,38 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       );
       ns.items = [...existingSeeds, ...projected, ...pendingLocal];
       ensureProjectSeed(draft, draft.workspace.openProjectId, event.at);
+      return;
+    }
+    case 'notes/roomEntryUpdated': {
+      const m = event.message;
+      const patchReply = (r: NoteItem['replies'][number]) => {
+        r.text =
+          (m.kind ?? 'message') === 'message' &&
+          m.actor.kind !== 'human' &&
+          m.actor.name &&
+          m.actor.name !== 'Chat Designer'
+            ? `${m.actor.name}: ${m.text}`
+            : m.text;
+        r.streaming = Boolean(m.streaming);
+        r.step = m.step ?? null;
+        r.attachments = m.attachments && m.attachments.length > 0 ? m.attachments : undefined;
+        r.blocks = m.blocks && m.blocks.length > 0 ? m.blocks : undefined;
+        r.reactions = m.reactions && Object.keys(m.reactions).length > 0 ? m.reactions : undefined;
+      };
+      for (const item of ns.items) {
+        if (item.id === m.id) {
+          item.text = m.text;
+          item.blobAttachments = m.attachments && m.attachments.length > 0 ? m.attachments : undefined;
+          item.blocks = m.blocks && m.blocks.length > 0 ? m.blocks : undefined;
+          item.reactions = m.reactions && Object.keys(m.reactions).length > 0 ? m.reactions : undefined;
+          return;
+        }
+        const reply = item.replies.find((r) => r.id === m.id);
+        if (reply) {
+          patchReply(reply);
+          return;
+        }
+      }
       return;
     }
     case 'ui/pinSubmitted': {

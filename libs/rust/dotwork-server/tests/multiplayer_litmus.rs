@@ -2038,6 +2038,19 @@ async fn l15_feature_flags_blob_attachments_prompt_first_wins_gallery_reactions_
     );
     assert_eq!(fetched.bytes().await.unwrap().as_ref(), fake_png.as_slice());
 
+    // Verify blob persisted to `<dotproj>/blobs/<sha256>` and survives a cold BlobStore restart!
+    let persist_dir = store.workspace_source_dir(&ws_id).expect("temp workspace dir");
+    assert!(
+        persist_dir.join("blobs").join(&sha).is_file(),
+        "uploaded blob must persist under <dotproj>/blobs/<sha256>"
+    );
+    let cold_blobs = dotwork_server::BlobStore::new();
+    let (cold_mt, cold_bytes) = cold_blobs
+        .get_with_dir(&sha, Some(&persist_dir))
+        .expect("cold BlobStore must recover persisted blob from disk");
+    assert_eq!(cold_mt, "image/png");
+    assert_eq!(cold_bytes, fake_png);
+
     // 2. Connect Alice (declaring ParticipantFeatures) and Bob over WS and verify Welcome.features!
     let grant_a = store
         .issue_channel_grant(&ws_id, Principal::local_owner("p:alice"), None)

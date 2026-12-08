@@ -216,8 +216,10 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
         (event.type === 'ui/messageSubmitted' || event.type === 'designer/queueDrained') &&
         deps.onRoomPostMessage
       ) {
-        const hasLiveAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
-        const targetThreadId = event.pinId ?? (hasLiveAgent ? 'main' : null);
+        // Participant-neutral: route "main" Chat into the shared Room whenever ANY live peer
+        // (human, agent, or tool) is connected; solo local turns stay on the local designer path.
+        const hasLivePeer = getState().session.collaborators.length > 0;
+        const targetThreadId = event.pinId ?? (hasLivePeer ? 'main' : null);
         if (targetThreadId) {
           void deps
             .onRoomPostMessage({

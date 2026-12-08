@@ -87,6 +87,7 @@ export {
   type ThreadViewEntry,
   type ThreadViewStep,
   type ThreadViewActivePeer,
+  type ThreadBlockActionCallbacks,
   type ThreadViewBlobRef,
   type ThreadViewBlock,
   type ThreadViewPromptKind,
@@ -95,6 +96,7 @@ export {
   type ThreadViewPromptAnswer,
   type ThreadViewGalleryItem,
 } from './views/room/ThreadView.tsx';
+export { EntryRichBody, AttachmentBlockChip } from './views/room/ThreadBlocks.tsx';
 export {
   RightDesignerPanel,
   type RightPanelTab,

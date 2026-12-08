@@ -200,6 +200,26 @@ test('roomEngine routes main Chat messages directly to Room threadId "main" when
   assert.equal(posted.length, 1);
   assert.equal(posted[0]!.threadId, 'main');
   assert.equal(posted[0]!.text, 'Make the inspector tighter');
+
+  // Participant-neutral: a live human peer ALSO routes main Chat straight to threadId "main"
+  collaborators = [{ id: 'sess-human-2', kind: 'human', name: 'Alice' }];
+  const s2 = makeState();
+  engine.handleEvent?.(
+    {
+      type: 'ui/messageSubmitted',
+      id: '3',
+      at: '2026-12-06T00:00:02Z',
+      projectId: 'p1',
+      text: 'Hey Alice, check the card spacing',
+      entityId: null,
+      pinId: null,
+    } as never,
+    s2,
+    s2,
+  );
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1]!.threadId, 'main');
+  assert.equal(posted[1]!.text, 'Hey Alice, check the card spacing');
 });
 
 test('canvas/targetFocused resolves direct artboards AND imported componentUsages and glides camera + selection', async () => {

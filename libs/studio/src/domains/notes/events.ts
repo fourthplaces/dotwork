@@ -77,5 +77,10 @@ export type NotesEvent =
       threads: RoomThread[];
       messages: RoomMessage[];
     }
+  | {
+      type: 'notes/roomEntryUpdated';
+      projectId: string;
+      message: RoomMessage;
+    }
   | { type: 'store/notesLoaded'; items: NoteItem[] }
   | { type: 'store/notesSaved'; callId: string };
