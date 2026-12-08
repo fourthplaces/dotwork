@@ -95,7 +95,10 @@ function parseRawToPcExpr(raw: string): PcExpr {
   return { kind: 'str', value: s };
 }
 import {
-  buildComponentScopeFromParts,
+  enterComponentWorkshop,
+  toVariantIdentifier,
+} from '../app/componentWorkshop.ts';
+import {
   selectActiveBranch,
   selectActiveComponentScope,
   selectActiveProject,
@@ -285,7 +288,6 @@ export function RightPanel(props: {
     stateSections.length > 0 || playbackDrivers.length > 0 || playbackCues.length > 0;
 
   const activeEntryFile = props.activePcPagePath ?? pcTree?.entry ?? pcInterface?.entry ?? null;
-  const normalizedActiveEntry = (activeEntryFile ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
 
   // Detect whether current selection sits inside a reusable Paperclip component definition (e.g. `TheBoat`)
   const selectedPcNode = selectedEntityId
@@ -327,14 +329,18 @@ export function RightPanel(props: {
     returnEntityId?: string | null,
   ) => {
     if (activeCompScope?.componentName === compName) return;
-    const built = buildComponentScopeFromParts(
-      { pcTree, pcInterface, entityRows, project },
-      compName,
-      { componentSourceId: compSourceId, returnEntityId },
-    );
-    if (built) {
-      send({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
-    }
+    enterComponentWorkshop({
+      componentName: compName,
+      componentSourceId: compSourceId,
+      returnEntityId,
+      activePcPath: activeEntryFile,
+      pcTree,
+      pcInterface,
+      entityRows,
+      project,
+      stageRects,
+      send,
+    });
   };
 
   // When an instance (e.g. `TheBoat boat`) is selected, offer a 1-click jump to its Component Workshop
@@ -343,58 +349,27 @@ export function RightPanel(props: {
       return null;
     }
     const compName = selectedPcNode.componentRef;
-    const compIface = pcInterface?.components?.find((c) => c.name === compName) ?? null;
-    const targetFile = (compIface?.file ?? selectedPcNode.sourceFile ?? '')
-      .replace(/^\/+/, '')
-      .replace(/^pc\//, '');
     return {
       name: compName,
       onGoToComponent: () => {
-        if (targetFile && normalizedActiveEntry && targetFile !== normalizedActiveEntry && props.onSelectPcPage) {
-          props.onSelectPcPage(compIface?.file ?? selectedPcNode.sourceFile!, compName);
-          return;
-        }
-        const built = buildComponentScopeFromParts(
-          { pcTree, pcInterface, entityRows, project },
-          compName,
-          {
-            componentSourceId: selectedPcNode.componentSourceId,
-            returnEntityId: selectedEntityId,
-          },
-        );
-        if (built) {
-          send({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
-          const compBox = built.scope.componentVirtId
-            ? stageRects[built.scope.componentVirtId]
-            : null;
-          if (compBox) {
-            send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
-          }
-          return;
-        }
-        const compNode = pcTree?.nodes.find(
-          (n) =>
-            n.kind === 'component' &&
-            ((selectedPcNode.componentSourceId && n.sourceId === selectedPcNode.componentSourceId) ||
-              n.label === compName),
-        );
-        send({
-          type: 'ui/entitySelected',
-          entityId: compNode?.virtId ?? selectedPcNode.componentSourceId ?? compName,
+        enterComponentWorkshop({
+          componentName: compName,
+          componentSourceId: selectedPcNode.componentSourceId,
+          componentFile: selectedPcNode.sourceFile,
+          returnEntityId: selectedEntityId,
+          activePcPath: activeEntryFile,
+          pcTree,
+          pcInterface,
+          entityRows,
+          project,
+          stageRects,
+          send,
+          onSelectPcPage: props.onSelectPcPage,
+          fallbackSelectEntity: true,
         });
       },
     };
   })();
-
-  const toVariantIdentifier = (raw?: string): string => {
-    const cleaned = (raw ?? '').trim().replace(/[^A-Za-z0-9_]+/g, ' ').trim();
-    if (!cleaned) return `variant${(selectedComponentInterface?.variants?.length ?? 0) + 1}`;
-    const parts = cleaned.split(/\s+/);
-    const camel = parts
-      .map((w, idx) => (idx === 0 ? w[0]!.toLowerCase() + w.slice(1) : w[0]!.toUpperCase() + w.slice(1)))
-      .join('');
-    return /^[A-Za-z_]/.test(camel) ? camel : `v${camel}`;
-  };
 
   const docVariants = pcInterface?.docVariants ?? [];
   const baseVariants = playtest?.variants ?? [];
@@ -538,7 +513,10 @@ export function RightPanel(props: {
       }}
       onSaveCurrentVariant={(label) => {
         if (selectedComponentInterface && props.onPcLayerMutate) {
-          const name = toVariantIdentifier(label);
+          const name = toVariantIdentifier(
+            label,
+            selectedComponentInterface.variants?.length ?? 0,
+          );
           props.onPcLayerMutate(
             { op: 'addVariant', component: selectedComponentInterface.name, name },
             `Add variant ${name}`,

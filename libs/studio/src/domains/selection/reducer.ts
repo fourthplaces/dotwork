@@ -93,6 +93,36 @@ function hitTestEntity(state: DotworkState, screenPoint: Point): { id: string; n
   return { id: best.id, name: best.name };
 }
 
+function unwindOneScopeLayer(sel: DotworkState['selection']): void {
+  const top = sel.scopeStack[sel.scopeStack.length - 1];
+  if (sel.draftPin) {
+    sel.draftPin = null;
+  } else if (sel.pinId) {
+    sel.pinId = null;
+  } else if (top?.kind === 'component' && top.viewMode === 'isolated') {
+    top.viewMode = 'context';
+    sel.focusedEntityId = null;
+  } else if (sel.focusedEntityId) {
+    sel.focusedEntityId = null;
+  } else if (top?.kind === 'component') {
+    if (sel.entityId && top.componentVirtId && sel.entityId !== top.componentVirtId) {
+      sel.entityId = top.componentVirtId;
+      sel.selectedRef = null;
+    } else {
+      const popped = sel.scopeStack.pop();
+      sel.entityId = popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null;
+      sel.selectedRef = null;
+    }
+  } else if (sel.entityId) {
+    sel.entityId = null;
+    sel.selectedRef = null;
+  } else if (sel.scopeStack.length > 1) {
+    const popped = sel.scopeStack.pop();
+    sel.entityId = popped?.instanceVirtId ?? null;
+    sel.selectedRef = null;
+  }
+}
+
 export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
   const sel = draft.selection;
   switch (event.type) {
@@ -461,6 +491,13 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         stageSize: draft.canvas.size,
       });
       if (resolved?.entityId) {
+        const top = sel.scopeStack[sel.scopeStack.length - 1];
+        if (
+          top?.kind === 'component' &&
+          !isTargetInsideComponentScope(draft.session.pcTree, top, resolved.entityId)
+        ) {
+          sel.scopeStack.pop();
+        }
         sel.entityId = resolved.entityId;
         sel.selectedRef = null;
         sel.focusedEntityId = null;
@@ -468,31 +505,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/scopeBackPressed': {
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (sel.pinId) {
-        sel.pinId = null;
-      } else if (top?.kind === 'component' && top.viewMode === 'isolated') {
-        top.viewMode = 'context';
-        sel.focusedEntityId = null;
-      } else if (sel.focusedEntityId) {
-        sel.focusedEntityId = null;
-      } else if (top?.kind === 'component') {
-        if (sel.entityId && top.componentVirtId && sel.entityId !== top.componentVirtId) {
-          sel.entityId = top.componentVirtId;
-          sel.selectedRef = null;
-        } else {
-          const popped = sel.scopeStack.pop();
-          sel.entityId = popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null;
-          sel.selectedRef = null;
-        }
-      } else if (sel.entityId) {
-        sel.entityId = null;
-        sel.selectedRef = null;
-      } else if (sel.scopeStack.length > 1) {
-        const popped = sel.scopeStack.pop();
-        sel.entityId = popped?.instanceVirtId ?? null;
-        sel.selectedRef = null;
-      }
+      unwindOneScopeLayer(sel);
       return;
     }
     case 'ui/escapePressed': {
@@ -506,33 +519,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       ) {
         return;
       }
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (sel.draftPin) {
-        sel.draftPin = null;
-      } else if (sel.pinId) {
-        sel.pinId = null;
-      } else if (top?.kind === 'component' && top.viewMode === 'isolated') {
-        top.viewMode = 'context';
-        sel.focusedEntityId = null;
-      } else if (sel.focusedEntityId) {
-        sel.focusedEntityId = null;
-      } else if (top?.kind === 'component') {
-        if (sel.entityId && top.componentVirtId && sel.entityId !== top.componentVirtId) {
-          sel.entityId = top.componentVirtId;
-          sel.selectedRef = null;
-        } else {
-          const popped = sel.scopeStack.pop();
-          sel.entityId = popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null;
-          sel.selectedRef = null;
-        }
-      } else if (sel.entityId) {
-        sel.entityId = null;
-        sel.selectedRef = null;
-      } else if (sel.scopeStack.length > 1) {
-        const popped = sel.scopeStack.pop();
-        sel.entityId = popped?.instanceVirtId ?? null;
-        sel.selectedRef = null;
-      }
+      unwindOneScopeLayer(sel);
       return;
     }
   }

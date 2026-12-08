@@ -234,6 +234,7 @@ export class HtmlPatchSurface {
   private backingMounts: Array<{
     handle: GuardedBackingHandle;
     props: Record<string, unknown>;
+    frameIndex: number;
   }> = [];
   private renderMode: RenderMode;
   private readonly resolveBackingModule?: HtmlPatchSurfaceOptions['resolveBackingModule'];
@@ -1211,11 +1212,11 @@ export class HtmlPatchSurface {
               })),
           },
           initialProps: {},
-          initialVariants: this.forcedVariants,
+          initialVariants: this.variantsForFrame(frameEl!, idx),
           onError: this.onCodeError,
           onRequestAiFix: this.onRequestAiFix,
         });
-        this.backingMounts.push({ handle, props: {} });
+        this.backingMounts.push({ handle, props: {}, frameIndex: idx });
       };
 
       try {
@@ -1629,25 +1630,30 @@ export class HtmlPatchSurface {
     }
   }
 
+  private variantsForFrame(frameEl: HTMLElement | undefined, idx: number): Record<string, boolean> {
+    let merged: Record<string, boolean> = this.forcedVariants;
+    if (frameEl && this.scopedVariants.size > 0) {
+      for (const [targetId, scoped] of this.scopedVariants.entries()) {
+        if (this.frameMatchesTarget(frameEl, idx, targetId)) {
+          merged = { ...merged, ...scoped };
+        }
+      }
+    }
+    return merged;
+  }
+
   private syncForcedVariants(): void {
     for (let i = 0; i < this.frameEls.length; i++) {
       const frameEl = this.frameEls[i]!;
       const root = frameEl.firstChild;
       if (root && root.nodeType === 1) {
-        let merged: Record<string, boolean> = this.forcedVariants;
-        if (this.scopedVariants.size > 0) {
-          for (const [targetId, scoped] of this.scopedVariants.entries()) {
-            if (this.frameMatchesTarget(frameEl, i, targetId)) {
-              merged = { ...merged, ...scoped };
-            }
-          }
-        }
-        this.applyVariantsToElement(root as HTMLElement, merged);
+        this.applyVariantsToElement(root as HTMLElement, this.variantsForFrame(frameEl, i));
       }
     }
-    // Cascade active variants to live backing JS/React components and mounted child engines
+    // Cascade active (including frame-scoped) variants to live backing JS/React components and mounted child engines
     for (const bm of this.backingMounts) {
-      bm.handle.update(bm.props, this.forcedVariants, this.renderMode);
+      const frameVariants = this.variantsForFrame(this.frameEls[bm.frameIndex], bm.frameIndex);
+      bm.handle.update(bm.props, frameVariants, this.renderMode);
     }
     if (Object.keys(this.forcedVariants).length > 0) {
       for (const mount of this.mountManager.values()) {
@@ -1660,11 +1666,14 @@ export class HtmlPatchSurface {
     el: HTMLElement,
     variants: Record<string, boolean> = this.forcedVariants,
   ): void {
-    const base = el.getAttribute('data-pc-base-class') ?? '';
-    const extra = Object.entries(variants)
-      .filter(([, on]) => on)
-      .map(([name]) => `v-${name}`);
-    el.setAttribute('class', [base, ...extra].filter(Boolean).join(' '));
+    const baseClasses = (el.getAttribute('data-pc-base-class') ?? '')
+      .split(/\s+/)
+      .filter(Boolean);
+    const seen = new Set(baseClasses);
+    for (const [name, on] of Object.entries(variants)) {
+      if (on) seen.add(`v-${name}`);
+    }
+    el.setAttribute('class', Array.from(seen).join(' '));
   }
 
   private disposeMountsInSubtree(root: HTMLElement): void {

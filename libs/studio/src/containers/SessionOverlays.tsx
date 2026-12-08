@@ -291,8 +291,9 @@ export function StageTopBar(props: {
       : `${warnCount} warn`;
 
   const topScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]! : null;
+  const isComponentWorkshopActive = topScope?.kind === 'component';
   // Component Workshop renders its own unified floating bar in `Stage.tsx`; only show mount breadcrumb for non-component scopes.
-  const activeDrillScope = topScope && topScope.kind !== 'component' ? topScope : null;
+  const activeDrillScope = topScope && !isComponentWorkshopActive ? topScope : null;
 
   return (
     <>
@@ -400,7 +401,7 @@ export function StageTopBar(props: {
 
           {stageModes.length > 1 ? <StageToolSep root={{ 'aria-hidden': true }} /> : null}
 
-          {playtestPills.length >= 2 && activePlaytestPill ? (
+          {!isComponentWorkshopActive && playtestPills.length >= 2 && activePlaytestPill ? (
             <>
               <div
                 style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}

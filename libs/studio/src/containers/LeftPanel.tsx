@@ -14,8 +14,8 @@ import {
   type LeftPcSearchSymbol,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
+import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
 import {
-  buildComponentScopeFromParts,
   selectActiveComponentScope,
   selectActiveProject,
   selectEntityRows,
@@ -223,34 +223,21 @@ export function LeftPanel(
       }
     },
     onGoToMainComponent: (componentSourceId, componentName, componentFile) => {
-      if (componentFile && effectiveActivePcPath && componentFile !== effectiveActivePcPath) {
-        props.onSelectPcPage?.(componentFile, componentName);
-        return;
-      }
-      const built = buildComponentScopeFromParts(
-        { pcTree, pcInterface, entityRows: entities, project },
+      enterComponentWorkshop({
         componentName,
-        {
-          componentSourceId,
-          returnEntityId: selectedEntityId,
-        },
-      );
-      if (built) {
-        send({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
-        const compBox = built.scope.componentVirtId
-          ? stageRects[built.scope.componentVirtId]
-          : null;
-        if (compBox) {
-          send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
-        }
-        return;
-      }
-      const compNode = pcTree?.nodes.find(
-        (n) =>
-          n.kind === 'component' &&
-          (n.sourceId === componentSourceId || n.label === componentName),
-      );
-      send({ type: 'ui/entitySelected', entityId: compNode?.virtId ?? componentSourceId });
+        componentSourceId,
+        componentFile,
+        returnEntityId: selectedEntityId,
+        activePcPath: effectiveActivePcPath,
+        pcTree,
+        pcInterface,
+        entityRows: entities,
+        project,
+        stageRects,
+        send,
+        onSelectPcPage: props.onSelectPcPage,
+        fallbackSelectEntity: true,
+      });
     },
     ...(mutate
       ? {

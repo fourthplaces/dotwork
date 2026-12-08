@@ -10,6 +10,7 @@ import {
   selectActiveVariantCombo,
   selectInspectorSections,
 } from '../src/app/selectors.ts';
+import { normalizePcRelPath, toVariantIdentifier } from '../src/app/componentWorkshop.ts';
 import { stageEngine } from '../src/domains/stage/engine.ts';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';
 import type { PcGraphInterface, PcLayerTree } from '../src/session/types.ts';
@@ -199,13 +200,12 @@ test('selectInspectorSections suppresses Book-level dials inside Component Works
         controls: [{ id: 'style.look', label: 'Look', kind: 'select', value: 'brushed', options: [] }],
       },
     ],
-    applyControl: () => null,
+    translateChange: () => null,
   });
 
   const m = createMachine({ initialState, reducer: rootReducer });
   m.dispatch({
     type: 'ui/appOpened',
-    at: 1,
     projectId: 'proj-1',
     projects: [
       {
@@ -381,4 +381,12 @@ test('ui/scopePushed snapshots callSiteArgs so mount override badges survive ent
   const top = m.getState().selection.scopeStack[0];
   assert.equal(m.getState().selection.entityId, null);
   assert.ok(top?.callSiteArgs && 'flow.lines' in top.callSiteArgs);
+});
+
+test('componentWorkshop helpers normalize paths and sanitize Paperclip variant identifiers', () => {
+  assert.equal(normalizePcRelPath('/pc/components/boat.pc'), 'components/boat.pc');
+  assert.equal(normalizePcRelPath('pc/card.pc'), 'card.pc');
+  assert.equal(toVariantIdentifier('Stormy Sea!'), 'stormySea');
+  assert.equal(toVariantIdentifier('180'), 'v180');
+  assert.equal(toVariantIdentifier('   ', 2), 'variant3');
 });

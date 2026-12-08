@@ -740,16 +740,18 @@ test('HtmlStageHost setHighlight (dim/isolate) and targetId-scoped setVariants i
   assert.equal(frame0.getAttribute('data-pc-workshop-target'), 'true');
   assert.equal(frame1.getAttribute('data-pc-workshop-target'), null);
 
-  // Target-scoped setVariants toggles classes ONLY on frame:0's root, never sibling frame:1
+  // Target-scoped setVariants toggles classes ONLY on frame:0's root, never sibling frame:1,
+  // and deduplicates variant classes already present in base className.
   host.send({
     kind: 'setVariants',
     targetId: 'frame:0',
     variants: { primary: true, hovered: true },
   });
-  const cls0 = (root0.getAttribute('class') ?? '').split(/\s+/);
-  const cls1 = (root1.getAttribute('class') ?? '').split(/\s+/);
+  const cls0 = (root0.getAttribute('class') ?? '').split(/\s+/).filter(Boolean);
+  const cls1 = (root1.getAttribute('class') ?? '').split(/\s+/).filter(Boolean);
   assert.equal(cls0.includes('v-primary'), true);
   assert.equal(cls0.includes('v-hovered'), true);
+  assert.equal(cls0.filter((c) => c === 'v-primary').length, 1);
   assert.equal(cls1.includes('v-primary'), false);
   assert.equal(cls1.includes('v-hovered'), false);
 

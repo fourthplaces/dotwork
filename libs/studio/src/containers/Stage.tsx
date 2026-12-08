@@ -16,6 +16,7 @@ import {
 import {
   BadgePill,
   CanvasBoardLayer,
+  ComponentWorkshopBar,
   LayersDrawer,
   MenuDivider,
   MenuRow,
@@ -42,7 +43,10 @@ import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/room
 import { filterDoodleStrokesForDoc, type PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend, useStageTelemetry } from '../app/hooks.ts';
 import {
-  buildComponentScopeFromParts,
+  enterComponentWorkshop,
+  toVariantIdentifier,
+} from '../app/componentWorkshop.ts';
+import {
   selectActiveBranch,
   selectActiveComponentScope,
   selectActiveProject,
@@ -188,8 +192,6 @@ export function Stage(props: {
   const designerTurn = useDotwork((s) => s.designer.turn);
 
   const transformStartBoxRef = useRef<Box | null>(null);
-  const [workshopAddingVariant, setWorkshopAddingVariant] = useState(false);
-  const [workshopVariantDraft, setWorkshopVariantDraft] = useState('');
   const [inlineTextEdit, setInlineTextEdit] = useState<{ id: string; text: string; box: Box } | null>(
     null,
   );
@@ -586,35 +588,21 @@ export function Stage(props: {
       componentFile?: string | null;
       returnEntityId?: string | null;
     },
-  ): boolean => {
-    if (!pcTree) return false;
-    const activePcEntry = (localActivePcPath ?? pcTree.entry ?? pcInterface?.entry ?? '')
-      .replace(/^\/+/, '')
-      .replace(/^pc\//, '');
-    const compIface = pcInterface?.components?.find((c) => c.name === compName) ?? null;
-    const rawFile = compIface?.file ?? options?.componentFile ?? '';
-    const targetFile = rawFile.replace(/^\/+/, '').replace(/^pc\//, '');
-    setWorkshopAddingVariant(false);
-    if (targetFile && activePcEntry && targetFile !== activePcEntry && props.onSelectPcPage) {
-      props.onSelectPcPage(rawFile, compName);
-      return true;
-    }
-    const built = buildComponentScopeFromParts(
-      { pcTree, pcInterface, entityRows, project },
-      compName,
-      {
-        componentSourceId: options?.componentSourceId ?? null,
-        returnEntityId: options?.returnEntityId ?? null,
-      },
-    );
-    if (!built) return false;
-    send({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
-    const compBox = built.scope.componentVirtId ? stageRects[built.scope.componentVirtId] : null;
-    if (compBox) {
-      send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
-    }
-    return true;
-  };
+  ): boolean =>
+    enterComponentWorkshop({
+      componentName: compName,
+      componentSourceId: options?.componentSourceId,
+      componentFile: options?.componentFile,
+      returnEntityId: options?.returnEntityId,
+      activePcPath: localActivePcPath,
+      pcTree,
+      pcInterface,
+      entityRows,
+      project,
+      stageRects,
+      send,
+      onSelectPcPage: props.onSelectPcPage,
+    });
 
   const enterComponentWorkshopForNode = (lookupId: string): boolean => {
     if (!pcTree) return false;
@@ -1418,458 +1406,52 @@ export function Stage(props: {
           />
         ) : (
         <>
-          {workshopComponent ? (() => {
-            const isIsolated = workshopComponent.viewMode === 'isolated';
-            const activeVars = workshopComponent.activeVariants;
-            const supportsViewToggle = Boolean(
-              activeCaps?.workshop?.dimInContext || activeCaps?.workshop?.isolate,
-            );
-            const rootLabel =
-              scopeStack.length > 1 ? scopeStack[0]?.label : null;
-
-            const commitWorkshopNewVariant = () => {
-              if (!props.onPcLayerMutate) return;
-              const cleaned = workshopVariantDraft
-                .trim()
-                .replace(/[^A-Za-z0-9_]+/g, ' ')
-                .trim();
-              if (!cleaned) {
-                setWorkshopAddingVariant(false);
-                setWorkshopVariantDraft('');
-                return;
+          {workshopComponent ? (
+            <ComponentWorkshopBar
+              rootLabel={(scopeStack.length > 1 ? scopeStack[0]?.label : null) ?? project?.title ?? 'Scene'}
+              componentName={workshopComponent.name}
+              usageCount={workshopComponent.usageCount}
+              readOnly={workshopComponent.readOnly}
+              exclusiveGroups={workshopComponent.exclusiveGroups}
+              flags={workshopComponent.flags}
+              activeVariants={workshopComponent.activeVariants}
+              viewMode={workshopComponent.viewMode}
+              supportsViewToggle={Boolean(
+                activeCaps?.workshop?.dimInContext || activeCaps?.workshop?.isolate,
+              )}
+              canAddVariant={Boolean(props.onPcLayerMutate)}
+              onBack={() => send({ type: 'ui/scopePopped' })}
+              onResetVariants={() => send({ type: 'ui/componentVariantsReset' })}
+              onToggleVariant={(name, options) =>
+                send({
+                  type: 'ui/componentVariantToggled',
+                  name,
+                  ...(options?.stack ? { stack: true } : {}),
+                  ...(options?.exclusiveGroupStates
+                    ? { exclusiveGroupStates: options.exclusiveGroupStates }
+                    : {}),
+                })
               }
-              const parts = cleaned.split(/\s+/);
-              const camel = parts
-                .map((w, i) =>
-                  i === 0 ? w[0]!.toLowerCase() + w.slice(1) : w[0]!.toUpperCase() + w.slice(1),
-                )
-                .join('');
-              const ident = /^[A-Za-z_]/.test(camel) ? camel : `v${camel}`;
-              props.onPcLayerMutate(
-                { op: 'addVariant', component: workshopComponent.name, name: ident },
-                `Add variant ${ident}`,
-              );
-              send({ type: 'ui/componentVariantToggled', name: ident });
-              setWorkshopAddingVariant(false);
-              setWorkshopVariantDraft('');
-            };
-
-            const exitWorkshop = () => {
-              setWorkshopAddingVariant(false);
-              setWorkshopVariantDraft('');
-              send({ type: 'ui/scopePopped' });
-            };
-
-            return (
-              <>
-                <div
-                  aria-hidden="true"
-                  data-testid="component-workshop-frame"
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    pointerEvents: 'none',
-                    boxShadow: 'inset 0 0 0 2px rgba(167, 139, 250, 0.34)',
-                    zIndex: 18,
-                  }}
-                />
-                <div
-                  data-testid="component-workshop-bar"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={(e) => e.stopPropagation()}
-                  style={{
-                    position: 'absolute',
-                    top: 64,
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    zIndex: 42,
-                    pointerEvents: 'auto',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '5px 8px',
-                    borderRadius: 12,
-                    background: 'rgba(19, 17, 29, 0.90)',
-                    backdropFilter: 'blur(14px)',
-                    WebkitBackdropFilter: 'blur(14px)',
-                    border: '1px solid rgba(167, 139, 250, 0.38)',
-                    boxShadow: '0 8px 28px rgba(0, 0, 0, 0.42)',
-                    color: '#f3f1ff',
-                    fontSize: 12,
-                    maxWidth: 'calc(100% - 24px)',
-                  }}
-                >
-                  <button
-                    type="button"
-                    data-testid="workshop-back-btn"
-                    title="Return to Scene (Esc)"
-                    onClick={exitWorkshop}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      padding: '4px 8px',
-                      borderRadius: 7,
-                      border: 'none',
-                      background: 'rgba(255, 255, 255, 0.06)',
-                      color: '#d4d0ea',
-                      fontSize: 11.5,
-                      fontWeight: 500,
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    <span>←</span>
-                    <span>{rootLabel ?? project?.title ?? 'Scene'}</span>
-                  </button>
-
-                  <span style={{ color: 'rgba(167, 139, 250, 0.6)', fontSize: 11 }}>›</span>
-
-                  <span
-                    data-testid="workshop-component-title"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      fontWeight: 600,
-                      color: '#ddd6fe',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    <span style={{ color: '#a78bfa' }}>❖</span>
-                    <span>{workshopComponent.name}</span>
-                    {workshopComponent.usageCount > 0 ? (
-                      <span
-                        style={{
-                          fontSize: 10.5,
-                          fontWeight: 500,
-                          color: '#a59ec9',
-                          padding: '1px 5px',
-                          borderRadius: 99,
-                          background: 'rgba(167, 139, 250, 0.14)',
-                        }}
-                      >
-                        {workshopComponent.usageCount}×
-                      </span>
-                    ) : null}
-                  </span>
-
-                  <div
-                    style={{
-                      width: 1,
-                      height: 16,
-                      background: 'rgba(255, 255, 255, 0.12)',
-                      flexShrink: 0,
-                    }}
-                  />
-
-                  <div
-                    role="tablist"
-                    aria-label={`${workshopComponent.name} variants`}
-                    data-testid="workshop-variant-strip"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 3,
-                    }}
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeVars.length === 0}
-                      data-testid="workshop-variant-base"
-                      onClick={() => send({ type: 'ui/componentVariantsReset' })}
-                      style={{
-                        padding: '4px 9px',
-                        borderRadius: 7,
-                        border: 'none',
-                        cursor: 'pointer',
-                        fontSize: 11.5,
-                        fontWeight: activeVars.length === 0 ? 600 : 500,
-                        background:
-                          activeVars.length === 0
-                            ? 'rgba(167, 139, 250, 0.28)'
-                            : 'transparent',
-                        color: activeVars.length === 0 ? '#ffffff' : '#b8b3d1',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      Base
-                    </button>
-
-                    {workshopComponent.exclusiveGroups.map((grp) => (
-                      <div
-                        key={grp.group}
-                        role="radiogroup"
-                        aria-label={`${grp.group} variants`}
-                        data-testid={`workshop-variant-group-${grp.group}`}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          padding: 2,
-                          borderRadius: 8,
-                          background: 'rgba(255, 255, 255, 0.05)',
-                          gap: 2,
-                        }}
-                      >
-                        {grp.states.map((st) => {
-                          const active = activeVars.includes(st);
-                          return (
-                            <button
-                              key={st}
-                              type="button"
-                              role="radio"
-                              aria-checked={active}
-                              data-testid={`workshop-variant-${st}`}
-                              disabled={Boolean(grp.derived)}
-                              title={
-                                grp.derived
-                                  ? `${st} (computed automatically from props)`
-                                  : `Switch ${grp.group} to ${st}`
-                              }
-                              onClick={() =>
-                                send({
-                                  type: 'ui/componentVariantToggled',
-                                  name: st,
-                                  exclusiveGroupStates: grp.states,
-                                })
-                              }
-                              style={{
-                                padding: '3px 8px',
-                                borderRadius: 6,
-                                border: 'none',
-                                cursor: grp.derived ? 'default' : 'pointer',
-                                fontSize: 11.5,
-                                fontWeight: active ? 600 : 500,
-                                opacity: grp.derived ? 0.55 : 1,
-                                background: active ? 'rgba(167, 139, 250, 0.28)' : 'transparent',
-                                color: active ? '#ffffff' : '#b8b3d1',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              {st}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ))}
-
-                    {workshopComponent.flags.map((v) => {
-                      const active = activeVars.includes(v.name);
-                      return (
-                        <button
-                          key={v.name}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          data-testid={`workshop-variant-${v.name}`}
-                          disabled={Boolean(v.derived)}
-                          title={
-                            v.derived
-                              ? `${v.name} (computed automatically from props)`
-                              : `Click to preview ${workshopComponent.name} · ${v.name} (⌘-click to combine)`
-                          }
-                          onClick={(e) =>
-                            send({
-                              type: 'ui/componentVariantToggled',
-                              name: v.name,
-                              stack: e.metaKey || e.ctrlKey || e.shiftKey,
-                            })
-                          }
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            padding: '4px 9px',
-                            borderRadius: 7,
-                            border: 'none',
-                            cursor: v.derived ? 'default' : 'pointer',
-                            fontSize: 11.5,
-                            fontWeight: active ? 600 : 500,
-                            opacity: v.derived ? 0.55 : 1,
-                            background: active ? 'rgba(167, 139, 250, 0.28)' : 'transparent',
-                            color: active ? '#ffffff' : '#b8b3d1',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          <span>{v.name}</span>
-                          {v.derived ? (
-                            <span
-                              style={{
-                                fontSize: 9.5,
-                                padding: '0px 4px',
-                                borderRadius: 4,
-                                background: 'rgba(255, 255, 255, 0.1)',
-                                color: '#b8b3d1',
-                              }}
-                            >
-                              auto
-                            </span>
-                          ) : null}
-                        </button>
+              onAddVariant={
+                props.onPcLayerMutate
+                  ? (rawLabel) => {
+                      const ident = toVariantIdentifier(
+                        rawLabel,
+                        workshopComponent.flags.length + workshopComponent.exclusiveGroups.length,
                       );
-                    })}
-
-                    {props.onPcLayerMutate && !workshopComponent.readOnly ? (
-                      workshopAddingVariant ? (
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            commitWorkshopNewVariant();
-                          }}
-                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                        >
-                          <input
-                            type="text"
-                            autoFocus
-                            placeholder="stormy…"
-                            value={workshopVariantDraft}
-                            data-testid="workshop-add-variant-input"
-                            onChange={(e) => setWorkshopVariantDraft(e.target.value)}
-                            onKeyDown={(e) => {
-                              e.stopPropagation();
-                              if (e.key === 'Escape') {
-                                setWorkshopAddingVariant(false);
-                                setWorkshopVariantDraft('');
-                              }
-                            }}
-                            style={{
-                              width: 88,
-                              padding: '3px 7px',
-                              borderRadius: 6,
-                              border: '1px solid rgba(167, 139, 250, 0.55)',
-                              background: 'rgba(11, 10, 18, 0.9)',
-                              color: '#ffffff',
-                              fontSize: 11.5,
-                              outline: 'none',
-                            }}
-                          />
-                          <button
-                            type="submit"
-                            data-testid="workshop-add-variant-confirm"
-                            style={{
-                              padding: '3px 7px',
-                              borderRadius: 6,
-                              border: 'none',
-                              background: '#8b5cf6',
-                              color: '#ffffff',
-                              fontSize: 11,
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            Add
-                          </button>
-                        </form>
-                      ) : (
-                        <button
-                          type="button"
-                          data-testid="workshop-add-variant-btn"
-                          title={`Add a new variant to ${workshopComponent.name}`}
-                          onClick={() => setWorkshopAddingVariant(true)}
-                          style={{
-                            padding: '4px 8px',
-                            borderRadius: 7,
-                            border: '1px dashed rgba(167, 139, 250, 0.45)',
-                            background: 'transparent',
-                            color: '#c4b5fd',
-                            fontSize: 11.5,
-                            fontWeight: 500,
-                            cursor: 'pointer',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          + Variant
-                        </button>
-                      )
-                    ) : null}
-                  </div>
-
-                  {supportsViewToggle ? (
-                    <>
-                      <div
-                        style={{
-                          width: 1,
-                          height: 16,
-                          background: 'rgba(255, 255, 255, 0.12)',
-                          flexShrink: 0,
-                        }}
-                      />
-                      <div
-                        role="radiogroup"
-                        aria-label="Workshop view mode"
-                        data-testid="workshop-mode-toggle"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          padding: 2,
-                          borderRadius: 8,
-                          background: 'rgba(255, 255, 255, 0.06)',
-                          gap: 2,
-                        }}
-                      >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={!isIsolated}
-                          data-testid="workshop-mode-context"
-                          onClick={() => {
-                            if (isIsolated) {
-                              send({
-                                type: 'ui/componentScopeViewModeChanged',
-                                viewMode: 'context',
-                              });
-                            }
-                          }}
-                          style={{
-                            padding: '3px 8px',
-                            borderRadius: 6,
-                            border: 'none',
-                            cursor: 'pointer',
-                            fontSize: 11,
-                            fontWeight: !isIsolated ? 600 : 500,
-                            background: !isIsolated ? 'rgba(255, 255, 255, 0.14)' : 'transparent',
-                            color: !isIsolated ? '#ffffff' : '#a8a3bf',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          In Context
-                        </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={isIsolated}
-                          data-testid="workshop-mode-isolate"
-                          onClick={() => {
-                            if (!isIsolated) {
-                              send({
-                                type: 'ui/componentScopeViewModeChanged',
-                                viewMode: 'isolated',
-                              });
-                            }
-                          }}
-                          style={{
-                            padding: '3px 8px',
-                            borderRadius: 6,
-                            border: 'none',
-                            cursor: 'pointer',
-                            fontSize: 11,
-                            fontWeight: isIsolated ? 600 : 500,
-                            background: isIsolated ? 'rgba(167, 139, 250, 0.32)' : 'transparent',
-                            color: isIsolated ? '#ffffff' : '#a8a3bf',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          Isolate
-                        </button>
-                      </div>
-                    </>
-                  ) : null}
-                </div>
-              </>
-            );
-          })() : null}
+                      props.onPcLayerMutate!(
+                        { op: 'addVariant', component: workshopComponent.name, name: ident },
+                        `Add variant ${ident}`,
+                      );
+                      send({ type: 'ui/componentVariantToggled', name: ident });
+                    }
+                  : undefined
+              }
+              onChangeViewMode={(viewMode) =>
+                send({ type: 'ui/componentScopeViewModeChanged', viewMode })
+              }
+            />
+          ) : null}
 
           {showPipelineStrip ? (
             <PipelineStrip

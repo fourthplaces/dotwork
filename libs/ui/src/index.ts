@@ -40,6 +40,12 @@ export {
   type StagePlaytestPill,
 } from './views/stage/StageChrome.tsx';
 export {
+  ComponentWorkshopBar,
+  type ComponentWorkshopBarProps,
+  type WorkshopExclusiveGroup,
+  type WorkshopFlagVariant,
+} from './views/stage/ComponentWorkshopBar.tsx';
+export {
   PreviewHud,
   type PreviewHudProps,
   type PreviewCanvasOption,
