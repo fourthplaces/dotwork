@@ -20,7 +20,9 @@ use std::sync::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::observe::{ActivityStatus, ParticipantActivity};
+use crate::observe::{
+    ActivityStatus, ParticipantActivity, ParticipantKind, ParticipantPresence, StudioFocus,
+};
 
 pub const CHANNEL_PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_SUSPEND_GRACE_MS: u64 = 15_000;
@@ -1217,6 +1219,56 @@ impl SessionRoster {
             label: act.label.clone(),
             target_scope,
         }
+    }
+
+    /// Project all connected `ParticipantSession`s into the unified `ParticipantPresence`
+    /// plane so `observe`, `session_brief`, Follow Mode, and canvas cursors share one truth.
+    pub fn to_participant_presences(&self) -> Vec<ParticipantPresence> {
+        let mut out = Vec::new();
+        for entry in self.sessions.values() {
+            if entry.session.state != SessionLifecycleState::Connected {
+                continue;
+            }
+            let kind = match entry.session.principal.badge {
+                PrincipalBadge::Disk => ParticipantKind::Tool,
+                PrincipalBadge::Delegated => ParticipantKind::Agent,
+                PrincipalBadge::Local | PrincipalBadge::Guest => ParticipantKind::Human,
+            };
+            let (focus, activity, updated_at_ms) = if let Some(ref pres) = entry.session.presence {
+                let focus = StudioFocus {
+                    active_pc_path: pres.active_document.clone(),
+                    selected_entity_id: pres.selection.first().cloned(),
+                    cursor: pres
+                        .cursor
+                        .as_ref()
+                        .filter(|c| c.visible)
+                        .map(|c| [c.x, c.y]),
+                    viewport: pres
+                        .viewport
+                        .as_ref()
+                        .and_then(|vp| serde_json::to_value(vp).ok()),
+                    ..StudioFocus::default()
+                };
+                (
+                    Some(focus),
+                    Some(Self::to_legacy_activity(&pres.activity)),
+                    pres.updated_at_ms.max(entry.session.last_seen_ms),
+                )
+            } else {
+                (None, None, entry.session.last_seen_ms)
+            };
+            out.push(ParticipantPresence {
+                id: entry.session.session_id.clone(),
+                connection_id: entry.session.channel_id.clone(),
+                kind,
+                name: entry.session.name.clone(),
+                focus,
+                activity,
+                updated_at_ms,
+                ttl_ms: None,
+            });
+        }
+        out
     }
 }
 

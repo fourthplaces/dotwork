@@ -24,7 +24,11 @@ import {
   ShortcutsModal,
 } from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
-import { WorkspaceChannelClient } from './session/channelClient.ts';
+import {
+  applyVolatileFrameToPresence,
+  projectChannelSessionToPresence,
+  WorkspaceChannelClient,
+} from './session/channelClient.ts';
 import {
   createLiveCssOverlayController,
   type LiveCssOverlayController,
@@ -1231,11 +1235,38 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       const workspaceId = sessionClient.workspaceId();
       let channel: WorkspaceChannelClient | null = null;
       if (channelUrl && workspaceId) {
+        const channelPeerMap = new Map<string, import('./session/types.ts').ParticipantPresence>();
+        const syncChannelPeersIntoMachine = () => {
+          const selfId = channel?.currentSessionId;
+          const existing = machine
+            .getState()
+            .session.collaborators.filter((c) => !c.id.startsWith('sess-'));
+          const channelPeers = Array.from(channelPeerMap.values()).filter(
+            (p) => p.id !== selfId && !existing.some((e) => e.id === p.id),
+          );
+          const merged = [...existing, ...channelPeers];
+          machine.dispatch({ type: 'session/collaboratorsUpdated', collaborators: merged });
+          onPresenceChangeRef.current?.(merged);
+        };
+        const replaceChannelRoster = (roster: Array<Record<string, unknown>>) => {
+          channelPeerMap.clear();
+          for (const entry of roster) {
+            const projected = projectChannelSessionToPresence(entry);
+            if (projected) channelPeerMap.set(projected.id, projected);
+          }
+          syncChannelPeersIntoMachine();
+        };
+
         channel = new WorkspaceChannelClient({
           url: channelUrl,
           workspaceId,
           name: 'Designer',
           topics: ['docs', 'threads', 'presence'],
+          onWelcome: (welcome) => {
+            if (Array.isArray(welcome.roster)) {
+              replaceChannelRoster(welcome.roster);
+            }
+          },
           onResyncRequired: () => {
             void sessionClient
               .getSnapshot()
@@ -1243,12 +1274,36 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               .catch(() => {});
           },
           onDurableEvent: (ev) => {
+            if (
+              ev.eventType === 'participant_joined' ||
+              ev.eventType === 'participant_resumed' ||
+              ev.eventType === 'participant_suspended' ||
+              ev.eventType === 'participant_left'
+            ) {
+              if (Array.isArray(ev.payload.roster)) {
+                replaceChannelRoster(ev.payload.roster as Array<Record<string, unknown>>);
+              }
+              return;
+            }
             if (ev.eventType === 'reconcile_committed' || ev.eventType === 'undo' || ev.eventType === 'redo') {
               void sessionClient
                 .getSnapshot()
                 .then((snap) => syncSnapshotIntoMachine(snap))
                 .catch(() => {});
             }
+          },
+          onVolatileEvent: (ev) => {
+            if (ev.eventType !== 'presence_volatile') return;
+            const frame =
+              ev.payload.frame && typeof ev.payload.frame === 'object'
+                ? (ev.payload.frame as Record<string, unknown>)
+                : null;
+            const sid = typeof frame?.sessionId === 'string' ? frame.sessionId : '';
+            if (!frame || !sid || sid === channel?.currentSessionId) return;
+            const prev = channelPeerMap.get(sid);
+            if (!prev) return;
+            channelPeerMap.set(sid, applyVolatileFrameToPresence(prev, frame));
+            syncChannelPeersIntoMachine();
           },
         });
         channelClientRef.current = channel;

@@ -899,7 +899,7 @@ impl SessionStore {
                 "Drop media onto the canvas or attach a source file first so I can synthesize or re-render from it."
                     .to_string()
             })?;
-            let awareness = s.awareness.active_list(now);
+            let awareness = s.unified_presence_list(now);
             DesignerTurnInput {
                 prompt: prompt.clone(),
                 frames_base64,

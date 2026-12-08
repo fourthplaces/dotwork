@@ -766,7 +766,7 @@ impl SessionStore {
                         }
                     }
                     s.awareness.upsert(presence, now);
-                    let list = s.awareness.active_list(now);
+                    let list = s.unified_presence_list(now);
                     let rev = s.rev;
                     let snap = s.snapshot_json();
                     drop(guard);

@@ -197,6 +197,22 @@ pub struct Session {
     last_style_id: Option<String>,
 }
 
+impl Session {
+    /// Unified live collaborator list combining legacy `AwarenessState` entries and
+    /// active `WorkspaceChannel` `SessionRoster` participants with zero duplicates.
+    pub fn unified_presence_list(&self, now_ms: u64) -> Vec<ParticipantPresence> {
+        let mut out = self.awareness.active_list(now_ms);
+        let mut seen: std::collections::HashSet<String> =
+            out.iter().map(|p| p.id.clone()).collect();
+        for p in self.roster.to_participant_presences() {
+            if seen.insert(p.id.clone()) {
+                out.push(p);
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummaryInfo {

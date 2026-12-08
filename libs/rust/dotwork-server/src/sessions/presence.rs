@@ -15,7 +15,7 @@ impl SessionStore {
         Ok(SessionObservation {
             snapshot: s.snapshot_json(),
             focus: s.focus.clone(),
-            awareness: s.awareness.active_list(now),
+            awareness: s.unified_presence_list(now),
             staging: s.staging.clone(),
             preview_png: s.preview_png(),
             live_studio_attached: self.live_bridge.has_live_client(session_id),
@@ -46,7 +46,7 @@ impl SessionStore {
                 s.set_preview_png_silent(&png);
             }
             s.awareness.upsert(presence, now);
-            (s.rev, s.awareness.active_list(now))
+            (s.rev, s.unified_presence_list(now))
         };
         self.emit(
             session_id,
@@ -69,7 +69,7 @@ impl SessionStore {
                     if let Some(human_focus) = s.awareness.primary_human_focus(now).cloned() {
                         s.focus = human_focus;
                     }
-                    Some((s.rev, s.awareness.active_list(now)))
+                    Some((s.rev, s.unified_presence_list(now)))
                 } else {
                     None
                 }
@@ -104,7 +104,7 @@ impl SessionStore {
                     if let Some(human_focus) = s.awareness.primary_human_focus(now).cloned() {
                         s.focus = human_focus;
                     }
-                    Some((s.rev, s.awareness.active_list(now)))
+                    Some((s.rev, s.unified_presence_list(now)))
                 } else {
                     None
                 }
@@ -158,7 +158,7 @@ impl SessionStore {
                     ttl_ms,
                     now,
                 );
-                (s.rev, s.awareness.active_list(now))
+                (s.rev, s.unified_presence_list(now))
             })
         };
         if let Some((rev, list)) = emitted {
@@ -380,7 +380,7 @@ impl SessionStore {
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
-        Ok(s.awareness.active_list(now))
+        Ok(s.unified_presence_list(now))
     }
 
     /// Capture live single frame, animation filmstrip, or driver sweep via attached Studio (with

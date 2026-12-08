@@ -3,6 +3,8 @@
 // replays `missedEvents` on reconnect, triggers full snapshot resync on `resync_required` or
 // epoch mismatch, and isolates Volatile presence frames from Durable document/thread events.
 
+import type { ParticipantPresence } from './types.ts';
+
 export type ChannelFeedTopic = 'docs' | 'threads' | 'presence' | 'staging';
 
 export type ChannelDurableEvent = {
@@ -317,4 +319,124 @@ export class WorkspaceChannelClient {
       this.connect();
     }, delayMs);
   }
+}
+
+/**
+ * Project a raw `WorkspaceChannel` `ParticipantSession` roster entry into Studio's canonical
+ * `ParticipantPresence` shape so `/channel` peers share the exact same canvas cursors,
+ * peer selection boxes, activity badges, and Follow Mode as legacy `/ws` participants.
+ */
+export function projectChannelSessionToPresence(
+  raw: Record<string, unknown>,
+): ParticipantPresence | null {
+  const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : '';
+  if (!sessionId) return null;
+  if (raw.state === 'suspended') return null;
+  const principal =
+    raw.principal && typeof raw.principal === 'object'
+      ? (raw.principal as Record<string, unknown>)
+      : {};
+  const badge = String(principal.badge ?? 'local');
+  const kind: ParticipantPresence['kind'] =
+    badge === 'delegated' ? 'agent' : badge === 'disk' ? 'tool' : 'human';
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name : 'Participant';
+  const pres =
+    raw.presence && typeof raw.presence === 'object'
+      ? (raw.presence as Record<string, unknown>)
+      : null;
+  return {
+    id: sessionId,
+    kind,
+    name,
+    focus: pres ? projectVolatileFrameToFocus(pres) : null,
+    activity: pres ? projectVolatileFrameToActivity(pres) : null,
+    updatedAtMs:
+      typeof pres?.updatedAtMs === 'number'
+        ? pres.updatedAtMs
+        : typeof raw.lastSeenMs === 'number'
+          ? raw.lastSeenMs
+          : 0,
+  };
+}
+
+export function applyVolatileFrameToPresence(
+  prev: ParticipantPresence,
+  frame: Record<string, unknown>,
+): ParticipantPresence {
+  return {
+    ...prev,
+    focus: projectVolatileFrameToFocus(frame),
+    activity: projectVolatileFrameToActivity(frame),
+    updatedAtMs: typeof frame.updatedAtMs === 'number' ? frame.updatedAtMs : prev.updatedAtMs,
+  };
+}
+
+function projectVolatileFrameToFocus(
+  frame: Record<string, unknown>,
+): ParticipantPresence['focus'] {
+  const activePcPath =
+    typeof frame.activeDocument === 'string' ? frame.activeDocument : null;
+  const sel = Array.isArray(frame.selection) ? frame.selection : [];
+  const selectedEntityId = typeof sel[0] === 'string' ? sel[0] : null;
+  const cur =
+    frame.cursor && typeof frame.cursor === 'object'
+      ? (frame.cursor as Record<string, unknown>)
+      : null;
+  const cursor: [number, number] | null =
+    cur &&
+    cur.visible !== false &&
+    typeof cur.x === 'number' &&
+    typeof cur.y === 'number'
+      ? [cur.x, cur.y]
+      : null;
+  const viewport =
+    frame.viewport && typeof frame.viewport === 'object'
+      ? (frame.viewport as { width: number; height: number; zoom: number })
+      : null;
+  return {
+    activePcPath,
+    selectedEntityId,
+    cursor,
+    viewport,
+    lockedParams: [],
+    layers: [],
+    controls: [],
+  };
+}
+
+function projectVolatileFrameToActivity(
+  frame: Record<string, unknown>,
+): ParticipantPresence['activity'] {
+  const act =
+    frame.activity && typeof frame.activity === 'object'
+      ? (frame.activity as Record<string, unknown>)
+      : null;
+  if (!act) return null;
+  const scope =
+    act.scope && typeof act.scope === 'object'
+      ? (act.scope as Record<string, unknown>)
+      : null;
+  const targetScope =
+    typeof scope?.threadId === 'string'
+      ? scope.threadId
+      : typeof scope?.sourceId === 'string'
+        ? scope.sourceId
+        : typeof scope?.document === 'string'
+          ? scope.document
+          : null;
+  const rawStatus = String(act.status ?? 'idle');
+  const status = (
+    rawStatus === 'working' || rawStatus === 'editing' || rawStatus === 'running'
+      ? 'proposing'
+      : rawStatus === 'viewing' || rawStatus === 'inspecting' || rawStatus === 'selecting'
+        ? 'observing'
+        : rawStatus === 'typing'
+          ? 'thinking'
+          : rawStatus
+  ) as NonNullable<ParticipantPresence['activity']>['status'];
+  return {
+    status,
+    label: typeof act.label === 'string' ? act.label : null,
+    targetScope,
+  };
 }

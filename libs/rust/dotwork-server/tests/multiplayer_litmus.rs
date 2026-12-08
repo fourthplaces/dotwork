@@ -1695,4 +1695,47 @@ async fn l13_live_disk_watcher_p_filesystem_self_echo_hmr_and_room_wait_cancel()
         .unwrap();
     assert_eq!(wake["cancelled"], true);
     assert_eq!(wake["cancelledThreadId"], "main");
+
+    // 5. Unified Presence Plane: `/channel`-only participant publishing a Volatile cursor/selection
+    //    immediately appears in `store.observe(&ws_id).awareness` and `store.list_awareness(&ws_id)`!
+    store
+        .publish_volatile_presence(
+            &ws_id,
+            &w_ed.session_id,
+            VolatilePresenceFrame {
+                epoch: epoch_after,
+                base_rev: 1,
+                active_document: Some("header.pc".into()),
+                selection: vec!["root".into()],
+                cursor: Some(CursorState {
+                    x: 420.0,
+                    y: 180.0,
+                    visible: true,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let obs = store.observe(&ws_id).unwrap();
+    let ed_pres = obs
+        .awareness
+        .iter()
+        .find(|p| p.id == w_ed.session_id)
+        .expect("channel participant must project into unified observe.awareness");
+    assert_eq!(
+        ed_pres.focus.as_ref().and_then(|f| f.active_pc_path.as_deref()),
+        Some("header.pc")
+    );
+    assert_eq!(
+        ed_pres.focus.as_ref().and_then(|f| f.cursor),
+        Some([420.0, 180.0])
+    );
+    assert!(
+        store
+            .awareness(&ws_id)
+            .unwrap()
+            .iter()
+            .any(|p| p.id == w_ed.session_id),
+        "channel participant must project into unified awareness"
+    );
 }
