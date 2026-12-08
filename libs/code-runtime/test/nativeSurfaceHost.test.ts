@@ -4,6 +4,7 @@ import test from 'node:test';
 import { RenderEngineRegistry, type Box } from '@dotwork/stage-protocol';
 import {
   defineNativeSurfacePlugin,
+  defineStreamSurfacePlugin,
   projectNativeRectsToContainer,
 } from '../src/nativeSurfaceHost.ts';
 
@@ -219,4 +220,168 @@ test('defineNativeSurfacePlugin registers into RenderEngineRegistry, renders PNG
   assert.equal(errBox.style.display, 'none');
 
   host.dispose();
+});
+
+test('defineStreamSurfacePlugin supports custom target presets, binary WS stream, live rects, and bidirectional input', async () => {
+  const sentMessages: Array<Record<string, unknown>> = [];
+  let wsInstance: {
+    url: string;
+    readyState: number;
+    binaryType: string;
+    onopen: (() => void) | null;
+    onmessage: ((ev: { data: unknown }) => void) | null;
+    onerror: (() => void) | null;
+    onclose: (() => void) | null;
+    send: (data: string) => void;
+    close: () => void;
+  } | null = null;
+
+  const prevWs = (globalThis as Record<string, unknown>).WebSocket;
+  const prevCreateBmp = (globalThis as Record<string, unknown>).createImageBitmap;
+  const drawnFrames: Array<{ w: number; h: number }> = [];
+
+  class FakeWebSocket {
+    static OPEN = 1;
+    url: string;
+    readyState = 1;
+    binaryType = 'arraybuffer';
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    constructor(url: string) {
+      this.url = url;
+      wsInstance = this;
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(data: string) {
+      sentMessages.push(JSON.parse(data) as Record<string, unknown>);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  (globalThis as Record<string, unknown>).WebSocket = FakeWebSocket;
+  (globalThis as Record<string, unknown>).createImageBitmap = async () => ({
+    close() {},
+  });
+
+  try {
+    const androidPresets = [
+      { id: 'pixel', label: 'Pixel 9 Pro', width: 412, height: 915, scale: 2, cornerRadius: 36 },
+      { id: 'tablet', label: 'Galaxy Tab', width: 800, height: 1280, scale: 2, cornerRadius: 20 },
+    ] as const;
+
+    const plugin = defineStreamSurfacePlugin({
+      targetId: 'compose',
+      label: 'Jetpack Compose',
+      categoryLabel: 'Android',
+      presets: androidPresets,
+      resolvePreview: () => ({
+        buildPreviewUrl: () => '/api/dotwork/sessions/s1/native-preview/app.pc',
+        buildStreamUrl: ({ width, height }) =>
+          `ws://127.0.0.1:8659/api/dotwork/sessions/s1/surface-stream/app.pc?width=${width}&height=${height}`,
+      }),
+    });
+
+    assert.equal(plugin.capabilities.label, 'Jetpack Compose');
+    assert.equal(plugin.capabilities.categoryLabel, 'Android');
+
+    const host = plugin.createHost({ targetId: 'compose' });
+    const container = new MockEl('div');
+    container.rect = { left: 0, top: 0, width: 900, height: 1000 };
+    // Patch createElement so canvas supports getContext('2d'), focus(), and event payloads
+    const origCreate = container.ownerDocument.createElement;
+    container.ownerDocument.createElement = (tag: string) => {
+      const el = origCreate(tag) as MockEl & {
+        width?: number;
+        height?: number;
+        getContext?: () => { drawImage: (_bmp: unknown, _x: number, _y: number, w: number, h: number) => void };
+        focus?: () => void;
+        toDataURL?: () => string;
+      };
+      if (tag.toLowerCase() === 'canvas') {
+        el.rect = { left: 50, top: 20, width: 412, height: 915 };
+        el.getContext = () => ({
+          drawImage: (_bmp: unknown, _x: number, _y: number, w: number, h: number) => {
+            drawnFrames.push({ w, h });
+          },
+        });
+        el.focus = () => {};
+        el.toDataURL = () => 'data:image/png;base64,FAKE_CANVAS_PNG';
+      }
+      return el;
+    };
+
+    host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.ok(wsInstance, 'WebSocket stream should connect');
+    assert.match(wsInstance.url, /width=412&height=915/);
+    assert.ok(container.findByAttr('data-device-id', 'pixel'), 'custom Android preset rendered');
+    assert.ok(container.findByAttr('data-device-id', 'tablet'), 'custom Tablet preset rendered');
+
+    // Simulate hello + live rects + lossless 0x02 PNG frame from runner
+    wsInstance.onmessage?.({
+      data: JSON.stringify({
+        type: 'hello',
+        target: 'compose',
+        components: ['PulseComposeApp', 'WorkoutCard'],
+        component: 'PulseComposeApp',
+        width: 412,
+        height: 915,
+      }),
+    });
+    wsInstance.onmessage?.({
+      data: JSON.stringify({
+        type: 'rects',
+        width: 412,
+        height: 915,
+        rects: { 'compose-cta': { x: 20, y: 100, width: 200, height: 50 } },
+      }),
+    });
+    const pngPacket = new ArrayBuffer(16);
+    const dv = new DataView(pngPacket);
+    dv.setUint8(0, 0x02);
+    dv.setUint16(4, 824, true);
+    dv.setUint16(6, 1830, true);
+    wsInstance.onmessage?.({ data: pngPacket });
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(drawnFrames.length, 1);
+    assert.deepEqual(drawnFrames[0], { w: 824, h: 1830 });
+
+    // Live hitTest maps through projected rects
+    const hit = await host.interaction!.hitTest({
+      requestId: 1,
+      surfaceId: 'main',
+      point: { x: 80, y: 130 },
+      intent: 'select',
+    });
+    assert.equal(hit.target?.ref.sourceId, 'compose-cta');
+
+    // Toolbar preset switch sends WS resize (zero reconnect!)
+    container.findByAttr('data-device-id', 'tablet')!.dispatch('click');
+    assert.ok(
+      sentMessages.some((m) => m.type === 'resize' && m.width === 800 && m.height === 1280),
+      'preset switch forwards WS resize',
+    );
+
+    // Toolbar theme toggle sends WS colorScheme
+    container.findByAttr('data-native-scheme-toggle', 'true')!.dispatch('click');
+    assert.ok(
+      sentMessages.some((m) => m.type === 'colorScheme' && m.value === 'light'),
+      'theme toggle forwards WS colorScheme',
+    );
+
+    // Canvas captureFrame returns live canvas PNG
+    const snap = await host.captureFrame?.();
+    assert.equal(snap?.dataUrl, 'data:image/png;base64,FAKE_CANVAS_PNG');
+
+    host.dispose();
+  } finally {
+    (globalThis as Record<string, unknown>).WebSocket = prevWs;
+    (globalThis as Record<string, unknown>).createImageBitmap = prevCreateBmp;
+  }
 });

@@ -1,0 +1,131 @@
+target compose
+
+public token bgCanvas = #0d1117
+public token bgSurface = #161b26
+public token bgSurfaceAlt = #1f2738
+public token accentTeal = #4fd1c5
+public token accentIndigo = #818cf8
+public token accentAmber = #fbbf24
+public token textPrimary = #f8fafc
+public token textMuted = #94a3b8
+
+public component ComposeMetricTile {
+  prop label = "Steps Today"
+  prop value = "8,420"
+  prop accent: color = #4fd1c5
+
+  render Column {
+    style {
+      padding: 16px
+      gap: 6px
+      background: bgSurface
+      borderRadius: 20px
+    }
+    Text {
+      style {
+        color: accent
+        fontSize: 12px
+        fontWeight: 700
+      }
+      text label
+    }
+    Text {
+      style {
+        color: textPrimary
+        fontSize: 24px
+        fontWeight: 700
+      }
+      text value
+    }
+  }
+}
+
+public component ComposeActivityRow {
+  prop title = "Morning Trail Run · 5.4 km"
+  prop meta = "Today · 28 min · Zone 3"
+  prop kcal = "364 kcal"
+
+  render Row {
+    style {
+      padding: 14px
+      gap: 12px
+      background: bgSurface
+      borderRadius: 16px
+    }
+    Column {
+      style {
+        gap: 4px
+      }
+      Text {
+        style {
+          color: textPrimary
+          fontSize: 15px
+          fontWeight: 600
+        }
+        text title
+      }
+      Text {
+        style {
+          color: textMuted
+          fontSize: 12px
+        }
+        text meta
+      }
+    }
+    Text {
+      style {
+        color: accentTeal
+        fontSize: 13px
+        fontWeight: 700
+      }
+      text kcal
+    }
+  }
+}
+
+public component PulseComposeScreen {
+  prop heading = "Pulse Android"
+  prop readiness = "92% Material Readiness"
+
+  render Column {
+    style {
+      padding: 20px
+      gap: 14px
+      background: bgCanvas
+    }
+    Text {
+      style {
+        color: accentTeal
+        fontSize: 11px
+        fontWeight: 700
+      }
+      text "JETPACK COMPOSE · MATERIAL 3"
+    }
+    Text {
+      style {
+        color: textPrimary
+        fontSize: 26px
+        fontWeight: 700
+      }
+      text heading
+    }
+    Box {
+      style {
+        padding: 16px
+        background: bgSurfaceAlt
+        borderRadius: 22px
+      }
+      Text {
+        style {
+          color: accentIndigo
+          fontSize: 14px
+          fontWeight: 600
+        }
+        text readiness
+      }
+    }
+    ComposeMetricTile(label: "Steps Today", value: "8,420", accent: #4fd1c5)
+    ComposeActivityRow(title: "Morning Trail Run · 5.4 km", meta: "Today · 28 min · Zone 3", kcal: "364 kcal")
+    ComposeActivityRow(title: "Evening Commute Ride · 11.2 km", meta: "Yesterday · 32 min · Zone 2", kcal: "290 kcal")
+  }
+}

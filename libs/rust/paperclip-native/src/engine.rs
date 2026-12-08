@@ -14,7 +14,8 @@ use paperclip::engine::{
 use paperclip::{PcGraph, TargetSchema};
 use serde_json::json;
 
-use crate::schema::swiftui_schema;
+use crate::compose::compile_compose;
+use crate::schema::{compose_schema, swiftui_schema};
 use crate::swift::{compile_swiftui, compile_swiftui_with_options, SwiftUiOptions};
 
 pub fn swiftui_capabilities() -> EngineCapabilities {
@@ -158,10 +159,126 @@ impl PaperclipTargetEngine for SwiftUiTargetEngine {
     }
 }
 
+pub fn compose_capabilities() -> EngineCapabilities {
+    EngineCapabilities {
+        target_id: "compose".to_string(),
+        label: "Jetpack Compose".to_string(),
+        category_label: Some("Android / Kotlin".to_string()),
+        plural_label: Some("Compose Screens".to_string()),
+        surface_kind: EngineSurfaceKind::Dom,
+        default_entry_file: Some("app.pc".to_string()),
+        default_element_tag: Some("Column".to_string()),
+        clock_model: ClockModel::Static,
+        modes: vec![
+            EngineModeSpec {
+                id: "design".to_string(),
+                label: "Design".to_string(),
+                pointer: "studio".to_string(),
+                clock: "paused".to_string(),
+            },
+            EngineModeSpec {
+                id: "preview".to_string(),
+                label: "Preview".to_string(),
+                pointer: "content".to_string(),
+                clock: "running".to_string(),
+            },
+        ],
+        interaction: Some(EngineInteractionCapabilities {
+            hit_test: true,
+            drill_in: false,
+            geometry_cadence: "on-layout".to_string(),
+            measurements: vec![],
+            drop_placements: vec![],
+        }),
+        composition: None,
+        preview_policy: None,
+        supports_node_rects: true,
+        supports_computed_props: false,
+        supports_variants: true,
+        supports_timeline: false,
+        supports_scenes: false,
+        supports_drivers: false,
+        supports_cues: false,
+        supports_roll_sweep: false,
+        supports_cutout: false,
+        supports_multi_surface: false,
+        supports_child_mounts: false,
+        supports_bundle_export: false,
+    }
+}
+
+/// First-party [`PaperclipTargetEngine`] for `target compose` (Android / Kotlin Jetpack Compose).
+pub struct ComposeTargetEngine;
+
+impl PaperclipTargetEngine for ComposeTargetEngine {
+    fn target_id(&self) -> &str {
+        "compose"
+    }
+
+    fn schema(&self) -> TargetSchema {
+        compose_schema()
+    }
+
+    fn capabilities(&self) -> EngineCapabilities {
+        compose_capabilities()
+    }
+
+    fn compile(&self, graph: &PcGraph) -> Result<EngineCompileOutput, String> {
+        let compiled = compile_compose(graph)?;
+        let mut nodes = Vec::new();
+        if let Ok(entry_doc) = graph.entry_doc() {
+            for comp in &entry_doc.components {
+                if let Some(ref render) = comp.render {
+                    nodes.push(element_to_rendered_node(render));
+                }
+            }
+        }
+        let default_component = compiled.emitted_components.last().cloned();
+        Ok(EngineCompileOutput {
+            target_id: "compose".to_string(),
+            capabilities: compose_capabilities(),
+            nodes,
+            payload: json!({
+                "kotlin": compiled.kotlin,
+                "emittedComponents": compiled.emitted_components,
+                "previewableComponents": compiled.emitted_components,
+                "emittedTypes": compiled.emitted_types,
+                "defaultComponent": default_component,
+            }),
+            mounted_artifacts: BTreeMap::new(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use paperclip::MemoryFileLoader;
+
+    #[test]
+    fn compose_target_engine_compiles_kotlin_and_outline_nodes() {
+        let src = r#"
+target compose
+
+public component AndroidPulseCard {
+  prop title = "Daily Steps"
+  render Column {
+    style { padding: 16px; gap: 8px; background: #111827; borderRadius: 16px }
+    Text { style { fontSize: 18px; fontWeight: 700; color: #f8fafc } text title }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("app.pc", src);
+        let graph = PcGraph::load("app.pc", &loader).expect("parse compose pc");
+        let engine = ComposeTargetEngine;
+        let out = engine.compile(&graph).expect("compile compose target");
+        assert_eq!(out.target_id, "compose");
+        assert!(!out.nodes.is_empty());
+        let kotlin = out.payload["kotlin"].as_str().unwrap_or("");
+        assert!(kotlin.contains("@Composable"));
+        assert!(kotlin.contains("fun AndroidPulseCard"));
+        assert_eq!(out.payload["defaultComponent"].as_str(), Some("AndroidPulseCard"));
+    }
 
     #[test]
     fn swiftui_target_engine_compiles_and_instruments_bounds() {

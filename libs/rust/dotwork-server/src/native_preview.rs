@@ -125,6 +125,16 @@ pub fn clamp_dimensions(width: Option<u32>, height: Option<u32>, scale: Option<f
 }
 
 /// Parse `swiftc` stderr lines (`<path>:<line>:<col>: error|warning: <message>`) into structured diagnostics.
+pub(crate) fn strip_swift_imports(src: &str) -> String {
+    src.lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with("import ") && !trimmed.starts_with("@_exported import ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn parse_swiftc_diagnostics(stderr: &str) -> Vec<NativePreviewDiagnostic> {
     let mut out = Vec::new();
     for line in stderr.lines() {

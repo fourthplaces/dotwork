@@ -1167,6 +1167,64 @@ public component {comp_name} {{\n\
 
     /// Compile any `.pc` file in the session through [`dotwork_paperclip::dotwork_engine_registry`]
     /// (returning `targetId`, `capabilities`, `nodes`, `payload`, and `diagnostics`).
+    /// Notify Studio that a sibling native companion controller (e.g. `PulseController.swift`
+    /// or `AppController.kt`) changed on disk so active live surface runners hot-reload cleanly.
+    pub fn notify_companion_source_changed(&self, session_id: &str, rel_path: &str) -> bool {
+        let info = {
+            let mut guard = self.sessions.write();
+            let Some(s) = guard.get_mut(session_id) else {
+                return false;
+            };
+            let active_pc = s
+                .focus
+                .active_pc_path
+                .clone()
+                .or_else(|| s.effective_pc_files().keys().next().cloned());
+            let Some(path) = active_pc else {
+                return false;
+            };
+            s.rev += 1;
+            Some((s.rev, path))
+        };
+        if let Some((rev, path)) = info {
+            self.emit(
+                session_id,
+                "pc_updated",
+                rev,
+                json!({
+                    "path": path,
+                    "companionChanged": rel_path,
+                }),
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resolve a session-relative `.pc` path to its real disk location (if backed by disk).
+    pub fn resolve_pc_disk_path(&self, session_id: &str, pc_path: &str) -> Option<PathBuf> {
+        let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");
+        let sessions = self.sessions.read();
+        let s = sessions.get(session_id)?;
+        if let Some(ref root) = s.project_root {
+            let candidate = root.join(clean);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        if let Some(ref src) = s.source_path {
+            if src.is_file() {
+                return Some(src.clone());
+            }
+            let candidate = src.join(clean);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
     /// For `target html`, also seeds `html_cache` so subsequent edits stream minimal [`HtmlPatch`]es!
     pub fn compile_pc_engine(&self, session_id: &str, pc_path: &str) -> Result<Value, String> {
         let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");

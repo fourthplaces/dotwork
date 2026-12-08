@@ -1,6 +1,13 @@
-// Decoupled `Surface::Native` StageHost rendering real native SwiftUI / iOS frames +
-// pixel-accurate `PreferenceKey` node bounds through the universal `RenderEnginePlugin` /
-// `StageHost` contract. Zero React, zero Studio imports, zero hardcoded API paths.
+// Decoupled, target-agnostic streaming & snapshot `StageHost` (`Surface::Native` / `Surface::Stream`).
+//
+// Implements Dotwork's universal `RenderEnginePlugin` / `StageHost` contract with ZERO React,
+// ZERO Studio imports, and ZERO platform/toolchain assumptions:
+//  - Universal 12-byte binary WebSocket wire protocol:
+//      0x01 VideoConfig (`avcC` box -> synchronous WebCodecs `VideoDecoder.configure`)
+//      0x02 LosslessPng (instant first-paint, idle-settle sharpness, & PNG-only runners)
+//      0x03 H264Chunk   (AVCC length-prefixed NALUs -> 60 fps HW `VideoDecoder.decode`)
+//      JSON `hello` / `rects` / `stats` <-> `pointer` / `wheel` / `key` / `resize` / `colorScheme` / `component`
+//  - Graceful fallback to HTTP PNG + `rects` snapshots when `buildStreamUrl` is omitted or offline.
 
 import type {
   AuthoringHost,
@@ -19,7 +26,7 @@ import type {
 } from '@dotwork/stage-protocol';
 
 export interface NativeDevicePreset {
-  id: 'iphone' | 'ipad' | 'macos';
+  id: string;
   label: string;
   width: number;
   height: number;
@@ -65,24 +72,32 @@ export interface NativePreviewResponse {
   unavailable?: boolean;
 }
 
+export interface SurfaceUrlParams {
+  component?: string;
+  width: number;
+  height: number;
+  scale: number;
+  colorScheme: 'dark' | 'light';
+}
+
 export interface NativeSurfaceHostOptions {
-  /** Target ID owned by this host (e.g. `'swiftui'`). */
+  /** Target ID owned by this host (e.g. `'swiftui'`, `'compose'`, `'flutter'`). */
   targetId: string;
-  /** Build the read-only preview request URL for a given device/appearance/component. */
-  buildPreviewUrl: (params: {
-    component?: string;
-    width: number;
-    height: number;
-    scale: number;
-    colorScheme: 'dark' | 'light';
-  }) => string;
-  /** Initial device preset (`'iphone' | 'ipad' | 'macos'`, defaults to `'iphone'`). */
-  initialDevice?: NativeDevicePreset['id'];
+  /** Optional display label prefix for toolbar status (defaults to `targetId`). */
+  displayLabel?: string;
+  /** Device viewport presets provided by the target engine (defaults to `NATIVE_DEVICE_PRESETS`). */
+  presets?: readonly NativeDevicePreset[];
+  /** Build the read-only HTTP PNG snapshot URL (Design fallback & snapshot-only runners). */
+  buildPreviewUrl: (params: SurfaceUrlParams) => string;
+  /** Optional WebSocket stream URL for live 60 fps interactive WebCodecs/PNG streaming. */
+  buildStreamUrl?: (params: SurfaceUrlParams) => string;
+  /** Initial device preset id. */
+  initialDevice?: string;
   /** Initial color scheme (`'dark' | 'light'`, defaults to `'dark'`). */
   initialColorScheme?: 'dark' | 'light';
   /** Optional custom `fetch` implementation (for unit tests or custom transports). */
   fetchImpl?: typeof fetch;
-  /** Optional error callback when Swift compilation or rendering reports diagnostics. */
+  /** Optional error callback when compilation or streaming reports diagnostics. */
   onError?: (error: string, diagnostics: NativePreviewDiagnostic[]) => void;
 }
 
@@ -113,12 +128,32 @@ export function projectNativeRectsToContainer(
   return out;
 }
 
+function hex2(n: number): string {
+  return n.toString(16).padStart(2, '0');
+}
+
+function toWebSocketUrl(raw: string): string {
+  if (/^wss?:\/\//i.test(raw)) return raw;
+  if (/^https?:\/\//i.test(raw)) return raw.replace(/^http/i, 'ws');
+  if (typeof window !== 'undefined' && window.location) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const path = raw.startsWith('/') ? raw : `/${raw}`;
+    return `${proto}//${window.location.host}${path}`;
+  }
+  return raw;
+}
+
 export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): StageHost {
   const listeners = new Set<(fact: RendererFact) => void>();
   const fetchFn =
     options.fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
+  const presets: readonly NativeDevicePreset[] =
+    options.presets && options.presets.length > 0 ? options.presets : NATIVE_DEVICE_PRESETS;
+  const displayLabel = options.displayLabel ?? options.targetId;
 
   let containerEl: HTMLElement | null = null;
+  let canvasEl: HTMLCanvasElement | null = null;
+  let canvasCtx: CanvasRenderingContext2D | null = null;
   let imgEl: HTMLImageElement | null = null;
   let frameEl: HTMLElement | null = null;
   let statusEl: HTMLElement | null = null;
@@ -129,14 +164,29 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let disposed = false;
   let revision = 0;
   let renderGen = 0;
+  let streamGen = 0;
   let activeAbort: AbortController | null = null;
 
+  let ws: WebSocket | null = null;
+  let wsConnected = false;
+  let decoder: VideoDecoder | null = null;
+  let awaitingKey = true;
+  let streamActiveMode = false;
+  let hasReceivedStreamFrame = false;
+  let h264Supported = typeof VideoDecoder !== 'undefined';
+  let isPointerDown = false;
+  let lastMoveSentAt = 0;
+  let payloadInitialized = false;
+
   let device: NativeDevicePreset =
-    NATIVE_DEVICE_PRESETS.find((d) => d.id === options.initialDevice) ?? NATIVE_DEVICE_PRESETS[0]!;
+    presets.find((d) => d.id === options.initialDevice) ?? presets[0]!;
   let colorScheme: 'dark' | 'light' = options.initialColorScheme ?? 'dark';
   let selectedComponent: string | undefined = undefined;
   let availableComponents: string[] = [];
 
+  let latestLogicalWidth = device.width;
+  let latestLogicalHeight = device.height;
+  let latestNativeRects: Record<string, Box> = {};
   let latestNativePreview: NativePreviewPayload | null = null;
   let projectedRects: Record<string, Box> = {};
 
@@ -144,18 +194,24 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     for (const fn of listeners) fn(fact);
   };
 
+  const getActiveMediaEl = (): HTMLElement | null => {
+    if (streamActiveMode && canvasEl) return canvasEl;
+    return imgEl ?? canvasEl;
+  };
+
   const syncProjectedRects = () => {
-    if (disposed || !latestNativePreview || !containerEl || !imgEl) return;
-    const imgRect = imgEl.getBoundingClientRect?.();
+    const mediaEl = getActiveMediaEl();
+    if (disposed || !containerEl || !mediaEl) return;
+    const mediaRect = mediaEl.getBoundingClientRect?.();
     const containerRect = containerEl.getBoundingClientRect?.();
-    if (!imgRect || !containerRect || imgRect.width <= 0 || imgRect.height <= 0) {
-      projectedRects = { ...latestNativePreview.rects };
+    if (!mediaRect || !containerRect || mediaRect.width <= 0 || mediaRect.height <= 0) {
+      projectedRects = { ...latestNativeRects };
     } else {
       projectedRects = projectNativeRectsToContainer(
-        latestNativePreview.rects,
-        latestNativePreview.width,
-        latestNativePreview.height,
-        imgRect,
+        latestNativeRects,
+        latestLogicalWidth,
+        latestLogicalHeight,
+        mediaRect,
         containerRect,
       );
     }
@@ -174,7 +230,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       ? `${first.file}${first.line ? `:${first.line}${first.column ? `:${first.column}` : ''}` : ''}`
       : options.targetId;
     errorEl.style.display = 'block';
-    errorEl.textContent = `Native preview error (${loc}):\n${first?.message || message}`;
+    errorEl.textContent = `Native surface error (${loc}):\n${first?.message || message}`;
   };
 
   const syncDeviceFrameChrome = () => {
@@ -195,14 +251,278 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       return;
     }
     componentSelectEl.style.display = 'inline-block';
-    const current = selectedComponent ?? latestNativePreview?.component ?? availableComponents[availableComponents.length - 1];
+    const current =
+      selectedComponent ??
+      latestNativePreview?.component ??
+      availableComponents[0];
     componentSelectEl.textContent = '';
     for (const comp of availableComponents) {
       const opt = componentSelectEl.ownerDocument.createElement('option');
       opt.value = comp;
-      opt.textContent = comp;
+      opt.textContent = comp === 'DotworkPreviewRoot' ? 'Interactive App' : comp;
       if (comp === current) opt.selected = true;
       componentSelectEl.appendChild(opt);
+    }
+  };
+
+  const setVisualMode = (liveCanvas: boolean) => {
+    streamActiveMode = liveCanvas;
+    if (canvasEl) canvasEl.style.display = liveCanvas ? 'block' : 'none';
+    if (imgEl) imgEl.style.display = liveCanvas ? 'none' : 'block';
+  };
+
+  const sendStreamJson = (obj: Record<string, unknown>): boolean => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(obj));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const closeStream = () => {
+    streamGen += 1;
+    wsConnected = false;
+    hasReceivedStreamFrame = false;
+    awaitingKey = true;
+    if (ws) {
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+      ws = null;
+    }
+    if (decoder) {
+      try {
+        decoder.close();
+      } catch {
+        /* ignore */
+      }
+      decoder = null;
+    }
+  };
+
+  const handleStreamBinary = (ab: ArrayBuffer) => {
+    if (disposed || !canvasEl || !canvasCtx || ab.byteLength < 12) return;
+    const view = new DataView(ab);
+    const msgType = view.getUint8(0);
+
+    if (msgType === 0x01) {
+      // VideoConfig (avcC) — MUST configure synchronously before the next 0x03 IDR chunk arrives!
+      if (!h264Supported) return;
+      const codedWidth = view.getUint16(4, true);
+      const codedHeight = view.getUint16(6, true);
+      const profile = view.getUint8(8);
+      const compat = view.getUint8(9);
+      const level = view.getUint8(10);
+      const codec = `avc1.${hex2(profile)}${hex2(compat)}${hex2(level)}`;
+      const description = new Uint8Array(ab, 12);
+      const cfg: VideoDecoderConfig = {
+        codec,
+        codedWidth,
+        codedHeight,
+        description,
+        optimizeForLatency: true,
+        hardwareAcceleration: 'prefer-hardware',
+      };
+      if (decoder) {
+        try {
+          decoder.close();
+        } catch {
+          /* ignore */
+        }
+      }
+      try {
+        decoder = new VideoDecoder({
+          output: (frame) => {
+            if (!disposed && canvasEl && canvasCtx) {
+              if (canvasEl.width !== frame.displayWidth || canvasEl.height !== frame.displayHeight) {
+                canvasEl.width = frame.displayWidth;
+                canvasEl.height = frame.displayHeight;
+              }
+              canvasCtx.drawImage(frame, 0, 0, canvasEl.width, canvasEl.height);
+              if (!hasReceivedStreamFrame) {
+                hasReceivedStreamFrame = true;
+                setVisualMode(true);
+                syncProjectedRects();
+              }
+            }
+            frame.close();
+          },
+          error: () => {
+            awaitingKey = true;
+            sendStreamJson({ type: 'requestKeyframe' });
+          },
+        });
+        decoder.configure(cfg);
+        awaitingKey = true;
+      } catch {
+        h264Supported = false;
+        decoder = null;
+      }
+    } else if (msgType === 0x03) {
+      // H264Chunk (AVCC)
+      if (!decoder || decoder.state !== 'configured') return;
+      const isKey = (view.getUint8(1) & 1) !== 0;
+      if (awaitingKey && !isKey) return;
+      awaitingKey = false;
+      const tsUs = view.getUint32(8, true);
+      const data = new Uint8Array(ab, 12);
+      try {
+        decoder.decode(
+          new EncodedVideoChunk({
+            type: isKey ? 'key' : 'delta',
+            timestamp: tsUs,
+            data,
+          }),
+        );
+      } catch {
+        awaitingKey = true;
+      }
+    } else if (msgType === 0x02) {
+      // Lossless PNG (instant first paint, idle-settle sharpness, or PNG-only runner)
+      const pw = view.getUint16(4, true);
+      const ph = view.getUint16(6, true);
+      const blob = new Blob([new Uint8Array(ab, 12)], { type: 'image/png' });
+      if (typeof createImageBitmap === 'function') {
+        void createImageBitmap(blob)
+          .then((bmp) => {
+            if (disposed || !canvasEl || !canvasCtx) {
+              bmp.close();
+              return;
+            }
+            if (canvasEl.width !== pw || canvasEl.height !== ph) {
+              canvasEl.width = pw;
+              canvasEl.height = ph;
+            }
+            canvasCtx.drawImage(bmp, 0, 0, canvasEl.width, canvasEl.height);
+            bmp.close();
+            if (!hasReceivedStreamFrame) {
+              hasReceivedStreamFrame = true;
+              setVisualMode(true);
+              syncProjectedRects();
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  };
+
+  const handleStreamJson = (msg: Record<string, unknown>) => {
+    if (disposed) return;
+    const type = msg.type;
+    if (type === 'hello') {
+      setErrorView(null);
+      const w = typeof msg.width === 'number' ? msg.width : device.width;
+      const h = typeof msg.height === 'number' ? msg.height : device.height;
+      latestLogicalWidth = w;
+      latestLogicalHeight = h;
+      if (Array.isArray(msg.components) && msg.components.length > 0) {
+        availableComponents = msg.components.filter((c): c is string => typeof c === 'string');
+      }
+      if (typeof msg.component === 'string' && msg.component) {
+        selectedComponent = msg.component;
+      }
+      syncComponentOptions();
+      syncDeviceFrameChrome();
+      if (canvasEl && typeof msg.component === 'string') {
+        canvasEl.setAttribute('data-native-component', msg.component);
+      }
+      if (statusEl) {
+        statusEl.textContent = `${displayLabel} · ${device.label} · Live 60fps`;
+      }
+    } else if (type === 'rects') {
+      if (typeof msg.width === 'number' && msg.width > 0) latestLogicalWidth = msg.width;
+      if (typeof msg.height === 'number' && msg.height > 0) latestLogicalHeight = msg.height;
+      if (msg.rects && typeof msg.rects === 'object') {
+        latestNativeRects = msg.rects as Record<string, Box>;
+        syncProjectedRects();
+      }
+    } else if (type === 'stats') {
+      if (statusEl) {
+        const idle = msg.idle === true;
+        const capMs = typeof msg.avgCaptureMs === 'number' ? msg.avgCaptureMs : 0;
+        const modeTag = idle ? 'Live · Idle PNG' : 'Live · 60fps H.264';
+        const perf = capMs > 0 ? ` · ${capMs.toFixed(1)} ms` : '';
+        statusEl.textContent = `${displayLabel} · ${device.label} · ${modeTag}${perf}`;
+      }
+    }
+  };
+
+  const connectStream = () => {
+    if (disposed || !options.buildStreamUrl || typeof WebSocket === 'undefined' || !containerEl) {
+      void requestNativeRender();
+      return;
+    }
+    closeStream();
+    const myGen = streamGen;
+    if (statusEl) {
+      statusEl.textContent = `${displayLabel} · starting live runner…`;
+    }
+    const rawUrl = options.buildStreamUrl({
+      component: selectedComponent,
+      width: device.width,
+      height: device.height,
+      scale: device.scale,
+      colorScheme,
+    });
+    const wsUrl = toWebSocketUrl(rawUrl);
+
+    try {
+      const sock = new WebSocket(wsUrl);
+      sock.binaryType = 'arraybuffer';
+      ws = sock;
+
+      sock.onopen = () => {
+        if (disposed || myGen !== streamGen) {
+          sock.close();
+          return;
+        }
+        wsConnected = true;
+        setErrorView(null);
+      };
+
+      sock.onmessage = (ev) => {
+        if (disposed || myGen !== streamGen) return;
+        if (typeof ev.data === 'string') {
+          try {
+            handleStreamJson(JSON.parse(ev.data) as Record<string, unknown>);
+          } catch {
+            /* ignore malformed json */
+          }
+        } else if (ev.data instanceof ArrayBuffer) {
+          handleStreamBinary(ev.data);
+        }
+      };
+
+      sock.onerror = () => {
+        if (disposed || myGen !== streamGen) return;
+        if (!hasReceivedStreamFrame) {
+          closeStream();
+          setVisualMode(false);
+          void requestNativeRender();
+        }
+      };
+
+      sock.onclose = () => {
+        if (disposed || myGen !== streamGen) return;
+        wsConnected = false;
+        if (!hasReceivedStreamFrame) {
+          setVisualMode(false);
+          void requestNativeRender();
+        } else if (statusEl) {
+          statusEl.textContent = `${displayLabel} · stream closed`;
+        }
+      };
+    } catch {
+      setVisualMode(false);
+      void requestNativeRender();
     }
   };
 
@@ -214,7 +534,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     activeAbort = ctl;
 
     if (statusEl) {
-      statusEl.textContent = `SwiftUI · compiling…`;
+      statusEl.textContent = `${displayLabel} · compiling…`;
     }
 
     const url = options.buildPreviewUrl({
@@ -238,13 +558,17 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         const msg = body.error || `Native preview failed (HTTP ${resp.status})`;
         const diags = Array.isArray(body.diagnostics) ? body.diagnostics : [];
         setErrorView(msg, diags);
-        if (statusEl) statusEl.textContent = `SwiftUI · error`;
+        if (statusEl) statusEl.textContent = `${displayLabel} · error`;
         options.onError?.(msg, diags);
         return;
       }
 
       setErrorView(null);
+      setVisualMode(false);
       latestNativePreview = body.preview;
+      latestLogicalWidth = body.preview.width;
+      latestLogicalHeight = body.preview.height;
+      latestNativeRects = body.preview.rects ?? {};
       if (Array.isArray(body.components) && body.components.length > 0) {
         availableComponents = body.components;
       } else if (body.preview.component) {
@@ -264,7 +588,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       if (statusEl) {
         const totalMs = (body.preview.compileMs ?? 0) + (body.preview.renderMs ?? 0);
         const timing = body.preview.cached ? 'cached' : `${totalMs} ms`;
-        statusEl.textContent = `SwiftUI · ${device.label} · ${timing}`;
+        statusEl.textContent = `${displayLabel} · ${device.label} · ${timing}`;
       }
       syncProjectedRects();
     } catch (err) {
@@ -272,25 +596,49 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       if (err instanceof Error && err.name === 'AbortError') return;
       const msg = err instanceof Error ? err.message : String(err);
       setErrorView(msg, []);
-      if (statusEl) statusEl.textContent = `SwiftUI · error`;
+      if (statusEl) statusEl.textContent = `${displayLabel} · error`;
       options.onError?.(msg, []);
     }
   };
 
+  const mapPointerToLogical = (ev: MouseEvent | PointerEvent | WheelEvent): { x: number; y: number } | null => {
+    if (!canvasEl) return null;
+    const rect = canvasEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = ((ev.clientX - rect.left) / rect.width) * latestLogicalWidth;
+    const y = ((ev.clientY - rect.top) / rect.height) * latestLogicalHeight;
+    return {
+      x: Math.max(0, Math.min(latestLogicalWidth, x)),
+      y: Math.max(0, Math.min(latestLogicalHeight, y)),
+    };
+  };
+
+  const onWindowBlur = () => {
+    isPointerDown = false;
+    sendStreamJson({ type: 'key', action: 'releaseModifiers' });
+  };
+
   const cleanupMount = () => {
+    closeStream();
     activeAbort?.abort();
     activeAbort = null;
     resizeObserver?.disconnect();
     resizeObserver = null;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('blur', onWindowBlur);
+    }
     if (containerEl) {
       containerEl.textContent = '';
       containerEl = null;
     }
+    canvasEl = null;
+    canvasCtx = null;
     imgEl = null;
     frameEl = null;
     statusEl = null;
     errorEl = null;
     componentSelectEl = null;
+    payloadInitialized = false;
   };
 
   const disposeHost = () => {
@@ -322,7 +670,6 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       stageWrap.style.boxSizing = 'border-box';
       stageWrap.style.overflow = 'hidden';
 
-      // Minimal native device toolbar placed cleanly in flex flow below the device bezel
       const bar = doc.createElement('div');
       bar.setAttribute('data-dotwork-native-toolbar', 'true');
       bar.style.flexShrink = '0';
@@ -350,7 +697,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         }
       };
 
-      for (const preset of NATIVE_DEVICE_PRESETS) {
+      for (const preset of presets) {
         const btn = doc.createElement('button');
         btn.type = 'button';
         btn.setAttribute('data-device-id', preset.id);
@@ -364,9 +711,20 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         btn.addEventListener('click', () => {
           if (device.id === preset.id) return;
           device = preset;
+          latestLogicalWidth = device.width;
+          latestLogicalHeight = device.height;
           refreshDeviceButtonStyles();
           syncDeviceFrameChrome();
-          void requestNativeRender();
+          if (wsConnected) {
+            sendStreamJson({
+              type: 'resize',
+              width: device.width,
+              height: device.height,
+              scale: device.scale,
+            });
+          } else {
+            void requestNativeRender();
+          }
         });
         deviceButtons.push(btn);
         bar.appendChild(btn);
@@ -389,7 +747,11 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         colorScheme = colorScheme === 'dark' ? 'light' : 'dark';
         schemeBtn.textContent = colorScheme === 'dark' ? 'Dark' : 'Light';
         syncDeviceFrameChrome();
-        void requestNativeRender();
+        if (wsConnected) {
+          sendStreamJson({ type: 'colorScheme', value: colorScheme });
+        } else {
+          void requestNativeRender();
+        }
       });
       bar.appendChild(schemeBtn);
 
@@ -404,7 +766,11 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       compSelect.style.fontSize = '11px';
       compSelect.addEventListener('change', () => {
         selectedComponent = compSelect.value || undefined;
-        void requestNativeRender();
+        if (wsConnected && selectedComponent) {
+          sendStreamJson({ type: 'component', name: selectedComponent });
+        } else {
+          void requestNativeRender();
+        }
       });
       componentSelectEl = compSelect;
       bar.appendChild(compSelect);
@@ -414,11 +780,10 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       statusSpan.style.color = '#94a3b8';
       statusSpan.style.paddingLeft = '4px';
       statusSpan.style.whiteSpace = 'nowrap';
-      statusSpan.textContent = 'SwiftUI · ready';
+      statusSpan.textContent = `${displayLabel} · ready`;
       statusEl = statusSpan;
       bar.appendChild(statusSpan);
 
-      // Device bezel container holding the real Retina SwiftUI PNG
       const bezel = doc.createElement('div');
       bezel.setAttribute('data-dotwork-native-bezel', 'true');
       bezel.style.position = 'relative';
@@ -434,6 +799,104 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       frameEl = bezel;
       syncDeviceFrameChrome();
 
+      // Live WebCodecs / PNG interactive canvas
+      const canvas = doc.createElement('canvas');
+      canvas.setAttribute('data-dotwork-native-stream', options.targetId);
+      canvas.tabIndex = 0;
+      canvas.width = Math.round(device.width * device.scale);
+      canvas.height = Math.round(device.height * device.scale);
+      canvas.style.width = '100%';
+      canvas.style.height = '100%';
+      canvas.style.display = 'none';
+      canvas.style.outline = 'none';
+      canvas.style.userSelect = 'none';
+      canvas.style.cursor = 'pointer';
+      canvas.style.touchAction = 'none';
+
+      canvas.addEventListener('pointerdown', (ev) => {
+        if (!wsConnected) return;
+        const pt = mapPointerToLogical(ev);
+        if (!pt) return;
+        isPointerDown = true;
+        canvas.focus({ preventScroll: true });
+        try {
+          canvas.setPointerCapture?.(ev.pointerId);
+        } catch {
+          /* ignore */
+        }
+        sendStreamJson({ type: 'pointer', action: 'down', x: pt.x, y: pt.y });
+      });
+
+      canvas.addEventListener('pointermove', (ev) => {
+        if (!wsConnected) return;
+        const pt = mapPointerToLogical(ev);
+        if (!pt) return;
+        const now = performance.now();
+        if (isPointerDown) {
+          if (now - lastMoveSentAt < 12) return;
+          lastMoveSentAt = now;
+          sendStreamJson({ type: 'pointer', action: 'drag', x: pt.x, y: pt.y });
+        } else {
+          if (now - lastMoveSentAt < 32) return;
+          lastMoveSentAt = now;
+          sendStreamJson({ type: 'pointer', action: 'move', x: pt.x, y: pt.y });
+        }
+      });
+
+      const handlePointerEnd = (ev: PointerEvent) => {
+        if (!wsConnected || !isPointerDown) return;
+        isPointerDown = false;
+        const pt = mapPointerToLogical(ev);
+        if (!pt) return;
+        sendStreamJson({ type: 'pointer', action: 'up', x: pt.x, y: pt.y });
+      };
+      canvas.addEventListener('pointerup', handlePointerEnd);
+      canvas.addEventListener('pointercancel', handlePointerEnd);
+
+      canvas.addEventListener(
+        'wheel',
+        (ev) => {
+          if (!wsConnected) return;
+          const pt = mapPointerToLogical(ev);
+          if (!pt) return;
+          ev.preventDefault();
+          sendStreamJson({
+            type: 'wheel',
+            x: pt.x,
+            y: pt.y,
+            deltaX: ev.deltaX,
+            deltaY: ev.deltaY,
+          });
+        },
+        { passive: false },
+      );
+
+      canvas.addEventListener('keydown', (ev) => {
+        if (!wsConnected) return;
+        if (ev.key === 'Backspace') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendStreamJson({ type: 'key', action: 'backspace' });
+        } else if (ev.key === 'Enter') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendStreamJson({ type: 'key', action: 'enter' });
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendStreamJson({ type: 'key', action: 'escape' });
+        } else if (ev.key.length === 1 && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendStreamJson({ type: 'key', action: 'text', text: ev.key });
+        }
+      });
+
+      canvasEl = canvas;
+      canvasCtx = canvas.getContext?.('2d') ?? null;
+      bezel.appendChild(canvas);
+
+      // Snapshot fallback image
       const img = doc.createElement('img');
       img.setAttribute('data-dotwork-native-frame', options.targetId);
       img.alt = `${options.targetId} native preview`;
@@ -475,8 +938,15 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         resizeObserver = new ResizeObserver(() => syncProjectedRects());
         resizeObserver.observe(stageWrap);
       }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('blur', onWindowBlur);
+      }
 
-      void requestNativeRender();
+      if (options.buildStreamUrl && typeof WebSocket !== 'undefined') {
+        connectStream();
+      } else {
+        void requestNativeRender();
+      }
     },
   };
 
@@ -537,14 +1007,23 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             previewableComponents?: string[];
             defaultComponent?: string;
           } | null;
-          if (p && Array.isArray(p.previewableComponents) && p.previewableComponents.length > 0) {
+          if (!wsConnected && p && Array.isArray(p.previewableComponents) && p.previewableComponents.length > 0) {
             availableComponents = p.previewableComponents;
             if (selectedComponent && !availableComponents.includes(selectedComponent)) {
               selectedComponent = p.defaultComponent ?? availableComponents[availableComponents.length - 1];
             }
             syncComponentOptions();
           }
-          void requestNativeRender();
+          if (options.buildStreamUrl && typeof WebSocket !== 'undefined') {
+            // Skip redundant reconnect on initial payload right after attachSurfaceElement;
+            // reconnect cleanly on subsequent `.pc` edits to hot-swap the compiled runner!
+            if (payloadInitialized) {
+              connectStream();
+            }
+            payloadInitialized = true;
+          } else {
+            void requestNativeRender();
+          }
           break;
         }
         case 'setVariants': {
@@ -553,11 +1032,19 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             colorScheme = darkFlag ? 'dark' : 'light';
             syncDeviceFrameChrome();
           }
-          void requestNativeRender();
+          if (wsConnected) {
+            sendStreamJson({ type: 'colorScheme', value: colorScheme });
+          } else {
+            void requestNativeRender();
+          }
           break;
         }
         case 'resetSim': {
-          void requestNativeRender();
+          if (options.buildStreamUrl && typeof WebSocket !== 'undefined') {
+            connectStream();
+          } else {
+            void requestNativeRender();
+          }
           break;
         }
         case 'dispose': {
@@ -573,6 +1060,18 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       };
     },
     async captureFrame() {
+      if (streamActiveMode && canvasEl) {
+        try {
+          return {
+            dataUrl: canvasEl.toDataURL('image/png'),
+            width: canvasEl.width,
+            height: canvasEl.height,
+            format: 'png',
+          };
+        } catch {
+          return null;
+        }
+      }
       if (!latestNativePreview) return null;
       return {
         dataUrl: `data:image/png;base64,${latestNativePreview.pngBase64}`,
@@ -588,14 +1087,22 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 }
 
 export interface NativeSurfacePluginSpec {
-  /** Target ID owned by this plugin (e.g. `'swiftui'`). */
+  /** Target ID owned by this plugin (e.g. `'swiftui'`, `'compose'`, `'flutter'`). */
   targetId: string;
   /** Human-readable label shown in Studio. */
   label?: string;
-  /** Resolve preview URL builder for each mounted host instance. */
+  /** Category label shown in Studio (defaults to `'Native'`). */
+  categoryLabel?: string;
+  /** Plural label shown in Studio (defaults to `'Views'`). */
+  pluralLabel?: string;
+  /** Device presets supplied by this target engine. */
+  presets?: readonly NativeDevicePreset[];
+  /** Resolve snapshot/stream URL builders for each mounted host instance. */
   resolvePreview: (ctx: RenderEngineHostContext) => {
     buildPreviewUrl: NativeSurfaceHostOptions['buildPreviewUrl'];
-    initialDevice?: NativeDevicePreset['id'];
+    buildStreamUrl?: NativeSurfaceHostOptions['buildStreamUrl'];
+    presets?: readonly NativeDevicePreset[];
+    initialDevice?: string;
     initialColorScheme?: 'dark' | 'light';
     fetchImpl?: typeof fetch;
   };
@@ -604,16 +1111,16 @@ export interface NativeSurfacePluginSpec {
 }
 
 /**
- * Wrap any native compiled preview endpoint (SwiftUI / iOS Simulator / Compose) into a
- * standard target-agnostic `RenderEnginePlugin` — zero Studio core coupling.
+ * Wrap any external native/streaming runner (SwiftUI, Jetpack Compose, Android `scrcpy`, Flutter,
+ * Godot, etc.) into a universal, target-agnostic `RenderEnginePlugin` — zero Studio core coupling.
  */
-export function defineNativeSurfacePlugin(spec: NativeSurfacePluginSpec): RenderEnginePlugin {
-  const label = spec.label ?? 'SwiftUI Native';
+export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): RenderEnginePlugin {
+  const label = spec.label ?? spec.targetId;
   const capabilities: EngineCapabilities = {
     targetId: spec.targetId,
     label,
-    categoryLabel: 'iOS / macOS',
-    pluralLabel: 'SwiftUI Views',
+    categoryLabel: spec.categoryLabel ?? 'Native',
+    pluralLabel: spec.pluralLabel ?? 'Views',
     surfaceKind: 'dom',
     interaction: {
       hitTest: true,
@@ -622,7 +1129,7 @@ export function defineNativeSurfacePlugin(spec: NativeSurfacePluginSpec): Render
       measurements: [],
       dropPlacements: [],
     },
-    clockModel: 'static',
+    clockModel: 'realtime',
     supportsNodeRects: true,
     supportsComputedProps: false,
     supportsVariants: true,
@@ -645,7 +1152,10 @@ export function defineNativeSurfacePlugin(spec: NativeSurfacePluginSpec): Render
       const resolved = spec.resolvePreview(ctx);
       return createNativeSurfaceHost({
         targetId: spec.targetId,
+        displayLabel: label,
+        presets: resolved.presets ?? spec.presets,
         buildPreviewUrl: resolved.buildPreviewUrl,
+        buildStreamUrl: resolved.buildStreamUrl,
         initialDevice: resolved.initialDevice,
         initialColorScheme: resolved.initialColorScheme,
         fetchImpl: resolved.fetchImpl,
@@ -654,3 +1164,6 @@ export function defineNativeSurfacePlugin(spec: NativeSurfacePluginSpec): Render
     },
   };
 }
+
+/** Backwards-compatible alias for `defineStreamSurfacePlugin`. */
+export const defineNativeSurfacePlugin = defineStreamSurfacePlugin;

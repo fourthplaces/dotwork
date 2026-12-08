@@ -59,6 +59,7 @@ export {
 export {
   createNativeSurfaceHost,
   defineNativeSurfacePlugin,
+  defineStreamSurfacePlugin,
   NATIVE_DEVICE_PRESETS,
   projectNativeRectsToContainer,
   type NativeDevicePreset,
@@ -67,6 +68,7 @@ export {
   type NativePreviewResponse,
   type NativeSurfaceHostOptions,
   type NativeSurfacePluginSpec,
+  type SurfaceUrlParams,
 } from './nativeSurfaceHost.ts';
 export {
   bootDotworkSurface,

@@ -1,0 +1,6 @@
+{
+  "targetId": "compose",
+  "runtime": "node",
+  "entry": "runner.mjs",
+  "args": ["{port}"]
+}

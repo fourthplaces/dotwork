@@ -132,36 +132,61 @@ async function resolveInitialSession(): Promise<ActiveSession> {
       ? enginePlugins.find((p) => p.targetId === targetId) ?? null
       : null;
 
-    if (targetId === 'swiftui' && activePcPath) {
+    if ((targetId === 'swiftui' || targetId === 'compose') && activePcPath) {
       const encodedPc = activePcPath
         .replace(/^\/+/, '')
         .split('/')
         .map((seg) => encodeURIComponent(seg))
         .join('/');
+      const base = endpoint.replace(/\/$/, '');
+      const buildQs = ({
+        component,
+        width,
+        height,
+        scale,
+        colorScheme,
+      }: {
+        component?: string;
+        width: number;
+        height: number;
+        scale: number;
+        colorScheme: 'dark' | 'light';
+      }) => {
+        const qs = new URLSearchParams({
+          width: String(width),
+          height: String(height),
+          scale: String(scale),
+          colorScheme,
+        });
+        if (component) qs.set('component', component);
+        return qs.toString();
+      };
+      const isCompose = targetId === 'compose';
       const nativePlugin = defineNativeSurfacePlugin({
-        targetId: 'swiftui',
-        label: 'SwiftUI Native',
+        targetId,
+        label: isCompose ? 'Jetpack Compose' : 'SwiftUI Native',
+        categoryLabel: isCompose ? 'Android / Kotlin' : 'iOS / macOS',
+        pluralLabel: isCompose ? 'Compose Screens' : 'SwiftUI Views',
+        presets: isCompose
+          ? [
+              { id: 'pixel', label: 'Pixel 9 Pro', width: 412, height: 915, scale: 1, cornerRadius: 36 },
+              { id: 'tablet', label: 'Galaxy Tab', width: 800, height: 1120, scale: 1, cornerRadius: 20 },
+              { id: 'desktop', label: 'Desktop', width: 960, height: 640, scale: 1, cornerRadius: 12 },
+            ]
+          : undefined,
         resolvePreview: () => ({
-          buildPreviewUrl: ({ component, width, height, scale, colorScheme }) => {
-            const qs = new URLSearchParams({
-              width: String(width),
-              height: String(height),
-              scale: String(scale),
-              colorScheme,
-            });
-            if (component) qs.set('component', component);
-            return `${endpoint.replace(/\/$/, '')}/native-preview/${encodedPc}?${qs.toString()}`;
-          },
+          buildPreviewUrl: (p) => `${base}/native-preview/${encodedPc}?${buildQs(p)}`,
+          buildStreamUrl: (p) => `${base}/surface-stream/${encodedPc}?${buildQs(p)}`,
         }),
       });
-      const existingIdx = enginePlugins.findIndex((p) => p.targetId === 'swiftui');
+      const existingIdx = enginePlugins.findIndex((p) => p.targetId === targetId);
       if (existingIdx >= 0) enginePlugins[existingIdx] = nativePlugin;
       else enginePlugins.push(nativePlugin);
 
       const project = createTargetProject({
         id: sessionId,
         title,
-        targetId: 'swiftui',
+        targetId,
         surfaceKind: 'dom',
         pcPath: activePcPath,
         badge: nativePlugin.capabilities.label,

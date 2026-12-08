@@ -182,6 +182,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             get(serve_session_surface),
         )
         .route(
+            "/api/dotwork/sessions/{id}/surface-stream/{*path}",
+            get(serve_surface_stream),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/native-preview/{*path}",
             get(serve_native_preview),
         )
@@ -2448,6 +2452,40 @@ struct NativePreviewQuery {
     scale: Option<f64>,
     #[serde(default)]
     color_scheme: Option<String>,
+}
+
+async fn serve_surface_stream(
+    ws: axum::extract::ws::WebSocketUpgrade,
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+    Query(query): Query<NativePreviewQuery>,
+) -> Response {
+    let compiled = match store.compile_pc_engine(&id, &path) {
+        Ok(c) => c,
+        Err(e) => return err_json(StatusCode::UNPROCESSABLE_ENTITY, e),
+    };
+    let target_id = compiled
+        .get("targetId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let payload = compiled.get("payload").cloned().unwrap_or(Value::Null);
+    let pc_path = store.resolve_pc_disk_path(&id, &path);
+    let (width, height, scale) =
+        crate::native_preview::clamp_dimensions(query.width, query.height, query.scale);
+    let color_scheme =
+        crate::native_preview::normalize_color_scheme(query.color_scheme.as_deref());
+    let launch = crate::surface_runner::SurfaceRunnerLaunch {
+        target_id,
+        compiled_payload: payload,
+        pc_path,
+        component: query.component,
+        width,
+        height,
+        scale,
+        color_scheme,
+    };
+    crate::surface_runner::handle_surface_stream_upgrade(ws, launch).await
 }
 
 async fn serve_native_preview(

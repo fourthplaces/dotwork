@@ -87,8 +87,62 @@ fn scan_pc_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, Pat
 fn is_watched_code_ext(ext: Option<&str>) -> bool {
     matches!(
         ext,
-        Some("ts" | "tsx" | "js" | "mjs" | "json" | "wgsl" | "css")
+        Some("ts" | "tsx" | "js" | "mjs" | "json" | "wgsl" | "css" | "swift" | "kt")
     )
+}
+
+fn is_companion_controller_ext(ext: Option<&str>) -> bool {
+    matches!(ext, Some("swift" | "kt"))
+}
+
+fn scan_companion_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, PathBuf)> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
+    while let Some((dir, prefix, level)) = stack.pop() {
+        if out.len() >= budget {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name_os = entry.file_name();
+            let name = name_os.to_string_lossy();
+            if name.starts_with('.')
+                || matches!(
+                    name.as_ref(),
+                    "node_modules" | "target" | "dist" | "dist-embed" | "build"
+                )
+            {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let rel = if prefix.is_empty() {
+                name.into_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if ft.is_dir() {
+                if level < max_depth {
+                    stack.push((path, rel, level + 1));
+                }
+            } else if ft.is_file()
+                && is_companion_controller_ext(path.extension().and_then(OsStr::to_str))
+            {
+                out.push((rel, path));
+                if out.len() >= budget {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn scan_code_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, PathBuf)> {
@@ -211,6 +265,27 @@ impl SessionPcWatcher {
                         }
                     }
                 }
+            }
+
+            // Watch sibling native companion controllers (`*.swift`, `*.kt`) next to watched `.pc`
+            // files so live surface runners hot-reload seamlessly when controllers change on disk.
+            for (rel, full) in scan_companion_dir(&target.root_dir, 2, 200) {
+                let Some(sig) = disk_sig(&full) else {
+                    continue;
+                };
+                let key = (target.session_id.clone(), format!("companion:{rel}"));
+                if is_initial_seed {
+                    keep.insert(key, sig);
+                    continue;
+                }
+                if self.sigs.get(&key) == Some(&sig) {
+                    keep.insert(key, sig);
+                    continue;
+                }
+                if sessions.notify_companion_source_changed(&target.session_id, &rel) {
+                    ingested += 1;
+                }
+                keep.insert(key, sig);
             }
         }
 
