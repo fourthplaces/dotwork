@@ -79,7 +79,9 @@ export type ThreadViewProps = {
   claimedBy?: string | null;
   workingLabel?: string | null;
   resolved?: boolean;
+  seenBy?: string[];
   onReply: (text: string) => void;
+  onUploadFile?: (file: File) => void;
   onTypingChange?: (typing: boolean) => void;
   onToggleResolve?: () => void;
   onCancelActive?: () => void;
@@ -481,8 +483,40 @@ export function ThreadView(props: ThreadViewProps) {
         </div>
       ) : null}
 
-      {/* Inline reply composer */}
+      {/* Inline reply composer with optional content-addressed BlobRef file attachment */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        {props.onUploadFile ? (
+          <label
+            title="Attach image or file"
+            data-testid="thread-attach-file-btn"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 26,
+              height: 26,
+              borderRadius: 7,
+              border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.14))',
+              background: 'rgba(255,255,255,0.04)',
+              color: 'var(--dw-muted, #94a3b8)',
+              fontSize: 12,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            📎
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,text/markdown,application/json"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) props.onUploadFile?.(f);
+                e.target.value = '';
+              }}
+            />
+          </label>
+        ) : null}
         <input
           type="text"
           value={draft}
@@ -529,7 +563,15 @@ export function ThreadView(props: ThreadViewProps) {
         </RoomActionBtn>
       </div>
 
-      {/* Footer Resolve / Reopen */}
+      {/* Footer Resolve / Reopen + Seen-by read receipts */}
+      {props.seenBy && props.seenBy.length > 0 ? (
+        <div
+          data-testid="thread-seen-by"
+          style={{ fontSize: 10, color: 'var(--dw-muted, #94a3b8)' }}
+        >
+          Seen by {props.seenBy.join(', ')}
+        </div>
+      ) : null}
       {props.onToggleResolve ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
           <span style={{ fontSize: 10.5, color: 'var(--dw-muted, #94a3b8)' }}>

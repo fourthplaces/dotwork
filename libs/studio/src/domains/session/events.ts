@@ -34,4 +34,5 @@ export type SessionDomainEvent =
   | { type: 'session/doodleStrokeUpserted'; stroke: DoodleStroke }
   | { type: 'session/doodleStrokeErased'; strokeId: string }
   | { type: 'session/doodleCleared'; docPath?: string | null }
-  | { type: 'ui/doodleModeChanged'; mode: 'off' | 'stroke' | 'arrow' };
+  | { type: 'ui/doodleModeChanged'; mode: 'off' | 'stroke' | 'arrow' }
+  | { type: 'ui/doodleVisibilityChanged'; visibility: 'show' | 'dim' | 'hide' };

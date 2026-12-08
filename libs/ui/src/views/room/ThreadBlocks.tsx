@@ -6,6 +6,7 @@ import { useState } from 'react';
 import {
   RoomActionBtn,
   RoomAttachmentChip,
+  RoomDoodleCard,
   RoomGalleryCard,
   RoomPromptAnsweredBanner,
   RoomPromptCard,
@@ -519,8 +520,9 @@ export function EntryRichBody({
     : [];
   const hasAttachments = Boolean(attachments && attachments.length > 0);
   const hasBlocks = Boolean(blocks && blocks.length > 0);
+  const quickEmojis = ['👍', '🔥', '👀'];
 
-  if (!hasAttachments && !hasBlocks && reactionEntries.length === 0) return null;
+  if (!hasAttachments && !hasBlocks && reactionEntries.length === 0 && !onReact) return null;
 
   return (
     <>
@@ -632,41 +634,30 @@ export function EntryRichBody({
               const arrowCount = block.strokes.filter((s) => s.kind === 'arrow').length;
               const strokeCount = block.strokes.length - arrowCount;
               const blobUrl = block.blob && resolveBlobUrl ? resolveBlobUrl(block.blob.sha256) : '';
+              const metaText = [
+                strokeCount > 0 ? `${strokeCount} sketch` : '',
+                arrowCount > 0 ? `${arrowCount} motion` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
               return (
-                <div
+                <RoomDoodleCard
                   key={`blk-${entryId}-${block.doodleId}`}
-                  data-testid={`thread-doodle-${block.doodleId}`}
-                  style={{
-                    marginTop: 6,
-                    padding: 7,
-                    borderRadius: 9,
-                    border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.14))',
-                    background: 'rgba(15, 23, 42, 0.48)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 5,
-                  }}
+                  style={{ marginTop: 6 }}
+                  root={{ 'data-testid': `thread-doodle-${block.doodleId}` }}
+                  title={block.title || 'Canvas Doodle'}
+                  meta={metaText || null}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--dw-ink, #f8fafc)' }}>
-                      {block.title || 'Canvas Doodle'}
-                    </span>
-                    <span style={{ fontSize: 9.5, color: 'var(--dw-muted, #94a3b8)' }}>
-                      {strokeCount > 0 ? `${strokeCount} sketch` : ''}
-                      {strokeCount > 0 && arrowCount > 0 ? ' · ' : ''}
-                      {arrowCount > 0 ? `${arrowCount} motion` : ''}
-                    </span>
-                  </div>
                   {blobUrl ? (
                     <img
                       src={blobUrl}
                       alt={block.title || 'Canvas doodle'}
-                      style={{ width: '100%', maxHeight: 120, borderRadius: 6, objectFit: 'contain', background: 'rgba(0,0,0,0.28)' }}
+                      style={{ width: '100%', maxHeight: 120, display: 'block', objectFit: 'contain' }}
                     />
                   ) : block.strokes.length > 0 ? (
                     <svg
                       viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
-                      style={{ width: '100%', height: 92, borderRadius: 6, background: 'rgba(0,0,0,0.28)' }}
+                      style={{ width: '100%', height: 92, display: 'block' }}
                     >
                       {block.strokes.map((st) => {
                         if (st.points.length === 0) return null;
@@ -701,17 +692,17 @@ export function EntryRichBody({
                       })}
                     </svg>
                   ) : null}
-                </div>
+                </RoomDoodleCard>
               );
             }
             return null;
           })
         : null}
 
-      {reactionEntries.length > 0 ? (
+      {reactionEntries.length > 0 || onReact ? (
         <div
           data-testid={`thread-reactions-${entryId}`}
-          style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}
+          style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, marginTop: 5 }}
         >
           {reactionEntries.map(([emoji, principals]) => (
             <RoomReactionPill
@@ -724,6 +715,30 @@ export function EntryRichBody({
               count={String(principals.length)}
             />
           ))}
+          {onReact
+            ? quickEmojis
+                .filter((e) => !reactionEntries.some(([existing]) => existing === e))
+                .map((emoji) => (
+                  <button
+                    key={`qrx-${entryId}-${emoji}`}
+                    type="button"
+                    data-testid={`thread-quick-react-${entryId}-${emoji}`}
+                    title={`React with ${emoji}`}
+                    onClick={() => onReact(entryId, emoji)}
+                    style={{
+                      border: '1px solid transparent',
+                      background: 'transparent',
+                      padding: '0 4px',
+                      borderRadius: 999,
+                      fontSize: 10.5,
+                      opacity: 0.45,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {emoji}
+                  </button>
+                ))
+            : null}
         </div>
       ) : null}
     </>

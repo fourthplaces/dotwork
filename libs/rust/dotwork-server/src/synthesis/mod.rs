@@ -24,8 +24,9 @@ use crate::dotproj::{DerivedArtifact, PcEntrypoint, ProjectSourceItem};
 use crate::ingest::{StyleOption, SynthesizedOutput};
 use crate::vision::{VisionCapabilities, VisionOp, VisionResult};
 
-/// Live progress update emitted directly by whichever `EngineSynthesizer` is running,
-/// broadcast over the session's SSE/WebSocket stream as `"synthesis_progress"`.
+/// Live progress update emitted directly by whichever `EngineSynthesizer` (or external
+/// participant driving a custom engine's pipeline) is running, broadcast over the session's
+/// SSE/WebSocket/Channel stream as `"synthesis_progress"`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SynthesisProgress {
@@ -43,6 +44,209 @@ pub struct SynthesisProgress {
     pub fraction: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_data_url: Option<String>,
+}
+
+/// Declarative stage in any rendering engine's creative pipeline (built-in or custom `engines/<name>/schema.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineStageSpec {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional generic host capability hint (`"vision"` | `"ai_image"` | `"ai_json"` | `"draft_staging"` | `"render_capture"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_capability: Option<String>,
+    /// True if this stage executes privately off-screen (e.g., self-critique polish loop) before atomic publish.
+    #[serde(default)]
+    pub private: bool,
+}
+
+/// Declarative style / recipe option advertised by any rendering engine's pipeline.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineStyleSpec {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub recommended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+}
+
+fn default_pipeline_kind() -> String {
+    "custom".to_string()
+}
+
+/// Engine-agnostic pipeline descriptor shared by BOTH compiled built-in synthesizers (`kind: "builtin"`)
+/// and custom engines discovered purely from `engines/<name>/schema.json` (`kind: "custom"`).
+/// Allows any connected participant (in-app, Claude, Codex, external SDK) to discover and drive
+/// a completely custom engine's own multi-stage pipeline with zero Rust or Studio changes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EnginePipelineSpec {
+    pub target_id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `"builtin"` if backed by a compiled `EngineSynthesizer`; `"custom"` if declared via `engines/<name>/schema.json`.
+    #[serde(default = "default_pipeline_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub supports_doodle_input: bool,
+    #[serde(default)]
+    pub supports_motion_arrows: bool,
+    #[serde(default)]
+    pub supports_layer_slicing: bool,
+    #[serde(default)]
+    pub supports_private_drafts: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub styles: Vec<PipelineStyleSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<PipelineStageSpec>,
+    /// Optional author guidance for agents driving this engine's pipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_guide: Option<String>,
+}
+
+/// Parse an [`EnginePipelineSpec`] from a custom engine's `engines/<name>/schema.json`.
+/// If the schema omits an explicit `"pipeline"` object, synthesizes a clean default custom-engine
+/// pipeline descriptor automatically so every custom engine participates first-class.
+pub fn parse_custom_engine_pipeline(schema_json: &str) -> Option<EnginePipelineSpec> {
+    let val: Value = serde_json::from_str(schema_json).ok()?;
+    let target_id = val
+        .get("id")
+        .or_else(|| val.get("target"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_string();
+    if target_id.is_empty() {
+        return None;
+    }
+    let label = val
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&target_id)
+        .to_string();
+    let description = val
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let default_stages = || {
+        vec![
+            PipelineStageSpec {
+                id: "read-intent".to_string(),
+                label: "Reading Doodle & Canvas".to_string(),
+                description: Some("Inspect active doodle strokes, motion arrows, references, and schema.".to_string()),
+                host_capability: None,
+                private: false,
+            },
+            PipelineStageSpec {
+                id: "synthesize-scene".to_string(),
+                label: format!("Building {label} Scene"),
+                description: Some("Author `.pc` structure, assets, and behavior tailored to this engine's schema.".to_string()),
+                host_capability: Some("ai_json".to_string()),
+                private: false,
+            },
+            PipelineStageSpec {
+                id: "private-polish".to_string(),
+                label: "Private Self-Critique Polish".to_string(),
+                description: Some("Stage multi-file drafts off-screen, critique, and tighten before publishing.".to_string()),
+                host_capability: Some("draft_staging".to_string()),
+                private: true,
+            },
+            PipelineStageSpec {
+                id: "publish".to_string(),
+                label: "Publishing to Live Canvas".to_string(),
+                description: Some("Atomically commit polished scene & assets with 1-click Undo.".to_string()),
+                host_capability: None,
+                private: false,
+            },
+        ]
+    };
+
+    if let Some(p) = val.get("pipeline").filter(|v| v.is_object()) {
+        let styles: Vec<PipelineStyleSpec> = p
+            .get("styles")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let mut stages: Vec<PipelineStageSpec> = p
+            .get("stages")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        if stages.is_empty() {
+            stages = default_stages();
+        }
+        return Some(EnginePipelineSpec {
+            target_id,
+            label: p
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or(label),
+            description: p
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or(description),
+            kind: "custom".to_string(),
+            supports_doodle_input: p
+                .get("supportsDoodleInput")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            supports_motion_arrows: p
+                .get("supportsMotionArrows")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            supports_layer_slicing: p
+                .get("supportsLayerSlicing")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            supports_private_drafts: p
+                .get("supportsPrivateDrafts")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            styles,
+            stages,
+            prompt_guide: p
+                .get("promptGuide")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        });
+    }
+
+    Some(EnginePipelineSpec {
+        target_id: target_id.clone(),
+        label: label.clone(),
+        description,
+        kind: "custom".to_string(),
+        supports_doodle_input: true,
+        supports_motion_arrows: true,
+        supports_layer_slicing: false,
+        supports_private_drafts: true,
+        styles: vec![PipelineStyleSpec {
+            id: format!("custom:{}", target_id.replace('/', "-")),
+            label: format!("{label} Scene"),
+            description: format!("Generate and polish a scene for custom engine `{target_id}`."),
+            recommended: false,
+            badge: Some("Custom Engine".to_string()),
+        }],
+        stages: default_stages(),
+        prompt_guide: None,
+    })
 }
 
 /// Optional derived artifact produced by an engine's flywheel (e.g. CoreML cutout, depth map,
@@ -112,6 +316,32 @@ pub trait EngineSynthesizer: Send + Sync {
     fn target_id(&self) -> &str;
     fn suggest_styles(&self, sources: &[ProjectSourceItem]) -> Vec<StyleOption>;
     fn owns_style(&self, style_id: &str) -> bool;
+    fn describe_pipeline(&self, sources: &[ProjectSourceItem]) -> EnginePipelineSpec {
+        let styles = self
+            .suggest_styles(sources)
+            .into_iter()
+            .map(|o| PipelineStyleSpec {
+                id: o.id,
+                label: o.label,
+                description: o.description,
+                recommended: o.recommended,
+                badge: if o.badge.is_empty() { None } else { Some(o.badge) },
+            })
+            .collect();
+        EnginePipelineSpec {
+            target_id: self.target_id().to_string(),
+            label: self.target_id().to_string(),
+            description: None,
+            kind: "builtin".to_string(),
+            supports_doodle_input: true,
+            supports_motion_arrows: true,
+            supports_layer_slicing: false,
+            supports_private_drafts: true,
+            styles,
+            stages: Vec::new(),
+            prompt_guide: None,
+        }
+    }
     fn synthesize<'a>(
         &'a self,
         req: &'a SynthesisRequest,
@@ -169,6 +399,17 @@ impl SynthesisRegistry {
             }
         }
         all
+    }
+
+    pub fn owns_style(&self, style_id: &str) -> bool {
+        self.engines.iter().any(|e| e.owns_style(style_id))
+    }
+
+    pub fn describe_pipelines(&self, sources: &[ProjectSourceItem]) -> Vec<EnginePipelineSpec> {
+        self.engines
+            .iter()
+            .map(|e| e.describe_pipeline(sources))
+            .collect()
     }
 
     pub async fn synthesize(

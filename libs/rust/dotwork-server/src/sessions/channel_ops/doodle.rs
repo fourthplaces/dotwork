@@ -77,6 +77,9 @@ impl SessionStore {
                 updated_at_ms: now_ms,
             };
             let stored = s.doodle.upsert(stroke)?;
+            if let Some(ref sp) = s.source_path {
+                s.doodle.persist_to_dotproj_dir(sp);
+            }
             // Clear any in-progress volatile live_stroke on this session atomically.
             if let Some(entry) = s.roster.session_by_id(session_id) {
                 let mut next = entry.presence.clone().unwrap_or_default();
@@ -124,6 +127,11 @@ impl SessionStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let removed = s.doodle.erase(stroke_id).is_some();
+            if removed {
+                if let Some(ref sp) = s.source_path {
+                    s.doodle.persist_to_dotproj_dir(sp);
+                }
+            }
             (s.rev, removed)
         };
         if removed {
@@ -164,6 +172,11 @@ impl SessionStore {
                 .get_mut(workspace_id)
                 .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
             let cleared = s.doodle.clear(document);
+            if cleared > 0 {
+                if let Some(ref sp) = s.source_path {
+                    s.doodle.persist_to_dotproj_dir(sp);
+                }
+            }
             (s.rev, cleared)
         };
         if cleared > 0 {

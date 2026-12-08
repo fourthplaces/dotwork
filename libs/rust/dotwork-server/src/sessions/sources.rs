@@ -616,4 +616,254 @@ impl SessionStore {
         Ok((synth, snap, checkpoint_id))
     }
 
+    /// Bridge `BlobStore` (`<dotproj>/blobs/<sha256>`) directly into the session's immutable
+    /// `WorkspaceDocumentStore` (`sources/*`) so a Room attachment or committed canvas doodle
+    /// feeds ANY engine's synthesis pipeline (built-in or custom) with zero duplicate uploads.
+    pub fn promote_blob_to_source(
+        &self,
+        workspace_id: &str,
+        sha256: &str,
+        filename_override: Option<&str>,
+        author: &str,
+    ) -> Result<(Vec<ProjectSourceItem>, StyleSuggestionSet, Value), String> {
+        let persist_dir = {
+            let guard = self.sessions.read().expect("session lock");
+            guard
+                .get(workspace_id)
+                .and_then(|s| s.source_path.clone())
+        };
+        let (mime, bytes) = self
+            .blobs
+            .get_with_dir(workspace_id, sha256, persist_dir.as_deref())
+            .ok_or_else(|| format!("Blob \"{sha256}\" not found in workspace \"{workspace_id}\"."))?;
+        let ext = match mime.as_str() {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "image/svg+xml" => "svg",
+            "application/pdf" => "pdf",
+            "application/json" => "json",
+            "audio/mpeg" => "mp3",
+            "audio/wav" => "wav",
+            "video/mp4" => "mp4",
+            _ => "bin",
+        };
+        let filename = filename_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("blob-{}.{ext}", &sha256[..sha256.len().min(12)]));
+        self.ingest_attachments(
+            workspace_id,
+            vec![AttachmentInput {
+                filename,
+                bytes: Some(bytes),
+                disk_path: None,
+                media_type: Some(mime),
+                role: None,
+                note: None,
+            }],
+            author,
+        )
+    }
+
+    /// Return the unified list of rendering engine pipelines for this workspace:
+    /// - All compiled built-in `EngineSynthesizer` pipelines (Brushwork, Skin, HTML)
+    /// - ALL custom engines discovered dynamically under `engines/*/schema.json` (reading optional
+    ///   `"pipeline"` config or synthesizing a default custom-engine pipeline automatically so
+    ///   completely custom engines follow their own pipeline with zero Rust/Studio edits).
+    pub fn describe_session_pipelines(&self, workspace_id: &str) -> Result<Value, String> {
+        let (active_target, sources, engine_files, doodle_count) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let active_target = s
+                .pc_entries
+                .iter()
+                .find(|e| e.active)
+                .map(|e| e.target.clone())
+                .or_else(|| s.engine.clone())
+                .unwrap_or_else(|| "html".to_string());
+            (
+                active_target,
+                s.sources.clone(),
+                s.workspace.text_map_under("engines/"),
+                s.doodle.len(),
+            )
+        };
+
+        let mut pipelines = self.synthesizers.describe_pipelines(&sources);
+        let mut seen_targets: std::collections::HashSet<String> =
+            pipelines.iter().map(|p| p.target_id.clone()).collect();
+
+        for (rel, content) in &engine_files {
+            if !rel.ends_with("schema.json") {
+                continue;
+            }
+            if let Some(custom_spec) = crate::synthesis::parse_custom_engine_pipeline(content) {
+                if seen_targets.insert(custom_spec.target_id.clone()) {
+                    pipelines.push(custom_spec);
+                }
+            }
+        }
+
+        let vision_caps = self.vision.capabilities();
+        let ai_caps = self.designer.capabilities();
+        Ok(json!({
+            "workspaceId": workspace_id,
+            "activeTarget": active_target,
+            "doodleStrokeCount": doodle_count,
+            "pipelines": pipelines,
+            "hostCapabilities": {
+                "vision": vision_caps,
+                "ai": ai_caps,
+                "draftStaging": true,
+                "blobStore": true,
+                "doodleBoard": true,
+            }
+        }))
+    }
+
+    /// Broadcast a live `synthesis_progress` event from any authorized channel participant
+    /// (allowing external agents driving a completely custom engine's pipeline to stream native
+    /// stage progress directly into Studio UI).
+    pub fn report_channel_pipeline_progress(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        mut progress: crate::synthesis::SynthesisProgress,
+    ) -> Result<crate::synthesis::SynthesisProgress, String> {
+        let rev = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::ThreadPostMessageOrStep,
+            )?;
+            s.rev
+        };
+        progress.fraction = progress.fraction.clamp(0.0, 1.0);
+        if progress.total_steps == 0 && !progress.steps.is_empty() {
+            progress.total_steps = progress.steps.len();
+        }
+        let payload = serde_json::to_value(&progress).unwrap_or_else(|_| json!({}));
+        self.emit(workspace_id, "synthesis_progress", rev, payload);
+        Ok(progress)
+    }
+
+    /// Engine-agnostic pipeline runner for `/channel` & MCP:
+    /// - Promotes any referenced `blob_shas` into `sources/*` first.
+    /// - If a built-in `EngineSynthesizer` owns `style_id`, executes it directly.
+    /// - Otherwise (e.g. a completely custom engine under `engines/<name>/schema.json`), returns a
+    ///   structured `"agent_driven"` handoff carrying the engine's `EnginePipelineSpec`, promoted
+    ///   sources, live doodle strokes, and host capabilities so any agent can run that custom
+    ///   engine's pipeline using `pipeline.progress`, `vision`, `blobs`, and private draft staging.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_channel_pipeline(
+        &self,
+        workspace_id: &str,
+        session_id: Option<&str>,
+        style_id: Option<&str>,
+        target_id: Option<&str>,
+        art_direction: Option<&str>,
+        blob_shas: &[String],
+        author: &str,
+    ) -> Result<Value, String> {
+        if let Some(sid) = session_id {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(sid)
+                .ok_or_else(|| format!("Unknown channel session \"{sid}\"."))?;
+            crate::channel::authorize_command(
+                sess.principal.policy,
+                crate::channel::WorkspaceCommandKind::DocMutate,
+            )?;
+        }
+
+        let mut promoted = Vec::new();
+        for sha in blob_shas {
+            if sha.trim().is_empty() {
+                continue;
+            }
+            let (items, _, _) = self.promote_blob_to_source(workspace_id, sha, None, author)?;
+            promoted.extend(items);
+        }
+
+        if let Some(sid) = style_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if self.synthesizers.owns_style(sid) {
+                let (synth, _snap) = self
+                    .synthesize_style_with_options(
+                        workspace_id,
+                        sid,
+                        author,
+                        art_direction.map(str::to_string),
+                    )
+                    .await?;
+                return Ok(json!({
+                    "mode": "builtin",
+                    "styleId": synth.style_id,
+                    "engine": synth.engine,
+                    "summary": synth.summary,
+                    "promotedSources": promoted,
+                    "stagedVariations": synth.staged_variations,
+                }));
+            }
+        }
+
+        let described = self.describe_session_pipelines(workspace_id)?;
+        let requested_target = target_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                described
+                    .get("activeTarget")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        let matched_pipeline = described
+            .get("pipelines")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find(|p| {
+                    let target_match = requested_target.as_deref().is_some_and(|t| {
+                        p.get("targetId").and_then(Value::as_str) == Some(t)
+                    });
+                    let style_match = style_id.is_some_and(|sid| {
+                        p.get("styles")
+                            .and_then(Value::as_array)
+                            .is_some_and(|styles| {
+                                styles
+                                    .iter()
+                                    .any(|st| st.get("id").and_then(Value::as_str) == Some(sid))
+                            })
+                    });
+                    target_match || style_match
+                })
+            })
+            .cloned();
+        let doodle_strokes = self.list_channel_doodle_strokes(workspace_id, None)?;
+        Ok(json!({
+            "mode": "agent_driven",
+            "targetId": requested_target,
+            "styleId": style_id,
+            "artDirection": art_direction,
+            "pipeline": matched_pipeline,
+            "promotedSources": promoted,
+            "doodleStrokes": doodle_strokes,
+            "hostCapabilities": described.get("hostCapabilities").cloned().unwrap_or_else(|| json!({})),
+        }))
+    }
 }

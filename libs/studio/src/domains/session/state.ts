@@ -38,6 +38,7 @@ export type SessionSliceState = {
   refactorSuggestions: PcRefactorSuggestion[];
   doodleStrokes: DoodleStroke[];
   doodleMode: 'off' | 'stroke' | 'arrow';
+  doodleVisibility: 'show' | 'dim' | 'hide';
 };
 
 export const initialSessionState: SessionSliceState = {
@@ -57,4 +58,5 @@ export const initialSessionState: SessionSliceState = {
   refactorSuggestions: [],
   doodleStrokes: [],
   doodleMode: 'off',
+  doodleVisibility: 'show',
 };

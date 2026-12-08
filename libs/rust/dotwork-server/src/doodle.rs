@@ -172,4 +172,41 @@ impl DoodleBoard {
     pub fn is_empty(&self) -> bool {
         self.strokes.is_empty()
     }
+
+    pub fn encode_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| format!("encode doodle.json: {e}"))
+    }
+
+    pub fn hydrate_from_json(&mut self, raw: &str) {
+        if let Ok(parsed) = serde_json::from_str::<DoodleBoard>(raw) {
+            self.strokes = parsed.strokes;
+        }
+    }
+
+    pub fn load_from_dotproj_dir(&mut self, dir: &std::path::Path) {
+        if !dir.is_dir() {
+            return;
+        }
+        let path = dir.join("room").join("doodle.json");
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            self.hydrate_from_json(&raw);
+        }
+    }
+
+    pub fn persist_to_dotproj_dir(&self, dir: &std::path::Path) {
+        if !dir.is_dir() {
+            return;
+        }
+        let room_dir = dir.join("room");
+        let path = room_dir.join("doodle.json");
+        if self.strokes.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        if std::fs::create_dir_all(&room_dir).is_ok() {
+            if let Ok(encoded) = self.encode_json() {
+                let _ = std::fs::write(&path, encoded.as_bytes());
+            }
+        }
+    }
 }

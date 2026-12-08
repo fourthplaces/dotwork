@@ -158,6 +158,13 @@ export const sessionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event)
     }
     case 'ui/doodleModeChanged': {
       ss.doodleMode = event.mode;
+      if (event.mode !== 'off') {
+        ss.doodleVisibility = 'show';
+      }
+      return;
+    }
+    case 'ui/doodleVisibilityChanged': {
+      ss.doodleVisibility = event.visibility;
       return;
     }
     default:

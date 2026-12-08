@@ -842,6 +842,7 @@ impl SessionStore {
         let mut conversations = BTreeMap::new();
         let mut room_threads_json: Option<String> = None;
         let mut room_messages_jsonl: Option<String> = None;
+        let mut room_doodle_json: Option<String> = None;
         let mut project_fonts: Vec<paperclip::FontConfig> = Vec::new();
         let mut project_global_styles: Vec<String> = Vec::new();
         let mut project_assets_policy: Option<paperclip::AssetPolicy> = None;
@@ -890,6 +891,7 @@ impl SessionStore {
             conversations = proj.conversation_logs;
             room_threads_json = proj.room_threads_json;
             room_messages_jsonl = proj.room_messages_jsonl;
+            room_doodle_json = proj.room_doodle_json;
             project_fonts = proj.manifest.fonts;
             project_global_styles = proj.manifest.global_styles;
             project_assets_policy = proj.manifest.assets;
@@ -1112,8 +1114,13 @@ impl SessionStore {
         if !conversations.is_empty() {
             room.hydrate_from_legacy(&conversations);
         }
+        let mut doodle = crate::doodle::DoodleBoard::new();
+        if let Some(ref raw) = room_doodle_json {
+            doodle.hydrate_from_json(raw);
+        }
         if let Some(ref sp) = session_source_path {
             room.load_from_dotproj_dir(sp);
+            doodle.load_from_dotproj_dir(sp);
             let dw_cfg = paperclip::DotworkProjectConfig::load(sp);
             if project_root.is_none() {
                 project_root = Some(dw_cfg.root_dir.clone());
@@ -1160,7 +1167,7 @@ impl SessionStore {
             focus: StudioFocus::default(),
             awareness: AwarenessState::default(),
             roster: SessionRoster::new(),
-            doodle: crate::doodle::DoodleBoard::new(),
+            doodle,
             staging: StagingSet::default(),
             reconciler: SessionReconciler::new(),
             recent_studio_pc_hashes: BTreeMap::new(),

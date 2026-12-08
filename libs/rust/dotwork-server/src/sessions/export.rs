@@ -689,6 +689,11 @@ impl SessionStore {
             .encode_messages_jsonl()
             .ok()
             .and_then(|b| String::from_utf8(b).ok());
+        archive.room_doodle_json = if session.doodle.is_empty() {
+            None
+        } else {
+            session.doodle.encode_json().ok()
+        };
         archive.manifest.active_design_id = if session.active_design_id.is_empty() {
             None
         } else {

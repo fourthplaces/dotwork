@@ -741,3 +741,61 @@ const _RoomReactionPill = React.forwardRef<HTMLElement, BaseRoomReactionPillProp
 export type RoomReactionPillProps = BaseRoomReactionPillProps;
 export const RoomReactionPill = React.memo(_RoomReactionPill);
 
+export type BaseRoomDoodleCardProps = {
+  meta?: React.ReactNode;
+  title?: React.ReactNode;
+  header?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  preview?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _RoomDoodleCard = React.forwardRef<HTMLElement, BaseRoomDoodleCardProps>(function _RoomDoodleCard(props, ref) {
+  const _headerTag = (props.header?.as ?? "div") as React.ElementType;
+  const _previewTag = (props.preview?.as ?? "div") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_RoomDoodleCard_div_0b1057c8_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_headerTag {..._omit(props.header as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_RoomDoodleCard_div_901be1bf_0", props.header?.className].filter(Boolean).join(" ")}>
+        <span className="_pc_RoomDoodleCard_span_6f0e1a55_0">
+          {props.title}
+        </span>
+        <span className="_pc_RoomDoodleCard_span_a262ac54_0">
+          {props.meta}
+        </span>
+      </_headerTag>
+      <_previewTag {..._omit(props.preview as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_RoomDoodleCard_div_250e0ec2_0", props.preview?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_previewTag>
+    </_rootTag>
+  );
+});
+
+export type RoomDoodleCardProps = BaseRoomDoodleCardProps;
+export const RoomDoodleCard = React.memo(_RoomDoodleCard);
+
+export type BaseCanvasDoodleToolbarProps = {
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _CanvasDoodleToolbar = React.forwardRef<HTMLElement, BaseCanvasDoodleToolbarProps>(function _CanvasDoodleToolbar(props, ref) {
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_CanvasDoodleToolbar_div_59c4cc06_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.children}
+    </_rootTag>
+  );
+});
+
+export type CanvasDoodleToolbarProps = BaseCanvasDoodleToolbarProps;
+export const CanvasDoodleToolbar = React.memo(_CanvasDoodleToolbar);
+

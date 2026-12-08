@@ -451,6 +451,68 @@ impl ChannelClient {
             .map_err(|e| format!("Invalid RoomMessage reply: {e}"))
     }
 
+    /// Discover all built-in AND custom engine (`engines/*/schema.json`) pipelines plus host capabilities.
+    pub async fn describe_pipelines(&self) -> Result<Value, String> {
+        self.command("pipeline.describe", json!({})).await
+    }
+
+    /// Broadcast a live `synthesis_progress` stage update for any built-in or custom engine pipeline.
+    pub async fn report_pipeline_progress(
+        &self,
+        progress: &crate::synthesis::SynthesisProgress,
+    ) -> Result<Value, String> {
+        let payload = serde_json::to_value(progress).map_err(|e| e.to_string())?;
+        self.command("pipeline.progress", payload).await
+    }
+
+    /// Run a built-in engine pipeline or obtain an `agent_driven` handoff for a custom engine.
+    pub async fn run_pipeline(
+        &self,
+        style_id: Option<&str>,
+        target_id: Option<&str>,
+        art_direction: Option<&str>,
+        blob_shas: &[String],
+    ) -> Result<Value, String> {
+        self.command(
+            "pipeline.run",
+            json!({
+                "styleId": style_id,
+                "targetId": target_id,
+                "artDirection": art_direction,
+                "blobShas": blob_shas,
+            }),
+        )
+        .await
+    }
+
+    /// Promote a workspace-scoped `BlobStore` blob into immutable `sources/*` so any engine pipeline can consume it.
+    pub async fn promote_blob_to_source(
+        &self,
+        sha256: &str,
+        filename: Option<&str>,
+    ) -> Result<Value, String> {
+        self.command(
+            "sources.promoteBlob",
+            json!({ "sha256": sha256, "filename": filename }),
+        )
+        .await
+    }
+
+    /// Stage or iteratively update a non-destructive multi-file draft (`.pc` + `codeWrites` + `assetWrites`),
+    /// supporting `private: true` off-screen self-critique polish loops before atomic publish.
+    pub async fn upsert_draft(
+        &self,
+        proposal: &crate::observe::VariationProposal,
+    ) -> Result<Value, String> {
+        let val = serde_json::to_value(proposal).map_err(|e| e.to_string())?;
+        self.command("staging.upsertDraft", json!({ "variation": val })).await
+    }
+
+    /// Atomically publish a staged variation/draft (`.pc` + `codeWrites` + `assetWrites`) onto the live canvas.
+    pub async fn apply_draft(&self, variation_id: &str) -> Result<Value, String> {
+        self.command("staging.apply", json!({ "variationId": variation_id })).await
+    }
+
     /// Upload a safe content-addressed attachment blob scoped to this workspace.
     pub async fn upload_blob(
         &self,

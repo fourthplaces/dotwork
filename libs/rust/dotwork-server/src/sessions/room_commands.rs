@@ -267,6 +267,88 @@ impl SessionStore {
         Ok(stored)
     }
 
+    /// Post a rich Room message carrying optional Wave 3A/3C `reply_to`, `to`, `attachments`, and `blocks`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_room_message_rich(
+        &self,
+        session_id: &str,
+        thread_id: &str,
+        actor: Actor,
+        text: String,
+        message_id: Option<String>,
+        tx_id: Option<String>,
+        pc_files_touched: Vec<String>,
+        quick_replies: Vec<crate::dotproj::QuickReplyOption>,
+        reply_to: Option<String>,
+        to: Vec<String>,
+        attachments: Vec<crate::room::BlobRef>,
+        blocks: Vec<crate::room::MessageBlock>,
+    ) -> Result<RoomMessage, String> {
+        let tid = if thread_id.trim().is_empty() {
+            MAIN_THREAD_ID
+        } else {
+            thread_id.trim()
+        };
+        let now = now_epoch_ms();
+        let (rev, stored, inserted) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let (stored, inserted) = s.room.append_message(
+                RoomMessage {
+                    id: message_id
+                        .filter(|id| !id.trim().is_empty())
+                        .unwrap_or_else(|| next_room_id("msg")),
+                    thread_id: tid.to_string(),
+                    actor,
+                    kind: crate::room::RoomEntryKind::Message,
+                    text,
+                    at_ms: now,
+                    client_msg_id: None,
+                    tx_id,
+                    tx_group_id: None,
+                    rev: Some(s.rev),
+                    step: None,
+                    streaming: false,
+                    refs: Vec::new(),
+                    mentions: Vec::new(),
+                    delegated_origin: false,
+                    source_ids: Vec::new(),
+                    pc_files_touched,
+                    quick_replies,
+                    reply_to,
+                    to,
+                    attachments,
+                    blocks,
+                    reactions: BTreeMap::new(),
+                },
+                now,
+            );
+            if inserted {
+                if tid == MAIN_THREAD_ID {
+                    s.conversations
+                        .entry(MAIN_THREAD_ID.to_string())
+                        .or_default()
+                        .push(stored.to_legacy_conversation_message());
+                }
+                if let Some(ref sp) = s.source_path {
+                    let _ = s.room.persist_to_dotproj_dir(sp);
+                }
+            }
+            (s.rev, stored, inserted)
+        };
+        if inserted {
+            self.emit(
+                session_id,
+                "room_message_appended",
+                rev,
+                json!({ "threadId": stored.thread_id, "message": stored }),
+            );
+        }
+        Ok(stored)
+    }
+
     /// Atomically claim a Room thread using the unified [`SessionReconciler`] fenced [`FieldLease`]
     /// on `FieldPath::room_thread(thread_id)`. Returns the active lease (including fencing `lease_token`).
     pub fn claim_room_thread(
@@ -421,15 +503,23 @@ impl SessionStore {
                         "room_thread_created"
                             | "room_thread_updated"
                             | "room_message_appended"
+                            | "room_entry_updated"
                             | "conversation_appended"
+                            | "doodle_stroke_upserted"
+                            | "doodle_cleared"
                             | "lease_acquired"
                             | "lease_released"
                     ) {
                         let (threads, msgs, _) = check_new()?;
+                        let doodle_strokes = self
+                            .list_channel_doodle_strokes(session_id, None)
+                            .unwrap_or_default();
                         return Ok(json!({
                             "changed": true,
                             "cancelled": false,
+                            "eventType": ev.event_type,
                             "openThreads": threads,
+                            "doodleStrokes": doodle_strokes,
                             "latestMessageId": msgs.last().map(|m| m.id.clone()),
                             "messages": msgs.into_iter().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
                         }));
@@ -812,6 +902,25 @@ impl SessionStore {
                         previewing_id: None,
                     };
                 }
+                "variations.upsert" => {
+                    let raw = params
+                        .get("variation")
+                        .ok_or_else(|| "variations.upsert requires a \"variation\" object".to_string())?;
+                    let mut p: VariationProposal = serde_json::from_value(raw.clone())
+                        .map_err(|e| format!("invalid variation: {e}"))?;
+                    if p.id.trim().is_empty() {
+                        p.id = format!("draft-{}", s.staging.proposals.len() + 1);
+                    }
+                    p.origin = origin.to_string();
+                    p.status = "pending".to_string();
+                    let (filtered, _) = enforce_locks(&p.patch, &s.focus.locked_params);
+                    p.patch = filtered;
+                    if let Some(existing) = s.staging.proposals.iter_mut().find(|v| v.id == p.id) {
+                        *existing = p;
+                    } else {
+                        s.staging.proposals.push(p);
+                    }
+                }
                 "variations.preview" => {
                     let vid = params
                         .get("variationId")
@@ -858,7 +967,10 @@ impl SessionStore {
                     } else {
                         format!("Variation: {}", proposal.label.trim())
                     };
-                    if !proposal.pc_ops.is_empty() || !proposal.code_writes.is_empty() {
+                    if !proposal.pc_ops.is_empty()
+                        || !proposal.code_writes.is_empty()
+                        || !proposal.asset_writes.is_empty()
+                    {
                         let mut tx = WorkspaceTransaction::new(origin, "ai", lbl);
                         // Group Paperclip mutations by `.pc` path so multiple ops on one file compose cleanly.
                         let mut pc_docs: BTreeMap<String, paperclip::Document> = BTreeMap::new();
@@ -932,6 +1044,31 @@ impl SessionStore {
                                 path: format!("code/{rel}"),
                                 content: content.clone(),
                                 media_type: Some("text/javascript".to_string()),
+                                retention: Some(RetentionPolicy::Versioned),
+                            });
+                        }
+                        for (raw_asset_path, sha256) in &proposal.asset_writes {
+                            let clean = raw_asset_path.trim().trim_start_matches('/');
+                            if clean.is_empty()
+                                || clean.contains("..")
+                                || clean.contains('\\')
+                                || clean.starts_with("room/")
+                                || clean.starts_with("blobs/")
+                            {
+                                return Err(format!("Invalid draft asset path \"{raw_asset_path}\"."));
+                            }
+                            let (mime, bytes) = self
+                                .blobs
+                                .get_with_dir(session_id, sha256, s.source_path.as_deref())
+                                .ok_or_else(|| {
+                                    format!(
+                                        "Draft asset blob \"{sha256}\" for \"{clean}\" not found in workspace."
+                                    )
+                                })?;
+                            tx.ops.push(DocOp::PutBlob {
+                                path: clean.to_string(),
+                                bytes,
+                                media_type: Some(mime),
                                 retention: Some(RetentionPolicy::Versioned),
                             });
                         }

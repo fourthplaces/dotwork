@@ -477,6 +477,41 @@ export class WorkspaceChannelClient {
     return this.sendCommand('doodle.commitToThread', req);
   }
 
+  /** Discover all built-in AND custom engine (`engines/<name>/schema.json`) pipelines + host capabilities. */
+  describePipelines(): Promise<unknown> {
+    return this.sendCommand('pipeline.describe', {});
+  }
+
+  /** Stream live stage progress for any built-in or custom engine pipeline. */
+  reportPipelineProgress(progress: Record<string, unknown>): Promise<unknown> {
+    return this.sendCommand('pipeline.progress', progress);
+  }
+
+  /** Run a built-in engine pipeline or obtain an `agent_driven` handoff for a custom engine. */
+  runPipeline(req: {
+    styleId?: string;
+    targetId?: string;
+    artDirection?: string;
+    blobShas?: string[];
+  }): Promise<unknown> {
+    return this.sendCommand('pipeline.run', req);
+  }
+
+  /** Promote a workspace-scoped `BlobStore` attachment/doodle into immutable `sources/*`. */
+  promoteBlobToSource(sha256: string, filename?: string): Promise<unknown> {
+    return this.sendCommand('sources.promoteBlob', filename ? { sha256, filename } : { sha256 });
+  }
+
+  /** Stage or update a private/public multi-file draft (`.pc` + `codeWrites` + `assetWrites`). */
+  upsertDraft(variation: Record<string, unknown>): Promise<unknown> {
+    return this.sendCommand('staging.upsertDraft', { variation });
+  }
+
+  /** Atomically publish a staged draft onto the live canvas. */
+  applyDraft(variationId: string): Promise<unknown> {
+    return this.sendCommand('staging.apply', { variationId });
+  }
+
   private parseChannelHttpEndpoint(): { httpBase: string; token: string | null } {
     const httpUrl = this.opts.url
       .replace(/^ws:\/\//i, 'http://')

@@ -27,6 +27,7 @@ function toSurfacePoint(pt: Point, transform: Transform): Point {
 import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
 import { OverlayRenderer } from './OverlayRenderer.tsx';
 import {
+  CanvasDoodleToolbar,
   CanvasPinActivityPill,
   CanvasPinComposer,
   CanvasPinMarker,
@@ -193,9 +194,12 @@ export type ToolsLayerProps = {
   onCanvasToolGesture?: (gesture: CanvasToolGesture) => void;
   /** Multiplayer Doodle & Motion-Arrow Board mode (`'off' | 'stroke' | 'arrow'`). */
   doodleMode?: 'off' | 'stroke' | 'arrow';
+  /** Visibility of the doodle overlay (`'show' | 'dim' | 'hide'`, auto-dims on render `E12`). */
+  doodleVisibility?: 'show' | 'dim' | 'hide';
   doodleStrokes?: StageDoodleStroke[];
   liveDoodleStrokes?: StageDoodleStroke[];
   onDoodleModeChange?: (mode: 'off' | 'stroke' | 'arrow') => void;
+  onDoodleVisibilityChange?: (visibility: 'show' | 'dim' | 'hide') => void;
   onDoodleLiveStroke?: (stroke: {
     strokeId: string;
     kind: 'stroke' | 'arrow';
@@ -210,8 +214,74 @@ export type ToolsLayerProps = {
     points: Array<[number, number]>;
   }) => void;
   onDoodleClear?: () => void;
-  onDoodleCommitToThread?: () => void;
+  onDoodleCommitToThread?: (pngBlob?: Blob | null) => void;
 };
+
+/** Render vector strokes & directional motion arrows into a padded transparent PNG `Blob` for multimodal AI agents. */
+function renderDoodleStrokesToPngBlob(strokes: StageDoodleStroke[]): Promise<Blob | null> {
+  if (typeof document === 'undefined' || strokes.length === 0) return Promise.resolve(null);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const st of strokes) {
+    for (const [x, y] of st.points) {
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return Promise.resolve(null);
+  const pad = 28;
+  const rawW = Math.max(64, maxX - minX + pad * 2);
+  const rawH = Math.max(64, maxY - minY + pad * 2);
+  const scale = Math.min(2, 1024 / Math.max(rawW, rawH));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(64, Math.round(rawW * scale));
+  canvas.height = Math.max(64, Math.round(rawH * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return Promise.resolve(null);
+  ctx.scale(scale, scale);
+  ctx.translate(-minX + pad, -minY + pad);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const st of strokes) {
+    if (st.points.length === 0) continue;
+    ctx.save();
+    ctx.strokeStyle = st.color || '#6ee7b7';
+    ctx.fillStyle = st.color || '#6ee7b7';
+    ctx.lineWidth = Math.max(2.5, st.width || 3);
+    if (st.kind === 'arrow') ctx.setLineDash([8, 5]);
+    ctx.beginPath();
+    ctx.moveTo(st.points[0]![0], st.points[0]![1]);
+    for (let i = 1; i < st.points.length; i += 1) {
+      ctx.lineTo(st.points[i]![0], st.points[i]![1]);
+    }
+    ctx.stroke();
+    if (st.kind === 'arrow' && st.points.length >= 2) {
+      ctx.setLineDash([]);
+      const last = st.points[st.points.length - 1]!;
+      const prev = st.points[st.points.length - 2]!;
+      const ang = Math.atan2(last[1] - prev[1], last[0] - prev[0]);
+      const head = 13;
+      ctx.beginPath();
+      ctx.moveTo(last[0], last[1]);
+      ctx.lineTo(last[0] - head * Math.cos(ang - Math.PI / 6), last[1] - head * Math.sin(ang - Math.PI / 6));
+      ctx.lineTo(last[0] - head * Math.cos(ang + Math.PI / 6), last[1] - head * Math.sin(ang + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), 'image/png');
+    } catch {
+      resolve(null);
+    }
+  });
+}
 
 export function ToolsLayer(props: ToolsLayerProps) {
   const [pinText, setPinText] = useState('');
@@ -749,7 +819,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {allDoodleStrokes.length > 0 ? (
+      {allDoodleStrokes.length > 0 && (isDoodleActive || props.doodleVisibility !== 'hide') ? (
         <svg
           data-testid="multiplayer-doodle-layer"
           style={{
@@ -759,6 +829,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
             height: '100%',
             pointerEvents: 'none',
             zIndex: 24,
+            opacity: !isDoodleActive && props.doodleVisibility === 'dim' ? 0.25 : 1,
+            transition: 'opacity 180ms ease',
           }}
           aria-hidden="true"
         >
@@ -800,26 +872,19 @@ export function ToolsLayer(props: ToolsLayerProps) {
         </svg>
       ) : null}
 
-      {isDoodleActive ? (
-        <div
-          data-testid="multiplayer-doodle-toolbar"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
+      {isDoodleActive || (props.doodleStrokes?.length ?? 0) > 0 ? (
+        <CanvasDoodleToolbar
+          root={{
+            'data-testid': 'multiplayer-doodle-toolbar',
+            onPointerDown: (e) => e.stopPropagation(),
+            onClick: (e) => e.stopPropagation(),
+          }}
           style={{
             position: 'absolute',
             top: 56,
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 40,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '5px 9px',
-            borderRadius: 999,
-            background: 'var(--dw-glass, rgba(16, 17, 22, 0.92))',
-            border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.16))',
-            backdropFilter: 'blur(16px)',
-            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.48)',
             pointerEvents: 'auto',
           }}
         >
@@ -855,29 +920,64 @@ export function ToolsLayer(props: ToolsLayerProps) {
           >
             Motion Arrow
           </button>
-          <span style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.14)' }} />
-          {['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6'].map((hex) => (
+          {isDoodleActive ? (
+            <>
+              <span style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.14)' }} />
+              {['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6'].map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  aria-label={`Doodle color ${hex}`}
+                  onClick={() => setDoodleColor(hex)}
+                  style={{
+                    width: 15,
+                    height: 15,
+                    borderRadius: 999,
+                    background: hex,
+                    border: doodleColor === hex ? '2px solid #fff' : '1px solid rgba(255,255,255,0.28)',
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                />
+              ))}
+            </>
+          ) : null}
+          {(props.doodleStrokes?.length ?? 0) > 0 && props.onDoodleVisibilityChange ? (
             <button
-              key={hex}
               type="button"
-              aria-label={`Doodle color ${hex}`}
-              onClick={() => setDoodleColor(hex)}
-              style={{
-                width: 15,
-                height: 15,
-                borderRadius: 999,
-                background: hex,
-                border: doodleColor === hex ? '2px solid #fff' : '1px solid rgba(255,255,255,0.28)',
-                cursor: 'pointer',
-                padding: 0,
+              data-testid="doodle-visibility-toggle"
+              onClick={() => {
+                const cur = props.doodleVisibility ?? 'show';
+                const next = cur === 'show' ? 'dim' : cur === 'dim' ? 'hide' : 'show';
+                props.onDoodleVisibilityChange?.(next);
               }}
-            />
-          ))}
+              style={{
+                padding: '3px 8px',
+                borderRadius: 999,
+                border: '1px solid rgba(255,255,255,0.14)',
+                background: 'rgba(255,255,255,0.06)',
+                color: 'var(--dw-muted, #cbd5e1)',
+                fontSize: 11,
+                cursor: 'pointer',
+              }}
+            >
+              {(props.doodleVisibility ?? 'show') === 'show'
+                ? 'Overlay: On'
+                : props.doodleVisibility === 'dim'
+                  ? 'Overlay: Dim'
+                  : 'Overlay: Hidden'}
+            </button>
+          ) : null}
           {(props.doodleStrokes?.length ?? 0) > 0 && props.onDoodleCommitToThread ? (
             <button
               type="button"
               data-testid="doodle-send-to-thread"
-              onClick={props.onDoodleCommitToThread}
+              onClick={() => {
+                const committed = props.doodleStrokes ?? [];
+                void renderDoodleStrokesToPngBlob(committed).then((pngBlob) => {
+                  props.onDoodleCommitToThread?.(pngBlob);
+                });
+              }}
               style={{
                 padding: '3px 10px',
                 borderRadius: 999,
@@ -909,23 +1009,25 @@ export function ToolsLayer(props: ToolsLayerProps) {
               Clear
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={() => props.onDoodleModeChange?.('off')}
-            style={{
-              padding: '3px 8px',
-              borderRadius: 999,
-              border: 'none',
-              background: 'rgba(255,255,255,0.08)',
-              color: 'var(--dw-ink, #f8fafc)',
-              fontSize: 11,
-              fontWeight: 550,
-              cursor: 'pointer',
-            }}
-          >
-            Done
-          </button>
-        </div>
+          {isDoodleActive ? (
+            <button
+              type="button"
+              onClick={() => props.onDoodleModeChange?.('off')}
+              style={{
+                padding: '3px 8px',
+                borderRadius: 999,
+                border: 'none',
+                background: 'rgba(255,255,255,0.08)',
+                color: 'var(--dw-ink, #f8fafc)',
+                fontSize: 11,
+                fontWeight: 550,
+                cursor: 'pointer',
+              }}
+            >
+              Done
+            </button>
+          ) : null}
+        </CanvasDoodleToolbar>
       ) : null}
       {liveToolStroke && liveToolStroke.length > 0 ? (
         <svg

@@ -1258,3 +1258,87 @@ public component RoomReactionPill {
     }
   }
 }
+
+/**
+ * Embedded spatial doodle + motion-arrow preview card (`MessageBlock::Doodle`) inside Room threads.
+ * @aka("doodle card", "sketch card", "motion arrow preview")
+ * @region("right-panel")
+ */
+public component RoomDoodleCard {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: theme.space02
+      padding: theme.space03
+      radius: 9px
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: rgba(15, 23, 42, 0.48)
+      color: theme.ink
+    }
+    style variant theme.light {
+      background: theme.surface
+    }
+
+    div header {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: theme.space02
+      }
+      span title {
+        style {
+          font: { size: theme.textXs, weight: 600 }
+          color: theme.ink
+        }
+        slot title {
+          text "Canvas Doodle"
+        }
+      }
+      span meta {
+        style {
+          font: { size: theme.text2xs }
+          color: theme.muted
+        }
+        slot meta
+      }
+    }
+
+    div preview {
+      style {
+        borderRadius: 6px
+        overflow: hidden
+        background: rgba(0, 0, 0, 0.28)
+      }
+      slot children
+    }
+  }
+}
+
+/**
+ * Floating top-center toolbar pill when Multiplayer Doodle & Motion-Arrow mode is active.
+ * @aka("doodle bar", "sketch toolbar", "motion arrow bar")
+ * @region("canvas")
+ */
+public component CanvasDoodleToolbar {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: theme.space02
+      padding: { x: theme.space04, y: theme.space02 }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.glass
+      backdropFilter: blur(16px)
+      color: theme.ink
+      shadow: { x: 0, y: 10px, blur: 28px, color: rgba(0, 0, 0, 0.48) }
+      pointerEvents: auto
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 8px, blur: 24px, color: rgba(15, 23, 42, 0.14) }
+    }
+    slot children
+  }
+}

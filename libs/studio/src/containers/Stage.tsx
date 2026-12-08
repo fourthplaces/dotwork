@@ -91,6 +91,7 @@ export function Stage(props: {
     title?: string;
     document?: string;
     clearBoard?: boolean;
+    pngBlob?: Blob | null;
   }) => void;
 }) {
   const send = useSend();
@@ -114,6 +115,7 @@ export function Stage(props: {
   const localActivePcPath = useDotwork((s) => s.session.activePcPath);
   const doodleStrokes = useDotwork((s) => s.session.doodleStrokes);
   const doodleMode = useDotwork((s) => s.session.doodleMode);
+  const doodleVisibility = useDotwork((s) => s.session.doodleVisibility);
   const liveDoodleStrokes = useMemo(
     () =>
       collaborators
@@ -593,6 +595,9 @@ export function Stage(props: {
           pinItems.length === 0 &&
           peerSelections.length === 0 &&
           peerCursors.length === 0 &&
+          doodleMode === 'off' &&
+          doodleStrokes.length === 0 &&
+          liveDoodleStrokes.length === 0 &&
           !selected &&
           !highlighted) ? null : (
           <ToolsLayer
@@ -1078,6 +1083,7 @@ export function Stage(props: {
             }
             resolveBlobUrl={props.resolveBlobUrl}
             doodleMode={doodleMode}
+            doodleVisibility={doodleVisibility}
             doodleStrokes={doodleStrokes.filter((st) => {
               const activeDoc = (localActivePcPath ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
               const stDoc = (st.document ?? '').replace(/^\/+/, '').replace(/^pc\//, '');
@@ -1085,6 +1091,9 @@ export function Stage(props: {
             })}
             liveDoodleStrokes={liveDoodleStrokes}
             onDoodleModeChange={(mode) => send({ type: 'ui/doodleModeChanged', mode })}
+            onDoodleVisibilityChange={(visibility) =>
+              send({ type: 'ui/doodleVisibilityChanged', visibility })
+            }
             onDoodleLiveStroke={(stroke) =>
               props.onDoodleLiveStroke?.(
                 stroke ? { ...stroke, document: localActivePcPath ?? null } : null,
@@ -1097,12 +1106,13 @@ export function Stage(props: {
               })
             }
             onDoodleClear={() => props.onDoodleClear?.(localActivePcPath ?? null)}
-            onDoodleCommitToThread={() =>
+            onDoodleCommitToThread={(pngBlob) =>
               props.onDoodleCommitToThread?.({
                 threadId: activePinId ?? 'main',
                 title: localActivePcPath ? `Doodle on ${localActivePcPath}` : 'Canvas Doodle',
                 document: localActivePcPath ?? undefined,
-                clearBoard: true,
+                clearBoard: false,
+                pngBlob,
               })
             }
             onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}

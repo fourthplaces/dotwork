@@ -219,9 +219,11 @@ pub struct DotprojArchive {
     pub engine_files: BTreeMap<String, String>,
     /// Map of thread name -> reference-based chat messages (`conversations/<thread>.jsonl`).
     pub conversation_logs: BTreeMap<String, Vec<ConversationMessage>>,
-    /// Unified Multiplayer Design Room threads (`room/threads.json`) & append-only messages (`room/messages.jsonl`).
+    /// Unified Multiplayer Design Room threads (`room/threads.json`), append-only messages
+    /// (`room/messages.jsonl`), and persistent multiplayer canvas doodle board (`room/doodle.json`).
     pub room_threads_json: Option<String>,
     pub room_messages_jsonl: Option<String>,
+    pub room_doodle_json: Option<String>,
 }
 
 fn fixed_time() -> DateTime {
@@ -344,6 +346,7 @@ impl DotprojArchive {
             conversation_logs: BTreeMap::new(),
             room_threads_json: None,
             room_messages_jsonl: None,
+            room_doodle_json: None,
         }
     }
 
@@ -476,6 +479,10 @@ impl DotprojArchive {
             }
             if let Some(ref raw) = self.room_messages_jsonl {
                 zip.start_file("room/messages.jsonl", deflated).map_err(|e| e.to_string())?;
+                zip.write_all(raw.as_bytes()).map_err(|e| e.to_string())?;
+            }
+            if let Some(ref raw) = self.room_doodle_json {
+                zip.start_file("room/doodle.json", deflated).map_err(|e| e.to_string())?;
                 zip.write_all(raw.as_bytes()).map_err(|e| e.to_string())?;
             }
 
@@ -662,6 +669,13 @@ impl DotprojArchive {
             }
             std::fs::write(dst, raw.as_bytes()).map_err(|e| e.to_string())?;
         }
+        if let Some(ref raw) = self.room_doodle_json {
+            let dst = dir.join("room").join("doodle.json");
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dst, raw.as_bytes()).map_err(|e| e.to_string())?;
+        }
         for (rel, bytes) in &self.sources_files {
             let Ok(clean) = sanitize_rel_subpath(rel, "sources/") else {
                 continue;
@@ -745,6 +759,7 @@ impl DotprojArchive {
         }
         let room_threads_json = std::fs::read_to_string(dir.join("room").join("threads.json")).ok();
         let room_messages_jsonl = std::fs::read_to_string(dir.join("room").join("messages.jsonl")).ok();
+        let room_doodle_json = std::fs::read_to_string(dir.join("room").join("doodle.json")).ok();
         Ok(Self {
             manifest,
             preview_png,
@@ -757,6 +772,7 @@ impl DotprojArchive {
             conversation_logs,
             room_threads_json,
             room_messages_jsonl,
+            room_doodle_json,
         })
     }
 
@@ -860,6 +876,7 @@ impl DotprojArchive {
         let mut conversation_logs = BTreeMap::new();
         let mut room_threads_json: Option<String> = None;
         let mut room_messages_jsonl: Option<String> = None;
+        let mut room_doodle_json: Option<String> = None;
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
@@ -920,6 +937,11 @@ impl DotprojArchive {
                 if let Ok(text) = String::from_utf8(buf) {
                     room_messages_jsonl = Some(text);
                 }
+            } else if name == "room/doodle.json" {
+                let buf = read_bounded(&mut file, &mut total_extracted)?;
+                if let Ok(text) = String::from_utf8(buf) {
+                    room_doodle_json = Some(text);
+                }
             }
         }
 
@@ -935,6 +957,7 @@ impl DotprojArchive {
             conversation_logs,
             room_threads_json,
             room_messages_jsonl,
+            room_doodle_json,
         })
     }
 }

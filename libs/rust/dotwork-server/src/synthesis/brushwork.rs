@@ -131,6 +131,82 @@ impl EngineSynthesizer for BrushworkSynthesizer {
         "dotwork/brushwork"
     }
 
+    fn describe_pipeline(&self, sources: &[ProjectSourceItem]) -> super::EnginePipelineSpec {
+        let styles = self
+            .suggest_styles(sources)
+            .into_iter()
+            .map(|o| super::PipelineStyleSpec {
+                id: o.id,
+                label: o.label,
+                description: o.description,
+                recommended: o.recommended,
+                badge: if o.badge.is_empty() { None } else { Some(o.badge) },
+            })
+            .collect();
+        super::EnginePipelineSpec {
+            target_id: "dotwork/brushwork".to_string(),
+            label: "Brushwork Living Illustration".to_string(),
+            description: Some(
+                "Multi-stage painterly storytelling pipeline: doodle & motion arrows -> illustration -> CoreML/Qwen layer slicing -> 3D/2.5D interpretation -> private polish -> live 60fps canvas."
+                    .to_string(),
+            ),
+            kind: "builtin".to_string(),
+            supports_doodle_input: true,
+            supports_motion_arrows: true,
+            supports_layer_slicing: true,
+            supports_private_drafts: true,
+            styles,
+            stages: vec![
+                super::PipelineStageSpec {
+                    id: "read-doodle".to_string(),
+                    label: "Reading Doodle & Motion Arrows".to_string(),
+                    description: Some("Inspect sketch silhouette, flow arrows, and reference palette.".to_string()),
+                    host_capability: None,
+                    private: false,
+                },
+                super::PipelineStageSpec {
+                    id: "illustrate".to_string(),
+                    label: "Generating Painted Illustration".to_string(),
+                    description: Some("Render full-color illustration studies conditioned on the doodle.".to_string()),
+                    host_capability: Some("ai_image".to_string()),
+                    private: false,
+                },
+                super::PipelineStageSpec {
+                    id: "slice-layers".to_string(),
+                    label: "Slicing Layers (CoreML / Qwen)".to_string(),
+                    description: Some("Decompose illustration into clean foreground, subject, sky, and atmospheric slices.".to_string()),
+                    host_capability: Some("vision".to_string()),
+                    private: false,
+                },
+                super::PipelineStageSpec {
+                    id: "interpret-scene".to_string(),
+                    label: "Interpreting Shapes, Depth & Motion".to_string(),
+                    description: Some("Map sliced layers and motion arrows into Brushwork depth planes, dot density, and wind springs.".to_string()),
+                    host_capability: Some("ai_json".to_string()),
+                    private: false,
+                },
+                super::PipelineStageSpec {
+                    id: "private-polish".to_string(),
+                    label: "Private Self-Critique Polish".to_string(),
+                    description: Some("Refine balance, contrast, and brushwork in private draft staging before landing live.".to_string()),
+                    host_capability: Some("draft_staging".to_string()),
+                    private: true,
+                },
+                super::PipelineStageSpec {
+                    id: "publish".to_string(),
+                    label: "Streaming to Live Canvas".to_string(),
+                    description: Some("Commit polished `.pc` scene and layer assets atomically with 1-click Undo.".to_string()),
+                    host_capability: None,
+                    private: false,
+                },
+            ],
+            prompt_guide: Some(
+                "Ask a compact clarifying prompt (style, fidelity, 2.5D/3D depth) before expensive illustration/slicing, stage private polish drafts, and map motion arrows to wind/flow curves."
+                    .to_string(),
+            ),
+        }
+    }
+
     fn suggest_styles(&self, sources: &[ProjectSourceItem]) -> Vec<StyleOption> {
         let visual_count = sources
             .iter()
@@ -2899,6 +2975,8 @@ fn build_sketch_variation_proposals(
             patch: p1,
             pc_ops: Vec::new(),
             code_writes: std::collections::BTreeMap::new(),
+            asset_writes: std::collections::BTreeMap::new(),
+            private: false,
             status: "pending".to_string(),
             origin: "ai".to_string(),
             preview_data_url: None,
@@ -2911,6 +2989,8 @@ fn build_sketch_variation_proposals(
             patch: p2,
             pc_ops: Vec::new(),
             code_writes: std::collections::BTreeMap::new(),
+            asset_writes: std::collections::BTreeMap::new(),
+            private: false,
             status: "pending".to_string(),
             origin: "ai".to_string(),
             preview_data_url: None,
@@ -2923,6 +3003,8 @@ fn build_sketch_variation_proposals(
             patch: p3,
             pc_ops: Vec::new(),
             code_writes: std::collections::BTreeMap::new(),
+            asset_writes: std::collections::BTreeMap::new(),
+            private: false,
             status: "pending".to_string(),
             origin: "ai".to_string(),
             preview_data_url: None,

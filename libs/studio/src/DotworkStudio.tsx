@@ -1281,6 +1281,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               machine.dispatch({ type: 'session/doodleCleared', docPath });
               return;
             }
+            if (
+              ev.eventType === 'reconcile_committed' ||
+              ev.eventType === 'style_synthesized' ||
+              (ev.eventType === 'synthesis_progress' &&
+                typeof ev.payload.fraction === 'number' &&
+                ev.payload.fraction >= 1)
+            ) {
+              // E12: Auto-dim the raw doodle overlay once rendered art lands (stays toggleable!).
+              if (machine.getState().session.doodleStrokes.length > 0) {
+                machine.dispatch({ type: 'ui/doodleVisibilityChanged', visibility: 'dim' });
+              }
+            }
             if (ev.eventType === 'room_entry_updated') {
               const rawMsg = ev.payload.message;
               const pid = projectRef.current?.id ?? '';
@@ -1865,7 +1877,27 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               });
             }}
             onDoodleCommitToThread={(req) => {
-              void channelClientRef.current?.doodleCommitToThread(req).catch((err) => {
+              void (async () => {
+                const ch = channelClientRef.current;
+                if (!ch) return;
+                let uploadedBlob: import('./session/types.ts').BlobRef | undefined;
+                if (req.pngBlob) {
+                  try {
+                    const res = await ch.uploadBlob(req.pngBlob, 'doodle.png', 'image/png');
+                    uploadedBlob = res.blob;
+                  } catch {
+                    // Proceed with pure vector strokes if PNG upload is unavailable
+                  }
+                }
+                await ch.doodleCommitToThread({
+                  threadId: req.threadId,
+                  title: req.title,
+                  document: req.document,
+                  blob: uploadedBlob,
+                  clearBoard: req.clearBoard ?? false,
+                });
+                machine.dispatch({ type: 'ui/doodleModeChanged', mode: 'off' });
+              })().catch((err) => {
                 if (typeof console !== 'undefined' && console.warn) {
                   console.warn('[DotworkStudio] doodleCommitToThread failed', err);
                 }

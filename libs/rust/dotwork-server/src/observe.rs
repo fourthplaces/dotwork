@@ -300,6 +300,15 @@ pub struct VariationProposal {
     /// Optional code file writes (e.g. `behavior.js`) applied atomically on approval.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub code_writes: BTreeMap<String, String>,
+    /// Optional binary/text workspace asset writes (`workspace/relative/path` -> `BlobStore` sha256)
+    /// applied atomically alongside `pc_ops` & `code_writes` on approval — works for any engine
+    /// (Brushwork sliced layers, custom engine sprites/textures/tilemaps, shaders, etc.).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asset_writes: BTreeMap<String, String>,
+    /// When `true`, marks this proposal as a private off-screen draft (e.g., during a quiet
+    /// multi-pass self-critique polish loop) so Studio keeps the live canvas calm until published.
+    #[serde(default)]
+    pub private: bool,
     #[serde(default = "default_status_pending")]
     pub status: String,
     #[serde(default = "default_origin_mcp")]

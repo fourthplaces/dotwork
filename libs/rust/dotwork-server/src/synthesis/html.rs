@@ -23,6 +23,55 @@ impl EngineSynthesizer for HtmlSynthesizer {
         "html"
     }
 
+    fn describe_pipeline(&self, sources: &[ProjectSourceItem]) -> super::EnginePipelineSpec {
+        let styles = self
+            .suggest_styles(sources)
+            .into_iter()
+            .map(|o| super::PipelineStyleSpec {
+                id: o.id,
+                label: o.label,
+                description: o.description,
+                recommended: o.recommended,
+                badge: if o.badge.is_empty() { None } else { Some(o.badge) },
+            })
+            .collect();
+        super::EnginePipelineSpec {
+            target_id: "html".to_string(),
+            label: "Paperclip HTML / UI".to_string(),
+            description: Some("Zero-cascade Paperclip UI component and design token synthesis.".to_string()),
+            kind: "builtin".to_string(),
+            supports_doodle_input: true,
+            supports_motion_arrows: false,
+            supports_layer_slicing: false,
+            supports_private_drafts: true,
+            styles,
+            stages: vec![
+                super::PipelineStageSpec {
+                    id: "inspect-layout".to_string(),
+                    label: "Inspecting Doodle & Components".to_string(),
+                    description: Some("Read rough wireframe layout, tokens, and component hierarchy.".to_string()),
+                    host_capability: None,
+                    private: false,
+                },
+                super::PipelineStageSpec {
+                    id: "apply-layout".to_string(),
+                    label: "Applying Layout & Design Tokens".to_string(),
+                    description: Some("Author structured Paperclip components and design tokens.".to_string()),
+                    host_capability: Some("ai_json".to_string()),
+                    private: false,
+                },
+                super::PipelineStageSpec {
+                    id: "private-polish".to_string(),
+                    label: "Verifying Visual Fit".to_string(),
+                    description: Some("Critique spacing, alignment, and contrast in a private draft before publishing.".to_string()),
+                    host_capability: Some("draft_staging".to_string()),
+                    private: true,
+                },
+            ],
+            prompt_guide: None,
+        }
+    }
+
     fn suggest_styles(&self, sources: &[ProjectSourceItem]) -> Vec<StyleOption> {
         let has_only_text = !sources.is_empty()
             && sources

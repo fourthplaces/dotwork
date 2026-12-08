@@ -18,6 +18,55 @@ impl EngineSynthesizer for SkinSynthesizer {
         "dotwork/skin"
     }
 
+    fn describe_pipeline(&self, sources: &[ProjectSourceItem]) -> super::EnginePipelineSpec {
+        let styles = self
+            .suggest_styles(sources)
+            .into_iter()
+            .map(|o| super::PipelineStyleSpec {
+                id: o.id,
+                label: o.label,
+                description: o.description,
+                recommended: o.recommended,
+                badge: if o.badge.is_empty() { None } else { Some(o.badge) },
+            })
+            .collect();
+        super::EnginePipelineSpec {
+            target_id: "dotwork/skin".to_string(),
+            label: "Portable GPU Shader / Skin".to_string(),
+            description: Some("Cross-platform WGSL / Metal / GLSL shader synthesis and interactive sweet-spot tuning.".to_string()),
+            kind: "builtin".to_string(),
+            supports_doodle_input: true,
+            supports_motion_arrows: true,
+            supports_layer_slicing: false,
+            supports_private_drafts: true,
+            styles,
+            stages: vec![
+                super::PipelineStageSpec {
+                    id: "draft-shader".to_string(),
+                    label: "Drafting Shader & Palette".to_string(),
+                    description: Some("Map palette tokens and motion arrows onto GPU uniforms and flow fields.".to_string()),
+                    host_capability: Some("ai_json".to_string()),
+                    private: false,
+                },
+                super::PipelineStageSpec {
+                    id: "compile-gpu".to_string(),
+                    label: "Compiling Portable GPU Targets".to_string(),
+                    description: Some("Validate WGSL -> MSL / GLSL / SPIR-V targets.".to_string()),
+                    host_capability: None,
+                    private: false,
+                },
+                super::PipelineStageSpec {
+                    id: "private-polish".to_string(),
+                    label: "Tuning Motion & Sweet Spots".to_string(),
+                    description: Some("Critique frame timing and contrast privately before publishing.".to_string()),
+                    host_capability: Some("draft_staging".to_string()),
+                    private: true,
+                },
+            ],
+            prompt_guide: None,
+        }
+    }
+
     fn suggest_styles(&self, sources: &[ProjectSourceItem]) -> Vec<StyleOption> {
         let has_audio = sources.iter().any(|s| s.media_type.starts_with("audio/"));
         let has_visual = sources.iter().any(|s| {

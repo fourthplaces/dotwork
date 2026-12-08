@@ -527,6 +527,30 @@ pub fn tools_list() -> Value {
                 "required": ["sessionId", "imageBase64"]
             }
         }),
+        json!({
+            "name": "session_pipelines",
+            "description": "Discover all rendering engine pipelines for a session — including both built-in engines (Brushwork, Skin, HTML) and any custom engines discovered under `engines/*/schema.json` — along with their stages, styles, promptGuide, doodle stroke count, and host capabilities (Vision CoreML/Qwen, AI image/JSON, private draft staging, BlobStore).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "session_promote_blob",
+            "description": "Promote a workspace-scoped BlobStore attachment or committed canvas doodle PNG (`sha256`) into immutable `sources/*` so any built-in or custom engine synthesis pipeline can consume it directly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "sha256": { "type": "string" },
+                    "filename": { "type": "string" }
+                },
+                "required": ["sessionId", "sha256"]
+            }
+        }),
     ];
     tools.extend([
         json!({
@@ -663,7 +687,7 @@ pub fn tools_list() -> Value {
         }),
         json!({
             "name": "room_message_post",
-            "description": "Post an immutable, idempotency-keyed reply message into a Room thread (Chat \"main\" or an anchored canvas comment pin).",
+            "description": "Post an immutable, idempotency-keyed reply message into a Room thread (Chat \"main\" or an anchored canvas comment pin), optionally carrying interactive MessageBlock cards (Prompt, Gallery, Filmstrip, Doodle, Attachment) and BlobRef attachments.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -672,7 +696,11 @@ pub fn tools_list() -> Value {
                     "text": { "type": "string" },
                     "messageId": { "type": "string" },
                     "txId": { "type": "string" },
-                    "pcFilesTouched": { "type": "array", "items": { "type": "string" } }
+                    "replyTo": { "type": "string" },
+                    "to": { "type": "array", "items": { "type": "string" } },
+                    "pcFilesTouched": { "type": "array", "items": { "type": "string" } },
+                    "attachments": { "type": "array", "items": { "type": "object" }, "description": "Optional content-addressed BlobRef attachments." },
+                    "blocks": { "type": "array", "items": { "type": "object" }, "description": "Optional typed MessageBlock cards: prompt, gallery, filmstrip, doodle, or attachment." }
                 },
                 "required": ["sessionId", "threadId", "text"]
             }
@@ -2265,10 +2293,39 @@ pub async fn dispatch_session_tool(
                 _ => None,
             };
             let threads = store.list_room_threads(&sid, status)?;
+            let doodle_strokes = store
+                .list_channel_doodle_strokes(&sid, None)
+                .unwrap_or_default();
             Ok(ToolReply::json(&json!({
                 "ok": true,
                 "sessionId": sid,
+                "surfaceFeatures": crate::channel::SurfaceFeatures::dotwork_studio(),
                 "threads": threads,
+                "doodleStrokes": doodle_strokes,
+            })))
+        }
+        "session_pipelines" => {
+            let sid = str_arg("sessionId")?;
+            let described = store.describe_session_pipelines(&sid)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "pipelines": described.get("pipelines").cloned().unwrap_or_else(|| json!([])),
+                "activeTarget": described.get("activeTarget").cloned().unwrap_or(Value::Null),
+                "doodleStrokeCount": described.get("doodleStrokeCount").cloned().unwrap_or(json!(0)),
+                "hostCapabilities": described.get("hostCapabilities").cloned().unwrap_or_else(|| json!({})),
+            })))
+        }
+        "session_promote_blob" => {
+            let sid = str_arg("sessionId")?;
+            let sha256 = str_arg("sha256")?;
+            let filename = args.get("filename").and_then(Value::as_str);
+            let (sources, suggestions, _) =
+                store.promote_blob_to_source(&sid, &sha256, filename, &ctx.actor.name)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "sessionId": sid,
+                "sources": sources,
+                "suggestions": suggestions,
             })))
         }
         "room_thread_create" => {
@@ -2301,12 +2358,25 @@ pub async fn dispatch_session_tool(
             let text = str_arg("text")?;
             let message_id = args.get("messageId").and_then(Value::as_str).map(str::to_string);
             let tx_id = args.get("txId").and_then(Value::as_str).map(str::to_string);
+            let reply_to = args.get("replyTo").and_then(Value::as_str).map(str::to_string);
+            let to: Vec<String> = args
+                .get("to")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
             let pc_files_touched: Vec<String> = args
                 .get("pcFilesTouched")
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
                 .unwrap_or_default();
-            let message = store.post_room_message(
+            let attachments: Vec<crate::room::BlobRef> = args
+                .get("attachments")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let blocks: Vec<crate::room::MessageBlock> = args
+                .get("blocks")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let message = store.post_room_message_rich(
                 &sid,
                 &thread_id,
                 ctx.actor.clone(),
@@ -2315,6 +2385,10 @@ pub async fn dispatch_session_tool(
                 tx_id,
                 pc_files_touched,
                 Vec::new(),
+                reply_to,
+                to,
+                attachments,
+                blocks,
             )?;
             Ok(ToolReply::json(&json!({
                 "ok": true,

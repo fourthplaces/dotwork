@@ -929,3 +929,61 @@
 ._pc_RoomReactionPill_span_53de6958_0 {
   color: var(--dw-muted, #8d8c88);
 }
+
+._pc_RoomDoodleCard_div_0b1057c8_0 {
+  background: rgba(15, 23, 42, 0.48);
+  border: 1px solid var(--dw-borderStrong, #343440);
+  color: var(--dw-ink, #f3f2ed);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space02, 4px);
+  padding: var(--dw-space03, 8px);
+  border-radius: 9px;
+}
+
+:host([data-pc-variant~="light"]) ._pc_RoomDoodleCard_div_0b1057c8_0, [data-pc-variant~="light"] ._pc_RoomDoodleCard_div_0b1057c8_0 {
+  background: var(--dw-surface, #121216);
+}
+
+._pc_RoomDoodleCard_div_901be1bf_0 {
+  align-items: center;
+  display: flex;
+  gap: var(--dw-space02, 4px);
+  justify-content: space-between;
+}
+
+._pc_RoomDoodleCard_span_6f0e1a55_0 {
+  color: var(--dw-ink, #f3f2ed);
+  font-size: var(--dw-textXs, 11.5px);
+  font-weight: 600;
+}
+
+._pc_RoomDoodleCard_span_a262ac54_0 {
+  color: var(--dw-muted, #8d8c88);
+  font-size: var(--dw-text2xs, 10px);
+}
+
+._pc_RoomDoodleCard_div_250e0ec2_0 {
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+._pc_CanvasDoodleToolbar_div_59c4cc06_0 {
+  align-items: center;
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  background: var(--dw-glass, rgba(16, 16, 20, 0.9));
+  border: 1px solid var(--dw-borderStrong, #343440);
+  color: var(--dw-ink, #f3f2ed);
+  display: inline-flex;
+  gap: var(--dw-space02, 4px);
+  padding: var(--dw-space02, 4px) var(--dw-space04, 12px);
+  pointer-events: auto;
+  border-radius: var(--dw-radiusPill, 999px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+}
+
+:host([data-pc-variant~="light"]) ._pc_CanvasDoodleToolbar_div_59c4cc06_0, [data-pc-variant~="light"] ._pc_CanvasDoodleToolbar_div_59c4cc06_0 {
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}

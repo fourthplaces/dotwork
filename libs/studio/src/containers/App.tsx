@@ -84,6 +84,7 @@ export function App(props: {
     title?: string;
     document?: string;
     clearBoard?: boolean;
+    pngBlob?: Blob | null;
   }) => void;
 }) {
   const send = useSend();

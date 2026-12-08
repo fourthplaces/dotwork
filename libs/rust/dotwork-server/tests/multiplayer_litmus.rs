@@ -2723,3 +2723,310 @@ async fn l17_generic_rust_channel_client_and_multiplayer_doodle_motion_arrow_boa
     peer.close();
     late.close();
 }
+
+/// L18 — Generalized Custom-Engine Pipeline End-to-End:
+/// Proves that a completely custom engine (`engines/comic-strip/schema.json` with its own
+/// declarative `"pipeline"`, plus a zero-config custom engine `engines/minimal-viz/schema.json`)
+/// follows its own creative pipeline end-to-end with ZERO Rust/Studio changes:
+/// - Persistent `DoodleBoard` (`room/doodle.json` round-trips through `.dotproj` archive export & reload)
+/// - `pipeline.describe` discovers built-in AND custom engines dynamically
+/// - `pipeline.run` hands off custom engines cleanly as `mode: "agent_driven"`
+/// - `sources.promoteBlob` bridges workspace-scoped `BlobStore` into `sources/*`
+/// - `pipeline.progress` streams live custom-engine stage updates into Studio's event bus
+/// - `staging.upsertDraft` (`private: true`) iterates multi-file `.pc` + `codeWrites` + binary
+///   `assetWrites` (referencing `BlobStore` sha256s) off-screen WITHOUT mutating the live canvas
+/// - `staging.apply` atomically commits `.pc`, code, and binary assets in ONE transaction!
+#[tokio::test]
+async fn l18_generalized_custom_engine_pipeline_doodle_persistence_blob_bridge_and_private_drafts() {
+    use dotwork_server::channel_client::{ChannelClient, ChannelClientConfig};
+    use dotwork_server::doodle::DoodleStrokeKind;
+    use dotwork_server::observe::VariationProposal;
+    use dotwork_server::synthesis::SynthesisProgress;
+    use dotwork_server::workspace_store::{DocOp, RetentionPolicy, WorkspaceTransaction};
+
+    let (store, ws_id, _tmp) = make_multi_file_store();
+
+    // 1. Seed TWO completely custom engines into the workspace (zero Rust engine adapters!):
+    //    - `custom/comic-strip` declares its own multi-stage pipeline in `schema.json`
+    //    - `custom/minimal-viz` omits `"pipeline"` completely and still gets a default custom pipeline!
+    let comic_schema = json!({
+        "id": "custom/comic-strip",
+        "label": "Comic Strip Engine",
+        "description": "Multi-panel ink comic renderer.",
+        "runtime": "web-dom",
+        "pipeline": {
+            "supportsDoodleInput": true,
+            "supportsMotionArrows": true,
+            "supportsLayerSlicing": true,
+            "supportsPrivateDrafts": true,
+            "promptGuide": "Turn rough panel boxes and motion arrows into inked speech-bubble panels.",
+            "styles": [
+                { "id": "comic-noir", "label": "Noir Ink", "description": "High-contrast brush ink", "recommended": true }
+            ],
+            "stages": [
+                { "id": "read-panels", "label": "Reading Panel Doodle & Flow" },
+                { "id": "ink-panels", "label": "Inking Panels", "hostCapability": "ai_image" },
+                { "id": "private-lettering", "label": "Private Lettering Polish", "hostCapability": "draft_staging", "private": true }
+            ]
+        },
+        "elements": [{ "tag": "Panel", "args": [] }]
+    });
+    let minimal_schema = json!({
+        "id": "custom/minimal-viz",
+        "label": "Minimal Data Viz",
+        "description": "Custom chart renderer.",
+        "runtime": "web-dom",
+        "elements": [{ "tag": "Plot", "args": [] }]
+    });
+    let mut seed_tx = WorkspaceTransaction::new("designer", "user", "Register custom engines");
+    seed_tx.ops.push(DocOp::PutText {
+        path: "engines/comic-strip/schema.json".into(),
+        content: serde_json::to_string_pretty(&comic_schema).unwrap(),
+        media_type: Some("application/json".into()),
+        retention: Some(RetentionPolicy::Versioned),
+    });
+    seed_tx.ops.push(DocOp::PutText {
+        path: "engines/minimal-viz/schema.json".into(),
+        content: serde_json::to_string_pretty(&minimal_schema).unwrap(),
+        media_type: Some("application/json".into()),
+        retention: Some(RetentionPolicy::Versioned),
+    });
+    store.apply_workspace_transaction(&ws_id, seed_tx).unwrap();
+
+    let host = spawn_test_server(store.clone()).await;
+    let base_http = format!("http://{host}");
+
+    let grant_human = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:creator"), None)
+        .unwrap();
+    let grant_agent = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:agent-comic"), None)
+        .unwrap();
+
+    let mut cfg_h = ChannelClientConfig::new(&base_http, &ws_id, "Creator");
+    cfg_h.grant_token = Some(grant_human.token);
+    let human = ChannelClient::connect(cfg_h).await.unwrap();
+
+    let mut cfg_a = ChannelClientConfig::new(&base_http, &ws_id, "ComicAgent");
+    cfg_a.grant_token = Some(grant_agent.token);
+    let agent = ChannelClient::connect(cfg_a).await.unwrap();
+
+    // 2. Creator draws a panel sketch + motion arrow; verify persistence in `.dotproj` archive!
+    human
+        .doodle_upsert(
+            Some("st-panel-box"),
+            DoodleStrokeKind::Stroke,
+            vec![[10.0, 10.0], [200.0, 10.0], [200.0, 140.0]],
+            Some("#6ee7b7"),
+            Some(3.5),
+            Some("panel 1"),
+            Some("header.pc"),
+        )
+        .await
+        .unwrap();
+    human
+        .doodle_upsert(
+            Some("st-action-arrow"),
+            DoodleStrokeKind::Arrow,
+            vec![[40.0, 90.0], [180.0, 50.0]],
+            Some("#7dd3fc"),
+            Some(3.0),
+            Some("whoosh"),
+            Some("header.pc"),
+        )
+        .await
+        .unwrap();
+
+    // Export `.dotproj` archive bytes and re-open into a fresh session — `room/doodle.json` must survive!
+    let exported_bytes = store.export_dotproj(&ws_id, None).unwrap();
+    let (reopened_id, _, _) = store
+        .open_session(OpenSessionInput {
+            title: Some("Reopened Comic".into()),
+            dotproj_bytes: Some(exported_bytes),
+            ..Default::default()
+        })
+        .unwrap();
+    let persisted_strokes = store.list_channel_doodle_strokes(&reopened_id, None).unwrap();
+    assert_eq!(
+        persisted_strokes.len(),
+        2,
+        "DoodleBoard strokes & motion arrows must persist across .dotproj export and reload"
+    );
+
+    // 3. Agent calls `pipeline.describe` -> discovers built-ins AND BOTH custom engines!
+    let desc = agent.describe_pipelines().await.unwrap();
+    let pipelines = desc["pipelines"].as_array().expect("pipelines array");
+    let comic_pipe = pipelines
+        .iter()
+        .find(|p| p["targetId"] == "custom/comic-strip")
+        .expect("custom/comic-strip pipeline must be discovered dynamically from schema.json");
+    assert_eq!(comic_pipe["kind"], "custom");
+    assert_eq!(comic_pipe["supportsLayerSlicing"], true);
+    assert_eq!(comic_pipe["stages"].as_array().unwrap().len(), 3);
+    assert_eq!(comic_pipe["stages"][2]["private"], true);
+
+    let minimal_pipe = pipelines
+        .iter()
+        .find(|p| p["targetId"] == "custom/minimal-viz")
+        .expect("zero-config custom engine must also receive a default custom pipeline");
+    assert_eq!(minimal_pipe["kind"], "custom");
+    assert!(minimal_pipe["stages"].as_array().unwrap().len() >= 3);
+
+    assert!(
+        pipelines.iter().any(|p| p["targetId"] == "dotwork/brushwork" && p["kind"] == "builtin"),
+        "built-in Brushwork synthesizer must also appear alongside custom engines"
+    );
+
+    // 4. Creator uploads a real 1x1 PNG doodle snapshot into BlobStore, commits it to "main",
+    //    and Agent promotes that blob into immutable `sources/*` + invokes `pipeline.run`!
+    let mut png_buf = Vec::new();
+    {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([24, 180, 120, 255]));
+        let mut cursor = std::io::Cursor::new(&mut png_buf);
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .unwrap();
+    }
+    let doodle_blob = human
+        .upload_blob(png_buf.clone(), "panel-sketch.png", "image/png")
+        .await
+        .unwrap();
+
+    let handoff = agent
+        .run_pipeline(
+            Some("comic-noir"),
+            Some("custom/comic-strip"),
+            Some("rainy noir alley"),
+            &[doodle_blob.sha256.clone()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(handoff["mode"], "agent_driven");
+    assert_eq!(handoff["pipeline"]["targetId"], "custom/comic-strip");
+    assert_eq!(handoff["doodleStrokes"].as_array().unwrap().len(), 2);
+    assert!(
+        !handoff["promotedSources"].as_array().unwrap().is_empty(),
+        "pipeline.run must promote BlobStore doodle blob into immutable sources/*"
+    );
+
+    // 5. Agent streams custom-engine `pipeline.progress` events -> live human receives `synthesis_progress`!
+    let prog = SynthesisProgress {
+        run_id: "run-comic-1".into(),
+        target_id: "custom/comic-strip".into(),
+        style_id: "comic-noir".into(),
+        style_label: "Noir Ink".into(),
+        step_index: 1,
+        total_steps: 3,
+        steps: vec![
+            "Reading Panel Doodle & Flow".into(),
+            "Inking Panels".into(),
+            "Private Lettering Polish".into(),
+        ],
+        label: "Inking Panels".into(),
+        detail: Some("Pass 1/2 private critique".into()),
+        fraction: 0.5,
+        preview_data_url: None,
+    };
+    agent.report_pipeline_progress(&prog).await.unwrap();
+
+    let mut saw_progress = false;
+    for _ in 0..16 {
+        if let Ok(Some(dotwork_server::channel_client::ChannelServerEvent::DurableFeed {
+            event_type,
+            payload,
+            ..
+        })) = tokio::time::timeout(std::time::Duration::from_millis(250), human.recv_event()).await
+        {
+            if event_type == "synthesis_progress"
+                && payload["targetId"] == "custom/comic-strip"
+                && payload["label"] == "Inking Panels"
+            {
+                saw_progress = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_progress, "human subscriber must receive custom engine synthesis_progress live");
+
+    // 6. Private self-critique polish loop:
+    //    Agent uploads sliced layer PNG into BlobStore, stages a `private: true` draft with
+    //    `.pc` + `codeWrites` + `assetWrites` (pass 1 -> refined pass 2), verifying live workspace
+    //    docs remain UNTOUCHED while iterating privately!
+    let layer_blob = agent
+        .upload_blob(png_buf.clone(), "panel-1-ink.png", "image/png")
+        .await
+        .unwrap();
+
+    let mut pass1_code = std::collections::BTreeMap::new();
+    pass1_code.insert("comic-motion.js".into(), "export const speed = 0.5;".into());
+    let mut pass1_assets = std::collections::BTreeMap::new();
+    pass1_assets.insert("assets/panel-1-ink.png".into(), layer_blob.sha256.clone());
+
+    let draft_pass1 = VariationProposal {
+        id: "draft-comic-1".into(),
+        label: "Noir Panel Pass 1".into(),
+        rationale: "Initial ink pass".into(),
+        target_scope: None,
+        patch: Default::default(),
+        pc_ops: vec![StateOp::PcReplace {
+            path: "header.pc".into(),
+            content: "token bg #111111\npublic component Header {\n  render div {\n    text \"Draft 1\"\n  }\n}\n".into(),
+        }],
+        code_writes: pass1_code,
+        asset_writes: pass1_assets.clone(),
+        private: true,
+        status: "pending".into(),
+        origin: "agent".into(),
+        preview_data_url: None,
+    };
+    agent.upsert_draft(&draft_pass1).await.unwrap();
+
+    // Live workspace MUST NOT be mutated yet!
+    assert!(
+        store.read_workspace_doc(&ws_id, "assets/panel-1-ink.png").unwrap().is_none(),
+        "private draft must NOT flash assets onto live workspace before apply"
+    );
+    assert!(
+        store.read_workspace_doc(&ws_id, "code/comic-motion.js").unwrap().is_none(),
+        "private draft must NOT flash code onto live workspace before apply"
+    );
+
+    // Pass 2 refines the same private draft in place before publishing!
+    let mut pass2_code = std::collections::BTreeMap::new();
+    pass2_code.insert("comic-motion.js".into(), "export const speed = 1.25;".into());
+    let draft_pass2 = VariationProposal {
+        label: "Noir Panel Polished".into(),
+        rationale: "Tightened contrast and spring speed after self-critique".into(),
+        pc_ops: vec![StateOp::PcReplace {
+            path: "header.pc".into(),
+            content: "token bg #090b10\npublic component Header {\n  render div {\n    text \"Polished Comic\"\n  }\n}\n".into(),
+        }],
+        code_writes: pass2_code,
+        ..draft_pass1
+    };
+    agent.upsert_draft(&draft_pass2).await.unwrap();
+
+    // 7. Atomically publish polished draft -> .pc + code + binary asset ALL land together!
+    agent.apply_draft("draft-comic-1").await.unwrap();
+
+    let (_, published_asset) = store
+        .read_workspace_doc(&ws_id, "assets/panel-1-ink.png")
+        .unwrap()
+        .expect("published draft assetWrites must land in WorkspaceDocumentStore");
+    assert_eq!(published_asset, png_buf);
+
+    let (_, published_code) = store
+        .read_workspace_doc(&ws_id, "code/comic-motion.js")
+        .unwrap()
+        .expect("published draft codeWrites must land in WorkspaceDocumentStore");
+    assert_eq!(String::from_utf8(published_code).unwrap(), "export const speed = 1.25;");
+
+    let (_, published_pc) = store
+        .read_workspace_doc(&ws_id, "pc/header.pc")
+        .unwrap()
+        .expect("published draft pcOps must land in WorkspaceDocumentStore");
+    assert!(String::from_utf8(published_pc).unwrap().contains("Polished Comic"));
+
+    human.close();
+    agent.close();
+}
