@@ -144,6 +144,8 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
             anchor,
             threadVersion: thread.version,
             activeClaim: thread.activeClaim ?? null,
+            activeParticipants: thread.activeParticipants ?? [],
+            entryCount: thread.entryCount ?? tMsgs.length,
             isRoomBacked: true,
             resolved: thread.status === 'resolved',
             text:
@@ -155,8 +157,19 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
             replies: rest.map((m) => ({
               id: m.id,
               author: m.actor.kind === 'human' ? 'user' : 'designer',
-              text: m.actor.kind !== 'human' && m.actor.name ? `${m.actor.name}: ${m.text}` : m.text,
+              authorName: m.actor.name || undefined,
+              kind: m.kind ?? 'message',
+              text:
+                (m.kind ?? 'message') === 'message' && m.actor.kind !== 'human' && m.actor.name
+                  ? `${m.actor.name}: ${m.text}`
+                  : m.text,
               at: m.atMs ? new Date(m.atMs).toISOString() : event.at,
+              txId: m.txId ?? null,
+              txGroupId: m.txGroupId ?? null,
+              rev: m.rev ?? null,
+              step: m.step ?? null,
+              streaming: Boolean(m.streaming),
+              pcFilesTouched: m.pcFilesTouched,
               ...(m.quickReplies && m.quickReplies.length > 0 ? { quickReplies: m.quickReplies } : {}),
             })),
           });

@@ -133,9 +133,44 @@ export type ThreadAnchor =
 
 export interface ThreadClaimView {
   holder: string;
+  sessionId?: string | null;
   leaseId: string;
   leaseToken: number;
   expiresAtMs: number;
+}
+
+export type RoomEntryKind = 'message' | 'step' | 'revision' | 'system';
+
+export interface RoomStepMeta {
+  action: string;
+  summary: string;
+  detail?: string | null;
+  status: 'running' | 'ok' | 'error';
+  durationMs?: number | null;
+}
+
+export interface RoomRef {
+  kind: string;
+  value: string;
+}
+
+export interface ThreadParticipantActivity {
+  sessionId: string;
+  principalId: string;
+  name: string;
+  color: string;
+  avatarHash?: string | null;
+  status: string;
+  label?: string | null;
+  updatedAtMs: number;
+}
+
+export interface ThreadEntryPreview {
+  id: string;
+  actorName: string;
+  kind: RoomEntryKind;
+  text: string;
+  atMs: number;
 }
 
 export interface RoomThread {
@@ -146,17 +181,29 @@ export interface RoomThread {
   createdBy: RoomActor;
   createdAtMs: number;
   updatedAtMs: number;
+  noteOnly?: boolean;
   activeClaim?: ThreadClaimView | null;
+  activeParticipants?: ThreadParticipantActivity[];
+  entryCount?: number;
+  lastEntryPreview?: ThreadEntryPreview | null;
 }
 
 export interface RoomMessage {
   id: string;
   threadId: string;
   actor: RoomActor;
+  kind?: RoomEntryKind;
   text: string;
   atMs: number;
+  clientMsgId?: string | null;
   txId?: string | null;
+  txGroupId?: string | null;
   rev?: number | null;
+  step?: RoomStepMeta | null;
+  streaming?: boolean;
+  refs?: RoomRef[];
+  mentions?: string[];
+  delegatedOrigin?: boolean;
   sourceIds?: string[];
   pcFilesTouched?: string[];
   quickReplies?: SessionQuickReplyOption[];

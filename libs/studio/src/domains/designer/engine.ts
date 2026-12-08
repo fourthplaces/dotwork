@@ -599,11 +599,14 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
     }
   }
 
-  function shouldRunBuiltInTurn(text: string, pinId: string | null): boolean {
-    const explicitChat = /\B@chat\b/i.test(text);
-    if (pinId && !explicitChat) return false;
-    const hasLiveAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
-    if (!pinId && hasLiveAgent && !explicitChat) return false;
+  function shouldRunBuiltInTurn(text: string, pinId: string | null, noteOnly = false): boolean {
+    if (noteOnly) return false;
+    const explicitInvoke = /\B@(chat|designer)\b/i.test(text);
+    const hasExternalAgent = getState().session.collaborators.some((c) => c.kind === 'agent');
+    // When an external MCP / Mothership participant is attached, stay passive unless explicitly @mentioned.
+    if (hasExternalAgent && !explicitInvoke) return false;
+    // In standalone mode (no external participant attached), respond cleanly to BOTH Chat and stage pins!
+    void pinId;
     return true;
   }
 
@@ -676,6 +679,22 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
             attachments: event.attachments,
           });
         }
+        return;
+      }
+      if (event.type === 'ui/pinSubmitted') {
+        const pinId = `pin-${event.id}`;
+        if (!shouldRunBuiltInTurn(event.text, pinId, Boolean(event.isRule))) {
+          return;
+        }
+        void runTurn({
+          id: event.id,
+          at: event.at,
+          projectId: event.projectId,
+          entityId: event.entityId,
+          pinId,
+          text: event.text,
+          attachments: [],
+        });
         return;
       }
       if (event.type === 'ui/messageSubmitted') {

@@ -39,6 +39,7 @@ export type DesignerState = {
     callId: string;
     projectId: string;
     targetEntityId: string | null;
+    pinId?: string | null;
     phase: DesignerTurnPhase;
   };
   queuedMessages: QueuedMessage[];

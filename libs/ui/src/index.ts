@@ -82,6 +82,13 @@ export {
   type LeftSidebarSectionItem,
 } from './views/panels/LeftEntitiesPanel.tsx';
 export {
+  ThreadView,
+  type ThreadViewProps,
+  type ThreadViewEntry,
+  type ThreadViewStep,
+  type ThreadViewActivePeer,
+} from './views/room/ThreadView.tsx';
+export {
   RightDesignerPanel,
   type RightPanelTab,
   type RightDesignerPanelProps,

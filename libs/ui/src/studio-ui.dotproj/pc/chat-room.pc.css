@@ -145,7 +145,7 @@
   justify-content: center;
   border-radius: var(--dw-radiusPill, 999px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
-  transition: transform 120ms ease, background 120ms ease, border-color 120ms ease;
+  transition: transform 120ms ease, background 120ms ease, border-color 120ms ease, box-shadow 180ms ease;
   width: 26px;
 }
 
@@ -166,9 +166,62 @@
   color: var(--dw-canvasGreen, #6ee7b7);
 }
 
+._pc_CanvasPinMarker_button_e8688210_0.v-working {
+  background: rgba(110, 231, 183, 0.24);
+  border-color: var(--dw-canvasGreen, #6ee7b7);
+  color: var(--dw-canvasGreen, #6ee7b7);
+  box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.32);
+}
+
+._pc_CanvasPinMarker_button_e8688210_0.v-responded {
+  border-color: rgba(110, 231, 183, 0.65);
+  color: var(--dw-canvasGreen, #6ee7b7);
+}
+
 ._pc_CanvasPinMarker_button_e8688210_0.v-orphaned {
   border-style: dashed;
   opacity: 0.72;
+}
+
+._pc_CanvasPinActivityPill_div_08bdaa7f_0 {
+  align-items: center;
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  background: var(--dw-surface, #121216);
+  border: 1px solid rgba(110, 231, 183, 0.42);
+  color: var(--dw-ink, #f3f2ed);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 11px;
+  font-weight: 550;
+  gap: 6px;
+  line-height: 1.2;
+  max-width: 220px;
+  overflow: hidden;
+  padding: 4px 9px;
+  pointer-events: auto;
+  border-radius: var(--dw-radiusPill, 999px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:host([data-pc-variant~="light"]) ._pc_CanvasPinActivityPill_div_08bdaa7f_0, [data-pc-variant~="light"] ._pc_CanvasPinActivityPill_div_08bdaa7f_0 {
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+}
+
+._pc_CanvasPinActivityPill_span_81078816_0 {
+  background: var(--dw-canvasGreen, #6ee7b7);
+  flex-shrink: 0;
+  height: 7px;
+  border-radius: var(--dw-radiusPill, 999px);
+  width: 7px;
+}
+
+._pc_CanvasPinActivityPill_span_32f71793_0 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 ._pc_CanvasPinComposer_div_846b2103_0 {

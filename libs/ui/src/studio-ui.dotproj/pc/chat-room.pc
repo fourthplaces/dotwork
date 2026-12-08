@@ -196,6 +196,8 @@ public component QuickReplyChip {
 public component CanvasPinMarker {
   variant active
   variant claimed
+  variant working
+  variant responded
   variant orphaned
   variant hovered trigger { hover }
 
@@ -213,7 +215,7 @@ public component CanvasPinMarker {
       justifyContent: center
       cursor: pointer
       shadow: { x: 0, y: 6px, blur: 18px, color: rgba(0, 0, 0, 0.55) }
-      transition: transform 120ms ease, background 120ms ease, border-color 120ms ease
+      transition: transform 120ms ease, background 120ms ease, border-color 120ms ease, box-shadow 180ms ease
     }
     style variant hovered {
       borderColor: theme.ink
@@ -229,6 +231,16 @@ public component CanvasPinMarker {
       background: rgba(110, 231, 183, 0.18)
       color: theme.canvasGreen
     }
+    style variant working {
+      borderColor: theme.canvasGreen
+      background: rgba(110, 231, 183, 0.24)
+      color: theme.canvasGreen
+      shadow: { x: 0, y: 0, blur: 0, spread: 4px, color: rgba(110, 231, 183, 0.32) }
+    }
+    style variant responded {
+      borderColor: rgba(110, 231, 183, 0.65)
+      color: theme.canvasGreen
+    }
     style variant orphaned {
       borderStyle: dashed
       opacity: 0.72
@@ -236,6 +248,60 @@ public component CanvasPinMarker {
 
     slot children {
       text "1"
+    }
+  }
+}
+
+/**
+ * Floating 1-line live activity pill tucked beside an active stage comment pin
+ * (e.g. "● Designer · Editing Card.pc…" or "● Alice · Typing…").
+ * @aka("pin activity pill", "comment status pill")
+ */
+public component CanvasPinActivityPill {
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: 6px
+      padding: { x: 9px, y: 4px }
+      radius: theme.radiusPill
+      border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.42) }
+      background: theme.surface
+      backdropFilter: blur(14px)
+      color: theme.ink
+      font: { size: 11px, weight: 550 }
+      lineHeight: 1.2
+      whiteSpace: nowrap
+      maxWidth: 220px
+      overflow: hidden
+      textOverflow: ellipsis
+      shadow: { x: 0, y: 6px, blur: 18px, color: rgba(0, 0, 0, 0.45) }
+      pointerEvents: auto
+      cursor: pointer
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 4px, blur: 14px, color: rgba(15, 23, 42, 0.12) }
+    }
+
+    span dot {
+      style {
+        width: 7px
+        height: 7px
+        radius: theme.radiusPill
+        background: theme.canvasGreen
+        flexShrink: 0
+      }
+    }
+
+    span label {
+      style {
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      slot children {
+        text "Working…"
+      }
     }
   }
 }

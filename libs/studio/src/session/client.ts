@@ -1103,6 +1103,14 @@ export class DotworkSessionClient {
     return body.thread;
   }
 
+  /** Cooperative cancel signal for an active thread turn (`POST .../room/threads/{id}/cancel`). */
+  async cancelRoomThread(threadId: string): Promise<void> {
+    await this.http(
+      `${this.endpoint}/room/threads/${encodeURIComponent(threadId)}/cancel`,
+      { method: 'POST' },
+    );
+  }
+
   /** Cursor-resumable `@fourthplaces/live-view` stream for this session's Room threads. */
   roomThreadsLiveView(): RoomThreadsLiveView {
     const sid = this.endpoint.split('/').pop() ?? '';

@@ -143,6 +143,7 @@ export function Stage(props: {
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
   const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
   const visiblePins = useDotwork(selectVisiblePins);
+  const designerTurn = useDotwork((s) => s.designer.turn);
 
   const transformStartBoxRef = useRef<Box | null>(null);
   const [liveStroke, setLiveStroke] = useState<Array<[number, number]> | null>(null);
@@ -328,6 +329,87 @@ export function Stage(props: {
     });
   }, [rootPlugin, stageRects, pcInterface, pcTree, selectedEntityId]);
   const pinItems = visiblePins.map((n, idx) => {
+    const activePeers = [
+      ...(n.activeParticipants ?? []).map((p) => ({
+        id: p.sessionId,
+        name: p.name,
+        color: p.color,
+        status: p.status,
+        label: p.label ?? null,
+      })),
+      ...collaborators
+        .filter(
+          (c) =>
+            c.activity?.status &&
+            c.activity.status !== 'idle' &&
+            c.activity.targetScope === n.id &&
+            !(n.activeParticipants ?? []).some((p) => p.principalId === c.id),
+        )
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          status: c.activity!.status,
+          label: c.activity?.label ?? null,
+        })),
+    ];
+
+    const localTurnActive = designerTurn?.pinId === n.id;
+    const localTurnLabel = localTurnActive
+      ? designerTurn?.phase === 'watching'
+        ? 'Designer · Watching motion…'
+        : designerTurn?.phase === 'refining'
+          ? 'Designer · Refining…'
+          : 'Designer · Working…'
+      : null;
+    const peerActivityLabel =
+      activePeers.length > 0
+        ? `${activePeers[0]!.name} · ${
+            activePeers[0]!.label ||
+            (activePeers[0]!.status === 'typing' ? 'Typing…' : `${activePeers[0]!.status}…`)
+          }`
+        : null;
+    const activityLabel = peerActivityLabel ?? localTurnLabel;
+
+    const entries = n.replies.map((r) => ({
+      id: r.id,
+      author: r.author,
+      authorName: r.authorName,
+      kind: r.kind,
+      text: r.text,
+      at: r.at,
+      txId: r.txId ?? null,
+      txGroupId: r.txGroupId ?? null,
+      rev: r.rev ?? null,
+      step: r.step
+        ? {
+            id: r.id,
+            action: r.step.action,
+            summary: r.step.summary,
+            detail: r.step.detail ?? null,
+            status: r.step.status,
+            durationMs: r.step.durationMs ?? null,
+          }
+        : null,
+      streaming: r.streaming,
+      pcFilesTouched: r.pcFilesTouched,
+      quickReplies: r.quickReplies,
+    }));
+
+    const basePin = {
+      id: n.id,
+      index: idx + 1,
+      x: n.pin!.x,
+      y: n.pin!.y,
+      claimedBy: n.activeClaim?.holder ?? null,
+      activityLabel,
+      replyCount: n.replies.filter((r) => (r.kind ?? 'message') === 'message').length,
+      resolved: Boolean(n.resolved),
+      entries,
+      activePeers,
+      active: activePinId === n.id,
+      label: n.text,
+    };
+
     if (n.anchor && 'component' in n.anchor) {
       const resolved = resolveHtmlPinWorldPosition({
         anchor: n.anchor,
@@ -335,27 +417,13 @@ export function Stage(props: {
         pcInterface,
       });
       return {
-        id: n.id,
-        index: idx + 1,
-        x: n.pin!.x,
-        y: n.pin!.y,
+        ...basePin,
         worldX: resolved.worldX,
         worldY: resolved.worldY,
         orphaned: resolved.orphaned,
-        claimedBy: n.activeClaim?.holder ?? null,
-        active: activePinId === n.id,
-        label: n.text,
       };
     }
-    return {
-      id: n.id,
-      index: idx + 1,
-      x: n.pin!.x,
-      y: n.pin!.y,
-      claimedBy: n.activeClaim?.holder ?? null,
-      active: activePinId === n.id,
-      label: n.text,
-    };
+    return basePin;
   });
 
   const canvasEngineKey = isSurfaceEngine
@@ -906,7 +974,27 @@ export function Stage(props: {
                   }
                 : undefined
             }
-            onPinClick={(pinId) => send({ type: 'ui/pinSelected', pinId })}
+            onPinClick={(pinId) =>
+              send({ type: 'ui/pinSelected', pinId: activePinId === pinId ? null : pinId })
+            }
+            onPinClose={() => send({ type: 'ui/pinSelected', pinId: null })}
+            onPinReply={(pinId, text) => {
+              if (!project) return;
+              const pinNote = visiblePins.find((p) => p.id === pinId);
+              send({
+                type: 'ui/messageSubmitted',
+                projectId: project.id,
+                entityId: pinNote?.entityId ?? null,
+                pinId,
+                text,
+                isRule: false,
+                attachments: [],
+              });
+            }}
+            onPinToggleResolve={(pinId, nextResolved) =>
+              send({ type: 'ui/pinResolved', threadId: pinId, resolved: nextResolved })
+            }
+            onPinCancelActive={() => send({ type: 'ui/turnCancelled' })}
             onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}
             onDraftPinSubmit={(text, isRule) => {
               if (!project || !draftPin) return;

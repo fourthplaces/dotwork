@@ -26,8 +26,17 @@ function toSurfacePoint(pt: Point, transform: Transform): Point {
 }
 import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
 import { OverlayRenderer } from './OverlayRenderer.tsx';
-import { CanvasPinComposer, CanvasPinMarker } from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
+import {
+  CanvasPinActivityPill,
+  CanvasPinComposer,
+  CanvasPinMarker,
+} from '../../studio-ui.dotproj/pc/chat-room.pc.tsx';
 import { PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
+import {
+  ThreadView,
+  type ThreadViewActivePeer,
+  type ThreadViewEntry,
+} from '../room/ThreadView.tsx';
 
 export const DOTWORK_COMPONENT_DRAG_MIME = 'application/x-dotwork-component';
 
@@ -41,6 +50,12 @@ export type StagePinItem = {
   worldY?: number;
   orphaned?: boolean;
   claimedBy?: string | null;
+  /** Live participant/AI activity label projected onto this stage pin (triggers pulsing ring + floating pill). */
+  activityLabel?: string | null;
+  replyCount?: number;
+  resolved?: boolean;
+  entries?: ThreadViewEntry[];
+  activePeers?: ThreadViewActivePeer[];
   active: boolean;
   label: string;
 };
@@ -131,6 +146,11 @@ export type ToolsLayerProps = {
   /** Optional rendered context menu portal/overlay anchored to the canvas. */
   canvasContextMenu?: ReactNode;
   onPinClick: (pinId: string) => void;
+  onPinReply?: (pinId: string, text: string) => void;
+  onPinToggleResolve?: (pinId: string, nextResolved: boolean) => void;
+  onPinClose?: () => void;
+  onPinCancelActive?: (pinId: string) => void;
+  onPinRevertTx?: (txId: string, txGroupId?: string | null) => void;
   onDraftPinSubmit: (text: string, isRule: boolean) => void;
   onDraftPinDismiss: () => void;
   /** Active canvas tool id contributed by the current scope's engine (`'select'` = pointer selection). */
@@ -914,37 +934,130 @@ export function ToolsLayer(props: ToolsLayerProps) {
           pin.worldY != null
             ? pin.worldY * props.transform.z + props.transform.y
             : pin.y * props.stageSize.height * props.transform.z + props.transform.y;
+        const isWorking = Boolean(pin.activityLabel);
+        const hasReplies = Boolean(pin.replyCount && pin.replyCount > 0);
         const badgeTitle = [
           pin.label,
-          pin.claimedBy ? `Claimed by ${pin.claimedBy}` : null,
+          pin.activityLabel ? pin.activityLabel : pin.claimedBy ? `Claimed by ${pin.claimedBy}` : null,
+          hasReplies ? `${pin.replyCount} ${pin.replyCount === 1 ? 'reply' : 'replies'}` : null,
           pin.orphaned ? '(orphaned anchor)' : null,
         ]
           .filter(Boolean)
           .join(' · ');
         return (
-          <CanvasPinMarker
-            key={pin.id}
-            active={pin.active}
-            claimed={Boolean(pin.claimedBy)}
-            orphaned={Boolean(pin.orphaned)}
-            style={{
-              position: 'absolute',
-              left: `${px}px`,
-              top: `${py}px`,
-              transform: 'translate(-50%, -50%)',
-              pointerEvents: 'auto',
-              zIndex: pin.active ? 22 : 18,
-            }}
-            root={{
-              title: badgeTitle,
-              onClick: (e) => {
-                e.stopPropagation();
-                props.onPinClick(pin.id);
-              },
-            }}
-          >
-            {pin.index}
-          </CanvasPinMarker>
+          <div key={pin.id}>
+            <CanvasPinMarker
+              active={pin.active}
+              claimed={Boolean(pin.claimedBy)}
+              working={isWorking}
+              responded={hasReplies}
+              orphaned={Boolean(pin.orphaned)}
+              style={{
+                position: 'absolute',
+                left: `${px}px`,
+                top: `${py}px`,
+                transform: 'translate(-50%, -50%)',
+                pointerEvents: 'auto',
+                zIndex: pin.active ? 26 : isWorking ? 22 : 18,
+              }}
+              root={{
+                'data-testid': `stage-pin-marker-${pin.id}`,
+                title: badgeTitle,
+                onClick: (e) => {
+                  e.stopPropagation();
+                  props.onPinClick(pin.id);
+                },
+              }}
+            >
+              {pin.index}
+            </CanvasPinMarker>
+
+            {!pin.active && pin.activityLabel ? (
+              <CanvasPinActivityPill
+                style={{
+                  position: 'absolute',
+                  left: `${px + 18}px`,
+                  top: `${py}px`,
+                  transform: 'translateY(-50%)',
+                  zIndex: 23,
+                }}
+                root={{
+                  'data-testid': `stage-pin-activity-${pin.id}`,
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    props.onPinClick(pin.id);
+                  },
+                }}
+              >
+                {pin.activityLabel}
+              </CanvasPinActivityPill>
+            ) : null}
+
+            {pin.active ? (
+              <CanvasPinComposer
+                responded={hasReplies || isWorking}
+                className="dw-pin-popover"
+                style={{
+                  position: 'absolute',
+                  left: `${px + 14}px`,
+                  top: `${py + 14}px`,
+                  width: 316,
+                  pointerEvents: 'auto',
+                  zIndex: 30,
+                }}
+                root={{
+                  role: 'dialog',
+                  'data-testid': `stage-pin-popover-${pin.id}`,
+                  'aria-label': `Comment thread ${pin.index}`,
+                  onClick: (e) => e.stopPropagation(),
+                  onPointerDown: (e) => e.stopPropagation(),
+                }}
+                header={
+                  <>
+                    <span>
+                      Comment #{pin.index}
+                      {pin.orphaned ? ' · detached' : ''}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Close comment thread"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onPinClose?.();
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </>
+                }
+                body={
+                  <ThreadView
+                    variant="popover"
+                    threadId={pin.id}
+                    rootText={pin.label}
+                    entries={pin.entries ?? []}
+                    activePeers={pin.activePeers ?? []}
+                    claimedBy={pin.claimedBy}
+                    workingLabel={pin.activityLabel}
+                    resolved={pin.resolved}
+                    onReply={(text) => props.onPinReply?.(pin.id, text)}
+                    onToggleResolve={
+                      props.onPinToggleResolve
+                        ? () => props.onPinToggleResolve?.(pin.id, !pin.resolved)
+                        : undefined
+                    }
+                    onCancelActive={
+                      props.onPinCancelActive ? () => props.onPinCancelActive?.(pin.id) : undefined
+                    }
+                    onRevertTx={props.onPinRevertTx}
+                    onQuickReply={(prompt) => props.onPinReply?.(pin.id, prompt)}
+                    onClose={props.onPinClose}
+                  />
+                }
+                footer={null}
+              />
+            ) : null}
+          </div>
         );
       })}
 

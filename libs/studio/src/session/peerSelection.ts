@@ -148,14 +148,30 @@ export function resolvePeerSelectionBoxes(params: {
   entities: ReadonlyArray<{ id: string; name: string }>;
   isSurfaceEngine: boolean;
   stageSize: Size;
+  /** PT-06: Active `.pc` document path — peers viewing a different document never bleed ghost boxes. */
+  localActivePcPath?: string | null;
 }): ResolvedPeerSelection[] {
-  const { collaborators, rects, pcInterface, entities, isSurfaceEngine, stageSize } = params;
+  const {
+    collaborators,
+    rects,
+    pcInterface,
+    entities,
+    isSurfaceEngine,
+    stageSize,
+    localActivePcPath,
+  } = params;
+  const activeDoc = (localActivePcPath ?? pcInterface?.entry ?? null)
+    ?.replace(/^\/+/, '')
+    .replace(/^pc\//, '');
   const entryComps = (pcInterface?.components ?? []).filter(
     (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
   );
   const out: ResolvedPeerSelection[] = [];
 
   for (const peer of collaborators) {
+    // PT-06: Filter peer selection outlines strictly to the local active document.
+    const peerDoc = peer.focus?.activePcPath?.replace(/^\/+/, '').replace(/^pc\//, '') ?? null;
+    if (activeDoc && peerDoc && peerDoc !== activeDoc) continue;
     const rawTarget =
       peer.focus?.selectedLayerId ??
       peer.focus?.selectedEntityId ??

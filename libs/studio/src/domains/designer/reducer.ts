@@ -11,16 +11,31 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
       ds.model = event.model;
       return;
     }
+    case 'ui/pinSubmitted': {
+      if (event.isRule) return;
+      const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
+      const explicitInvoke = /\B@(chat|designer)\b/i.test(event.text);
+      if (!hasLiveAgent || explicitInvoke) {
+        ds.turn = {
+          callId: event.id,
+          projectId: event.projectId,
+          targetEntityId: event.entityId,
+          pinId: `pin-${event.id}`,
+          phase: 'drafting',
+        };
+      }
+      return;
+    }
     case 'ui/messageSubmitted': {
       const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
-      const explicitChat = /\B@chat\b/i.test(event.text);
-      const handledByBuiltIn =
-        !(event.pinId && !explicitChat) && !(!event.pinId && hasLiveAgent && !explicitChat);
+      const explicitInvoke = /\B@(chat|designer)\b/i.test(event.text);
+      const handledByBuiltIn = !hasLiveAgent || explicitInvoke;
       if (handledByBuiltIn) {
         ds.turn = {
           callId: event.id,
           projectId: event.projectId,
           targetEntityId: event.entityId,
+          pinId: event.pinId ?? null,
           phase: 'drafting',
         };
       }
@@ -45,12 +60,13 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
     case 'ui/queuedMessageSteered': {
       ds.queuedMessages = ds.queuedMessages.filter((m) => m.id !== event.queueId);
       const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
-      const explicitChat = /\B@chat\b/i.test(event.text);
-      if (!ds.turn && !(event.pinId && !explicitChat) && !(!event.pinId && hasLiveAgent && !explicitChat)) {
+      const explicitInvoke = /\B@(chat|designer)\b/i.test(event.text);
+      if (!ds.turn && (!hasLiveAgent || explicitInvoke)) {
         ds.turn = {
           callId: event.id,
           projectId: event.projectId,
           targetEntityId: event.entityId,
+          pinId: event.pinId ?? null,
           phase: 'drafting',
         };
       }
@@ -60,14 +76,14 @@ export const designerReducer: Recipe<DotworkState, DotworkEvent> = (draft, event
       const drained = new Set(event.drainedIds);
       ds.queuedMessages = ds.queuedMessages.filter((m) => !drained.has(m.id));
       const hasLiveAgent = draft.session.collaborators.some((c) => c.kind === 'agent');
-      const explicitChat = /\B@chat\b/i.test(event.text);
-      const handledByBuiltIn =
-        !(event.pinId && !explicitChat) && !(!event.pinId && hasLiveAgent && !explicitChat);
+      const explicitInvoke = /\B@(chat|designer)\b/i.test(event.text);
+      const handledByBuiltIn = !hasLiveAgent || explicitInvoke;
       if (handledByBuiltIn) {
         ds.turn = {
           callId: event.id,
           projectId: event.projectId,
           targetEntityId: event.entityId,
+          pinId: event.pinId ?? null,
           phase: 'drafting',
         };
       }

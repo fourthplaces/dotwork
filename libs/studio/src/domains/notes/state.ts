@@ -1,4 +1,10 @@
-import type { ThreadAnchor, ThreadClaimView } from '../../session/types.ts';
+import type {
+  RoomEntryKind,
+  RoomStepMeta,
+  ThreadAnchor,
+  ThreadClaimView,
+  ThreadParticipantActivity,
+} from '../../session/types.ts';
 
 export type AttachmentRef = {
   id: string;
@@ -29,8 +35,16 @@ export type NoteAgentStep = {
 export type NoteReply = {
   id: string;
   author: 'user' | 'designer';
+  authorName?: string;
+  kind?: RoomEntryKind;
   text: string;
   at: string;
+  txId?: string | null;
+  txGroupId?: string | null;
+  rev?: number | null;
+  step?: RoomStepMeta | null;
+  streaming?: boolean;
+  pcFilesTouched?: string[];
   images?: Array<{ label: string; url: string }>;
   choices?: VariationChoice[];
   selectedChoiceId?: string | null;
@@ -48,6 +62,8 @@ export type NoteItem = {
   anchor?: ThreadAnchor | null;
   threadVersion?: number;
   activeClaim?: ThreadClaimView | null;
+  activeParticipants?: ThreadParticipantActivity[];
+  entryCount?: number;
   isRoomBacked?: boolean;
   txId?: string | null;
   isRule?: boolean;

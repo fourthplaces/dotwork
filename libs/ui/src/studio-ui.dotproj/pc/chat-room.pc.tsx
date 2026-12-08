@@ -152,6 +152,8 @@ export const QuickReplyChip = React.memo(_QuickReplyChip);
 export type BaseCanvasPinMarkerProps = {
   active?: boolean;
   claimed?: boolean;
+  working?: boolean;
+  responded?: boolean;
   orphaned?: boolean;
   hovered?: boolean;
   root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.ButtonHTMLAttributes<HTMLButtonElement>;
@@ -163,7 +165,7 @@ export type BaseCanvasPinMarkerProps = {
 
 const _CanvasPinMarker = React.forwardRef<HTMLElement, BaseCanvasPinMarkerProps>(function _CanvasPinMarker(props, ref) {
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
-  const rootClasses = ["_pc_CanvasPinMarker_button_e8688210_0", props.active ? "v-active" : "", props.claimed ? "v-claimed" : "", props.orphaned ? "v-orphaned" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  const rootClasses = ["_pc_CanvasPinMarker_button_e8688210_0", props.active ? "v-active" : "", props.claimed ? "v-claimed" : "", props.working ? "v-working" : "", props.responded ? "v-responded" : "", props.orphaned ? "v-orphaned" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
     <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
       {props.children}
@@ -173,6 +175,34 @@ const _CanvasPinMarker = React.forwardRef<HTMLElement, BaseCanvasPinMarkerProps>
 
 export type CanvasPinMarkerProps = BaseCanvasPinMarkerProps;
 export const CanvasPinMarker = React.memo(_CanvasPinMarker);
+
+export type BaseCanvasPinActivityPillProps = {
+  dot?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  label?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  root?: { as?: React.ElementType; className?: string; [dataAttr: `data-${string}`]: string | number | boolean | undefined } & React.HTMLAttributes<HTMLElement>;
+  className?: string;
+  style?: React.CSSProperties;
+  $$scopeClassName?: string;
+  children?: React.ReactNode;
+};
+
+const _CanvasPinActivityPill = React.forwardRef<HTMLElement, BaseCanvasPinActivityPillProps>(function _CanvasPinActivityPill(props, ref) {
+  const _dotTag = (props.dot?.as ?? "span") as React.ElementType;
+  const _labelTag = (props.label?.as ?? "span") as React.ElementType;
+  const _rootTag = (props.root?.as ?? "div") as React.ElementType;
+  const rootClasses = ["_pc_CanvasPinActivityPill_div_08bdaa7f_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
+  return (
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      <_dotTag {..._omit(props.dot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CanvasPinActivityPill_span_81078816_0", props.dot?.className].filter(Boolean).join(" ")} />
+      <_labelTag {..._omit(props.label as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_CanvasPinActivityPill_span_32f71793_0", props.label?.className].filter(Boolean).join(" ")}>
+        {props.children}
+      </_labelTag>
+    </_rootTag>
+  );
+});
+
+export type CanvasPinActivityPillProps = BaseCanvasPinActivityPillProps;
+export const CanvasPinActivityPill = React.memo(_CanvasPinActivityPill);
 
 export type BaseCanvasPinComposerProps = {
   responded?: boolean;

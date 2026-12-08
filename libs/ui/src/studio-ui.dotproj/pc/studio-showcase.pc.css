@@ -1590,7 +1590,7 @@
   justify-content: center;
   border-radius: var(--dw-radiusPill, 999px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
-  transition: transform 120ms ease, background 120ms ease, border-color 120ms ease;
+  transition: transform 120ms ease, background 120ms ease, border-color 120ms ease, box-shadow 180ms ease;
   width: 26px;
 }
 
@@ -1608,6 +1608,18 @@
 ._pc_CanvasPinMarker_button_e8688210_0.v-claimed {
   background: rgba(110, 231, 183, 0.18);
   border-color: var(--dw-canvasGreen, #6ee7b7);
+  color: var(--dw-canvasGreen, #6ee7b7);
+}
+
+._pc_CanvasPinMarker_button_e8688210_0.v-working {
+  background: rgba(110, 231, 183, 0.24);
+  border-color: var(--dw-canvasGreen, #6ee7b7);
+  color: var(--dw-canvasGreen, #6ee7b7);
+  box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.32);
+}
+
+._pc_CanvasPinMarker_button_e8688210_0.v-responded {
+  border-color: rgba(110, 231, 183, 0.65);
   color: var(--dw-canvasGreen, #6ee7b7);
 }
 
