@@ -1,0 +1,2427 @@
+use super::*;
+
+impl SessionStore {
+    /// Write or update a `.pc` source file inside the session's `pc/` directory via the unified
+    /// [`SessionReconciler`] + [`WorkspaceDocumentStore`] pipeline (enforcing locks, active leases,
+    /// `base_rev` conflict checks, algebraic inverse undo, and matching [`WorkspaceReactor`]s).
+    pub fn write_pc_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+        author: &str,
+    ) -> Result<WritePcOutcome, String> {
+        self.write_pc_file_reconciled(
+            session_id,
+            rel_path,
+            content,
+            Actor::from_origin(author),
+            None,
+            ConflictPolicy::LastWriteWins,
+        )
+    }
+
+    pub fn write_pc_file_reconciled(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+        actor: Actor,
+        base_rev: Option<u64>,
+        policy: ConflictPolicy,
+    ) -> Result<WritePcOutcome, String> {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() || clean.contains("..") {
+            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+        }
+        // Validate syntax up-front before touching the reconciler.
+        let new_doc = paperclip::parse_document(content, clean).map_err(|e| e.to_string())?;
+        // Compute non-destructive cross-file refactor suggestions from Old AST <-> New AST diff
+        // before committing the raw file replace (never silently rewrites other files!).
+        let refactor_suggestions = {
+            let guard = self.sessions.read().expect("session lock");
+            guard
+                .get(session_id)
+                .map(|s| {
+                    let pc_files = s.workspace.text_map_under("pc/");
+                    let mut docs = BTreeMap::new();
+                    for (rel, src) in &pc_files {
+                        if let Ok(d) = paperclip::parse_document(src, rel) {
+                            docs.insert(paperclip::semantic::normalize_path(rel), d);
+                        }
+                    }
+                    let graph_before = paperclip::PcGraph {
+                        entry: paperclip::semantic::normalize_path(clean),
+                        documents: docs,
+                        ..Default::default()
+                    };
+                    paperclip::suggest_graph_refactors(&graph_before, clean, &new_doc)
+                })
+                .unwrap_or_default()
+        };
+        let label = format!("Edited pc/{clean}");
+        let outcome = self.reconcile_batch_core(
+            session_id,
+            actor,
+            &label,
+            base_rev,
+            vec![StateOp::PcReplace {
+                path: clean.to_string(),
+                content: content.to_string(),
+            }],
+            policy,
+            None,
+            None,
+            true,
+            refactor_suggestions,
+        )?;
+        match outcome.status {
+            ReconcileStatus::Committed { .. } => {
+                let write_out = outcome.write_outcome.ok_or_else(|| {
+                    format!("Reconciler did not produce WritePcOutcome for pc/{clean}.")
+                })?;
+                Ok(write_out)
+            }
+            ReconcileStatus::Blocked { conflicts } => {
+                let first = conflicts
+                    .first()
+                    .map(|c| format!("{} ({:?})", c.path, c.detail))
+                    .unwrap_or_else(|| "conflict".to_string());
+                Err(format!("Write blocked by reconciler conflict on {first}."))
+            }
+            ReconcileStatus::Deferred { holder, lease_id, .. } => Err(format!(
+                "Write deferred: path pc/{clean} is currently leased by {holder} ({lease_id})."
+            )),
+        }
+    }
+
+    /// Disk `.pc` roots for all open sessions backed by a filesystem path (exploded `.dotproj`,
+    /// single `.pc` file, or folder). Used by [`crate::watch`] to poll external `.pc` edits and
+    /// route them through [`Self::ingest_external_pc_change`].
+    /// List all filesystem-backed sessions and the `.pc` roots/files they own so `watch.rs` can
+    /// poll them and route external edits through [`Self::ingest_external_pc_change`].
+    /// Performs all filesystem `stat` calls OUTSIDE the `sessions` read lock and avoids cloning
+    /// file contents when listing single-file session paths.
+    pub fn watched_pc_targets(&self) -> Vec<WatchedPcTarget> {
+        let snapshots: Vec<(String, PathBuf, Vec<String>)> = {
+            let guard = self.sessions.read().expect("session lock");
+            guard
+                .iter()
+                .filter_map(|(session_id, s)| {
+                    let src_path = s.source_path.as_ref()?.clone();
+                    let pc_paths: Vec<String> = s
+                        .workspace
+                        .list_all()
+                        .into_iter()
+                        .filter_map(|e| e.path.strip_prefix("pc/").map(str::to_string))
+                        .collect();
+                    Some((session_id.clone(), src_path, pc_paths))
+                })
+                .collect()
+        };
+
+        let mut out = Vec::new();
+        for (session_id, src_path, pc_paths) in snapshots {
+            let push_target = |out: &mut Vec<WatchedPcTarget>,
+                               session_id: String,
+                               root_dir: PathBuf,
+                               only_rel_paths: Option<Vec<String>>| {
+                let canonical_root_dir =
+                    std::fs::canonicalize(&root_dir).unwrap_or_else(|_| root_dir.clone());
+                out.push(WatchedPcTarget {
+                    session_id,
+                    root_dir,
+                    canonical_root_dir,
+                    only_rel_paths,
+                });
+            };
+            if src_path.is_dir() && src_path.join("project.json").is_file() {
+                push_target(&mut out, session_id, src_path.join("pc"), None);
+            } else if src_path.is_file()
+                && src_path.extension().and_then(OsStr::to_str) == Some("pc")
+            {
+                if let Some(parent) = src_path.parent() {
+                    push_target(&mut out, session_id, parent.to_path_buf(), Some(pc_paths));
+                }
+            } else if src_path.is_dir() {
+                let pc_sub = src_path.join("pc");
+                let root_dir = if pc_sub.is_dir() { pc_sub } else { src_path };
+                push_target(&mut out, session_id, root_dir, None);
+            }
+        }
+        out
+    }
+
+    /// Return `true` if `abs_path` is a `.pc` file owned by at least one active session target
+    /// (without reading disk content or mutating session state).
+    pub fn owns_external_pc_path_with_targets(
+        abs_path: &Path,
+        targets: &[WatchedPcTarget],
+    ) -> bool {
+        if abs_path.extension().and_then(OsStr::to_str) != Some("pc") {
+            return false;
+        }
+        let abs_canon = std::fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
+        for target in targets {
+            let Ok(rel_os) = abs_canon.strip_prefix(&target.canonical_root_dir) else {
+                continue;
+            };
+            if has_parent_dir_component(rel_os) {
+                continue;
+            }
+            let rel = rel_os.to_string_lossy().replace('\\', "/");
+            if rel.is_empty() {
+                continue;
+            }
+            if let Some(ref allowed) = target.only_rel_paths {
+                if !allowed.iter().any(|p| p == &rel) {
+                    continue;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Route an absolute disk `.pc` path through [`Self::ingest_external_pc_change`] using a
+    /// pre-fetched slice of [`WatchedPcTarget`]s (avoiding redundant scans inside tight loops).
+    pub fn ingest_external_pc_path_with_targets(
+        &self,
+        abs_path: &Path,
+        targets: &[WatchedPcTarget],
+    ) -> bool {
+        if abs_path.extension().and_then(OsStr::to_str) != Some("pc") {
+            return false;
+        }
+        let abs_canon = std::fs::canonicalize(abs_path).unwrap_or_else(|_| abs_path.to_path_buf());
+        let mut matched = false;
+        let mut cached_content: Option<String> = None;
+        for target in targets {
+            let Ok(rel_os) = abs_canon.strip_prefix(&target.canonical_root_dir) else {
+                continue;
+            };
+            if has_parent_dir_component(rel_os) {
+                continue;
+            }
+            let rel = rel_os.to_string_lossy().replace('\\', "/");
+            if rel.is_empty() {
+                continue;
+            }
+            if let Some(ref allowed) = target.only_rel_paths {
+                if !allowed.iter().any(|p| p == &rel) {
+                    continue;
+                }
+            }
+            matched = true;
+            if cached_content.is_none() {
+                cached_content = std::fs::read_to_string(abs_path).ok();
+            }
+            if let Some(ref content) = cached_content {
+                let _ = self.ingest_external_pc_change(&target.session_id, &rel, content);
+            }
+        }
+        matched
+    }
+
+    /// Route an absolute disk `.pc` path through [`Self::ingest_external_pc_change`] for every
+    /// active session that owns it. Returns `true` if at least one session matched (so legacy raw
+    /// disk reload paths can skip `.pc` files already governed by `SessionStore`).
+    pub fn ingest_external_pc_path(&self, abs_path: &Path) -> bool {
+        if abs_path.extension().and_then(OsStr::to_str) != Some("pc") {
+            return false;
+        }
+        let targets = self.watched_pc_targets();
+        self.ingest_external_pc_path_with_targets(abs_path, &targets)
+    }
+
+    /// Ingest an external disk edit to `pc/<rel_path>` (VS Code save, `git checkout`, etc.)
+    /// into the authoritative Studio session with ordered SHA-256 self-echo and stale-disk ABA
+    /// suppression:
+    /// - When disk matches Studio's current committed source, the pending Studio hash frontier for
+    ///   this file is cleared (confirming disk caught up, so any subsequent legitimate external
+    ///   revert via `git checkout` or IDE undo IS ingested).
+    /// - When disk matches an older hash still in the pending Studio frontier (before disk caught
+    ///   up), entries up through that hash are drained and the stale flush is suppressed.
+    pub fn ingest_external_pc_change(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+    ) -> Result<Option<WritePcOutcome>, String> {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() || has_parent_dir_component(Path::new(clean)) {
+            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+        }
+        let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
+        let is_echo_or_stale = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let matches_current = s
+                .workspace
+                .read_text(&format!("pc/{clean}"))
+                .is_some_and(|existing| {
+                    crate::dotproj::sha256_hex(existing.as_bytes()) == incoming_hash
+                });
+            if matches_current {
+                // Disk caught up to Studio's current committed state: clear pending frontier so
+                // future legitimate external reverts (e.g. `git checkout` back to an older state)
+                // are never mistakenly treated as stale flushes.
+                s.recent_studio_pc_hashes.remove(clean);
+                true
+            } else if let Some(hist) = s.recent_studio_pc_hashes.get_mut(clean) {
+                if let Some(pos) = hist.iter().position(|h| h == &incoming_hash) {
+                    // Disk reported an earlier in-flight Studio commit before catching up to head.
+                    // Drain up through `pos` so even older flushes cannot replay either.
+                    hist.drain(..=pos);
+                    if hist.is_empty() {
+                        s.recent_studio_pc_hashes.remove(clean);
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if is_echo_or_stale {
+            return Ok(None);
+        }
+        let outcome = self.write_pc_file_reconciled(
+            session_id,
+            clean,
+            content,
+            Actor::from_origin("tool:fs-watch"),
+            None,
+            ConflictPolicy::LastWriteWins,
+        )?;
+        Ok(Some(outcome))
+    }
+
+    /// Apply a cross-file [`paperclip::GraphMutationOp`] atomically through the unified
+    /// [`SessionReconciler`] — updating all affected `.pc` files, Room comment anchors,
+    /// and `pc_entries` in a single per-actor undoable transaction!
+    pub fn apply_pc_graph_op(
+        &self,
+        session_id: &str,
+        op: paperclip::GraphMutationOp,
+        actor: Actor,
+        base_rev: Option<u64>,
+        policy: ConflictPolicy,
+    ) -> Result<Value, String> {
+        self.apply_pc_graph_op_with_options(
+            session_id,
+            op,
+            actor,
+            base_rev,
+            policy,
+            false,
+            true,
+        )
+    }
+
+    /// Apply (or dry-run preview) a cross-file [`paperclip::GraphMutationOp`] atomically
+    /// through the unified [`SessionReconciler`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_pc_graph_op_with_options(
+        &self,
+        session_id: &str,
+        op: paperclip::GraphMutationOp,
+        actor: Actor,
+        base_rev: Option<u64>,
+        policy: ConflictPolicy,
+        dry_run: bool,
+        include_snapshot: bool,
+    ) -> Result<Value, String> {
+        let (mut graph, current_rev, current_snap) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let pc_files = s.workspace.text_map_under("pc/");
+            let mut docs = BTreeMap::new();
+            for (rel, src) in &pc_files {
+                let doc = paperclip::parse_document(src, rel)
+                    .map_err(|e| format!("Failed to parse `{rel}`: {e}"))?;
+                docs.insert(paperclip::semantic::normalize_path(rel), doc);
+            }
+            let entry = s
+                .pc_entries
+                .iter()
+                .find(|e| e.active)
+                .map(|e| paperclip::semantic::normalize_path(&e.path))
+                .unwrap_or_else(|| op.primary_file());
+            let snap = if dry_run && include_snapshot {
+                Some(s.snapshot_json())
+            } else {
+                None
+            };
+            (
+                paperclip::PcGraph {
+                    entry,
+                    documents: docs,
+                    ..Default::default()
+                },
+                s.rev,
+                snap,
+            )
+        };
+
+        let graph_outcome =
+            paperclip::apply_graph_op(&mut graph, &op).map_err(|e| e.to_string())?;
+
+        if dry_run {
+            let mut resp = json!({
+                "ok": true,
+                "dryRun": true,
+                "rev": current_rev,
+                "changedFiles": graph_outcome.changed_files,
+                "addedFiles": graph_outcome.added_files,
+                "removedFiles": graph_outcome.removed_files,
+                "impact": graph_outcome.impact,
+                "externalApiImpacts": graph_outcome.external_api_impacts,
+                "anchorRewrites": graph_outcome.anchor_rewrites,
+            });
+            if let Some(snap) = current_snap {
+                resp["snapshot"] = snap;
+            }
+            return Ok(resp);
+        }
+
+        // Translate the multi-file graph diff into ONE atomic StateOp batch for SessionReconciler
+        let mut state_ops: Vec<StateOp> = Vec::new();
+        for p in graph_outcome
+            .changed_files
+            .iter()
+            .chain(graph_outcome.added_files.iter())
+        {
+            if let Some(doc) = graph.documents.get(p) {
+                state_ops.push(StateOp::PcReplace {
+                    path: p.clone(),
+                    content: paperclip::serialize_document(doc),
+                });
+            }
+        }
+        for p in &graph_outcome.removed_files {
+            state_ops.push(StateOp::PcRemove { path: p.clone() });
+        }
+
+        if state_ops.is_empty() {
+            let (rev, snap) = {
+                let guard = self.sessions.read().expect("session lock");
+                let s = guard.get(session_id);
+                (
+                    s.map(|x| x.rev).unwrap_or(0),
+                    if include_snapshot {
+                        s.map(|x| x.snapshot_json())
+                    } else {
+                        None
+                    },
+                )
+            };
+            let mut resp = json!({
+                "ok": true,
+                "dryRun": false,
+                "rev": rev,
+                "changedFiles": [],
+                "addedFiles": [],
+                "removedFiles": [],
+                "impact": graph_outcome.impact,
+                "externalApiImpacts": graph_outcome.external_api_impacts,
+                "anchorRewrites": graph_outcome.anchor_rewrites,
+            });
+            if let Some(snap) = snap {
+                resp["snapshot"] = snap;
+            }
+            return Ok(resp);
+        }
+
+        let label = format!("Graph refactor ({})", op.primary_file());
+        let rec = self.reconcile_batch(session_id, actor, &label, base_rev, state_ops, policy)?;
+        match rec.status {
+            ReconcileStatus::Committed { .. } => {
+                // Rewrite Room comment anchors atomically so pins survive file/component renames
+                if !graph_outcome.anchor_rewrites.is_empty() {
+                    let mut guard = self.sessions.write().expect("session lock");
+                    if let Some(s) = guard.get_mut(session_id) {
+                        for rw in &graph_outcome.anchor_rewrites {
+                            for thread in s.room.threads.values_mut() {
+                                if let Some(ThreadAnchor::Html {
+                                    file,
+                                    component,
+                                    orphaned,
+                                    ..
+                                }) = &mut thread.anchor
+                                {
+                                    let norm_file = paperclip::semantic::normalize_path(file);
+                                    if norm_file == rw.old_file {
+                                        let comp_matches = match &rw.old_component {
+                                            None => true,
+                                            Some(old_c) => component.as_str() == old_c.as_str(),
+                                        };
+                                        if comp_matches {
+                                            *file = rw.new_file.clone();
+                                            if let Some(ref new_c) = rw.new_component {
+                                                *component = new_c.clone();
+                                            }
+                                            *orphaned = false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let wo = rec.write_outcome;
+                let mut resp = json!({
+                    "ok": true,
+                    "dryRun": false,
+                    "rev": rec.rev,
+                    "changedFiles": graph_outcome.changed_files,
+                    "addedFiles": graph_outcome.added_files,
+                    "removedFiles": graph_outcome.removed_files,
+                    "impact": graph_outcome.impact,
+                    "externalApiImpacts": graph_outcome.external_api_impacts,
+                    "anchorRewrites": graph_outcome.anchor_rewrites,
+                    "hotReloaded": wo.as_ref().map(|w| w.hot_reloaded).unwrap_or(false),
+                    "diagnostics": wo.as_ref().map(|w| &w.diagnostics),
+                    "htmlPatchesByCanvas": wo.as_ref().map(|w| &w.html_patches_by_canvas),
+                });
+                if include_snapshot {
+                    resp["snapshot"] = rec.snapshot;
+                }
+                Ok(resp)
+            }
+            ReconcileStatus::Blocked { conflicts } => Err(format!(
+                "Graph refactor blocked by reconciler conflicts: {conflicts:?}"
+            )),
+            ReconcileStatus::Deferred { holder, lease_id, .. } => Err(format!(
+                "Graph refactor deferred while \"{holder}\" holds lease \"{lease_id}\"."
+            )),
+        }
+    }
+
+
+    /// Thin convenience wrapper over [`SessionStore::reconcile_batch`] for single-file `.pc` AST
+    /// mutations.
+    pub fn mutate_pc_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        ops: &[paperclip::MutationOp],
+        author: &str,
+        label: Option<&str>,
+    ) -> Result<(u64, WritePcOutcome), String> {
+        let state_ops: Vec<StateOp> = ops
+            .iter()
+            .cloned()
+            .map(|op| StateOp::Pc {
+                path: rel_path.to_string(),
+                op,
+            })
+            .collect();
+        let tx_label = label
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Mutated pc/{rel_path}"));
+        let outcome = self.reconcile_batch(
+            session_id,
+            Actor::from_origin(author),
+            &tx_label,
+            None,
+            state_ops,
+            ConflictPolicy::RejectOnConflict,
+        )?;
+        match outcome.status {
+            ReconcileStatus::Committed { .. } => Ok((
+                outcome.rev,
+                outcome.write_outcome.unwrap_or(WritePcOutcome {
+                    snapshot: outcome.snapshot,
+                    diagnostics: Vec::new(),
+                    hot_reloaded: false,
+                    html_output: None,
+                    html_patches: None,
+                    html_patches_by_canvas: BTreeMap::new(),
+                    mounted_artifacts_updated: BTreeMap::new(),
+                    nodes: None,
+                    refactor_suggestions: Vec::new(),
+                }),
+            )),
+            ReconcileStatus::Deferred {
+                lease_id, holder, ..
+            } => Err(format!(
+                "Mutation deferred while \"{holder}\" holds lease \"{lease_id}\"."
+            )),
+            ReconcileStatus::Blocked { conflicts } => {
+                Err(format!("Mutation blocked by conflicts: {conflicts:?}"))
+            }
+        }
+    }
+
+    /// Build the Project Graph Index classifying every `pc/*.pc` file cleanly into:
+    /// - `tokenFiles` (pure untargeted tokens shared across EVERY engine)
+    /// - `styleLibraries` (engine-scoped reusable styles & triggers)
+    /// - `canvases` (engine-scoped renderable canvases with declarative `EngineCapabilities`)
+    /// - `embeddableWidgets` (public components mountable inside engines with `supportsChildMounts`)
+    /// - `allTokens` (merged map of universal token values across all Token Files)
+    pub fn project_pc_index(&self, session_id: &str) -> Result<Value, String> {
+        let sessions = self.sessions.read().expect("session lock");
+        let s = sessions
+            .get(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+
+        let pc_files = s.effective_pc_files();
+        let engine_files = s.workspace.text_map_under("engines/");
+        let reg = session_engine_registry(&engine_files);
+        let caps_by_target: BTreeMap<String, paperclip::engine::EngineCapabilities> = reg
+            .capabilities_list()
+            .into_iter()
+            .map(|c| (c.target_id.clone(), c))
+            .collect();
+
+        let mut token_files = Vec::new();
+        let mut style_libraries = Vec::new();
+        let mut canvases = Vec::new();
+        let mut embeddable_widgets = Vec::new();
+        let mut all_tokens = Map::new();
+        let mut importers_by_file: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut component_used_by: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+
+        for (path, src) in &pc_files {
+            if !path.ends_with(".pc") {
+                continue;
+            }
+            let Ok(doc) = paperclip::parse_document(src, path) else {
+                continue;
+            };
+            let mut ns_to_file: BTreeMap<String, String> = BTreeMap::new();
+            for imp in &doc.imports {
+                let resolved = paperclip::semantic::normalize_path(
+                    &paperclip::semantic::resolve_relative_path(path, &imp.path),
+                );
+                ns_to_file.insert(imp.namespace.clone(), resolved.clone());
+                let list = importers_by_file.entry(resolved).or_default();
+                if !list.contains(path) {
+                    list.push(path.clone());
+                }
+            }
+            fn walk_used_components(
+                owner_file: &str,
+                owner_comp: &str,
+                el: &paperclip::ElementNode,
+                ns_to_file: &BTreeMap<String, String>,
+                out: &mut BTreeMap<String, Vec<Value>>,
+            ) {
+                let target_file = match el.namespace.as_deref() {
+                    Some(ns) => ns_to_file.get(ns).cloned(),
+                    None => Some(owner_file.to_string()),
+                };
+                if let Some(tf) = target_file {
+                    if el.tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                        let key = format!("{tf}::{}", el.tag);
+                        let list = out.entry(key).or_default();
+                        let entry = json!({
+                            "file": owner_file,
+                            "component": owner_comp,
+                            "nodeId": el.id,
+                        });
+                        if !list.iter().any(|v| {
+                            v.get("file").and_then(Value::as_str) == Some(owner_file)
+                                && v.get("component").and_then(Value::as_str) == Some(owner_comp)
+                        }) {
+                            list.push(entry);
+                        }
+                    }
+                }
+                for child in &el.children {
+                    match child {
+                        paperclip::ChildNode::Element(c) => {
+                            walk_used_components(owner_file, owner_comp, c, ns_to_file, out);
+                        }
+                        paperclip::ChildNode::Slot { children, .. }
+                        | paperclip::ChildNode::Insert { children, .. } => {
+                            for sc in children {
+                                if let paperclip::ChildNode::Element(c) = sc {
+                                    walk_used_components(owner_file, owner_comp, c, ns_to_file, out);
+                                }
+                            }
+                        }
+                        paperclip::ChildNode::Text { .. } => {}
+                    }
+                }
+            }
+            for comp in &doc.components {
+                if let Some(ref root) = comp.render {
+                    walk_used_components(path, &comp.name, root, &ns_to_file, &mut component_used_by);
+                }
+            }
+            for frame in &doc.frames {
+                walk_used_components(path, "Frame", frame, &ns_to_file, &mut component_used_by);
+            }
+            match doc.classify_kind() {
+                paperclip::PcFileKind::TokenFile => {
+                    let mut file_tokens = Map::new();
+                    for tok in &doc.tokens {
+                        if tok.is_public {
+                            let val = paperclip::expr_to_json_value(&tok.value);
+                            file_tokens.insert(tok.name.clone(), val.clone());
+                            all_tokens.insert(tok.name.clone(), val);
+                        }
+                    }
+                    collect_ns_tokens("", &doc.namespaces, &mut file_tokens, &mut all_tokens);
+                    token_files.push(json!({
+                        "path": path,
+                        "tokens": file_tokens,
+                    }));
+                }
+                paperclip::PcFileKind::StyleLibrary { target } => {
+                    let styles: Vec<String> = doc
+                        .styles
+                        .iter()
+                        .filter(|st| st.is_public)
+                        .filter_map(|st| st.name.clone())
+                        .collect();
+                    let triggers: Vec<String> = doc
+                        .triggers
+                        .iter()
+                        .filter(|tr| tr.is_public)
+                        .map(|tr| tr.name.clone())
+                        .collect();
+                    style_libraries.push(json!({
+                        "path": path,
+                        "target": target,
+                        "styles": styles,
+                        "triggers": triggers,
+                    }));
+                }
+                paperclip::PcFileKind::Canvas { target } => {
+                    let components: Vec<String> =
+                        doc.components.iter().map(|c| c.name.clone()).collect();
+                    for comp in &doc.components {
+                        if comp.is_public {
+                            embeddable_widgets.push(json!({
+                                "path": path,
+                                "target": target,
+                                "component": comp.name,
+                            }));
+                        }
+                    }
+                    let label = s
+                        .pc_entries
+                        .iter()
+                        .find(|e| e.path == *path)
+                        .map(|e| e.label.clone())
+                        .unwrap_or_else(|| path.trim_end_matches(".pc").to_string());
+                    let capabilities = caps_by_target.get(&target).cloned();
+                    canvases.push(json!({
+                        "path": path,
+                        "target": target,
+                        "label": label,
+                        "components": components,
+                        "capabilities": capabilities,
+                    }));
+                }
+            }
+        }
+
+        Ok(json!({
+            "tokenFiles": token_files,
+            "styleLibraries": style_libraries,
+            "canvases": canvases,
+            "embeddableWidgets": embeddable_widgets,
+            "allTokens": all_tokens,
+            "importersByFile": importers_by_file,
+            "componentUsedBy": component_used_by,
+        }))
+    }
+
+    /// Create a new sibling `.pc` Canvas targeting a specific rendering engine (`html`,
+    /// `dotwork/skin`, or `dotwork/brushwork`), automatically ensuring a pure `pc/theme.pc`
+    /// Token File exists in the project.
+    pub fn create_canvas_pc(
+        &self,
+        session_id: &str,
+        target: &str,
+        name: Option<&str>,
+        author: &str,
+    ) -> Result<(String, WritePcOutcome), String> {
+        let (title, sources, existing_files) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            (
+                s.title.clone(),
+                s.sources.clone(),
+                s.workspace.text_map_under("pc/").keys().cloned().collect::<Vec<_>>(),
+            )
+        };
+
+        // Ensure pure `theme.pc` Token File exists first
+        if !existing_files.iter().any(|k| k == "theme.pc") {
+            let theme_pc = crate::ingest::build_theme_pc(&title, &sources);
+            let _ = self.write_pc_file(session_id, "theme.pc", &theme_pc, author)?;
+        }
+
+        let base_stem = name
+            .map(|n| {
+                n.trim()
+                    .trim_end_matches(".pc")
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| match target {
+                "html" => "card".to_string(),
+                "dotwork/skin" => "skin".to_string(),
+                "dotwork/brushwork" => "brushwork".to_string(),
+                other => other.replace('/', "-"),
+            });
+
+        let mut candidate = format!("{base_stem}.pc");
+        let mut idx = 2usize;
+        while existing_files.contains(&candidate) {
+            candidate = format!("{base_stem}-{idx}.pc");
+            idx += 1;
+        }
+
+        let comp_name = base_stem
+            .split(['-', '_'])
+            .filter(|s| !s.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<String>();
+        let comp_name = if comp_name.is_empty() {
+            "Canvas".to_string()
+        } else {
+            comp_name
+        };
+
+        let content = match target {
+            "html" => format!(
+                "target html\n\n\
+import \"./theme.pc\" as theme\n\n\
+public style cardSurface {{\n\
+  background: var(theme.surface)\n\
+  color: var(theme.ink)\n\
+  border: 1px solid var(theme.border)\n\
+  border-radius: var(theme.radius)\n\
+}}\n\n\
+/** @frame(x: 40, y: 40, width: 480, height: 260) */\n\
+public component {comp_name} {{\n\
+  prop title = \"{}\"\n\
+  variant hovered trigger {{ \":hover\", \":focus-visible\" }}\n\
+  render article root {{\n\
+    style extends cardSurface {{\n\
+      padding: 24px\n\
+      display: flex\n\
+      flex-direction: column\n\
+      gap: 12px\n\
+    }}\n\
+    style variant hovered {{\n\
+      border-color: var(theme.hot2)\n\
+    }}\n\
+    h2 heading {{\n\
+      style {{ margin: 0; color: var(theme.ink) }}\n\
+      text title\n\
+    }}\n\
+    slot children\n\
+  }}\n\
+}}\n",
+                title.replace('"', "'")
+            ),
+            "dotwork/skin" => format!(
+                "target dotwork/skin\n\n\
+import \"./theme.pc\" as theme\n\n\
+public component {comp_name} {{\n\
+  namespace ink {{\n\
+    prop lines = var(theme.ink) {{ bind: \"ink\", label: \"Lines\", role: ink }}\n\
+    prop deep  = var(theme.deep) {{ label: \"Deep\" }}\n\
+    prop far   = var(theme.far) {{ label: \"Far\" }}\n\
+    prop gap   = var(theme.gap) {{ label: \"Gap\", role: paper }}\n\
+  }}\n\
+  namespace stream {{\n\
+    prop hot1 = var(theme.hot1) {{ label: \"Accent 1\", role: accent }}\n\
+    prop hot2 = var(theme.hot2) {{ label: \"Accent 2\" }}\n\
+    prop hot3 = var(theme.hot3) {{ label: \"Accent 3\" }}\n\
+  }}\n\
+  variant calm trigger {{ tap }}\n\
+  render Skin(temporal: continuous, mixSpace: oklab) {{\n\
+    Pass main(kind: wgsl, entry: \"shaders/main.wgsl\")\n\
+  }}\n\
+}}\n"
+            ),
+            "dotwork/brushwork" => format!(
+                "target dotwork/brushwork\n\n\
+import \"./theme.pc\" as theme\n\n\
+public component {comp_name} {{\n\
+  render Book(title: \"{}\") {{\n\
+    Scene opening(bg: var(theme.gap)) {{\n\
+      Entity subject(dots: 6000) {{\n\
+        style {{\n\
+          color: var(theme.ink)\n\
+        }}\n\
+        Flow drift(kind: \"wander\", far: 0.03, duration: 9s)\n\
+      }}\n\
+    }}\n\
+  }}\n\
+}}\n",
+                title.replace('"', "'")
+            ),
+            other => format!(
+                "target {other}\n\n\
+import \"./theme.pc\" as theme\n\n\
+public component {comp_name} {{\n\
+  prop accent = var(theme.ink)\n\
+  render Stage root {{\n\
+    style {{ color: var(theme.ink) }}\n\
+  }}\n\
+}}\n"
+            ),
+        };
+
+        let outcome = self.write_pc_file(session_id, &candidate, &content, author)?;
+        Ok((candidate, outcome))
+    }
+
+    /// Compile any `.pc` file in the session through [`dotwork_paperclip::dotwork_engine_registry`]
+    /// (returning `targetId`, `capabilities`, `nodes`, `payload`, and `diagnostics`).
+    /// For `target html`, also seeds `html_cache` so subsequent edits stream minimal [`HtmlPatch`]es!
+    pub fn compile_pc_engine(&self, session_id: &str, pc_path: &str) -> Result<Value, String> {
+        let clean = pc_path.trim_start_matches('/').trim_start_matches("pc/");
+        let mut sessions = self.sessions.write().expect("session lock");
+        let s = sessions
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+        let pc_files = s.effective_pc_files();
+        let engine_files = s.workspace.text_map_under("engines/");
+        if !pc_files.contains_key(clean) {
+            return Err(format!("Paperclip file \"{clean}\" not found."));
+        }
+        let mut mem = paperclip::MemoryFileLoader::default();
+        for (k, v) in &pc_files {
+            mem = mem.with_file(k.clone(), v.clone());
+        }
+        let graph = paperclip::PcGraph::load_cached(clean, &mem, &mut s.pc_ast_cache)?;
+        let reg = session_engine_registry(&engine_files);
+        let diagnostics = paperclip::validate_graph(&graph, &reg.schema_registry());
+        let asset_base = match self.http_base() {
+            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/assets"),
+            None => format!("/api/dotwork/sessions/{session_id}/assets"),
+        };
+        let asset_keys: Vec<String> = s
+            .workspace
+            .bytes_map_under("assets/")
+            .into_keys()
+            .collect();
+        let resolver = paperclip::HttpUrlAssetResolver::new(asset_base, s.project_root.clone())
+            .with_keys(asset_keys);
+        let global_styles: Vec<String> = s
+            .project_global_styles
+            .iter()
+            .map(|entry| {
+                if paperclip::is_external_or_data_url(entry) {
+                    entry.clone()
+                } else if let Some(ref root) = s.project_root {
+                    let p = root.join(entry);
+                    std::fs::read_to_string(&p).unwrap_or_else(|_| entry.clone())
+                } else {
+                    entry.clone()
+                }
+            })
+            .collect();
+        let compile_ctx = paperclip::engine::EngineCompileContext {
+            asset_resolver: Some(&resolver),
+            extra_fonts: &s.project_fonts,
+            global_styles: &global_styles,
+        };
+        let mut compiled = reg.compile_with_mounts(&graph, &compile_ctx)?;
+        crate::engine_policy::stamp_mount_read_only(
+            &mut compiled.mounted_artifacts,
+            &pc_files,
+            s.project_root.as_deref(),
+        );
+        if compiled.capabilities.supports_child_mounts {
+            if let Ok(html_out) =
+                serde_json::from_value::<paperclip_html::HtmlCssOutput>(compiled.payload.clone())
+            {
+                s.html_cache.insert(clean.to_string(), html_out);
+            }
+        }
+        s.mount_index.record_canvas_compile(clean, &compiled, &graph);
+        Ok(json!({
+            "targetId": compiled.target_id,
+            "capabilities": compiled.capabilities,
+            "nodes": compiled.nodes,
+            "payload": compiled.payload,
+            "mountedArtifacts": compiled.mounted_artifacts,
+            "diagnostics": diagnostics,
+        }))
+    }
+
+    pub fn read_pc_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        Ok(s.workspace.read_text(&format!("pc/{clean}")))
+    }
+
+    pub fn list_pc_files(
+        &self,
+        session_id: &str,
+    ) -> Result<(Vec<PcEntrypoint>, BTreeMap<String, String>), String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let raw_files = s.workspace.text_map_under("pc/");
+        let pc_only: BTreeMap<String, String> = raw_files
+            .into_iter()
+            .filter(|(k, _)| k.ends_with(".pc"))
+            .collect();
+        let mut entries: Vec<PcEntrypoint> = s
+            .pc_entries
+            .iter()
+            .filter(|e| pc_only.contains_key(&e.path))
+            .cloned()
+            .collect();
+        for (rel, src) in &pc_only {
+            if !entries.iter().any(|e| e.path == *rel) {
+                let target = paperclip::parse_document(src, rel)
+                    .map(|d| d.effective_target().to_string())
+                    .unwrap_or_else(|_| "any".to_string());
+                let stem = Path::new(rel)
+                    .file_stem()
+                    .and_then(|st| st.to_str())
+                    .unwrap_or("main")
+                    .to_string();
+                entries.push(PcEntrypoint {
+                    id: rel.trim_end_matches(".pc").replace('/', "-"),
+                    path: rel.clone(),
+                    target,
+                    label: stem,
+                    active: false,
+                });
+            }
+        }
+        Ok((entries, pc_only))
+    }
+
+    /// Produce a compressed, addressable Paperclip AST outline (with `#source_id` handles and
+    /// optional progressive zoom via `focus`) for ultra-fast, low-token LLM AST inspection and
+    /// direct `session_mutate` editing without touching raw `.pc` text.
+    pub fn pc_outline(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        opts: &paperclip::OutlineOptions,
+    ) -> Result<paperclip::AstOutline, String> {
+        let graph = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.workspace.text_map_under("pc/");
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in files {
+                loader = loader.with_file(k, v);
+            }
+            paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?
+        };
+        paperclip::outline_graph(&graph, opts)
+    }
+
+    /// Infer the complete target-agnostic [`paperclip::GraphInterface`] (components across the
+    /// ENTIRE workspace AST filtered by target compatibility, usage-inferred prop types &
+    /// constraints, variants, slots, named nodes, drivers, visible tokens, suggested auto-import
+    /// paths/aliases, and cross-workspace where-used references) for the active `.pc` entrypoint.
+    pub fn pc_interface(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+    ) -> Result<paperclip::GraphInterface, String> {
+        let (graph, workspace_docs, mountable_targets) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.effective_pc_files();
+            let engine_files = s.workspace.text_map_under("engines/");
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in &files {
+                loader = loader.with_file(k.clone(), v.clone());
+            }
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            let entry_target = graph
+                .entry_doc()
+                .map(|d| d.effective_target().to_string())
+                .unwrap_or_else(|_| "any".to_string());
+            let reg = session_engine_registry(&engine_files);
+            let all_caps = reg.capabilities_list();
+            let entry_caps = all_caps.iter().find(|c| c.target_id == entry_target);
+            let mountable_targets: Vec<String> = match entry_caps {
+                Some(cap) if cap.supports_child_mounts => {
+                    let explicit = cap
+                        .composition
+                        .as_ref()
+                        .map(|c| c.accepts_child_targets.clone())
+                        .unwrap_or_default();
+                    if explicit.is_empty() {
+                        // Engine accepts ANY registered mountable target dynamically!
+                        all_caps
+                            .iter()
+                            .filter(|other| {
+                                other.target_id != entry_target
+                                    && other.composition.as_ref().is_some_and(|c| c.mountable)
+                            })
+                            .map(|other| other.target_id.clone())
+                            .collect()
+                    } else {
+                        explicit
+                    }
+                }
+                _ => Vec::new(),
+            };
+            let mut workspace_docs = BTreeMap::new();
+            for (rel_path, src) in &files {
+                if !rel_path.ends_with(".pc") {
+                    continue;
+                }
+                if let Ok(doc) = s.pc_ast_cache.parse_cached(rel_path, src, &loader) {
+                    workspace_docs.insert(rel_path.clone(), doc.clone());
+                } else if let Ok((doc, _)) = paperclip::parse_document_streaming(src, rel_path) {
+                    workspace_docs.insert(rel_path.clone(), doc);
+                }
+            }
+            (graph, workspace_docs, mountable_targets)
+        };
+        let target_refs: Vec<&str> = mountable_targets.iter().map(String::as_str).collect();
+        let schemas = dotwork_paperclip::dotwork_schema_registry();
+        paperclip::infer_workspace_graph_interface_with_schemas(
+            &graph,
+            &workspace_docs,
+            &target_refs,
+            &schemas,
+        )
+    }
+
+    /// Build the multi-file semantic index (`PcSemanticIndex`) across ALL `.pc` files in the
+    /// session workspace (including unimported / unshowcased files and live stream overlays).
+    pub fn pc_index(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+    ) -> Result<paperclip::PcSemanticIndex, String> {
+        let (entry, parsed_docs) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.effective_pc_files();
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)
+                .unwrap_or_else(|_| files.keys().next().cloned().unwrap_or_default());
+            let mut docs = BTreeMap::new();
+            for (path, src) in files {
+                if let Ok(doc) = paperclip::parse_document(&src, &path) {
+                    docs.insert(path, (doc, Some(src)));
+                } else if let Ok((doc, _)) = paperclip::parse_document_streaming(&src, &path) {
+                    docs.insert(path, (doc, Some(src)));
+                }
+            }
+            (entry, docs)
+        };
+        Ok(paperclip::PcSemanticIndex::build(&entry, &parsed_docs))
+    }
+
+    /// Compile an open session's `.pc` entry directly to readable multi-target source code
+    /// (`react`, `swiftui`, `compose`, or `tokens[:json|css|scss|ts|swift]`), sharing the live
+    /// session AST cache and returning compiler diagnostics alongside emitted files.
+    pub fn compile_pc_target(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        target: &str,
+        package: Option<&str>,
+    ) -> Result<Value, String> {
+        let (entry, graph, rev) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.effective_pc_files();
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in &files {
+                loader = loader.with_file(k.clone(), v.clone());
+            }
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            (entry, graph, s.rev)
+        };
+
+        let schemas = dotwork_paperclip::dotwork_schema_registry();
+        let diagnostics = paperclip::validate_graph(&graph, &schemas);
+        let stem = Path::new(&entry)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Component");
+        let pascal_stem = paperclip::lower::to_pascal_case(stem);
+        let normalized_target = target.trim().to_ascii_lowercase();
+
+        let (canonical_target, files, emitted_types, emitted_components) = match normalized_target
+            .as_str()
+        {
+            "react" | "tsx" | "html" => {
+                let lowered = paperclip_html::lower_html_css(&graph)?;
+                let css_filename = format!("{stem}.pc.css");
+                let tsx_filename = format!("{stem}.pc.tsx");
+                let dts_filename = format!("{stem}.pc.d.ts");
+                let tsx = paperclip_html::emit_react_tsx(&lowered, &format!("./{css_filename}"));
+                let dts = paperclip_html::emit_react_dts(&lowered);
+                let components: Vec<String> = graph
+                    .entry_doc()
+                    .map(|d| d.components.iter().map(|c| c.name.clone()).collect())
+                    .unwrap_or_default();
+                let types: Vec<String> = graph
+                    .entry_doc()
+                    .map(|d| d.types.iter().map(|t| t.name.clone()).collect())
+                    .unwrap_or_default();
+                (
+                    "react".to_string(),
+                    vec![
+                        json!({ "filename": tsx_filename, "language": "tsx", "code": tsx }),
+                        json!({ "filename": css_filename, "language": "css", "code": lowered.css }),
+                        json!({ "filename": dts_filename, "language": "ts", "code": dts }),
+                    ],
+                    types,
+                    components,
+                )
+            }
+            "swiftui" | "swift" => {
+                let out = dotwork_paperclip::paperclip_native::compile_swiftui(&graph)?;
+                (
+                    "swiftui".to_string(),
+                    vec![json!({
+                        "filename": format!("{pascal_stem}.swift"),
+                        "language": "swift",
+                        "code": out.swift,
+                    })],
+                    out.emitted_types,
+                    out.emitted_components,
+                )
+            }
+            "compose" | "kotlin" | "kt" => {
+                let opts = dotwork_paperclip::paperclip_native::ComposeOptions {
+                    package: package
+                        .filter(|p| !p.trim().is_empty())
+                        .unwrap_or("paperclip.generated")
+                        .to_string(),
+                };
+                let out =
+                    dotwork_paperclip::paperclip_native::compile_compose_with_options(&graph, &opts)?;
+                (
+                    "compose".to_string(),
+                    vec![json!({
+                        "filename": format!("{pascal_stem}.kt"),
+                        "language": "kotlin",
+                        "code": out.kotlin,
+                    })],
+                    out.emitted_types,
+                    out.emitted_components,
+                )
+            }
+            t if t == "tokens" || t.starts_with("tokens:") => {
+                let fmt_str = t.strip_prefix("tokens:").unwrap_or("json");
+                let fmt = paperclip::TokenExportFormat::parse(fmt_str).ok_or_else(|| {
+                    format!(
+                        "Unknown token format `{fmt_str}`. Use json, css, scss, ts, or swift."
+                    )
+                })?;
+                let code = paperclip::export_tokens(&graph, fmt)?;
+                let filename = if fmt_str == "swift" {
+                    format!("{pascal_stem}Tokens.swift")
+                } else {
+                    format!("{stem}.tokens.{fmt_str}")
+                };
+                (
+                    format!("tokens:{fmt_str}"),
+                    vec![json!({
+                        "filename": filename,
+                        "language": fmt_str,
+                        "code": code,
+                    })],
+                    Vec::new(),
+                    Vec::new(),
+                )
+            }
+            other => {
+                return Err(format!(
+                    "Unsupported Paperclip compile target \"{other}\". Use react, swiftui, compose, or tokens[:json|css|scss|ts|swift]."
+                ));
+            }
+        };
+
+        Ok(json!({
+            "ok": true,
+            "sessionId": session_id,
+            "revision": rev,
+            "entry": entry,
+            "target": canonical_target,
+            "files": files,
+            "emittedTypes": emitted_types,
+            "emittedComponents": emitted_components,
+            "diagnostics": diagnostics,
+        }))
+    }
+
+    /// Sub-millisecond multi-signal semantic search (`pc_find`) combining `.pc` AST names,
+    /// doc-comments, `@aka(...)` aliases, inferred visual traits, showcase call-site texts,
+    /// live host spatial ARIA + `data-pc-source` UI nodes, and recent focus history.
+    pub fn pc_find(
+        &self,
+        session_id: &str,
+        query: &str,
+        limit: Option<usize>,
+        include_tokens: bool,
+    ) -> Result<paperclip::SearchResponse, String> {
+        let idx = self.pc_index(session_id, None)?;
+        let obs = self.observe(session_id).ok();
+        let live_ui = obs
+            .as_ref()
+            .map(|o| o.focus.live_ui.clone())
+            .unwrap_or_default();
+        let mut recent_targets = Vec::new();
+        if let Some(ref o) = obs {
+            if let Some(ref e) = o.focus.selected_entity_id {
+                recent_targets.push(e.clone());
+            }
+            if let Some(ref f) = o.focus.focused_entity_id {
+                recent_targets.push(f.clone());
+            }
+            if let Some(ref l) = o.focus.selected_layer_name {
+                recent_targets.push(l.clone());
+            }
+        }
+        Ok(idx.search(&paperclip::SearchRequest {
+            query: query.to_string(),
+            limit: limit.unwrap_or(6),
+            include_tokens,
+            live_ui,
+            recent_targets,
+        }))
+    }
+
+    /// Surgical L2 component slice reader: returns ONLY the requested component's `.pc` source
+    /// lines + referenced token values + showcase artboard usages (~15-20x smaller than full files).
+    pub fn pc_read_component(
+        &self,
+        session_id: &str,
+        file: &str,
+        component: &str,
+    ) -> Result<paperclip::ComponentSlice, String> {
+        let norm = file
+            .trim()
+            .trim_start_matches("pc/")
+            .trim_start_matches("./")
+            .to_string();
+        let (src, doc, idx, token_values) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.effective_pc_files();
+            let matched_key = files
+                .keys()
+                .find(|k| *k == &norm || k.ends_with(&format!("/{norm}")))
+                .cloned()
+                .ok_or_else(|| format!("Paperclip file \"{file}\" not found in session."))?;
+            let src = files.get(&matched_key).cloned().unwrap_or_default();
+            let doc = paperclip::parse_document(&src, &matched_key)
+                .map_err(|e| format!("Failed to parse \"{matched_key}\": {e:?}"))?;
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, None)
+                .unwrap_or_else(|_| matched_key.clone());
+            let mut docs = BTreeMap::new();
+            for (path, text) in &files {
+                if let Ok(d) = paperclip::parse_document(text, path) {
+                    docs.insert(path.clone(), (d, Some(text.clone())));
+                }
+            }
+            let idx = paperclip::PcSemanticIndex::build(&entry, &docs);
+            let mut token_values = BTreeMap::new();
+            for t in &idx.tokens {
+                token_values.insert(t.name.clone(), t.value_summary.clone());
+            }
+            (src, doc, idx, token_values)
+        };
+        paperclip::extract_component_slice(&norm, &src, &doc, component, &token_values, Some(&idx))
+    }
+
+    /// Project the session's active (or specified) `.pc` entrypoint into a Figma/Paperclip
+    /// Layers tree (`Component`, `Instance` with virtual `Insert` slot rows, `Slot`, `Scene`, `Element`, `Text`).
+    /// Includes any active live-streaming `.pc` overlay buffers so mid-stream edits appear live!
+    pub fn pc_layer_tree(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+    ) -> Result<paperclip::PcLayerTree, String> {
+        let (entry, rev, graph_opt) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let rev = s.rev;
+            let files = s.effective_pc_files();
+            if files.is_empty() {
+                return Ok(paperclip::PcLayerTree {
+                    revision: rev,
+                    ..paperclip::PcLayerTree::default()
+                });
+            }
+            let Ok(entry) = resolve_pc_entry_path(&s.pc_entries, &files, entry_path) else {
+                return Ok(paperclip::PcLayerTree {
+                    revision: rev,
+                    ..paperclip::PcLayerTree::default()
+                });
+            };
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in files {
+                loader = loader.with_file(k, v);
+            }
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache).ok();
+            (entry, rev, graph)
+        };
+        match graph_opt {
+            Some(graph) => {
+                let schemas = dotwork_paperclip::dotwork_schema_registry();
+                let mut tree = paperclip::project_layer_tree_with_schemas(&graph, &schemas);
+                tree.revision = rev;
+                Ok(tree)
+            }
+            None => Ok(paperclip::PcLayerTree {
+                entry,
+                target: String::new(),
+                revision: rev,
+                nodes: Vec::new(),
+            }),
+        }
+    }
+
+    /// Stream real-time `.pc` edits (IDE keystrokes or frontier-model token chunks) directly to the
+    /// live Studio canvas via tolerant AST recovery + incremental `HtmlPatch` diffing without
+    /// polluting undo history. `mode`: `"replace" | "append" | "commit" | "abort"`.
+    pub fn stream_pc_chunk(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        mode: &str,
+        chunk: &str,
+        author: &str,
+    ) -> Result<Value, String> {
+        self.stream_pc_chunk_with_options(
+            session_id,
+            rel_path,
+            mode,
+            chunk,
+            Actor::from_origin(author),
+            None,
+            None,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stream_pc_chunk_with_options(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        mode: &str,
+        chunk: &str,
+        actor: Actor,
+        stream_id: Option<&str>,
+        base_rev: Option<u64>,
+        include_snapshot: bool,
+    ) -> Result<Value, String> {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() || clean.contains("..") {
+            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+        }
+        let sid_key = stream_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{}:{clean}", actor.id));
+
+        if mode == "commit" {
+            let (final_content, effective_base_rev) = {
+                let mut guard = self.sessions.write().expect("session lock");
+                let s = guard
+                    .get_mut(session_id)
+                    .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+                let buffered = s.streaming_pc_buffers.remove(&sid_key);
+                if s.streaming_pc_buffers.is_empty() {
+                    s.live_html_cache = None;
+                }
+                let buffered_base = buffered.as_ref().and_then(|b| b.base_rev);
+                let content = if chunk.is_empty() {
+                    buffered.map(|b| b.content).unwrap_or_default()
+                } else {
+                    chunk.to_string()
+                };
+                (content, base_rev.or(buffered_base))
+            };
+            let policy = if effective_base_rev.is_some() {
+                ConflictPolicy::RejectOnConflict
+            } else {
+                ConflictPolicy::LastWriteWins
+            };
+            let outcome = self.write_pc_file_reconciled(
+                session_id,
+                clean,
+                &final_content,
+                actor,
+                effective_base_rev,
+                policy,
+            )?;
+            let patch_count: usize = outcome
+                .html_patches_by_canvas
+                .values()
+                .map(Vec::len)
+                .sum();
+            let rev = outcome
+                .snapshot
+                .get("rev")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let mut resp = json!({
+                "ok": true,
+                "mode": "commit",
+                "streamId": sid_key,
+                "path": clean,
+                "applied": true,
+                "rev": rev,
+                "hotReloaded": outcome.hot_reloaded,
+                "patchCount": patch_count,
+                "diagnostics": outcome.diagnostics,
+                "htmlPatchesByCanvas": outcome.html_patches_by_canvas,
+                "mountedArtifactsUpdated": outcome.mounted_artifacts_updated,
+                "refactorSuggestions": outcome.refactor_suggestions,
+            });
+            if include_snapshot {
+                resp["snapshot"] = outcome.snapshot;
+            }
+            return Ok(resp);
+        }
+
+        if mode == "abort" {
+            let (rev, payload) = {
+                let mut guard = self.sessions.write().expect("session lock");
+                let s = guard
+                    .get_mut(session_id)
+                    .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+                s.streaming_pc_buffers.remove(&sid_key);
+                // Revert connected clients cleanly from the ephemeral `live_html_cache` back to
+                // the untouched committed `html_cache`, then drop `live_html_cache` if idle.
+                let mut revert_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
+                    BTreeMap::new();
+                let mut first_revert_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
+                if let Some(live_cache) = s.live_html_cache.as_mut() {
+                    for (canvas, committed_out) in &s.html_cache {
+                        if let Some(ephemeral_out) = live_cache.get(canvas) {
+                            let patches = paperclip_html::diff_html(ephemeral_out, committed_out);
+                            if !patches.is_empty() {
+                                if first_revert_patches.is_none() {
+                                    first_revert_patches = Some(patches.clone());
+                                }
+                                revert_patches_by_canvas.insert(canvas.clone(), patches);
+                            }
+                        }
+                    }
+                }
+                if s.streaming_pc_buffers.is_empty() {
+                    s.live_html_cache = None;
+                }
+                let mut revert_artifacts = BTreeMap::new();
+                for key in s
+                    .mount_index
+                    .affected_artifact_keys_for_files(&[clean.to_string()])
+                {
+                    if let Some(committed) = s.mount_index.artifacts.get(&key) {
+                        revert_artifacts.insert(key, committed.clone());
+                    }
+                }
+                let payload = if !revert_patches_by_canvas.is_empty() || !revert_artifacts.is_empty() {
+                    json!({
+                        "path": clean,
+                        "aborted": true,
+                        "hotReloaded": true,
+                        "htmlPatches": first_revert_patches,
+                        "htmlPatchesByCanvas": revert_patches_by_canvas,
+                        "mountedArtifactsUpdated": revert_artifacts,
+                        "rev": s.rev,
+                    })
+                } else {
+                    let report = s.run_reactors(
+                        &self.reactors,
+                        &[format!("pc/{clean}")],
+                        WorkspaceChangeReason::Restore,
+                    );
+                    report
+                        .events
+                        .into_iter()
+                        .find(|e| e.event_type == "pc_updated")
+                        .map(|e| e.payload)
+                        .unwrap_or_else(|| json!({ "path": clean, "aborted": true }))
+                };
+                (s.rev, payload)
+            };
+            self.emit(session_id, "pc_updated", rev, payload);
+            return Ok(json!({ "ok": true, "mode": "abort", "streamId": sid_key, "path": clean }));
+        }
+
+        // Streaming ephemeral update ("replace" or "append")
+        let (rev, applied, recovered, patch_count, diagnostics, emit_payload) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let now = now_epoch_ms();
+            s.evict_expired_streams(now);
+            let buf = match mode {
+                "append" => {
+                    let entry = s
+                        .streaming_pc_buffers
+                        .entry(sid_key.clone())
+                        .or_insert_with(|| StreamPcBuffer {
+                            stream_id: sid_key.clone(),
+                            path: clean.to_string(),
+                            actor_id: actor.id.clone(),
+                            base_rev,
+                            content: s
+                                .workspace
+                                .read_text(&format!("pc/{clean}"))
+                                .unwrap_or_default(),
+                            parsed: None,
+                            updated_at_ms: now,
+                        });
+                    entry.content.push_str(chunk);
+                    entry.updated_at_ms = now;
+                    entry.content.clone()
+                }
+                _ => {
+                    let prev_base = s
+                        .streaming_pc_buffers
+                        .get(&sid_key)
+                        .and_then(|b| b.base_rev);
+                    s.streaming_pc_buffers.insert(
+                        sid_key.clone(),
+                        StreamPcBuffer {
+                            stream_id: sid_key.clone(),
+                            path: clean.to_string(),
+                            actor_id: actor.id.clone(),
+                            base_rev: base_rev.or(prev_base),
+                            content: chunk.to_string(),
+                            parsed: None,
+                            updated_at_ms: now,
+                        },
+                    );
+                    chunk.to_string()
+                }
+            };
+
+            let (parsed_doc, recovered) = match paperclip::parse_document_streaming(&buf, clean) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    return Ok(json!({
+                        "ok": true,
+                        "mode": mode,
+                        "path": clean,
+                        "applied": false,
+                        "keepingLastGood": true,
+                        "bytes": buf.len(),
+                        "diagnostics": [
+                            {
+                                "severity": "error",
+                                "altitude": "syntax",
+                                "file": clean,
+                                "line": err.span.line,
+                                "col": err.span.col,
+                                "code": "pc.syntax_error",
+                                "message": err.message,
+                            }
+                        ],
+                    }));
+                }
+            };
+
+            // Cache the parsed Document directly on the stream buffer so we NEVER re-parse or
+            // re-serialize it downstream!
+            if let Some(entry) = s.streaming_pc_buffers.get_mut(&sid_key) {
+                entry.parsed = Some(parsed_doc.clone());
+            }
+
+            let target = parsed_doc.effective_target().to_string();
+            let mut mem = paperclip::MemoryFileLoader::default();
+            for (k, v) in s.workspace.text_map_under("pc/") {
+                mem = mem.with_file(k, v);
+            }
+            let overlays = s.active_streaming_overlays(now);
+
+            let engine_files = s.workspace.text_map_under("engines/");
+            let reg = session_engine_registry(&engine_files);
+            let diagnostics = paperclip::PcGraph::load_cached_with_overlays(
+                clean,
+                &mem,
+                &mut s.pc_ast_cache,
+                &overlays,
+            )
+            .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
+            .unwrap_or_default();
+
+            let mut candidate_html_entries = Vec::new();
+            for entry in s.pc_entries.iter().filter(|e| e.active && e.target == "html") {
+                if !candidate_html_entries.contains(&entry.path) {
+                    candidate_html_entries.push(entry.path.clone());
+                }
+            }
+            if target == "html" && !candidate_html_entries.iter().any(|p| p == clean) {
+                candidate_html_entries.push(clean.to_string());
+            }
+            for entry in &s.pc_entries {
+                if entry.target == "html" && !candidate_html_entries.contains(&entry.path) {
+                    candidate_html_entries.push(entry.path.clone());
+                }
+            }
+                let mut html_entries = s.pc_ast_cache.affected_entries_with_overlays(
+                    &[clean.to_string()],
+                    &candidate_html_entries,
+                    &mem,
+                    &overlays,
+                );
+                for canvas in s.mount_index.affected_canvases_for_files(&[clean.to_string()]) {
+                    if !html_entries.contains(&canvas) {
+                        html_entries.push(canvas);
+                    }
+                }
+
+                // Seed isolated `live_html_cache` lazily from committed `s.html_cache` so streaming
+                // never contaminates the committed baseline!
+                if s.live_html_cache.is_none() {
+                    s.live_html_cache = Some(s.html_cache.clone());
+                }
+                let live_cache = s.live_html_cache.as_mut().expect("live_html_cache seeded");
+                let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
+                    &mem,
+                    &html_entries,
+                    live_cache,
+                    &mut s.pc_ast_cache,
+                    &overlays,
+                );
+                let workspace_pc_files = s.workspace.text_map_under("pc/");
+                let mounted_artifacts_updated =
+                    crate::workspace_reactors::compile_mounted_artifacts_for_canvases(
+                        &mem,
+                        &html_entries,
+                        &[clean.to_string()],
+                        &mut s.pc_ast_cache,
+                        &overlays,
+                        &engine_files,
+                        &workspace_pc_files,
+                        s.project_root.as_deref(),
+                        None,
+                    );
+
+                let payload = json!({
+                    "path": clean,
+                    "target": target,
+                    "streaming": true,
+                    "recovered": recovered,
+                    "hotReloaded": !batch.html_outputs_by_canvas.is_empty()
+                        || !batch.html_patches_by_canvas.is_empty()
+                        || !mounted_artifacts_updated.is_empty(),
+                    "diagnostics": diagnostics,
+                    "htmlOutput": batch.html_output,
+                    "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
+                    "htmlPatches": if batch.html_patches_by_canvas.is_empty() {
+                        batch.html_patches
+                    } else {
+                        None
+                    },
+                    "htmlPatchesByCanvas": batch.html_patches_by_canvas,
+                    "mountedArtifactsUpdated": mounted_artifacts_updated,
+                    "liveEnvelopes": batch.live_envelopes,
+                    "rev": s.rev,
+                });
+            (s.rev, true, recovered, batch.total_patches, diagnostics, payload)
+        };
+
+        self.emit(session_id, "pc_updated", rev, emit_payload);
+        Ok(json!({
+            "ok": true,
+            "mode": mode,
+            "path": clean,
+            "applied": applied,
+            "recovered": recovered,
+            "patchCount": patch_count,
+            "diagnostics": diagnostics,
+        }))
+    }
+
+
+    /// Evaluate a component (by name) or AST node (by `source_id`) under active variant combos
+    /// and optional instance arguments, returning computed styles/args with full provenance.
+    pub fn pc_eval_node(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        target: &str,
+        active_variants: &[String],
+        instance_args: &Map<String, Value>,
+    ) -> Result<paperclip::EvaluatedNode, String> {
+        let (entries, files) = self.list_pc_files(session_id)?;
+        let entry = resolve_pc_entry_path(&entries, &files, entry_path)?;
+        let mut loader = paperclip::MemoryFileLoader::default();
+        for (k, v) in files {
+            loader = loader.with_file(k, v);
+        }
+        let graph = paperclip::PcGraph::load(&entry, &loader)?;
+        let mut args_map = BTreeMap::new();
+        for (k, v) in instance_args {
+            args_map.insert(k.clone(), json_value_to_pc_expr(v));
+        }
+        let ctx = paperclip::EvalContext {
+            active_variants: active_variants.iter().cloned().collect(),
+            instance_args: args_map,
+            overrides: Vec::new(),
+        };
+        if let Ok(comp_eval) = paperclip::evaluate_component(&graph, None, target, &ctx) {
+            return Ok(comp_eval);
+        }
+        paperclip::evaluate_node_by_id(&graph, target, &ctx)
+    }
+
+    /// Tier 2 on-demand Designer node inspection (`paperclip::inspect_node_with_registry`) keyed by
+    /// canonical opaque `virt_id` (or `frame:N` shorthand) and stamped with the session's monotonic `rev`.
+    pub fn pc_inspect_node(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        virt_id: &str,
+        active_variants: &[String],
+    ) -> Result<paperclip::InspectedNode, String> {
+        let (rev, graph, engine_files) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let rev = s.rev;
+            let files = s.effective_pc_files();
+            let engine_files = s.workspace.text_map_under("engines/");
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in files {
+                loader = loader.with_file(k, v);
+            }
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            (rev, graph, engine_files)
+        };
+        let reg = session_engine_registry(&engine_files);
+        let schemas = reg.schema_registry();
+        let variant_set: std::collections::BTreeSet<String> =
+            active_variants.iter().cloned().collect();
+        let mut inspected =
+            paperclip::inspect_node_with_registry(&graph, virt_id, &variant_set, Some(&schemas))?;
+        inspected.revision = rev;
+        Ok(inspected)
+    }
+
+    /// Copy-on-Write *Override in this instance*: materializes the defining component's fallback
+    /// children for `(instance_id, slot_name)` (substituting props and qualifying/inlining
+    /// cross-file tokens, mixins, and components) into an explicit `insert <slot_name> { ... }`
+    /// on the instance via an undoable `MutationOp::OverrideSlot`, returning `(rev, outcome, id_remap)`
+    /// so Studio selection follows the newly editable node.
+    pub fn pc_override_slot_with_fallback(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        instance_id: &str,
+        slot_name: &str,
+        author: &str,
+    ) -> Result<(u64, WritePcOutcome, BTreeMap<String, String>), String> {
+        let (entry, old_tree, fallback_children) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let files = s.effective_pc_files();
+            let entry = resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?;
+            let mut loader = paperclip::MemoryFileLoader::default();
+            for (k, v) in files {
+                loader = loader.with_file(k, v);
+            }
+            let graph = paperclip::PcGraph::load_cached(&entry, &loader, &mut s.pc_ast_cache)?;
+            let old_tree = paperclip::project_layer_tree(&graph);
+            let doc = graph.entry_doc()?;
+
+            // Locate the target instance element in the entry document
+            let inst_el = find_element_in_doc_by_id(doc, instance_id).ok_or_else(|| {
+                format!("Instance \"{instance_id}\" not found in pc/{entry}.")
+            })?;
+            let (def_file, def_comp) =
+                paperclip::expand::resolve_instance_component(&graph, &entry, inst_el)
+                    .ok_or_else(|| {
+                        format!("Could not resolve component definition for \"{}\".", inst_el.tag)
+                    })?;
+
+            let materialized = paperclip::materialize_slot_fallback(
+                &graph, &entry, inst_el, &def_file, def_comp, slot_name,
+            )?;
+            let cloned: Vec<paperclip::ChildNode> = if materialized.is_empty() {
+                vec![paperclip::ChildNode::Text {
+                    id: String::new(),
+                    name: None,
+                    value: paperclip::Expr::Str(slot_name.to_string()),
+                    styles: Vec::new(),
+                    span: paperclip::Span::default(),
+                }]
+            } else {
+                materialized
+            };
+            (entry, old_tree, cloned)
+        };
+
+        let op = paperclip::MutationOp::OverrideSlot {
+            instance_id: instance_id.to_string(),
+            slot_name: slot_name.to_string(),
+            children: fallback_children,
+        };
+        let (rev, outcome) = self.mutate_pc_file(
+            session_id,
+            &entry,
+            &[op],
+            author,
+            Some(&format!("Override slot \"{slot_name}\"")),
+        )?;
+        let new_tree = self.pc_layer_tree(session_id, Some(&entry))?;
+        let id_remap = compute_layer_tree_id_remap(&old_tree, &new_tree);
+        Ok((rev, outcome, id_remap))
+    }
+
+    pub fn list_code_files(&self, session_id: &str) -> Result<BTreeMap<String, String>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.workspace.text_map_under("code/"))
+    }
+
+    pub fn read_code_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
+        let clean = crate::code_bundler::normalize_code_path(rel_path)?;
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.workspace.read_text(&format!("code/{clean}")))
+    }
+
+    pub fn write_code_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+    ) -> Result<Value, String> {
+        let clean = crate::code_bundler::normalize_code_path(rel_path)?;
+        let mut tx = WorkspaceTransaction::new("designer", "user", format!("Edited code/{clean}"));
+        tx.ops.push(DocOp::PutText {
+            path: format!("code/{clean}"),
+            content: content.to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let (commit, report, _snap) = self.apply_workspace_transaction(session_id, tx)?;
+        Ok(json!({
+            "path": clean,
+            "rev": commit.rev,
+            "checkpointId": commit.checkpoint_id,
+            "bundleOk": report.bundle_ok,
+            "bundler": report.bundler.unwrap_or_else(|| "passthrough".to_string()),
+            "diagnostics": report.code_diagnostics,
+        }))
+    }
+
+    pub fn bundle_code_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        target: crate::code_bundler::BundleTarget,
+    ) -> Result<crate::code_bundler::BundleOutput, String> {
+        let clean = crate::code_bundler::normalize_code_path(rel_path)?;
+        let code_files = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.workspace.text_map_under("code/")
+        };
+        Ok(crate::code_bundler::bundle_code_entry(&code_files, &clean, target))
+    }
+
+    /// Collect and bundle any `script(..., target: "behavior")` referenced by `.pc` files (or
+    /// fallback `code/behavior.ts` / `code/behavior.js`) into a portable ES2020 `behavior.js`.
+    pub fn bundle_session_behavior_js(&self, session_id: &str) -> Result<Option<String>, String> {
+        let (pc_files, code_files) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            (
+                s.workspace.text_map_under("pc/"),
+                s.workspace.text_map_under("code/"),
+            )
+        };
+        if code_files.is_empty() {
+            return Ok(None);
+        }
+
+        // 1. Look for explicit `script(..., target: "behavior")` in any `.pc` file
+        let mut behavior_entry: Option<String> = None;
+        for (path, src) in &pc_files {
+            if let Ok(doc) = paperclip::parse_document(src, path) {
+                for comp in &doc.components {
+                    for sdecl in &comp.scripts {
+                        let mut src_val = None;
+                        let mut target_val = None;
+                        for (k, v) in &sdecl.args {
+                            if let Some(text) = v.as_str_like() {
+                                if k == "src" {
+                                    src_val = Some(text.to_string());
+                                } else if k == "target" {
+                                    target_val = Some(text.to_string());
+                                }
+                            }
+                        }
+                        if target_val.as_deref() == Some("behavior") {
+                            if let Some(raw_src) = src_val {
+                                let normalized = raw_src
+                                    .trim_start_matches("../")
+                                    .trim_start_matches("./")
+                                    .trim_start_matches("code/");
+                                if code_files.contains_key(normalized) {
+                                    behavior_entry = Some(normalized.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if behavior_entry.is_some() {
+                        break;
+                    }
+                }
+            }
+            if behavior_entry.is_some() {
+                break;
+            }
+        }
+
+        // 2. Fallback to conventional `code/behavior.ts` or `code/behavior.js`
+        if behavior_entry.is_none() {
+            for candidate in ["behavior.ts", "behavior.js"] {
+                if code_files.contains_key(candidate) {
+                    behavior_entry = Some(candidate.to_string());
+                    break;
+                }
+            }
+        }
+
+        let Some(entry) = behavior_entry else {
+            return Ok(None);
+        };
+        let out = crate::code_bundler::bundle_code_entry(
+            &code_files,
+            &entry,
+            crate::code_bundler::BundleTarget::PortableBehavior,
+        );
+        if !out.ok {
+            let summary = out
+                .diagnostics
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(format!("failed to bundle behavior.js from code/{entry}: {summary}"));
+        }
+        Ok(Some(out.js))
+    }
+
+    /// Single-call AI validation endpoint: validates every `.pc` file against the active
+    /// `TargetSchemaRegistry`, optionally checks `code/` bundling, and returns structured
+    /// diagnostics + schemas so an AI can self-correct in one turn.
+    pub fn validate_pc_workspace(
+        &self,
+        session_id: &str,
+        check_code: bool,
+    ) -> Result<Value, String> {
+        let (pc_files, code_files, engine_files) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            (
+                s.workspace.text_map_under("pc/"),
+                s.workspace.text_map_under("code/"),
+                s.workspace.text_map_under("engines/"),
+            )
+        };
+
+        let reg = session_engine_registry(&engine_files);
+        let schemas = reg.schema_registry();
+
+        let mut loader = paperclip::MemoryFileLoader::default();
+        for (k, v) in &pc_files {
+            loader = loader.with_file(k.clone(), v.clone());
+        }
+
+        let mut pc_diagnostics = Vec::new();
+        let mut all_ok = true;
+        for path in pc_files.keys() {
+            match paperclip::PcGraph::load(path, &loader) {
+                Ok(graph) => {
+                    let diags = paperclip::validate_graph(&graph, &schemas);
+                    for d in diags {
+                        if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
+                            all_ok = false;
+                        }
+                        pc_diagnostics.push(json!({
+                            "file": d.file,
+                            "severity": d.severity,
+                            "code": d.code,
+                            "message": d.message,
+                            "line": d.line,
+                            "col": d.col,
+                        }));
+                    }
+                }
+                Err(err) => {
+                    all_ok = false;
+                    pc_diagnostics.push(json!({
+                        "file": path,
+                        "severity": "error",
+                        "code": "pc.parse",
+                        "message": err,
+                    }));
+                }
+            }
+        }
+
+        let mut code_diagnostics = Vec::new();
+        if check_code {
+            for path in code_files.keys() {
+                let res = crate::code_bundler::bundle_code_entry(
+                    &code_files,
+                    path,
+                    crate::code_bundler::BundleTarget::WebEsm,
+                );
+                if !res.ok {
+                    all_ok = false;
+                }
+                for d in res.diagnostics {
+                    code_diagnostics.push(d);
+                }
+            }
+        }
+
+        Ok(json!({
+            "ok": all_ok,
+            "pcFiles": pc_files.keys().cloned().collect::<Vec<_>>(),
+            "codeFiles": code_files.keys().cloned().collect::<Vec<_>>(),
+            "pcDiagnostics": pc_diagnostics,
+            "codeDiagnostics": code_diagnostics,
+            "schemas": schemas.list(),
+        }))
+    }
+
+    pub fn list_engine_files(&self, session_id: &str) -> Result<Value, String> {
+        let engine_files = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.workspace.text_map_under("engines/")
+        };
+        let reg = session_engine_registry(&engine_files);
+        // Group custom engines by folder (`<name>/schema.json`, `<name>/engine.ts`)
+        let mut custom = Vec::new();
+        let mut folders: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+        for path in engine_files.keys() {
+            if let Some((folder, file)) = path.split_once('/') {
+                let entry = folders.entry(folder.to_string()).or_insert((None, None));
+                if file == "schema.json" {
+                    entry.0 = Some(path.clone());
+                } else if file == "engine.ts" || file == "engine.tsx" || file == "engine.js" {
+                    entry.1 = Some(path.clone());
+                }
+            }
+        }
+        for (folder, (schema_path, entry_path)) in folders {
+            let target_id = schema_path
+                .as_ref()
+                .and_then(|p| engine_files.get(p))
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| format!("custom/{folder}"));
+            let label = schema_path
+                .as_ref()
+                .and_then(|p| engine_files.get(p))
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|v| v.get("label").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| folder.clone());
+            custom.push(json!({
+                "folder": folder,
+                "targetId": target_id,
+                "label": label,
+                "schemaPath": schema_path,
+                "entryPath": entry_path,
+            }));
+        }
+        Ok(json!({
+            "files": engine_files,
+            "customEngines": custom,
+            "capabilities": reg.capabilities_list(),
+        }))
+    }
+
+    pub fn read_engine_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
+        let clean = normalize_engine_path(rel_path)?;
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok(s.workspace.read_text(&format!("engines/{clean}")))
+    }
+
+    pub fn write_engine_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        content: &str,
+    ) -> Result<Value, String> {
+        let clean = normalize_engine_path(rel_path)?;
+        if clean.ends_with("schema.json") {
+            let _: paperclip::TargetSchema = serde_json::from_str(content)
+                .map_err(|e| format!("invalid TargetSchema JSON in engines/{clean}: {e}"))?;
+        }
+        let mut tx = WorkspaceTransaction::new("designer", "user", format!("Edited engines/{clean}"));
+        tx.ops.push(DocOp::PutText {
+            path: format!("engines/{clean}"),
+            content: content.to_string(),
+            media_type: None,
+            retention: Some(RetentionPolicy::Versioned),
+        });
+        let (commit, report, _snap) = self.apply_workspace_transaction(session_id, tx)?;
+        Ok(json!({
+            "path": clean,
+            "rev": commit.rev,
+            "checkpointId": commit.checkpoint_id,
+            "bundleOk": report.bundle_ok,
+            "diagnostics": report.code_diagnostics,
+        }))
+    }
+
+    pub fn bundle_engine_file(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+    ) -> Result<crate::code_bundler::BundleOutput, String> {
+        let clean = normalize_engine_path(rel_path)?;
+        let engine_files = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.workspace.text_map_under("engines/")
+        };
+        Ok(crate::code_bundler::bundle_code_entry(
+            &engine_files,
+            &clean,
+            crate::code_bundler::BundleTarget::WebEsm,
+        ))
+    }
+
+}
+
+pub(super) fn resolve_pc_entry_path(
+    entries: &[PcEntrypoint],
+    files: &BTreeMap<String, String>,
+    requested: Option<&str>,
+) -> Result<String, String> {
+    if let Some(req) = requested {
+        let clean = req.trim().trim_start_matches('/').trim_start_matches("pc/");
+        if files.contains_key(clean) {
+            return Ok(clean.to_string());
+        }
+        return Err(format!("Paperclip entry `{clean}` not found in session."));
+    }
+    if let Some(ep) = entries
+        .iter()
+        .find(|e| e.active && e.target != "any" && files.contains_key(&e.path))
+        .or_else(|| entries.iter().find(|e| e.target != "any" && files.contains_key(&e.path)))
+        .or_else(|| entries.iter().find(|e| files.contains_key(&e.path)))
+    {
+        return Ok(ep.path.clone());
+    }
+    files
+        .keys()
+        .next()
+        .cloned()
+        .ok_or_else(|| "Session has no `.pc` files.".to_string())
+}
+
+
+pub(super) fn find_element_in_doc_by_id<'a>(
+    doc: &'a paperclip::Document,
+    target_id: &str,
+) -> Option<&'a paperclip::ElementNode> {
+    fn walk<'a>(el: &'a paperclip::ElementNode, target_id: &str) -> Option<&'a paperclip::ElementNode> {
+        if el.id == target_id {
+            return Some(el);
+        }
+        for ch in &el.children {
+            match ch {
+                paperclip::ChildNode::Element(ce) => {
+                    if let Some(hit) = walk(ce, target_id) {
+                        return Some(hit);
+                    }
+                }
+                paperclip::ChildNode::Slot { children, .. }
+                | paperclip::ChildNode::Insert { children, .. } => {
+                    for sub in children {
+                        if let paperclip::ChildNode::Element(ce) = sub {
+                            if let Some(hit) = walk(ce, target_id) {
+                                return Some(hit);
+                            }
+                        }
+                    }
+                }
+                paperclip::ChildNode::Text { .. } => {}
+            }
+        }
+        None
+    }
+    for comp in &doc.components {
+        if let Some(ref root) = comp.render {
+            if let Some(hit) = walk(root, target_id) {
+                return Some(hit);
+            }
+        }
+    }
+    for frame in &doc.frames {
+        if let Some(hit) = walk(frame, target_id) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+/// Structurally diff two `PcLayerTree`s before and after an AST mutation (such as `RenameNode`,
+/// `OverrideSlot`, or clearing a filled slot) to produce an explicit `old_virt_id -> new_virt_id`
+/// remap table so Studio's selection follows edited/materialized/reset nodes deterministically.
+pub(super) fn compute_layer_tree_id_remap(
+    old_tree: &paperclip::PcLayerTree,
+    new_tree: &paperclip::PcLayerTree,
+) -> BTreeMap<String, String> {
+    fn remap_subtree_to(
+        nodes: &[paperclip::PcLayerNode],
+        target_virt_id: &str,
+        out: &mut BTreeMap<String, String>,
+    ) {
+        for node in nodes {
+            out.insert(node.virt_id.clone(), target_virt_id.to_string());
+            remap_subtree_to(&node.children, target_virt_id, out);
+        }
+    }
+
+    fn diff_lists(
+        old_nodes: &[paperclip::PcLayerNode],
+        new_nodes: &[paperclip::PcLayerNode],
+        out: &mut BTreeMap<String, String>,
+    ) {
+        if old_nodes.len() == new_nodes.len() {
+            for (o, n) in old_nodes.iter().zip(new_nodes.iter()) {
+                if o.kind == n.kind {
+                    if o.virt_id != n.virt_id {
+                        out.insert(o.virt_id.clone(), n.virt_id.clone());
+                    }
+                    // When an InstanceSlot transitions from Empty -> Filled, remap the slot
+                    // itself to its first materialized child so CoW selection lands on editable content.
+                    if o.kind == paperclip::PcLayerKind::Insert
+                        && o.slot_state == Some(paperclip::SlotState::Empty)
+                        && n.slot_state == Some(paperclip::SlotState::Filled)
+                    {
+                        if let Some(first) = n.children.first() {
+                            out.insert(o.virt_id.clone(), first.virt_id.clone());
+                        }
+                    }
+                    // When an InstanceSlot transitions Filled -> Fallback/Empty (cleared/reset),
+                    // remap any removed caller-inserted descendant back to the owning InstanceSlot!
+                    if o.kind == paperclip::PcLayerKind::Insert
+                        && o.slot_state == Some(paperclip::SlotState::Filled)
+                        && matches!(
+                            n.slot_state,
+                            Some(paperclip::SlotState::Fallback | paperclip::SlotState::Empty)
+                        )
+                    {
+                        remap_subtree_to(&o.children, &n.virt_id, out);
+                        continue;
+                    }
+                    // When an InstanceSlot transitions Fallback -> Filled with differing child counts,
+                    // pair by index for overlapping children and remap any extras to the slot/first child.
+                    if o.kind == paperclip::PcLayerKind::Insert
+                        && o.slot_state == Some(paperclip::SlotState::Fallback)
+                        && n.slot_state == Some(paperclip::SlotState::Filled)
+                        && o.children.len() != n.children.len()
+                    {
+                        let paired = o.children.len().min(n.children.len());
+                        diff_lists(&o.children[..paired], &n.children[..paired], out);
+                        if o.children.len() > paired {
+                            let fallback_target = n
+                                .children
+                                .first()
+                                .map(|c| c.virt_id.as_str())
+                                .unwrap_or(n.virt_id.as_str());
+                            remap_subtree_to(&o.children[paired..], fallback_target, out);
+                        }
+                        continue;
+                    }
+                    diff_lists(&o.children, &n.children, out);
+                }
+            }
+        } else {
+            // Best-effort matching by unchanged `virt_id` so nested remaps still propagate
+            let new_by_id: std::collections::HashMap<&str, &paperclip::PcLayerNode> = new_nodes
+                .iter()
+                .map(|n| (n.virt_id.as_str(), n))
+                .collect();
+            for o in old_nodes {
+                if let Some(n) = new_by_id.get(o.virt_id.as_str()) {
+                    diff_lists(&o.children, &n.children, out);
+                }
+            }
+        }
+    }
+
+    let mut remap = BTreeMap::new();
+    diff_lists(&old_tree.nodes, &new_tree.nodes, &mut remap);
+    remap
+}
+

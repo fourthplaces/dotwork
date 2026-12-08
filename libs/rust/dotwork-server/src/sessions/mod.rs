@@ -1,0 +1,1470 @@
+//! Session-centric runtime for `dotwork-server`.
+//!
+//! `SessionStore` knows nothing about user galleries, authentication, or host databases.
+//! A host application (Tauri desktop app, remote web host, or MCP client) opens a session
+//! with a `.dotproj` archive, `.dotwork` bundle, or local `skin.json`/`module.json` folder,
+//! receives a `session_id`, and hands `{ sessionId, endpoint }` to the portable `@dotwork/studio`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use dotwork_compiler::export::{
+    bundle_from_module_dir, bundle_from_skin_source_with_remix, compile, parse_platforms, BuildOptions, Container,
+    ExportError, PackedBundle, ReadLimits, Remix, Runners, SlotFill,
+};
+use dotwork_runtime::schema::module::{ParamSpec, PressKind};
+use dotwork_runtime::schema::skin::{Skin, RECIPE_KEY, SKIN_FILE};
+use dotwork_runtime::schema::Platform;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use tokio::sync::broadcast;
+
+use crate::designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, DesignerTurnInput, DesignerTurnOutput};
+use crate::dotproj::{
+    sha256_hex, ConversationMessage, DotprojArchive, PcEntrypoint, ProjectSourceItem, SourceRole,
+};
+use crate::ingest::{self, AttachmentInput, StyleSuggestionSet, SynthesizedOutput};
+use crate::media_export::{
+    build_timeline_plan, encode_gif, encode_portable_html, encode_sprite_sheet, encode_svg_glyph,
+    encode_video, finalize_loop_frames, ExportArtifact, ExportFormat, ExportProgress,
+    ExportRequest, LoopMode,
+};
+use crate::observe::{
+    enforce_locks, now_epoch_ms, shared_live_bridge, ActivityStatus, AwarenessState, CaptureOutput,
+    CapturePlan, FrameRenderer, LiveStudioBridge, ParticipantActivity, ParticipantKind,
+    ParticipantPresence, SessionObservation, StagingSet, StudioFocus, VariationProposal,
+};
+use crate::reconciler::{
+    Actor, ConflictPolicy, DesignFieldOp, FieldConflict, FieldLease, FieldPath, ReconcileDecision,
+    ReconcileEntry, SessionReconciler, StateOp,
+};
+use crate::room::{
+    next_room_id, RoomMessage, RoomState, RoomThread, ThreadAnchor, ThreadStatus, MAIN_THREAD_ID,
+};
+use crate::vision::{VisionCapabilities, VisionOp, VisionProvider, VisionResult};
+use crate::workspace_reactors::{
+    ReactorContext, ReactorReport, WorkspaceChangeReason, WorkspaceReactorRegistry,
+};
+pub use crate::workspace_store::ProjectCheckpointSummary;
+use crate::workspace_store::{
+    DesignMetaState, DocOp, DocRef, ProjectMetaState, RetentionPolicy, TransactionCommit,
+    WorkspaceDocListing, WorkspaceDocumentStore, WorkspaceReader, WorkspaceTransaction,
+};
+
+
+mod coordination;
+mod designer;
+mod export;
+mod helpers;
+mod pc_live;
+mod presence;
+mod room_commands;
+mod sources;
+#[cfg(test)]
+mod tests;
+
+pub use export::pack_brushwork_dotwork;
+use coordination::{finish_reconciled_command, parse_conflict_policy};
+use helpers::*;
+use pc_live::{compute_layer_tree_id_remap, resolve_pc_entry_path};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerInfo {
+    pub id: String,
+    pub label: String,
+    pub kind: String, // "scene" | "cue"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEvent {
+    pub seq: u64,
+    pub session_id: String,
+    pub event_type: String,
+    pub rev: u64,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionDesign {
+    pub id: String,
+    pub name: String,
+    pub skin_hash: Option<String>,
+    pub packed: PackedBundle,
+    /// Inline JSON representation of the `.dotwork` bundle for instant `@dotwork/player` playback.
+    pub bundle_json: String,
+    pub interface: Value,
+    pub default_roles: BTreeMap<String, String>,
+    pub params: Map<String, Value>,
+    pub roles: BTreeMap<String, String>,
+    pub scene: Option<String>,
+    pub drivers: BTreeMap<String, f64>,
+    pub slot_assets: BTreeMap<String, (String, Vec<u8>)>,
+    pub triggers: Vec<TriggerInfo>,
+    pub active_trigger: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatTurnOutcome {
+    pub provider: String,
+    pub model: String,
+    pub reply: String,
+    pub patch: DesignerPatch,
+    pub resynthesized: bool,
+    pub style_id: Option<String>,
+    pub engine: Option<String>,
+    pub render_module_id: Option<String>,
+    pub checkpoint_id: Option<String>,
+    pub quick_replies: Vec<crate::dotproj::QuickReplyOption>,
+    pub agent_steps: Vec<Value>,
+}
+
+/// Idle streaming buffers older than 30 seconds are automatically evicted so a crashed AI or
+/// external editor never leaves stale ephemeral state pinned in memory.
+const STREAM_IDLE_TTL_MS: u64 = 30_000;
+
+#[derive(Debug, Clone)]
+pub struct StreamPcBuffer {
+    pub stream_id: String,
+    pub path: String,
+    pub actor_id: String,
+    pub base_rev: Option<u64>,
+    pub content: String,
+    /// Pre-parsed tolerant AST cached on ingest so streaming never re-parses or re-serializes.
+    pub parsed: Option<paperclip::Document>,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub engine: Option<String>,
+    pub render_module_id: Option<String>,
+    pub source_path: Option<PathBuf>,
+    /// Project root directory (from nearest `dotwork.toml`, `.dotproj` dir, or source file parent)
+    /// used to serve local fonts/images over `/api/dotwork/sessions/{id}/assets/{*key}`.
+    pub project_root: Option<PathBuf>,
+    pub project_fonts: Vec<paperclip::FontConfig>,
+    pub project_global_styles: Vec<String>,
+    pub project_assets_policy: Option<paperclip::AssetPolicy>,
+    pub project_targets: Vec<paperclip::TargetEmitConfig>,
+    pub rev: u64,
+    pub active_design_id: String,
+    pub designs: Vec<SessionDesign>,
+    pub sources: Vec<ProjectSourceItem>,
+    pub pc_entries: Vec<PcEntrypoint>,
+    pub workspace: WorkspaceDocumentStore,
+    /// Committed HTML lowering baseline (never mutated by ephemeral streaming chunks!).
+    pub html_cache: BTreeMap<String, paperclip_html::HtmlCssOutput>,
+    /// Ephemeral HTML lowering cache active ONLY while live streaming buffers exist.
+    /// Dropped cleanly on `abort`, idle TTL expiry, or final `commit` so `html_cache` stays pure.
+    pub live_html_cache: Option<BTreeMap<String, paperclip_html::HtmlCssOutput>>,
+    pub pc_ast_cache: paperclip::ParsedDocCache,
+    /// Incremental dependency index mapping compiled cross-target child artifacts to their
+    /// transitive `.pc` file closures and parent canvases.
+    pub mount_index: crate::engine_policy::MountDependencyIndex,
+    /// Ephemeral live-streaming `.pc` buffers keyed by `stream_id` so concurrent agents streaming
+    /// the same file never overwrite or commit each other's partial buffers.
+    pub streaming_pc_buffers: BTreeMap<String, StreamPcBuffer>,
+    pub conversations: BTreeMap<String, Vec<ConversationMessage>>,
+    pub room: RoomState,
+    pub focus: StudioFocus,
+    pub awareness: AwarenessState,
+    pub staging: StagingSet,
+    pub reconciler: SessionReconciler,
+    /// Bounded history of recent Studio-authored `.pc` SHA-256 digests per relative `.pc` path,
+    /// used to suppress both self-echoes and stale-disk ABA reverts when disk flushes lag behind
+    /// rapid Studio commits (A -> B in memory while flush A arrives on disk).
+    pub recent_studio_pc_hashes: BTreeMap<String, std::collections::VecDeque<String>>,
+    last_style_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummaryInfo {
+    pub session_id: String,
+    pub title: String,
+    pub rev: u64,
+    pub active_design_id: String,
+    pub design_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OpenSessionInput {
+    pub title: Option<String>,
+    pub engine: Option<String>,
+    pub render_module_id: Option<String>,
+    pub dotwork_bytes: Option<Vec<u8>>,
+    pub filename: Option<String>,
+    pub dotproj_bytes: Option<Vec<u8>>,
+    pub source_path: Option<PathBuf>,
+    /// A session id the caller chooses (for example one per agent in a host app), so the
+    /// agent's tools and the page showing it can name the same session before it exists.
+    /// Opening an id that is already open returns that session unchanged.
+    pub session_id: Option<String>,
+}
+
+/// Whether a caller-chosen session id is acceptable: 1-64 ASCII letters, digits, `-`, `_`, `.`.
+pub fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Snapshot of all ingested media sources, computed style suggestions, and embedded/derived bytes.
+pub struct ProjectSourcesListing {
+    pub sources: Vec<ProjectSourceItem>,
+    pub suggestions: StyleSuggestionSet,
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+/// Disk `.pc` watching target for an active filesystem-backed session.
+#[derive(Clone, Debug)]
+pub struct WatchedPcTarget {
+    pub session_id: String,
+    pub root_dir: PathBuf,
+    pub canonical_root_dir: PathBuf,
+    pub only_rel_paths: Option<Vec<String>>,
+}
+
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+/// Outcome of writing & validating a `.pc` source file inside a session.
+pub struct WritePcOutcome {
+    pub snapshot: Value,
+    pub diagnostics: Vec<paperclip::Diagnostic>,
+    pub hot_reloaded: bool,
+    pub html_output: Option<paperclip_html::HtmlCssOutput>,
+    pub html_patches: Option<Vec<paperclip_html::HtmlPatch>>,
+    pub html_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>>,
+    pub mounted_artifacts_updated: BTreeMap<String, paperclip::engine::CompiledMountArtifact>,
+    pub nodes: Option<Vec<paperclip::engine::RenderedNode>>,
+    pub refactor_suggestions: Vec<paperclip::RefactorSuggestion>,
+}
+
+/// Structured status returned by [`SessionStore::reconcile_batch`].
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum ReconcileStatus {
+    Committed {
+        tx: ReconcileEntry,
+        merged_over_revs: u64,
+    },
+    Deferred {
+        lease_id: String,
+        holder: String,
+        paths: Vec<String>,
+    },
+    Blocked {
+        conflicts: Vec<FieldConflict>,
+    },
+}
+
+/// Complete outcome of submitting an [`Actor`] batch of [`StateOp`]s through the reconciler.
+pub struct ReconcileOutcome {
+    pub rev: u64,
+    pub status: ReconcileStatus,
+    pub snapshot: Value,
+    pub write_outcome: Option<WritePcOutcome>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportedDotwork {
+    pub filename: String,
+    pub skin_hash: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerCapabilities {
+    pub server: String,
+    pub version: String,
+    pub grpc: bool,
+    pub mcp: bool,
+    pub designer: DesignerCapabilities,
+    pub vision: VisionCapabilities,
+}
+
+/// Live handle for an active built-in designer turn on a session, enabling
+/// step-boundary mid-flight steering (`steer_tx`) and cooperative cancellation (`cancelled`).
+#[derive(Clone)]
+struct ActiveTurnHandle {
+    turn_id: String,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+    steer_tx: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+struct ActiveTurnGuard<'a> {
+    store: &'a SessionStore,
+    session_id: String,
+    turn_id: String,
+}
+
+impl<'a> Drop for ActiveTurnGuard<'a> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.store.active_turns.lock() {
+            if guard
+                .get(&self.session_id)
+                .is_some_and(|h| h.turn_id == self.turn_id)
+            {
+                guard.remove(&self.session_id);
+            }
+        }
+    }
+}
+
+pub struct SessionStore {
+    sessions: RwLock<HashMap<String, Session>>,
+    next_id: AtomicU64,
+    next_seq: AtomicU64,
+    events: broadcast::Sender<SessionEvent>,
+    designer: Arc<dyn DesignerProvider>,
+    vision: Arc<dyn VisionProvider>,
+    synthesizers: Arc<crate::synthesis::SynthesisRegistry>,
+    reactors: Arc<WorkspaceReactorRegistry>,
+    live_bridge: Arc<LiveStudioBridge>,
+    fallback_renderer: Option<Arc<dyn FrameRenderer>>,
+    active_exports: std::sync::Mutex<HashMap<String, (String, ExportFormat)>>,
+    active_turns: std::sync::Mutex<HashMap<String, ActiveTurnHandle>>,
+    feedback: Arc<crate::feedback::FeedbackStore>,
+    live_host: live_view::Host,
+    grpc_enabled: bool,
+    allowed_roots: RwLock<Option<Vec<PathBuf>>>,
+    http_base: RwLock<Option<String>>,
+    server_mode: RwLock<String>,
+    studio_ui_dir: RwLock<Option<PathBuf>>,
+    mcp_clients: std::sync::Mutex<HashMap<String, String>>,
+}
+
+impl SessionStore {
+    pub fn new(
+        designer: Arc<dyn DesignerProvider>,
+        vision: Arc<dyn VisionProvider>,
+        grpc_enabled: bool,
+    ) -> Arc<Self> {
+        Self::with_renderer(designer, vision, None, grpc_enabled)
+    }
+
+    /// Creates a [`SessionStore`] with an optional pluggable fallback [`FrameRenderer`]
+    /// (for headless/remote server environments when no browser Studio WebSocket is attached).
+    pub fn with_renderer(
+        designer: Arc<dyn DesignerProvider>,
+        vision: Arc<dyn VisionProvider>,
+        fallback_renderer: Option<Arc<dyn FrameRenderer>>,
+        grpc_enabled: bool,
+    ) -> Arc<Self> {
+        let (events, _) = broadcast::channel(256);
+        Arc::new(Self {
+            sessions: RwLock::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            next_seq: AtomicU64::new(1),
+            events,
+            designer,
+            vision,
+            synthesizers: Arc::new(crate::synthesis::SynthesisRegistry::with_builtins()),
+            reactors: Arc::new(WorkspaceReactorRegistry::with_builtins()),
+            live_bridge: shared_live_bridge(),
+            fallback_renderer,
+            active_exports: std::sync::Mutex::new(HashMap::new()),
+            active_turns: std::sync::Mutex::new(HashMap::new()),
+            feedback: Arc::new(crate::feedback::FeedbackStore::from_env()),
+            live_host: crate::live_views::build_live_host(),
+            grpc_enabled,
+            allowed_roots: RwLock::new(None),
+            http_base: RwLock::new(None),
+            server_mode: RwLock::new("standalone".to_string()),
+            studio_ui_dir: RwLock::new(None),
+            mcp_clients: std::sync::Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Configure workspace access roots enforced when opening sessions by filesystem path.
+    pub fn set_allowed_roots(&self, roots: Vec<PathBuf>) {
+        let mut guard = self.allowed_roots.write().expect("allowed_roots lock");
+        *guard = if roots.is_empty() { None } else { Some(roots) };
+    }
+
+    /// Configured workspace access roots (empty if unrestricted, e.g. native desktop file picker).
+    pub fn allowed_roots(&self) -> Vec<PathBuf> {
+        self.allowed_roots
+            .read()
+            .expect("allowed_roots lock")
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// Record the server's bound loopback HTTP base URL (e.g. `http://127.0.0.1:8651`).
+    pub fn set_http_base(&self, base: impl Into<String>) {
+        let clean = base.into().trim_end_matches('/').to_string();
+        let mut guard = self.http_base.write().expect("http_base lock");
+        *guard = if clean.is_empty() { None } else { Some(clean) };
+    }
+
+    /// Bound HTTP base URL, if known.
+    pub fn http_base(&self) -> Option<String> {
+        self.http_base.read().expect("http_base lock").clone()
+    }
+
+    /// Record server mode (`"standalone"` or `"embedded"`).
+    pub fn set_server_mode(&self, mode: impl Into<String>) {
+        let mut guard = self.server_mode.write().expect("server_mode lock");
+        *guard = mode.into();
+    }
+
+    /// Server mode (`"standalone"` or `"embedded"`).
+    pub fn server_mode(&self) -> String {
+        self.server_mode.read().expect("server_mode lock").clone()
+    }
+
+    /// Override the built Studio UI directory served at `/studio`.
+    pub fn set_studio_ui_dir(&self, dir: Option<PathBuf>) {
+        let mut guard = self.studio_ui_dir.write().expect("studio_ui_dir lock");
+        *guard = dir;
+    }
+
+    /// Resolve the built Studio UI directory served at `/studio`.
+    pub fn studio_ui_dir(&self) -> Option<PathBuf> {
+        self.studio_ui_dir
+            .read()
+            .expect("studio_ui_dir lock")
+            .clone()
+            .or_else(crate::config::resolve_default_studio_ui_dir)
+    }
+
+    /// Build the full per-session HTTP endpoint URL when [`Self::http_base`] is known.
+    pub fn session_endpoint_for(&self, session_id: &str) -> Option<String> {
+        self.http_base()
+            .map(|base| format!("{base}/api/dotwork/sessions/{session_id}"))
+    }
+
+    /// Build a plain browser Studio URL for an open session when [`Self::http_base`] is known.
+    pub fn studio_url_for(&self, session_id: &str) -> Option<String> {
+        self.http_base()
+            .map(|base| format!("{base}/studio/?session={session_id}&layout=slim"))
+    }
+
+    /// Register a Streamable HTTP MCP session's client display name (from `initialize.params.clientInfo.name`).
+    pub fn register_mcp_client(&self, mcp_session_id: String, client_name: String) {
+        if let Ok(mut guard) = self.mcp_clients.lock() {
+            guard.insert(mcp_session_id, client_name);
+        }
+    }
+
+    /// Look up the client display name registered for a Streamable HTTP `Mcp-Session-Id`.
+    pub fn mcp_client_name(&self, mcp_session_id: &str) -> Option<String> {
+        self.mcp_clients
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(mcp_session_id).cloned())
+    }
+
+    fn canonical_or_absolute(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path)
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    /// Enforce configured `allowed_roots` for path-based session opens.
+    pub fn check_path_allowed(&self, path: &Path) -> Result<PathBuf, String> {
+        let resolved = Self::canonical_or_absolute(path);
+        let guard = self.allowed_roots.read().expect("allowed_roots lock");
+        if let Some(ref roots) = *guard {
+            if !roots.is_empty() {
+                let allowed = roots.iter().any(|root| {
+                    let resolved_root = Self::canonical_or_absolute(root);
+                    resolved.starts_with(&resolved_root)
+                });
+                if !allowed {
+                    return Err(format!(
+                        "Path \"{}\" is outside allowed workspace roots.",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// Find an already-open session matching `path` (by canonicalized path comparison).
+    pub fn find_session_by_source_path(&self, path: &Path) -> Option<(String, u64, Value)> {
+        let target = Self::canonical_or_absolute(path);
+        let guard = self.sessions.read().expect("session lock");
+        for session in guard.values() {
+            if let Some(ref sp) = session.source_path {
+                if Self::canonical_or_absolute(sp) == target {
+                    return Some((session.id.clone(), session.rev, session.snapshot_json()));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn feedback(&self) -> &Arc<crate::feedback::FeedbackStore> {
+        &self.feedback
+    }
+
+    pub fn live_host(&self) -> &live_view::Host {
+        &self.live_host
+    }
+
+    /// Record a structured feedback/refinement item, automatically enriching it with live
+    /// session telemetry + screenshot PNG when `session_id` is provided, and optionally filing
+    /// a labeled GitHub Issue via `gh`.
+    pub async fn submit_feedback(
+        &self,
+        input: crate::feedback::SubmitFeedbackInput,
+    ) -> Result<crate::feedback::FeedbackItem, String> {
+        let clean_msg = input.message.trim().to_string();
+        if clean_msg.is_empty() {
+            return Err("Feedback message cannot be empty.".to_string());
+        }
+        let id = self.feedback.next_id();
+        let now = now_epoch_ms();
+
+        let mut project_title = input.project_title.clone();
+        let mut engine = input.engine.clone();
+        let mut selected_entity = input.selected_entity.clone();
+        let mut perf: Option<Value> = None;
+        let mut runtime_errors: Vec<String> = Vec::new();
+        let mut screenshot_path: Option<String> = None;
+
+        if let Some(ref sid) = input.session_id {
+            if let Ok(obs) = self.observe(sid) {
+                if project_title.is_none() {
+                    project_title = obs
+                        .snapshot
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+                if engine.is_none() {
+                    engine = obs
+                        .snapshot
+                        .get("engine")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+                if selected_entity.is_none() {
+                    selected_entity = obs
+                        .focus
+                        .selected_entity_id
+                        .clone()
+                        .or_else(|| obs.focus.selected_layer_name.clone());
+                }
+                if let Some(ref p) = obs.focus.perf {
+                    perf = serde_json::to_value(p).ok();
+                }
+                runtime_errors = obs.focus.runtime_errors.clone();
+                if let Some(ref png) = obs.preview_png {
+                    screenshot_path = self.feedback.save_screenshot(&id, png);
+                }
+            }
+        }
+
+        let item = crate::feedback::FeedbackItem {
+            id: id.clone(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            status: crate::feedback::FeedbackStatus::Open,
+            message: clean_msg,
+            category: input
+                .category
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "studio-feedback".to_string()),
+            source: input
+                .source
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "studio".to_string()),
+            session_id: input.session_id,
+            project_title,
+            engine,
+            selected_entity,
+            context_text: input.context_text.filter(|s| !s.trim().is_empty()),
+            perf,
+            runtime_errors,
+            screenshot_path,
+            github_issue_url: None,
+            resolution_note: None,
+        };
+        let saved = self.feedback.record(item)?;
+        if input.file_github_issue {
+            let store_fb = self.feedback.clone();
+            let repo = input.github_repo.clone();
+            let fb_id = saved.id.clone();
+            if let Ok(Ok(with_gh)) = tokio::task::spawn_blocking(move || {
+                store_fb.file_github_issue(&fb_id, repo.as_deref())
+            })
+            .await
+            {
+                return Ok(with_gh);
+            }
+        }
+        Ok(saved)
+    }
+
+
+    pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn capabilities(&self) -> ServerCapabilities {
+        ServerCapabilities {
+            server: "dotwork-server".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            grpc: self.grpc_enabled,
+            mcp: true,
+            designer: self.designer.capabilities(),
+            vision: self.vision.capabilities(),
+        }
+    }
+
+    fn emit(&self, session_id: &str, event_type: &str, rev: u64, payload: Value) {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let _ = self.events.send(SessionEvent {
+            seq,
+            session_id: session_id.to_string(),
+            event_type: event_type.to_string(),
+            rev,
+            payload,
+        });
+    }
+
+    pub fn list_sessions(&self) -> Vec<SessionSummaryInfo> {
+        let guard = self.sessions.read().expect("session lock");
+        let mut out: Vec<_> = guard
+            .values()
+            .map(|s| SessionSummaryInfo {
+                session_id: s.id.clone(),
+                title: s.title.clone(),
+                rev: s.rev,
+                active_design_id: s.active_design_id.clone(),
+                design_count: s.designs.len(),
+                source_path: s
+                    .source_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
+            })
+            .collect();
+        out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        out
+    }
+
+    pub fn open_session(&self, input: OpenSessionInput) -> Result<(String, u64, Value), String> {
+        let has_inline_bytes = input
+            .dotproj_bytes
+            .as_ref()
+            .is_some_and(|b| !b.is_empty())
+            || input
+                .dotwork_bytes
+                .as_ref()
+                .is_some_and(|b| !b.is_empty());
+
+        let id = match input.session_id.clone() {
+            Some(want) => {
+                if !valid_session_id(&want) {
+                    return Err(format!(
+                        "Invalid session id \"{want}\": use 1-64 letters, digits, '-', '_' or '.'."
+                    ));
+                }
+                if let Ok((rev, snap)) = self.snapshot(&want) {
+                    return Ok((want, rev, snap));
+                }
+                if !has_inline_bytes {
+                    if let Some(ref src_path) = input.source_path {
+                        self.check_path_allowed(src_path)?;
+                    }
+                }
+                want
+            }
+            None => {
+                if !has_inline_bytes {
+                    if let Some(ref src_path) = input.source_path {
+                        self.check_path_allowed(src_path)?;
+                        if let Some(existing) = self.find_session_by_source_path(src_path) {
+                            return Ok(existing);
+                        }
+                    }
+                }
+                format!("sess-{}", self.next_id.fetch_add(1, Ordering::Relaxed))
+            }
+        };
+
+        let mut designs = Vec::new();
+        let mut title = input.title.clone().unwrap_or_else(|| "Untitled Project".to_string());
+        let mut engine = input.engine.clone();
+        let mut render_module_id = input.render_module_id.clone();
+        let mut active_design_id = String::new();
+        let mut assets = BTreeMap::new();
+        let mut preview_png = None;
+        let mut sources = Vec::new();
+        let mut sources_files = BTreeMap::new();
+        let mut pc_entries = Vec::new();
+        let mut pc_files = BTreeMap::new();
+        let mut code_files = BTreeMap::new();
+        let mut engine_files = BTreeMap::new();
+        let mut conversations = BTreeMap::new();
+        let mut room_threads_json: Option<String> = None;
+        let mut room_messages_jsonl: Option<String> = None;
+        let mut project_fonts: Vec<paperclip::FontConfig> = Vec::new();
+        let mut project_global_styles: Vec<String> = Vec::new();
+        let mut project_assets_policy: Option<paperclip::AssetPolicy> = None;
+        let mut project_targets: Vec<paperclip::TargetEmitConfig> = Vec::new();
+        let mut project_root: Option<PathBuf> = None;
+        let session_source_path = input.source_path.clone();
+
+        let loaded_proj: Option<DotprojArchive> = if let Some(proj_bytes) =
+            input.dotproj_bytes.filter(|b| !b.is_empty())
+        {
+            Some(DotprojArchive::from_bytes(&proj_bytes)?)
+        } else if let Some(ref src_path) = input.source_path {
+            if src_path.is_dir() && src_path.join("project.json").is_file() {
+                Some(DotprojArchive::from_dir(src_path)?)
+            } else if src_path.is_file()
+                && src_path.extension().and_then(OsStr::to_str) == Some("dotproj")
+            {
+                let bytes = std::fs::read(src_path)
+                    .map_err(|e| format!("read {}: {e}", src_path.display()))?;
+                Some(DotprojArchive::from_bytes(&bytes)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(proj) = loaded_proj {
+            if input.title.is_none() {
+                title = proj.manifest.title.clone();
+            }
+            if engine.is_none() {
+                engine = proj.manifest.engine.clone();
+            }
+            if render_module_id.is_none() {
+                render_module_id = proj.manifest.render_module_id.clone();
+            }
+            preview_png = proj.preview_png;
+            assets = proj.assets;
+            sources = proj.manifest.sources;
+            sources_files = proj.sources_files;
+            pc_entries = proj.manifest.pc_entries;
+            pc_files = proj.pc_files;
+            code_files = proj.code_files;
+            engine_files = proj.engine_files;
+            conversations = proj.conversation_logs;
+            room_threads_json = proj.room_threads_json;
+            room_messages_jsonl = proj.room_messages_jsonl;
+            project_fonts = proj.manifest.fonts;
+            project_global_styles = proj.manifest.global_styles;
+            project_assets_policy = proj.manifest.assets;
+            project_targets = proj.manifest.targets;
+            if let Some(ref sp) = session_source_path {
+                if sp.is_dir() {
+                    project_root = Some(sp.clone());
+                }
+            }
+            for entry in &proj.manifest.designs {
+                if let Some(raw) = proj.design_bundles.get(&entry.id) {
+                    let design = design_from_dotwork_bytes(raw, Some(&entry.id), Some(&entry.name))?;
+                    designs.push(design);
+                }
+            }
+            if let Some(active) = proj.manifest.active_design_id {
+                if designs.iter().any(|d| d.id == active) {
+                    active_design_id = active;
+                }
+            }
+        } else if let Some(dw_bytes) = input.dotwork_bytes.filter(|b| !b.is_empty()) {
+            let stem = input
+                .filename
+                .as_deref()
+                .and_then(|f| Path::new(f).file_stem().and_then(OsStr::to_str))
+                .map(str::to_string);
+            let design = design_from_dotwork_bytes(&dw_bytes, stem.as_deref(), stem.as_deref())?;
+            if input.title.is_none() {
+                title = design.name.clone();
+            }
+            active_design_id = design.id.clone();
+            designs.push(design);
+        } else if let Some(ref src_path) = input.source_path {
+            if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("pc") {
+                let graph = paperclip::PcGraph::load_fs(src_path)?;
+                let target_str = graph.entry_doc()?.effective_target().to_string();
+                if let Ok(raw_pc) = std::fs::read_to_string(src_path) {
+                    let fname = src_path
+                        .file_name()
+                        .and_then(OsStr::to_str)
+                        .unwrap_or("main.pc")
+                        .to_string();
+                    let stem_id = src_path
+                        .file_stem()
+                        .and_then(OsStr::to_str)
+                        .unwrap_or("main")
+                        .to_string();
+                    pc_files.insert(fname.clone(), raw_pc);
+                    pc_entries.push(PcEntrypoint {
+                        id: stem_id.clone(),
+                        path: fname,
+                        target: target_str.clone(),
+                        label: stem_id,
+                        active: true,
+                    });
+                }
+                if target_str == "dotwork/brushwork" {
+                    let book = dotwork_paperclip::lower_book(&graph, None)?;
+                    if input.title.is_none() {
+                        if let Some(ref bname) = book.name {
+                            title = bname.clone();
+                        }
+                    }
+                    engine = Some("particle".to_string());
+                    assets.insert("book.json".to_string(), book.to_json().into_bytes());
+                } else if target_str == "html" || target_str == "any" {
+                    // Load transitive imported `.pc` files beside the entry so multi-file HTML
+                    // designs (like `sage.pc` importing `./tokens.pc`) compile live in Studio.
+                    let base_dir = src_path.parent().unwrap_or_else(|| Path::new("."));
+                    let base_canon = std::fs::canonicalize(base_dir)
+                        .unwrap_or_else(|_| base_dir.to_path_buf());
+                    for doc_path_str in graph.documents.keys() {
+                        let dp = Path::new(doc_path_str);
+                        if let Ok(raw) = std::fs::read_to_string(dp) {
+                            let dp_canon = std::fs::canonicalize(dp)
+                                .unwrap_or_else(|_| dp.to_path_buf());
+                            let rel = dp_canon
+                                .strip_prefix(&base_canon)
+                                .ok()
+                                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_else(|| {
+                                    dp.file_name()
+                                        .and_then(OsStr::to_str)
+                                        .unwrap_or("imported.pc")
+                                        .to_string()
+                                });
+                            pc_files.entry(rel).or_insert(raw);
+                        }
+                    }
+                    if input.title.is_none() {
+                        if let Some(stem) = src_path.file_stem().and_then(OsStr::to_str) {
+                            title = stem.to_string();
+                        }
+                    }
+                    if engine.is_none() {
+                        engine = Some("html".to_string());
+                    }
+                } else {
+                    let packed = load_or_compile_source(src_path)?;
+                    let stem = src_path
+                        .file_stem()
+                        .and_then(OsStr::to_str)
+                        .unwrap_or("design");
+                    let design = design_from_packed(packed, Some(stem), None)?;
+                    if input.title.is_none() {
+                        title = design.name.clone();
+                    }
+                    if engine.is_none() {
+                        engine = Some("render-module".to_string());
+                    }
+                    active_design_id = design.id.clone();
+                    designs.push(design);
+                }
+            } else {
+                let packed = load_or_compile_source(src_path)?;
+                let stem = src_path
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or("design");
+                let design = design_from_packed(packed, Some(stem), None)?;
+                if input.title.is_none() {
+                    title = design.name.clone();
+                }
+                active_design_id = design.id.clone();
+                designs.push(design);
+            }
+        }
+
+        if active_design_id.is_empty() {
+            if let Some(first) = designs.first() {
+                active_design_id = first.id.clone();
+            }
+        }
+
+        let mut workspace = WorkspaceDocumentStore::new(ProjectMetaState::default());
+        for (k, v) in &sources_files {
+            let _ = workspace.seed_blob(
+                &format!("sources/{k}"),
+                v,
+                None,
+                Some(RetentionPolicy::ImmutableSource),
+            );
+        }
+        for (k, v) in &pc_files {
+            let _ = workspace.seed_text(&format!("pc/{k}"), v, Some(RetentionPolicy::Versioned));
+        }
+        for (k, v) in &code_files {
+            let _ = workspace.seed_text(&format!("code/{k}"), v, Some(RetentionPolicy::Versioned));
+        }
+        for (k, v) in &engine_files {
+            let _ = workspace.seed_text(&format!("engines/{k}"), v, Some(RetentionPolicy::Versioned));
+        }
+        for (k, v) in &assets {
+            let _ = workspace.seed_blob(&format!("assets/{k}"), v, None, Some(RetentionPolicy::Versioned));
+        }
+        if let Some(ref prev) = preview_png {
+            let _ = workspace.seed_blob("preview.png", prev, Some("image/png"), Some(RetentionPolicy::Versioned));
+        }
+
+        let mut room = RoomState::new();
+        if room_threads_json.is_some() || room_messages_jsonl.is_some() {
+            room.hydrate_from_encoded(room_threads_json.as_deref(), room_messages_jsonl.as_deref());
+        }
+        if !conversations.is_empty() {
+            room.hydrate_from_legacy(&conversations);
+        }
+        if let Some(ref sp) = session_source_path {
+            room.load_from_dotproj_dir(sp);
+            let dw_cfg = paperclip::DotworkProjectConfig::load(sp);
+            if project_root.is_none() {
+                project_root = Some(dw_cfg.root_dir.clone());
+            }
+            if project_fonts.is_empty() && !dw_cfg.paperclip.fonts.is_empty() {
+                project_fonts = dw_cfg.paperclip.fonts;
+            }
+            if project_global_styles.is_empty() && !dw_cfg.paperclip.global_styles.is_empty() {
+                project_global_styles = dw_cfg.paperclip.global_styles;
+            }
+            if project_assets_policy.is_none() && dw_cfg.config_path.is_some() {
+                project_assets_policy = Some(dw_cfg.paperclip.assets);
+            }
+            if project_targets.is_empty() && !dw_cfg.paperclip.targets.is_empty() {
+                project_targets = dw_cfg.paperclip.targets;
+            }
+        }
+
+        let mut session = Session {
+            id: id.clone(),
+            title,
+            engine,
+            render_module_id,
+            source_path: session_source_path,
+            project_root,
+            project_fonts,
+            project_global_styles,
+            project_assets_policy,
+            project_targets,
+            rev: 1,
+            active_design_id,
+            designs,
+            sources,
+            pc_entries,
+            workspace,
+            html_cache: BTreeMap::new(),
+            live_html_cache: None,
+            pc_ast_cache: paperclip::ParsedDocCache::new(),
+            mount_index: crate::engine_policy::MountDependencyIndex::default(),
+            streaming_pc_buffers: BTreeMap::new(),
+            conversations,
+            room,
+            focus: StudioFocus::default(),
+            awareness: AwarenessState::default(),
+            staging: StagingSet::default(),
+            reconciler: SessionReconciler::new(),
+            recent_studio_pc_hashes: BTreeMap::new(),
+            last_style_id: None,
+        };
+        let initial_meta = session.capture_meta();
+        session.workspace.set_meta_silent(initial_meta);
+        let snap = session.snapshot_json();
+        self.sessions.write().expect("session lock").insert(id.clone(), session);
+        self.emit(&id, "session_opened", 1, json!({ "sessionId": id }));
+        Ok((id, 1, snap))
+    }
+
+    pub fn close_session(&self, session_id: &str) -> Result<(), String> {
+        let removed = self.sessions.write().expect("session lock").remove(session_id);
+        if removed.is_none() {
+            return Err(format!("Session \"{session_id}\" not found."));
+        }
+        self.emit(session_id, "session_closed", 0, json!({ "sessionId": session_id }));
+        Ok(())
+    }
+
+    pub fn snapshot(&self, session_id: &str) -> Result<(u64, Value), String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        Ok((s.rev, s.snapshot_json()))
+    }
+
+    pub fn get_asset(&self, session_id: &str, key: &str) -> Result<Option<Vec<u8>>, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let clean = key.trim_start_matches('/');
+        if clean.contains("..") || clean.contains('\\') {
+            return Err("Invalid asset key.".to_string());
+        }
+        let stripped = clean.trim_start_matches("assets/");
+        if let Some(bytes) = s.workspace.read_bytes(&format!("assets/{stripped}")) {
+            return Ok(Some(bytes.to_vec()));
+        }
+        if let Some(ref root) = s.project_root {
+            let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            for cand_rel in [clean, stripped] {
+                let candidate = root_canon.join(cand_rel);
+                if let Ok(target) = std::fs::canonicalize(&candidate) {
+                    if target.starts_with(&root_canon) && target.is_file() {
+                        if let Ok(bytes) = std::fs::read(&target) {
+                            return Ok(Some(bytes));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+}
+
+impl Session {
+    /// Record a legacy-shaped system/assistant message into the unified Room state (generating a
+    /// non-colliding monotonic ID if empty) and mirror it for backward-compatible archive exports.
+    pub(crate) fn record_room_legacy_message(&mut self, thread: &str, mut msg: ConversationMessage) {
+        let now = now_epoch_ms();
+        if msg.id.trim().is_empty() {
+            msg.id = next_room_id("msg");
+        }
+        if msg.at_ms == 0 {
+            msg.at_ms = now;
+        }
+        let room_msg = RoomMessage::from_legacy(thread, &msg);
+        let (stored, inserted) = self.room.append_message(room_msg, now);
+        if inserted {
+            self.conversations
+                .entry(thread.to_string())
+                .or_default()
+                .push(stored.to_legacy_conversation_message());
+            if let Some(ref sp) = self.source_path {
+                let _ = self.room.persist_to_dotproj_dir(sp);
+            }
+        }
+    }
+
+    /// Evict abandoned live-streaming buffers past `STREAM_IDLE_TTL_MS` and drop `live_html_cache`
+    /// once no active streams remain.
+    pub(crate) fn evict_expired_streams(&mut self, now_ms: u64) {
+        self.streaming_pc_buffers
+            .retain(|_, b| now_ms.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
+        if self.streaming_pc_buffers.is_empty() {
+            self.live_html_cache = None;
+        }
+    }
+
+    /// Pre-parsed [`paperclip::Document`] overlays for all active non-expired live streams,
+    /// ordered by recency (single-parse: zero re-serialization or redundant parsing).
+    pub(crate) fn active_streaming_overlays(
+        &mut self,
+        now_ms: u64,
+    ) -> BTreeMap<String, paperclip::Document> {
+        self.evict_expired_streams(now_ms);
+        let mut buffers: Vec<&StreamPcBuffer> = self.streaming_pc_buffers.values().collect();
+        buffers.sort_by_key(|b| b.updated_at_ms);
+        let mut overlays = BTreeMap::new();
+        for buf in buffers {
+            if let Some(ref doc) = buf.parsed {
+                overlays.insert(paperclip::semantic::normalize_path(&buf.path), doc.clone());
+            }
+        }
+        overlays
+    }
+
+    /// Committed `pc/` files overlaid with any active tolerant-parsed live-streaming buffers
+    /// (applied in recency order so distinct `stream_id`s never overwrite each other in storage).
+    pub(crate) fn effective_pc_files(&self) -> BTreeMap<String, String> {
+        let mut files = self.workspace.text_map_under("pc/");
+        let mut buffers: Vec<&StreamPcBuffer> = self.streaming_pc_buffers.values().collect();
+        buffers.sort_by_key(|b| b.updated_at_ms);
+        for buf in buffers {
+            if let Some(ref doc) = buf.parsed {
+                files.insert(buf.path.clone(), paperclip::serialize_document(doc));
+            } else if let Ok((doc, _)) = paperclip::parse_document_streaming(&buf.content, &buf.path) {
+                files.insert(buf.path.clone(), paperclip::serialize_document(&doc));
+            }
+        }
+        files
+    }
+
+    /// Re-resolve every HTML Room comment anchor against the current committed `.pc` files.
+    /// Marks anchors `orphaned = true` when their file or component no longer exists instead of
+    /// letting pins silently drift onto unrelated nodes.
+    pub(crate) fn reconcile_room_anchors(&mut self) -> bool {
+        let pc_files = self.workspace.text_map_under("pc/");
+        if pc_files.is_empty() {
+            return false;
+        }
+        let mut components_by_file: BTreeMap<String, Vec<(String, Vec<String>)>> = BTreeMap::new();
+        for (rel, src) in &pc_files {
+            if let Ok(doc) = paperclip::parse_document(src, rel) {
+                let mut comps = Vec::new();
+                for c in &doc.components {
+                    let mut ids = Vec::new();
+                    if let Some(ref root) = c.render {
+                        collect_element_ids(root, &mut ids);
+                    }
+                    comps.push((c.name.clone(), ids));
+                }
+                components_by_file.insert(rel.clone(), comps);
+            }
+        }
+
+        let mut changed = false;
+        for thread in self.room.threads.values_mut() {
+            let Some(ThreadAnchor::Html {
+                file,
+                component,
+                source_id_hint,
+                orphaned,
+                ..
+            }) = thread.anchor.as_mut()
+            else {
+                continue;
+            };
+            let clean_file = file.trim_start_matches('/').trim_start_matches("pc/");
+            let matched = if !clean_file.is_empty() {
+                components_by_file.get(clean_file).and_then(|comps| {
+                    if component.is_empty() {
+                        Some(true)
+                    } else {
+                        comps.iter().find(|(name, _)| name == component).map(|(_, ids)| {
+                            if let Some(hint) = source_id_hint.as_deref() {
+                                if !ids.iter().any(|id| id == hint) {
+                                    // Clear stale source_id_hint while staying anchored to the surviving component!
+                                    *source_id_hint = None;
+                                }
+                            }
+                            true
+                        })
+                    }
+                })
+            } else if !component.is_empty() {
+                components_by_file.iter().find_map(|(f, comps)| {
+                    comps.iter().find(|(name, _)| name == component).map(|_| {
+                        *file = f.clone();
+                        true
+                    })
+                })
+            } else {
+                Some(true)
+            };
+
+            let next_orphaned = !matched.unwrap_or(false);
+            if *orphaned != next_orphaned {
+                *orphaned = next_orphaned;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+fn collect_element_ids(el: &paperclip::ElementNode, out: &mut Vec<String>) {
+    if !el.id.is_empty() {
+        out.push(el.id.clone());
+    }
+    for ch in &el.children {
+        collect_child_ids(ch, out);
+    }
+}
+
+fn collect_child_ids(ch: &paperclip::ChildNode, out: &mut Vec<String>) {
+    match ch {
+        paperclip::ChildNode::Element(el) => collect_element_ids(el, out),
+        paperclip::ChildNode::Text { id, .. } => {
+            if !id.is_empty() {
+                out.push(id.clone());
+            }
+        }
+        paperclip::ChildNode::Slot { id, children, .. }
+        | paperclip::ChildNode::Insert { id, children, .. } => {
+            if !id.is_empty() {
+                out.push(id.clone());
+            }
+            for c in children {
+                collect_child_ids(c, out);
+            }
+        }
+    }
+}
+
+impl Session {
+    fn active_design(&self) -> Option<&SessionDesign> {
+        self.designs
+            .iter()
+            .find(|d| d.id == self.active_design_id)
+            .or_else(|| self.designs.first())
+    }
+
+    fn active_design_mut(&mut self) -> Result<&mut SessionDesign, String> {
+        let active = self.active_design_id.clone();
+        if let Some(idx) = self.designs.iter().position(|d| d.id == active) {
+            return Ok(&mut self.designs[idx]);
+        }
+        self.designs
+            .first_mut()
+            .ok_or_else(|| "No design loaded in this session.".to_string())
+    }
+
+    fn preview_png(&self) -> Option<Vec<u8>> {
+        self.workspace.read_bytes("preview.png").map(|b| b.to_vec())
+    }
+
+    fn set_preview_png_silent(&mut self, bytes: &[u8]) {
+        let _ = self
+            .workspace
+            .put_derived_blob("preview.png", bytes, Some("image/png"), false);
+    }
+
+    fn capture_meta(&self) -> ProjectMetaState {
+        let design_states = self
+            .designs
+            .iter()
+            .map(|d| {
+                (
+                    d.id.clone(),
+                    DesignMetaState {
+                        params: d.params.clone(),
+                        roles: d.roles.clone(),
+                        scene: d.scene.clone(),
+                        active_trigger: d.active_trigger.clone(),
+                    },
+                )
+            })
+            .collect();
+        ProjectMetaState {
+            engine: self.engine.clone(),
+            render_module_id: self.render_module_id.clone(),
+            active_design_id: self.active_design_id.clone(),
+            last_style_id: self.last_style_id.clone(),
+            pc_entries: self.pc_entries.clone(),
+            design_states,
+        }
+    }
+
+    fn apply_meta(&mut self, meta: &ProjectMetaState) {
+        self.engine = meta.engine.clone();
+        self.render_module_id = meta.render_module_id.clone();
+        self.active_design_id = meta.active_design_id.clone();
+        self.last_style_id = meta.last_style_id.clone();
+        self.pc_entries = meta.pc_entries.clone();
+        for d in &mut self.designs {
+            if let Some(st) = meta.design_states.get(&d.id) {
+                d.params = st.params.clone();
+                d.roles = st.roles.clone();
+                d.scene = st.scene.clone();
+                d.active_trigger = st.active_trigger.clone();
+            }
+        }
+    }
+
+    fn run_reactors(
+        &mut self,
+        reactors: &WorkspaceReactorRegistry,
+        changed_paths: &[String],
+        reason: WorkspaceChangeReason,
+    ) -> ReactorReport {
+        let report = {
+            let mut ctx = ReactorContext {
+                workspace: &mut self.workspace,
+                html_cache: &mut self.html_cache,
+                pc_ast_cache: &mut self.pc_ast_cache,
+                pc_entries: &mut self.pc_entries,
+                mount_index: &mut self.mount_index,
+                project_root: self.project_root.as_deref(),
+                current_engine: self.engine.as_deref(),
+                rev: self.rev,
+                reason,
+            };
+            reactors.react(&mut ctx, changed_paths)
+        };
+        let mut meta_dirty = false;
+        if let Some(ref eng) = report.inferred_engine {
+            if self.engine.as_deref() != Some(eng.as_str()) {
+                self.engine = Some(eng.clone());
+                meta_dirty = true;
+            }
+        }
+        if !report.skin_param_updates.is_empty() {
+            if let Ok(d) = self.active_design_mut() {
+                for (k, v) in &report.skin_param_updates {
+                    d.params.insert(k.clone(), v.clone());
+                }
+                meta_dirty = true;
+            }
+        }
+        if meta_dirty && reason == WorkspaceChangeReason::Commit {
+            let updated_meta = self.capture_meta();
+            self.workspace.update_current_meta(updated_meta);
+        }
+        report
+    }
+
+    pub fn snapshot_json(&self) -> Value {
+        let designs: Vec<Value> = self
+            .designs
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.id,
+                    "name": d.name,
+                    "skinHash": d.skin_hash,
+                    "triggers": d.triggers,
+                })
+            })
+            .collect();
+
+        let active = self.active_design().map(|d| {
+            let slot_data_urls: Map<String, Value> = d
+                .slot_assets
+                .iter()
+                .map(|(k, (mime, bytes))| {
+                    (k.clone(), Value::String(format!("data:{mime};base64,{}", B64.encode(bytes))))
+                })
+                .collect();
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "skinHash": d.skin_hash,
+                "interface": d.interface,
+                "defaultRoles": d.default_roles,
+                "params": d.params,
+                "roles": d.roles,
+                "scene": d.scene,
+                "drivers": d.drivers,
+                "triggers": d.triggers,
+                "activeTrigger": d.active_trigger,
+                "slotDataUrls": slot_data_urls,
+                "bundleJson": d.bundle_json,
+            })
+        });
+
+        let style_suggestions = if self.sources.is_empty() {
+            None
+        } else {
+            Some(ingest::suggest_styles_for_sources(&self.sources))
+        };
+        let conversation_summary: Vec<Value> = self
+            .conversations
+            .iter()
+            .map(|(thread, msgs)| {
+                json!({
+                    "thread": thread,
+                    "count": msgs.len(),
+                    "lastAtMs": msgs.last().map(|m| m.at_ms),
+                })
+            })
+            .collect();
+
+        let pc_files = self.workspace.text_map_under("pc/");
+        let pc_paths: Vec<String> = pc_files.keys().cloned().collect();
+        let active_pc_path = resolve_pc_entry_path(&self.pc_entries, &pc_files, None).ok();
+        let code_paths: Vec<String> = self
+            .workspace
+            .list_prefix("code/")
+            .into_iter()
+            .filter_map(|(p, _)| p.strip_prefix("code/").map(str::to_string))
+            .collect();
+        let engine_paths: Vec<String> = self
+            .workspace
+            .list_prefix("engines/")
+            .into_iter()
+            .filter_map(|(p, _)| p.strip_prefix("engines/").map(str::to_string))
+            .collect();
+
+        json!({
+            "sessionId": self.id,
+            "title": self.title,
+            "engine": self.engine,
+            "renderModuleId": self.render_module_id,
+            "activePcPath": active_pc_path,
+            "rev": self.rev,
+            "activeDesignId": self.active_design_id,
+            "canUndo": self.workspace.can_undo(),
+            "canRedo": self.workspace.can_redo(),
+            "historyCursor": self.workspace.history_cursor(),
+            "history": self.workspace.history_summaries(),
+            "focus": self.focus,
+            "awareness": self.awareness.active_list(now_epoch_ms()),
+            "staging": self.staging,
+            "reconciler": {
+                "locks": self.reconciler.active_locks(),
+                "leases": self.reconciler.active_leases(),
+                "recentTx": self.reconciler.entries().iter().rev().take(20).cloned().collect::<Vec<_>>(),
+            },
+            "sources": self.sources,
+            "pcEntries": self.pc_entries,
+            "pcPaths": pc_paths,
+            "codePaths": code_paths,
+            "enginePaths": engine_paths,
+            "docCount": self.workspace.list_all().len(),
+            "conversations": conversation_summary,
+            "styleSuggestions": style_suggestions,
+            "designs": designs,
+            "activeDesign": active,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaintAssetRequest {
+    pub name: String,
+    pub prompt: String,
+    #[serde(default = "default_true_flag")]
+    pub match_canvas_style: bool,
+    #[serde(default = "default_true_flag")]
+    pub cutout: bool,
+    #[serde(default)]
+    pub max_dots: Option<usize>,
+    #[serde(default)]
+    pub insert_into_scene: Option<String>,
+    #[serde(default)]
+    pub at: Option<[f64; 2]>,
+    #[serde(default)]
+    pub size: Option<f64>,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaintAssetResult {
+    pub asset_path: String,
+    pub painting_key: String,
+    pub painting_path: String,
+    pub component_name: String,
+    pub slug: String,
+    pub dot_count: usize,
+    pub cutout_applied: bool,
+    pub palette: Vec<String>,
+    pub inserted_into_scene: Option<String>,
+    pub rev: u64,
+    #[serde(skip_serializing)]
+    pub png_bytes: Vec<u8>,
+}
+

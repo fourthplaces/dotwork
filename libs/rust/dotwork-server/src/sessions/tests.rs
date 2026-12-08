@@ -1,0 +1,615 @@
+#[cfg(test)]
+mod brushwork_bundle_tests {
+    use super::super::*;
+    use std::io::Read as _;
+
+    #[test]
+    fn packs_deterministic_brushwork_dotwork_zip_with_interface_and_poster() {
+        let book = json!({
+            "title": "Finding Light",
+            "entities": {
+                "butterfly": { "label": "Butterfly", "forms": { "main": {}, "lifting": {} } }
+            },
+            "scenes": [
+                { "name": "Zero" },
+                { "name": "Take Care" }
+            ],
+            "cues": {
+                "bloom": { "label": "Bloom", "scene": "Take Care", "manner": "wind" }
+            },
+            "drivers": {
+                "scroll": { "label": "Scroll", "min": 0.0, "max": 1.0, "default": 0.0 }
+            }
+        });
+        let book_bytes = serde_json::to_vec(&book).unwrap();
+        let poster = [0x89u8, 0x50, 0x4E, 0x47];
+        let exported = pack_brushwork_dotwork(
+            "Fallback",
+            &book_bytes,
+            Some(&poster),
+            Some("export default {};"),
+        )
+        .expect("pack brushwork .dotwork");
+
+        assert_eq!(exported.filename, "finding-light.dotwork");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&exported.bytes))
+            .expect("valid zip archive");
+
+        let mut manifest_str = String::new();
+        archive
+            .by_name("bundle.json")
+            .expect("bundle.json")
+            .read_to_string(&mut manifest_str)
+            .unwrap();
+        let manifest: Value = serde_json::from_str(&manifest_str).unwrap();
+        assert_eq!(manifest["kind"], "brushwork");
+        assert_eq!(manifest["requiredCapabilities"], json!(["brushwork-js"]));
+        assert_eq!(manifest["interface"]["scenes"].as_array().unwrap().len(), 2);
+        assert_eq!(manifest["interface"]["cues"][0]["id"], "bloom");
+        assert_eq!(manifest["interface"]["drivers"][0]["id"], "scroll");
+        assert!(archive.by_name("book.json").is_ok());
+        assert!(archive.by_name("poster.png").is_ok());
+        assert!(archive.by_name("behavior.js").is_ok());
+    }
+
+    fn test_session_store() -> Arc<SessionStore> {
+        SessionStore::new(
+            crate::designer::LlmDesignerProvider::from_env(),
+            crate::vision::AutoVisionProvider::from_env(),
+            false,
+        )
+    }
+
+    #[test]
+    fn stream_abort_leaves_committed_html_cache_untouched() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Stream Purity Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let initial_pc = "target html\npublic component Hero {\n  render div {\n    text \"Original\"\n  }\n}\n";
+        let _ = store
+            .write_pc_file(&sid, "hero.pc", initial_pc, "designer")
+            .expect("seed hero.pc");
+
+        let committed_before = {
+            let g = store.sessions.read().unwrap();
+            g.get(&sid).unwrap().html_cache.clone()
+        };
+        assert!(!committed_before.is_empty(), "html_cache must be seeded");
+
+        // Stream several incomplete / partial chunks
+        let _ = store
+            .stream_pc_chunk(
+                &sid,
+                "hero.pc",
+                "replace",
+                "target html\npublic component Hero {\n  render div {\n    text \"Streaming...",
+                "agent:claude",
+            )
+            .expect("stream partial chunk");
+
+        {
+            let g = store.sessions.read().unwrap();
+            let s = g.get(&sid).unwrap();
+            // Committed html_cache MUST remain untouched during ephemeral streaming!
+            assert_eq!(s.html_cache, committed_before);
+            assert!(s.live_html_cache.is_some());
+        }
+
+        // Abort stream -> drops live_html_cache cleanly and leaves committed state identical
+        let _ = store
+            .stream_pc_chunk(&sid, "hero.pc", "abort", "", "agent:claude")
+            .expect("abort stream");
+
+        {
+            let g = store.sessions.read().unwrap();
+            let s = g.get(&sid).unwrap();
+            assert!(s.live_html_cache.is_none());
+            assert!(s.streaming_pc_buffers.is_empty());
+            assert_eq!(s.html_cache, committed_before);
+        }
+    }
+
+    #[test]
+    fn mixed_engine_compile_with_mounts_and_atomic_child_updates() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Mixed Engine Mount Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let theme_pc = r#"
+target any
+public variant light
+public token accent #22d3ee
+token variant light {
+  accent: #0ea5e9
+}
+"#;
+        let bg_pc = r#"
+target dotwork/brushwork
+import "./theme.pc" as theme
+
+public component BgArtwork {
+  prop ink = theme.accent { role: "ink" }
+  prop density = 1.0 { range: [0.2, 2.0] }
+  render Book(name: "BgArtwork", transparent: true) {
+    Entity(id: "orb", kind: "disc", color: ink)
+    Scene(name: "Base") {
+      Hold(entity: "orb", x: 0.5, y: 0.5, r: 0.2)
+    }
+  }
+}
+"#;
+        let stage_pc = r#"
+target html
+import "./theme.pc" as theme
+import "./bg.pc" as bg
+
+public component Stage {
+  render div {
+    bg.BgArtwork(ink: theme.accent, density: 1.4)
+  }
+}
+"#;
+        store
+            .write_pc_file(&sid, "theme.pc", theme_pc, "designer")
+            .expect("write theme.pc");
+        store
+            .write_pc_file(&sid, "bg.pc", bg_pc, "designer")
+            .expect("write bg.pc");
+        store
+            .write_pc_file(&sid, "stage.pc", stage_pc, "designer")
+            .expect("write stage.pc");
+
+        // 1. `compile_pc_engine` compiles stage.pc + precompiled child artifact atomically.
+        let compiled = store
+            .compile_pc_engine(&sid, "stage.pc")
+            .expect("compile_pc_engine stage.pc");
+        assert_eq!(compiled["targetId"], json!("html"));
+        let mounted = compiled["mountedArtifacts"]
+            .as_object()
+            .expect("mountedArtifacts object");
+        let artifact = mounted
+            .get("bg.pc::BgArtwork")
+            .expect("expected bg.pc::BgArtwork artifact");
+        assert_eq!(artifact["targetId"], json!("dotwork/brushwork"));
+        assert_eq!(artifact["readOnly"], json!(false));
+        assert_eq!(artifact["payload"]["transparent"], json!(true));
+        let token_matrix = artifact["tokenMatrix"]
+            .as_object()
+            .expect("tokenMatrix present");
+        assert!(token_matrix.contains_key(""), "base tokens present");
+        assert!(
+            token_matrix.keys().any(|k| k.ends_with("light")),
+            "canonical doc variant key present: {:?}",
+            token_matrix.keys().collect::<Vec<_>>()
+        );
+
+        // 2. Editing the mounted child `.pc` file refreshes `mounted_artifacts_updated` atomically.
+        let bg_pc_v2 = bg_pc.replace("r: 0.2", "r: 0.35");
+        let outcome = store
+            .write_pc_file(&sid, "bg.pc", &bg_pc_v2, "designer")
+            .expect("edit bg.pc");
+        assert!(outcome.hot_reloaded);
+        assert!(
+            outcome.mounted_artifacts_updated.contains_key("bg.pc::BgArtwork"),
+            "child edit must emit mounted_artifacts_updated atomically"
+        );
+
+        // 3. Streaming a drilled-in child `.pc` edit leaves committed mount_index untouched.
+        let committed_hash = {
+            let g = store.sessions.read().unwrap();
+            g.get(&sid)
+                .unwrap()
+                .mount_index
+                .artifacts
+                .get("bg.pc::BgArtwork")
+                .unwrap()
+                .artifact_key
+                .content_hash
+                .clone()
+        };
+        let bg_stream = bg_pc_v2.replace("r: 0.35", "r: 0.5");
+        let stream_res = store
+            .stream_pc_chunk(&sid, "bg.pc", "replace", &bg_stream, "designer")
+            .expect("stream bg.pc");
+        assert_eq!(stream_res["applied"], json!(true));
+        {
+            let g = store.sessions.read().unwrap();
+            let after_hash = &g
+                .get(&sid)
+                .unwrap()
+                .mount_index
+                .artifacts
+                .get("bg.pc::BgArtwork")
+                .unwrap()
+                .artifact_key
+                .content_hash;
+            assert_eq!(after_hash, &committed_hash);
+        }
+        let _ = store
+            .stream_pc_chunk(&sid, "bg.pc", "abort", "", "designer")
+            .expect("abort bg.pc stream");
+
+        // 4. `pc_interface` surfaces cross-target mountable components separately from inline components,
+        //    and `brief_session` exposes `registeredEngines` + `mountableComponents` for AI discovery!
+        let iface = store
+            .pc_interface(&sid, Some("stage.pc"))
+            .expect("pc_interface stage.pc");
+        assert!(
+            iface.mountable_components.iter().any(|c| c.name == "BgArtwork"),
+            "expected BgArtwork in mountable_components: {:?}",
+            iface.mountable_components.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
+        {
+            let mut g = store.sessions.write().unwrap();
+            if let Some(s) = g.get_mut(&sid) {
+                for ep in &mut s.pc_entries {
+                    ep.active = ep.path == "stage.pc";
+                }
+            }
+        }
+        let (brief, _) = store
+            .brief_session(&sid, None, None)
+            .expect("brief_session");
+        let engines = brief["registeredEngines"]
+            .as_array()
+            .expect("registeredEngines array");
+        assert!(engines.iter().any(|e| e["targetId"] == "html" && e["supportsChildMounts"] == true));
+        assert!(engines.iter().any(|e| e["targetId"] == "dotwork/brushwork" && e["mountable"] == true));
+        let brief_mounts = brief["mountableComponents"]
+            .as_array()
+            .expect("mountableComponents array");
+        assert!(brief_mounts.iter().any(|c| c["name"] == "BgArtwork"));
+    }
+
+    #[test]
+    fn graph_refactor_updates_multiple_files_and_supports_atomic_per_actor_undo() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Graph Refactor Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let tok_pc = "public token accent = #38bdf8\n";
+        let ui_pc = "target html\nimport \"./tokens.pc\" as t\npublic component Card {\n  render article {\n    style {\n      color: var(t.accent)\n    }\n    slot body\n  }\n}\n";
+        let page_pc = "target html\nimport \"./ui.pc\" as ui\npublic component Page {\n  render main {\n    ui.Card {\n      insert body {\n        span {\n          text \"Hi\"\n        }\n      }\n    }\n  }\n}\n";
+
+        store.write_pc_file(&sid, "tokens.pc", tok_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "ui.pc", ui_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+
+        // Rename Card -> PanelCard atomically across ui.pc and page.pc via SessionReconciler
+        let actor = Actor::from_origin("human:craig");
+        let res = store
+            .apply_pc_graph_op(
+                &sid,
+                paperclip::GraphMutationOp::RenameComponent {
+                    file: "ui.pc".into(),
+                    old_name: "Card".into(),
+                    new_name: "PanelCard".into(),
+                },
+                actor.clone(),
+                None,
+                ConflictPolicy::LastWriteWins,
+            )
+            .expect("apply graph refactor");
+        assert_eq!(res["ok"], json!(true));
+        let page_after = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        assert!(page_after.contains("ui.PanelCard"), "page.pc updated:\n{page_after}");
+
+        // Single per-actor Undo reverts BOTH ui.pc AND page.pc atomically!
+        store.undo_actor(&sid, actor).expect("atomic multi-file undo");
+        let page_undone = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        let ui_undone = store.read_pc_file(&sid, "ui.pc").unwrap().unwrap();
+        assert!(page_undone.contains("ui.Card"), "page.pc undone:\n{page_undone}");
+        assert!(ui_undone.contains("component Card"), "ui.pc undone:\n{ui_undone}");
+    }
+
+    #[test]
+    fn raw_pc_write_emits_refactor_suggestions_and_suppresses_external_self_echo() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Raw Diff Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let ui_v1 = "target html\npublic component Card {\n  render article {\n    text \"V1\"\n  }\n}\n";
+        let ui_v2 = "target html\npublic component PanelCard {\n  render article {\n    text \"V1\"\n  }\n}\n";
+        let page_pc = "target html\nimport \"./ui.pc\" as ui\npublic component Page {\n  render main {\n    ui.Card\n  }\n}\n";
+
+        store.write_pc_file(&sid, "ui.pc", ui_v1, "designer").unwrap();
+        store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+
+        // Self-echo ingest returns Ok(None) (zero churn!)
+        let echo = store.ingest_external_pc_change(&sid, "ui.pc", ui_v1).unwrap();
+        assert!(echo.is_none(), "identical disk bytes must be suppressed as self-echo");
+
+        // External raw rename emits non-empty refactor_suggestions without silently mutating page.pc!
+        let ingested = store
+            .ingest_external_pc_change(&sid, "ui.pc", ui_v2)
+            .unwrap()
+            .expect("changed disk bytes should ingest");
+        assert!(
+            !ingested.refactor_suggestions.is_empty(),
+            "expected refactor suggestions for Card -> PanelCard"
+        );
+        // page.pc was NOT silently mutated mid-typing
+        let page_still = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        assert!(page_still.contains("ui.Card"));
+    }
+
+    #[test]
+    fn pc_inspect_and_override_slot_with_fallback_remaps_and_resets_cleanly() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Inspect CoW Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let tok_pc = "target html\npublic token accent #4f46e5\n";
+        let ui_pc = "target html\nimport \"./tokens.pc\" as t\npublic component Card {\n  prop label = \"Fallback\"\n  render div cardRoot {\n    style {\n      color: var(t.accent)\n    }\n    slot body {\n      span fallbackSpan {\n        style { color: var(t.accent) }\n        text label\n      }\n    }\n  }\n}\n";
+        let page_pc = "target html\nimport \"./tokens.pc\" as theme\nimport \"./ui.pc\" as ui\npublic component Page {\n  render main host {\n    ui.Card hero(label: \"Live Title\") {\n      style { padding: 8px }\n    }\n  }\n}\n";
+
+        store.write_pc_file(&sid, "tokens.pc", tok_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "ui.pc", ui_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+
+        let tree = store.pc_layer_tree(&sid, Some("page.pc")).expect("layer tree");
+        let page_node = &tree.nodes[0];
+        let hero_inst = &page_node.children[0];
+        let body_slot = &hero_inst.children[0];
+        let fb_span = &body_slot.children[0];
+        let fb_text = &fb_span.children[0];
+
+        // 1. Inspect instance: inherited root style is tagged InheritedComponentStyle; local style is BaseStyle
+        let inst_insp = store
+            .pc_inspect_node(&sid, Some("page.pc"), &hero_inst.virt_id, &[])
+            .expect("inspect instance");
+        assert!(matches!(
+            inst_insp.styles["color"].origin,
+            paperclip::PropertyOrigin::InheritedComponentStyle { ref component, .. } if component == "Card"
+        ));
+        assert!(matches!(
+            inst_insp.styles["padding"].origin,
+            paperclip::PropertyOrigin::BaseStyle { .. }
+        ));
+
+        // 2. Inspect fallback text: read-only, fallback preview, prop substituted to "Live Title"
+        let fb_insp = store
+            .pc_inspect_node(&sid, Some("page.pc"), &fb_text.virt_id, &[])
+            .expect("inspect fallback text");
+        assert!(fb_insp.is_read_only);
+        assert!(fb_insp.is_fallback_preview);
+        assert_eq!(fb_insp.text.as_ref().unwrap().value, json!("Live Title"));
+        let sinfo = fb_insp.slot_info.as_ref().unwrap();
+        assert!(sinfo.can_override_in_instance);
+
+        // 3. Copy-on-Write materialize fallback into caller file + check id_remap follows the selected fallback text!
+        let (_rev, _outcome, id_remap) = store
+            .pc_override_slot_with_fallback(
+                &sid,
+                Some("page.pc"),
+                &sinfo.owner_instance_source_id,
+                &sinfo.slot_name,
+                "designer",
+            )
+            .expect("override slot with fallback");
+        let page_after = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        assert!(page_after.contains("insert body"), "page.pc:\n{page_after}");
+        assert!(page_after.contains("\"Live Title\""), "prop substituted:\n{page_after}");
+        assert!(page_after.contains("var(theme.accent)"), "token alias rewritten:\n{page_after}");
+
+        let new_text_virt = id_remap
+            .get(&fb_text.virt_id)
+            .expect("fallback text virt_id remapped to editable caller text");
+        let edited_insp = store
+            .pc_inspect_node(&sid, Some("page.pc"), new_text_virt, &[])
+            .expect("inspect remapped text");
+        assert!(!edited_insp.is_read_only);
+        assert!(!edited_insp.is_fallback_preview);
+        assert_eq!(edited_insp.text.as_ref().unwrap().value, json!("Live Title"));
+
+        // 4. Reset slot (delete explicit insert): verify id_remap sends the removed child back to the InstanceSlot!
+        let tree_filled = store.pc_layer_tree(&sid, Some("page.pc")).unwrap();
+        let filled_slot = &tree_filled.nodes[0].children[0].children[0];
+        let insert_id = filled_slot.source_id.clone().expect("explicit insert id");
+        store
+            .mutate_pc_file(
+                &sid,
+                "page.pc",
+                &[paperclip::MutationOp::DeleteNode { node_id: insert_id }],
+                "designer",
+                Some("Reset body slot"),
+            )
+            .expect("reset slot");
+        let tree_reset = store.pc_layer_tree(&sid, Some("page.pc")).unwrap();
+        let reset_remap = compute_layer_tree_id_remap(&tree_filled, &tree_reset);
+        assert_eq!(
+            reset_remap.get(new_text_virt).map(String::as_str),
+            Some(filled_slot.virt_id.as_str()),
+            "resetting slot must remap deleted child back to owning InstanceSlot"
+        );
+    }
+
+    #[test]
+    fn pc_interface_scans_all_workspace_components_filtered_by_target_and_auto_imports() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Global Component Catalog Test".into()),
+                engine: Some("html".into()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open session");
+
+        let page_pc = "target html\npublic component Page {\n  render main host {\n    text \"Hi\"\n  }\n}\n";
+        let kit_pc = "target html\npublic component Pill {\n  render span pillRoot {\n    text \"Pill\"\n  }\n}\n";
+        let bw_pc = "target dotwork/brushwork\npublic component Spark {\n  render Entity sparkRoot\n}\n";
+
+        store.write_pc_file(&sid, "page.pc", page_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "kit.pc", kit_pc, "designer").unwrap();
+        store.write_pc_file(&sid, "spark.pc", bw_pc, "designer").unwrap();
+
+        let iface = store.pc_interface(&sid, Some("page.pc")).expect("pc_interface");
+        let names: Vec<&str> = iface.components.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"Page"), "local component present: {names:?}");
+        assert!(names.contains(&"Pill"), "unimported compatible HTML component present: {names:?}");
+        assert!(!names.contains(&"Spark"), "incompatible brushwork component filtered out: {names:?}");
+
+        let pill = iface.components.iter().find(|c| c.name == "Pill").unwrap();
+        assert_eq!(pill.import_alias, None);
+        assert_eq!(pill.suggested_import_path.as_deref(), Some("./kit.pc"));
+        assert_eq!(pill.suggested_import_alias.as_deref(), Some("kit"));
+
+        let page_root_id = iface
+            .components
+            .iter()
+            .find(|c| c.name == "Page")
+            .and_then(|c| c.root_source_id.clone())
+            .expect("Page root id");
+
+        store
+            .mutate_pc_file(
+                &sid,
+                "page.pc",
+                &[
+                    paperclip::MutationOp::EnsureImport {
+                        path: pill.suggested_import_path.clone().unwrap(),
+                        namespace: pill.suggested_import_alias.clone().unwrap(),
+                    },
+                    paperclip::MutationOp::InsertChildElement {
+                        parent_id: page_root_id,
+                        index: None,
+                        element: Box::new(paperclip::ElementNode {
+                            id: "drop-pill".to_string(),
+                            namespace: pill.suggested_import_alias.clone(),
+                            tag: "Pill".to_string(),
+                            name: None,
+                            extends: None,
+                            args: Vec::new(),
+                            styles: Vec::new(),
+                            overrides: Vec::new(),
+                            children: Vec::new(),
+                            doc: None,
+                            span: paperclip::Span::default(),
+                        }),
+                    },
+                ],
+                "designer",
+                Some("Insert Pill"),
+            )
+            .expect("atomic auto-import insert");
+
+        let updated = store.read_pc_file(&sid, "page.pc").unwrap().unwrap();
+        assert!(updated.contains("import \"./kit.pc\" as kit"), "{updated}");
+        assert!(updated.contains("kit.Pill"), "{updated}");
+
+        // After insertion, pc_interface reports `import_alias: Some("kit")` (no duplicate import!)
+        let refreshed = store.pc_interface(&sid, Some("page.pc")).expect("refreshed interface");
+        let refreshed_pill = refreshed.components.iter().find(|c| c.name == "Pill").unwrap();
+        assert_eq!(refreshed_pill.import_alias.as_deref(), Some("kit"));
+    }
+
+    #[test]
+    fn compile_pc_target_emits_react_swiftui_compose_and_tokens_from_live_session() {
+        let store = test_session_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                title: Some("Compile Target Test".to_string()),
+                engine: Some("html".to_string()),
+                ..OpenSessionInput::default()
+            })
+            .expect("open html session");
+
+        store
+            .write_pc_file(
+                &sid,
+                "tokens.pc",
+                "public token accent = #52ffd8\npublic token space04 = 16px\n",
+                "test",
+            )
+            .unwrap();
+        store
+            .write_pc_file(
+                &sid,
+                "badge.pc",
+                r#"
+target html
+import "./tokens.pc" as theme
+
+public type Border = { width: length, color: color }
+
+public component StatusBadge {
+  prop label: string = "Live"
+  prop border?: Border
+  variant hasBorder trigger { border }
+  render div root {
+    style { padding: theme.space04; color: theme.accent }
+    style variant hasBorder { borderWidth: border.width; borderColor: border.color }
+    span textNode { text label }
+  }
+}
+"#,
+                "test",
+            )
+            .unwrap();
+
+        let react = store
+            .compile_pc_target(&sid, Some("badge.pc"), "react", None)
+            .expect("compile react");
+        assert_eq!(react["target"], json!("react"));
+        assert_eq!(react["files"].as_array().unwrap().len(), 3);
+        assert!(react["files"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("export type Border"));
+
+        let swift = store
+            .compile_pc_target(&sid, Some("badge.pc"), "swiftui", None)
+            .expect("compile swiftui");
+        assert_eq!(swift["target"], json!("swiftui"));
+        assert_eq!(swift["files"][0]["filename"], json!("Badge.swift"));
+        assert!(swift["files"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("public struct StatusBadge: View"));
+
+        let compose = store
+            .compile_pc_target(&sid, Some("badge.pc"), "compose", Some("com.dotwork.live"))
+            .expect("compile compose");
+        assert_eq!(compose["target"], json!("compose"));
+        assert_eq!(compose["files"][0]["filename"], json!("Badge.kt"));
+        assert!(compose["files"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("package com.dotwork.live\n"));
+
+        let toks = store
+            .compile_pc_target(&sid, Some("tokens.pc"), "tokens:swift", None)
+            .expect("compile tokens:swift");
+        assert_eq!(toks["target"], json!("tokens:swift"));
+        assert!(toks["files"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("accent"));
+    }
+}

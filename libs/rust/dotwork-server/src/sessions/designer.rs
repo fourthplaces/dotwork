@@ -1,0 +1,1626 @@
+use super::*;
+
+impl SessionStore {
+    /// One-shot cold-start agent briefing combining live Studio focus (`perf`, `rects`,
+    /// `runtimeErrors`, `lockedParams`, `pin`, `gesturePath`), a focused `#source_id`-annotated
+    /// Paperclip AST outline, visible tokens & reusable public components, code files, and
+    /// staging state in a single round-trip.
+    pub fn brief_session(
+        &self,
+        session_id: &str,
+        focus_override: Option<&str>,
+        max_chars: Option<usize>,
+    ) -> Result<(Value, Option<Vec<u8>>), String> {
+        let obs = self.observe(session_id)?;
+        let auto_focus = focus_override
+            .map(str::to_string)
+            .or_else(|| obs.focus.selected_entity_id.clone())
+            .or_else(|| obs.focus.selected_layer_name.clone());
+
+        let outline = self
+            .pc_outline(
+                session_id,
+                None,
+                &paperclip::OutlineOptions {
+                    focus: auto_focus.clone(),
+                    ..paperclip::OutlineOptions::default()
+                },
+            )
+            .ok();
+        let cap = max_chars.unwrap_or(6_000);
+        let mut outline_truncated = false;
+        let mut outline_omitted_chars: usize = 0;
+        let outline_text = outline.as_ref().map(|o| {
+            let total = o.text.chars().count();
+            if total > cap {
+                outline_truncated = true;
+                outline_omitted_chars = total.saturating_sub(cap);
+                let mut s: String = o.text.chars().take(cap).collect();
+                s.push_str(&format!(
+                    "\n…[truncated: omitted {outline_omitted_chars} of {total} chars; pass focus=\"<name>\" to zoom]"
+                ));
+                s
+            } else {
+                o.text.clone()
+            }
+        });
+
+        let iface = self.pc_interface(session_id, None).ok();
+        let entry_file = iface.as_ref().map(|i| i.entry.clone()).unwrap_or_default();
+        let mut tokens_by_category: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
+        let tokens_compact: Vec<Value> = iface
+            .as_ref()
+            .map(|i| {
+                i.tokens
+                    .iter()
+                    .map(|t| {
+                        let lower = t.name.to_ascii_lowercase();
+                        let cat = if lower.contains("surface") || lower.contains("bg") || lower.contains("backdrop") {
+                            "surface"
+                        } else if lower.contains("ink") || lower.contains("text") || lower.contains("fg") || lower.contains("muted") {
+                            "ink"
+                        } else if lower.contains("border") || lower.contains("line") || lower.contains("divider") {
+                            "border"
+                        } else if lower.contains("accent") || lower.contains("primary") || lower.contains("blue") || lower.contains("green") || lower.contains("danger") || lower.contains("red") || lower.contains("purple") {
+                            "accent"
+                        } else if lower.contains("radius") || lower.contains("round") {
+                            "radius"
+                        } else if lower.contains("space") || lower.contains("gap") || lower.contains("pad") {
+                            "space"
+                        } else if lower.contains("font") || lower.contains("type") || lower.contains("size") {
+                            "typography"
+                        } else if lower.contains("ease") || lower.contains("spring") || lower.contains("duration") || lower.contains("motion") {
+                            "motion"
+                        } else {
+                            "other"
+                        };
+                        let item = json!({
+                            "name": t.name,
+                            "type": t.type_name,
+                            "value": t.value,
+                        });
+                        tokens_by_category.entry(cat).or_default().push(item.clone());
+                        item
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let components_compact: Vec<Value> = iface
+            .as_ref()
+            .map(|i| {
+                i.components
+                    .iter()
+                    .map(|c| {
+                        let variant_names: Vec<String> = c
+                            .variants
+                            .iter()
+                            .map(|v| match v {
+                                paperclip::InferredVariant::Boolean { name, .. } => name.clone(),
+                                paperclip::InferredVariant::Exclusive { group, states, .. } => {
+                                    format!("{group}={}", states.join("|"))
+                                }
+                            })
+                            .collect();
+                        let slot_names: Vec<String> =
+                            c.slots.iter().map(|s| s.name.clone()).collect();
+                        let alias = c
+                            .import_alias
+                            .clone()
+                            .or_else(|| {
+                                if !c.file.is_empty() && c.file != entry_file {
+                                    Path::new(&c.file)
+                                        .file_stem()
+                                        .and_then(OsStr::to_str)
+                                        .map(|s| s.chars().take(1).collect::<String>())
+                                } else {
+                                    None
+                                }
+                            });
+                        let import_snippet = if !c.file.is_empty() && c.file != entry_file {
+                            let al = alias.as_deref().unwrap_or("ui");
+                            Some(format!("import \"./{}\" as {al}", c.file))
+                        } else {
+                            None
+                        };
+                        json!({
+                            "name": c.name,
+                            "file": c.file,
+                            "isPublic": c.is_public,
+                            "importSnippet": import_snippet,
+                            "rootTag": c.root_tag,
+                            "rootSourceId": c.root_source_id,
+                            "doc": c.doc_text,
+                            "props": c.props.iter().map(|p| json!({
+                                "name": p.name,
+                                "type": p.inferred_type.as_type_name(),
+                                "default": p.default_value,
+                            })).collect::<Vec<_>>(),
+                            "variants": variant_names,
+                            "slots": slot_names,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let open_threads_compact: Vec<Value> = self
+            .list_room_threads(session_id, Some(ThreadStatus::Open))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.anchor.is_some())
+            .map(|t| {
+                let msgs = self
+                    .list_room_messages(session_id, Some(&t.id))
+                    .unwrap_or_default();
+                let latest = msgs.last().map(|m| json!({
+                    "id": m.id,
+                    "author": m.actor.name,
+                    "text": truncate_label(&m.text, 160),
+                    "atMs": m.at_ms,
+                }));
+                json!({
+                    "id": t.id,
+                    "version": t.version,
+                    "anchor": t.anchor,
+                    "activeClaim": t.active_claim,
+                    "messageCount": msgs.len(),
+                    "latest": latest,
+                })
+            })
+            .collect();
+
+        let code_files: Vec<String> = self
+            .list_code_files(session_id)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+
+        let pc_component_map = self
+            .pc_index(session_id, None)
+            .ok()
+            .map(|idx| idx.component_map_text(Some(4_500)))
+            .filter(|s| !s.is_empty());
+        let live_screen_map = (!obs.focus.live_ui.is_empty())
+            .then(|| paperclip::format_live_screen_map(&obs.focus.live_ui, Some(2_400)))
+            .filter(|s| !s.is_empty());
+
+        let mountable_components_compact: Vec<Value> = iface
+            .as_ref()
+            .map(|i| {
+                i.mountable_components
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "name": c.name,
+                            "file": c.file,
+                            "target": c.target,
+                            "importAlias": c.import_alias,
+                            "suggestedImportPath": c.suggested_import_path,
+                            "suggestedImportAlias": c.suggested_import_alias,
+                            "doc": c.doc_text,
+                            "props": c.props.iter().map(|p| json!({
+                                "name": p.name,
+                                "type": p.inferred_type.as_type_name(),
+                                "default": p.default_value,
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let registered_engines_compact: Vec<Value> = {
+            let guard = self.sessions.read().expect("session lock");
+            let engine_files = guard
+                .get(session_id)
+                .map(|s| s.workspace.text_map_under("engines/"))
+                .unwrap_or_default();
+            session_engine_registry(&engine_files)
+                .capabilities_list()
+                .into_iter()
+                .map(|cap| {
+                    json!({
+                        "targetId": cap.target_id,
+                        "label": cap.label,
+                        "categoryLabel": cap.category_label,
+                        "supportsChildMounts": cap.supports_child_mounts,
+                        "mountable": cap.composition.as_ref().is_some_and(|c| c.mountable),
+                        "acceptsChildTargets": cap
+                            .composition
+                            .as_ref()
+                            .map(|c| c.accepts_child_targets.clone())
+                            .unwrap_or_default(),
+                        "drillIn": cap.interaction.as_ref().is_some_and(|i| i.drill_in),
+                    })
+                })
+                .collect()
+        };
+
+        let brief = json!({
+            "sessionId": session_id,
+            "title": obs.snapshot.get("title").cloned().unwrap_or(Value::Null),
+            "engine": obs.snapshot.get("engine").cloned().unwrap_or(Value::Null),
+            "rev": obs.snapshot.get("rev").cloned().unwrap_or(Value::Null),
+            "liveStudioAttached": obs.live_studio_attached,
+            "focus": obs.focus,
+            "autoFocusQuery": auto_focus,
+            "pcComponentMap": pc_component_map,
+            "liveScreenMap": live_screen_map,
+            "pcOutline": outline_text,
+            "pcOutlineTruncated": outline_truncated,
+            "pcOutlineOmittedChars": outline_omitted_chars,
+            "pcEntry": iface.as_ref().map(|i| &i.entry),
+            "target": iface.as_ref().map(|i| &i.target),
+            "registeredEngines": registered_engines_compact,
+            "tokens": tokens_compact,
+            "tokensByCategory": tokens_by_category,
+            "components": components_compact,
+            "mountableComponents": mountable_components_compact,
+            "openThreadCount": open_threads_compact.len(),
+            "openThreads": open_threads_compact,
+            "codeFiles": code_files,
+            "staging": obs.staging,
+            "canUndo": obs.snapshot.get("canUndo").cloned().unwrap_or(Value::Bool(false)),
+            "canRedo": obs.snapshot.get("canRedo").cloned().unwrap_or(Value::Bool(false)),
+        });
+        Ok((brief, obs.preview_png))
+    }
+
+    /// Generate a style-matched illustration/asset via the configured image-gen provider,
+    /// optionally run foreground cutout (`VisionOp::Cutout`), sample it into a Brushwork
+    /// dot painting (`assets/paintings/gen.<slug>.json`), persist the PNG under
+    /// `assets/generated/<slug>.png`, and optionally insert a reusable `public component`
+    /// + live instance into the active Brushwork `.pc` scene as one atomic undoable tx.
+    pub async fn paint_asset(
+        &self,
+        session_id: &str,
+        req: PaintAssetRequest,
+    ) -> Result<PaintAssetResult, String> {
+        let slug: String = req
+            .name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+            .trim_matches('_')
+            .to_string();
+        let slug = if slug.is_empty() {
+            "painted_asset".to_string()
+        } else {
+            slug
+        };
+        let pascal_name: String = slug
+            .split('_')
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let mut ch = p.chars();
+                match ch.next() {
+                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), ch.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect();
+        let component_name = if pascal_name.is_empty() {
+            "PaintedAsset".to_string()
+        } else {
+            pascal_name
+        };
+
+        // Gather style context (live canvas PNG + theme.pc color tokens) when `match_canvas_style` is true.
+        let mut ref_images: Vec<crate::designer::VisionImageInput> = Vec::new();
+        let mut style_hints: Vec<String> = Vec::new();
+        if req.match_canvas_style {
+            if let Ok(obs) = self.observe(session_id) {
+                if let Some(png) = obs.preview_png {
+                    ref_images.push(crate::designer::VisionImageInput {
+                        mime_type: "image/png".to_string(),
+                        data_base64: B64.encode(&png),
+                    });
+                }
+            }
+            if let Ok(iface) = self.pc_interface(session_id, None) {
+                let colors: Vec<String> = iface
+                    .tokens
+                    .iter()
+                    .filter(|t| t.type_name == "color")
+                    .filter_map(|t| t.value.as_str().map(str::to_string))
+                    .take(8)
+                    .collect();
+                if !colors.is_empty() {
+                    style_hints.push(format!("Match palette: {}.", colors.join(", ")));
+                }
+            }
+        }
+
+        let full_prompt = if style_hints.is_empty() {
+            format!(
+                "{}. Isolated single subject centered on a clean uniform background, rich painterly brushwork texture, no text or watermarks.",
+                req.prompt.trim()
+            )
+        } else {
+            format!(
+                "{}. {} Match the visual medium and brushwork texture of the reference canvas. Isolated single subject centered on a clean uniform background, no text or watermarks.",
+                req.prompt.trim(),
+                style_hints.join(" ")
+            )
+        };
+
+        let raw_png = self
+            .designer
+            .generate_image(&full_prompt, &ref_images)
+            .await?;
+
+        // Optional foreground cutout (falls back gracefully to raw_png if Vision provider is unavailable).
+        let (final_png, cutout_applied) = if req.cutout {
+            match self.vision.run(crate::vision::VisionOp::Cutout, &raw_png).await {
+                Ok(vr) if vr.cutout_png.is_some() => (vr.cutout_png.unwrap(), true),
+                _ => (raw_png.clone(), false),
+            }
+        } else {
+            (raw_png.clone(), false)
+        };
+
+        let painting_key = format!("gen.{slug}");
+        let asset_path = format!("assets/generated/{slug}.png");
+        let painting_path = format!("assets/paintings/{painting_key}.json");
+        let max_dots = req.max_dots.unwrap_or(3200).clamp(250, 24_000);
+        let painting_val = ingest::image_to_brushwork_painting(&final_png, &painting_key, max_dots)?;
+        let dot_count = painting_val
+            .get("x")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let palette: Vec<String> = painting_val
+            .get("palette")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let painting_bytes = serde_json::to_vec(&painting_val)
+            .map_err(|e| format!("serialize painting JSON: {e}"))?;
+
+        let mut inserted_into_scene: Option<String> = None;
+        let rev = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let mut tx = WorkspaceTransaction::new(
+                "agent",
+                "ai",
+                format!("Painted asset {component_name}"),
+            );
+            tx.ops.push(DocOp::PutBlob {
+                path: asset_path.clone(),
+                bytes: final_png.clone(),
+                media_type: Some("image/png".to_string()),
+                retention: Some(RetentionPolicy::Versioned),
+            });
+            tx.ops.push(DocOp::PutBlob {
+                path: painting_path.clone(),
+                bytes: painting_bytes,
+                media_type: Some("application/json".to_string()),
+                retention: Some(RetentionPolicy::Versioned),
+            });
+
+            // Also inject painting into `assets/book.json` if present so live Brushwork sees it immediately.
+            if let Some(book_raw) = s.workspace.read_bytes("assets/book.json") {
+                if let Ok(mut book_val) = serde_json::from_slice::<Value>(&book_raw) {
+                    if let Some(obj) = book_val.as_object_mut() {
+                        let paints = obj
+                            .entry("paintings".to_string())
+                            .or_insert_with(|| Value::Object(Map::new()));
+                        if let Some(pmap) = paints.as_object_mut() {
+                            pmap.insert(painting_key.clone(), painting_val.clone());
+                        }
+                        if let Ok(updated_book) = serde_json::to_vec(&book_val) {
+                            tx.ops.push(DocOp::PutBlob {
+                                path: "assets/book.json".to_string(),
+                                bytes: updated_book,
+                                media_type: Some("application/json".to_string()),
+                                retention: Some(RetentionPolicy::Versioned),
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Optionally define `public component <ComponentName>` & place it inside a Brushwork `.pc` Scene.
+            if let Some(ref target_scene) = req.insert_into_scene {
+                let pc_entry = s
+                    .pc_entries
+                    .iter()
+                    .find(|e| e.target == "dotwork/brushwork")
+                    .map(|e| e.path.clone());
+                if let Some(rel_pc) = pc_entry {
+                    let full_pc = format!("pc/{rel_pc}");
+                    if let Some(src) = s.workspace.read_text(&full_pc) {
+                        let mut updated = src.clone();
+                        let comp_header = format!("component {component_name}");
+                        if !updated.contains(&comp_header) {
+                            let comp_def = format!(
+                                "\npublic component {component_name} {{\n  render Entity(label: \"{label}\", dots: {dots}) {{\n    style {{\n      painting: asset(\"paintings/{pkey}.json\")\n    }}\n    Flow(kind: \"wander\", far: 0.012, duration: 4.5)\n  }}\n}}\n",
+                                label = req.name.replace('"', ""),
+                                dots = dot_count.max(600),
+                                pkey = painting_key,
+                            );
+                            updated.push_str(&comp_def);
+                        }
+                        // Insert an instance into the requested (or first) `Scene` via AST mutation!
+                        if let Ok(mut doc) = paperclip::parse_document(&updated, &rel_pc) {
+                            let target_scene_id = doc
+                                .components
+                                .iter()
+                                .filter_map(|c| c.render.as_ref())
+                                .filter(|r| r.tag == "Book")
+                                .flat_map(|book_el| book_el.children.iter())
+                                .filter_map(|ch| match ch {
+                                    paperclip::ChildNode::Element(el) if el.tag == "Scene" => Some(el),
+                                    _ => None,
+                                })
+                                .find(|sc| {
+                                    if target_scene == "active" || target_scene == "*" {
+                                        return true;
+                                    }
+                                    let alias_match = sc
+                                        .name
+                                        .as_deref()
+                                        .is_some_and(|n| n.eq_ignore_ascii_case(target_scene));
+                                    let name_arg_match = sc
+                                        .args
+                                        .iter()
+                                        .find(|(k, _)| k == "name")
+                                        .and_then(|(_, v)| v.as_str_like())
+                                        .is_some_and(|n| n.eq_ignore_ascii_case(target_scene));
+                                    alias_match || name_arg_match
+                                })
+                                .map(|sc| sc.id.clone());
+
+                            if let Some(scene_id) = target_scene_id {
+                                let at = req.at.unwrap_or([0.0, 0.0]);
+                                let size = req.size.unwrap_or(0.26);
+                                let new_el = paperclip::ElementNode {
+                                    id: String::new(),
+                                    namespace: None,
+                                    tag: component_name.clone(),
+                                    name: Some(slug.clone()),
+                                    extends: None,
+                                    args: vec![
+                                        (
+                                            "at".to_string(),
+                                            paperclip::Expr::List(vec![
+                                                paperclip::Expr::Number(at[0]),
+                                                paperclip::Expr::Number(at[1]),
+                                            ]),
+                                        ),
+                                        ("size".to_string(), paperclip::Expr::Number(size)),
+                                    ],
+                                    styles: Vec::new(),
+                                    overrides: Vec::new(),
+                                    children: Vec::new(),
+                                    doc: None,
+                                    span: paperclip::Span::default(),
+                                };
+                                if paperclip::apply_mutation(
+                                    &mut doc,
+                                    &paperclip::MutationOp::InsertChildElement {
+                                        parent_id: scene_id.clone(),
+                                        index: None,
+                                        element: Box::new(new_el),
+                                    },
+                                ) {
+                                    updated = paperclip::serialize_document(&doc);
+                                    inserted_into_scene = Some(scene_id);
+                                }
+                            }
+                        }
+                        tx.ops.push(DocOp::PutText {
+                            path: full_pc,
+                            content: updated,
+                            media_type: Some("text/plain".to_string()),
+                            retention: Some(RetentionPolicy::Versioned),
+                        });
+                    }
+                }
+            }
+
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            let report = s.run_reactors(
+                &self.reactors,
+                &commit.changed_paths,
+                WorkspaceChangeReason::Commit,
+            );
+            (s.rev, s.snapshot_json(), report.events)
+        };
+
+        let (rev, snapshot, reactor_events) = rev;
+        for ev in reactor_events {
+            self.emit(session_id, &ev.event_type, rev, ev.payload);
+        }
+        self.emit(
+            session_id,
+            "session_updated",
+            rev,
+            json!({
+                "origin": "agent",
+                "command": "paint_asset",
+                "snapshot": snapshot,
+            }),
+        );
+
+        Ok(PaintAssetResult {
+            asset_path,
+            painting_key,
+            painting_path,
+            component_name,
+            slug,
+            dot_count,
+            cutout_applied,
+            palette,
+            inserted_into_scene,
+            rev,
+            png_bytes: final_png,
+        })
+    }
+
+
+    /// Inject a live steering message ("Send now") into a session's active designer turn
+    /// AND persist it to the Room thread so external MCP agents (`room_wait`) also wake immediately.
+    pub fn steer_designer_turn(
+        &self,
+        session_id: &str,
+        text: String,
+        thread_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let clean = text.trim().to_string();
+        if clean.is_empty() {
+            return Err("Steering message cannot be empty.".to_string());
+        }
+        let target_thread = thread_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(MAIN_THREAD_ID);
+
+        let posted = self.post_room_message(
+            session_id,
+            target_thread,
+            Actor::new("human:designer", ParticipantKind::Human, "Designer"),
+            clean.clone(),
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )?;
+
+        let (steered_active_turn, active_turn_id) = {
+            let guard = self.active_turns.lock().expect("active_turns lock");
+            if let Some(handle) = guard.get(session_id) {
+                let sent = handle.steer_tx.send(clean.clone()).is_ok();
+                (sent, Some(handle.turn_id.clone()))
+            } else {
+                (false, None)
+            }
+        };
+
+        let rev = self
+            .sessions
+            .read()
+            .ok()
+            .and_then(|g| g.get(session_id).map(|s| s.rev))
+            .unwrap_or(0);
+        self.emit(
+            session_id,
+            "agent_steered",
+            rev,
+            json!({
+                "threadId": target_thread,
+                "messageId": posted.id,
+                "text": clean,
+                "steeredActiveTurn": steered_active_turn,
+                "activeTurnId": active_turn_id,
+            }),
+        );
+
+        Ok(json!({
+            "ok": true,
+            "sessionId": session_id,
+            "threadId": target_thread,
+            "messageId": posted.id,
+            "steeredActiveTurn": steered_active_turn,
+            "activeTurnId": active_turn_id,
+        }))
+    }
+
+    /// Cooperatively cancel any active built-in designer turn on `session_id`.
+    /// Cancels LLM network waits immediately while never aborting mid-`reconcile_batch`.
+    pub fn cancel_designer_turn(&self, session_id: &str) -> Result<Value, String> {
+        let turn_id = {
+            let guard = self.active_turns.lock().expect("active_turns lock");
+            if let Some(handle) = guard.get(session_id) {
+                handle.cancelled.store(true, Ordering::SeqCst);
+                handle.cancel_notify.notify_waiters();
+                Some(handle.turn_id.clone())
+            } else {
+                None
+            }
+        };
+        let rev = self
+            .sessions
+            .read()
+            .ok()
+            .and_then(|g| g.get(session_id).map(|s| s.rev))
+            .unwrap_or(0);
+        if let Some(ref tid) = turn_id {
+            self.emit(
+                session_id,
+                "designer_turn_cancelled",
+                rev,
+                json!({ "turnId": tid }),
+            );
+        }
+        Ok(json!({
+            "ok": true,
+            "sessionId": session_id,
+            "cancelled": turn_id.is_some(),
+            "turnId": turn_id,
+        }))
+    }
+
+    pub async fn designer_turn(
+        &self,
+        session_id: &str,
+        prompt: String,
+        frames_base64: Vec<String>,
+    ) -> Result<(DesignerTurnOutput, Value), String> {
+        let (outcome, snap) = self
+            .designer_turn_with_options(session_id, prompt, frames_base64, None, None)
+            .await?;
+        Ok((
+            DesignerTurnOutput {
+                provider: outcome.provider,
+                model: outcome.model,
+                reply: outcome.reply,
+                patch: outcome.patch,
+            },
+            snap,
+        ))
+    }
+
+    /// Unified Chat turn supporting BOTH:
+    /// 1. Full re-render / direction change from the project's immutable `sources/` (across ANY
+    ///    engine — Brushwork, HTML/React, WGSL Skin — with real engine-streamed progress & full
+    ///    undoable checkpointing).
+    /// 2. Conversational parameter/role/scene refinements on active GPU Skin designs.
+    pub async fn designer_turn_with_options(
+        &self,
+        session_id: &str,
+        prompt: String,
+        frames_base64: Vec<String>,
+        mode: Option<&str>,
+        explicit_style_id: Option<&str>,
+    ) -> Result<(ChatTurnOutcome, Value), String> {
+        let now = now_epoch_ms();
+        let (
+            has_design,
+            has_pc_files,
+            has_sources,
+            has_illustrated_sketch,
+            last_assistant_invited_style,
+            current_engine,
+            last_style,
+            target_scope,
+        ) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let scope = s
+                .focus
+                .selected_layer_name
+                .clone()
+                .or_else(|| s.focus.active_state_label.clone())
+                .or_else(|| s.active_design().map(|d| d.name.clone()))
+                .or_else(|| Some(s.title.clone()));
+            let has_ill = s
+                .sources
+                .iter()
+                .any(|src| src.derived.iter().any(|d| d.kind == "illustration"));
+            let invited = s
+                .conversations
+                .get("main")
+                .and_then(|log| log.iter().rev().find(|m| m.role == "assistant"))
+                .is_some_and(|m| !m.quick_replies.is_empty() || m.text.trim_end().ends_with('?'));
+            (
+                s.active_design().is_some(),
+                !s.pc_entries.is_empty(),
+                !s.sources.is_empty(),
+                has_ill,
+                invited,
+                s.engine.clone(),
+                s.last_style_id.clone(),
+                scope,
+            )
+        };
+
+        let explicit_resynth = mode == Some("resynthesize") || explicit_style_id.is_some();
+        let is_pure_dial = prompt_is_pure_dial_tweak(&prompt);
+        let sketch_style_reply = has_illustrated_sketch
+            && !is_pure_dial
+            && (last_assistant_invited_style || prompt_requests_illustration_refinement(&prompt));
+        let wants_resynth = explicit_resynth
+            || (has_sources && !is_pure_dial && prompt_requests_resynthesis(&prompt))
+            || sketch_style_reply
+            || (!has_design
+                && !has_pc_files
+                && last_style.is_none()
+                && !is_pure_dial
+                && (has_sources || prompt_mentions_target_style(&prompt).is_some()));
+
+        let short_label = truncate_label(&prompt, 42);
+
+        if wants_resynth {
+            let resolved_style = explicit_style_id
+                .map(str::to_string)
+                .or_else(|| prompt_mentions_target_style(&prompt))
+                .or(last_style)
+                .unwrap_or_else(|| match current_engine.as_deref() {
+                    Some("html") => "html-card".to_string(),
+                    Some("render-module") => "skin-currents".to_string(),
+                    _ if !has_sources => "brushwork-abstract".to_string(),
+                    _ => "brushwork-painting".to_string(),
+                });
+
+            self.set_agent_activity(
+                session_id,
+                "agent:chat",
+                "Chat Designer",
+                ParticipantActivity {
+                    status: ActivityStatus::Thinking,
+                    label: Some(format!("Re-rendering: {short_label}")),
+                    target_scope,
+                },
+                Some(90_000),
+            );
+
+            // Persist user's prompt first so conversation order is always User -> AI
+            let user_msg_rev = self
+                .sessions
+                .read()
+                .ok()
+                .and_then(|g| g.get(session_id).map(|s| s.rev));
+            let _ = self.append_conversation(
+                session_id,
+                "main",
+                ConversationMessage {
+                    id: format!("msg-u-{}", now_epoch_ms()),
+                    at_ms: now_epoch_ms(),
+                    role: "user".to_string(),
+                    author: "designer".to_string(),
+                    text: prompt.clone(),
+                    source_ids: Vec::new(),
+                    pc_files_touched: Vec::new(),
+                    rev: user_msg_rev,
+                    style_id: Some(resolved_style.clone()),
+                    quick_replies: Vec::new(),
+                },
+            );
+
+            let cp_label = if prompt.trim().is_empty() {
+                format!("Re-rendered {}", friendly_style_label(&resolved_style))
+            } else {
+                format!("Chat: {}", truncate_label(&prompt, 36))
+            };
+            let res = self
+                .synthesize_style_with_options_and_label(
+                    session_id,
+                    &resolved_style,
+                    "ai",
+                    Some(prompt.clone()),
+                    Some(cp_label),
+                )
+                .await;
+            self.remove_presence(session_id, "agent:chat");
+
+            let (synth, snap, cp_id) = res?;
+            let reply = synth.summary.clone();
+            let rev = snap.get("rev").and_then(Value::as_u64).unwrap_or(0);
+            self.emit(
+                session_id,
+                "designer_turn",
+                rev,
+                json!({
+                    "provider": "engine-synthesizer",
+                    "model": resolved_style,
+                    "reply": reply,
+                    "patch": {},
+                    "resynthesized": true,
+                    "styleId": synth.style_id,
+                    "engine": synth.engine,
+                    "renderModuleId": synth.render_module_id,
+                    "checkpointId": cp_id,
+                    "quickReplies": synth.quick_replies,
+                }),
+            );
+            return Ok((
+                ChatTurnOutcome {
+                    provider: "engine-synthesizer".to_string(),
+                    model: synth.style_id.clone(),
+                    reply,
+                    patch: DesignerPatch::default(),
+                    resynthesized: true,
+                    style_id: Some(synth.style_id),
+                    engine: Some(synth.engine),
+                    render_module_id: synth.render_module_id,
+                    checkpoint_id: Some(cp_id),
+                    quick_replies: synth.quick_replies,
+                    agent_steps: Vec::new(),
+                },
+                snap,
+            ));
+        }
+
+        // Multi-step tool-calling Chat Agent loop (full parity with MCP: AST outline/mutate,
+        // behavior.js read/write, style-matched paint_asset, live simulate_input / watch_motion,
+        // structural staged variations, and knob patches).
+        let use_agent_loop =
+            mode == Some("agent") || (has_pc_files && mode != Some("patch"));
+        if use_agent_loop {
+            match self
+                .run_chat_agent_loop(
+                    session_id,
+                    &prompt,
+                    &frames_base64,
+                    target_scope.clone(),
+                    current_engine.clone(),
+                )
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err(err) if !has_design => return Err(err),
+                Err(_) => {
+                    // Graceful fallback to legacy single-shot DesignerPatch for providers
+                    // that don't implement `vision_json` on GPU Skin sessions.
+                }
+            }
+        }
+
+        let input = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let d = s.active_design().ok_or_else(|| {
+                "Drop media onto the canvas or attach a source file first so I can synthesize or re-render from it."
+                    .to_string()
+            })?;
+            let awareness = s.awareness.active_list(now);
+            DesignerTurnInput {
+                prompt: prompt.clone(),
+                frames_base64,
+                design_name: d.name.clone(),
+                interface: d.interface.clone(),
+                current_params: d.params.clone(),
+                current_roles: d.roles.clone(),
+                current_scene: d.scene.clone(),
+                studio_focus: serde_json::to_value(&s.focus).ok(),
+                awareness: serde_json::to_value(&awareness).ok(),
+            }
+        };
+
+        self.set_agent_activity(
+            session_id,
+            "agent:chat",
+            "Chat Designer",
+            ParticipantActivity {
+                status: ActivityStatus::Thinking,
+                label: Some(short_label),
+                target_scope,
+            },
+            Some(60_000),
+        );
+
+        let res = self.designer.turn(&input).await;
+        self.remove_presence(session_id, "agent:chat");
+
+        let output = res?;
+        let cp_label = format!("Chat: {}", truncate_label(&prompt, 36));
+        let (rev, snap, cp_id) = self.apply_designer_patch_with_label(
+            session_id,
+            &output.patch,
+            &cp_label,
+            &format!("{}:{}", output.provider, output.model),
+        )?;
+        // Persist both user prompt and designer reply inside the project's conversation log
+        let _ = self.append_conversation(
+            session_id,
+            "main",
+            ConversationMessage {
+                id: format!("msg-u-{}", now_epoch_ms()),
+                at_ms: now_epoch_ms(),
+                role: "user".to_string(),
+                author: "designer".to_string(),
+                text: prompt,
+                source_ids: Vec::new(),
+                pc_files_touched: Vec::new(),
+                rev: Some(rev),
+                style_id: None,
+                quick_replies: Vec::new(),
+            },
+        );
+        let _ = self.append_conversation(
+            session_id,
+            "main",
+            ConversationMessage {
+                id: format!("msg-a-{}", now_epoch_ms()),
+                at_ms: now_epoch_ms(),
+                role: "assistant".to_string(),
+                author: format!("{}:{}", output.provider, output.model),
+                text: output.reply.clone(),
+                source_ids: Vec::new(),
+                pc_files_touched: Vec::new(),
+                rev: Some(rev),
+                style_id: None,
+                quick_replies: Vec::new(),
+            },
+        );
+        self.emit(
+            session_id,
+            "designer_turn",
+            rev,
+            json!({
+                "provider": output.provider,
+                "model": output.model,
+                "reply": output.reply,
+                "patch": output.patch,
+                "resynthesized": false,
+                "checkpointId": cp_id,
+            }),
+        );
+        Ok((
+            ChatTurnOutcome {
+                provider: output.provider,
+                model: output.model,
+                reply: output.reply,
+                patch: output.patch,
+                resynthesized: false,
+                style_id: None,
+                engine: current_engine,
+                render_module_id: snap
+                    .get("renderModuleId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                checkpoint_id: cp_id,
+                quick_replies: Vec::new(),
+                agent_steps: Vec::new(),
+            },
+            snap,
+        ))
+    }
+
+    /// Bounded multi-step tool-calling loop for the built-in Studio Chat Designer.
+    /// Runs as a first-class Room member (`CallContext::chat_agent(turn_id)`) dispatching every
+    /// action through the EXACT same canonical `crate::mcp::dispatch_session_tool` seam as `/mcp`
+    /// (including `session_select` for Follow gliding, `dotwork_pc_stream`, `dotwork_pc_mutate`,
+    /// `room_thread_*`, and `ToolPolicy::ScopedAgent` safety).
+    async fn run_chat_agent_loop(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        frames_base64: &[String],
+        target_scope: Option<String>,
+        current_engine: Option<String>,
+    ) -> Result<(ChatTurnOutcome, Value), String> {
+        const MAX_AGENT_STEPS: usize = 5;
+        const AGENT_SYSTEM_PROMPT: &str = r#"You are Dotwork Studio's interactive Design & Motion Agent — a live multiplayer member of this Design Room.
+You receive a cold-start brief (live Studio focus, Paperclip AST outline with `#source_id`s, categorized tokens, reusable off-the-shelf components with `file`/`slots`/`importSnippet`, open canvas comment threads, and canvas preview PNG), plus recent thread history and the user's request.
+Respond with STRICT JSON ONLY (no markdown fences) choosing EITHER a tool call OR finishing:
+
+1. Tool call:
+{ "thought": "brief reason", "action": "<tool>", "args": { ... } }
+
+Available tools (identical to Dotwork MCP):
+- "dotwork_pc_find": { "query": string, "limit"?: number, "includeTokens"?: boolean } — sub-millisecond semantic search across ALL `.pc` files + live spatial UI (names, `@aka` aliases, doc comments, visual traits, labels, screen regions). Returns `confidence: "exact"|"ambiguous"|"none"` and ready-to-focus `focusTargetId`s!
+- "dotwork_pc_read_component": { "file": string, "component": string } — surgical L2 slice reader returning ONLY that component's `.pc` lines + referenced tokens (15x smaller than reading the whole file)
+- "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing", "focusUser"?: boolean } — highlight a component/frame on canvas; pass `focusUser: true` when the user asks to show/locate/focus a component so Studio selects it and glides their camera directly onto it
+- "session_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
+- "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (setElementArg, setElementStyleDecl, setToken, insertChildElement, removeElement, etc.)
+- "dotwork_pc_stream": { "path": string, "mode": "replace"|"append"|"commit"|"abort", "chunk"?: string } — stream or commit full Paperclip `.pc` component edits live
+- "session_observe": { "includeImage"?: boolean } — capture a fresh rendered canvas PNG
+- "dotwork_read_code": { "path": string } — read `behavior.js` or engine code
+- "dotwork_paint_asset": { "name": string, "prompt": string, "insertIntoScene"?: string, "at"?: [x,y], "size"?: number, "cutout"?: boolean, "maxDots"?: number } — generate style-matched dot illustration
+- "session_simulate_input": { "steps": [ SimulatedInputStep... ], "captureAfterEach"?: boolean } — drive pointer/click/drag/driver/cue on live canvas
+- "session_watch_motion": { "times"?: [number...], "cue"?: string, "driver"?: string, "samples"?: [number...] } — capture motion filmstrip or driver sweep
+- "session_propose_variations": { "variations": [{ "id"?: string, "label": string, "rationale"?: string, "patch"?: DesignerPatch, "pcOps"?: StateOp[] }] } — stage 2-4 non-destructive options
+- "room_thread_list": { "status"?: "open"|"resolved" } — list open canvas comment threads
+- "room_thread_claim": { "threadId": string } — claim an open comment thread before editing
+- "room_message_post": { "threadId": string, "text": string } — reply inside a comment thread
+- "room_thread_resolve": { "threadId": string, "leaseToken"?: number } — mark a comment thread resolved
+- "set_patch": { "setParams"?: object, "setRoles"?: object, "setScene"?: string, "fireCue"?: string } — tweak live knobs/roles/scene/cue
+- "feedback_submit": { "message": string, "category"?: string } — send structured Studio feedback
+
+2. Finish & reply to user:
+{ "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
+
+Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`, and when the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."#;
+
+        let turn_id = next_room_id("turn");
+        // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered
+        // agents run with ScopedAgent policy (gating write_code & GitHub issue filing).
+        let chat_ctx = crate::room::CallContext::chat_agent(&turn_id, crate::room::ToolPolicy::Editor);
+        let caps = self.designer.capabilities();
+
+        // Persist the user's request BEFORE the agent loop starts so peers see it immediately
+        // and step-0 provider errors never lose the user's prompt.
+        let _ = self.post_room_message(
+            session_id,
+            MAIN_THREAD_ID,
+            Actor::new("human:designer", ParticipantKind::Human, "Designer"),
+            prompt.to_string(),
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        );
+
+        let recent_history: Vec<Value> = self
+            .list_room_messages(session_id, Some(MAIN_THREAD_ID))
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m| {
+                json!({
+                    "author": m.actor.name,
+                    "kind": m.actor.kind,
+                    "text": truncate_label(&m.text, 240),
+                })
+            })
+            .collect();
+
+        let (mut brief, cached_preview) = self.brief_session(session_id, None, Some(5_000))?;
+        let mut current_images: Vec<crate::designer::VisionImageInput> = Vec::new();
+        for raw in frames_base64.iter().take(2) {
+            let clean = raw.split(',').next_back().unwrap_or(raw).trim();
+            if !clean.is_empty() {
+                current_images.push(crate::designer::VisionImageInput {
+                    mime_type: "image/png".to_string(),
+                    data_base64: clean.to_string(),
+                });
+            }
+        }
+        if current_images.is_empty() {
+            if let Some(png) = cached_preview {
+                current_images.push(crate::designer::VisionImageInput {
+                    mime_type: "image/png".to_string(),
+                    data_base64: B64.encode(png),
+                });
+            }
+        }
+
+        let short_label = truncate_label(prompt, 42);
+        self.set_agent_activity_connection(
+            session_id,
+            &chat_ctx.actor.id,
+            Some(&chat_ctx.connection_id),
+            &chat_ctx.actor.name,
+            ParticipantActivity {
+                status: ActivityStatus::Thinking,
+                label: Some(short_label),
+                target_scope: target_scope.clone(),
+            },
+            Some(90_000),
+        );
+
+        let mut agent_steps: Vec<Value> = Vec::new();
+        let mut touched_pc: Vec<String> = Vec::new();
+        let mut applied_patch = DesignerPatch::default();
+        let mut last_checkpoint_id: Option<String> = None;
+        let mut final_reply: Option<String> = None;
+        let mut quick_replies: Vec<crate::dotproj::QuickReplyOption> = Vec::new();
+
+        // Register cooperative SteeringMailbox + Cancellation handle for this turn (RAII cleanup on drop).
+        let turn_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
+        let (steer_tx, mut steer_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        {
+            let mut guard = self.active_turns.lock().expect("active_turns lock");
+            guard.insert(
+                session_id.to_string(),
+                ActiveTurnHandle {
+                    turn_id: turn_id.clone(),
+                    cancelled: turn_cancelled.clone(),
+                    cancel_notify: cancel_notify.clone(),
+                    steer_tx,
+                },
+            );
+        }
+        let _turn_guard = ActiveTurnGuard {
+            store: self,
+            session_id: session_id.to_string(),
+            turn_id: turn_id.clone(),
+        };
+        let mut steering_notes: Vec<String> = Vec::new();
+
+        for step_idx in 0..MAX_AGENT_STEPS {
+            if turn_cancelled.load(Ordering::SeqCst) {
+                final_reply = Some("Stopped — ready for your next direction.".to_string());
+                break;
+            }
+            while let Ok(note) = steer_rx.try_recv() {
+                steering_notes.push(note);
+            }
+
+            // Keep only the last 2 step results in full to avoid quadratic context growth.
+            let compact_steps: Vec<Value> = agent_steps
+                .iter()
+                .enumerate()
+                .map(|(idx, s)| {
+                    if agent_steps.len().saturating_sub(idx) <= 2 {
+                        s.clone()
+                    } else {
+                        json!({
+                            "step": s.get("step"),
+                            "action": s.get("action"),
+                            "thought": s.get("thought"),
+                            "ok": s.get("ok"),
+                        })
+                    }
+                })
+                .collect();
+
+            let steering_section = if steering_notes.is_empty() {
+                String::new()
+            } else {
+                let numbered: Vec<String> = steering_notes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| format!("{}. {s}", i + 1))
+                    .collect();
+                format!(
+                    "\n\nLIVE STEERING UPDATES FROM USER (received mid-turn — fold these into your current work or pivot cleanly if they changed direction):\n{}",
+                    numbered.join("\n")
+                )
+            };
+
+            let user_prompt = format!(
+                "RECENT THREAD HISTORY:\n{}\n\nUSER REQUEST:\n{}{}\n\nSESSION BRIEF:\n{}\n\nPREVIOUS STEPS ({}/{}):\n{}\n\nReturn strict JSON for the next tool call or `{{\"done\":true,\"reply\":\"...\"}}`.",
+                serde_json::to_string(&recent_history).unwrap_or_else(|_| "[]".to_string()),
+                prompt,
+                steering_section,
+                serde_json::to_string(&brief).unwrap_or_default(),
+                step_idx,
+                MAX_AGENT_STEPS,
+                serde_json::to_string(&compact_steps).unwrap_or_else(|_| "[]".to_string()),
+            );
+
+            let vision_fut = self
+                .designer
+                .vision_json(AGENT_SYSTEM_PROMPT, &user_prompt, &current_images);
+            let decision_opt = tokio::select! {
+                _ = cancel_notify.notified() => None,
+                res = vision_fut => Some(res),
+            };
+            if turn_cancelled.load(Ordering::SeqCst) || decision_opt.is_none() {
+                final_reply = Some("Stopped — ready for your next direction.".to_string());
+                break;
+            }
+            let decision = match decision_opt.unwrap() {
+                Ok(v) => v,
+                Err(e) => {
+                    self.remove_presence_connection(
+                        session_id,
+                        &chat_ctx.actor.id,
+                        Some(&chat_ctx.connection_id),
+                    );
+                    if agent_steps.is_empty() {
+                        return Err(e);
+                    }
+                    final_reply = Some(format!(
+                        "Completed {} step(s), then paused because the model returned an error: {e}",
+                        agent_steps.len()
+                    ));
+                    break;
+                }
+            };
+
+            let is_done = decision
+                .get("done")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || decision
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| a.eq_ignore_ascii_case("done"));
+
+            if is_done {
+                // If a mid-turn steering update arrived while the model was finalizing,
+                // absorb it and take one more step instead of silently dropping it!
+                let mut late_steered = false;
+                while let Ok(note) = steer_rx.try_recv() {
+                    steering_notes.push(note);
+                    late_steered = true;
+                }
+                if late_steered && step_idx + 1 < MAX_AGENT_STEPS {
+                    continue;
+                }
+                final_reply = decision
+                    .get("reply")
+                    .or_else(|| decision.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Done.".to_string()));
+                if let Some(qrs) = decision.get("quickReplies") {
+                    if let Ok(parsed) =
+                        serde_json::from_value::<Vec<crate::dotproj::QuickReplyOption>>(qrs.clone())
+                    {
+                        quick_replies = parsed;
+                    }
+                }
+                break;
+            }
+
+            let action = decision
+                .get("action")
+                .or_else(|| decision.get("tool"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mut args = decision
+                .get("args")
+                .or_else(|| decision.get("arguments"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let thought = decision
+                .get("thought")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            if action.is_empty() {
+                final_reply = decision
+                    .get("reply")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Finished reviewing the project.".to_string()));
+                break;
+            }
+
+            // Map short legacy aliases onto canonical MCP tool names (ONE execution seam!).
+            let canonical_tool = match action.as_str() {
+                "pc_outline" | "dotwork_pc_outline" => "session_pc_outline",
+                "pc_mutate" => "dotwork_pc_mutate",
+                "pc_stream" => "dotwork_pc_stream",
+                "select" => "session_select",
+                "read_code" => "dotwork_read_code",
+                "write_code" => "dotwork_write_code",
+                "paint_asset" | "dotwork_paint_asset" => "session_paint_asset",
+                "simulate_input" => "session_simulate_input",
+                "watch_motion" => "session_watch_motion",
+                "propose_variations" => "session_propose_variations",
+                other => other,
+            };
+
+            let activity_status = match canonical_tool {
+                "session_pc_outline"
+                | "dotwork_read_code"
+                | "session_observe"
+                | "session_simulate_input"
+                | "session_watch_motion"
+                | "room_thread_list" => ActivityStatus::Observing,
+                "session_propose_variations" | "dotwork_pc_stream" | "dotwork_pc_mutate" => {
+                    ActivityStatus::Proposing
+                }
+                _ => ActivityStatus::Thinking,
+            };
+            self.set_agent_activity_connection(
+                session_id,
+                &chat_ctx.actor.id,
+                Some(&chat_ctx.connection_id),
+                &chat_ctx.actor.name,
+                ParticipantActivity {
+                    status: activity_status,
+                    label: Some(if thought.is_empty() {
+                        format!("Running {canonical_tool}")
+                    } else {
+                        truncate_label(&thought, 42)
+                    }),
+                    target_scope: target_scope.clone(),
+                },
+                Some(90_000),
+            );
+
+            let mut mutated_doc = false;
+            let step_result: Result<(Value, Option<Vec<u8>>), String> = if canonical_tool == "set_patch" {
+                match serde_json::from_value::<DesignerPatch>(args.clone()) {
+                    Ok(patch) => {
+                        let lbl = format!("Chat: {}", truncate_label(prompt, 36));
+                        self.apply_designer_patch_with_label(
+                            session_id,
+                            &patch,
+                            &lbl,
+                            &chat_ctx.actor.id,
+                        )
+                        .map(|(rev, _, cp)| {
+                            applied_patch = patch;
+                            mutated_doc = true;
+                            if cp.is_some() {
+                                last_checkpoint_id = cp;
+                            }
+                            (json!({ "ok": true, "rev": rev }), None)
+                        })
+                    }
+                    Err(e) => Err(format!("Invalid set_patch args: {e}")),
+                }
+            } else {
+                if let Some(obj) = args.as_object_mut() {
+                    obj.entry("sessionId".to_string())
+                        .or_insert_with(|| json!(session_id));
+                    if (canonical_tool == "dotwork_pc_mutate" || canonical_tool == "dotwork_pc_stream")
+                        && !obj.contains_key("path")
+                    {
+                        let fallback_path = brief
+                            .get("pcEntry")
+                            .and_then(Value::as_str)
+                            .unwrap_or("brushwork.pc");
+                        obj.insert("path".to_string(), json!(fallback_path));
+                    }
+                }
+                match Box::pin(crate::mcp::dispatch_session_tool(
+                    self,
+                    &chat_ctx,
+                    canonical_tool,
+                    args.clone(),
+                ))
+                .await
+                {
+                    Ok(reply) => {
+                        let val = reply.first_json();
+                        let png = reply.first_png_bytes();
+                        if matches!(
+                            canonical_tool,
+                            "dotwork_pc_mutate" | "dotwork_pc_stream" | "project_write_pc" | "dotwork_paint_asset"
+                        ) {
+                            mutated_doc = true;
+                            if let Some(p) = args.get("path").and_then(Value::as_str) {
+                                if !touched_pc.iter().any(|x| x == p) {
+                                    touched_pc.push(p.to_string());
+                                }
+                            }
+                        }
+                        // Compact large snapshot payloads before feeding back to LLM history.
+                        let compact_val = if let Some(obj) = val.as_object() {
+                            let mut trimmed = obj.clone();
+                            trimmed.remove("snapshot");
+                            Value::Object(trimmed)
+                        } else {
+                            val
+                        };
+                        Ok((compact_val, png))
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+
+            let (ok, result_val) = match step_result {
+                Ok((val, maybe_png)) => {
+                    if let Some(png) = maybe_png {
+                        current_images.truncate(1);
+                        current_images.push(crate::designer::VisionImageInput {
+                            mime_type: "image/png".to_string(),
+                            data_base64: B64.encode(png),
+                        });
+                    }
+                    if mutated_doc {
+                        if let Ok((fresh_brief, _)) = self.brief_session(session_id, None, Some(5_000)) {
+                            brief = fresh_brief;
+                        }
+                    }
+                    (true, val)
+                }
+                Err(e) => (false, json!({ "error": e })),
+            };
+
+            let step_record = json!({
+                "step": step_idx + 1,
+                "action": action,
+                "tool": canonical_tool,
+                "thought": thought,
+                "ok": ok,
+                "result": result_val,
+            });
+            agent_steps.push(step_record.clone());
+
+            let cur_rev = self
+                .sessions
+                .read()
+                .ok()
+                .and_then(|g| g.get(session_id).map(|s| s.rev))
+                .unwrap_or(0);
+            self.emit(session_id, "agent_step", cur_rev, step_record);
+        }
+
+        self.remove_presence_connection(
+            session_id,
+            &chat_ctx.actor.id,
+            Some(&chat_ctx.connection_id),
+        );
+
+        let reply = final_reply.unwrap_or_else(|| {
+            if agent_steps.is_empty() {
+                "Reviewed the project.".to_string()
+            } else {
+                format!("Completed {} step(s) on the project.", agent_steps.len())
+            }
+        });
+        let (rev, snap) = self.snapshot(session_id)?;
+
+        // Persist assistant reply into the unified Room (user prompt was persisted before the loop).
+        let _ = self.post_room_message(
+            session_id,
+            MAIN_THREAD_ID,
+            chat_ctx.actor.clone(),
+            reply.clone(),
+            None,
+            last_checkpoint_id.clone(),
+            touched_pc,
+            quick_replies.clone(),
+        );
+
+        self.emit(
+            session_id,
+            "designer_turn",
+            rev,
+            json!({
+                "provider": caps.provider,
+                "model": caps.model,
+                "reply": reply,
+                "patch": applied_patch,
+                "resynthesized": false,
+                "checkpointId": last_checkpoint_id,
+                "quickReplies": quick_replies,
+                "agentSteps": agent_steps,
+            }),
+        );
+
+        Ok((
+            ChatTurnOutcome {
+                provider: caps.provider,
+                model: caps.model,
+                reply,
+                patch: applied_patch,
+                resynthesized: false,
+                style_id: None,
+                engine: current_engine,
+                render_module_id: snap
+                    .get("renderModuleId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                checkpoint_id: last_checkpoint_id,
+                quick_replies,
+                agent_steps,
+            },
+            snap,
+        ))
+    }
+
+    fn apply_designer_patch_with_label(
+        &self,
+        session_id: &str,
+        patch: &DesignerPatch,
+        label: &str,
+        author: &str,
+    ) -> Result<(u64, Value, Option<String>), String> {
+        let mut guard = self.sessions.write().expect("session lock");
+        let s = guard
+            .get_mut(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let locked_params = s.focus.locked_params.clone();
+        let filtered_params: Map<String, Value> = patch
+            .set_params
+            .iter()
+            .filter(|(k, _)| !is_param_locked(k, &locked_params))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mutated = !filtered_params.is_empty()
+            || !patch.set_roles.is_empty()
+            || patch.set_scene.is_some()
+            || patch.fire_cue.is_some();
+        let mut cp_id = None;
+        if mutated {
+            if let Ok(d) = s.active_design_mut() {
+                for (k, v) in &filtered_params {
+                    d.params.insert(k.clone(), v.clone());
+                }
+                for (k, hex) in &patch.set_roles {
+                    d.roles.insert(k.clone(), hex.clone());
+                }
+                if let Some(ref sc) = patch.set_scene {
+                    d.scene = Some(sc.clone());
+                    d.active_trigger = Some(sc.clone());
+                }
+                if let Some(ref cue) = patch.fire_cue {
+                    d.active_trigger = Some(cue.clone());
+                }
+            }
+            let mut tx = WorkspaceTransaction::new(author, "ai", label);
+            tx.style_id = s.last_style_id.clone();
+            tx.next_meta = Some(s.capture_meta());
+            let commit = s.workspace.commit(tx)?;
+            s.rev = commit.rev;
+            cp_id = commit.checkpoint_id;
+        }
+        Ok((s.rev, s.snapshot_json(), cp_id))
+    }
+
+    pub async fn run_vision(
+        &self,
+        session_id: &str,
+        op: VisionOp,
+        image_bytes: &[u8],
+        slot_id: Option<&str>,
+    ) -> Result<VisionResult, String> {
+        let result = self.vision.run(op, image_bytes).await?;
+
+        let rev = {
+            let mut guard = self.sessions.write().expect("session lock");
+            if let Some(s) = guard.get_mut(session_id) {
+                let mut tx = WorkspaceTransaction::new("vision", "ai", "Vision lift");
+                tx.record_history = false;
+                if let Some(ref cutout) = result.cutout_png {
+                    let hash = sha256_hex(cutout);
+                    tx.ops.push(DocOp::PutBlob {
+                        path: format!("assets/cutout-{}.png", &hash[..12]),
+                        bytes: cutout.clone(),
+                        media_type: Some("image/png".to_string()),
+                        retention: Some(RetentionPolicy::Derived),
+                    });
+                    if let Ok(d) = s.active_design_mut() {
+                        let target_slot = slot_id.filter(|id| !id.is_empty()).unwrap_or("source");
+                        d.slot_assets
+                            .insert(target_slot.to_string(), ("image/png".to_string(), cutout.clone()));
+                    }
+                }
+                if let Some(ref mask) = result.mask_png {
+                    let hash = sha256_hex(mask);
+                    tx.ops.push(DocOp::PutBlob {
+                        path: format!("assets/mask-{}.png", &hash[..12]),
+                        bytes: mask.clone(),
+                        media_type: Some("image/png".to_string()),
+                        retention: Some(RetentionPolicy::Derived),
+                    });
+                    if let Ok(d) = s.active_design_mut() {
+                        d.slot_assets
+                            .insert("mask".to_string(), ("image/png".to_string(), mask.clone()));
+                    }
+                }
+                if let Ok(c) = s.workspace.commit(tx) {
+                    s.rev = c.rev;
+                }
+                Some(s.rev)
+            } else {
+                None
+            }
+        };
+
+        if let Some(rev) = rev {
+            self.emit(
+                session_id,
+                "vision_completed",
+                rev,
+                json!({ "provider": result.provider, "slotId": slot_id, "layers": result.layers.len() }),
+            );
+        }
+        Ok(result)
+    }
+}
+

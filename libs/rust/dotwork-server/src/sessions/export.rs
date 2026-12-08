@@ -1,0 +1,896 @@
+use super::*;
+
+impl SessionStore {
+    pub fn import_dotwork(
+        &self,
+        session_id: &str,
+        bytes: &[u8],
+        filename: Option<&str>,
+        activate: bool,
+    ) -> Result<(u64, Value), String> {
+        let stem = filename
+            .and_then(|f| Path::new(f).file_stem().and_then(OsStr::to_str))
+            .unwrap_or("imported");
+        let mut design = design_from_dotwork_bytes(bytes, Some(stem), None)?;
+
+        let (rev, snap, design_id) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            // Ensure unique id inside this session if importing another copy.
+            if s.designs.iter().any(|d| d.id == design.id) {
+                let mut idx = 2usize;
+                let base = design.id.clone();
+                while s.designs.iter().any(|d| d.id == format!("{base}-{idx}")) {
+                    idx += 1;
+                }
+                design.id = format!("{base}-{idx}");
+            }
+            let design_id = design.id.clone();
+            s.designs.push(design);
+            if activate || s.active_design_id.is_empty() {
+                s.active_design_id = design_id.clone();
+            }
+            s.rev += 1;
+            (s.rev, s.snapshot_json(), design_id)
+        };
+
+        self.emit(
+            session_id,
+            "dotwork_imported",
+            rev,
+            json!({ "designId": design_id, "rev": rev }),
+        );
+        Ok((rev, snap))
+    }
+
+    pub fn export_dotwork(
+        &self,
+        session_id: &str,
+        design_id: Option<&str>,
+        targets: Option<Vec<String>>,
+    ) -> Result<ExportedDotwork, String> {
+        let brushwork_export = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let is_brushwork = s.engine.as_deref() == Some("particle")
+                || (s.render_module_id.is_none()
+                    && s.designs.is_empty()
+                    && s.workspace.exists("assets/book.json"));
+            if is_brushwork {
+                let book_bytes = s
+                    .workspace
+                    .read_bytes("assets/book.json")
+                    .map(|b| b.to_vec());
+                let poster_bytes = s
+                    .workspace
+                    .read_bytes("preview.png")
+                    .map(|b| b.to_vec());
+                let title = s.title.clone();
+                book_bytes.map(|bytes| (title, bytes, poster_bytes))
+            } else {
+                None
+            }
+        };
+
+        if let Some((title, book_bytes, poster_bytes)) = brushwork_export {
+            let behavior_js = self.bundle_session_behavior_js(session_id)?;
+            return pack_brushwork_dotwork(&title, &book_bytes, poster_bytes.as_deref(), behavior_js.as_deref());
+        }
+
+        let design = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let target_id = design_id
+                .filter(|id| !id.is_empty())
+                .unwrap_or(s.active_design_id.as_str());
+            s.designs
+                .iter()
+                .find(|d| d.id == target_id)
+                .cloned()
+                .ok_or_else(|| format!("Design \"{target_id}\" not found in session \"{session_id}\"."))?
+        };
+
+        let platforms = match targets {
+            Some(list) if !list.is_empty() => Some(parse_platforms(&list.join(",")).map_err(|e| e.to_string())?),
+            _ => None,
+        };
+        let mut remix = Remix {
+            platforms,
+            scene: design.scene.clone(),
+            ..Remix::default()
+        };
+        for (k, v) in &design.params {
+            remix.params.insert(k.clone(), v.clone());
+        }
+        for (k, hex) in &design.roles {
+            remix.roles.insert(k.clone(), hex.clone());
+        }
+        for (slot_id, (mime, bytes)) in &design.slot_assets {
+            remix.slots.insert(
+                slot_id.clone(),
+                SlotFill::Asset { mime_type: mime.clone(), bytes: bytes.clone() },
+            );
+        }
+
+        let needs_remix = !remix.params.is_empty()
+            || !remix.roles.is_empty()
+            || !remix.slots.is_empty()
+            || remix.scene.is_some()
+            || remix.platforms.is_some();
+
+        let mut final_packed = if needs_remix {
+            match compile(&design.packed, &remix, &Runners::new()) {
+                Ok((remixed, _)) => remixed,
+                // If shader stage requires an external runner not attached, fall back to updating config directly.
+                Err(_) => {
+                    let mut fallback = design.packed.clone();
+                    let targets: HashMap<String, (String, String)> = fallback
+                        .bundle
+                        .skin
+                        .document
+                        .interface
+                        .params
+                        .iter()
+                        .map(|p| (p.id.clone(), (p.target.node.clone(), p.target.param.clone())))
+                        .collect();
+                    for (k, v) in &design.params {
+                        if let Some((node_id, param_id)) = targets.get(k) {
+                            fallback
+                                .bundle
+                                .config
+                                .params
+                                .entry(node_id.clone())
+                                .or_default()
+                                .insert(param_id.clone(), v.clone());
+                        }
+                    }
+                    for (k, hex) in &design.roles {
+                        fallback.bundle.config.roles.insert(k.clone(), hex.clone());
+                    }
+                    if let Some(ref sc) = design.scene {
+                        fallback.bundle.config.scene = Some(sc.clone());
+                    }
+                    fallback
+                }
+            }
+        } else {
+            design.packed.clone()
+        };
+
+        if let Some(behavior_js) = self.bundle_session_behavior_js(session_id)? {
+            final_packed.behavior_js = Some(behavior_js);
+        }
+
+        let bytes = final_packed
+            .to_bytes(Container::Auto)
+            .map_err(|e| format!("pack .dotwork: {e}"))?;
+        let filename = format!("{}.dotwork", design.id);
+        let skin_hash = final_packed.bundle.skin_hash.clone();
+        Ok(ExportedDotwork { filename, skin_hash, bytes })
+    }
+
+    /// Export the active design's canonical `dotwork.skin/v1` recipe (with live session param
+    /// overrides baked in as defaults) into clean formatted Paperclip `.pc` source.
+    pub fn export_paperclip_source(
+        &self,
+        session_id: &str,
+        design_id: Option<&str>,
+    ) -> Result<String, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let d = match design_id.filter(|id| !id.is_empty()) {
+            Some(id) => s
+                .designs
+                .iter()
+                .find(|d| d.id == id)
+                .ok_or_else(|| format!("Design \"{id}\" not found."))?,
+            None => s
+                .active_design()
+                .ok_or_else(|| "No design loaded in this session.".to_string())?,
+        };
+        let schema_skin = d
+            .packed
+            .bundle
+            .skin
+            .recipe
+            .as_ref()
+            .or_else(|| d.packed.bundle.skin.unknown.get(RECIPE_KEY))
+            .and_then(|v| Skin::from_value(v.clone()).ok())
+            .ok_or_else(|| "Active design does not contain a canonical dotwork.skin/v1 recipe.".to_string())?;
+        let mut skin = schema_skin
+            .to_core()
+            .map_err(|e| format!("convert skin to core IR: {e}"))?;
+        // Apply live session param overrides onto param defaults so exported `.pc` matches current Studio state
+        for param in &mut skin.params {
+            if let Some(val) = d.params.get(&param.id) {
+                param.default = val.clone();
+            } else if let Some(ref role) = param.role {
+                if let Some(hex) = d.roles.get(role) {
+                    param.default = Value::String(hex.clone());
+                }
+            }
+        }
+        let pc_doc = dotwork_paperclip::skin_to_pc(&skin);
+        Ok(paperclip::serialize_document(&pc_doc))
+    }
+
+    /// Compute the default export filename for a session + format without rendering anything yet.
+    pub fn suggested_export_filename(
+        &self,
+        session_id: &str,
+        format: ExportFormat,
+    ) -> Result<String, String> {
+        let guard = self.sessions.read().expect("session lock");
+        let s = guard
+            .get(session_id)
+            .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let stem = s
+            .active_design()
+            .map(|d| d.id.clone())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| slug_stem(&s.title));
+        let ext = format.extension();
+        Ok(match format {
+            ExportFormat::SpriteSheet => format!("{stem}-sprite.png"),
+            ExportFormat::SvgGlyph => format!("{stem}-glyph.svg"),
+            _ => format!("{stem}.{ext}"),
+        })
+    }
+
+    /// Emit live frame-capture progress from an attached Studio WebSocket into `export_progress`.
+    pub fn emit_capture_progress(&self, session_id: &str, completed: usize, total: usize) {
+        let active = {
+            self.active_exports
+                .lock()
+                .expect("active_exports lock")
+                .get(session_id)
+                .cloned()
+        };
+        if let Some((export_id, format)) = active {
+            let frac = if total > 0 {
+                (completed as f32 / total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let progress = 0.08 + frac * 0.60;
+            self.emit_export_progress(ExportProgress {
+                export_id,
+                session_id: session_id.to_string(),
+                format,
+                phase: "capturing".to_string(),
+                progress,
+                completed_frames: Some(completed),
+                total_frames: Some(total),
+                filename: None,
+                path: None,
+                bytes: None,
+                message: format!("Capturing frame {completed} / {total}…"),
+            });
+        }
+    }
+
+    /// Broadcast an [`ExportProgress`] update over the session event stream (WS + SSE).
+    pub fn emit_export_progress(&self, prog: ExportProgress) {
+        let rev = self
+            .sessions
+            .read()
+            .ok()
+            .and_then(|g| g.get(&prog.session_id).map(|s| s.rev))
+            .unwrap_or(0);
+        let payload = serde_json::to_value(&prog).unwrap_or_else(|_| json!({}));
+        self.emit(&prog.session_id, "export_progress", rev, payload);
+    }
+
+    /// Unified multi-format export pipeline (`.dotwork`, Portable `.html`, `.png`, `.svg` Glyph,
+    /// looping `.gif`, `.mov`, `.mp4`, and Sprite Sheet) built over `dotwork-export` + `FrameRenderer`.
+    pub async fn export_media(
+        &self,
+        session_id: &str,
+        req: ExportRequest,
+    ) -> Result<ExportArtifact, String> {
+        self.export_media_with_id(session_id, req, None).await
+    }
+
+    /// Unified export pipeline with an explicit `export_id` so UI hosts receive live non-blocking
+    /// `export_progress` events through `<DotworkStudio onExportProgress={...} />`.
+    pub async fn export_media_with_id(
+        &self,
+        session_id: &str,
+        req: ExportRequest,
+        export_id: Option<&str>,
+    ) -> Result<ExportArtifact, String> {
+        let (title, stem, bundle_json, cached_preview) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let design = req
+                .design_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .and_then(|id| s.designs.iter().find(|d| d.id == id))
+                .or_else(|| s.active_design());
+            let stem = design
+                .map(|d| d.id.clone())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| slug_stem(&s.title));
+            let bundle_json = design.map(|d| d.bundle_json.clone()).unwrap_or_default();
+            (s.title.clone(), stem, bundle_json, s.preview_png())
+        };
+
+        let ext = req.format.extension();
+        let filename = match req.format {
+            ExportFormat::SpriteSheet => format!("{stem}-sprite.png"),
+            ExportFormat::SvgGlyph => format!("{stem}-glyph.svg"),
+            _ => format!("{stem}.{ext}"),
+        };
+
+        let eid = export_id
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("exp-{}", self.next_seq.fetch_add(1, Ordering::Relaxed)));
+        {
+            self.active_exports
+                .lock()
+                .expect("active_exports lock")
+                .insert(session_id.to_string(), (eid.clone(), req.format));
+        }
+        self.emit_export_progress(ExportProgress {
+            export_id: eid.clone(),
+            session_id: session_id.to_string(),
+            format: req.format,
+            phase: "preparing".to_string(),
+            progress: 0.04,
+            completed_frames: None,
+            total_frames: None,
+            filename: Some(filename.clone()),
+            path: None,
+            bytes: None,
+            message: format!("Preparing {} export…", ext.to_uppercase()),
+        });
+
+        let result: Result<ExportArtifact, String> = async {
+            match req.format {
+                ExportFormat::Dotwork => {
+                let exp = self.export_dotwork(session_id, req.design_id.as_deref(), None)?;
+                Ok(ExportArtifact {
+                    filename: exp.filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes: exp.bytes,
+                    frame_count: 1,
+                    width: None,
+                    height: None,
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::Paperclip => {
+                let pc_source = self.export_paperclip_source(session_id, req.design_id.as_deref())?;
+                Ok(ExportArtifact {
+                    filename: filename.clone(),
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes: pc_source.into_bytes(),
+                    frame_count: 1,
+                    width: None,
+                    height: None,
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::PortableHtml => {
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "capturing".to_string(),
+                    progress: 0.35,
+                    completed_frames: None,
+                    total_frames: None,
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Capturing preview frame…".to_string(),
+                });
+                let latest_png = match self
+                    .capture_visual(
+                        session_id,
+                        &CapturePlan::Single {
+                            at_secs: None,
+                            preview_patch: None,
+                        },
+                    )
+                    .await
+                {
+                    Ok(cap) => cap.contact_sheet_png.or(cached_preview),
+                    Err(_) => cached_preview,
+                };
+                let effective_bundle = if !bundle_json.is_empty() {
+                    bundle_json
+                } else {
+                    self.export_dotwork(session_id, req.design_id.as_deref(), None)
+                        .ok()
+                        .and_then(|e| String::from_utf8(e.bytes).ok())
+                        .unwrap_or_else(|| "{}".to_string())
+                };
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "encoding".to_string(),
+                    progress: 0.78,
+                    completed_frames: None,
+                    total_frames: None,
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Packing offline Portable HTML…".to_string(),
+                });
+                let include_controls = req.include_controls;
+                let title_owned = title.clone();
+                let bytes = tokio::task::spawn_blocking(move || {
+                    encode_portable_html(
+                        &title_owned,
+                        &effective_bundle,
+                        latest_png.as_deref(),
+                        include_controls,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                Ok(ExportArtifact {
+                    filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes,
+                    frame_count: 1,
+                    width: None,
+                    height: None,
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::Png => {
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "capturing".to_string(),
+                    progress: 0.45,
+                    completed_frames: Some(0),
+                    total_frames: Some(1),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Capturing canvas PNG…".to_string(),
+                });
+                let cap = self
+                    .capture_visual(
+                        session_id,
+                        &CapturePlan::Single {
+                            at_secs: None,
+                            preview_patch: None,
+                        },
+                    )
+                    .await?;
+                let bytes = cap
+                    .contact_sheet_png
+                    .ok_or_else(|| "No PNG frame captured.".to_string())?;
+                let (w, h) = image::load_from_memory(&bytes)
+                    .map(|img| (Some(img.width()), Some(img.height())))
+                    .unwrap_or((None, None));
+                Ok(ExportArtifact {
+                    filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes,
+                    frame_count: 1,
+                    width: w,
+                    height: h,
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::SvgGlyph => {
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "capturing".to_string(),
+                    progress: 0.35,
+                    completed_frames: Some(0),
+                    total_frames: Some(1),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Capturing silhouette…".to_string(),
+                });
+                let cap = self
+                    .capture_visual(
+                        session_id,
+                        &CapturePlan::Single {
+                            at_secs: None,
+                            preview_patch: None,
+                        },
+                    )
+                    .await?;
+                let png = cap
+                    .contact_sheet_png
+                    .ok_or_else(|| "No frame captured for SVG glyph.".to_string())?;
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "encoding".to_string(),
+                    progress: 0.72,
+                    completed_frames: Some(1),
+                    total_frames: Some(1),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: "Tracing SVG glyph…".to_string(),
+                });
+                let threshold = req.glyph_threshold.unwrap_or(0.45);
+                let (bytes, w, h) =
+                    tokio::task::spawn_blocking(move || encode_svg_glyph(&png, threshold))
+                        .await
+                        .map_err(|e| e.to_string())??;
+                Ok(ExportArtifact {
+                    filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes,
+                    frame_count: 1,
+                    width: Some(w),
+                    height: Some(h),
+                    loop_mode: LoopMode::None,
+                })
+            }
+            ExportFormat::Gif | ExportFormat::Mov | ExportFormat::Mp4 | ExportFormat::SpriteSheet => {
+                let sampled = build_timeline_plan(&req.timeline);
+                let total_samples = match &sampled.plan {
+                    CapturePlan::Filmstrip { times, .. } => times.len(),
+                    _ => 1,
+                };
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "capturing".to_string(),
+                    progress: 0.08,
+                    completed_frames: Some(0),
+                    total_frames: Some(total_samples),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: format!("Capturing 0 / {total_samples} frames…"),
+                });
+                let cap = self.capture_visual(session_id, &sampled.plan).await?;
+                let default_cap_w = match req.format {
+                    ExportFormat::Gif => Some(640),
+                    ExportFormat::SpriteSheet => Some(280),
+                    _ => None,
+                };
+                let max_w = req.max_width.or(default_cap_w);
+                self.emit_export_progress(ExportProgress {
+                    export_id: eid.clone(),
+                    session_id: session_id.to_string(),
+                    format: req.format,
+                    phase: "encoding".to_string(),
+                    progress: 0.74,
+                    completed_frames: Some(total_samples),
+                    total_frames: Some(total_samples),
+                    filename: Some(filename.clone()),
+                    path: None,
+                    bytes: None,
+                    message: format!("Encoding {}…", ext.to_uppercase()),
+                });
+                let format = req.format;
+                let fps = sampled.fps;
+                let loop_mode = sampled.loop_mode;
+                let (bytes, out_w, out_h, frame_count) = tokio::task::spawn_blocking(move || {
+                    let frames = finalize_loop_frames(&cap.frames, &sampled, max_w)?;
+                    let count = frames.len();
+                    let w = frames.first().map(|f| f.width());
+                    let h = frames.first().map(|f| f.height());
+                    let (b, ow, oh) = match format {
+                        ExportFormat::Gif => encode_gif(&frames, fps).map(|b| (b, w, h))?,
+                        ExportFormat::Mov | ExportFormat::Mp4 => {
+                            encode_video(&frames, fps, format).map(|b| (b, w, h))?
+                        }
+                        ExportFormat::SpriteSheet => {
+                            encode_sprite_sheet(&frames, max_w.unwrap_or(280))
+                                .map(|(b, sw, sh)| (b, Some(sw), Some(sh)))?
+                        }
+                        _ => unreachable!(),
+                    };
+                    Ok::<_, String>((b, ow, oh, count))
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+
+                Ok(ExportArtifact {
+                    filename,
+                    mime_type: req.format.mime_type().to_string(),
+                    format: req.format,
+                    bytes,
+                    frame_count,
+                    width: out_w,
+                    height: out_h,
+                    loop_mode,
+                })
+            }
+            }
+        }
+        .await;
+
+        {
+            self.active_exports
+                .lock()
+                .expect("active_exports lock")
+                .remove(session_id);
+        }
+
+        if let Err(ref err) = result {
+            self.emit_export_progress(ExportProgress {
+                export_id: eid,
+                session_id: session_id.to_string(),
+                format: req.format,
+                phase: "error".to_string(),
+                progress: 1.0,
+                completed_frames: None,
+                total_frames: None,
+                filename: None,
+                path: None,
+                bytes: None,
+                message: err.clone(),
+            });
+        }
+        result
+    }
+
+    /// Pack the entire session into a `.dotproj` ZIP archive (ready to write to disk by Desktop host).
+    pub fn export_dotproj(&self, session_id: &str, preview_png: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+        let session = {
+            let guard = self.sessions.read().expect("session lock");
+            guard
+                .get(session_id)
+                .cloned()
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?
+        };
+        let mut archive = DotprojArchive::new(&session.id, &session.title);
+        archive.manifest.engine = session.engine.clone();
+        archive.manifest.render_module_id = session.render_module_id.clone();
+        archive.preview_png = preview_png.or_else(|| session.preview_png());
+        archive.assets = session.workspace.bytes_map_under("assets/");
+        archive.manifest.sources = session.sources.clone();
+        archive.sources_files = session.workspace.bytes_map_under("sources/");
+        archive.manifest.pc_entries = session.pc_entries.clone();
+        archive.pc_files = session.workspace.text_map_under("pc/");
+        archive.code_files = session.workspace.text_map_under("code/");
+        archive.engine_files = session.workspace.text_map_under("engines/");
+        archive.manifest.conversations = session.conversations.keys().cloned().collect();
+        archive.manifest.fonts = session.project_fonts.clone();
+        archive.manifest.global_styles = session.project_global_styles.clone();
+        archive.manifest.assets = session.project_assets_policy.clone();
+        archive.manifest.targets = session.project_targets.clone();
+        archive.conversation_logs = session.conversations.clone();
+        archive.room_threads_json = session
+            .room
+            .encode_threads_json()
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok());
+        archive.room_messages_jsonl = session
+            .room
+            .encode_messages_jsonl()
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok());
+        archive.manifest.active_design_id = if session.active_design_id.is_empty() {
+            None
+        } else {
+            Some(session.active_design_id.clone())
+        };
+        for design in &session.designs {
+            let exported = self.export_dotwork(session_id, Some(&design.id), None)?;
+            archive.add_design(
+                &design.id,
+                &design.name,
+                exported.bytes,
+                Some(exported.skin_hash),
+            );
+        }
+        archive.to_bytes()
+    }
+
+}
+
+/// Pack a `target dotwork/brushwork` project into a canonical deterministic ZIP `.dotwork` bundle
+/// carrying `bundle.json` (with `kind: "brushwork"`, `requiredCapabilities: ["brushwork-js"]`, and
+/// public `interface`), `book.json`, optional `poster.png`, and optional `behavior.js`.
+pub fn pack_brushwork_dotwork(
+    title: &str,
+    book_bytes: &[u8],
+    poster_png: Option<&[u8]>,
+    behavior_js: Option<&str>,
+) -> Result<ExportedDotwork, String> {
+    use std::io::Write as _;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, DateTime, ZipWriter};
+
+    let book_val: Value = serde_json::from_slice(book_bytes)
+        .map_err(|e| format!("Invalid Brushwork book.json: {e}"))?;
+
+    let resolved_title = book_val
+        .get("title")
+        .or_else(|| book_val.get("name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(title)
+        .to_string();
+
+    let scenes: Vec<Value> = book_val
+        .get("scenes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .map(|(index, sc)| {
+                    let label = sc
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("Scene {}", index + 1));
+                    let id = sc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            label
+                                .to_lowercase()
+                                .chars()
+                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                                .collect::<String>()
+                                .trim_matches('-')
+                                .to_string()
+                        });
+                    json!({ "id": id, "label": label, "index": index })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let cues: Vec<Value> = book_val
+        .get("cues")
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .map(|(id, spec)| {
+                    let label = spec
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id.as_str());
+                    let scene = spec.get("scene").and_then(Value::as_str);
+                    let manner = spec.get("manner").and_then(Value::as_str);
+                    json!({ "id": id, "label": label, "scene": scene, "manner": manner })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let drivers: Vec<Value> = book_val
+        .get("drivers")
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .map(|(id, spec)| {
+                    let label = spec
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id.as_str());
+                    json!({
+                        "id": id,
+                        "label": label,
+                        "min": spec.get("min").and_then(Value::as_f64).unwrap_or(0.0),
+                        "max": spec.get("max").and_then(Value::as_f64).unwrap_or(1.0),
+                        "default": spec.get("default").and_then(Value::as_f64).unwrap_or(0.0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let entities: Vec<Value> = book_val
+        .get("entities")
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .map(|(id, spec)| {
+                    let label = spec
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id.as_str());
+                    let forms: Vec<String> = spec
+                        .get("forms")
+                        .and_then(Value::as_object)
+                        .map(|fm| fm.keys().cloned().collect())
+                        .unwrap_or_default();
+                    json!({ "id": id, "label": label, "forms": forms })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let manifest = json!({
+        "format": "dotwork",
+        "version": 1,
+        "kind": "brushwork",
+        "requiredCapabilities": ["brushwork-js"],
+        "title": resolved_title,
+        "interface": {
+            "title": resolved_title,
+            "scenes": scenes,
+            "cues": cues,
+            "drivers": drivers,
+            "entities": entities,
+        },
+        "brushwork": {
+            "bookPath": "book.json",
+            "hasBehaviorScript": behavior_js.is_some(),
+        }
+    });
+    let manifest_bytes =
+        serde_json::to_vec_pretty(&manifest).map_err(|e| format!("serialize bundle.json: {e}"))?;
+
+    let mut buf = Vec::new();
+    {
+        let mut cursor = std::io::Cursor::new(&mut buf);
+        let mut zip = ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .last_modified_time(DateTime::default());
+
+        zip.start_file("bundle.json", opts)
+            .map_err(|e| format!("zip bundle.json: {e}"))?;
+        zip.write_all(&manifest_bytes)
+            .map_err(|e| format!("write bundle.json: {e}"))?;
+
+        zip.start_file("book.json", opts)
+            .map_err(|e| format!("zip book.json: {e}"))?;
+        zip.write_all(book_bytes)
+            .map_err(|e| format!("write book.json: {e}"))?;
+
+        if let Some(poster) = poster_png {
+            zip.start_file("poster.png", opts)
+                .map_err(|e| format!("zip poster.png: {e}"))?;
+            zip.write_all(poster)
+                .map_err(|e| format!("write poster.png: {e}"))?;
+        }
+        if let Some(js) = behavior_js {
+            zip.start_file("behavior.js", opts)
+                .map_err(|e| format!("zip behavior.js: {e}"))?;
+            zip.write_all(js.as_bytes())
+                .map_err(|e| format!("write behavior.js: {e}"))?;
+        }
+        zip.finish().map_err(|e| format!("finish brushwork .dotwork zip: {e}"))?;
+    }
+
+    let slug: String = resolved_title
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let filename = format!("{}.dotwork", if slug.is_empty() { "brushwork" } else { &slug });
+    let skin_hash = sha256_hex(book_bytes);
+    Ok(ExportedDotwork {
+        filename,
+        skin_hash,
+        bytes: buf,
+    })
+}
+
