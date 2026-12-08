@@ -190,6 +190,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.fps = 0;
       st.playtest = null;
       st.renderInspectorSections = [];
+      st.runtimeLayers = [];
       st.lastCueFlash = null;
       st.morphAlpha = 0;
       st.cutoutBusy = false;
@@ -209,6 +210,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.fps = 0;
       st.playtest = null;
       st.renderInspectorSections = [];
+      st.runtimeLayers = [];
       st.lastCueFlash = null;
       st.morphAlpha = 0;
       st.cutoutBusy = false;
@@ -374,6 +376,10 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     }
     case 'stage/inspectorUpdated': {
       st.renderInspectorSections = event.sections;
+      return;
+    }
+    case 'stage/layersSynced': {
+      st.runtimeLayers = event.layers;
       return;
     }
     case 'stage/cueFlashed': {

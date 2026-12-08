@@ -15,13 +15,19 @@ import type {
   DropSourceKind,
   EngineAiManifest,
   EngineCapabilities,
+  EngineExportFormat,
+  EngineExportResult,
   EngineSelectionManipulator,
   GizmoSpec,
   HitCandidate,
   HitTestRequest,
   HitTestResult,
+  InspectorControlValue,
+  InspectorSection,
+  LayerNode,
   PcLayerNode,
   PcMutationOp,
+  PlaytestStateSnapshot,
   RenderEngineHostContext,
   RenderEnginePlugin,
   RendererCommand,
@@ -138,9 +144,21 @@ export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   runtime: TRuntime | null;
   signals?: SignalBus;
   /** Single canonical write-back channel: emit Paperclip AST mutations to the active `.pc` file. */
-  mutate: (ops: PcMutationOp[]) => void;
+  mutate: (ops: PcMutationOp[], label?: string) => void;
   /** Request a coalesced repaint + bounds refresh (useful after async asset/font/image loads in static or Design mode). */
   invalidate: () => void;
+}
+
+export interface WebEngineDropSource {
+  id?: string;
+  kind?: DropSourceKind;
+  filename?: string;
+  url?: string;
+  dataUrl?: string;
+  text?: string;
+  bytes?: Uint8Array;
+  mimeType?: string;
+  palette?: string[];
 }
 
 export interface WebEnginePointerEvent {
@@ -167,6 +185,8 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   tools?: readonly CanvasToolSpec[];
   /** Optional drop actions when media is dropped onto the canvas. */
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
+  /** Optional production export & code preview formats surfaced in Studio's Code/Export drawer. */
+  exportFormats?: readonly EngineExportFormat[];
   /** Optional explicit AI manifest (auto-synthesized from `schema` if omitted). */
   aiManifest?: EngineAiManifest;
   /** Initialize mutable visual state (called once per host instance, or hydrated via `restore`). */
@@ -209,11 +229,72 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
     viewport: WebEngineViewport,
   ) => SelectionTransformPlan | null;
   /** Handle canvas tool pointer interactions (optional). */
-  onPointer?: (ev: WebEnginePointerEvent, scene: WebEngineScene, state: TState, mutate: (ops: PcMutationOp[]) => void) => void;
+  onPointer?: (
+    ev: WebEnginePointerEvent,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => void;
   /** Return canvas gizmos for the selected node (optional). */
   getGizmos?: (nodeId: string, scene: WebEngineScene, state: TState) => GizmoSpec[];
-  /** Handle a dropped media action (optional). */
-  onDropAction?: (actionId: string, source: { palette?: string[]; filename?: string; dataUrl?: string }, scene: WebEngineScene, state: TState) => void;
+  /**
+   * Optional dynamic sub-layers inside an asset-backed node (e.g. imported Lottie, Rive, SVG, or
+   * 3D scene layers). Studio merges these beneath their `parentId` in the Layers panel, makes them
+   * clickable on canvas, and forwards their metadata into AI `focus`.
+   */
+  getLayers?: (
+    scene: WebEngineScene,
+    state: TState,
+    viewport: WebEngineViewport,
+  ) => LayerNode[];
+  /** Handle visibility toggle on a virtual sub-layer (may lazily emit `.pc` mutations). */
+  onToggleLayer?: (
+    layerId: string,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => void;
+  /** Return curated Lego Inspector sections when a virtual sub-layer is selected. */
+  onInspectLayer?: (
+    layerId: string,
+    scene: WebEngineScene,
+    state: TState,
+  ) => InspectorSection[];
+  /** Handle an Inspector control edit on a virtual sub-layer (may lazily emit `.pc` mutations). */
+  onLayerControl?: (
+    layerId: string,
+    controlId: string,
+    value: InspectorControlValue,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => boolean | void;
+  /** Optional playtest snapshot exposing interactive cues, states, or markers as stage pills. */
+  getPlaytestState?: (
+    scene: WebEngineScene,
+    state: TState,
+  ) => PlaytestStateSnapshot | null;
+  /** Handle a stage playtest cue click (e.g. jump to a marker, camera bookmark, or state trigger). */
+  onFireCue?: (
+    cueId: string,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => void;
+  /** Handle a dropped media or asset action (optional; sync or async). */
+  onDropAction?: (
+    actionId: string,
+    source: WebEngineDropSource,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => void | Promise<void>;
+  /** Export a compiled production artifact or code preview for a declared `exportFormat`. */
+  onExportArtifact?: (
+    formatId: string,
+    scene: WebEngineScene,
+    state: TState,
+  ) => EngineExportResult | Promise<EngineExportResult | null> | null;
   /** Serialize live simulation state before hot-reload disposal. */
   snapshot?: (state: TState) => unknown;
   /** Restore live simulation state into the newly reloaded engine instance. */
@@ -512,6 +593,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
     capabilities,
     canvasTools: spec.tools,
     dropActions: spec.dropActions,
+    exportFormats: spec.exportFormats,
     aiManifest,
     pcStyleSchema,
     selectionManipulator,
@@ -694,17 +776,75 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         for (const l of listeners) l(fact);
       };
 
-      const emitRects = () => {
-        if (!spec.getNodeBounds || disposed) return;
-        const rects = spec.getNodeBounds(scene, state, getViewport());
-        emit({ kind: 'rectsUpdated', rects });
+      let selectedLayerId: string | null = null;
+      let lastLayersSig = '';
+      let cachedLayers: LayerNode[] = [];
+      let lastInspectorSig = '';
+      let lastPlaytestSig = '';
+
+      const emitPlaytest = (force = false) => {
+        if (!spec.getPlaytestState || disposed) return;
+        const playtest = spec.getPlaytestState(scene, state);
+        if (!playtest) return;
+        let sig = '';
+        try {
+          sig = JSON.stringify(playtest);
+        } catch {
+          sig = String(playtest.cues?.length ?? 0);
+        }
+        if (!force && sig === lastPlaytestSig) return;
+        lastPlaytestSig = sig;
+        emit({ kind: 'playtestSynced', playtest });
       };
 
-      const mutate = (ops: PcMutationOp[]) => {
+      const emitLayers = (force = false) => {
+        if (!spec.getLayers || disposed) return;
+        const layers = spec.getLayers(scene, state, getViewport());
+        cachedLayers = layers;
+        let sig = '';
+        try {
+          sig = JSON.stringify(layers);
+        } catch {
+          sig = String(layers.length);
+        }
+        if (!force && sig === lastLayersSig) return;
+        lastLayersSig = sig;
+        emit({ kind: 'layersSynced', surfaceId: 'main', layers });
+      };
+
+      const emitInspectorForSelection = (force = false) => {
+        if (!spec.onInspectLayer || disposed) return;
+        const sections = selectedLayerId
+          ? spec.onInspectLayer(selectedLayerId, scene, state)
+          : [];
+        let sig = '';
+        try {
+          sig = JSON.stringify(sections);
+        } catch {
+          sig = `${selectedLayerId ?? ''}:${sections.length}`;
+        }
+        if (!force && sig === lastInspectorSig) return;
+        lastInspectorSig = sig;
+        emit({ kind: 'inspectorUpdated', sections });
+      };
+
+      const emitRects = () => {
+        if (disposed) return;
+        if (spec.getNodeBounds) {
+          const rects = spec.getNodeBounds(scene, state, getViewport());
+          emit({ kind: 'rectsUpdated', rects });
+        }
+        emitLayers();
+        emitPlaytest();
+        emitInspectorForSelection();
+      };
+
+      const mutate = (ops: PcMutationOp[], label?: string) => {
         if (ops.length === 0) return;
         emit({
           kind: 'pcMutationRequested',
           ops,
+          ...(label ? { label } : {}),
         });
       };
 
@@ -837,9 +977,15 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               hits.sort((a, b) => b.area - a.area);
               const path: HitCandidate[] = hits.map(({ id, box }) => {
                 const node = findWebEngineNode(scene.nodes, id);
+                const virtualLayer =
+                  !node && spec.getLayers
+                    ? (cachedLayers.find((l) => l.id === id) ??
+                      spec.getLayers(scene, state, getViewport()).find((l) => l.id === id) ??
+                      null)
+                    : null;
                 const displayLabel = node?.name
                   ? `${node.tag} ${node.name}`
-                  : (node?.tag ?? id);
+                  : (node?.tag ?? virtualLayer?.name ?? id);
                 return {
                   ref: {
                     targetId,
@@ -907,6 +1053,25 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           ownedCanvas = true;
           mountTargetCanvas(el, rect?.width, rect?.height);
         },
+        toggleCanvasLayer: spec.onToggleLayer
+          ? (_canvasId: string, layerId: string) => {
+              spec.onToggleLayer!(layerId, scene, state, mutate);
+              renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              emitRects();
+            }
+          : undefined,
+        setControl: spec.onLayerControl
+          ? (controlId: string, value: InspectorControlValue, targetEntityId?: string | null) => {
+              const target = targetEntityId ?? selectedLayerId;
+              if (!target) return;
+              const handled = spec.onLayerControl!(target, controlId, value, scene, state, mutate);
+              if (handled !== false) {
+                renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+                emitRects();
+                emitInspectorForSelection(true);
+              }
+            }
+          : undefined,
         getGizmos: spec.getGizmos
           ? (nodeId: string) => spec.getGizmos!(nodeId, scene, state)
           : undefined,
@@ -916,15 +1081,15 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               if (!shouldAnimateNow()) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             }
           : undefined,
+        exportArtifact: spec.onExportArtifact
+          ? (formatId: string) => spec.onExportArtifact!(formatId, scene, state)
+          : undefined,
         onDropAction: spec.onDropAction
-          ? (actionId, source) => {
-              spec.onDropAction!(
-                actionId,
-                source as { palette?: string[]; filename?: string; dataUrl?: string },
-                scene,
-                state,
-              );
-              if (!shouldAnimateNow()) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+          ? async (actionId, source) => {
+              await spec.onDropAction!(actionId, source, scene, state, mutate);
+              renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              emitRects();
+              emitInspectorForSelection(true);
             }
           : undefined,
       };
@@ -1091,6 +1256,17 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
               }
             }
             emit({ kind: 'framesCaptured', requestId: command.requestId, frames });
+          } else if (command.kind === 'fireCue') {
+            if (spec.onFireCue) {
+              spec.onFireCue(command.cueId, scene, state, mutate);
+              emit({ kind: 'cueFired', cueId: command.cueId, source: 'manual' });
+              renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              emitRects();
+              emitPlaytest(true);
+            }
+          } else if (command.kind === 'setHighlight') {
+            selectedLayerId = command.entityIds?.[0] ?? null;
+            emitInspectorForSelection();
           } else if (command.kind === 'setVariants') {
             for (const key of Object.keys(variants)) {
               delete variants[key];
@@ -1107,6 +1283,21 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         },
         subscribe(listener) {
           listeners.add(listener);
+          // Immediately replay current dynamic layers & playtest state to late subscribers
+          // (e.g. Studio stageEngine attaching after initial mountTargetCanvas / applyPayload).
+          if (!disposed && (scene.nodes.length > 0 || lastLayersSig || lastPlaytestSig)) {
+            if (spec.getLayers) {
+              const layers = spec.getLayers(scene, state, getViewport());
+              cachedLayers = layers;
+              listener({ kind: 'layersSynced', surfaceId: 'main', layers });
+            }
+            if (spec.getPlaytestState) {
+              const playtest = spec.getPlaytestState(scene, state);
+              if (playtest) {
+                listener({ kind: 'playtestSynced', playtest });
+              }
+            }
+          }
           return () => listeners.delete(listener);
         },
         async captureFrame() {

@@ -914,3 +914,83 @@ export function listAvailableComponents(
     return a.label.localeCompare(b.label);
   });
 }
+
+/**
+ * Merge dynamic engine-emitted virtual sub-layers (e.g. internal layers of an imported Lottie,
+ * Rive, SVG, or 3D asset) beneath their owning `.pc` AST host layer in the Left Panel.
+ */
+export function mergeRuntimeVirtualLayers(
+  astLayers: LayerNode[],
+  runtimeLayers: LayerNode[],
+  selectedEntityId?: string | null,
+): LayerNode[] {
+  if (!runtimeLayers || runtimeLayers.length === 0) return astLayers;
+  const existingIds = new Set(astLayers.map((l) => l.id));
+  const byParent = new Map<string, LayerNode[]>();
+  const orphanVirtuals: LayerNode[] = [];
+
+  for (const raw of runtimeLayers) {
+    if (!raw || !raw.id || existingIds.has(raw.id)) continue;
+    const item: LayerNode = {
+      ...raw,
+      virtual: raw.virtual ?? true,
+      selected: selectedEntityId ? raw.id === selectedEntityId : Boolean(raw.selected),
+    };
+    const pid = item.parentId ?? null;
+    if (pid) {
+      let bucket = byParent.get(pid);
+      if (!bucket) {
+        bucket = [];
+        byParent.set(pid, bucket);
+      }
+      bucket.push(item);
+    } else {
+      orphanVirtuals.push(item);
+    }
+  }
+
+  if (byParent.size === 0 && orphanVirtuals.length === 0) return astLayers;
+
+  const matchedParents = new Set<string>();
+  const out: LayerNode[] = [];
+  for (const row of astLayers) {
+    const candidateKeys = [row.id, row.sourceId, row.virtId].filter(
+      (k): k is string => Boolean(k),
+    );
+    let children: LayerNode[] | null = null;
+    let matchedKey: string | null = null;
+    for (const key of candidateKeys) {
+      const bucket = byParent.get(key);
+      if (bucket && bucket.length > 0 && !matchedParents.has(key)) {
+        children = bucket;
+        matchedKey = key;
+        break;
+      }
+    }
+    if (children && matchedKey) {
+      matchedParents.add(matchedKey);
+      out.push({ ...row, hasChildren: true });
+      const baseIndent = (row.indent ?? 0) + 1;
+      for (const ch of children) {
+        out.push({
+          ...ch,
+          parentId: row.id,
+          indent: baseIndent + (ch.indent ?? 0),
+        });
+      }
+    } else {
+      out.push(row);
+    }
+  }
+
+  for (const [key, bucket] of byParent.entries()) {
+    if (matchedParents.has(key)) continue;
+    for (const ch of bucket) {
+      out.push(ch);
+    }
+  }
+  for (const ch of orphanVirtuals) {
+    out.push(ch);
+  }
+  return out;
+}

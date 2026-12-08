@@ -13,12 +13,20 @@ export type PcCompiledFileView = {
   filename: string;
   language: string;
   code: string;
+  /** Optional raw binary payload downloaded directly (e.g. `.lottie`, `.zip`, `.glb`). */
+  bytes?: Uint8Array;
+  mimeType?: string;
 };
 
 const TARGET_OPTIONS: ReadonlyArray<{ id: PcCodeTarget; label: string }> = [
   { id: 'react', label: 'React TSX' },
   { id: 'swiftui', label: 'SwiftUI (Swift 6)' },
   { id: 'compose', label: 'Jetpack Compose' },
+  { id: 'tokens:json', label: 'Tokens (JSON)' },
+  { id: 'tokens:swift', label: 'Tokens (Swift)' },
+];
+
+const TOKEN_ONLY_TARGETS: ReadonlyArray<{ id: PcCodeTarget; label: string }> = [
   { id: 'tokens:json', label: 'Tokens (JSON)' },
   { id: 'tokens:swift', label: 'Tokens (Swift)' },
 ];
@@ -93,8 +101,12 @@ function highlightCode(code: string, language: string): ReactNode[] {
 
 export function PcCodeModal(props: {
   entry: string;
-  target: PcCodeTarget;
-  onSelectTarget: (target: PcCodeTarget) => void;
+  target: string;
+  onSelectTarget: (target: string) => void;
+  /** Optional engine-declared production export targets (e.g. Lottie JSON, .lottie, GLB). */
+  extraTargets?: ReadonlyArray<{ id: string; label: string }>;
+  /** When true, show `extraTargets` + Tokens targets instead of HTML/SwiftUI/Compose UI codegen tabs. */
+  hideBuiltinUiTargets?: boolean;
   files: PcCompiledFileView[];
   emittedTypes: string[];
   emittedComponents: string[];
@@ -112,6 +124,12 @@ export function PcCodeModal(props: {
 }) {
   const [selectedFileIndex, setSelectedFileIndex] = useState(0);
   const [copied, setCopied] = useState(false);
+
+  const visibleTargetOptions = useMemo(() => {
+    const extras = props.extraTargets ?? [];
+    const base = props.hideBuiltinUiTargets ? TOKEN_ONLY_TARGETS : TARGET_OPTIONS;
+    return [...extras, ...base];
+  }, [props.extraTargets, props.hideBuiltinUiTargets]);
 
   const safeIdx =
     selectedFileIndex >= 0 && selectedFileIndex < props.files.length ? selectedFileIndex : 0;
@@ -131,7 +149,13 @@ export function PcCodeModal(props: {
 
   const handleDownload = () => {
     if (!activeFile) return;
-    const blob = new Blob([activeFile.code], { type: 'text/plain;charset=utf-8' });
+    const blob = activeFile.bytes
+      ? new Blob([activeFile.bytes as BlobPart], {
+          type: activeFile.mimeType ?? 'application/octet-stream',
+        })
+      : new Blob([activeFile.code], {
+          type: activeFile.mimeType ?? 'text/plain;charset=utf-8',
+        });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -159,7 +183,7 @@ export function PcCodeModal(props: {
           role="tablist"
           aria-label="Compilation target"
         >
-          {TARGET_OPTIONS.map((opt) => (
+          {visibleTargetOptions.map((opt) => (
             <PillButton
               key={opt.id}
               tone={props.target === opt.id ? 'primary' : 'subtle'}

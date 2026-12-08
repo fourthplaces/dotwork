@@ -1431,7 +1431,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                       : undefined,
                                     onClick: (e) => {
                                       e.stopPropagation();
-                                      if (isEntityKind) {
+                                      if (isEntityKind && !layer.virtual) {
                                         props.onToggleVisibility(layer.id);
                                       } else {
                                         props.onToggleCanvasLayer?.(frame.id, layer.id);

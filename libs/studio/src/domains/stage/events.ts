@@ -4,6 +4,7 @@ import type {
   CompiledMountArtifact,
   InspectorControlValue,
   InspectorSection,
+  LayerNode,
   PersistedBoardSnapshot,
   PlaytestStateSnapshot,
   RenderedEntity,
@@ -66,6 +67,7 @@ export type StageEvent =
   | { type: 'stage/rectsCaptured'; rects: Record<string, Box> }
   | { type: 'stage/playtestSynced'; playtest: PlaytestStateSnapshot }
   | { type: 'stage/inspectorUpdated'; sections: InspectorSection[] }
+  | { type: 'stage/layersSynced'; surfaceId: string; layers: LayerNode[] }
   | { type: 'stage/boardSynced'; canvases: BoardCanvasItem[]; activeCanvasId: string }
   | { type: 'stage/boardSnapshotted'; projectId: string; snapshot: PersistedBoardSnapshot }
   | { type: 'stage/historySynced'; canUndo: boolean; canRedo: boolean }

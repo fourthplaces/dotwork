@@ -65,9 +65,76 @@ export type DropSourceKind =
   | 'video'
   | 'audio'
   | 'text'
+  | 'json'
+  | 'archive'
   | 'model3d'
   | 'pc'
   | 'unknown';
+
+/** Classify a dropped local file into a target-agnostic `DropSourceKind`. */
+export function classifyDropSourceKind(filename: string, mimeType = ''): DropSourceKind {
+  const lower = filename.trim().toLowerCase();
+  const mime = mimeType.trim().toLowerCase();
+  if (lower.endsWith('.pc')) return 'pc';
+  if (lower.endsWith('.svg') || mime === 'image/svg+xml') return 'svg';
+  if (
+    lower.endsWith('.png') ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.webp') ||
+    lower.endsWith('.gif') ||
+    lower.endsWith('.avif') ||
+    mime.startsWith('image/')
+  ) {
+    return 'image';
+  }
+  if (lower.endsWith('.pdf') || mime === 'application/pdf') return 'pdf';
+  if (
+    lower.endsWith('.mp4') ||
+    lower.endsWith('.webm') ||
+    lower.endsWith('.mov') ||
+    mime.startsWith('video/')
+  ) {
+    return 'video';
+  }
+  if (
+    lower.endsWith('.mp3') ||
+    lower.endsWith('.wav') ||
+    lower.endsWith('.ogg') ||
+    lower.endsWith('.m4a') ||
+    mime.startsWith('audio/')
+  ) {
+    return 'audio';
+  }
+  if (lower.endsWith('.json') || mime === 'application/json') return 'json';
+  if (
+    lower.endsWith('.lottie') ||
+    lower.endsWith('.zip') ||
+    lower.endsWith('.riv') ||
+    mime === 'application/zip'
+  ) {
+    return 'archive';
+  }
+  if (
+    lower.endsWith('.glb') ||
+    lower.endsWith('.gltf') ||
+    lower.endsWith('.obj') ||
+    lower.endsWith('.usdz') ||
+    lower.endsWith('.ply') ||
+    lower.endsWith('.splat')
+  ) {
+    return 'model3d';
+  }
+  if (
+    lower.endsWith('.txt') ||
+    lower.endsWith('.md') ||
+    lower.endsWith('.csv') ||
+    mime.startsWith('text/')
+  ) {
+    return 'text';
+  }
+  return 'unknown';
+}
 
 export type DropActionSpec = {
   id: string;
@@ -79,6 +146,28 @@ export type DropActionSpec = {
   pipelineStages?: string[];
   /** Optional server synthesis style ID if this action invokes backend synthesis. */
   styleId?: string;
+};
+
+/** Engine-declared production export / code preview format (surfaced in Studio's Code/Export drawer). */
+export type EngineExportFormat = {
+  id: string;
+  label: string;
+  filename: string;
+  mimeType: string;
+  /** Optional syntax highlight language for the Code modal (`json`, `tsx`, `swift`, `kotlin`, `text`). */
+  language?: string;
+  /** True when the downloadable payload is binary (`Uint8Array`, e.g. `.lottie`, `.zip`, `.glb`). */
+  binary?: boolean;
+};
+
+export type EngineExportResult = {
+  filename: string;
+  mimeType: string;
+  language?: string;
+  /** Preview or text content (for binary exports, may hold a human-readable manifest/summary). */
+  text?: string;
+  /** Binary payload downloaded directly when present. */
+  bytes?: Uint8Array;
 };
 
 export type CanvasToolSpec = {
@@ -569,6 +658,8 @@ export interface RenderEnginePlugin {
   ) => CanvasToolCommitPlan | null;
   /** Declarative drop actions for media dropped onto a canvas running this engine. */
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
+  /** Declarative production export / code preview formats surfaced in Studio's Code/Export drawer. */
+  readonly exportFormats?: readonly EngineExportFormat[];
   /** Self-describing AI/MCP manifest so agents immediately know how to author for this engine. */
   readonly aiManifest?: EngineAiManifest;
   /** Optional engine-owned media synthesis flywheel (for vibe-coded custom JS/TS engines). */

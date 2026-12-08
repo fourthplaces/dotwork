@@ -17,13 +17,20 @@ import type {
 
 export interface EngineArgSpec {
   name: string;
+  label?: string;
   type?: 'number' | 'color' | 'string' | 'boolean' | 'length' | 'angle' | 'enum' | 'vec2' | 'any';
   default?: unknown;
   min?: number;
   max?: number;
   step?: number;
+  sweetRange?: [number, number];
   options?: string[];
   unit?: string;
+  prefix?: string;
+  group?: string;
+  rowGroup?: string;
+  display?: 'slider' | 'box' | 'select' | 'pills' | 'segmented';
+  placeholder?: string;
   doc?: string;
   required?: boolean;
 }
@@ -154,10 +161,30 @@ function coerceNumericValue(raw: unknown): number | null {
   return null;
 }
 
+function coerceVec2Value(raw: unknown, fallback: unknown): [number, number] {
+  if (Array.isArray(raw) && raw.length >= 2) {
+    const x = coerceNumericValue(raw[0]);
+    const y = coerceNumericValue(raw[1]);
+    if (x !== null && y !== null) return [x, y];
+  }
+  if (Array.isArray(fallback) && fallback.length >= 2) {
+    const x = coerceNumericValue(fallback[0]) ?? 0;
+    const y = coerceNumericValue(fallback[1]) ?? 0;
+    return [x, y];
+  }
+  return [0, 0];
+}
+
 function valueToPcExpr(
   value: InspectorControlValue,
   argKind?: EngineArgSpec['type'],
 ): Record<string, unknown> {
+  if (Array.isArray(value)) {
+    return {
+      kind: 'list',
+      value: value.map((item) => valueToPcExpr(item as InspectorControlValue, 'number')),
+    };
+  }
   if (typeof value === 'boolean') {
     return { kind: 'bool', value };
   }
@@ -185,8 +212,9 @@ function valueToPcExpr(
 }
 
 /**
- * Compile a custom engine's `schema.json` into Inspector sections for the selected element tag.
- * Zero custom React/UI adapter code required.
+ * Compile a custom engine's `schema.json` into grouped Lego Inspector sections for the selected
+ * element tag (supporting `group`, `rowGroup`, `prefix`, `display`, `angle`, `vec2`, `segmented`,
+ * and token-preserving `color` swatches). Zero custom React/UI adapter code required.
  */
 export function compileSchemaToControls(
   schema: EngineTargetSchema,
@@ -206,16 +234,21 @@ export function compileSchemaToControls(
     swatchByRef.set(sw.name, sw.value);
   }
 
-  const controls: InspectorControlSpec[] = args.map((arg): InspectorControlSpec => {
+  const defaultSectionTitle = `${tag} Properties`;
+  const sectionsByKey = new Map<string, { title: string; controls: InspectorControlSpec[] }>();
+
+  for (const arg of args) {
     const id = `schemaArg.${arg.name}`;
-    const label = titleCase(arg.name);
+    const label = arg.label?.trim() || titleCase(arg.name);
     const unwrapped = unwrapEvaluatedArg(currentArgs[arg.name]);
     const raw = unwrapped.hasExplicitValue ? unwrapped.value : arg.default;
     const kind = arg.type ?? inferArgTypeFromName(arg.name);
     const provenance = unwrapped.tokenRef
       ? ({ kind: 'token', label: unwrapped.tokenRef } as const)
       : undefined;
+    const rowGroup = arg.rowGroup?.trim() || undefined;
 
+    let spec: InspectorControlSpec;
     if (kind === 'color') {
       let resolvedColor = typeof raw === 'string' ? raw : '#ffffff';
       if (unwrapped.tokenRef && !resolvedColor.startsWith('#')) {
@@ -224,69 +257,146 @@ export function compileSchemaToControls(
           swatchByRef.get(`var(${unwrapped.tokenRef})`) ??
           resolvedColor;
       }
-      return {
+      spec = {
         id,
         label,
         kind: 'color',
         value: resolvedColor,
-        ...(unwrapped.tokenRef ? { tokenRef: unwrapped.tokenRef } : {}),
+        supportsTokenRef: true,
         ...(tokenSwatches && tokenSwatches.length > 0 ? { tokenSwatches } : {}),
+        ...(rowGroup ? { rowGroup } : {}),
         ...(provenance ? { provenance } : {}),
       };
-    }
-    if (kind === 'boolean') {
-      return {
+    } else if (kind === 'boolean') {
+      spec = {
         id,
         label,
         kind: 'toggle',
         value: Boolean(raw),
+        ...(rowGroup ? { rowGroup } : {}),
         ...(provenance ? { provenance } : {}),
       };
-    }
-    if (kind === 'enum' && arg.options && arg.options.length > 0) {
-      return {
+    } else if (kind === 'enum' && arg.options && arg.options.length > 0) {
+      const value = typeof raw === 'string' ? raw : arg.options[0]!;
+      const options = arg.options.map((o) => ({ value: o, label: titleCase(o) }));
+      if (arg.display === 'segmented') {
+        spec = {
+          id,
+          label,
+          kind: 'segmented',
+          value,
+          options,
+          ...(rowGroup ? { rowGroup } : {}),
+          ...(provenance ? { provenance } : {}),
+        };
+      } else if (arg.display === 'pills') {
+        spec = {
+          id,
+          label,
+          kind: 'pills',
+          value,
+          options,
+          ...(rowGroup ? { rowGroup } : {}),
+        };
+      } else {
+        spec = {
+          id,
+          label,
+          kind: 'select',
+          value,
+          options,
+          ...(rowGroup ? { rowGroup } : {}),
+          ...(provenance ? { provenance } : {}),
+        };
+      }
+    } else if (kind === 'angle') {
+      const coerced = coerceNumericValue(raw);
+      const fallback = coerceNumericValue(arg.default) ?? 0;
+      spec = {
         id,
         label,
-        kind: 'select',
-        value: typeof raw === 'string' ? raw : arg.options[0],
-        options: arg.options.map((o) => ({ value: o, label: titleCase(o) })),
+        kind: 'angle',
+        value: coerced ?? fallback,
+        ...(arg.step !== undefined ? { step: arg.step } : { step: 1 }),
+        ...(rowGroup ? { rowGroup } : {}),
         ...(provenance ? { provenance } : {}),
       };
-    }
-    if (kind === 'number' || kind === 'length' || kind === 'angle') {
+    } else if (kind === 'vec2') {
+      spec = {
+        id,
+        label,
+        kind: 'vec2',
+        value: coerceVec2Value(raw, arg.default),
+        ...(arg.min !== undefined ? { min: arg.min } : {}),
+        ...(arg.max !== undefined ? { max: arg.max } : {}),
+        ...(arg.step !== undefined ? { step: arg.step } : {}),
+        ...(arg.unit ? { unit: arg.unit } : {}),
+        ...(rowGroup ? { rowGroup } : {}),
+        ...(provenance ? { provenance } : {}),
+      };
+    } else if (kind === 'number' || kind === 'length') {
       const { min, max, step } = defaultRangeForArg(arg);
       const coerced = coerceNumericValue(raw);
       const fallback = coerceNumericValue(arg.default) ?? min;
       const num = coerced ?? fallback;
-      return {
+      if (arg.display === 'box') {
+        spec = {
+          id,
+          label,
+          kind: 'number',
+          value: num,
+          min,
+          max,
+          step,
+          ...(arg.prefix ? { prefix: arg.prefix } : {}),
+          ...(arg.unit ? { unit: arg.unit } : {}),
+          ...(rowGroup ? { rowGroup } : {}),
+          ...(provenance ? { provenance } : {}),
+        };
+      } else {
+        spec = {
+          id,
+          label,
+          kind: 'slider',
+          value: num,
+          min,
+          max,
+          step,
+          ...(arg.unit ? { unit: arg.unit } : {}),
+          ...(arg.sweetRange ? { sweetRange: arg.sweetRange } : {}),
+          ...(rowGroup ? { rowGroup } : {}),
+          ...(provenance ? { provenance } : {}),
+        };
+      }
+    } else {
+      spec = {
         id,
         label,
-        kind: 'slider',
-        value: num,
-        min,
-        max,
-        step,
-        unit: arg.unit,
+        kind: 'text',
+        value: raw === undefined || raw === null ? '' : String(raw),
+        ...(arg.placeholder ? { placeholder: arg.placeholder } : {}),
+        ...(rowGroup ? { rowGroup } : {}),
         ...(provenance ? { provenance } : {}),
       };
     }
-    return {
-      id,
-      label,
-      kind: 'text',
-      value: raw === undefined || raw === null ? '' : String(raw),
-      ...(provenance ? { provenance } : {}),
-    };
-  });
 
-  return [
-    {
-      id: `schema.${targetId}.${tag}`,
-      title: `${tag} Properties`,
-      scope: 'entity',
-      controls,
-    },
-  ];
+    const groupTitle = arg.group?.trim() || defaultSectionTitle;
+    const sectionKey = arg.group?.trim() ? `group:${groupTitle.toLowerCase()}` : 'default';
+    let bucket = sectionsByKey.get(sectionKey);
+    if (!bucket) {
+      bucket = { title: groupTitle, controls: [] };
+      sectionsByKey.set(sectionKey, bucket);
+    }
+    bucket.controls.push(spec);
+  }
+
+  return Array.from(sectionsByKey.entries()).map(([key, bucket]) => ({
+    id: key === 'default' ? `schema.${targetId}.${tag}` : `schema.${targetId}.${tag}.${key.slice(6)}`,
+    title: bucket.title,
+    scope: 'entity' as const,
+    tab: 'design' as const,
+    controls: bucket.controls,
+  }));
 }
 
 /**

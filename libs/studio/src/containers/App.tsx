@@ -60,6 +60,7 @@ export function App(props: {
   pcSearchSymbols?: LeftPcSearchSymbol[];
   pcProjectIndex?: PcProjectIndex | null;
   focusFilesSearchNonce?: number;
+  directPromptFocusNonce?: number;
   onSelectPcPage?: (path: string, focusComponent?: string, focusNodeId?: string) => void;
   onCreatePcPage?: (relPath: string) => void;
   onSaveColorToken?: (
@@ -109,6 +110,7 @@ export function App(props: {
           topBar={
             <StageTopBar
               engineRegistry={props.engineRegistry}
+              stageHost={props.stageHost}
               sessionClient={props.sessionClient}
               activePcPagePath={props.activePcPagePath}
               onSelectPcPage={props.onSelectPcPage}
@@ -119,6 +121,7 @@ export function App(props: {
               onCaptureFilmstrip={props.onCaptureFilmstrip}
               onScrubFilmstripTime={props.onScrubFilmstripTime}
               engineRegistry={props.engineRegistry}
+              directPromptFocusNonce={props.directPromptFocusNonce}
             />
           }
           stage={

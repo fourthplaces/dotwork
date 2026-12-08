@@ -509,6 +509,7 @@ export interface StudioFocus {
   activePcPath?: string | null;
   selectedLayerId?: string | null;
   selectedLayerName?: string | null;
+  selectedLayerMeta?: Record<string, unknown> | null;
   selectedEntityId?: string | null;
   focusedEntityId?: string | null;
   activeTab?: 'design' | 'properties' | 'chat';

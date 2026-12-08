@@ -33,11 +33,11 @@ public component LottieStudioApp {
       box-sizing: border-box
     }
 
-    // Top Header Bar (with clean top breathing room below Studio's floating Preview pill)
+    // Top Header Bar (with clean top clearance below Studio's floating Preview pill)
     header topBar {
       style {
-        height: 64px
-        padding: 12px 20px 0 20px
+        height: 76px
+        padding: 24px 20px 6px 20px
         display: flex
         align-items: center
         justify-content: space-between

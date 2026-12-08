@@ -4,6 +4,7 @@ import type {
   Box,
   CompiledMountArtifact,
   InspectorSection,
+  LayerNode,
   PersistedBoardSnapshot,
   PlaytestStateSnapshot,
   RenderedEntity,
@@ -100,6 +101,8 @@ export type StageState = {
   renderBoardsByProject: Record<string, PersistedBoardSnapshot>;
   playtest: PlaytestStateSnapshot | null;
   renderInspectorSections: InspectorSection[];
+  /** Dynamic engine-emitted virtual sub-layers (`layersSynced`, e.g. imported Lottie/Rive/3D layers). */
+  runtimeLayers: LayerNode[];
   lastCueFlash: { cueId: string; source: 'manual' | 'crossing'; seq: number } | null;
   morphAlpha: number;
   rollMode: RollMode;
@@ -158,6 +161,7 @@ export const initialStageState: StageState = {
   renderBoardsByProject: {},
   playtest: null,
   renderInspectorSections: [],
+  runtimeLayers: [],
   lastCueFlash: null,
   morphAlpha: 0,
   rollMode: 'explore15',

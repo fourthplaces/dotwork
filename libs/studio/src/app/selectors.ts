@@ -136,16 +136,19 @@ function resolveSurfacePcBox(
         (pcNode.sourceId ? s.stage.rects[pcNode.sourceId] : undefined)
       : undefined);
   if (!directBox) return null;
+  const vLayer = !pcNode
+    ? (s.stage.runtimeLayers ?? []).find((l) => l.id === targetId) ?? null
+    : null;
   const label = pcNode
     ? pcNode.kind === 'insert'
       ? `slot ${pcNode.slotName ?? pcNode.label}${pcNode.slotState === 'fallback' ? ' (default)' : ''}`
       : pcNode.label
-    : targetId;
+    : (vLayer?.name ?? targetId);
   return {
     entity: {
       id: pcNode?.virtId ?? targetId,
       name: label,
-      color: '#6095ff',
+      color: vLayer?.color || '#6095ff',
       dots: 0,
       indent: 0,
       bodyShape: null,
@@ -361,9 +364,17 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     }
   }
 
+  // When a dynamic virtual sub-layer inside an external asset (e.g. Lottie/Rive/3D) is selected,
+  // show the engine's curated virtual-layer sections cleanly instead of stale AST node controls.
+  const isVirtualLayerSelected = Boolean(
+    targetId && (s.stage.runtimeLayers ?? []).some((l) => l.id === targetId),
+  );
+
   // Layer the target-agnostic Paperclip language layer (inferred typed props + docco controls)
   // AND any engine-registered structured style schema (e.g. Layout/Spacing/Typography/Fill).
-  const activePcNode = s.stage.pcInspectedNode ?? s.stage.pcEvaluatedNode;
+  const activePcNode = isVirtualLayerSelected
+    ? null
+    : (s.stage.pcInspectedNode ?? s.stage.pcEvaluatedNode);
   const activeStyleTarget =
     (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
     activeProject?.targetId ??
@@ -376,18 +387,19 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     }
   }
   const selectedRow = targetId ? selectEntityRows(s).find((e) => e.id === targetId) : null;
-  const pcSections = s.stage.pcInterface
-    ? buildPcInspectorSections(s.stage.pcInterface, activePcNode, {
-        selectedLabel: selectedRow?.name ?? targetId,
-        existingControlIds,
-      })
-    : [];
+  const pcSections =
+    !isVirtualLayerSelected && s.stage.pcInterface
+      ? buildPcInspectorSections(s.stage.pcInterface, activePcNode, {
+          selectedLabel: selectedRow?.name ?? targetId,
+          existingControlIds,
+        })
+      : [];
 
   // Component props live in the Properties tab, so Design always exposes the consistent
   // Figma/Webflow style sections for every editable element and component instance.
   const styleSchema = getPcStyleSchema(activeStyleTarget);
   const engineStyleSections =
-    styleSchema && s.stage.pcInspectedNode
+    !isVirtualLayerSelected && styleSchema && s.stage.pcInspectedNode
       ? styleSchema.buildSections({
           node: s.stage.pcInspectedNode,
           iface: s.stage.pcInterface,

@@ -23,8 +23,7 @@ public component VibeCodedBadge {
     background: var(theme.gap),
     showGuides: true
   ) {
-    ShapeLayer outerTrack(
-      shape: "ring",
+    Ring outerTrack(
       x: 256,
       y: 236,
       width: 320,
@@ -36,8 +35,7 @@ public component VibeCodedBadge {
       motion: "draw",
       motionAmount: 1.0
     )
-    ShapeLayer innerHalo(
-      shape: "ring",
+    Ring innerHalo(
       x: 256,
       y: 236,
       width: 244,
@@ -49,8 +47,7 @@ public component VibeCodedBadge {
       motion: "spin",
       motionAmount: -1.0
     )
-    ShapeLayer badgeCore(
-      shape: "ellipse",
+    Ellipse badgeCore(
       x: 256,
       y: 236,
       width: 164,
@@ -61,8 +58,7 @@ public component VibeCodedBadge {
       motion: "pulse",
       motionAmount: 1.15
     )
-    ShapeLayer energyBolt(
-      shape: "bolt",
+    Bolt energyBolt(
       x: 256,
       y: 236,
       radius: 52,
@@ -70,8 +66,7 @@ public component VibeCodedBadge {
       motion: "bounce",
       motionAmount: 0.65
     )
-    ShapeLayer sparkTop(
-      shape: "star",
+    Star sparkTop(
       x: 382,
       y: 120,
       radius: 20,
@@ -80,8 +75,7 @@ public component VibeCodedBadge {
       motion: "orbit",
       motionAmount: 0.7
     )
-    ShapeLayer sparkBottom(
-      shape: "star",
+    Star sparkBottom(
       x: 130,
       y: 332,
       radius: 16,
@@ -90,7 +84,7 @@ public component VibeCodedBadge {
       motion: "wave",
       motionAmount: 1.4
     )
-    TextLayer title(
+    Text title(
       text: "VIBE LOTTIE",
       x: 256,
       y: 446,

@@ -10,6 +10,7 @@ export type StudioShellState = {
   activeHost: StageHost | null;
   activeDragSource: DropSource | null;
   focusFilesSearchNonce: number;
+  directPromptFocusNonce: number;
   machineBump: number;
 };
 
@@ -20,6 +21,7 @@ export type StudioShellAction =
   | { type: 'setActiveHost'; host: StageHost | null }
   | { type: 'setActiveDragSource'; source: DropSource | null }
   | { type: 'bumpFocusFilesSearch' }
+  | { type: 'bumpDirectPromptFocus' }
   | { type: 'bumpMachine' };
 
 export const INITIAL_STUDIO_SHELL: StudioShellState = {
@@ -28,6 +30,7 @@ export const INITIAL_STUDIO_SHELL: StudioShellState = {
   activeHost: null,
   activeDragSource: null,
   focusFilesSearchNonce: 0,
+  directPromptFocusNonce: 0,
   machineBump: 0,
 };
 
@@ -52,6 +55,8 @@ export function studioShellReducer(
         : { ...state, activeDragSource: action.source };
     case 'bumpFocusFilesSearch':
       return { ...state, focusFilesSearchNonce: state.focusFilesSearchNonce + 1 };
+    case 'bumpDirectPromptFocus':
+      return { ...state, directPromptFocusNonce: state.directPromptFocusNonce + 1 };
     case 'bumpMachine':
       return { ...state, machineBump: state.machineBump + 1 };
   }

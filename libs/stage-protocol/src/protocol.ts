@@ -13,6 +13,7 @@ import type {
   CompiledMountArtifact,
   ComputedNodeState,
   DropSourceKind,
+  EngineExportResult,
   GizmoSpec,
   MountControl,
   NodeRect,
@@ -224,6 +225,7 @@ export type PlaytestSceneItem = {
 export type PlaytestCueItem = {
   id: string;
   label: string;
+  active?: boolean;
 };
 
 export type PlaytestDriverItem = {
@@ -345,6 +347,10 @@ export type LayerNode = {
   toggleable?: boolean;
   focusable?: boolean;
   deletable?: boolean;
+  /** True when emitted dynamically by an asset-backed engine (not a `.pc` AST node yet). */
+  virtual?: boolean;
+  /** Optional target-agnostic structured metadata surfaced into AI `focus` context. */
+  meta?: Record<string, unknown>;
   normRect?: Box;
 };
 
@@ -527,7 +533,7 @@ export type RendererFact =
   | { kind: 'nodesSynced'; nodes: RenderedNode[] }
   | { kind: 'gizmosUpdated'; nodeId: string; gizmos: GizmoSpec[] }
   | { kind: 'editsEmitted'; edits: AuthoringEdit[] }
-  | { kind: 'pcMutationRequested'; ops: PcMutationOp[] };
+  | { kind: 'pcMutationRequested'; ops: PcMutationOp[]; label?: string };
 
 /**
  * Optional studio-only authoring capability implemented symmetrically by RenderHost, ParticleHost,
@@ -595,7 +601,11 @@ export type AuthoringHost = {
     shiftKey?: boolean;
     altKey?: boolean;
   }) => void;
-  /** Handle an engine-declared `dropAction` on a dropped media source. */
+  /** Export a compiled production artifact or code preview for an engine-declared `exportFormat`. */
+  exportArtifact?: (
+    formatId: string,
+  ) => EngineExportResult | Promise<EngineExportResult | null> | null;
+  /** Handle an engine-declared `dropAction` on a dropped media or asset source. */
   onDropAction?: (
     actionId: string,
     source: {
@@ -603,6 +613,10 @@ export type AuthoringHost = {
       kind: DropSourceKind;
       filename: string;
       url?: string;
+      dataUrl?: string;
+      text?: string;
+      bytes?: Uint8Array;
+      mimeType?: string;
       palette?: string[];
     },
   ) => void | Promise<void>;
@@ -836,6 +850,8 @@ export type InspectorControlSpec = (
       swatches?: string[];
       /** Live Paperclip color tokens from `theme.pc` (writing `var(...)` when selected). */
       tokenSwatches?: InspectorTokenSwatch[];
+      /** When true, picking a token swatch emits its `var(...)` token ref instead of raw hex. */
+      supportsTokenRef?: boolean;
       /** When true, the color picker exposes Solid | Gradient authoring (`linear`/`radial`/`conic`). */
       allowGradient?: boolean;
       /** Stream live 0ms preview updates while dragging inside the color/gradient picker. */

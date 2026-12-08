@@ -30,6 +30,7 @@ export type StudioCommandContext = {
   toggleShortcuts?: () => void;
   createComponentFromSelection?: () => boolean | void;
   focusFilesSearch?: () => void;
+  focusDirectPrompt?: () => void;
   centerSelectedInCanvas?: () => boolean | void;
   deleteSelectedPcNode?: () => boolean | void;
   duplicateSelectedPcNode?: () => boolean | void;
@@ -461,6 +462,17 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
           dispatch({ type: 'ui/panelToggled', side: 'left' });
         }
         focusFilesSearch?.();
+        return true;
+      },
+    },
+    {
+      id: 'ai.direct_selection',
+      label: 'Direct Selection with AI',
+      category: 'Panels & Tools',
+      shortcut: 'Mod+J',
+      when: 'canvas',
+      run: ({ focusDirectPrompt }) => {
+        focusDirectPrompt?.();
         return true;
       },
     },

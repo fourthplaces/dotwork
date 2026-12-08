@@ -1,4 +1,4 @@
-import type { StageHost } from '@dotwork/stage-protocol';
+import type { PlaytestStateSnapshot, StageHost } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../app/state.ts';
 import { selectInspectorSections } from '../app/selectors.ts';
 import { getStageTelemetrySnapshot } from '../app/telemetryBus.ts';
@@ -79,6 +79,7 @@ export function buildStudioFocus(
   const layers: Array<Record<string, unknown>> = [];
   let selectedLayerId: string | null = null;
   let selectedLayerName: string | null = null;
+  let selectedLayerMeta: Record<string, unknown> | null = null;
   for (const c of s.stage.canvases) {
     for (const l of c.layers ?? []) {
       if (l.selected) {
@@ -95,6 +96,28 @@ export function buildStudioFocus(
         selected: Boolean(l.selected),
       });
     }
+  }
+  for (const rl of s.stage.runtimeLayers ?? []) {
+    const isSelected = Boolean(rl.selected || (s.selection.entityId && rl.id === s.selection.entityId));
+    if (isSelected) {
+      selectedLayerId = rl.id;
+      selectedLayerName = rl.name;
+      selectedLayerMeta = rl.meta ?? null;
+    }
+    layers.push({
+      canvasId: activeCanvas?.id ?? 'main',
+      id: rl.id,
+      parentId: rl.parentId ?? null,
+      name: rl.name,
+      kind: rl.kind,
+      badge: rl.badge ?? null,
+      color: rl.color ?? null,
+      hidden: Boolean(rl.hidden),
+      virtual: Boolean(rl.virtual),
+      selected: isSelected,
+      ...(rl.normRect ? { normRect: rl.normRect } : {}),
+      ...(rl.meta ? { meta: rl.meta } : {}),
+    });
   }
 
   const lockedParams: string[] = [];
@@ -126,6 +149,7 @@ export function buildStudioFocus(
     ...(extras?.activePcPath ? { activePcPath: extras.activePcPath } : {}),
     selectedLayerId,
     selectedLayerName,
+    ...(selectedLayerMeta ? { selectedLayerMeta } : {}),
     selectedEntityId: s.selection.entityId ?? null,
     focusedEntityId: s.selection.focusedEntityId ?? null,
     activeTab: s.workspace.rightPanelTab,
@@ -231,4 +255,45 @@ export function applyPatchToHost(
   if (patch.fireCue) {
     host.send({ kind: 'fireCue', cueId: patch.fireCue });
   }
+}
+
+export type DerivedPlaytestPill = {
+  id: string;
+  label: string;
+  kind: 'cue' | 'variant' | 'scene';
+  active?: boolean;
+  flashing?: boolean;
+};
+
+/**
+ * Derive compact floating stage playtest pills from any engine's universal `PlaytestStateSnapshot`.
+ * Returns an empty array when fewer than 2 interactive states/markers/cues exist (zero clutter).
+ */
+export function buildStagePlaytestPills(
+  playtest: PlaytestStateSnapshot | null,
+  lastCueFlash?: { cueId: string } | null,
+  maxPills = 6,
+): DerivedPlaytestPill[] {
+  if (!playtest) return [];
+  if (playtest.cues && playtest.cues.length >= 2) {
+    return playtest.cues.slice(0, maxPills).map((cue) => ({
+      id: cue.id,
+      label: cue.label,
+      kind: 'cue',
+      active: Boolean(cue.active),
+      flashing: lastCueFlash?.cueId === cue.id,
+    }));
+  }
+  const nonEphemeralVariants = (playtest.variants ?? []).filter(
+    (v) => v.lifecycle !== 'ephemeral',
+  );
+  if (nonEphemeralVariants.length >= 2) {
+    return nonEphemeralVariants.slice(0, maxPills).map((v) => ({
+      id: v.id,
+      label: v.label,
+      kind: 'variant',
+      active: Boolean(v.active),
+    }));
+  }
+  return [];
 }

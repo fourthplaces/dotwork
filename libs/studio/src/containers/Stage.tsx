@@ -220,7 +220,6 @@ export function Stage(props: {
   const activeManipulator = activePlugin?.selectionManipulator ?? rootPlugin?.selectionManipulator ?? null;
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
-  const supportsTimelineTools = Boolean(activeCaps?.supportsTimeline);
 
   const manipulatorCtx: SelectionManipulatorContext | null = selected
     ? {
@@ -318,10 +317,13 @@ export function Stage(props: {
   );
 
   const stageRects = useDotwork((s) => s.stage.rects);
+  const stageRuntimeLayers = useDotwork((s) => s.stage.runtimeLayers);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
   const selectedTargetLabel = useMemo(() => {
     if (!selectedEntityId) return null;
     if (selected?.entity.name) return selected.entity.name;
+    const vLayer = stageRuntimeLayers.find((l) => l.id === selectedEntityId);
+    if (vLayer) return vLayer.name;
     const row = entityRows.find((r) => r.id === selectedEntityId);
     if (row?.name) return row.name;
     if (
@@ -331,7 +333,7 @@ export function Stage(props: {
       return pcInspectedNode.name || pcInspectedNode.tag || selectedEntityId;
     }
     return selectedEntityId;
-  }, [selectedEntityId, selected?.entity.name, entityRows, pcInspectedNode]);
+  }, [selectedEntityId, selected?.entity.name, stageRuntimeLayers, entityRows, pcInspectedNode]);
   const storeSelectedRef = useDotwork((s) => s.selection.selectedRef);
   const selectedRef: NodeRef | null = useMemo(() => {
     if (storeSelectedRef && storeSelectedRef.mountPath.length > 0) {
@@ -1296,10 +1298,6 @@ export function Stage(props: {
             onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
             onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
             onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
-            onToggleSketchPath={() =>
-              send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'arrow' ? 'off' : 'arrow' })
-            }
-            onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
             onScrubFilmstripTime={props.onScrubFilmstripTime}
             onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
             onOpenDoodle={() =>
@@ -1328,6 +1326,7 @@ export function StageBottomBar(props: {
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
   engineRegistry?: RenderEngineRegistry;
+  directPromptFocusNonce?: number;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -1336,6 +1335,12 @@ export function StageBottomBar(props: {
   const playing = useDotwork((s) => s.stage.playing);
   const { fps, dotCount } = useStageTelemetry();
   const playtest = useDotwork((s) => s.stage.playtest);
+  const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
+  const entities = useDotwork((s) => s.stage.entities);
+  const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const pcTree = useDotwork((s) => s.session.pcTree);
+  const designerTurn = useDotwork((s) => s.designer.turn);
+  const attachments = useDotwork((s) => s.notes.attachments);
   const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
   const authoringCanRedo = useDotwork((s) => s.stage.authoringCanRedo);
   const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
@@ -1348,6 +1353,7 @@ export function StageBottomBar(props: {
   const filmstripLoading = useDotwork((s) => s.session.filmstripLoading);
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
   const activePcPath = useDotwork((s) => s.session.activePcPath);
+  const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
   const doodleMode = useDotwork((s) => s.session.doodleMode);
   const doodleColor = useDotwork((s) => s.session.doodleColor);
   const allDoodleStrokes = useDotwork((s) => s.session.doodleStrokes);
@@ -1372,7 +1378,6 @@ export function StageBottomBar(props: {
     : null;
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
-  const supportsTimelineTools = Boolean(activeCaps?.supportsTimeline);
 
   return (
     <StageChrome
@@ -1409,10 +1414,6 @@ export function StageBottomBar(props: {
       onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
       onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
       onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
-      onToggleSketchPath={() =>
-        send({ type: 'ui/doodleModeChanged', mode: doodleMode === 'arrow' ? 'off' : 'arrow' })
-      }
-      onCaptureFilmstrip={supportsTimelineTools ? props.onCaptureFilmstrip : undefined}
       onScrubFilmstripTime={props.onScrubFilmstripTime}
       onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}
       onOpenDoodle={() =>
@@ -1424,6 +1425,23 @@ export function StageBottomBar(props: {
       onUndo={() => send({ type: 'ui/historyUndone' })}
       onRedo={() => send({ type: 'ui/historyRedone' })}
       onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
+      directPromptTargetLabel={directPromptTargetLabel}
+      directPromptBusy={designerTurn !== null}
+      directPromptFocusNonce={props.directPromptFocusNonce}
+      onSubmitDirectPrompt={
+        project
+          ? (text) =>
+              send({
+                type: 'ui/messageSubmitted',
+                projectId: project.id,
+                text,
+                isRule: false,
+                entityId: selectedEntityId ?? null,
+                pinId: null,
+                attachments,
+              })
+          : undefined
+      }
     />
   );
 }

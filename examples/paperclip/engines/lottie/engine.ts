@@ -4,11 +4,25 @@
 
 import {
   defineWebEngine,
+  type WebEngineDropSource,
   type WebEngineNode,
   type WebEngineScene,
   type WebEngineViewport,
 } from '@dotwork/engine-kit';
-import type { PcMutationOp, SelectionTransformGesture, SelectionTransformPlan } from '@dotwork/stage-protocol';
+import type {
+  DropActionSpec,
+  DropSourceKind,
+  EngineExportFormat,
+  EngineExportResult,
+  InspectorControlSpec,
+  InspectorControlValue,
+  InspectorSection,
+  LayerNode,
+  PcMutationOp,
+  PlaytestStateSnapshot,
+  SelectionTransformGesture,
+  SelectionTransformPlan,
+} from '@dotwork/stage-protocol';
 import pulseOrbJson from './animations/pulse-orb.json';
 import rocketLaunchJson from './animations/rocket-launch.json';
 import successCheckJson from './animations/success-check.json';
@@ -18,8 +32,15 @@ import {
   clamp,
   compileSceneToLottieDocument,
   decodeBase64Bytes,
+  exportLottieJson,
+  isLottieShapeTag,
+  isLottieTextTag,
+  LOTTIE_SHAPE_TAG_TO_KIND,
+  makeLottieVirtualLayerId,
   num,
+  packDotLottie,
   parseLottieJson,
+  parseLottieVirtualLayerId,
   resolveFrameForTime,
   str,
   unpackDotLottie,
@@ -150,11 +171,22 @@ function maybeFetchExternalLottie(src: string, state: LottieEngineState): void {
     });
 }
 
+function collectAllNodes(nodes: WebEngineNode[], out: WebEngineNode[] = []): WebEngineNode[] {
+  for (const n of nodes) {
+    out.push(n);
+    if (n.children.length > 0) collectAllNodes(n.children, out);
+  }
+  return out;
+}
+
 function syncStateFromScene(scene: WebEngineScene, state: LottieEngineState): void {
   const root = scene.firstTag('Lottie');
+  const hasDrawable = collectAllNodes(scene.nodes).some(
+    (n) => isLottieShapeTag(n.tag) || isLottieTextTag(n.tag),
+  );
   const requestedSrc = str(
     root?.args.src ?? scene.params.src,
-    scene.byTag('ShapeLayer').length > 0 ? 'procedural' : 'rocket-launch',
+    hasDrawable ? 'procedural' : 'rocket-launch',
   );
   maybeFetchExternalLottie(requestedSrc, state);
 
@@ -179,11 +211,222 @@ function makeSetArgOp(elementId: string, arg: string, value: number): PcMutation
   } as unknown as PcMutationOp;
 }
 
+function makePcLiteralExpr(value: string | number | boolean): Record<string, unknown> {
+  if (typeof value === 'boolean') return { kind: 'bool', value };
+  if (typeof value === 'number') {
+    return { kind: 'number', value: Math.round(value * 100) / 100 };
+  }
+  const trimmed = value.trim();
+  const varMatch = trimmed.match(/^var\(([^)]+)\)$/);
+  if (varMatch && varMatch[1]) {
+    const segments = varMatch[1].trim().split('.').map((s) => s.trim()).filter(Boolean);
+    if (segments.length > 0) return { kind: 'var', value: { segments } };
+  }
+  if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
+    return { kind: 'hexColor', value: trimmed };
+  }
+  return { kind: 'str', value };
+}
+
+function makeInsertElementOp(
+  parentId: string,
+  tag: string,
+  args: Array<[string, string | number | boolean]>,
+  name?: string | null,
+): PcMutationOp {
+  const id = `lottie-${tag.toLowerCase()}-${Math.random().toString(36).slice(2, 8)}`;
+  return {
+    op: 'insertChildElement',
+    parentId,
+    element: {
+      id,
+      tag,
+      name: name ?? null,
+      args: args.map(([k, v]) => [k, makePcLiteralExpr(v)]),
+      styles: [],
+      overrides: [],
+      children: [],
+    },
+  } as unknown as PcMutationOp;
+}
+
+function findMatchingLayerNode(scene: WebEngineScene, layerName: string): WebEngineNode | null {
+  for (const node of collectAllNodes(scene.nodes)) {
+    if (node.tag !== 'Layer') continue;
+    if (str(node.args.match, node.name ?? '') === layerName) return node;
+  }
+  return null;
+}
+
+function findMatchingColorSlotNode(scene: WebEngineScene, match: string): WebEngineNode | null {
+  for (const node of collectAllNodes(scene.nodes)) {
+    if (node.tag !== 'ColorSlot') continue;
+    if (str(node.args.match, '') === match) return node;
+  }
+  return null;
+}
+
+export const LOTTIE_EXPORT_FORMATS: readonly EngineExportFormat[] = [
+  {
+    id: 'lottie-json',
+    label: 'Lottie JSON',
+    filename: 'animation.json',
+    mimeType: 'application/json',
+    language: 'json',
+  },
+  {
+    id: 'dotlottie',
+    label: '.lottie Archive',
+    filename: 'animation.lottie',
+    mimeType: 'application/zip',
+    language: 'json',
+    binary: true,
+  },
+  {
+    id: 'mount-embed',
+    label: 'Embed (<Mount>)',
+    filename: 'embed.pc',
+    mimeType: 'text/plain',
+    language: 'tsx',
+  },
+];
+
 export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
   schema,
   clockModel: 'scrubbable',
   animate: true,
   controller: lottieController,
+  exportFormats: LOTTIE_EXPORT_FORMATS,
+
+  onExportArtifact(
+    formatId: string,
+    scene: WebEngineScene,
+    state: LottieEngineState,
+  ): EngineExportResult | null {
+    const baseName =
+      (state.customName ?? state.compiled.json.nm ?? state.compiled.playback.src ?? 'animation')
+        .replace(/\.[^.]+$/, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'animation';
+
+    if (formatId === 'lottie-json') {
+      return {
+        filename: `${baseName}.json`,
+        mimeType: 'application/json',
+        language: 'json',
+        text: exportLottieJson(
+          state.compiled,
+          state.runtimeColorOverrides,
+          state.runtimeHiddenLayers,
+        ),
+      };
+    }
+
+    if (formatId === 'dotlottie') {
+      const packed = packDotLottie(
+        state.compiled,
+        state.runtimeColorOverrides,
+        state.runtimeHiddenLayers,
+        baseName,
+      );
+      return {
+        filename: packed.filename,
+        mimeType: 'application/zip',
+        language: 'json',
+        bytes: packed.bytes,
+        text: [
+          `// dotLottie Archive: ${packed.filename} (${packed.bytes.byteLength.toLocaleString()} bytes)`,
+          `// Contains manifest.json + animations/${baseName}.json with all live overrides baked in.`,
+          `// Click "Download" above to save the binary .lottie file.`,
+          '',
+          packed.manifestJson,
+        ].join('\n'),
+      };
+    }
+
+    if (formatId === 'mount-embed') {
+      const rootName = scene.firstTag('Lottie')?.name || 'LottieShowcase';
+      return {
+        filename: `${baseName}-embed.pc`,
+        mimeType: 'text/plain',
+        language: 'tsx',
+        text: [
+          `// 1. Mount directly inside any Paperclip HTML, SwiftUI, or Compose screen:`,
+          `import "./engines/lottie/scene.pc" as anim`,
+          ``,
+          `div {`,
+          `  style { width: 360px; height: 360px; border-radius: 16px; overflow: hidden; }`,
+          `  anim.${rootName}(speed: ${state.compiled.playback.speed})`,
+          `}`,
+          ``,
+          `// 2. Or ship the exported ${baseName}.json / ${baseName}.lottie in any standard Lottie player:`,
+          `// <dotlottie-player src="/assets/${baseName}.lottie" autoplay loop />`,
+        ].join('\n'),
+      };
+    }
+
+    return null;
+  },
+
+  dropActions(kind: DropSourceKind): DropActionSpec[] {
+    if (kind === 'json') {
+      return [
+        {
+          id: 'load-lottie-json',
+          label: 'Load Lottie JSON',
+          description: 'Open this Bodymovin .json animation live on stage',
+          defaultAction: true,
+        },
+      ];
+    }
+    if (kind === 'archive') {
+      return [
+        {
+          id: 'load-dotlottie',
+          label: 'Load .lottie Archive',
+          description: 'Unpack and play this .lottie archive live on stage',
+          defaultAction: true,
+        },
+      ];
+    }
+    return [];
+  },
+
+  async onDropAction(
+    _actionId: string,
+    source: WebEngineDropSource,
+    _scene: WebEngineScene,
+    state: LottieEngineState,
+  ) {
+    const filename = source.filename ?? 'dropped.lottie';
+    let parsed: LottieJson | null = null;
+    if (source.text) {
+      parsed = parseLottieJson(source.text);
+    } else if (source.bytes) {
+      const lower = filename.toLowerCase();
+      if (lower.endsWith('.lottie') || lower.endsWith('.zip') || source.kind === 'archive') {
+        const entries = await unpackDotLottie(source.bytes);
+        if (entries.length > 0 && entries[0]) {
+          state.loadedPackEntries = entries;
+          parsed = entries[0].data;
+        }
+      } else {
+        try {
+          parsed = parseLottieJson(new TextDecoder().decode(source.bytes));
+        } catch {
+          parsed = null;
+        }
+      }
+    }
+    if (!parsed) return;
+    state.customJson = parsed;
+    state.customName = filename;
+    state.runtimeSrcOverride = null;
+    state.runtimeColorOverrides = {};
+    state.runtimeHiddenLayers = {};
+    state.runtimeMarkerOverride = null;
+    state.sceneKey = '';
+  },
 
   init(scene) {
     const loadedPresets = buildBundledPresets();
@@ -302,46 +545,45 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       state.compiled.playback.fit,
     );
 
-    // Ensure declarative ShapeLayer / TextLayer nodes always have crisp bounds even before first paint
-    for (const node of scene.byTag('ShapeLayer')) {
+    // Ensure declarative Lottie shape & text nodes always have crisp bounds even before first paint
+    for (const node of collectAllNodes(scene.nodes)) {
       if (out[node.sourceId]) continue;
-      const cx = num(node.args.x, doc.w * 0.5);
-      const cy = num(node.args.y, doc.h * 0.5);
-      const r = num(node.args.radius, 60);
-      const w = num(node.args.width, r * 2);
-      const h = num(node.args.height, r * 2);
-      out[node.sourceId] = {
-        x: t.offsetX + (cx - w * 0.5) * t.scaleX,
-        y: t.offsetY + (cy - h * 0.5) * t.scaleY,
-        width: Math.max(16, w * t.scaleX),
-        height: Math.max(16, h * t.scaleY),
-      };
-    }
-
-    for (const node of scene.byTag('TextLayer')) {
-      if (out[node.sourceId]) continue;
-      const cx = num(node.args.x, doc.w * 0.5);
-      const cy = num(node.args.y, doc.h * 0.82);
-      const sz = num(node.args.size, 28);
-      const text = str(node.args.text ?? node.text, 'DOTWORK');
-      const w = Math.max(sz * 2, text.length * sz * 0.62);
-      const h = sz * 1.3;
-      out[node.sourceId] = {
-        x: t.offsetX + (cx - w * 0.5) * t.scaleX,
-        y: t.offsetY + (cy - h * 0.5) * t.scaleY,
-        width: Math.max(24, w * t.scaleX),
-        height: Math.max(18, h * t.scaleY),
-      };
+      if (isLottieShapeTag(node.tag)) {
+        const cx = num(node.args.x, doc.w * 0.5);
+        const cy = num(node.args.y, doc.h * 0.5);
+        const r = num(node.args.radius, 60);
+        const w = num(node.args.width, r * 2);
+        const h = num(node.args.height, r * 2);
+        out[node.sourceId] = {
+          x: t.offsetX + (cx - w * 0.5) * t.scaleX,
+          y: t.offsetY + (cy - h * 0.5) * t.scaleY,
+          width: Math.max(16, w * t.scaleX),
+          height: Math.max(16, h * t.scaleY),
+        };
+      } else if (isLottieTextTag(node.tag)) {
+        const cx = num(node.args.x, doc.w * 0.5);
+        const cy = num(node.args.y, doc.h * 0.82);
+        const sz = num(node.args.size, 28);
+        const text = str(node.args.text ?? node.text, 'DOTWORK');
+        const w = Math.max(sz * 2, text.length * sz * 0.62);
+        const h = sz * 1.3;
+        out[node.sourceId] = {
+          x: t.offsetX + (cx - w * 0.5) * t.scaleX,
+          y: t.offsetY + (cy - h * 0.5) * t.scaleY,
+          width: Math.max(24, w * t.scaleX),
+          height: Math.max(18, h * t.scaleY),
+        };
+      }
     }
 
     return out;
   },
 
   describeNodeTransform(node: WebEngineNode) {
-    if (node.tag === 'ShapeLayer') {
-      return { canMove: true, canResizeBox: true, canScale: true };
+    if (isLottieShapeTag(node.tag)) {
+      return { canMove: true, canResizeBox: node.tag !== 'Path', canScale: true };
     }
-    if (node.tag === 'TextLayer' || node.tag === 'Layer') {
+    if (isLottieTextTag(node.tag) || node.tag === 'Layer') {
       return { canMove: true, canResizeBox: false, canScale: true };
     }
     return { canMove: false, canResizeBox: false, canScale: false };
@@ -354,7 +596,9 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     state: LottieEngineState,
     viewport: WebEngineViewport,
   ): SelectionTransformPlan | null {
-    if (node.tag !== 'ShapeLayer' && node.tag !== 'TextLayer' && node.tag !== 'Layer') {
+    const isShape = isLottieShapeTag(node.tag);
+    const isText = isLottieTextTag(node.tag);
+    if (!isShape && !isText && node.tag !== 'Layer') {
       return null;
     }
     const doc = state.compiled.json;
@@ -397,19 +641,27 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
       };
     }
 
-    if (gesture.kind === 'resizeBox' && node.tag === 'ShapeLayer') {
+    if (gesture.kind === 'resizeBox' && isShape) {
       const nextW = Math.max(12, Math.round(gesture.nextBox.width * invSx));
       const nextH = Math.max(12, Math.round(gesture.nextBox.height * invSy));
       const nextCx = Math.round((gesture.nextBox.x + gesture.nextBox.width * 0.5 - t.offsetX) * invSx);
       const nextCy = Math.round((gesture.nextBox.y + gesture.nextBox.height * 0.5 - t.offsetY) * invSy);
-      const shapeKind = str(node.args.shape, 'ellipse').toLowerCase();
+      const shapeKind =
+        LOTTIE_SHAPE_TAG_TO_KIND[node.tag] ?? str(node.args.shape, 'ellipse').toLowerCase();
       const ops: PcMutationOp[] = [
         makeSetArgOp(node.sourceId, 'x', nextCx),
         makeSetArgOp(node.sourceId, 'y', nextCy),
       ];
-      if (shapeKind === 'star' || shapeKind === 'polygon' || shapeKind === 'heart' || shapeKind === 'bolt' || shapeKind === 'check') {
+      if (
+        shapeKind === 'ring' ||
+        shapeKind === 'star' ||
+        shapeKind === 'polygon' ||
+        shapeKind === 'heart' ||
+        shapeKind === 'bolt' ||
+        shapeKind === 'check'
+      ) {
         ops.push(makeSetArgOp(node.sourceId, 'radius', Math.max(8, Math.round(Math.min(nextW, nextH) * 0.5))));
-      } else {
+      } else if (shapeKind !== 'path') {
         ops.push(makeSetArgOp(node.sourceId, 'width', nextW));
         ops.push(makeSetArgOp(node.sourceId, 'height', nextH));
       }
@@ -422,7 +674,7 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
 
     if (gesture.kind === 'scale') {
       const ratio = Number.isFinite(gesture.scaleRatio) && gesture.scaleRatio > 0 ? gesture.scaleRatio : 1;
-      if (node.tag === 'TextLayer') {
+      if (isText) {
         const curSize = num(node.args.size, 28);
         const nextSize = clamp(Math.round(curSize * ratio), 8, 256);
         return {
@@ -431,9 +683,25 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
           ops: [makeSetArgOp(node.sourceId, 'size', nextSize)],
         };
       }
-      if (node.tag === 'ShapeLayer') {
-        const shapeKind = str(node.args.shape, 'ellipse').toLowerCase();
-        if (shapeKind === 'star' || shapeKind === 'polygon' || shapeKind === 'heart' || shapeKind === 'bolt' || shapeKind === 'check') {
+      if (isShape) {
+        const shapeKind =
+          LOTTIE_SHAPE_TAG_TO_KIND[node.tag] ?? str(node.args.shape, 'ellipse').toLowerCase();
+        if (shapeKind === 'path') {
+          const curScale = num(node.args.scale, 1);
+          return {
+            kind: 'pcMutate',
+            label: `Scale ${node.name ?? node.tag}`,
+            ops: [makeSetArgOp(node.sourceId, 'scale', clamp(curScale * ratio, 0.05, 4.0))],
+          };
+        }
+        if (
+          shapeKind === 'ring' ||
+          shapeKind === 'star' ||
+          shapeKind === 'polygon' ||
+          shapeKind === 'heart' ||
+          shapeKind === 'bolt' ||
+          shapeKind === 'check'
+        ) {
           const curR = num(node.args.radius, 48);
           return {
             kind: 'pcMutate',
@@ -458,9 +726,11 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
   },
 
   getGizmos(nodeId, scene, state) {
-    const target =
-      scene.byTag('ShapeLayer').find((n) => n.sourceId === nodeId || n.id === nodeId || n.name === nodeId) ??
-      scene.byTag('TextLayer').find((n) => n.sourceId === nodeId || n.id === nodeId || n.name === nodeId);
+    const target = collectAllNodes(scene.nodes).find(
+      (n) =>
+        (isLottieShapeTag(n.tag) || isLottieTextTag(n.tag)) &&
+        (n.sourceId === nodeId || n.id === nodeId || n.name === nodeId),
+    );
     if (!target) return [];
     const doc = state.compiled.json;
     const nx = clamp(num(target.args.x, doc.w * 0.5) / Math.max(1, doc.w), 0, 1);
@@ -474,6 +744,375 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
         label: target.name ?? target.tag,
       },
     ];
+  },
+
+  getLayers(scene: WebEngineScene, state: LottieEngineState, viewport: WebEngineViewport): LayerNode[] {
+    const root = scene.firstTag('Lottie');
+    const parentId = root?.sourceId ?? null;
+    const vw = Math.max(1, viewport.width);
+    const vh = Math.max(1, viewport.height);
+    const out: LayerNode[] = [];
+
+    for (const layer of state.compiled.layers) {
+      // Skip declarative `.pc` layers (they already live in the AST tree)
+      if (layer.sourceId) continue;
+      // Skip layers already promoted to a `<Layer>` override node in `.pc`
+      const mappedId = state.compiled.sourceIdByLayerIndex[layer.index];
+      const vid = makeLottieVirtualLayerId(layer.index, layer.name);
+      if (mappedId && mappedId !== vid) continue;
+
+      const box = state.layerBounds[vid];
+      const hidden =
+        !layer.visible ||
+        Boolean(state.runtimeHiddenLayers[layer.name]) ||
+        Boolean(state.runtimeHiddenLayers[String(layer.index)]);
+
+      out.push({
+        id: vid,
+        parentId,
+        name: layer.name,
+        kind: layer.type === 5 ? 'text' : 'element',
+        badge: layer.typeLabel,
+        color: layer.colors[0] ?? null,
+        hidden,
+        toggleable: true,
+        virtual: true,
+        ...(box
+          ? {
+              normRect: {
+                x: clamp(box.x / vw, 0, 1),
+                y: clamp(box.y / vh, 0, 1),
+                width: clamp(box.width / vw, 0, 1),
+                height: clamp(box.height / vh, 0, 1),
+              },
+            }
+          : {}),
+        meta: {
+          layerIndex: layer.index,
+          layerName: layer.name,
+          layerType: layer.typeLabel,
+          colors: layer.colors,
+          inFrame: layer.inFrame,
+          outFrame: layer.outFrame,
+          source: state.customName ?? state.compiled.playback.src,
+        },
+      });
+    }
+    return out;
+  },
+
+  onToggleLayer(
+    layerId: string,
+    scene: WebEngineScene,
+    state: LottieEngineState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) {
+    const parsed = parseLottieVirtualLayerId(layerId);
+    if (!parsed) return;
+    const currentlyHidden =
+      Boolean(state.runtimeHiddenLayers[parsed.name]) ||
+      Boolean(state.runtimeHiddenLayers[String(parsed.index)]);
+    const nextHidden = !currentlyHidden;
+    state.runtimeHiddenLayers[parsed.name] = nextHidden;
+
+    const root = scene.firstTag('Lottie');
+    if (!root) return;
+    const existing = findMatchingLayerNode(scene, parsed.name);
+    if (existing) {
+      mutate(
+        [
+          {
+            op: 'setElementArg',
+            elementId: existing.sourceId,
+            arg: 'visible',
+            value: makePcLiteralExpr(!nextHidden),
+          } as unknown as PcMutationOp,
+        ],
+        `${nextHidden ? 'Hide' : 'Show'} ${parsed.name}`,
+      );
+    } else {
+      mutate(
+        [
+          makeInsertElementOp(root.sourceId, 'Layer', [
+            ['match', parsed.name],
+            ['visible', !nextHidden],
+          ]),
+        ],
+        `${nextHidden ? 'Hide' : 'Show'} ${parsed.name}`,
+      );
+    }
+  },
+
+  onInspectLayer(
+    layerId: string,
+    _scene: WebEngineScene,
+    state: LottieEngineState,
+  ): InspectorSection[] {
+    const parsed = parseLottieVirtualLayerId(layerId);
+    if (!parsed) return [];
+    const summary = state.compiled.layers[parsed.index];
+    if (!summary) return [];
+
+    const hidden =
+      !summary.visible ||
+      Boolean(state.runtimeHiddenLayers[summary.name]) ||
+      Boolean(state.runtimeHiddenLayers[String(summary.index)]);
+
+    const layerControls: InspectorControlSpec[] = [
+      {
+        kind: 'toggle',
+        id: 'vlayer.visible',
+        label: 'Visible',
+        value: !hidden,
+      },
+    ];
+
+    const colors = summary.colors.slice(0, 4);
+    colors.forEach((hex, idx) => {
+      const liveHex = state.runtimeColorOverrides[hex] ?? hex;
+      layerControls.push({
+        kind: 'color',
+        id: `vlayer.color.${idx}`,
+        label: colors.length === 1 ? 'Color' : `Color ${idx + 1}`,
+        value: liveHex,
+        supportsTokenRef: true,
+      });
+    });
+
+    const sections: InspectorSection[] = [
+      {
+        id: `lottie.vlayer.${summary.index}`,
+        title: summary.name,
+        scope: 'entity',
+        tab: 'design',
+        targetId: layerId,
+        summary: `${summary.typeLabel} · f${Math.round(summary.inFrame)}–${Math.round(summary.outFrame)}`,
+        controls: layerControls,
+      },
+      {
+        id: `lottie.vlayer.promote.${summary.index}`,
+        title: 'Direct & Promote',
+        scope: 'entity',
+        tab: 'design',
+        targetId: layerId,
+        controls: [
+          {
+            kind: 'action',
+            id: 'vlayer.promote',
+            label: 'Promote Layer to .pc',
+          },
+          {
+            kind: 'action',
+            id: 'vlayer.replace',
+            label: 'Replace with Editable Shape',
+            accent: true,
+          },
+        ],
+      },
+    ];
+    return sections;
+  },
+
+  onLayerControl(
+    layerId: string,
+    controlId: string,
+    value: InspectorControlValue,
+    scene: WebEngineScene,
+    state: LottieEngineState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ): boolean {
+    const parsed = parseLottieVirtualLayerId(layerId);
+    if (!parsed) return false;
+    const summary = state.compiled.layers[parsed.index];
+    if (!summary) return false;
+    const root = scene.firstTag('Lottie');
+
+    if (controlId === 'vlayer.visible' && typeof value === 'boolean') {
+      state.runtimeHiddenLayers[summary.name] = !value;
+      if (root) {
+        const existing = findMatchingLayerNode(scene, summary.name);
+        if (existing) {
+          mutate(
+            [
+              {
+                op: 'setElementArg',
+                elementId: existing.sourceId,
+                arg: 'visible',
+                value: makePcLiteralExpr(value),
+              } as unknown as PcMutationOp,
+            ],
+            `${value ? 'Show' : 'Hide'} ${summary.name}`,
+          );
+        } else {
+          mutate(
+            [
+              makeInsertElementOp(root.sourceId, 'Layer', [
+                ['match', summary.name],
+                ['visible', value],
+              ]),
+            ],
+            `${value ? 'Show' : 'Hide'} ${summary.name}`,
+          );
+        }
+      }
+      return true;
+    }
+
+    if (controlId.startsWith('vlayer.color.') && typeof value === 'string') {
+      const idx = Number(controlId.slice('vlayer.color.'.length));
+      const origHex = summary.colors[idx];
+      if (!origHex) return false;
+      const trimmed = value.trim();
+      if (!trimmed.startsWith('var(')) {
+        state.runtimeColorOverrides[origHex] = trimmed;
+      }
+      if (root) {
+        const existingSlot = findMatchingColorSlotNode(scene, origHex);
+        if (existingSlot) {
+          mutate(
+            [
+              {
+                op: 'setElementArg',
+                elementId: existingSlot.sourceId,
+                arg: 'color',
+                value: makePcLiteralExpr(trimmed),
+              } as unknown as PcMutationOp,
+            ],
+            `Recolor ${summary.name}`,
+          );
+        } else {
+          mutate(
+            [
+              makeInsertElementOp(root.sourceId, 'ColorSlot', [
+                ['match', origHex],
+                ['color', trimmed],
+              ]),
+            ],
+            `Recolor ${summary.name}`,
+          );
+        }
+      }
+      return true;
+    }
+
+    if (controlId === 'vlayer.promote' && root) {
+      const existing = findMatchingLayerNode(scene, summary.name);
+      if (!existing) {
+        mutate(
+          [
+            makeInsertElementOp(root.sourceId, 'Layer', [
+              ['match', summary.name],
+              ['visible', true],
+            ]),
+          ],
+          `Promote ${summary.name} to .pc`,
+        );
+      }
+      return true;
+    }
+
+    if (controlId === 'vlayer.replace' && root) {
+      const doc = state.compiled.json;
+      const cx = Math.round(doc.w * 0.5);
+      const cy = Math.round(doc.h * 0.5);
+      const fill = summary.colors[0] ?? '#52ffd8';
+      state.runtimeHiddenLayers[summary.name] = true;
+      const ops: PcMutationOp[] = [];
+      const existing = findMatchingLayerNode(scene, summary.name);
+      if (existing) {
+        ops.push({
+          op: 'setElementArg',
+          elementId: existing.sourceId,
+          arg: 'replace',
+          value: makePcLiteralExpr(true),
+        } as unknown as PcMutationOp);
+      } else {
+        ops.push(
+          makeInsertElementOp(root.sourceId, 'Layer', [
+            ['match', summary.name],
+            ['replace', true],
+          ]),
+        );
+      }
+      ops.push(
+        makeInsertElementOp(
+          root.sourceId,
+          'Ellipse',
+          [
+            ['x', cx],
+            ['y', cy],
+            ['width', Math.round(doc.w * 0.28)],
+            ['height', Math.round(doc.h * 0.28)],
+            ['fill', fill],
+            ['motion', 'pulse'],
+          ],
+          summary.name.replace(/[^a-zA-Z0-9_]+/g, '_').replace(/^(\d)/, '_$1') || 'ReplacedLayer',
+        ),
+      );
+      mutate(ops, `Replace ${summary.name} with editable shape`);
+      return true;
+    }
+
+    return false;
+  },
+
+  getPlaytestState(
+    _scene: WebEngineScene,
+    state: LottieEngineState,
+  ): PlaytestStateSnapshot | null {
+    const markers = state.compiled.markers ?? [];
+    if (markers.length === 0) {
+      return {
+        scenes: [],
+        activeSceneIndex: 0,
+        cues: [],
+        drivers: [],
+        calm: false,
+        supportsCutout: false,
+        supportsExportBundle: false,
+        variants: [],
+        candidates: [],
+        previewCandidateId: null,
+      };
+    }
+    const activeMarker = state.runtimeMarkerOverride ?? state.compiled.playback.marker ?? '';
+    return {
+      scenes: [],
+      activeSceneIndex: 0,
+      cues: [
+        { id: '__all__', label: 'All', active: !activeMarker },
+        ...markers.map((m) => ({
+          id: m.cm,
+          label: m.cm,
+          active: activeMarker === m.cm,
+        })),
+      ],
+      drivers: [],
+      calm: false,
+      supportsCutout: false,
+      supportsExportBundle: false,
+      variants: [],
+      candidates: [],
+      previewCandidateId: null,
+    };
+  },
+
+  onFireCue(
+    cueId: string,
+    _scene: WebEngineScene,
+    state: LottieEngineState,
+  ) {
+    if (cueId === '__all__') {
+      state.runtimeMarkerOverride = '';
+      state.runtimeProgressOverride = 0;
+      state.scrubTimeSeconds = null;
+      return;
+    }
+    const marker = (state.compiled.markers ?? []).find((m) => m.cm === cueId);
+    if (!marker) return;
+    state.runtimeMarkerOverride = marker.cm;
+    state.runtimeProgressOverride = 0;
+    state.scrubTimeSeconds = Math.max(0, marker.tm / Math.max(1, state.compiled.json.fr));
   },
 
   snapshot(state) {

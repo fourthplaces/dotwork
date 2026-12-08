@@ -1305,13 +1305,13 @@ export function renderLottieFrame(
 
   ctx.restore();
 
-  // Subtle corner frame pill in Design mode
+  // Subtle bottom-left corner frame pill in Design mode (stays clear of Studio's top Stage nav pill)
   if (mode === 'design' && compiled.playback.showGuides) {
     const label = `${doc.nm ?? 'Lottie'} · f${Math.round(frame)}/${Math.round(doc.op)} · ${doc.fr}fps`;
     ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
     const tw = typeof ctx.measureText === 'function' ? ctx.measureText(label).width : label.length * 6;
     const px = compTransform.offsetX + 10;
-    const py = compTransform.offsetY + 10;
+    const py = compTransform.offsetY + doc.h * compTransform.scaleY - 30;
     ctx.fillStyle = 'rgba(10, 15, 30, 0.72)';
     if (typeof ctx.roundRect === 'function') {
       ctx.beginPath();

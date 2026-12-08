@@ -1,11 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { InspectorTokenSwatch } from '@dotwork/stage-protocol';
 import {
   IconComment,
   IconMinus,
-  IconPause,
   IconPencil,
-  IconPlay,
   IconPlus,
 } from '../../primitives/Icons.tsx';
 import {
@@ -24,6 +22,14 @@ export type HistoryStepItem = {
 export type StageFilmstripFrame = {
   time: number;
   url: string;
+};
+
+export type StagePlaytestPill = {
+  id: string;
+  label: string;
+  kind: 'cue' | 'variant' | 'scene';
+  active?: boolean;
+  flashing?: boolean;
 };
 
 export type StageChromeProps = {
@@ -66,12 +72,67 @@ export type StageChromeProps = {
   onUndo: () => void;
   onRedo: () => void;
   onScrubHistory: (cursor: number) => void;
+  /** Floating one-click state/marker/variant playtest pills (rendered when >= 2 items exist). */
+  playtestPills?: StagePlaytestPill[];
+  onSelectPlaytestPill?: (pill: StagePlaytestPill) => void;
+  /** Target label shown inside the inline Direct AI prompt pill (e.g. selected layer name). */
+  directPromptTargetLabel?: string | null;
+  directPromptBusy?: boolean;
+  directPromptFocusNonce?: number;
+  onSubmitDirectPrompt?: (text: string) => void;
 };
 
 export function StageChrome(props: StageChromeProps) {
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [replaying, setReplaying] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [directOpen, setDirectOpen] = useState(false);
+  const [directDraft, setDirectDraft] = useState('');
+  const directInputRef = useRef<HTMLInputElement | null>(null);
+  const lastFocusNonceRef = useRef(props.directPromptFocusNonce ?? 0);
+  const prevDoodleCountRef = useRef(props.doodleStrokeCount ?? 0);
+
+  useEffect(() => {
+    const nextNonce = props.directPromptFocusNonce ?? 0;
+    if (nextNonce > lastFocusNonceRef.current) {
+      lastFocusNonceRef.current = nextNonce;
+      setDirectOpen(true);
+      setTimeout(() => directInputRef.current?.focus(), 0);
+    }
+  }, [props.directPromptFocusNonce]);
+
+  // As soon as the user finishes sketching a doodle stroke, surface the AI Director bar
+  // so annotating & sending the doodle feels like one continuous gesture.
+  useEffect(() => {
+    const count = props.doodleStrokeCount ?? 0;
+    if (props.doodleActive && count > prevDoodleCountRef.current && props.onSubmitDirectPrompt) {
+      setDirectOpen(true);
+    }
+    prevDoodleCountRef.current = count;
+  }, [props.doodleActive, props.doodleStrokeCount, props.onSubmitDirectPrompt]);
+
+  // Collapse the Morphing Island cleanly on Escape from anywhere (even when focus is on a toolbar button).
+  useEffect(() => {
+    if (!directOpen && !props.doodleActive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setDirectOpen(false);
+      if (props.doodleActive) {
+        props.onOpenDoodle();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [directOpen, props.doodleActive, props.onOpenDoodle]);
+
+  const submitDirect = () => {
+    const text = directDraft.trim();
+    if (!text || !props.onSubmitDirectPrompt || props.directPromptBusy) return;
+    props.onSubmitDirectPrompt(text);
+    setDirectDraft('');
+    setDirectOpen(false);
+    if (props.doodleActive) {
+      props.onOpenDoodle();
+    }
+  };
 
   const isLoading = Boolean(props.loadingText);
   useEffect(() => {
@@ -94,38 +155,6 @@ export function StageChrome(props: StageChromeProps) {
   const dotsLabel =
     props.dotCount >= 1000 ? `${(props.dotCount / 1000).toFixed(1)}k` : String(props.dotCount);
   const zoomPct = `${Math.round(props.zoom * 100)}%`;
-  const total = props.history.length;
-  const cursor = Math.max(0, Math.min(total, props.historyCursor));
-
-  useEffect(() => {
-    if (total === 0) {
-      setHistoryOpen(false);
-      setReplaying(false);
-    }
-  }, [total]);
-
-  useEffect(() => {
-    if (!replaying || total === 0) return;
-    if (cursor >= total) {
-      setReplaying(false);
-      return;
-    }
-    const id = setTimeout(() => {
-      props.onScrubHistory(cursor + 1);
-    }, 650);
-    return () => clearTimeout(id);
-  }, [replaying, cursor, total, props.onScrubHistory]);
-
-  const toggleReplay = () => {
-    if (replaying) {
-      setReplaying(false);
-      return;
-    }
-    if (cursor >= total) {
-      props.onScrubHistory(0);
-    }
-    setReplaying(true);
-  };
 
   const renderMode = props.renderOnly ?? 'all';
   const showLoader = renderMode !== 'toolbar';
@@ -218,69 +247,215 @@ export function StageChrome(props: StageChromeProps) {
           </div>
         ) : null}
 
-        {historyOpen && total > 0 ? (
-          <div className="dw-history-popover" data-testid="history-popover">
-            <div className="dw-history-head">
-              <button
-                type="button"
-                className="dw-tool-btn dw-tool-btn--xs"
-                title={replaying ? 'Stop playback' : 'Play changes'}
-                onClick={toggleReplay}
-              >
-                {replaying ? <IconPause /> : <IconPlay />}
-              </button>
+        {props.placingComment ? (
+          <div
+            className="dw-pin-mode-pill"
+            role="status"
+            data-testid="stage-pin-mode-pill"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <IconComment />
+            <span>Click anywhere on canvas to drop a pin</span>
+            <button
+              type="button"
+              className="dw-pin-mode-cancel"
+              title="Exit pin mode (Esc)"
+              aria-label="Exit pin mode"
+              onClick={props.onToggleCommentMode}
+            >
+              ✕
+            </button>
+          </div>
+        ) : (directOpen || props.doodleActive) && props.onSubmitDirectPrompt ? (
+          <form
+            className="dw-morph-island"
+            data-testid="stage-direct-prompt"
+            onPointerDown={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitDirect();
+            }}
+          >
+            <div className="dw-morph-island-top">
+              <div className="dw-morph-island-chips">
+                <span className="dw-direct-chip" title="Current AI target">
+                  <span className="dw-direct-spark" aria-hidden="true">✦</span>
+                  <span>{props.directPromptTargetLabel || 'Canvas'}</span>
+                </span>
+                {props.hasDoodleStrokes && (props.doodleStrokeCount ?? 0) > 0 ? (
+                  <span className="dw-morph-doodle-chip">
+                    <span
+                      className="dw-morph-doodle-swatch"
+                      style={{ background: props.doodleColor || '#f472b6' }}
+                    />
+                    <span>
+                      {props.doodleStrokeCount} {props.doodleStrokeCount === 1 ? 'doodle' : 'doodles'}
+                    </span>
+                    {props.onClearDoodles ? (
+                      <button
+                        type="button"
+                        className="dw-direct-chip-clear"
+                        data-testid="doodle-clear-btn"
+                        title="Clear doodles"
+                        aria-label="Clear doodles"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onClearDoodles?.();
+                        }}
+                      >
+                        ×
+                      </button>
+                    ) : null}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="dw-morph-island-right">
+                {props.doodleActive && props.onDoodleColorChange ? (
+                  <div
+                    className="dw-morph-inks"
+                    data-testid="doodle-color-fan"
+                    role="group"
+                    aria-label="Doodle ink colors"
+                  >
+                    {[
+                      { hex: '#6ee7b7', label: 'Emerald ink' },
+                      { hex: '#7dd3fc', label: 'Sky ink' },
+                      { hex: '#fcd34d', label: 'Amber ink' },
+                      { hex: '#f472b6', label: 'Rose ink' },
+                      { hex: '#f8fafc', label: 'Chalk ink' },
+                    ].map((sw) => {
+                      const selected =
+                        (props.doodleColor || '#6ee7b7').toLowerCase() === sw.hex.toLowerCase();
+                      return (
+                        <button
+                          key={sw.hex}
+                          type="button"
+                          className={`dw-ink-dot${selected ? ' dw-ink-dot--selected' : ''}`}
+                          title={sw.label}
+                          aria-label={sw.label}
+                          aria-pressed={selected}
+                          style={{ background: sw.hex }}
+                          onClick={() => props.onDoodleColorChange?.(sw.hex)}
+                        />
+                      );
+                    })}
+                    <ColorPickerControl
+                      targetId={null}
+                      placement="top"
+                      control={{
+                        kind: 'color',
+                        id: 'doodle-ink',
+                        label: 'Doodle ink',
+                        value: props.doodleColor || '#6ee7b7',
+                        allowGradient: false,
+                        tokenSwatches:
+                          props.doodleTokenSwatches && props.doodleTokenSwatches.length > 0
+                            ? props.doodleTokenSwatches
+                            : undefined,
+                        swatches: ['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6', '#f8fafc'],
+                      }}
+                      onChange={(_targetId, _controlId, nextColor) => {
+                        props.onDoodleColorChange?.(nextColor);
+                      }}
+                      renderTrigger={({ open, toggle }) => (
+                        <button
+                          type="button"
+                          className={`dw-ink-dot dw-ink-dot--rainbow${open ? ' dw-ink-dot--selected' : ''}`}
+                          title="Custom doodle color"
+                          aria-label="Custom doodle color"
+                          aria-expanded={open}
+                          aria-haspopup="dialog"
+                          data-testid="doodle-custom-color-trigger"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggle(e.currentTarget);
+                          }}
+                        />
+                      )}
+                    />
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  className="dw-morph-close"
+                  title="Collapse bar (Esc)"
+                  aria-label="Collapse bar"
+                  onClick={() => {
+                    setDirectOpen(false);
+                    if (props.doodleActive) props.onOpenDoodle();
+                  }}
+                >
+                  {props.doodleActive ? 'Done' : 'Esc'}
+                </button>
+              </div>
+            </div>
+
+            <div className="dw-morph-island-main">
               <input
-                type="range"
-                className="dw-history-slider"
-                min={0}
-                max={total}
-                step={1}
-                value={cursor}
-                aria-label="Scrub history"
-                onChange={(e) => {
-                  setReplaying(false);
-                  props.onScrubHistory(Number(e.target.value));
+                ref={directInputRef}
+                type="text"
+                className="dw-direct-input"
+                value={directDraft}
+                disabled={props.directPromptBusy}
+                placeholder={
+                  props.hasDoodleStrokes
+                    ? props.directPromptTargetLabel
+                      ? `Annotate your doodle for "${props.directPromptTargetLabel}"…`
+                      : 'Annotate your doodle…'
+                    : props.directPromptTargetLabel
+                      ? `Direct "${props.directPromptTargetLabel}"…`
+                      : 'Direct this canvas…'
+                }
+                aria-label="Direct selection with AI"
+                data-testid="stage-direct-input"
+                onChange={(e) => setDirectDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setDirectOpen(false);
+                    if (props.doodleActive) props.onOpenDoodle();
+                  }
                 }}
               />
-              <span className="dw-history-count">
-                {cursor}/{total}
-              </span>
-            </div>
-            <div className="dw-history-list">
               <button
                 type="button"
-                className={`dw-history-row${cursor === 0 ? ' dw-history-row--active' : ''}`}
+                className={`dw-direct-pin-btn${props.doodleActive ? ' dw-direct-pin-btn--active' : ''}`}
+                style={props.doodleActive && props.doodleColor ? { color: props.doodleColor } : undefined}
+                title={props.doodleActive ? 'Stop sketching' : 'Sketch on canvas for AI'}
+                aria-label="Sketch on canvas"
+                aria-pressed={Boolean(props.doodleActive)}
+                data-testid="stage-direct-doodle-btn"
+                onClick={props.onOpenDoodle}
+              >
+                <IconPencil />
+              </button>
+              <button
+                type="button"
+                className="dw-direct-pin-btn"
+                title="Drop a spatial pin on canvas (C)"
+                aria-label="Drop comment pin"
+                data-testid="stage-direct-pin-btn"
                 onClick={() => {
-                  setReplaying(false);
-                  props.onScrubHistory(0);
+                  setDirectOpen(false);
+                  if (props.doodleActive) props.onOpenDoodle();
+                  props.onToggleCommentMode();
                 }}
               >
-                <span className="dw-history-idx">0</span>
-                <span className="dw-history-lbl">Original</span>
+                <IconComment />
               </button>
-              {props.history.map((item, i) => {
-                const step = i + 1;
-                const active = cursor === step;
-                const future = step > cursor;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`dw-history-row${active ? ' dw-history-row--active' : ''}${future ? ' dw-history-row--future' : ''}`}
-                    onClick={() => {
-                      setReplaying(false);
-                      props.onScrubHistory(step);
-                    }}
-                  >
-                    <span className="dw-history-idx">{step}</span>
-                    <span className="dw-history-lbl">{item.label}</span>
-                  </button>
-                );
-              })}
+              <button
+                type="submit"
+                className="dw-direct-send"
+                disabled={props.directPromptBusy || !directDraft.trim()}
+                title="Send to AI Designer (Enter)"
+                data-testid="stage-direct-submit"
+              >
+                {props.directPromptBusy ? '…' : '↵'}
+              </button>
             </div>
-          </div>
-        ) : null}
-
+          </form>
+        ) : (
         <StageToolbarPill
           root={{ role: 'toolbar', 'aria-label': 'Canvas tools', 'data-testid': 'stage-toolbar' }}
         >
@@ -299,266 +474,45 @@ export function StageChrome(props: StageChromeProps) {
               <StageToolSep root={{ 'aria-hidden': true }} />
             </>
           ) : null}
-
-          <StageToolBtn
-            active={props.placingComment}
-            root={{
-              title: 'Comment pin',
-              'aria-label': 'Comment pin',
-              'aria-pressed': props.placingComment,
-              onClick: props.onToggleCommentMode,
-            }}
-          >
-            <IconComment />
-          </StageToolBtn>
-          <div
-            style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
-          >
-            {props.doodleActive && props.onDoodleColorChange ? (
-              <div
-                data-testid="doodle-color-fan"
-                role="group"
-                aria-label="Doodle ink colors"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                  position: 'absolute',
-                  left: '50%',
-                  bottom: '100%',
-                  width: 0,
-                  height: 0,
-                  pointerEvents: 'none',
-                  zIndex: 50,
-                }}
-              >
-                {props.hasDoodleStrokes && props.onClearDoodles ? (
-                  <button
-                    type="button"
-                    data-testid="doodle-clear-btn"
-                    title="Clear all doodles (⌘Z undoes last stroke)"
-                    aria-label="Clear doodles"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onClearDoodles?.();
-                    }}
-                    style={{
-                      position: 'absolute',
-                      left: -86 - 10,
-                      top: -2 - 10,
-                      width: 20,
-                      height: 20,
-                      borderRadius: 999,
-                      padding: 0,
-                      background: 'rgba(15, 23, 42, 0.94)',
-                      color: '#fca5a5',
-                      border: '1.5px solid rgba(248, 113, 113, 0.55)',
-                      boxShadow: '0 4px 10px rgba(0,0,0,0.42)',
-                      cursor: 'pointer',
-                      pointerEvents: 'auto',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontSize: 10,
-                      fontWeight: 600,
-                      lineHeight: 1,
-                    }}
-                  >
-                    ✕
-                  </button>
-                ) : null}
-                {[
-                  { hex: '#6ee7b7', label: 'Emerald ink', dx: -68, dy: -22 },
-                  { hex: '#7dd3fc', label: 'Sky ink', dx: -44, dy: -46 },
-                  { hex: '#fcd34d', label: 'Amber ink', dx: -15, dy: -58 },
-                  { hex: '#f472b6', label: 'Rose ink', dx: 15, dy: -58 },
-                  { hex: '#f8fafc', label: 'Chalk ink', dx: 44, dy: -46 },
-                ].map((sw) => {
-                  const selected =
-                    (props.doodleColor || '#6ee7b7').toLowerCase() === sw.hex.toLowerCase();
-                  return (
-                    <button
-                      key={sw.hex}
-                      type="button"
-                      title={sw.label}
-                      aria-label={sw.label}
-                      aria-pressed={selected}
-                      onClick={() => props.onDoodleColorChange?.(sw.hex)}
-                      style={{
-                        position: 'absolute',
-                        left: sw.dx - 11,
-                        top: sw.dy - 11,
-                        width: 22,
-                        height: 22,
-                        borderRadius: 999,
-                        padding: 0,
-                        background: sw.hex,
-                        border: selected
-                          ? '2.5px solid #ffffff'
-                          : '1.5px solid rgba(15, 23, 42, 0.72)',
-                        boxShadow: selected
-                          ? `0 0 0 2px ${sw.hex}66, 0 6px 14px rgba(0,0,0,0.45)`
-                          : '0 4px 10px rgba(0,0,0,0.38)',
-                        cursor: 'pointer',
-                        pointerEvents: 'auto',
-                        transform: selected ? 'scale(1.14)' : 'scale(1)',
-                        transition: 'transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease',
-                      }}
-                    />
-                  );
-                })}
-                <ColorPickerControl
-                  targetId={null}
-                  placement="top"
-                  control={{
-                    kind: 'color',
-                    id: 'doodle-ink',
-                    label: 'Doodle ink',
-                    value: props.doodleColor || '#6ee7b7',
-                    allowGradient: false,
-                    tokenSwatches:
-                      props.doodleTokenSwatches && props.doodleTokenSwatches.length > 0
-                        ? props.doodleTokenSwatches
-                        : undefined,
-                    swatches: ['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6', '#f8fafc'],
-                  }}
-                  onChange={(_targetId, _controlId, nextColor) => {
-                    props.onDoodleColorChange?.(nextColor);
-                  }}
-                  renderTrigger={({ open, toggle }) => (
-                    <button
-                      type="button"
-                      title="Custom doodle color"
-                      aria-label="Custom doodle color"
-                      aria-expanded={open}
-                      aria-haspopup="dialog"
-                      data-testid="doodle-custom-color-trigger"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggle(e.currentTarget);
-                      }}
-                      style={{
-                        position: 'absolute',
-                        left: 68 - 11,
-                        top: -22 - 11,
-                        width: 22,
-                        height: 22,
-                        borderRadius: 999,
-                        padding: 0,
-                        background:
-                          'conic-gradient(#f43f5e, #f59e0b, #10b981, #38bdf8, #a855f7, #f43f5e)',
-                        border: open
-                          ? '2.5px solid #ffffff'
-                          : '1.5px solid rgba(255,255,255,0.75)',
-                        boxShadow: open
-                          ? '0 0 0 2px rgba(255,255,255,0.35), 0 6px 14px rgba(0,0,0,0.45)'
-                          : '0 4px 10px rgba(0,0,0,0.42)',
-                        cursor: 'pointer',
-                        pointerEvents: 'auto',
-                        transform: open ? 'scale(1.14)' : 'scale(1)',
-                        transition:
-                          'transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease',
-                      }}
-                    />
-                  )}
-                />
-              </div>
-            ) : null}
-            <StageToolBtn
-              active={Boolean(props.doodleActive)}
-              root={{
-                title:
-                  (props.doodleStrokeCount ?? 0) > 0
-                    ? `Doodle pen · ${props.doodleStrokeCount} ${props.doodleStrokeCount === 1 ? 'stroke' : 'strokes'} on canvas (shared with AI & comments)`
-                    : 'Doodle pen (sketch over canvas for AI or comments)',
-                'aria-label': 'Doodle',
-                'aria-pressed': Boolean(props.doodleActive),
-                'data-testid': 'stage-doodle-btn',
-                onClick: props.onOpenDoodle,
-                style: {
-                  position: 'relative',
-                  ...(props.doodleActive && props.doodleColor
-                    ? { color: props.doodleColor }
-                    : {}),
-                },
+          {props.onSubmitDirectPrompt ? (
+            <button
+              type="button"
+              className="dw-morph-trigger"
+              title={
+                props.directPromptTargetLabel
+                  ? `Direct "${props.directPromptTargetLabel}" with AI (⌘J)`
+                  : 'Direct with AI (⌘J)'
+              }
+              aria-label="Direct with AI"
+              data-testid="stage-direct-toggle"
+              onClick={() => {
+                setDirectOpen(true);
+                setTimeout(() => directInputRef.current?.focus(), 0);
               }}
             >
-              <IconPencil />
-              {!props.doodleActive && props.hasDoodleStrokes ? (
+              <span className="dw-direct-spark" aria-hidden="true">✦</span>
+              {props.hasDoodleStrokes && (props.doodleStrokeCount ?? 0) > 0 ? (
                 <span
+                  className="dw-morph-trigger-dot"
                   data-testid="stage-doodle-badge"
                   aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    top: 4,
-                    right: 4,
-                    width: 6,
-                    height: 6,
-                    borderRadius: '999px',
-                    background: props.doodleColor || '#f472b6',
-                    boxShadow: '0 0 0 1.5px rgba(15, 23, 42, 0.9)',
-                    pointerEvents: 'none',
-                  }}
+                  style={{ background: props.doodleColor || '#f472b6' }}
                 />
               ) : null}
-            </StageToolBtn>
-          </div>
-          {props.onToggleSketchPath ? (
+            </button>
+          ) : (
             <StageToolBtn
-              active={Boolean(props.sketchingPath || props.hasGesturePath)}
+              active={props.placingComment}
               root={{
-                title: 'Sketch motion path for AI',
-                'aria-label': 'Sketch motion path',
-                'aria-pressed': Boolean(props.sketchingPath),
-                'data-testid': 'stage-sketch-path-btn',
-                onClick: props.onToggleSketchPath,
+                title: 'Comment pin',
+                'aria-label': 'Comment pin',
+                'aria-pressed': props.placingComment,
+                onClick: props.onToggleCommentMode,
               }}
             >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M2.5 12.5C4.5 6 7 3.5 9.5 6.5C11.2 8.5 12.5 6.5 13.5 3.5"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                />
-                <circle cx="2.5" cy="12.5" r="1.5" fill="currentColor" />
-                <circle cx="13.5" cy="3.5" r="1.5" fill="currentColor" />
-              </svg>
+              <IconComment />
             </StageToolBtn>
-          ) : null}
-          {props.onCaptureFilmstrip ? (
-            <StageToolBtn
-              active={Boolean(props.filmstripFrames && props.filmstripFrames.length > 0)}
-              disabled={Boolean(props.filmstripLoading)}
-              root={{
-                title: 'Capture & scrub motion filmstrip',
-                'aria-label': 'Motion filmstrip',
-                disabled: props.filmstripLoading,
-                'data-testid': 'stage-filmstrip-btn',
-                onClick: props.onCaptureFilmstrip,
-              }}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
-                <line x1="6" y1="3" x2="6" y2="13" stroke="currentColor" strokeWidth="1.2" />
-                <line x1="10" y1="3" x2="10" y2="13" stroke="currentColor" strokeWidth="1.2" />
-              </svg>
-            </StageToolBtn>
-          ) : null}
-
-          {total > 0 ? (
-            <>
-              <StageToolSep root={{ 'aria-hidden': true }} />
-              <button
-                type="button"
-                className={`dw-zoom-pct${historyOpen ? ' dw-tool-btn--active' : ''}`}
-                title="History"
-                data-testid="history-toggle"
-                onClick={() => setHistoryOpen((o) => !o)}
-              >
-                {cursor}/{total}
-              </button>
-            </>
-          ) : null}
+          )}
 
           <StageToolSep root={{ 'aria-hidden': true }} />
 
@@ -602,6 +556,7 @@ export function StageChrome(props: StageChromeProps) {
             </>
           ) : null}
         </StageToolbarPill>
+        )}
       </div>
       ) : null}
     </>

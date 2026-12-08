@@ -528,7 +528,8 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
             selectedStopId: pg.stops[0]!.id,
           });
         }
-        emitColorValue(control.id.startsWith('pc.') ? tok.ref : tok.value);
+        const useTokenRef = control.supportsTokenRef ?? control.id.startsWith('pc.');
+        emitColorValue(useTokenRef ? tok.ref : tok.value);
         return;
       }
       const parsed = parseCssColor(tok.value);
@@ -560,7 +561,8 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
         });
       }
     }
-    emitColorValue(control.id.startsWith('pc.') ? tok.ref : tok.value);
+    const useTokenRef = control.supportsTokenRef ?? control.id.startsWith('pc.');
+    emitColorValue(useTokenRef ? tok.ref : tok.value);
   };
 
   // ── Save New Project Color Token ──

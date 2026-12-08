@@ -24,6 +24,7 @@ import {
   findMountedArtifactEntry,
   findRuntimeIdForPcNode,
   listAvailableComponents,
+  mergeRuntimeVirtualLayers,
   parseMountedChildLayerId,
   resolveComponentInsertPlan,
   resolvePcNodeByRuntimeId,
@@ -105,6 +106,7 @@ export function LeftPanel(
   }, [props.pcSearchSymbols, storePcProjectIndex]);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
+  const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
   const stageRects = useDotwork((s) => s.stage.rects);
   const pcTree = useDotwork((s) => s.session.pcTree);
 
@@ -125,15 +127,28 @@ export function LeftPanel(
   // - `Components` tab lists reusable component definitions with usage/slot badges & drill-in
   const split = useMemo(() => {
     if (pcTree && pcTree.nodes.length > 0) {
-      return splitPcLayerTree(pcTree, pcInterface, {
+      const base = splitPcLayerTree(pcTree, pcInterface, {
         entities,
         selectedEntityId,
         focusedEntityId,
         activeSceneIndex,
         mountedArtifacts,
       });
+      return {
+        ...base,
+        canvasLayers: mergeRuntimeVirtualLayers(
+          base.canvasLayers,
+          runtimeLayers,
+          selectedEntityId,
+        ),
+      };
     }
-    const fallback = buildFallbackSceneLayers(entities, engineScenes, activeSceneIndex);
+    const fallbackBase = buildFallbackSceneLayers(entities, engineScenes, activeSceneIndex);
+    const fallback = fallbackBase
+      ? mergeRuntimeVirtualLayers(fallbackBase, runtimeLayers, selectedEntityId)
+      : runtimeLayers.length > 0
+        ? mergeRuntimeVirtualLayers([], runtimeLayers, selectedEntityId)
+        : null;
     return {
       canvasLayers: fallback,
       components: [],
@@ -149,6 +164,7 @@ export function LeftPanel(
     activeSceneIndex,
     engineScenes,
     mountedArtifacts,
+    runtimeLayers,
   ]);
 
   const activeTargetForPalette = project?.targetId ?? pcTree?.target ?? null;

@@ -6,8 +6,14 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 import {
+  classifyDropSourceKind,
+  type LayerNode,
+  type RendererFact,
+} from '@dotwork/stage-protocol';
+import {
   buildWebEngineScene,
   compileSchemaToControls,
+  defineWebEngine,
   synthesizeAiManifest,
   type EngineTargetSchema,
 } from '../src/index.ts';
@@ -16,7 +22,10 @@ import {
   evalMulti,
   evalNumber,
   exportLottieJson,
+  makeLottieVirtualLayerId,
+  packDotLottie,
   parseLottieJson,
+  parseLottieVirtualLayerId,
   parseSvgPathToLottieBezier,
   resolveFrameForTime,
   solveCubicBezier,
@@ -128,7 +137,7 @@ function createMock2DContext() {
   return { ctx: ctx as unknown as CanvasRenderingContext2D, ops };
 }
 
-test('Lottie schema.json synthesizes Inspector controls, AI manifest, and pipeline metadata', () => {
+test('Lottie schema.json synthesizes grouped Lego Inspector controls, tokenRef support, AI manifest, and pipeline metadata', () => {
   const raw = JSON.parse(fs.readFileSync(path.join(LOTTIE_DIR, 'schema.json'), 'utf8')) as EngineTargetSchema & {
     pipeline?: { promptGuide?: string; styles?: unknown[]; stages?: unknown[] };
   };
@@ -143,20 +152,39 @@ test('Lottie schema.json synthesizes Inspector controls, AI manifest, and pipeli
     speed: 1.25,
     loopMode: 'bounce',
   });
-  assert.equal(lottieSections.length, 1);
-  const controls = lottieSections[0]!.controls;
-  assert.equal(controls.find((c) => c.id === 'schemaArg.src')?.kind, 'select');
-  assert.equal(controls.find((c) => c.id === 'schemaArg.progress')?.kind, 'slider');
-  assert.equal(controls.find((c) => c.id === 'schemaArg.playing')?.kind, 'toggle');
-  assert.equal(controls.find((c) => c.id === 'schemaArg.background')?.kind, 'color');
+  assert.deepEqual(
+    lottieSections.map((s) => s.title),
+    ['Playback', 'Stage', 'Composition'],
+  );
+  const allLottieControls = lottieSections.flatMap((s) => s.controls);
+  assert.equal(allLottieControls.find((c) => c.id === 'schemaArg.src')?.kind, 'select');
+  assert.equal(allLottieControls.find((c) => c.id === 'schemaArg.progress')?.kind, 'slider');
+  assert.equal(allLottieControls.find((c) => c.id === 'schemaArg.playing')?.kind, 'toggle');
+  assert.equal(allLottieControls.find((c) => c.id === 'schemaArg.loopMode')?.kind, 'segmented');
+  assert.equal(allLottieControls.find((c) => c.id === 'schemaArg.direction')?.kind, 'segmented');
+  const bgCtrl = allLottieControls.find((c) => c.id === 'schemaArg.background');
+  assert.equal(bgCtrl?.kind, 'color');
+  assert.equal(bgCtrl?.kind === 'color' && bgCtrl.supportsTokenRef, true);
+  const widthCtrl = allLottieControls.find((c) => c.id === 'schemaArg.width');
+  assert.equal(widthCtrl?.kind, 'number');
+  assert.equal(widthCtrl?.kind === 'number' && widthCtrl.rowGroup, 'size');
 
-  const shapeSections = compileSchemaToControls(raw, 'ShapeLayer', {
-    shape: 'bolt',
-    motion: 'bounce',
-    fill: '#ff5a93',
+  // Distinct semantic tag `Star` has crisp grouped sections with zero irrelevant fields
+  const starSections = compileSchemaToControls(raw, 'Star', {
+    x: 410,
+    y: 376,
+    radius: 22,
+    points: 4,
+    fill: '#ffab1f',
   });
-  assert.equal(shapeSections.length, 1);
-  assert.equal(shapeSections[0]!.controls.find((c) => c.id === 'schemaArg.motion')?.kind, 'select');
+  assert.deepEqual(
+    starSections.map((s) => s.title),
+    ['Appearance', 'Transform', 'Motion'],
+  );
+  const starControls = starSections.flatMap((s) => s.controls);
+  assert.equal(starControls.find((c) => c.id === 'schemaArg.rotation')?.kind, 'angle');
+  assert.equal(starControls.find((c) => c.id === 'schemaArg.cornerRadius'), undefined);
+  assert.equal(starControls.find((c) => c.id === 'schemaArg.pathData'), undefined);
 
   const manifest = synthesizeAiManifest(raw);
   assert.equal(manifest.targetId, 'custom/lottie');
@@ -388,6 +416,34 @@ test('Declarative .pc vibe-coded Lottie compiles to valid Bodymovin JSON and exp
   );
   assert.equal(switchedToProcedural.json.layers.length, 1);
   assert.equal(switchedToProcedural.json.layers[0]!.nm, 'badge');
+
+  // Distinct semantic tags (`Ring`, `Star`, `Bolt`, `Text`) compile cleanly in painter's order
+  const semanticScene = buildWebEngineScene(
+    {
+      root: {
+        id: 'r',
+        sourceId: 'r',
+        tag: 'Lottie',
+        args: { src: 'procedural' },
+        children: [
+          { id: 'ring1', sourceId: 'ring1', tag: 'Ring', name: 'halo', args: { x: 256, y: 256, width: 240, height: 240, stroke: '#52ffd8', strokeWidth: 8, motion: 'draw' }, children: [] },
+          { id: 'star1', sourceId: 'star1', tag: 'Star', name: 'spark', args: { x: 380, y: 120, radius: 20, points: 4, fill: '#ffab1f', motion: 'pulse' }, children: [] },
+          { id: 'bolt1', sourceId: 'bolt1', tag: 'Bolt', name: 'zap', args: { x: 256, y: 256, radius: 48, fill: '#ff5a93', motion: 'bounce' }, children: [] },
+          { id: 'txt1', sourceId: 'txt1', tag: 'Text', name: 'label', args: { text: 'CLEAN TAGS', x: 256, y: 440, size: 22, color: '#f8fafc', motion: 'pop' }, children: [] },
+        ],
+      },
+    },
+    {},
+    {},
+    {},
+  );
+  const semanticCompiled = compileSceneToLottieDocument(semanticScene, {}, null, {});
+  assert.equal(semanticCompiled.json.layers.length, 4);
+  // Reverse painter order: topmost (index 0) is last sibling `label` (ty: 5)
+  assert.equal(semanticCompiled.json.layers[0]!.nm, 'label');
+  assert.equal(semanticCompiled.json.layers[0]!.ty, 5);
+  assert.equal(semanticCompiled.json.layers[3]!.nm, 'halo');
+  assert.equal(semanticCompiled.json.layers[3]!.ty, 4);
 });
 
 test('Large (>140KB) deflate-compressed .lottie ZIP unpacks without DecompressionStream deadlock', async () => {
@@ -439,4 +495,240 @@ test('Lottie engine selectionManipulator adheres to StageProtocol SelectionTrans
   });
   assert.ok(atZero.progress >= 0.99);
   assert.ok(atMid.frame < atZero.frame, 'reverse playback must advance backward from out-frame');
+});
+
+test('classifyDropSourceKind, defineWebEngine virtual sub-layers, lazy promote, and Lottie replace=true', async () => {
+  // 1. Universal file drop classification
+  assert.equal(classifyDropSourceKind('rocket.json'), 'json');
+  assert.equal(classifyDropSourceKind('badge.lottie'), 'archive');
+  assert.equal(classifyDropSourceKind('avatar.riv'), 'archive');
+  assert.equal(classifyDropSourceKind('icon.svg'), 'svg');
+  assert.equal(classifyDropSourceKind('helmet.glb'), 'model3d');
+  assert.equal(classifyDropSourceKind('hero.png'), 'image');
+
+  // 2. Lottie virtual IDs + `<Layer replace=true />` hides matched imported layer cleanly
+  const vid = makeLottieVirtualLayerId(2, 'Rocket Body');
+  assert.deepEqual(parseLottieVirtualLayerId(vid), { index: 2, name: 'Rocket Body' });
+  assert.equal(parseLottieVirtualLayerId('not-virtual'), null);
+
+  const rocketRaw = fs.readFileSync(path.join(LOTTIE_DIR, 'animations', 'rocket-launch.json'), 'utf8');
+  const rocketDoc = parseLottieJson(rocketRaw)!;
+  const firstLayerName = rocketDoc.layers[0]!.nm ?? 'Layer 1';
+  const replaceScene = buildWebEngineScene(
+    {
+      root: {
+        id: 'root-lottie',
+        sourceId: 'root-lottie',
+        tag: 'Lottie',
+        args: { src: 'rocket-launch' },
+        children: [
+          {
+            id: 'ov1',
+            sourceId: 'ov1',
+            tag: 'Layer',
+            args: { match: firstLayerName, replace: true },
+            children: [],
+          },
+        ],
+      },
+    },
+    {},
+    {},
+    {},
+  );
+  const compiledReplace = compileSceneToLottieDocument(
+    replaceScene,
+    { 'rocket-launch': rocketDoc },
+    null,
+    {},
+  );
+  assert.equal(compiledReplace.layerOverrides[0]!.replace, true);
+  assert.equal(compiledReplace.layerOverrides[0]!.visible, false);
+  // Layer 0 was promoted to `ov1`, while unpromoted layer 1 receives a stable virtual layer ID
+  assert.equal(compiledReplace.sourceIdByLayerIndex[0], 'ov1');
+  assert.ok(compiledReplace.sourceIdByLayerIndex[1]?.startsWith('lottie-layer:1:'));
+
+  // 3. Universal defineWebEngine virtual sub-layer lifecycle: layersSynced, hitTest, inspector, toggle, drop
+  const emittedFacts: RendererFact[] = [];
+  const demoPlugin = defineWebEngine<{ hidden: boolean; assetName: string }>({
+    targetId: 'custom/demo-asset',
+    animate: false,
+    init: () => ({ hidden: false, assetName: 'initial.json' }),
+    dropActions: (kind) =>
+      kind === 'json' ? [{ id: 'load', label: 'Load JSON', defaultAction: true }] : [],
+    onDropAction: (_actionId, source, _scene, state) => {
+      state.assetName = source.filename ?? 'dropped.json';
+    },
+    render: () => {},
+    getNodeBounds: () => ({
+      'vlayer:0:Hero': { x: 40, y: 40, width: 120, height: 120 },
+    }),
+    getLayers: (scene, state): LayerNode[] => [
+      {
+        id: 'vlayer:0:Hero',
+        parentId: scene.nodes[0]?.sourceId ?? null,
+        name: `Hero (${state.assetName})`,
+        kind: 'element',
+        hidden: state.hidden,
+        toggleable: true,
+        virtual: true,
+        meta: { colors: ['#52ffd8'] },
+      },
+    ],
+    onToggleLayer: (layerId, _scene, state, mutate) => {
+      state.hidden = !state.hidden;
+      mutate(
+        [{ op: 'setElementArg', elementId: layerId, arg: 'visible', value: { kind: 'bool', value: !state.hidden } } as never],
+        'Toggle Hero',
+      );
+    },
+    onInspectLayer: (layerId, _scene, state) =>
+      layerId === 'vlayer:0:Hero'
+        ? [
+            {
+              id: 'vlayer.hero',
+              title: 'Hero',
+              scope: 'entity',
+              targetId: layerId,
+              controls: [{ kind: 'toggle', id: 'vlayer.visible', label: 'Visible', value: !state.hidden }],
+            },
+          ]
+        : [],
+    onLayerControl: (_layerId, controlId, value, _scene, state, mutate) => {
+      if (controlId === 'vlayer.visible' && typeof value === 'boolean') {
+        state.hidden = !value;
+        mutate([{ op: 'deleteNode', nodeId: 'noop' } as never], 'Promote Hero');
+        return true;
+      }
+      return false;
+    },
+  });
+
+  const host = demoPlugin.createHost({} as never);
+  host.subscribe((fact) => emittedFacts.push(fact));
+  host.send({
+    kind: 'applyPayload',
+    payload: { root: { id: 'host-root', sourceId: 'host-root', tag: 'Asset', args: {}, children: [] } },
+  });
+
+  const layersFact = emittedFacts.find((f) => f.kind === 'layersSynced');
+  assert.ok(layersFact && layersFact.kind === 'layersSynced');
+  assert.equal(layersFact.layers.length, 1);
+  assert.equal(layersFact.layers[0]!.parentId, 'host-root');
+  assert.equal(layersFact.layers[0]!.name, 'Hero (initial.json)');
+
+  // Canvas hitTest resolves display label from virtual sub-layer
+  const hit = await host.interaction!.hitTest({
+    requestId: 1,
+    surfaceId: 'main',
+    point: { x: 80, y: 80 },
+    intent: 'select',
+  });
+  assert.equal(hit.target?.ref.runtimeId, 'vlayer:0:Hero');
+  assert.equal(hit.target?.label, 'Hero (initial.json)');
+
+  // Selecting virtual layer emits curated Inspector sections
+  host.send({ kind: 'setHighlight', entityIds: ['vlayer:0:Hero'] });
+  const inspFact = [...emittedFacts].reverse().find((f) => f.kind === 'inspectorUpdated');
+  assert.ok(inspFact && inspFact.kind === 'inspectorUpdated');
+  assert.equal(inspFact.sections[0]?.title, 'Hero');
+
+  // Toggling virtual layer emits pcMutationRequested with undo label + updated layersSynced
+  host.authoring!.toggleCanvasLayer!('main', 'vlayer:0:Hero');
+  const mutFact = emittedFacts.find((f) => f.kind === 'pcMutationRequested');
+  assert.ok(mutFact && mutFact.kind === 'pcMutationRequested');
+  assert.equal(mutFact.label, 'Toggle Hero');
+
+  // Dropping a file invokes onDropAction and re-emits updated layersSynced
+  await host.authoring!.onDropAction!('load', {
+    id: 'd1',
+    kind: 'json',
+    filename: 'rocket.json',
+    text: '{}',
+  });
+  const afterDropLayers = [...emittedFacts].reverse().find((f) => f.kind === 'layersSynced');
+  assert.ok(afterDropLayers && afterDropLayers.kind === 'layersSynced');
+  assert.equal(afterDropLayers.layers[0]!.name, 'Hero (rocket.json)');
+  host.dispose();
+});
+
+test('defineWebEngine getPlaytestState & onFireCue emit playtestSynced and cueFired', () => {
+  const facts: RendererFact[] = [];
+  const cuePlugin = defineWebEngine<{ activeCue: string }>({
+    targetId: 'custom/demo-cues',
+    animate: false,
+    init: () => ({ activeCue: 'idle' }),
+    render: () => {},
+    getPlaytestState: (_scene, state) => ({
+      scenes: [],
+      activeSceneIndex: 0,
+      cues: [
+        { id: 'idle', label: 'Idle', active: state.activeCue === 'idle' },
+        { id: 'launch', label: 'Launch', active: state.activeCue === 'launch' },
+      ],
+      drivers: [],
+      calm: false,
+      supportsCutout: false,
+      supportsExportBundle: false,
+      variants: [],
+      candidates: [],
+      previewCandidateId: null,
+    }),
+    onFireCue: (cueId, _scene, state) => {
+      state.activeCue = cueId;
+    },
+  });
+  const host = cuePlugin.createHost({} as never);
+  host.subscribe((f) => facts.push(f));
+  host.send({ kind: 'applyPayload', payload: { root: { id: 'r', sourceId: 'r', tag: 'Root', args: {}, children: [] } } });
+  const initialPlaytest = [...facts].reverse().find((f) => f.kind === 'playtestSynced');
+  assert.ok(initialPlaytest && initialPlaytest.kind === 'playtestSynced');
+  assert.equal(initialPlaytest.playtest.cues[0]!.active, true);
+
+  host.send({ kind: 'fireCue', cueId: 'launch' });
+  const fired = facts.find((f) => f.kind === 'cueFired');
+  assert.ok(fired && fired.kind === 'cueFired');
+  assert.equal(fired.cueId, 'launch');
+  const updatedPlaytest = [...facts].reverse().find((f) => f.kind === 'playtestSynced');
+  assert.ok(updatedPlaytest && updatedPlaytest.kind === 'playtestSynced');
+  assert.equal(updatedPlaytest.playtest.cues[1]!.active, true);
+  host.dispose();
+});
+
+test('packDotLottie round-trips cleanly through unpackDotLottie and defineWebEngine exportArtifact', async () => {
+  const rocketRaw = fs.readFileSync(path.join(LOTTIE_DIR, 'animations', 'rocket-launch.json'), 'utf8');
+  const rocketDoc = parseLottieJson(rocketRaw)!;
+  const scene = buildWebEngineScene(
+    { root: { id: 'r', sourceId: 'r', tag: 'Lottie', args: { src: 'rocket-launch' }, children: [] } },
+    {},
+    {},
+    {},
+  );
+  const compiled = compileSceneToLottieDocument(scene, { 'rocket-launch': rocketDoc }, null, {});
+  const packed = packDotLottie(compiled, {}, {}, 'rocket-launch');
+  assert.equal(packed.filename, 'rocket-launch.lottie');
+  assert.ok(packed.bytes.byteLength > 200);
+  const unpacked = await unpackDotLottie(packed.bytes);
+  assert.equal(unpacked.length, 1);
+  assert.equal(unpacked[0]!.id, 'rocket-launch');
+  assert.equal(unpacked[0]!.data.layers.length, compiled.json.layers.length);
+
+  // Universal defineWebEngine exportFormats + authoring.exportArtifact
+  const exportPlugin = defineWebEngine({
+    targetId: 'custom/demo-export',
+    animate: false,
+    exportFormats: [
+      { id: 'json', label: 'JSON', filename: 'out.json', mimeType: 'application/json', language: 'json' },
+    ],
+    render: () => {},
+    onExportArtifact: (formatId) =>
+      formatId === 'json'
+        ? { filename: 'out.json', mimeType: 'application/json', language: 'json', text: '{"ok":true}' }
+        : null,
+  });
+  assert.equal(exportPlugin.exportFormats?.length, 1);
+  const host = exportPlugin.createHost({} as never);
+  const res = await host.authoring!.exportArtifact!('json');
+  assert.equal(res?.text, '{"ok":true}');
+  host.dispose();
 });

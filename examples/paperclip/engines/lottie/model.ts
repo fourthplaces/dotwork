@@ -234,10 +234,27 @@ export interface LottieLayerOverride {
   rotation?: number;
   opacity?: number;
   visible?: boolean;
+  replace?: boolean;
   fill?: string;
   stroke?: string;
   strokeWidth?: number;
   timeOffset?: number;
+}
+
+export const LOTTIE_VIRTUAL_LAYER_PREFIX = 'lottie-layer:';
+
+export function makeLottieVirtualLayerId(index: number, name: string): string {
+  return `${LOTTIE_VIRTUAL_LAYER_PREFIX}${index}:${name}`;
+}
+
+export function parseLottieVirtualLayerId(id: string): { index: number; name: string } | null {
+  if (!id.startsWith(LOTTIE_VIRTUAL_LAYER_PREFIX)) return null;
+  const rest = id.slice(LOTTIE_VIRTUAL_LAYER_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep < 0) return null;
+  const idx = Number(rest.slice(0, sep));
+  if (!Number.isInteger(idx) || idx < 0) return null;
+  return { index: idx, name: rest.slice(sep + 1) };
 }
 
 export interface LottieTextSlotRule {
@@ -1050,6 +1067,26 @@ function snappyEase(): { o: LottieBezierPoint; i: LottieBezierPoint } {
   return { o: { x: 0.22, y: 1 }, i: { x: 0.36, y: 1 } };
 }
 
+export const LOTTIE_SHAPE_TAG_TO_KIND: Record<string, string> = {
+  Rect: 'rect',
+  Ellipse: 'ellipse',
+  Ring: 'ring',
+  Star: 'star',
+  Polygon: 'polygon',
+  Path: 'path',
+  Bolt: 'bolt',
+  Heart: 'heart',
+  Check: 'check',
+};
+
+export function isLottieShapeTag(tag: string): boolean {
+  return tag === 'ShapeLayer' || tag in LOTTIE_SHAPE_TAG_TO_KIND;
+}
+
+export function isLottieTextTag(tag: string): boolean {
+  return tag === 'Text' || tag === 'TextLayer';
+}
+
 function compileShapeLayerNode(
   node: LottieSceneNode,
   ind: number,
@@ -1058,7 +1095,8 @@ function compileShapeLayerNode(
   inFrame: number,
   outFrame: number,
 ): LottieLayer {
-  const shapeKind = str(node.args.shape, 'ellipse').toLowerCase();
+  const inferredKind = LOTTIE_SHAPE_TAG_TO_KIND[node.tag];
+  const shapeKind = (inferredKind ?? str(node.args.shape, 'ellipse')).toLowerCase();
   const x = num(node.args.x, compW * 0.5);
   const y = num(node.args.y, compH * 0.5);
   const width = num(node.args.width, num(node.args.radius, 64) * 2);
@@ -1551,6 +1589,17 @@ function collectInSubtree(root: LottieSceneNode | undefined, tag: string, out: L
   return out;
 }
 
+function collectDrawableLayersInSubtree(root: LottieSceneNode | undefined, out: LottieSceneNode[] = []): LottieSceneNode[] {
+  if (!root) return out;
+  if (isLottieShapeTag(root.tag) || isLottieTextTag(root.tag)) {
+    out.push(root);
+  }
+  for (const ch of root.children) {
+    collectDrawableLayersInSubtree(ch, out);
+  }
+  return out;
+}
+
 export function compileSceneToLottieDocument(
   scene: LottieSceneLike,
   presets: Record<string, LottieJson>,
@@ -1566,13 +1615,16 @@ export function compileSceneToLottieDocument(
       : undefined) ?? allRoots[0];
   const scopedByTag = (tag: string): LottieSceneNode[] =>
     root ? collectInSubtree(root, tag) : scene.byTag(tag);
+  const drawableNodes = root
+    ? collectDrawableLayersInSubtree(root)
+    : scene.nodes.flatMap((n) => collectDrawableLayersInSubtree(n));
 
   const rawSrc =
     runtimeSrcOverride !== null
       ? runtimeSrcOverride
       : str(
           root?.args.src ?? scene.params.src,
-          scopedByTag('ShapeLayer').length > 0 ? 'procedural' : 'rocket-launch',
+          drawableNodes.length > 0 ? 'procedural' : 'rocket-launch',
         );
 
   // Variant shortcuts (e.g. `variant rocket`, `variant pulse`, `variant check`, `variant fast`)
@@ -1615,9 +1667,7 @@ export function compileSceneToLottieDocument(
         markers: [],
       };
 
-  // Append declarative vibe-coded `<ShapeLayer>` & `<TextLayer>` children from THIS root only
-  const shapeNodes = scopedByTag('ShapeLayer');
-  const textNodes = scopedByTag('TextLayer');
+  // Append declarative vibe-coded vector & text layers from THIS root in exact painter's order
   const nextIndBase =
     doc.layers.reduce((acc, l) => Math.max(acc, l.ind ?? 0), 0) + 1;
   let nextInd = nextIndBase;
@@ -1625,15 +1675,17 @@ export function compileSceneToLottieDocument(
   const extraLayers: LottieLayer[] = [];
   // Lottie draws layers in reverse order (index 0 is topmost). Reverse declarative order so
   // later `.pc` siblings render on top — matching natural painter's order!
-  for (let i = shapeNodes.length - 1; i >= 0; i -= 1) {
-    extraLayers.push(
-      compileShapeLayerNode(shapeNodes[i]!, nextInd++, doc.w, doc.h, doc.ip, doc.op),
-    );
-  }
-  for (let i = textNodes.length - 1; i >= 0; i -= 1) {
-    extraLayers.push(
-      compileTextLayerNode(textNodes[i]!, nextInd++, doc.w, doc.h, doc.ip, doc.op),
-    );
+  for (let i = drawableNodes.length - 1; i >= 0; i -= 1) {
+    const node = drawableNodes[i]!;
+    if (isLottieTextTag(node.tag)) {
+      extraLayers.push(
+        compileTextLayerNode(node, nextInd++, doc.w, doc.h, doc.ip, doc.op),
+      );
+    } else {
+      extraLayers.push(
+        compileShapeLayerNode(node, nextInd++, doc.w, doc.h, doc.ip, doc.op),
+      );
+    }
   }
   if (extraLayers.length > 0) {
     doc.layers = [...extraLayers, ...doc.layers];
@@ -1670,20 +1722,25 @@ export function compileSceneToLottieDocument(
   });
 
   // Extract `<Layer>` live overrides from THIS root only
-  const layerOverrides: LottieLayerOverride[] = scopedByTag('Layer').map((n) => ({
-    sourceId: n.sourceId,
-    match: str(n.args.match, n.name ?? ''),
-    x: n.args.x !== undefined ? num(n.args.x, 0) : undefined,
-    y: n.args.y !== undefined ? num(n.args.y, 0) : undefined,
-    scale: n.args.scale !== undefined ? num(n.args.scale, 1) : undefined,
-    rotation: n.args.rotation !== undefined ? num(n.args.rotation, 0) : undefined,
-    opacity: n.args.opacity !== undefined ? clamp(num(n.args.opacity, 1), 0, 1) : undefined,
-    visible: n.args.visible !== undefined ? bool(n.args.visible, true) : undefined,
-    fill: typeof n.args.fill === 'string' && n.args.fill.trim() ? n.args.fill.trim() : undefined,
-    stroke: typeof n.args.stroke === 'string' && n.args.stroke.trim() ? n.args.stroke.trim() : undefined,
-    strokeWidth: n.args.strokeWidth !== undefined ? num(n.args.strokeWidth, 2) : undefined,
-    timeOffset: n.args.timeOffset !== undefined ? num(n.args.timeOffset, 0) : undefined,
-  }));
+  const layerOverrides: LottieLayerOverride[] = scopedByTag('Layer').map((n) => {
+    const replace = n.args.replace !== undefined ? bool(n.args.replace, false) : undefined;
+    const explicitVisible = n.args.visible !== undefined ? bool(n.args.visible, true) : undefined;
+    return {
+      sourceId: n.sourceId,
+      match: str(n.args.match, n.name ?? ''),
+      x: n.args.x !== undefined ? num(n.args.x, 0) : undefined,
+      y: n.args.y !== undefined ? num(n.args.y, 0) : undefined,
+      scale: n.args.scale !== undefined ? num(n.args.scale, 1) : undefined,
+      rotation: n.args.rotation !== undefined ? num(n.args.rotation, 0) : undefined,
+      opacity: n.args.opacity !== undefined ? clamp(num(n.args.opacity, 1), 0, 1) : undefined,
+      visible: replace === true ? false : explicitVisible,
+      replace,
+      fill: typeof n.args.fill === 'string' && n.args.fill.trim() ? n.args.fill.trim() : undefined,
+      stroke: typeof n.args.stroke === 'string' && n.args.stroke.trim() ? n.args.stroke.trim() : undefined,
+      strokeWidth: n.args.strokeWidth !== undefined ? num(n.args.strokeWidth, 2) : undefined,
+      timeOffset: n.args.timeOffset !== undefined ? num(n.args.timeOffset, 0) : undefined,
+    };
+  });
 
   // Extract `<TextSlot>` live overrides from THIS root only
   const textSlots: LottieTextSlotRule[] = scopedByTag('TextSlot').map((n) => ({
@@ -1738,7 +1795,11 @@ export function compileSceneToLottieDocument(
       sourceIdByLayerIndex[idx] = layer._dwSourceId;
     } else {
       const ov = layerOverrides.find((o) => matchesPattern(layer.nm ?? '', o.match, idx));
-      if (ov) sourceIdByLayerIndex[idx] = ov.sourceId;
+      if (ov) {
+        sourceIdByLayerIndex[idx] = ov.sourceId;
+      } else {
+        sourceIdByLayerIndex[idx] = makeLottieVirtualLayerId(idx, layer.nm ?? `Layer ${idx + 1}`);
+      }
     }
   });
 
@@ -1868,7 +1929,13 @@ export function exportLottieJson(
     const clean = { ...layer };
     delete clean._dwSourceId;
     const nm = clean.nm ?? `Layer ${idx + 1}`;
-    if (runtimeHiddenLayers[nm] === true || runtimeHiddenLayers[String(idx)] === true) {
+    const ov = compiled.layerOverrides.find((o) => matchesPattern(nm, o.match, idx));
+    if (
+      ov?.visible === false ||
+      ov?.replace === true ||
+      runtimeHiddenLayers[nm] === true ||
+      runtimeHiddenLayers[String(idx)] === true
+    ) {
       clean.hd = true;
     }
     if (clean.ty === 4) patchShapes(clean.shapes, nm);
@@ -1876,4 +1943,131 @@ export function exportLottieJson(
   });
 
   return JSON.stringify(out, null, 2);
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc = CRC32_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildStoredZip(files: Array<{ name: string; data: Uint8Array }>): Uint8Array {
+  const enc = new TextEncoder();
+  const localChunks: Uint8Array[] = [];
+  const centralChunks: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const nameBytes = enc.encode(file.name);
+    const data = file.data;
+    const checksum = crc32(data);
+
+    const local = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(8, 0, true); // stored
+    lv.setUint32(14, checksum, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    localChunks.push(local, data);
+
+    const central = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(10, 0, true); // stored
+    cv.setUint32(16, checksum, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    central.set(nameBytes, 46);
+    centralChunks.push(central);
+
+    offset += local.length + data.length;
+  }
+
+  let centralSize = 0;
+  for (const c of centralChunks) centralSize += c.length;
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+
+  const out = new Uint8Array(offset + centralSize + eocd.length);
+  let pos = 0;
+  for (const chunk of localChunks) {
+    out.set(chunk, pos);
+    pos += chunk.length;
+  }
+  for (const chunk of centralChunks) {
+    out.set(chunk, pos);
+    pos += chunk.length;
+  }
+  out.set(eocd, pos);
+  return out;
+}
+
+/**
+ * Pack a compiled Lottie scene into a standard `.lottie` (dotLottie v1 ZIP) archive
+ * containing `manifest.json` and `animations/<id>.json` with all overrides baked in.
+ */
+export function packDotLottie(
+  compiled: LottieCompiledScene,
+  runtimeColorOverrides: Record<string, string> = {},
+  runtimeHiddenLayers: Record<string, boolean> = {},
+  animationId = 'animation',
+): { bytes: Uint8Array; manifestJson: string; animationJson: string; filename: string } {
+  const safeId =
+    animationId
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'animation';
+  const animationJson = exportLottieJson(compiled, runtimeColorOverrides, runtimeHiddenLayers);
+  const manifestObj = {
+    version: '1.0',
+    generator: 'Dotwork Studio',
+    animations: [
+      {
+        id: safeId,
+        speed: compiled.playback.speed,
+        loop: compiled.playback.loopMode !== 'once',
+        direction: compiled.playback.direction === 'reverse' ? -1 : 1,
+        playMode: compiled.playback.loopMode === 'bounce' ? 'bounce' : 'normal',
+      },
+    ],
+  };
+  const manifestJson = JSON.stringify(manifestObj, null, 2);
+  const enc = new TextEncoder();
+  const bytes = buildStoredZip([
+    { name: 'manifest.json', data: enc.encode(manifestJson) },
+    { name: `animations/${safeId}.json`, data: enc.encode(animationJson) },
+  ]);
+  return {
+    bytes,
+    manifestJson,
+    animationJson,
+    filename: `${safeId}.lottie`,
+  };
 }

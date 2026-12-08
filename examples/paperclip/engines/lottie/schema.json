@@ -31,42 +31,51 @@
       "args": [
         {
           "name": "src",
+          "label": "Source",
+          "group": "Playback",
           "type": "enum",
           "options": ["rocket-launch", "pulse-orb", "success-check", "music-equalizer", "procedural"],
           "default": "rocket-launch",
           "doc": "Bundled Lottie preset, \"procedural\" for pure .pc-authored Lottie, or a .json/.lottie URL"
         },
-        { "name": "playing", "type": "boolean", "default": true, "doc": "Play animation automatically in Preview mode" },
-        { "name": "progress", "type": "number", "default": 0.25, "min": 0.0, "max": 1.0, "step": 0.005, "doc": "Normalized playback position (0..1) for Design-mode scrubbing" },
-        { "name": "speed", "type": "number", "default": 1.0, "min": 0.1, "max": 4.0, "step": 0.05, "doc": "Playback speed multiplier" },
+        { "name": "playing", "group": "Playback", "type": "boolean", "default": true, "doc": "Play animation automatically in Preview mode" },
+        { "name": "progress", "group": "Playback", "type": "number", "default": 0.25, "min": 0.0, "max": 1.0, "step": 0.005, "doc": "Normalized playback position (0..1) for Design-mode scrubbing" },
+        { "name": "speed", "group": "Playback", "type": "number", "default": 1.0, "min": 0.1, "max": 4.0, "step": 0.05, "unit": "×", "sweetRange": [0.5, 2.0], "doc": "Playback speed multiplier" },
         {
           "name": "loopMode",
+          "label": "Loop",
+          "group": "Playback",
           "type": "enum",
+          "display": "segmented",
           "options": ["loop", "bounce", "once"],
           "default": "loop",
           "doc": "Loop behavior at composition or marker boundaries"
         },
         {
           "name": "direction",
+          "group": "Playback",
           "type": "enum",
+          "display": "segmented",
           "options": ["forward", "reverse"],
           "default": "forward",
           "doc": "Playback direction"
         },
-        { "name": "marker", "type": "string", "default": "", "doc": "Optional named Lottie marker segment (e.g. \"idle\", \"launch\", \"burst\")" },
+        { "name": "marker", "group": "Playback", "type": "string", "default": "", "placeholder": "e.g. idle, launch, burst", "doc": "Optional named Lottie marker segment" },
+        { "name": "background", "group": "Stage", "type": "color", "default": "#0b1020", "doc": "Stage backdrop color (or \"transparent\")" },
         {
           "name": "fit",
+          "group": "Stage",
           "type": "enum",
+          "display": "segmented",
           "options": ["contain", "cover", "fill"],
           "default": "contain",
           "doc": "How the Lottie composition fits inside the surface"
         },
-        { "name": "background", "type": "color", "default": "#0b1020", "doc": "Stage backdrop color (or \"transparent\")" },
-        { "name": "width", "type": "number", "default": 512, "min": 64, "max": 2048, "step": 16, "doc": "Composition width (used for procedural Lottie)" },
-        { "name": "height", "type": "number", "default": 512, "min": 64, "max": 2048, "step": 16, "doc": "Composition height (used for procedural Lottie)" },
-        { "name": "fps", "type": "number", "default": 60, "min": 12, "max": 120, "step": 1, "doc": "Frames per second (used for procedural Lottie)" },
-        { "name": "duration", "type": "number", "default": 2.4, "min": 0.25, "max": 20.0, "step": 0.1, "doc": "Duration in seconds (used for procedural Lottie)" },
-        { "name": "showGuides", "type": "boolean", "default": true, "doc": "Show composition frame & frame readout in Design mode" }
+        { "name": "showGuides", "label": "Guides", "group": "Stage", "type": "boolean", "default": true, "doc": "Show composition frame & frame readout in Design mode" },
+        { "name": "width", "group": "Composition", "rowGroup": "size", "type": "number", "display": "box", "prefix": "W", "default": 512, "min": 64, "max": 2048, "step": 16, "doc": "Composition width (px)" },
+        { "name": "height", "group": "Composition", "rowGroup": "size", "type": "number", "display": "box", "prefix": "H", "default": 512, "min": 64, "max": 2048, "step": 16, "doc": "Composition height (px)" },
+        { "name": "fps", "label": "FPS", "group": "Composition", "rowGroup": "timing", "type": "number", "display": "box", "prefix": "FPS", "default": 60, "min": 12, "max": 120, "step": 1, "doc": "Frames per second" },
+        { "name": "duration", "group": "Composition", "rowGroup": "timing", "type": "number", "display": "box", "prefix": "Sec", "default": 2.4, "min": 0.25, "max": 20.0, "step": 0.1, "unit": "s", "doc": "Duration in seconds" }
       ],
       "strictArgs": false
     },
@@ -75,29 +84,30 @@
       "description": "Live token-bound color override rule targeting Lottie layers, shapes, or original hex swatches.",
       "allowedArgs": ["match", "color", "opacity", "target"],
       "args": [
-        { "name": "match", "type": "string", "default": "*", "doc": "Layer name, shape/fill name, original hex color (e.g. \"#f43f5e\"), or \"*\"" },
-        { "name": "color", "type": "color", "default": "#52ffd8", "doc": "Replacement color (supports Paperclip var(...) tokens)" },
-        { "name": "opacity", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Opacity multiplier for matched fills/strokes" },
-        { "name": "target", "type": "enum", "options": ["all", "fill", "stroke"], "default": "all", "doc": "Whether to recolor fills, strokes, or both" }
+        { "name": "match", "group": "Recolor", "type": "string", "default": "*", "placeholder": "Layer name, #hex, or *", "doc": "Layer name, shape/fill name, original hex color, or \"*\"" },
+        { "name": "color", "group": "Recolor", "type": "color", "default": "#52ffd8", "doc": "Replacement color (supports Paperclip token bindings)" },
+        { "name": "opacity", "group": "Recolor", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Opacity multiplier for matched fills/strokes" },
+        { "name": "target", "group": "Recolor", "type": "enum", "display": "segmented", "options": ["all", "fill", "stroke"], "default": "all", "doc": "Whether to recolor fills, strokes, or both" }
       ],
       "strictArgs": false
     },
     {
       "tag": "Layer",
       "description": "Non-destructive transform, visibility, timing, and paint override for a layer inside a loaded Lottie file.",
-      "allowedArgs": ["match", "x", "y", "scale", "rotation", "opacity", "visible", "fill", "stroke", "strokeWidth", "timeOffset"],
+      "allowedArgs": ["match", "x", "y", "scale", "rotation", "opacity", "visible", "replace", "fill", "stroke", "strokeWidth", "timeOffset"],
       "args": [
-        { "name": "match", "type": "string", "default": "", "doc": "Exact or wildcard layer name (or 0-based index like \"0\")" },
-        { "name": "x", "type": "number", "default": 256, "min": -512, "max": 1536, "step": 2, "doc": "Override X position in composition space" },
-        { "name": "y", "type": "number", "default": 256, "min": -512, "max": 1536, "step": 2, "doc": "Override Y position in composition space" },
-        { "name": "scale", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05, "doc": "Uniform scale multiplier" },
-        { "name": "rotation", "type": "number", "default": 0, "min": -360, "max": 360, "step": 1, "doc": "Additive rotation in degrees" },
-        { "name": "opacity", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Opacity multiplier" },
-        { "name": "visible", "type": "boolean", "default": true, "doc": "Toggle layer visibility" },
-        { "name": "fill", "type": "color", "default": "", "doc": "Optional fill override color" },
-        { "name": "stroke", "type": "color", "default": "", "doc": "Optional stroke override color" },
-        { "name": "strokeWidth", "type": "number", "default": 4, "min": 0, "max": 48, "step": 0.5, "doc": "Optional stroke width override" },
-        { "name": "timeOffset", "type": "number", "default": 0, "min": -120, "max": 120, "step": 1, "doc": "Per-layer frame offset" }
+        { "name": "match", "group": "Target", "type": "string", "default": "", "placeholder": "Layer name or index", "doc": "Exact or wildcard layer name (or 0-based index like \"0\")" },
+        { "name": "visible", "group": "Target", "type": "boolean", "default": true, "doc": "Toggle layer visibility" },
+        { "name": "replace", "label": "Replace", "group": "Target", "type": "boolean", "default": false, "doc": "Hide this imported layer so replacement shapes in .pc take its place" },
+        { "name": "timeOffset", "label": "Frame Offset", "group": "Target", "type": "number", "display": "box", "prefix": "Δf", "default": 0, "min": -120, "max": 120, "step": 1, "doc": "Per-layer frame offset" },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": -512, "max": 1536, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": -512, "max": 1536, "step": 2 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "scale", "group": "Transform", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05 },
+        { "name": "opacity", "group": "Paint", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "fill", "group": "Paint", "type": "color", "default": "" },
+        { "name": "stroke", "group": "Paint", "type": "color", "default": "" },
+        { "name": "strokeWidth", "label": "Stroke W", "group": "Paint", "type": "number", "display": "box", "prefix": "W", "default": 4, "min": 0, "max": 48, "step": 0.5, "unit": "px" }
       ],
       "strictArgs": false
     },
@@ -106,94 +116,233 @@
       "description": "Live text replacement for a Lottie Text layer (ty: 5).",
       "allowedArgs": ["match", "text", "color", "size"],
       "args": [
-        { "name": "match", "type": "string", "default": "*", "doc": "Text layer name or wildcard" },
-        { "name": "text", "type": "string", "default": "Dotwork", "doc": "Replacement string" },
-        { "name": "color", "type": "color", "default": "#f8fafc", "doc": "Text fill color" },
-        { "name": "size", "type": "number", "default": 28, "min": 8, "max": 160, "step": 1, "doc": "Font size in composition px" }
+        { "name": "match", "group": "Text Override", "type": "string", "default": "*", "placeholder": "Text layer name or *" },
+        { "name": "text", "group": "Text Override", "type": "string", "default": "Dotwork" },
+        { "name": "color", "group": "Text Override", "type": "color", "default": "#f8fafc" },
+        { "name": "size", "group": "Text Override", "type": "number", "display": "box", "prefix": "Px", "default": 28, "min": 8, "max": 160, "step": 1, "unit": "px" }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Rect",
+      "description": "Animated rounded rectangle Lottie vector layer.",
+      "allowedArgs": ["name", "x", "y", "width", "height", "cornerRadius", "fill", "stroke", "strokeWidth", "opacity", "rotation", "scale", "motion", "motionAmount", "delay", "inFrame", "outFrame"],
+      "args": [
+        { "name": "fill", "group": "Appearance", "type": "color", "default": "#7c3aed" },
+        { "name": "stroke", "group": "Appearance", "type": "color", "default": "none" },
+        { "name": "strokeWidth", "label": "Stroke W", "group": "Appearance", "type": "number", "display": "box", "prefix": "W", "default": 0, "min": 0, "max": 48, "step": 0.5, "unit": "px" },
+        { "name": "cornerRadius", "label": "Radius", "group": "Appearance", "type": "number", "display": "box", "prefix": "R", "default": 16, "min": 0, "max": 256, "step": 1, "unit": "px" },
+        { "name": "opacity", "group": "Appearance", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "width", "group": "Transform", "rowGroup": "size", "type": "number", "display": "box", "prefix": "W", "default": 140, "min": 8, "max": 1024, "step": 2 },
+        { "name": "height", "group": "Transform", "rowGroup": "size", "type": "number", "display": "box", "prefix": "H", "default": 100, "min": 8, "max": 1024, "step": 2 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "scale", "group": "Transform", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "pulse", "float", "spin", "bounce", "orbit", "pop", "wave", "wiggle"], "default": "none" },
+        { "name": "motionAmount", "label": "Amount", "group": "Motion", "type": "number", "default": 1.0, "min": 0.1, "max": 3.0, "step": 0.05 }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Ellipse",
+      "description": "Animated circle or oval Lottie vector layer.",
+      "allowedArgs": ["name", "x", "y", "width", "height", "radius", "fill", "stroke", "strokeWidth", "opacity", "rotation", "scale", "motion", "motionAmount", "delay", "inFrame", "outFrame"],
+      "args": [
+        { "name": "fill", "group": "Appearance", "type": "color", "default": "#5a2c96" },
+        { "name": "stroke", "group": "Appearance", "type": "color", "default": "#a3d5ea" },
+        { "name": "strokeWidth", "label": "Stroke W", "group": "Appearance", "type": "number", "display": "box", "prefix": "W", "default": 0, "min": 0, "max": 48, "step": 0.5, "unit": "px" },
+        { "name": "opacity", "group": "Appearance", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "width", "group": "Transform", "rowGroup": "size", "type": "number", "display": "box", "prefix": "W", "default": 140, "min": 8, "max": 1024, "step": 2 },
+        { "name": "height", "group": "Transform", "rowGroup": "size", "type": "number", "display": "box", "prefix": "H", "default": 140, "min": 8, "max": 1024, "step": 2 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "scale", "group": "Transform", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "pulse", "float", "spin", "bounce", "orbit", "pop", "wave", "wiggle"], "default": "pulse" },
+        { "name": "motionAmount", "label": "Amount", "group": "Motion", "type": "number", "default": 1.0, "min": 0.1, "max": 3.0, "step": 0.05 }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Ring",
+      "description": "Animated stroke ring with trim paths and optional dashes.",
+      "allowedArgs": ["name", "x", "y", "width", "height", "radius", "stroke", "strokeWidth", "opacity", "rotation", "scale", "trimStart", "trimEnd", "trimOffset", "dashLength", "dashGap", "motion", "motionAmount", "delay", "inFrame", "outFrame"],
+      "args": [
+        { "name": "stroke", "group": "Appearance", "type": "color", "default": "#52ffd8" },
+        { "name": "strokeWidth", "label": "Stroke W", "group": "Appearance", "type": "number", "display": "box", "prefix": "W", "default": 8, "min": 1, "max": 48, "step": 0.5, "unit": "px" },
+        { "name": "opacity", "group": "Appearance", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "width", "group": "Transform", "rowGroup": "size", "type": "number", "display": "box", "prefix": "W", "default": 240, "min": 16, "max": 1024, "step": 2 },
+        { "name": "height", "group": "Transform", "rowGroup": "size", "type": "number", "display": "box", "prefix": "H", "default": 240, "min": 16, "max": 1024, "step": 2 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "trimStart", "label": "Trim Start", "group": "Trim & Dash", "rowGroup": "trim", "type": "number", "display": "box", "prefix": "S", "default": 0, "min": 0, "max": 100, "step": 1, "unit": "%" },
+        { "name": "trimEnd", "label": "Trim End", "group": "Trim & Dash", "rowGroup": "trim", "type": "number", "display": "box", "prefix": "E", "default": 100, "min": 0, "max": 100, "step": 1, "unit": "%" },
+        { "name": "dashLength", "label": "Dash", "group": "Trim & Dash", "rowGroup": "dash", "type": "number", "display": "box", "prefix": "D", "default": 0, "min": 0, "max": 120, "step": 1 },
+        { "name": "dashGap", "label": "Gap", "group": "Trim & Dash", "rowGroup": "dash", "type": "number", "display": "box", "prefix": "G", "default": 0, "min": 0, "max": 120, "step": 1 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "draw", "spin", "pulse", "float", "pop"], "default": "draw" },
+        { "name": "motionAmount", "label": "Amount", "group": "Motion", "type": "number", "default": 1.0, "min": -3.0, "max": 3.0, "step": 0.05 }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Star",
+      "description": "Animated vector star Lottie layer.",
+      "allowedArgs": ["name", "x", "y", "radius", "innerRadius", "points", "fill", "stroke", "strokeWidth", "opacity", "rotation", "scale", "motion", "motionAmount", "delay", "inFrame", "outFrame"],
+      "args": [
+        { "name": "fill", "group": "Appearance", "type": "color", "default": "#ffab1f" },
+        { "name": "stroke", "group": "Appearance", "type": "color", "default": "none" },
+        { "name": "strokeWidth", "label": "Stroke W", "group": "Appearance", "type": "number", "display": "box", "prefix": "W", "default": 0, "min": 0, "max": 48, "step": 0.5, "unit": "px" },
+        { "name": "opacity", "group": "Appearance", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "radius", "group": "Transform", "rowGroup": "geo", "type": "number", "display": "box", "prefix": "R", "default": 36, "min": 4, "max": 512, "step": 1 },
+        { "name": "points", "group": "Transform", "rowGroup": "geo", "type": "number", "display": "box", "prefix": "Pts", "default": 5, "min": 3, "max": 16, "step": 1 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "scale", "group": "Transform", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "pulse", "float", "spin", "bounce", "orbit", "pop", "wave", "wiggle"], "default": "pulse" },
+        { "name": "motionAmount", "label": "Amount", "group": "Motion", "type": "number", "default": 1.0, "min": 0.1, "max": 3.0, "step": 0.05 }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Polygon",
+      "description": "Animated regular polygon Lottie layer.",
+      "allowedArgs": ["name", "x", "y", "radius", "points", "fill", "stroke", "strokeWidth", "opacity", "rotation", "scale", "motion", "motionAmount", "delay", "inFrame", "outFrame"],
+      "args": [
+        { "name": "fill", "group": "Appearance", "type": "color", "default": "#7b3fd0" },
+        { "name": "stroke", "group": "Appearance", "type": "color", "default": "none" },
+        { "name": "strokeWidth", "label": "Stroke W", "group": "Appearance", "type": "number", "display": "box", "prefix": "W", "default": 0, "min": 0, "max": 48, "step": 0.5, "unit": "px" },
+        { "name": "opacity", "group": "Appearance", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "radius", "group": "Transform", "rowGroup": "geo", "type": "number", "display": "box", "prefix": "R", "default": 48, "min": 4, "max": 512, "step": 1 },
+        { "name": "points", "group": "Transform", "rowGroup": "geo", "type": "number", "display": "box", "prefix": "Sides", "default": 6, "min": 3, "max": 16, "step": 1 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "scale", "group": "Transform", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "pulse", "float", "spin", "bounce", "orbit", "pop", "wave", "wiggle"], "default": "spin" },
+        { "name": "motionAmount", "label": "Amount", "group": "Motion", "type": "number", "default": 1.0, "min": 0.1, "max": 3.0, "step": 0.05 }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Path",
+      "description": "Custom SVG/Bezier vector path Lottie layer (supports M/L/H/V/C/Q/Z and Trim Paths).",
+      "allowedArgs": ["name", "pathData", "x", "y", "fill", "stroke", "strokeWidth", "opacity", "rotation", "scale", "trimStart", "trimEnd", "trimOffset", "motion", "motionAmount", "delay", "inFrame", "outFrame"],
+      "args": [
+        { "name": "pathData", "label": "Path", "group": "Path", "type": "string", "default": "M -40 0 C -20 -40 20 -40 40 0 Z", "placeholder": "M x y L x y C ... Z" },
+        { "name": "fill", "group": "Appearance", "type": "color", "default": "none" },
+        { "name": "stroke", "group": "Appearance", "type": "color", "default": "#52ffd8" },
+        { "name": "strokeWidth", "label": "Stroke W", "group": "Appearance", "type": "number", "display": "box", "prefix": "W", "default": 6, "min": 0, "max": 48, "step": 0.5, "unit": "px" },
+        { "name": "opacity", "group": "Appearance", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "scale", "group": "Transform", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05 },
+        { "name": "trimStart", "label": "Trim Start", "group": "Trim", "rowGroup": "trim", "type": "number", "display": "box", "prefix": "S", "default": 0, "min": 0, "max": 100, "step": 1, "unit": "%" },
+        { "name": "trimEnd", "label": "Trim End", "group": "Trim", "rowGroup": "trim", "type": "number", "display": "box", "prefix": "E", "default": 100, "min": 0, "max": 100, "step": 1, "unit": "%" },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "draw", "pulse", "float", "spin", "bounce", "pop", "wave"], "default": "draw" },
+        { "name": "motionAmount", "label": "Amount", "group": "Motion", "type": "number", "default": 1.0, "min": 0.1, "max": 3.0, "step": 0.05 }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Bolt",
+      "description": "Animated lightning bolt vector glyph layer.",
+      "allowedArgs": ["name", "x", "y", "radius", "fill", "stroke", "strokeWidth", "opacity", "rotation", "scale", "motion", "motionAmount", "delay", "inFrame", "outFrame"],
+      "args": [
+        { "name": "fill", "group": "Appearance", "type": "color", "default": "#ffab1f" },
+        { "name": "stroke", "group": "Appearance", "type": "color", "default": "none" },
+        { "name": "opacity", "group": "Appearance", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "radius", "group": "Transform", "type": "number", "display": "box", "prefix": "R", "default": 52, "min": 8, "max": 512, "step": 2 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "scale", "group": "Transform", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "bounce", "pulse", "float", "pop", "wiggle", "spin"], "default": "bounce" },
+        { "name": "motionAmount", "label": "Amount", "group": "Motion", "type": "number", "default": 0.65, "min": 0.1, "max": 3.0, "step": 0.05 }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Heart",
+      "description": "Animated heart vector glyph layer.",
+      "allowedArgs": ["name", "x", "y", "radius", "fill", "stroke", "strokeWidth", "opacity", "rotation", "scale", "motion", "motionAmount", "delay", "inFrame", "outFrame"],
+      "args": [
+        { "name": "fill", "group": "Appearance", "type": "color", "default": "#ff5a93" },
+        { "name": "stroke", "group": "Appearance", "type": "color", "default": "none" },
+        { "name": "opacity", "group": "Appearance", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "radius", "group": "Transform", "type": "number", "display": "box", "prefix": "R", "default": 48, "min": 8, "max": 512, "step": 2 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "scale", "group": "Transform", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "pulse", "bounce", "float", "pop", "wave"], "default": "pulse" },
+        { "name": "motionAmount", "label": "Amount", "group": "Motion", "type": "number", "default": 1.0, "min": 0.1, "max": 3.0, "step": 0.05 }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Text",
+      "description": "Animated Lottie text layer (compiles to standard Bodymovin ty:5 JSON).",
+      "allowedArgs": ["name", "text", "x", "y", "size", "color", "align", "motion", "opacity", "font"],
+      "args": [
+        { "name": "text", "group": "Typography", "type": "string", "default": "DOTWORK" },
+        { "name": "color", "group": "Typography", "type": "color", "default": "#f8fafc" },
+        { "name": "size", "group": "Typography", "type": "number", "display": "box", "prefix": "Px", "default": 24, "min": 10, "max": 140, "step": 1, "unit": "px" },
+        { "name": "align", "group": "Typography", "type": "enum", "display": "segmented", "options": ["left", "center", "right"], "default": "center" },
+        { "name": "opacity", "group": "Typography", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 440, "min": 0, "max": 1024, "step": 2 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "pulse", "float", "pop", "fade"], "default": "float" }
       ],
       "strictArgs": false
     },
     {
       "tag": "ShapeLayer",
-      "description": "Declarative vibe-coded Lottie vector shape layer that compiles to standard Bodymovin ty:4 JSON with cubic-bezier keyframes.",
+      "description": "Generic polymorphic Lottie vector layer (kept for compatibility; prefer Rect, Ellipse, Ring, Star, Polygon, Path, Bolt, or Heart).",
       "allowedArgs": [
-        "name",
-        "shape",
-        "x",
-        "y",
-        "width",
-        "height",
-        "radius",
-        "points",
-        "innerRadius",
-        "cornerRadius",
-        "fill",
-        "stroke",
-        "strokeWidth",
-        "opacity",
-        "rotation",
-        "scale",
-        "trimStart",
-        "trimEnd",
-        "trimOffset",
-        "dashLength",
-        "dashGap",
-        "motion",
-        "motionAmount",
-        "delay",
-        "inFrame",
-        "outFrame",
-        "pathData"
+        "name", "shape", "x", "y", "width", "height", "radius", "points", "innerRadius", "cornerRadius",
+        "fill", "stroke", "strokeWidth", "opacity", "rotation", "scale",
+        "trimStart", "trimEnd", "trimOffset", "dashLength", "dashGap",
+        "motion", "motionAmount", "delay", "inFrame", "outFrame", "pathData"
       ],
       "args": [
-        {
-          "name": "shape",
-          "type": "enum",
-          "options": ["ellipse", "rect", "ring", "star", "polygon", "heart", "bolt", "check", "path"],
-          "default": "ellipse",
-          "doc": "Vector primitive kind"
-        },
-        { "name": "x", "type": "number", "default": 256, "min": 0, "max": 1024, "step": 2, "doc": "Center X in composition space" },
-        { "name": "y", "type": "number", "default": 256, "min": 0, "max": 1024, "step": 2, "doc": "Center Y in composition space" },
-        { "name": "width", "type": "number", "default": 120, "min": 8, "max": 1024, "step": 2, "doc": "Shape width" },
-        { "name": "height", "type": "number", "default": 120, "min": 8, "max": 1024, "step": 2, "doc": "Shape height" },
-        { "name": "radius", "type": "number", "default": 60, "min": 4, "max": 512, "step": 2, "doc": "Outer radius for stars, polygons, icons" },
-        { "name": "cornerRadius", "type": "number", "default": 16, "min": 0, "max": 256, "step": 2, "doc": "Rounded corner radius for rect" },
-        { "name": "points", "type": "number", "default": 5, "min": 3, "max": 16, "step": 1, "doc": "Vertex count for star/polygon" },
-        { "name": "fill", "type": "color", "default": "#7c3aed", "doc": "Fill color (or \"none\")" },
-        { "name": "stroke", "type": "color", "default": "#52ffd8", "doc": "Stroke color (or \"none\")" },
-        { "name": "strokeWidth", "type": "number", "default": 0, "min": 0, "max": 48, "step": 0.5, "doc": "Stroke thickness" },
-        { "name": "opacity", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Layer opacity" },
-        { "name": "rotation", "type": "number", "default": 0, "min": -360, "max": 360, "step": 1, "doc": "Base rotation in degrees" },
-        { "name": "scale", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05, "doc": "Uniform scale" },
-        {
-          "name": "motion",
-          "type": "enum",
-          "options": ["none", "pulse", "float", "spin", "bounce", "orbit", "draw", "pop", "wave", "wiggle"],
-          "default": "pulse",
-          "doc": "Keyframed Bodymovin motion preset"
-        },
-        { "name": "motionAmount", "type": "number", "default": 1.0, "min": 0.1, "max": 3.0, "step": 0.05, "doc": "Motion amplitude multiplier" },
-        { "name": "trimStart", "type": "number", "default": 0, "min": 0, "max": 100, "step": 1, "doc": "Trim path start %" },
-        { "name": "trimEnd", "type": "number", "default": 100, "min": 0, "max": 100, "step": 1, "doc": "Trim path end %" },
-        { "name": "trimOffset", "type": "number", "default": 0, "min": -360, "max": 360, "step": 5, "doc": "Trim path offset degrees" },
-        { "name": "pathData", "type": "string", "default": "", "doc": "SVG path string (M/L/H/V/C/Q/Z) when shape=\"path\"" }
+        { "name": "shape", "group": "Appearance", "type": "enum", "options": ["ellipse", "rect", "ring", "star", "polygon", "heart", "bolt", "check", "path"], "default": "ellipse" },
+        { "name": "fill", "group": "Appearance", "type": "color", "default": "#7c3aed" },
+        { "name": "stroke", "group": "Appearance", "type": "color", "default": "#52ffd8" },
+        { "name": "strokeWidth", "label": "Stroke W", "group": "Appearance", "type": "number", "display": "box", "prefix": "W", "default": 0, "min": 0, "max": 48, "step": 0.5, "unit": "px" },
+        { "name": "opacity", "group": "Appearance", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "width", "group": "Transform", "rowGroup": "size", "type": "number", "display": "box", "prefix": "W", "default": 120, "min": 8, "max": 1024, "step": 2 },
+        { "name": "height", "group": "Transform", "rowGroup": "size", "type": "number", "display": "box", "prefix": "H", "default": 120, "min": 8, "max": 1024, "step": 2 },
+        { "name": "radius", "group": "Transform", "rowGroup": "geo", "type": "number", "display": "box", "prefix": "R", "default": 60, "min": 4, "max": 512, "step": 2 },
+        { "name": "points", "group": "Transform", "rowGroup": "geo", "type": "number", "display": "box", "prefix": "Pts", "default": 5, "min": 3, "max": 16, "step": 1 },
+        { "name": "rotation", "group": "Transform", "type": "angle", "default": 0, "step": 1 },
+        { "name": "scale", "group": "Transform", "type": "number", "default": 1.0, "min": 0.05, "max": 4.0, "step": 0.05 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "pulse", "float", "spin", "bounce", "orbit", "draw", "pop", "wave", "wiggle"], "default": "pulse" },
+        { "name": "motionAmount", "label": "Amount", "group": "Motion", "type": "number", "default": 1.0, "min": 0.1, "max": 3.0, "step": 0.05 },
+        { "name": "trimStart", "label": "Trim Start", "group": "Trim", "rowGroup": "trim", "type": "number", "display": "box", "prefix": "S", "default": 0, "min": 0, "max": 100, "step": 1, "unit": "%" },
+        { "name": "trimEnd", "label": "Trim End", "group": "Trim", "rowGroup": "trim", "type": "number", "display": "box", "prefix": "E", "default": 100, "min": 0, "max": 100, "step": 1, "unit": "%" },
+        { "name": "pathData", "label": "Path", "group": "Trim", "type": "string", "default": "" }
       ],
       "strictArgs": false
     },
     {
       "tag": "TextLayer",
-      "description": "Declarative vibe-coded Lottie text layer (compiles to standard Bodymovin ty:5 JSON).",
+      "description": "Alias for Text (kept for backwards compatibility).",
       "allowedArgs": ["name", "text", "x", "y", "size", "color", "align", "motion", "opacity", "font"],
       "args": [
-        { "name": "text", "type": "string", "default": "DOTWORK", "doc": "Display text" },
-        { "name": "x", "type": "number", "default": 256, "min": 0, "max": 1024, "step": 2, "doc": "Center X" },
-        { "name": "y", "type": "number", "default": 420, "min": 0, "max": 1024, "step": 2, "doc": "Center Y" },
-        { "name": "size", "type": "number", "default": 28, "min": 10, "max": 140, "step": 1, "doc": "Font size" },
-        { "name": "color", "type": "color", "default": "#f8fafc", "doc": "Text fill color" },
-        { "name": "align", "type": "enum", "options": ["left", "center", "right"], "default": "center", "doc": "Horizontal alignment" },
-        { "name": "motion", "type": "enum", "options": ["none", "pulse", "float", "pop", "fade"], "default": "float", "doc": "Keyframed text motion" },
-        { "name": "opacity", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Layer opacity" }
+        { "name": "text", "group": "Typography", "type": "string", "default": "DOTWORK" },
+        { "name": "color", "group": "Typography", "type": "color", "default": "#f8fafc" },
+        { "name": "size", "group": "Typography", "type": "number", "display": "box", "prefix": "Px", "default": 28, "min": 10, "max": 140, "step": 1, "unit": "px" },
+        { "name": "align", "group": "Typography", "type": "enum", "display": "segmented", "options": ["left", "center", "right"], "default": "center" },
+        { "name": "opacity", "group": "Typography", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.02 },
+        { "name": "x", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "X", "default": 256, "min": 0, "max": 1024, "step": 2 },
+        { "name": "y", "group": "Transform", "rowGroup": "pos", "type": "number", "display": "box", "prefix": "Y", "default": 420, "min": 0, "max": 1024, "step": 2 },
+        { "name": "motion", "group": "Motion", "type": "enum", "options": ["none", "pulse", "float", "pop", "fade"], "default": "float" }
       ],
       "strictArgs": false
     },
@@ -202,9 +351,9 @@
       "description": "Named Lottie timeline marker segment (cm, tm, dr) for interactive state transitions.",
       "allowedArgs": ["name", "start", "duration"],
       "args": [
-        { "name": "name", "type": "string", "default": "intro", "doc": "Marker segment name" },
-        { "name": "start", "type": "number", "default": 0, "min": 0, "max": 600, "step": 1, "doc": "Start frame (or 0..1 fraction)" },
-        { "name": "duration", "type": "number", "default": 45, "min": 1, "max": 600, "step": 1, "doc": "Segment length in frames" }
+        { "name": "name", "group": "Marker", "type": "string", "default": "intro" },
+        { "name": "start", "group": "Marker", "rowGroup": "span", "type": "number", "display": "box", "prefix": "In", "default": 0, "min": 0, "max": 600, "step": 1 },
+        { "name": "duration", "group": "Marker", "rowGroup": "span", "type": "number", "display": "box", "prefix": "Dur", "default": 45, "min": 1, "max": 600, "step": 1 }
       ],
       "strictArgs": false
     }
@@ -221,12 +370,12 @@
     "supportsMotionArrows": true,
     "supportsLayerSlicing": false,
     "supportsPrivateDrafts": true,
-    "promptGuide": "Author real Bodymovin Lottie animations declaratively in Paperclip using <Lottie src=\"procedural\"> with <ShapeLayer> (ellipse, rect, ring, star, polygon, heart, bolt, check, path + pathData), <TextLayer>, <Marker>, and keyframed motion presets (pulse, float, spin, bounce, orbit, draw, pop, wave, wiggle) — OR load an existing Lottie file (<Lottie src=\"rocket-launch\" | \"pulse-orb\" | \"success-check\" | \"music-equalizer\">) and layer non-destructive <ColorSlot>, <Layer>, and <TextSlot> overrides wired to Paperclip var(...) tokens. Convert rough canvas doodles into positioned <ShapeLayer> elements and hand-drawn directional arrows into matching motion presets.",
+    "promptGuide": "Author real Bodymovin Lottie animations declaratively in Paperclip using <Lottie src=\"procedural\"> with clean semantic tags: <Rect>, <Ellipse>, <Ring>, <Star>, <Polygon>, <Path pathData=\"...\">, <Bolt>, <Heart>, <Text>, and <Marker>, with keyframed motion presets (pulse, float, spin, bounce, orbit, draw, pop, wave, wiggle) — OR load an existing Lottie file (<Lottie src=\"rocket-launch\" | \"pulse-orb\" | \"success-check\" | \"music-equalizer\">) and layer non-destructive <ColorSlot>, <Layer>, and <TextSlot> overrides wired to Paperclip design tokens. Convert rough canvas doodles into positioned semantic vector layers and hand-drawn directional arrows into matching motion presets.",
     "styles": [
       {
         "id": "lottie-neon-micro",
         "label": "Neon Micro-Interaction",
-        "description": "Snappy cyan & violet trim-path strokes with pop/bounce easing on deep midnight backdrop",
+        "description": "Snappy cyan & violet trim-path rings with pop/bounce easing on deep midnight backdrop",
         "recommended": true
       },
       {
@@ -237,7 +386,7 @@
       {
         "id": "lottie-playful-burst",
         "label": "Playful Confetti Burst",
-        "description": "Warm coral, amber, and mint shapes with springy bounce, stars, and celebratory markers"
+        "description": "Warm coral, amber, and mint stars & bolts with springy bounce and celebratory markers"
       }
     ],
     "stages": [

@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
-import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import type { EngineModeSpec, RenderEngineRegistry, StageHost } from '@dotwork/stage-protocol';
 import {
   BadgePill,
   DiagnosticRow,
@@ -17,10 +17,11 @@ import {
   type PcCompiledFileView,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
-import { selectActiveProject } from '../app/selectors.ts';
+import { selectActiveBranch, selectActiveProject } from '../app/selectors.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
+import { buildStagePlaytestPills, type DerivedPlaytestPill } from '../session/focusAndPatch.ts';
 import { isPropDiagnosticCode } from '../session/pcDiagnostics.ts';
-import { peerAccentColor } from '../session/peerSelection.ts';
+import { peerNameColor } from '../session/peerSelection.ts';
 import type { PcRefactorResult, StudioRecentEdit } from '../session/types.ts';
 
 const DEFAULT_STAGE_MODES: readonly EngineModeSpec[] = [
@@ -55,11 +56,16 @@ function BotGlyph({ size = 14 }: { size?: number }) {
 function peerInitials(name: string, kind: string): string {
   const clean = name.trim();
   if (!clean) return kind === 'agent' ? 'AI' : 'ME';
-  const words = clean.split(/[\s:_-]+/).filter(Boolean);
+  const words = clean.split(/[^a-zA-Z0-9]+/).filter(Boolean);
   if (words.length >= 2) {
-    return `${words[0][0] ?? ''}${words[1][0] ?? ''}`.toUpperCase();
+    const first = words[0]![0] ?? '';
+    const second = words[1]!;
+    if (/^\d+$/.test(second)) {
+      return `${first}${second.slice(-2)}`.toUpperCase();
+    }
+    return `${first}${second[0] ?? ''}`.toUpperCase();
   }
-  return clean.slice(0, 2).toUpperCase();
+  return (words[0] ?? clean).slice(0, 2).toUpperCase();
 }
 
 /**
@@ -69,24 +75,75 @@ function peerInitials(name: string, kind: string): string {
  */
 export function StageTopBar(props: {
   engineRegistry?: RenderEngineRegistry;
+  stageHost?: StageHost | null;
   sessionClient?: DotworkSessionClient | null;
   activePcPagePath?: string | null;
   onSelectPcPage?: (path: string, componentName?: string, nodeId?: string) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
+  const activeBranch = useDotwork(selectActiveBranch);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const leftPanelOpen = useDotwork((s) => s.workspace.leftPanelOpen);
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const sessionRev = useDotwork((s) => s.session.pcTree?.revision ?? 0);
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
+  const playtest = useDotwork((s) => s.stage.playtest);
+  const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
+  const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
+  const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
   const [diagOpen, setDiagOpen] = useState(false);
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
+  const [stateMenuOpen, setStateMenuOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  const historyItems =
+    sessionHistory.length > 0
+      ? sessionHistory
+      : activeBranch.history.map((e) => ({ id: e.id, label: e.label, by: e.by }));
+  const historyTotal = historyItems.length;
+  const historyCursor = Math.max(
+    0,
+    Math.min(historyTotal, sessionHistory.length > 0 ? sessionHistoryCursor : activeBranch.cursor),
+  );
+
+  const playtestPills = useMemo(
+    () => buildStagePlaytestPills(playtest, lastCueFlash, 12),
+    [lastCueFlash, playtest],
+  );
+  const activePlaytestPill =
+    playtestPills.find((p) => p.active) ?? playtestPills[0] ?? null;
+
+  const handleSelectPlaytestPill = useCallback(
+    (pill: DerivedPlaytestPill) => {
+      setStateMenuOpen(false);
+      if (pill.kind === 'cue') {
+        send({ type: 'ui/cueFired', cueId: pill.id });
+        return;
+      }
+      if (pill.kind === 'variant') {
+        const matched = playtest?.variants?.find((v) => v.id === pill.id);
+        send({
+          type: 'ui/variantToggled',
+          variantId: pill.id,
+          active: !pill.active,
+          group: matched?.group ?? null,
+        });
+        return;
+      }
+      const idx = Number(pill.id);
+      if (Number.isFinite(idx)) {
+        send({ type: 'ui/sceneTapped', sceneIndex: idx });
+      }
+    },
+    [playtest?.variants, send],
+  );
   const [codeModal, setCodeModal] = useState<{
     open: boolean;
-    target: PcCodeTarget;
+    target: string;
     packageName: string;
     entry: string;
     files: PcCompiledFileView[];
@@ -109,12 +166,17 @@ export function StageTopBar(props: {
   });
   const compileSeqRef = useRef(0);
 
+  const activePlugin = project?.targetId
+    ? props.engineRegistry?.get(project.targetId) ?? null
+    : null;
+  const engineExportFormats = activePlugin?.exportFormats ?? [];
+
   const runCompile = useCallback(
-    (target: PcCodeTarget, packageName: string) => {
-      if (!props.sessionClient) return;
+    (target: string, packageName: string) => {
       const entry =
         props.activePcPagePath ?? pcTree?.entry ?? project?.pcPath ?? 'page.pc';
       const seq = ++compileSeqRef.current;
+      const matchedExport = engineExportFormats.find((f) => f.id === target);
       setCodeModal((prev) => ({
         ...prev,
         open: true,
@@ -124,10 +186,57 @@ export function StageTopBar(props: {
         loading: true,
         error: null,
       }));
+      if (matchedExport && props.stageHost?.authoring?.exportArtifact) {
+        void Promise.resolve(props.stageHost.authoring.exportArtifact(matchedExport.id))
+          .then((res) => {
+            if (seq !== compileSeqRef.current) return;
+            if (!res) {
+              setCodeModal((prev) => ({
+                ...prev,
+                loading: false,
+                error: `Engine returned no output for "${matchedExport.label}".`,
+              }));
+              return;
+            }
+            setCodeModal((prev) => ({
+              ...prev,
+              entry,
+              files: [
+                {
+                  filename: res.filename || matchedExport.filename,
+                  language: res.language ?? matchedExport.language ?? 'text',
+                  code:
+                    res.text ??
+                    (res.bytes
+                      ? `// Binary artifact ready for download (${res.bytes.byteLength.toLocaleString()} bytes)\n// Click "Download" to save ${res.filename || matchedExport.filename}.`
+                      : ''),
+                  bytes: res.bytes,
+                  mimeType: res.mimeType || matchedExport.mimeType,
+                },
+              ],
+              emittedTypes: [],
+              emittedComponents: [],
+              compiledRev: sessionRev,
+              loading: false,
+              error: null,
+            }));
+          })
+          .catch((err) => {
+            if (seq !== compileSeqRef.current) return;
+            setCodeModal((prev) => ({
+              ...prev,
+              loading: false,
+              error: err instanceof Error ? err.message : String(err),
+            }));
+          });
+        return;
+      }
+      if (!props.sessionClient) return;
+      const pcTarget = target as PcCodeTarget;
       void props.sessionClient
-        .compilePcTarget(target, {
+        .compilePcTarget(pcTarget, {
           entry,
-          ...(target === 'compose' && packageName.trim() ? { packageName: packageName.trim() } : {}),
+          ...(pcTarget === 'compose' && packageName.trim() ? { packageName: packageName.trim() } : {}),
         })
         .then((res) => {
           if (seq !== compileSeqRef.current) return;
@@ -151,7 +260,15 @@ export function StageTopBar(props: {
           }));
         });
     },
-    [props.sessionClient, props.activePcPagePath, pcTree?.entry, project?.pcPath, sessionRev],
+    [
+      engineExportFormats,
+      props.stageHost,
+      props.sessionClient,
+      props.activePcPagePath,
+      pcTree?.entry,
+      project?.pcPath,
+      sessionRev,
+    ],
   );
 
   if (previewMode) return null;
@@ -178,10 +295,14 @@ export function StageTopBar(props: {
   return (
     <>
       <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
-        {openPeerId ? (
+        {openPeerId || stateMenuOpen || historyOpen ? (
           <div
             style={{ position: 'fixed', inset: 0, zIndex: 35, pointerEvents: 'auto' }}
-            onMouseDown={() => setOpenPeerId(null)}
+            onMouseDown={() => {
+              setOpenPeerId(null);
+              setStateMenuOpen(false);
+              setHistoryOpen(false);
+            }}
             aria-hidden="true"
           />
         ) : null}
@@ -191,10 +312,11 @@ export function StageTopBar(props: {
             role: 'toolbar',
             'aria-label': 'Stage navigation',
             'data-testid': 'stage-top-bar',
-            style: { position: 'relative', zIndex: 36, maxWidth: 'calc(100vw - 24px)' },
+            className: 'dw-top-bar-pill',
+            style: { position: 'relative', zIndex: 36 },
           }}
         >
-          {project?.title || props.activePcPagePath ? (
+          {!leftPanelOpen && (project?.title || props.activePcPagePath) ? (
             <>
               <div
                 data-testid="stage-top-breadcrumb"
@@ -276,31 +398,159 @@ export function StageTopBar(props: {
 
           {stageModes.length > 1 ? <StageToolSep root={{ 'aria-hidden': true }} /> : null}
 
-          <StagePresenceGroup root={{ 'data-testid': 'presence-cluster' }}>
-            <PresenceAvatar
-              self
-              root={{
-                'data-testid': 'presence-avatar-self',
-                title: 'Profile · Online in this room',
-                'aria-label': 'Profile online',
-              }}
-            >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                data-icon="user-profile"
-                aria-hidden="true"
+          {playtestPills.length >= 2 && activePlaytestPill ? (
+            <>
+              <div
+                style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
+                onPointerDown={(e) => e.stopPropagation()}
               >
-                <circle cx="8" cy="5.4" r="2.6" />
-                <path d="M3.2 13.4c.7-2.2 2.4-3.4 4.8-3.4s4.1 1.2 4.8 3.4" />
-              </svg>
-            </PresenceAvatar>
+                <button
+                  type="button"
+                  className={`dw-top-state-btn${stateMenuOpen ? ' dw-top-state-btn--open' : ''}${activePlaytestPill.flashing ? ' dw-top-state-btn--flash' : ''}`}
+                  data-testid="stage-playtest-trigger"
+                  aria-haspopup="menu"
+                  aria-expanded={stateMenuOpen}
+                  title="Switch active state or marker"
+                  onClick={() => {
+                    setOpenPeerId(null);
+                    setHistoryOpen(false);
+                    setStateMenuOpen((v) => !v);
+                  }}
+                >
+                  <span className="dw-top-state-dot" aria-hidden="true" />
+                  <span>{activePlaytestPill.label}</span>
+                  <span className="dw-top-state-caret" aria-hidden="true">▾</span>
+                </button>
+                {stateMenuOpen ? (
+                  <div
+                    className="dw-top-state-menu"
+                    role="menu"
+                    aria-label="States and markers"
+                    data-testid="stage-playtest-pills"
+                  >
+                    {playtestPills.map((pill) => (
+                      <button
+                        key={`${pill.kind}:${pill.id}`}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={Boolean(pill.active)}
+                        className={`dw-top-state-item${pill.active ? ' dw-top-state-item--active' : ''}`}
+                        data-testid={`playtest-pill-${pill.id}`}
+                        onClick={() => handleSelectPlaytestPill(pill)}
+                      >
+                        <span className="dw-top-state-item-dot" aria-hidden="true" />
+                        <span>{pill.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+              <StageToolSep root={{ 'aria-hidden': true }} />
+            </>
+          ) : null}
+
+          {historyTotal > 1 || (historyTotal === 1 && historyCursor > 0) ? (
+            <>
+              <div
+                style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  className={`dw-zoom-pct${historyOpen ? ' dw-tool-btn--active' : ''}`}
+                  title="Revision history"
+                  data-testid="history-toggle"
+                  onClick={() => {
+                    setOpenPeerId(null);
+                    setStateMenuOpen(false);
+                    setHistoryOpen((o) => !o);
+                  }}
+                >
+                  {historyCursor}/{historyTotal}
+                </button>
+                {historyOpen ? (
+                  <div
+                    className="dw-history-popover dw-history-popover--top"
+                    data-testid="history-popover"
+                  >
+                    <div className="dw-history-head">
+                      <input
+                        type="range"
+                        className="dw-history-slider"
+                        min={0}
+                        max={historyTotal}
+                        step={1}
+                        value={historyCursor}
+                        aria-label="Scrub history"
+                        onChange={(e) =>
+                          send({ type: 'ui/historyScrubbed', cursor: Number(e.target.value) })
+                        }
+                      />
+                      <span className="dw-history-count">
+                        {historyCursor}/{historyTotal}
+                      </span>
+                    </div>
+                    <div className="dw-history-list">
+                      <button
+                        type="button"
+                        className={`dw-history-row${historyCursor === 0 ? ' dw-history-row--active' : ''}`}
+                        onClick={() => send({ type: 'ui/historyScrubbed', cursor: 0 })}
+                      >
+                        <span className="dw-history-idx">0</span>
+                        <span className="dw-history-lbl">Original</span>
+                      </button>
+                      {historyItems.map((item, i) => {
+                        const step = i + 1;
+                        const active = historyCursor === step;
+                        const future = step > historyCursor;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`dw-history-row${active ? ' dw-history-row--active' : ''}${future ? ' dw-history-row--future' : ''}`}
+                            onClick={() => send({ type: 'ui/historyScrubbed', cursor: step })}
+                          >
+                            <span className="dw-history-idx">{step}</span>
+                            <span className="dw-history-lbl">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+              <StageToolSep root={{ 'aria-hidden': true }} />
+            </>
+          ) : null}
+
+          <StagePresenceGroup root={{ 'data-testid': 'presence-cluster', className: 'dw-presence-stack' }}>
+            <div className="dw-presence-stack-item">
+              <PresenceAvatar
+                self
+                root={{
+                  'data-testid': 'presence-avatar-self',
+                  title: 'You · Online in this room',
+                  'aria-label': 'Profile online',
+                  className: 'dw-presence-avatar-ring',
+                }}
+              >
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  data-icon="user-profile"
+                  aria-hidden="true"
+                >
+                  <circle cx="8" cy="5.4" r="2.6" />
+                  <path d="M3.2 13.4c.7-2.2 2.4-3.4 4.8-3.4s4.1 1.2 4.8 3.4" />
+                </svg>
+              </PresenceAvatar>
+            </div>
             {collaborators.map((peer) => {
               const isFollowing = followingPeerId === peer.id;
               const isMenuOpen = openPeerId === peer.id;
@@ -313,31 +563,37 @@ export function StageTopBar(props: {
                 peer.focus?.activeStateLabel ||
                 null;
               const initials = peerInitials(peer.name, peer.kind);
-              const accent = peerAccentColor(peer.id);
+              const accent = peerNameColor(peer.name, peer.id);
               return (
-                <div key={`avatar-${peer.id}`} style={{ position: 'relative', display: 'inline-flex' }}>
+                <div
+                  key={`avatar-${peer.id}`}
+                  className={`dw-presence-stack-item${isMenuOpen ? ' dw-presence-stack-item--open' : ''}`}
+                >
                   <PresenceAvatar
                     agent={isAgent}
                     following={isFollowing}
                     root={{
                       'data-testid': `presence-avatar-${peer.id}`,
+                      className: 'dw-presence-avatar-ring',
                       title: isFollowing
                         ? `Following ${peer.name} · ${statusText} (click for options)`
                         : `${peer.name}${isAgent ? ' (Agent)' : ''} · ${statusText} (click to follow)`,
                       'aria-pressed': isFollowing,
                       'aria-expanded': isMenuOpen,
-                      style: !isAgent
-                        ? {
-                            borderColor: isFollowing ? accent.stroke : undefined,
-                            boxShadow: isFollowing ? `0 0 0 2px ${accent.stroke}` : undefined,
-                          }
-                        : isFollowing
-                          ? { boxShadow: `0 0 0 2px ${accent.stroke}` }
-                          : undefined,
-                      onClick: () => setOpenPeerId((cur) => (cur === peer.id ? null : peer.id)),
+                      style: {
+                        background: accent.chipBg,
+                        color: accent.chipInk,
+                        borderColor: isFollowing ? '#ffffff' : 'var(--dw-panel-strong, #14151a)',
+                        boxShadow: isFollowing ? `0 0 0 2px ${accent.stroke}` : undefined,
+                      },
+                      onClick: () => {
+                        setStateMenuOpen(false);
+                        setHistoryOpen(false);
+                        setOpenPeerId((cur) => (cur === peer.id ? null : peer.id));
+                      },
                     }}
                   >
-                    {isAgent ? <BotGlyph size={14} /> : initials}
+                    {isAgent ? <BotGlyph size={13} /> : initials}
                   </PresenceAvatar>
                   {isMenuOpen ? (
                     <div
@@ -349,7 +605,11 @@ export function StageTopBar(props: {
                       <div className="dw-peer-popover-head">
                         <span
                           className={`dw-peer-popover-badge${isAgent ? ' dw-peer-popover-badge--agent' : ''}`}
-                          style={!isAgent ? { borderColor: accent.stroke, color: accent.stroke } : undefined}
+                          style={{
+                            background: accent.chipBg,
+                            color: accent.chipInk,
+                            borderColor: accent.stroke,
+                          }}
                         >
                           {isAgent ? <BotGlyph size={13} /> : initials}
                         </span>
@@ -477,18 +737,29 @@ export function StageTopBar(props: {
               </div>
             </>
           ) : null}
-          {props.sessionClient ? (
+          {props.sessionClient || engineExportFormats.length > 0 ? (
             <>
               <StageToolSep root={{ 'aria-hidden': true }} />
               <StageModeBtn
                 active={codeModal.open}
                 root={{
                   'data-testid': 'stage-code-btn',
-                  title: 'Inspect compiled React TSX, SwiftUI, Jetpack Compose, and Design Tokens',
-                  onClick: () => runCompile(codeModal.target, codeModal.packageName),
+                  title:
+                    engineExportFormats.length > 0
+                      ? `Export ${engineExportFormats.map((f) => f.label).join(', ')} and Design Tokens`
+                      : 'Inspect compiled React TSX, SwiftUI, Jetpack Compose, and Design Tokens',
+                  onClick: () => {
+                    const defaultTarget =
+                      engineExportFormats.length > 0
+                        ? engineExportFormats.some((f) => f.id === codeModal.target)
+                          ? codeModal.target
+                          : engineExportFormats[0]!.id
+                        : codeModal.target;
+                    runCompile(defaultTarget, codeModal.packageName);
+                  },
                 }}
               >
-                Code
+                {engineExportFormats.length > 0 ? 'Export' : 'Code'}
               </StageModeBtn>
             </>
           ) : null}
@@ -498,6 +769,8 @@ export function StageTopBar(props: {
           <PcCodeModal
             entry={codeModal.entry}
             target={codeModal.target}
+            extraTargets={engineExportFormats.map((f) => ({ id: f.id, label: f.label }))}
+            hideBuiltinUiTargets={engineExportFormats.length > 0}
             onSelectTarget={(nextTarget) => runCompile(nextTarget, codeModal.packageName)}
             files={codeModal.files}
             emittedTypes={codeModal.emittedTypes}
@@ -514,55 +787,6 @@ export function StageTopBar(props: {
             onClose={() => setCodeModal((prev) => ({ ...prev, open: false }))}
           />
         ) : null}
-
-        {collaborators.map((peer) => {
-          const scopeLabel =
-            peer.focus?.activePcPath ||
-            peer.activity?.targetScope ||
-            peer.focus?.selectedLayerName ||
-            peer.focus?.activeStateLabel ||
-            null;
-          const statusText = peer.activity?.label || peer.activity?.status || null;
-          const isFollowing = followingPeerId === peer.id;
-          const isAgent = peer.kind === 'agent';
-          const accent = peerAccentColor(peer.id);
-          return (
-            <button
-              key={peer.id}
-              type="button"
-              className={`dw-presence-chip dw-presence-chip--${peer.kind}${isFollowing ? ' dw-presence-chip--following' : ''}`}
-              style={isFollowing ? { borderColor: accent.stroke } : undefined}
-              aria-pressed={isFollowing}
-              data-testid={`presence-chip-${peer.id}`}
-              title={
-                isFollowing
-                  ? `Following ${peer.name} (click to unfollow)`
-                  : `Click to follow ${peer.name} across files, selections, and edits`
-              }
-              onClick={() => send({ type: 'session/followPeerToggled', peerId: peer.id })}
-            >
-              {isAgent ? (
-                <span className="dw-presence-bot-ico" style={{ color: accent.stroke }}>
-                  <BotGlyph size={12} />
-                </span>
-              ) : (
-                <span
-                  className="dw-presence-dot"
-                  style={{ background: accent.stroke }}
-                />
-              )}
-              <span className="dw-presence-name">{peer.name}</span>
-              {statusText ? <span className="dw-presence-meta">{statusText}</span> : null}
-              {scopeLabel ? <span className="dw-presence-scope">{scopeLabel}</span> : null}
-              <span
-                className="dw-presence-follow"
-                style={isFollowing ? { background: accent.chipBg, color: accent.chipInk } : undefined}
-              >
-                {isFollowing ? 'Following' : 'Follow'}
-              </span>
-            </button>
-          );
-        })}
       </div>
 
       {followedPeer ? (
@@ -570,18 +794,18 @@ export function StageTopBar(props: {
           className="dw-follow-banner"
           role="status"
           data-testid="follow-mode-banner"
-          style={{ borderColor: peerAccentColor(followedPeer.id).stroke }}
+          style={{ borderColor: peerNameColor(followedPeer.name, followedPeer.id).stroke }}
         >
           <span
             className="dw-follow-banner-ico"
-            style={{ color: peerAccentColor(followedPeer.id).stroke }}
+            style={{ color: peerNameColor(followedPeer.name, followedPeer.id).stroke }}
           >
             {followedPeer.kind === 'agent' ? (
               <BotGlyph size={13} />
             ) : (
               <span
                 className="dw-presence-dot"
-                style={{ background: peerAccentColor(followedPeer.id).stroke }}
+                style={{ background: peerNameColor(followedPeer.name, followedPeer.id).stroke }}
               />
             )}
           </span>
@@ -677,7 +901,7 @@ export function SessionOverlays(props: {
       {!previewMode && followedPeer ? (
         <div
           className="dw-follow-viewport-ring"
-          style={{ boxShadow: `inset 0 0 0 2px ${peerAccentColor(followedPeer.id).stroke}` }}
+          style={{ boxShadow: `inset 0 0 0 2px ${peerNameColor(followedPeer.name, followedPeer.id).stroke}` }}
           aria-hidden="true"
         />
       ) : null}

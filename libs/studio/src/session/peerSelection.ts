@@ -7,13 +7,30 @@ import type { ParticipantPresence, PcLayerTree } from './types.ts';
 
 export type PeerAccentColor = SelectableAccentColor;
 
-const PEER_PALETTE: readonly SelectableAccentColor[] = [
-  { stroke: '#6ee7b7', chipBg: '#6ee7b7', chipInk: '#062119', glow: 'rgba(110, 231, 183, 0.28)' },
-  { stroke: '#7dd3fc', chipBg: '#7dd3fc', chipInk: '#082032', glow: 'rgba(125, 211, 252, 0.28)' },
-  { stroke: '#c4b5fd', chipBg: '#c4b5fd', chipInk: '#1e1038', glow: 'rgba(196, 181, 253, 0.28)' },
-  { stroke: '#fcd34d', chipBg: '#fcd34d', chipInk: '#2a1d04', glow: 'rgba(252, 211, 77, 0.28)' },
-  { stroke: '#fda4af', chipBg: '#fda4af', chipInk: '#2d0a12', glow: 'rgba(253, 164, 175, 0.28)' },
-];
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = ((h % 360) + 360) % 360 / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (hp < 1) [r1, g1, b1] = [c, x, 0];
+  else if (hp < 2) [r1, g1, b1] = [x, c, 0];
+  else if (hp < 3) [r1, g1, b1] = [0, c, x];
+  else if (hp < 4) [r1, g1, b1] = [0, x, c];
+  else if (hp < 5) [r1, g1, b1] = [x, 0, c];
+  else [r1, g1, b1] = [c, 0, x];
+  const m = l - c / 2;
+  return [
+    Math.round((r1 + m) * 255),
+    Math.round((g1 + m) * 255),
+    Math.round((b1 + m) * 255),
+  ];
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
 
 /** Single source of truth for whether a project renders through a DOM surface engine. */
 export function isDomSurfaceProject(
@@ -22,14 +39,38 @@ export function isDomSurfaceProject(
   return project?.surfaceKind === 'dom';
 }
 
-/** Deterministic multiplayer collaborator color derived purely from peer ID (identical for humans & AI). */
-export function peerAccentColor(peerId: string): SelectableAccentColor {
+/**
+ * Deterministic, unique multiplayer collaborator color derived via FNV-1a hash of the peer's
+ * display name (or ID fallback) mapped across 360 perceptually balanced hues so every named
+ * participant gets a stable, distinct, high-contrast color across all sessions.
+ */
+export function peerAccentColor(nameOrId: string): SelectableAccentColor {
+  const key = nameOrId.trim().toLowerCase() || 'peer';
   let hash = 2166136261;
-  for (let i = 0; i < peerId.length; i++) {
-    hash ^= peerId.charCodeAt(i);
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  return PEER_PALETTE[Math.abs(hash) % PEER_PALETTE.length]!;
+  const u = hash >>> 0;
+  // Golden-angle mixing spreads nearby strings (e.g. "Designer", "Designer (2)") far apart on the wheel.
+  const hue = (Math.imul(u, 2654435761) >>> 0) % 360;
+  const sat = 0.72 + ((u >>> 8) % 13) * 0.01; // 72%–84%
+  // Keep yellow/green/cyan slightly deeper and blue/indigo/red slightly brighter for uniform contrast against dark ink.
+  const light = hue >= 48 && hue <= 188 ? 0.64 : 0.71;
+  const [r, g, b] = hslToRgb(hue, sat, light);
+  const hex = rgbToHex(r, g, b);
+  return {
+    stroke: hex,
+    chipBg: hex,
+    chipInk: '#0b1018',
+    glow: `rgba(${r}, ${g}, ${b}, 0.28)`,
+  };
+}
+
+/** Resolve a deterministic color from a participant's display name (falling back to ID). */
+export function peerNameColor(name?: string | null, fallbackId?: string | null): SelectableAccentColor {
+  const clean = (name ?? '').trim();
+  return peerAccentColor(clean || (fallbackId ?? 'peer'));
 }
 
 export type ResolvedPeerSelection = {
@@ -235,7 +276,7 @@ export function resolvePeerSelectionBoxes(params: {
       entityId: matchedEntityId,
       label: `${peer.name} · ${activityHint}`,
       box: pixelBox,
-      accentColor: peerAccentColor(peer.id),
+      accentColor: peerNameColor(peer.name, peer.id),
     });
   }
 

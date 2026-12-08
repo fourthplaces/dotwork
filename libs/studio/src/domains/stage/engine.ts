@@ -2,7 +2,7 @@
 // Dispatches ONLY stage/* facts. Never loads books, never imports particle-shapes directly.
 
 import type { EngineCreator } from '@fourthplaces/machine';
-import type { InspectorControlValue, StageHost } from '@dotwork/stage-protocol';
+import type { InspectorControlValue, PcMutationOp, StageHost } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { publishStageTelemetry, resetStageTelemetry } from '../../app/telemetryBus.ts';
@@ -37,6 +37,7 @@ export type StageEngineDeps = {
   ) => void | Promise<void>;
   onPcControlReset?: (targetId: string | null, controlId: string) => void | Promise<void>;
   onPcComponentInsert?: (componentName: string) => void | Promise<void>;
+  onPcLayerMutate?: (ops: PcMutationOp[], label?: string) => void;
 };
 
 export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineDeps> = (
@@ -180,6 +181,9 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     }
     const selectedId = state.selection.entityId;
     if (!selectedId) return null;
+    if (state.stage.runtimeLayers.some((l) => l.id === selectedId)) {
+      return [selectedId];
+    }
     const rows = selectEntityRows(state);
     if (!rows.some((r) => r.id === selectedId)) return null;
     // Highlight the selected entity plus all of its nested descendants
@@ -278,7 +282,16 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         }
         case 'playbackSynced':
         case 'authoringSynced':
+          return;
         case 'layersSynced':
+          dispatch({
+            type: 'stage/layersSynced',
+            surfaceId: fact.surfaceId,
+            layers: fact.layers,
+          });
+          return;
+        case 'pcMutationRequested':
+          deps.onPcLayerMutate?.(fact.ops, fact.label);
           return;
         case 'historySynced':
           dispatch({
@@ -467,7 +480,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       if (
         host &&
         (state.selection.entityId !== before.selection.entityId ||
-          state.selection.focusedEntityId !== before.selection.focusedEntityId)
+          state.selection.focusedEntityId !== before.selection.focusedEntityId ||
+          state.stage.runtimeLayers !== before.stage.runtimeLayers)
       ) {
         syncHighlightToHost(host, state);
       }

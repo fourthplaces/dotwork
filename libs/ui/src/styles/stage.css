@@ -37,8 +37,11 @@
 .dw-presence-bar {
   position: relative;
   z-index: calc(var(--z-panels) + 12);
-  display: inline-flex;
-  flex-wrap: wrap;
+  width: 100%;
+  container-type: inline-size;
+  container-name: dw-top-bar;
+  display: flex;
+  flex-wrap: nowrap;
   justify-content: center;
   align-items: center;
   gap: 8px;
@@ -48,6 +51,114 @@
 
 .dw-presence-bar > * {
   pointer-events: auto;
+}
+
+.dw-top-bar-pill {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+@container dw-top-bar (max-width: 520px) {
+  .dw-top-bar-pill {
+    gap: 2px !important;
+    padding-left: 4px !important;
+    padding-right: 4px !important;
+  }
+  .dw-top-bar-pill [data-testid='stage-design-btn'],
+  .dw-top-bar-pill [data-testid='stage-preview-btn'],
+  .dw-top-bar-pill [data-testid='stage-code-btn'] {
+    padding-left: 7px !important;
+    padding-right: 7px !important;
+  }
+  .dw-top-bar-pill .dw-top-state-btn {
+    padding: 0 7px;
+    gap: 4px;
+  }
+  .dw-top-bar-pill .dw-zoom-step {
+    width: 22px;
+  }
+  .dw-top-bar-pill .dw-zoom-pct {
+    min-width: 34px;
+    padding: 0 3px;
+  }
+}
+
+@container dw-top-bar (max-width: 430px) {
+  .dw-top-bar-pill {
+    gap: 1px !important;
+  }
+  .dw-top-bar-pill [data-testid='stage-mode-switcher'] {
+    gap: 2px !important;
+  }
+  .dw-top-bar-pill [data-testid='stage-design-btn'],
+  .dw-top-bar-pill [data-testid='stage-preview-btn'],
+  .dw-top-bar-pill [data-testid='stage-code-btn'] {
+    padding-left: 6px !important;
+    padding-right: 6px !important;
+    font-size: 11px !important;
+  }
+  .dw-top-bar-pill .dw-top-state-btn {
+    padding: 0 6px;
+    font-size: 11px;
+  }
+  .dw-top-bar-pill .dw-zoom-step {
+    width: 18px;
+  }
+  .dw-top-bar-pill .dw-zoom-pct {
+    min-width: 31px;
+    padding: 0 2px;
+    font-size: 10.5px;
+  }
+  .dw-top-bar-pill .dw-presence-stack {
+    padding: 0 1px !important;
+  }
+  .dw-top-bar-pill .dw-presence-avatar-ring {
+    width: 24px !important;
+    height: 24px !important;
+    font-size: 8.5px !important;
+  }
+  .dw-top-bar-pill .dw-presence-stack-item + .dw-presence-stack-item {
+    margin-left: -8px;
+  }
+  .dw-top-bar-pill > span[aria-hidden='true'] {
+    margin-left: 1px !important;
+    margin-right: 1px !important;
+  }
+}
+
+/* Overlapping deterministic-color collaborator avatar stack in Top Bar */
+.dw-presence-stack {
+  gap: 0 !important;
+  padding: 0 3px !important;
+}
+
+.dw-presence-stack-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  z-index: 1;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dw-presence-stack-item + .dw-presence-stack-item {
+  margin-left: -7px;
+}
+
+.dw-presence-stack-item:hover {
+  z-index: 6;
+  transform: translateY(-1.5px);
+}
+
+.dw-presence-stack-item--open {
+  z-index: 8;
+}
+
+.dw-presence-avatar-ring {
+  border: 2px solid var(--dw-panel-strong, #14151a) !important;
+  box-sizing: border-box;
+  font-size: 9px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.01em !important;
 }
 
 .dw-presence-chip {
@@ -814,7 +925,21 @@
   pointer-events: auto;
 }
 
-/* History scrubber popover above Figma bottom toolbar */
+.dw-stage-dock-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+
+.dw-stage-dock-row > .dw-pin-mode-pill {
+  margin-bottom: 0;
+}
+
+/* History scrubber popover anchored beneath Top Bar */
 .dw-history-popover {
   width: min(280px, 84vw);
   background: var(--dw-panel-strong);
@@ -824,6 +949,13 @@
   border-radius: 12px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.62);
   overflow: hidden;
+}
+
+.dw-history-popover--top {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 45;
 }
 
 .dw-history-head {
@@ -926,7 +1058,7 @@
 
 .dw-zoom-step {
   width: 26px;
-  height: 32px;
+  height: 30px;
   border-radius: 7px;
   display: inline-flex;
   align-items: center;
@@ -941,13 +1073,14 @@
 }
 
 .dw-zoom-pct {
-  min-width: 44px;
-  height: 32px;
-  padding: 0 4px;
+  min-width: 40px;
+  height: 30px;
+  padding: 0 5px;
   border-radius: 7px;
   font-family: var(--dw-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
+  font-weight: 550;
   color: var(--dw-prose);
   transition: color 120ms ease, background 120ms ease;
 }
@@ -1393,4 +1526,520 @@
   padding: 4px 10px;
   font-size: 11px;
   color: var(--dw-muted);
+}
+
+/* ── Inline Selection Direct Prompt Pill (⌘J) & Floating Playtest Pills ── */
+.dw-direct-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 5px 6px 5px 8px;
+  width: min(460px, 84vw);
+  border-radius: 999px;
+  background: rgba(20, 21, 26, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(124, 58, 237, 0.16);
+}
+
+.dw-direct-pill:focus-within {
+  border-color: rgba(167, 139, 250, 0.6);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52), 0 0 0 2px rgba(139, 92, 246, 0.22);
+}
+
+.dw-direct-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: rgba(139, 92, 246, 0.14);
+  border: 1px solid rgba(167, 139, 250, 0.28);
+  color: #e9d5ff;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.dw-direct-spark {
+  color: #c4b5fd;
+  font-size: 11px;
+}
+
+.dw-direct-meta {
+  font-weight: 500;
+  color: rgba(233, 213, 255, 0.72);
+  font-size: 10px;
+}
+
+.dw-direct-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--dw-ink);
+  font-size: 12.5px;
+  font-family: inherit;
+  padding: 0 4px;
+}
+
+.dw-direct-input::placeholder {
+  color: var(--dw-muted);
+}
+
+.dw-direct-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: none;
+  background: var(--dw-ink);
+  color: var(--dw-bg);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 110ms ease, transform 110ms ease;
+}
+
+.dw-direct-send:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.dw-direct-send:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.dw-direct-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dw-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.dw-direct-pin-btn:hover {
+  color: var(--dw-ink);
+  background: rgba(236, 235, 230, 0.09);
+}
+
+.dw-direct-pin-btn--active {
+  background: rgba(236, 235, 230, 0.14);
+  border-color: var(--dw-border-strong);
+  color: var(--dw-ink);
+}
+
+.dw-direct-chip-clear {
+  margin-left: 3px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: rgba(233, 213, 255, 0.72);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dw-direct-chip-clear:hover {
+  color: #ffffff;
+}
+
+.dw-ink-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 7px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(20, 21, 26, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
+}
+
+.dw-ink-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  padding: 0;
+  border: 1.5px solid rgba(15, 23, 42, 0.75);
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.dw-ink-dot:hover {
+  transform: scale(1.12);
+}
+
+.dw-ink-dot--selected {
+  border: 2px solid #ffffff;
+  transform: scale(1.14);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22);
+}
+
+.dw-ink-dot--rainbow {
+  background: conic-gradient(#f43f5e, #f59e0b, #10b981, #38bdf8, #a855f7, #f43f5e);
+}
+
+.dw-ink-clear {
+  margin-left: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.32);
+  background: rgba(248, 113, 113, 0.1);
+  color: #fca5a5;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dw-ink-clear:hover {
+  background: rgba(248, 113, 113, 0.2);
+}
+
+.dw-pin-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 6px 0 12px;
+  border-radius: 12px;
+  background: var(--dw-glass);
+  border: 1px solid var(--dw-border-strong);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  color: var(--dw-ink);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.dw-pin-mode-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: none;
+  background: rgba(236, 235, 230, 0.08);
+  color: var(--dw-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.dw-pin-mode-cancel:hover {
+  color: var(--dw-ink);
+  background: rgba(236, 235, 230, 0.15);
+}
+
+/* ── Top Bar Compact State / Marker Switcher (aligned to 30px / 7px StageModeBtn geometry) ── */
+.dw-top-state-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: rgba(139, 92, 246, 0.14);
+  color: #e9d5ff;
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.dw-top-state-btn:hover,
+.dw-top-state-btn--open {
+  background: rgba(139, 92, 246, 0.24);
+  border-color: rgba(167, 139, 250, 0.38);
+}
+
+.dw-top-state-btn--flash {
+  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.4);
+}
+
+.dw-top-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #a78bfa;
+  flex-shrink: 0;
+}
+
+.dw-top-state-caret {
+  font-size: 9px;
+  opacity: 0.7;
+}
+
+.dw-top-state-menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  min-width: 124px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--dw-panel-strong);
+  border: 1px solid var(--dw-border-strong);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 45;
+}
+
+.dw-top-state-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--dw-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dw-top-state-item:hover {
+  background: rgba(236, 235, 230, 0.08);
+  color: var(--dw-ink);
+}
+
+.dw-top-state-item--active {
+  background: rgba(139, 92, 246, 0.2);
+  color: var(--dw-ink);
+  font-weight: 600;
+}
+
+.dw-top-state-item-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.dw-top-state-item--active .dw-top-state-item-dot {
+  background: #a78bfa;
+}
+
+/* ── Bottom Solitary Morphing Island (Exact 42px/12px & 30px/7px Design Language Match) ── */
+.dw-morph-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: rgba(139, 92, 246, 0.14);
+  color: #c4b5fd;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.dw-morph-trigger:hover {
+  background: rgba(139, 92, 246, 0.26);
+  border-color: rgba(167, 139, 250, 0.42);
+  color: #e9d5ff;
+}
+
+.dw-morph-trigger-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--dw-panel-strong, #14151a);
+  pointer-events: none;
+}
+
+.dw-morph-island {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(460px, calc(100% - 16px));
+  max-width: calc(100% - 16px);
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 8px 8px 6px 10px;
+  border-radius: 12px;
+  background: var(--dw-glass);
+  border: 1px solid var(--dw-border-strong);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.dw-morph-island:focus-within {
+  border-color: rgba(167, 139, 250, 0.56);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(139, 92, 246, 0.24);
+}
+
+.dw-morph-island-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dw-morph-island-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dw-morph-doodle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(236, 235, 230, 0.06);
+  border: 1px solid var(--dw-border);
+  color: var(--dw-prose);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dw-morph-doodle-swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.dw-morph-island-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dw-morph-inks {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dw-morph-close {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: none;
+  background: rgba(236, 235, 230, 0.06);
+  color: var(--dw-muted);
+  font-size: 10.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.dw-morph-close:hover {
+  background: rgba(236, 235, 230, 0.14);
+  color: var(--dw-ink);
+}
+
+.dw-morph-island-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dw-direct-btn-glyph {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.dw-direct-btn-dot {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #a78bfa;
+}
+
+.dw-playtest-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 7px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(20, 21, 26, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  max-width: min(520px, 86vw);
+  overflow-x: auto;
+}
+
+.dw-playtest-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dw-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dw-playtest-pill:hover {
+  color: var(--dw-ink);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.dw-playtest-pill--active {
+  color: #f8fafc;
+  background: rgba(139, 92, 246, 0.24);
+  border-color: rgba(167, 139, 250, 0.42);
+}
+
+.dw-playtest-pill--flash {
+  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.4);
 }

@@ -55,13 +55,20 @@ export interface EngineElementSchema {
 
 export interface EngineArgSpec {
   name: string;
+  label?: string;
   type?: 'number' | 'color' | 'string' | 'boolean' | 'length' | 'angle' | 'enum' | 'vec2' | 'any';
   default?: unknown;
   min?: number;
   max?: number;
   step?: number;
+  sweetRange?: [number, number];
   options?: string[];
   unit?: string;
+  prefix?: string;
+  group?: string;
+  rowGroup?: string;
+  display?: 'slider' | 'box' | 'select' | 'pills' | 'segmented';
+  placeholder?: string;
   doc?: string;
   required?: boolean;
 }
@@ -113,6 +120,8 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
   tools?: readonly CanvasToolSpec[];
   /** Optional drop actions when media is dropped onto the canvas. */
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
+  /** Optional production export & code preview formats surfaced in Studio's Code/Export drawer. */
+  exportFormats?: readonly EngineExportFormat[];
   /** Optional explicit AI manifest (auto-synthesized from `schema` if omitted). */
   aiManifest?: EngineAiManifest;
   /** Initialize mutable visual state (called once per host instance, or hydrated via `restore`). */
@@ -155,11 +164,72 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
     viewport: WebEngineViewport,
   ) => SelectionTransformPlan | null;
   /** Handle canvas tool pointer interactions (optional). */
-  onPointer?: (ev: WebEnginePointerEvent, scene: WebEngineScene, state: TState, mutate: (ops: PcMutationOp[]) => void) => void;
+  onPointer?: (
+    ev: WebEnginePointerEvent,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => void;
   /** Return canvas gizmos for the selected node (optional). */
   getGizmos?: (nodeId: string, scene: WebEngineScene, state: TState) => GizmoSpec[];
-  /** Handle a dropped media action (optional). */
-  onDropAction?: (actionId: string, source: { palette?: string[]; filename?: string; dataUrl?: string }, scene: WebEngineScene, state: TState) => void;
+  /**
+   * Optional dynamic sub-layers inside an asset-backed node (e.g. imported Lottie, Rive, SVG, or
+   * 3D scene layers). Studio merges these beneath their `parentId` in the Layers panel, makes them
+   * clickable on canvas, and forwards their metadata into AI `focus`.
+   */
+  getLayers?: (
+    scene: WebEngineScene,
+    state: TState,
+    viewport: WebEngineViewport,
+  ) => LayerNode[];
+  /** Handle visibility toggle on a virtual sub-layer (may lazily emit `.pc` mutations). */
+  onToggleLayer?: (
+    layerId: string,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => void;
+  /** Return curated Lego Inspector sections when a virtual sub-layer is selected. */
+  onInspectLayer?: (
+    layerId: string,
+    scene: WebEngineScene,
+    state: TState,
+  ) => InspectorSection[];
+  /** Handle an Inspector control edit on a virtual sub-layer (may lazily emit `.pc` mutations). */
+  onLayerControl?: (
+    layerId: string,
+    controlId: string,
+    value: InspectorControlValue,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => boolean | void;
+  /** Optional playtest snapshot exposing interactive cues, states, or markers as stage pills. */
+  getPlaytestState?: (
+    scene: WebEngineScene,
+    state: TState,
+  ) => PlaytestStateSnapshot | null;
+  /** Handle a stage playtest cue click (e.g. jump to a marker, camera bookmark, or state trigger). */
+  onFireCue?: (
+    cueId: string,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => void;
+  /** Handle a dropped media or asset action (optional; sync or async). */
+  onDropAction?: (
+    actionId: string,
+    source: WebEngineDropSource,
+    scene: WebEngineScene,
+    state: TState,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => void | Promise<void>;
+  /** Export a compiled production artifact or code preview for a declared `exportFormat`. */
+  onExportArtifact?: (
+    formatId: string,
+    scene: WebEngineScene,
+    state: TState,
+  ) => EngineExportResult | Promise<EngineExportResult | null> | null;
   /** Serialize live simulation state before hot-reload disposal. */
   snapshot?: (state: TState) => unknown;
   /** Restore live simulation state into the newly reloaded engine instance. */
@@ -205,7 +275,7 @@ export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   runtime: TRuntime | null;
   signals?: SignalBus;
   /** Single canonical write-back channel: emit Paperclip AST mutations to the active `.pc` file. */
-  mutate: (ops: PcMutationOp[]) => void;
+  mutate: (ops: PcMutationOp[], label?: string) => void;
   /** Request a coalesced repaint + bounds refresh (useful after async asset/font/image loads in static or Design mode). */
   invalidate: () => void;
 }
