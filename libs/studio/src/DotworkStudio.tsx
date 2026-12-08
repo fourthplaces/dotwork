@@ -43,6 +43,7 @@ import {
 } from '@dotwork/html-host';
 import { brushworkEnginePlugin, createMainStageHost } from '@dotwork/particle-host';
 import {
+  classifyDropSourceKind,
   createSignalBus,
   RenderEngineRegistry,
   type BookDocument,
@@ -496,6 +497,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const handleSelectPcPageRef = useRef<
       ((path: string, focusComponent?: string, focusNodeId?: string, opts?: { preserveFollow?: boolean }) => void) | null
     >(null);
+    const handlePcLayerMutateRef = useRef<
+      ((op: PcMutationOp | PcMutationOp[], label?: string) => void) | null
+    >(null);
     const dragLockedRef = useRef(false);
     const bufferedHostCommandsRef = useRef<RendererCommand[]>([]);
     const compiledOutputCacheRef = useRef(new Map<string, HtmlCssOutput>());
@@ -695,16 +699,40 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             let book: BookDocument | null = null;
             if (bookLoader) {
               book = await bookLoader(proj);
-            } else if (endpoint) {
-              try {
-                const doFetch = fetchImpl ?? globalThis.fetch;
-                const cleanEndpoint = endpoint.replace(/\/$/, '');
-                const res = await doFetch(`${cleanEndpoint}/assets/book.json`);
-                if (res.ok) {
-                  book = (await res.json()) as BookDocument;
+            } else {
+              const pcPath =
+                proj.pcPath ??
+                machineRef.current?.getState().session.activePcPath ??
+                initialSnapshot?.activePcPath ??
+                null;
+              if (sessionClient && pcPath && proj.engine === 'particle') {
+                try {
+                  const compiled = await sessionClient.compilePcFile(pcPath);
+                  const payload = compiled?.payload as BookDocument | null | undefined;
+                  if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
+                    book = payload;
+                    if (Array.isArray(compiled?.diagnostics)) {
+                      machineRef.current?.dispatch({
+                        type: 'stage/pcDiagnosticsSynced',
+                        diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                      });
+                    }
+                  }
+                } catch {
+                  /* fall through to legacy assets/book.json */
                 }
-              } catch {
-                /* fall back to built-in book when session has no embedded book.json */
+              }
+              if (!book && endpoint) {
+                try {
+                  const doFetch = fetchImpl ?? globalThis.fetch;
+                  const cleanEndpoint = endpoint.replace(/\/$/, '');
+                  const res = await doFetch(`${cleanEndpoint}/assets/book.json`);
+                  if (res.ok) {
+                    book = (await res.json()) as BookDocument;
+                  }
+                } catch {
+                  /* fall back to built-in book when session has no embedded book.json */
+                }
               }
             }
             const resolved = book ?? structuredClone(FALLBACK_BOOK);
@@ -1043,6 +1071,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (refreshed) {
               machineRef.current?.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: refreshed });
             }
+          },
+          onPcLayerMutate: (ops, label) => {
+            handlePcLayerMutateRef.current?.(ops, label);
           },
           onRoomCreateThread: async (req) => {
             if (!sessionClient) return;
@@ -1387,6 +1418,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       handleSaveColorToken,
     } = pcActions;
     handleSelectPcPageRef.current = handleSelectPcPage;
+    handlePcLayerMutateRef.current = handlePcLayerMutate;
 
     // Bind context-aware Studio keymap (zoom, undo/redo, hold-to-isolate, comment tool, panels, shortcuts)
     useEffect(() => {
@@ -1640,20 +1672,56 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         e.preventDefault();
         e.stopPropagation();
         dispatchShell({ type: 'setDragging', dragging: false });
-        const file = Array.from(e.dataTransfer.files).find((f) =>
-          f.name.toLowerCase().endsWith('.dotwork'),
-        );
-        if (file) {
+        const files = Array.from(e.dataTransfer.files);
+        if (files.length === 0) return;
+
+        const dotworkFile = files.find((f) => f.name.toLowerCase().endsWith('.dotwork'));
+        if (dotworkFile) {
           if (onImportDotworkFile) {
-            void onImportDotworkFile(file);
+            void onImportDotworkFile(dotworkFile);
           } else if (sessionClient) {
-            void file.arrayBuffer().then((buf) =>
-              sessionClient.importDotwork(new Uint8Array(buf), file.name, true),
+            void dotworkFile.arrayBuffer().then((buf) =>
+              sessionClient.importDotwork(new Uint8Array(buf), dotworkFile.name, true),
             );
           }
+          return;
+        }
+
+        // Route any other dropped local asset to the active engine's declarative `dropActions`.
+        const host = hostRef.current;
+        if (!host?.authoring?.onDropAction) return;
+        const st = machine.getState();
+        const activeTargetId =
+          selectActiveProject(st)?.targetId ?? st.session.pcTree?.target ?? null;
+        const plugin = activeTargetId ? engineRegistry.get(activeTargetId) : null;
+        if (!plugin?.dropActions) return;
+
+        for (const dropped of files) {
+          const kind = classifyDropSourceKind(dropped.name, dropped.type);
+          const actions = plugin.dropActions(kind);
+          const chosen = actions.find((a) => a.defaultAction) ?? actions[0];
+          if (!chosen) continue;
+          void dropped
+            .arrayBuffer()
+            .then((buf) => {
+              const bytes = new Uint8Array(buf);
+              const isTextKind =
+                kind === 'json' || kind === 'svg' || kind === 'text' || kind === 'pc';
+              const text = isTextKind ? new TextDecoder().decode(bytes) : undefined;
+              return host.authoring?.onDropAction?.(chosen.id, {
+                id: `drop-${Date.now().toString(36)}`,
+                kind,
+                filename: dropped.name,
+                text,
+                bytes,
+                mimeType: dropped.type || undefined,
+              });
+            })
+            .catch(() => {});
+          break;
         }
       },
-      [onImportDotworkFile, sessionClient],
+      [engineRegistry, machine, onImportDotworkFile, sessionClient],
     );
 
     const handleCaptureFilmstrip = useCallback(() => {

@@ -2139,6 +2139,16 @@ export function createMainStageHost(
       case 'setBook':
         void compileAndSwap(cmd.book, cmd.sceneIndex ?? 0, cmd.style);
         return;
+      case 'applyPayload': {
+        const nextBook = cmd.payload as BookDocument | null | undefined;
+        if (nextBook && typeof nextBook === 'object' && Array.isArray(nextBook.scenes)) {
+          const curIdx = getActiveSurface()?.sceneIndex ?? 0;
+          const clampedIdx =
+            nextBook.scenes.length > 0 ? Math.min(curIdx, nextBook.scenes.length - 1) : 0;
+          void compileAndSwap(nextBook, clampedIdx);
+        }
+        return;
+      }
       case 'setScene':
         if (book) void compileAndSwap(book, cmd.sceneIndex);
         return;
