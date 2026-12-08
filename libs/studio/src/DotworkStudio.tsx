@@ -1290,11 +1290,50 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
         const state = machine.getState();
         const activeProject = selectActiveProject(state) ?? projectRef.current;
+        const targetId = activeProject.targetId ?? null;
+        const registeredPlugin = targetId ? engineRegistry.get(targetId) : undefined;
         if (activeProject.engine === 'render-module' && activeProject.renderModuleId) {
           hostRef.current = createSkinStageHost({
             moduleId: activeProject.renderModuleId,
             initialSnapshot: state.stage.renderBoardsByProject[activeProject.id] ?? null,
           });
+          hostRef.current.authoring?.attachCanvasElement?.('main', canvas);
+        } else if (
+          targetId &&
+          registeredPlugin &&
+          registeredPlugin !== skinEnginePlugin &&
+          registeredPlugin !== brushworkEnginePlugin
+        ) {
+          const created = engineRegistry.createHost(targetId, { signals: signalBus });
+          if (created) {
+            hostRef.current = created;
+            if (created.authoring?.attachCanvasElement) {
+              created.authoring.attachCanvasElement('main', canvas);
+            } else {
+              created.authoring?.attachSurfaceElement?.('main', canvas);
+            }
+            if (pendingEngineSnapshotRef.current.has(targetId)) {
+              const savedSnap = pendingEngineSnapshotRef.current.get(targetId);
+              pendingEngineSnapshotRef.current.delete(targetId);
+              restoreEngineSnapshot(created, savedSnap);
+            }
+            const initialPcPath = state.session.activePcPath ?? activeProject.pcPath;
+            if (sessionClient && initialPcPath) {
+              void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
+                if (compiled && hostRef.current === created) {
+                  created.send({ kind: 'applyPayload', payload: compiled.payload });
+                  if (Array.isArray(compiled.diagnostics)) {
+                    machine.dispatch({
+                      type: 'stage/pcDiagnosticsSynced',
+                      diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                    });
+                  }
+                }
+              });
+            }
+          } else {
+            hostRef.current = createMainStageHost(canvas);
+          }
         } else {
           hostRef.current = createMainStageHost(canvas);
         }
@@ -1322,7 +1361,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
         measure();
       },
-      [machine],
+      [machine, engineRegistry, signalBus, sessionClient],
     );
 
     const onSurfaceMount = useCallback(

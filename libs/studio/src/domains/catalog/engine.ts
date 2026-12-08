@@ -130,6 +130,8 @@ export const catalogEngine: EngineCreator<DotworkState, DotworkEvent, CatalogEng
           proj &&
           proj.surfaceKind !== 'dom' &&
           proj.engine !== 'render-module' &&
+          proj.engine !== 'custom' &&
+          !proj.isCustom &&
           !proj.renderModuleId
         ) {
           const modeMap = state.pipeline.layerModesByKey[`${proj.id}::${branch.id}`];

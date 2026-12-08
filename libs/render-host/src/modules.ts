@@ -216,7 +216,9 @@ export async function loadStarterRenderModule(
   if (existing) return existing;
 
   const spec =
-    STARTER_RENDER_PROJECTS.find((p) => p.moduleId === moduleId) ?? STARTER_RENDER_PROJECTS[0];
+    STARTER_RENDER_PROJECTS.find(
+      (p) => p.moduleId === moduleId || p.moduleId === `${moduleId}-wgsl`,
+    ) ?? STARTER_RENDER_PROJECTS[0];
 
   const promise = (async (): Promise<LoadedRenderModule> => {
     const rawResp = await fetch(spec.manifestUrl);

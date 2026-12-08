@@ -388,10 +388,16 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
         })
       : [];
 
-  const merged =
+  const rawMerged =
     mountSections.length > 0 || pcSections.length > 0 || engineStyleSections.length > 0
       ? [...mountSections, ...pcSections, ...engineStyleSections, ...baseSections]
       : baseSections;
+  const seenSectionIds = new Set<string>();
+  const merged = rawMerged.filter((sec) => {
+    if (seenSectionIds.has(sec.id)) return false;
+    seenSectionIds.add(sec.id);
+    return true;
+  });
   const enriched = enrichSectionsWithTokenSwatches(
     merged,
     tokenSwatches,

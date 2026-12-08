@@ -5,11 +5,14 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@dotwork/ui/styles.css';
+import type { RenderEnginePlugin } from '@dotwork/stage-protocol';
 import {
   createBrushworkProject,
   createHtmlProject,
   createRenderProject,
+  createTargetProject,
   DotworkStudio,
+  loadCustomEnginePlugin,
   type StudioProject,
 } from '@dotwork/studio';
 
@@ -17,6 +20,7 @@ interface ActiveSession {
   project: StudioProject;
   sessionId?: string;
   endpoint?: string;
+  enginePlugins?: RenderEnginePlugin[];
 }
 
 async function resolveInitialSession(): Promise<ActiveSession> {
@@ -95,12 +99,57 @@ async function resolveInitialSession(): Promise<ActiveSession> {
     const title = typeof snap?.title === 'string' && snap.title ? snap.title : sessionId;
     const renderModuleId = typeof snap?.renderModuleId === 'string' ? snap.renderModuleId : null;
     const engine = typeof snap?.engine === 'string' ? snap.engine : null;
-    const project = renderModuleId
-      ? createRenderProject({ id: sessionId, title, renderModuleId })
-      : engine === 'html'
-        ? createHtmlProject({ id: sessionId, title })
-        : createBrushworkProject({ id: sessionId, title });
-    return { project, sessionId, endpoint };
+    const targetId = typeof snap?.targetId === 'string' ? snap.targetId : null;
+    const activePcPath = typeof snap?.activePcPath === 'string' ? snap.activePcPath : undefined;
+    const enginePaths = Array.isArray(snap?.enginePaths)
+      ? (snap.enginePaths as unknown[]).filter((p): p is string => typeof p === 'string')
+      : [];
+
+    const enginePlugins: RenderEnginePlugin[] = [];
+    for (const relPath of enginePaths) {
+      if (!/(?:^|\/)engine\.(?:ts|tsx|js|mjs)$/.test(relPath)) continue;
+      try {
+        const plugin = await loadCustomEnginePlugin(
+          `${endpoint.replace(/\/$/, '')}/engines-esm/${encodeURI(relPath)}`,
+          { sourceFile: `engines/${relPath}` },
+        );
+        enginePlugins.push(plugin);
+      } catch (err) {
+        console.warn(`[dotwork] failed to load custom engine ${relPath}:`, err);
+      }
+    }
+
+    const matchedCustom = targetId
+      ? enginePlugins.find((p) => p.targetId === targetId) ?? null
+      : null;
+
+    const project = matchedCustom
+      ? createTargetProject({
+          id: sessionId,
+          title,
+          targetId: matchedCustom.targetId,
+          surfaceKind: matchedCustom.capabilities.surfaceKind ?? 'canvas',
+          pcPath: activePcPath,
+          badge: matchedCustom.capabilities.label,
+        })
+      : renderModuleId || engine === 'render-module' || targetId === 'dotwork/skin'
+        ? createRenderProject({
+            id: sessionId,
+            title,
+            renderModuleId: renderModuleId ?? 'currents-wgsl',
+          })
+        : engine === 'html' || targetId === 'html' || targetId === 'any'
+          ? createHtmlProject({ id: sessionId, title, pcPath: activePcPath })
+          : targetId && targetId !== 'dotwork/brushwork'
+            ? createTargetProject({
+                id: sessionId,
+                title,
+                targetId,
+                surfaceKind: 'canvas',
+                pcPath: activePcPath,
+              })
+            : createBrushworkProject({ id: sessionId, title });
+    return { project, sessionId, endpoint, enginePlugins };
   }
 
   return {
@@ -139,6 +188,7 @@ function WebStudioApp(): React.ReactElement {
         project={active.project}
         sessionId={active.sessionId}
         endpoint={active.endpoint}
+        enginePlugins={active.enginePlugins}
         initialRightTab="design"
       />
     </div>

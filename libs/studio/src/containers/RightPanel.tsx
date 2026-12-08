@@ -141,6 +141,7 @@ export function RightPanel(props: {
   const pcPages = useDotwork((s) => s.session.pcPages);
   const stageRects = useDotwork((s) => s.stage.rects);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
+  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
 
   if (!project || !scope || previewMode) return null;
 
@@ -515,7 +516,6 @@ export function RightPanel(props: {
     targetEntityId && stageRects[targetEntityId] ? stageRects[targetEntityId] : null;
   const isRootFrameSelection = Boolean(targetEntityId && /^frame:\d+$/.test(targetEntityId));
 
-  const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
   const effectivePcProjectIndex = props.pcProjectIndex ?? storePcProjectIndex;
 
   const pcUsedBy: PcInspectorUsedByItem[] = (() => {

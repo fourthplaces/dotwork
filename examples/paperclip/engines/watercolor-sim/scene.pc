@@ -6,9 +6,10 @@ public component MidnightLagoon {
   prop wetness = 0.72 { range: 0.1..1.0 }
   variant calm
 
-  render Paper sheet(tint: var(theme.surface), wetness: wetness) {
-    Wash primary(color: var(theme.accent), x: 0.42, y: 0.48, radius: 0.26, opacity: 0.45)
-    Wash echo(color: var(theme.ink), x: 0.64, y: 0.55, radius: 0.2, opacity: 0.32)
+  render Paper sheet(tint: "#f5f0e6", wetness: wetness) {
+    Wash primary(color: var(theme.hot2), x: 0.40, y: 0.48, radius: 0.24, opacity: 0.48)
+    Wash lagoon(color: var(theme.cyan.deep), x: 0.60, y: 0.46, radius: 0.26, opacity: 0.46)
+    Wash echo(color: var(theme.hot3), x: 0.50, y: 0.62, radius: 0.21, opacity: 0.38)
     Wind drift(dx: 0.1, dy: -0.04, strength: 0.35)
   }
 }

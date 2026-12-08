@@ -685,7 +685,6 @@ export function createSkinStageHost(options: SkinStageHostOptions): StageHost {
       const canvas = doc.createElement('canvas');
       canvas.style.width = '100%';
       canvas.style.height = '100%';
-      canvas.style.minHeight = '140px';
       canvas.style.display = 'block';
       canvas.style.borderRadius = 'inherit';
       container.appendChild(canvas);

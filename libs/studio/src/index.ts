@@ -16,6 +16,8 @@ export {
 } from './app/telemetryBus.ts';
 export { useStageTelemetry } from './app/hooks.ts';
 
+export { loadCustomEnginePlugin } from '@dotwork/code-runtime';
+
 export {
   DotworkStudio,
   createBrushworkProject,

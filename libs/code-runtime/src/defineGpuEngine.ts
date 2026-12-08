@@ -492,7 +492,11 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
       };
 
       const applyPayload = (payload: unknown) => {
-        scene = buildWebEngineScene(payload, {}, {}, {});
+        const rawTokens =
+          payload && typeof payload === 'object' && 'tokens' in payload
+            ? ((payload as { tokens?: Record<string, string> }).tokens ?? {})
+            : {};
+        scene = buildWebEngineScene(payload, {}, {}, rawTokens);
         const rootNode = scene.nodes[0];
         const sections = compileSchemaToControls(
           spec.schema,
@@ -533,6 +537,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         if (!glRunner) {
           ctx2d = nextCanvas.getContext('2d');
         }
+        emit({ kind: 'ready', scenes: [], sceneIndex: 0 } as unknown as import('@dotwork/stage-protocol').RendererFact);
         renderFrame(descriptor.fixedStepSecs);
         scheduleTick();
       };
@@ -585,6 +590,10 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
           }
         },
         authoring: {
+          attachCanvasElement(_canvasId, el) {
+            if (!el) return;
+            mountCanvas(el);
+          },
           attachSurfaceElement(_surfaceId, el) {
             if (!el) return;
             if (typeof HTMLCanvasElement !== 'undefined' && el instanceof HTMLCanvasElement) {
@@ -593,8 +602,16 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
               const c = document.createElement('canvas');
               c.style.width = '100%';
               c.style.height = '100%';
+              c.style.display = 'block';
               el.appendChild(c);
               mountCanvas(c, el.clientWidth || 640, el.clientHeight || 420);
+            }
+          },
+          setControl(controlId, value) {
+            const rootNode = scene.nodes[0];
+            if (rootNode) {
+              rootNode.args[controlId] = value;
+              renderFrame(0);
             }
           },
         },

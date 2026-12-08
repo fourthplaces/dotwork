@@ -143,6 +143,7 @@ export function createTargetProject(options: {
   badge?: string;
 }): StudioProject {
   const surfaceKind = options.surfaceKind ?? 'dom';
+  const isCustomEngine = surfaceKind !== 'dom' && !options.renderModuleId;
   return {
     id: options.id,
     title: options.title,
@@ -150,7 +151,8 @@ export function createTargetProject(options: {
     bookId: null,
     sceneIndex: 0,
     defaultLook: 'brushed',
-    engine: surfaceKind === 'dom' ? 'html' : options.renderModuleId ? 'render-module' : 'particle',
+    ...(isCustomEngine ? { isCustom: true } : {}),
+    engine: surfaceKind === 'dom' ? 'html' : options.renderModuleId ? 'render-module' : 'custom',
     targetId: options.targetId,
     surfaceKind,
     ...(options.pcPath ? { pcPath: options.pcPath } : {}),

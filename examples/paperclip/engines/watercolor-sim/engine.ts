@@ -175,20 +175,22 @@ export const plugin = defineGpuEngine<WatercolorState>({
     }
 
     const [pr, pg, pb] = parseHexRgb(state.paperTint);
-    ctx.setUniforms([state.wetness, state.grain, pr / 255, pg / 255, pb / 255]);
+    ctx.setUniforms([pr / 255, pg / 255, pb / 255, state.grain, state.wetness, 0, 0, 0]);
     return count;
   },
   fallbackPaint2d(ctx2d, state, _doc, frame) {
-    ctx2d.fillStyle = state.paperTint;
+    const [pr, pg, pb] = parseHexRgb(state.paperTint);
+    ctx2d.fillStyle = `rgb(${pr}, ${pg}, ${pb})`;
     ctx2d.fillRect(0, 0, frame.width, frame.height);
     const minDim = Math.min(frame.width, frame.height);
     for (const b of state.blobs) {
       const cx = b.x * frame.width;
       const cy = b.y * frame.height;
       const r = Math.max(12, b.radius * minDim);
+      const [r0, g0, b0] = parseHexRgb(b.color);
       const grad = ctx2d.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
-      grad.addColorStop(0, b.color);
-      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      grad.addColorStop(0, `rgb(${r0}, ${g0}, ${b0})`);
+      grad.addColorStop(1, `rgba(${r0}, ${g0}, ${b0}, 0)`);
       ctx2d.globalAlpha = b.opacity;
       ctx2d.fillStyle = grad;
       ctx2d.beginPath();

@@ -22,7 +22,7 @@ export type ProjectSummary = {
   defaultLook: string;
   isDrawingsOnly?: boolean;
   isCustom?: boolean;
-  engine?: 'particle' | 'render-module' | 'html';
+  engine?: 'particle' | 'render-module' | 'html' | 'custom';
   targetId?: string;
   /** Mount surface declared by the engine plugin (`'canvas' | 'dom' | 'remote'`). */
   surfaceKind?: EngineSurfaceKind;

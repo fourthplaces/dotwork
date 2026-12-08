@@ -591,3 +591,21 @@ Wire up a single, reusable Framer-inspired **Typography** inspector component in
 
 ### Done when
 Selecting any `text` node in Studio opens the Framer-style `Content` + `Typography` right-sidebar view, reusable Text Styles apply/create/detach cleanly via Paperclip `style` mixins with live provenance, and the exact same typography declarations emit cleanly across Web, SwiftUI, and Jetpack Compose.
+
+---
+
+## T36 — Lottie Custom Rendering Engine Plugin (`engines/lottie/`)
+**Priority:** P4 (Low) · **Size:** M  
+**Scope:** `engines/lottie/` (zero changes to Rust or Studio core)
+
+### Goal
+Author a drop-in Lottie custom rendering engine using Dotwork's custom engine architecture (`docs/ENGINE_SPEC.md`) so designers can import `.json` / `.lottie` assets, compose them inline inside `target html` Paperclip layouts via `<Mount target="lottie" ... />`, and inspect/scrub/recolor them in Studio without modifying Rust or Studio core.
+
+### Requirements
+- [ ] Scaffold `engines/lottie/` with `schema.json` + `engine.ts` (`defineWebEngine()`) exposing standard playback (`playing`, `progress`, `speed`, `loop`, `direction`), segment/marker selection, and dynamic layer color overrides wired to `--dw-*` Paperclip tokens.
+- [ ] Support live `<Mount target="lottie" component="..." />` composition inside `target html` `.pc` layouts (with poster capture, hit-testing, and Inspector controls auto-synthesized from `schema.json`).
+- [ ] Bundle `.lottie` / Lottie JSON assets cleanly into `.dotwork` exports with a static poster fallback.
+- [ ] *(Optional follow-up)* Evaluate a native Apple `DotworkPlayer` Lottie adapter (e.g. `lottie-ios` or `portable-gpu` vector pass) so iOS/macOS playback requires zero `WebKit`.
+
+### Done when
+A Paperclip `target html` page can `<Mount>` a Lottie animation from `engines/lottie/`, scrub playback and recolor layers live in Dotwork Studio, and export a working bundle with zero changes to Rust core or `@dotwork/studio`.

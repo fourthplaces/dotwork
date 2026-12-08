@@ -803,26 +803,62 @@ impl SessionStore {
             if src_path.is_file() && src_path.extension().and_then(OsStr::to_str) == Some("pc") {
                 let graph = paperclip::PcGraph::load_fs(src_path)?;
                 let target_str = graph.entry_doc()?.effective_target().to_string();
-                if let Ok(raw_pc) = std::fs::read_to_string(src_path) {
-                    let fname = src_path
-                        .file_name()
-                        .and_then(OsStr::to_str)
-                        .unwrap_or("main.pc")
-                        .to_string();
-                    let stem_id = src_path
-                        .file_stem()
-                        .and_then(OsStr::to_str)
-                        .unwrap_or("main")
-                        .to_string();
-                    pc_files.insert(fname.clone(), raw_pc);
-                    pc_entries.push(PcEntrypoint {
-                        id: stem_id.clone(),
-                        path: fname,
-                        target: target_str.clone(),
-                        label: stem_id,
-                        active: true,
-                    });
+                let src_canon = std::fs::canonicalize(src_path)
+                    .unwrap_or_else(|_| src_path.to_path_buf());
+                // Compute common ancestor across entry + all transitive imported `.pc` files so
+                // relative imports (including `../../themes/midnight.pc`) resolve cleanly inside `pc/`.
+                let mut common_root = src_canon
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf();
+                let mut doc_canons: Vec<(PathBuf, String)> = Vec::new();
+                for doc_path_str in graph.documents.keys() {
+                    let dp = Path::new(doc_path_str);
+                    if let Ok(raw) = std::fs::read_to_string(dp) {
+                        let dp_canon = std::fs::canonicalize(dp).unwrap_or_else(|_| dp.to_path_buf());
+                        if let Some(parent) = dp_canon.parent() {
+                            while !parent.starts_with(&common_root) {
+                                if !common_root.pop() {
+                                    break;
+                                }
+                            }
+                        }
+                        doc_canons.push((dp_canon, raw));
+                    }
                 }
+                let rel_for = |p: &Path| -> String {
+                    p.strip_prefix(&common_root)
+                        .ok()
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            p.file_name()
+                                .and_then(OsStr::to_str)
+                                .unwrap_or("main.pc")
+                                .to_string()
+                        })
+                };
+                let entry_rel = rel_for(&src_canon);
+                let stem_id = src_path
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or("main")
+                    .to_string();
+                for (dp_canon, raw) in doc_canons {
+                    let rel = rel_for(&dp_canon);
+                    pc_files.entry(rel).or_insert(raw);
+                }
+                if let Ok(raw_pc) = std::fs::read_to_string(src_path) {
+                    pc_files.entry(entry_rel.clone()).or_insert(raw_pc);
+                }
+                pc_entries.push(PcEntrypoint {
+                    id: stem_id.clone(),
+                    path: entry_rel,
+                    target: target_str.clone(),
+                    label: stem_id.clone(),
+                    active: true,
+                });
+
                 if target_str == "dotwork/brushwork" {
                     let book = dotwork_paperclip::lower_book(&graph, None)?;
                     if input.title.is_none() {
@@ -833,29 +869,6 @@ impl SessionStore {
                     engine = Some("particle".to_string());
                     assets.insert("book.json".to_string(), book.to_json().into_bytes());
                 } else if target_str == "html" || target_str == "any" {
-                    // Load transitive imported `.pc` files beside the entry so multi-file HTML
-                    // designs (like `sage.pc` importing `./tokens.pc`) compile live in Studio.
-                    let base_dir = src_path.parent().unwrap_or_else(|| Path::new("."));
-                    let base_canon = std::fs::canonicalize(base_dir)
-                        .unwrap_or_else(|_| base_dir.to_path_buf());
-                    for doc_path_str in graph.documents.keys() {
-                        let dp = Path::new(doc_path_str);
-                        if let Ok(raw) = std::fs::read_to_string(dp) {
-                            let dp_canon = std::fs::canonicalize(dp)
-                                .unwrap_or_else(|_| dp.to_path_buf());
-                            let rel = dp_canon
-                                .strip_prefix(&base_canon)
-                                .ok()
-                                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                                .unwrap_or_else(|| {
-                                    dp.file_name()
-                                        .and_then(OsStr::to_str)
-                                        .unwrap_or("imported.pc")
-                                        .to_string()
-                                });
-                            pc_files.entry(rel).or_insert(raw);
-                        }
-                    }
                     if input.title.is_none() {
                         if let Some(stem) = src_path.file_stem().and_then(OsStr::to_str) {
                             title = stem.to_string();
@@ -864,7 +877,7 @@ impl SessionStore {
                     if engine.is_none() {
                         engine = Some("html".to_string());
                     }
-                } else {
+                } else if target_str == "dotwork/skin" {
                     let packed = load_or_compile_source(src_path)?;
                     let stem = src_path
                         .file_stem()
@@ -877,8 +890,51 @@ impl SessionStore {
                     if engine.is_none() {
                         engine = Some("render-module".to_string());
                     }
+                    if render_module_id.is_none() {
+                        render_module_id = Some(design.id.clone());
+                    }
                     active_design_id = design.id.clone();
                     designs.push(design);
+                } else {
+                    // Custom rendering engine target (e.g. `target custom/watercolor`):
+                    // seed the sibling or ancestor `engines/<name>/` directory into `engines/`.
+                    if input.title.is_none() {
+                        title = stem_id;
+                    }
+                    if engine.is_none() {
+                        engine = Some(target_str.clone());
+                    }
+                    let mut candidate_engines_roots: Vec<PathBuf> = Vec::new();
+                    for anc in src_canon.ancestors().take(4) {
+                        if anc.file_name().and_then(OsStr::to_str) == Some("engines") && anc.is_dir() {
+                            candidate_engines_roots.push(anc.to_path_buf());
+                            break;
+                        }
+                        let sub = anc.join("engines");
+                        if sub.is_dir() {
+                            candidate_engines_roots.push(sub);
+                            break;
+                        }
+                    }
+                    for eng_root in candidate_engines_roots {
+                        let mut stack = vec![eng_root.clone()];
+                        while let Some(dir) = stack.pop() {
+                            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                            for entry in rd.flatten() {
+                                let p = entry.path();
+                                if p.is_dir() {
+                                    stack.push(p);
+                                } else if p.is_file() {
+                                    if let Ok(rel) = p.strip_prefix(&eng_root) {
+                                        let key = rel.to_string_lossy().replace('\\', "/");
+                                        if let Ok(text) = std::fs::read_to_string(&p) {
+                                            engine_files.entry(key).or_insert(text);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 let packed = load_or_compile_source(src_path)?;
@@ -1394,10 +1450,25 @@ impl Session {
             .filter_map(|(p, _)| p.strip_prefix("engines/").map(str::to_string))
             .collect();
 
+        let active_target_id: Option<String> = self
+            .pc_entries
+            .iter()
+            .find(|e| e.active)
+            .or_else(|| self.pc_entries.first())
+            .map(|e| e.target.clone())
+            .or_else(|| match self.engine.as_deref() {
+                Some("render-module") => Some("dotwork/skin".to_string()),
+                Some("html") => Some("html".to_string()),
+                Some("particle") => Some("dotwork/brushwork".to_string()),
+                Some(other) => Some(other.to_string()),
+                None => None,
+            });
+
         json!({
             "sessionId": self.id,
             "title": self.title,
             "engine": self.engine,
+            "targetId": active_target_id,
             "renderModuleId": self.render_module_id,
             "activePcPath": active_pc_path,
             "rev": self.rev,

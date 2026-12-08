@@ -278,21 +278,32 @@ export class HtmlMountManager {
 
     // Apply low-specificity intrinsic aspect-ratio fallback ONLY when CSS / parent layout
     // hasn't already given the mount an explicit height (avoiding clobbering `height: 100%`).
+    if (!mountEl.style.display) {
+      mountEl.style.display = 'block';
+    }
+    if (!mountEl.style.width) {
+      mountEl.style.width = '100%';
+    }
+    if (!mountEl.style.boxSizing) {
+      mountEl.style.boxSizing = 'border-box';
+    }
+    if (!mountEl.style.overflow) {
+      mountEl.style.overflow = 'hidden';
+    }
     const pluginCaps = artifact?.capabilities ?? this.registry.get(spec.target)?.capabilities;
     const intrinsicAspect = pluginCaps?.composition?.intrinsicAspect;
+    const rect = mountEl.getBoundingClientRect();
+    const cs = mountEl.ownerDocument?.defaultView?.getComputedStyle?.(mountEl);
+    const hasExplicitHeight = Boolean(
+      mountEl.style.height ||
+        (rect.height >= 4 && cs && cs.height && cs.height !== 'auto' && cs.height !== '0px'),
+    );
     if (intrinsicAspect && Number.isFinite(intrinsicAspect) && intrinsicAspect > 0) {
-      const rect = mountEl.getBoundingClientRect();
-      const cs = mountEl.ownerDocument?.defaultView?.getComputedStyle?.(mountEl);
-      const hasExplicitHeight = Boolean(
-        mountEl.style.height ||
-          (rect.height >= 4 && cs && cs.height && cs.height !== 'auto' && cs.height !== '0px'),
-      );
       if (!mountEl.style.aspectRatio && !hasExplicitHeight) {
         mountEl.style.aspectRatio = String(intrinsicAspect);
       }
-      if (!mountEl.style.minHeight && !hasExplicitHeight) {
-        mountEl.style.minHeight = '120px';
-      }
+    } else if (!mountEl.style.minHeight && !hasExplicitHeight) {
+      mountEl.style.minHeight = '80px';
     }
     if (!mountEl.style.position) {
       mountEl.style.position = 'relative';
