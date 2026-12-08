@@ -278,6 +278,106 @@ impl SessionStore {
         out
     }
 
+    /// List all filesystem-backed `code/` and `engines/` directories owned by active sessions so
+    /// `watch.rs` keeps `CodeBundlerReactor` and `CustomEngineReactor` warm on external disk edits.
+    pub fn watched_code_targets(&self) -> Vec<WatchedCodeTarget> {
+        let snapshots: Vec<(String, PathBuf)> = {
+            let guard = self.sessions.read().expect("session lock");
+            guard
+                .iter()
+                .filter_map(|(session_id, s)| {
+                    let src_path = s.source_path.as_ref()?.clone();
+                    Some((session_id.clone(), src_path))
+                })
+                .collect()
+        };
+
+        let mut out = Vec::new();
+        for (session_id, src_path) in snapshots {
+            let base_dir = if src_path.is_dir() {
+                src_path.clone()
+            } else if let Some(parent) = src_path.parent() {
+                parent.to_path_buf()
+            } else {
+                continue;
+            };
+
+            let code_dir = base_dir.join("code");
+            if code_dir.is_dir() {
+                out.push(WatchedCodeTarget {
+                    session_id: session_id.clone(),
+                    namespace: "code",
+                    root_dir: code_dir,
+                });
+            }
+
+            // Locate sibling or ancestor `engines/` directory (mirrors session open seeding).
+            let canon = std::fs::canonicalize(&src_path).unwrap_or(src_path);
+            for anc in canon.ancestors().take(4) {
+                if anc.file_name().and_then(OsStr::to_str) == Some("engines") && anc.is_dir() {
+                    out.push(WatchedCodeTarget {
+                        session_id: session_id.clone(),
+                        namespace: "engines",
+                        root_dir: anc.to_path_buf(),
+                    });
+                    break;
+                }
+                let sub = anc.join("engines");
+                if sub.is_dir() {
+                    out.push(WatchedCodeTarget {
+                        session_id: session_id.clone(),
+                        namespace: "engines",
+                        root_dir: sub,
+                    });
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Ingest an external disk edit to `code/<rel_path>` or `engines/<rel_path>` with SHA-256
+    /// echo suppression, firing `CodeBundlerReactor` / `CustomEngineReactor` to keep bundles warm.
+    pub fn ingest_external_code_change(
+        &self,
+        session_id: &str,
+        namespace: &str,
+        rel_path: &str,
+        content: &str,
+    ) -> Result<bool, String> {
+        let clean = match namespace {
+            "code" => crate::code_bundler::normalize_code_path(rel_path)?,
+            "engines" => normalize_engine_path(rel_path)?,
+            other => return Err(format!("Unsupported code watch namespace \"{other}\".")),
+        };
+        let full_key = format!("{namespace}/{clean}");
+        let incoming_hash = crate::dotproj::sha256_hex(content.as_bytes());
+        {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            if s.workspace
+                .read_text(&full_key)
+                .is_some_and(|existing| {
+                    crate::dotproj::sha256_hex(existing.as_bytes()) == incoming_hash
+                })
+            {
+                return Ok(false);
+            }
+        }
+        match namespace {
+            "code" => {
+                let _ = self.write_code_file(session_id, &clean, content)?;
+            }
+            "engines" => {
+                let _ = self.write_engine_file(session_id, &clean, content)?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// Return `true` if `abs_path` is a `.pc` file owned by at least one active session target
     /// (without reading disk content or mutating session state).
     pub fn owns_external_pc_path_with_targets(

@@ -1,107 +1,131 @@
-# Multi-Target Live Preview & Warm Compiler Architecture (Draft v1)
+# Unified Compiled-Canvas & Multi-Target Architecture (v2)
 
-> **North Star:** Paperclip (`.pc`) represents the pure declarative visual UI/scene with **zero logic attached** (100% selectable, inspectable, and editable in Design mode). When you enter **Preview**, you interact with **actual compiled, running target code** kept warm in the background — never a fake JS emulator pretending to be another platform.
-
----
-
-## 1. Problem & Non-Goals
-
-### The Real User Job
-A designer, engineer, or AI collaborator authors pure visual interfaces, shaders, scenes, or games in `.pc` alongside real controller/app logic (`script(...)`, Swift/Kotlin view models, React controllers, game loops) and wants a **two-mode loop**:
-1. **Design Mode:** Instant, calm, logic-free visual editing (click, hover, select, drag, resize, inspect, multiplayer comments/doodles) — guaranteed never to crash, steal keyboard shortcuts, or mutate app state.
-2. **Preview Mode (`⌘P`):** Instant transition into **real running code** for the active canvas/component (or full app), keeping the compiler/runner warm in the background so switching to Preview feels immediate, and exiting (`Esc`) tears down runtime state cleanly back to Design.
-
-### Explicit Non-Goals
-- **No fake platform emulators:** Never write a JS re-implementation of SwiftUI, Jetpack Compose, GPUI, or Godot just to fake a Preview button.
-- **No running user controllers inside Studio's own React/DOM tree:** Studio's chrome, hotkeys, React version, and CSS must never collide with user app code.
-- **No compiler storms during drag/scrub:** 60fps canvas drags or slider scrubs must never spawn 60 background `swiftc`/`gradle`/`cargo` compiles.
+> **Core Thesis:** Paperclip (`.pc`) defines a **typed visual interface** tagged with canonical `sourceId`s. Rather than maintaining two diverging renderers (a Design renderer and a separate Preview renderer), **the real compiled output *IS* the canvas** — running inside one isolated, warm target surface.
+>
+> **Edit vs. Interact** is simply toggling Studio's transparent `ToolsLayer` glass pane (and optional simulation clock pause) on top of that single live surface — with **Pure `.pc` Safe Mode** as the zero-trust and crash-recovery fallback.
 
 ---
 
-## 2. Complete Platform Target × Emulator × Physical Device Matrix
+## 1. The 3 Core Primitives (Occam's Razor)
 
-| # | Platform Target | Repo Status | Pure Visual (`.pc`) | Controller / Logic | Inline Studio Preview | Emulators / Simulators Needed | Real Device / Companion Path |
-|---|---|---|---|---|---|---|---|
-| **Group A — Web & Hybrid UI** | | | | | | | |
-| 1 | **`html` + Vanilla / Web Components** | Built (`paperclip-html`, `html-host`) | HTML + CSS + tokens + variants + slots | `script(target: "web")`, Web Components | Sandboxed `<iframe>` (server-bundled) | Browser responsive/touch/DPR emulation (no VM) | **QR / LAN / Tunnel Link** → real mobile Safari / Chrome (live WS reload) |
-| 2 | **`html` + React / Next.js / Vite** | Built (`pc-react`, T37 packages) | Generated `Base<Comp>` + `.pc.css` | `script(target: "react")` HOC, npm deps, stores | Sandboxed `<iframe>` (Vite/Next/Webpack dev server or server shim) | Browser responsive/touch emulation | **QR / LAN / Tunnel Link** → real phone/tablet browser |
-| 3 | **`html` + Vue / Svelte / Solid / Astro** | Planned emitters | Framework SFC + CSS | Framework `<script>` controller | Sandboxed `<iframe>` (framework dev server) | Browser responsive/touch emulation | **QR / LAN / Tunnel Link** → real phone/tablet browser |
-| 4 | **Desktop Webview (Tauri / Electron)** | Built (`dotwork-desktop`) | Same as Web UI | Web controller + native IPC commands | Sandboxed `<iframe>` (IPC bridge/mock) or native pop-out | Real Tauri/Electron child process for native IPC | Real macOS / Windows / Linux binary |
-| **Group B — Apple Native Ecosystem** | | | | | | | |
-| 5 | **iOS / iPadOS (SwiftUI / UIKit)** | Built codegen (`paperclip-native`) | Swift 6 `View` + `#Preview` | Swift `@Observable` / ViewModel / SwiftData | Streamed Simulator or native preview surface | **Xcode iOS / iPadOS Simulator (`xcrun simctl`)** — local on macOS, or remote macOS host when Studio runs on Web/Linux | **1) "Dotwork Go" iOS Companion App (Expo Go style):** QR code loads live `.pc` layout + tokens + `DotworkPlayer` Metal + `JavaScriptCore` logic at 120Hz + haptics<br>**2) `xcrun devicectl` (USB/Wi-Fi):** deploys full custom Swift code to a real iPhone/iPad |
-| 6 | **macOS Native (SwiftUI / AppKit)** | Built codegen (`paperclip-native`) | Swift 6 `View` + `#Preview` | Swift ViewModel + native macOS APIs | Streamed local macOS host surface (IOSurface / ScreenCaptureKit) or Tauri child `NSView` | **Local macOS Companion Runner** (or remote macOS host) | Pop-out real native macOS window on 2nd monitor |
-| 7 | **visionOS / watchOS / tvOS (SwiftUI / RealityKit)** | Extension of `paperclip-native` | SwiftUI + RealityKit spatial nodes | Swift ViewModel / spatial controllers | Streamed Simulator surface | **Xcode visionOS / watchOS / tvOS Simulators (`xcrun simctl`)** | Companion App / `devicectl` deploy |
-| **Group C — Android & Cross-Platform Mobile** | | | | | | | |
-| 8 | **Android (Jetpack Compose)** | Built codegen (`paperclip-native`) | `@Composable` + `@Preview` | Kotlin ViewModel / StateFlow / Coroutines | Streamed Compose Desktop JVM (fast!) or Android Emulator (`scrcpy`/WebRTC) | **1) Compose Multiplatform Desktop JVM** (~150ms local preview, zero emulator boot)<br>**2) Android Emulator (`emulator` + `adb` + AVD)** | **1) "Dotwork Go" Android Companion App (Expo Go style):** QR code loads live `.pc` Compose layout + QuickJS + Vulkan/GLES3<br>**2) `adb install` (USB/Wi-Fi):** full custom Kotlin code |
-| 9 | **React Native / Expo** | Future target | RN `<View>/<Text>` + StyleSheet/tokens | JS/TS hooks & native modules | `<iframe>` via **Expo Web** OR streamed iOS/Android Simulator via **Metro** | **iOS Simulator + Android Emulator** | **Expo Go / Dev Client** via QR code |
-| 10 | **Flutter** | Future target | Dart `Widget` tree + ThemeData | Dart Riverpod/Bloc controllers | `<iframe>` via **Flutter Web** OR streamed macOS/iOS/Android runner | **Flutter Desktop / iOS Simulator / Android Emulator** | Flutter wireless hot-reload to physical device |
-| **Group D — Native Desktop & Terminal** | | | | | | | |
-| 11 | **Native Rust UI (GPUI, Slint, Iced, egui)** | Explored | Generated Rust view/style code | Rust entity/model + handlers | Streamed local native binary surface or pop-out window | **Local native runner binary** (or isolated Linux VM) | Native OS window on host machine |
-| 12 | **Terminal UI (Ratatui, Ink, Bubble Tea)** | Future target | Box/flex/ANSI layout primitives | Rust/TS/Go terminal state machine | **Embedded PTY (`xterm.js` over WS)** | None — runs real compiled binary in a real PTY | SSH / local terminal pop-out |
-| **Group E — GPU, Shaders, Custom & Game Engines** | | | | | | | |
-| 13 | **`dotwork/skin` & `portable-gpu`** | Built (`naga`, `render-host`, `DotworkPlayer` Metal) | `.pc` params/variants + WGSL passes | Uniforms, springs, cues, drivers, `update()` | In-process WebGPU/WebGL2 OR `@dotwork/player` `<iframe>` + native Metal (`--diff`) | **macOS `dotwork-metal-preview`** (real Apple Metal) + mobile Simulators | **1) Mobile Web QR link** (WebGL2/WebGPU)<br>**2) "Dotwork Go" iOS/Android Companion** (real Metal/Vulkan + `JavaScriptCore`/QuickJS) |
-| 14 | **`dotwork/brushwork`** | Built (`particle-shapes`, `particle-host`) | Entities, holds, painted backplates | `behavior.js` (`onTick`/`onEvent`) | In-process WebGL2 OR `@dotwork/player` `<iframe>` | `DotworkPlayer` Simulator | Mobile Web QR link OR "Dotwork Go" Companion |
-| 15 | **Custom Web Engines (`custom/*`)** (2D games, Three.js 3D, Lottie/Rive `T36`, Maps, Audio) | Built (`defineWebEngine`, `pixel-platformer`) | Declarative scene graph (`Level`, `Mesh`, `Timeline`) | Separate scene controller (`script(...)`) | **Sandboxed `<iframe>`** running real engine + controller | Browser responsive/touch/gamepad emulation | **QR / LAN / Tunnel Link** → real phone browser |
-| 16 | **External Game Engines (Godot, Bevy, Unity, Unreal)** | Future target | HUD/UI prefabs, scene placement, tuning tokens | GDScript / Bevy ECS / C# / Blueprints | Streamed external engine viewport (WebRTC/frame pipe) or pop-out native window | **Local engine runtime process** (or cloud GPU VM) | Engine's native mobile remote preview |
-| 17 | **Static / Document / Email / Video** (Email HTML, PDF, OG PNG, MP4) | Partial (`dotwork-headless-render`) | Layout/frames/timeline | Fixture data | Rendered artifact frame (`<iframe>` email preview, PDF viewer, video player) | Email client CSS/dark-mode presets | Send test email / open PDF on phone |
+> **`.pc` defines a typed Interface. A `Story` or `App` consumes it. A `Runner` turns a revision into a live Surface.**
 
----
+### 1.1 Typed Interface (`.pc` Authoring Truth)
+- `.pc` declares pure visual hierarchy, styles, tokens, props (with defaults), slots (with fallbacks), variants, and cross-target `<Mount>`s — **zero app/business controller logic inside `.pc`**.
+- Every target compiler (`paperclip-html`, `paperclip-native`, `dotwork-paperclip`, `defineWebEngine`, `defineGpuEngine`) emits:
+  1. A **typed interface** (props, events, slots, variants) enforced by the target's own compiler (`tsc`, `swiftc`, `kotlinc`, `rustc`).
+  2. **`sourceId` provenance tags** on rendered elements (`data-pc-id` in HTML/React, `getNodeBounds` in `defineWebEngine`, debug geometry modifier in SwiftUI/Compose) so clicking any pixel on the live compiled surface resolves directly back to the exact `.pc` AST node.
+- **Rename & Stale Semantics:**
+  - Renaming a prop, slot, or variant inside Studio executes as **one atomic transaction** across `.pc`, the generated interface, and known Story callers.
+  - External text edits that break an interface mark dependent Stories **`stale`** with the exact target compiler diagnostic (never silently passing `undefined` or silently overwriting user code; AI may propose a diff on request).
 
-## 3. All 7 Preview Delivery Modalities
+### 1.2 Entry (`Story` | `App`) — One-Way Consumption (`Entry → .pc`)
+Entries are **normal, visible, committed source files** checked by the target compiler — never hidden rotting glue caches:
+- **`Story(component, fixtures, providers)`** — Renders a single component or page in isolation:
+  - *Zero-file default:* Any `.pc` file with no Story file renders its own exported components automatically using `.pc` defaults and slot fallbacks.
+  - *Stateful Story / AI-authored harness:* When a component needs stateful callbacks (`onDismiss`), mock data, theme/router providers, live third-party leaves (`<GoogleMap />`), or prototype behavior (e.g., game physics), a human or AI writes a real Story/controller file conforming to the `.pc` interface.
+- **`App(command, route)`** — Runs the project's full live application (configured in `dotwork.toml`, activated only after explicit folder trust bound to the command hash).
 
-1. **M1 — Inline Studio Preview (`⌘P`):** Single Preview viewport (`Fill | 16:9 | Desktop | Mobile | Runner Picker | ↺ Reset | Esc Edit`) backed by `iframe`, `in-process`, `stream`, `pty`, or honest `none`.
-2. **M2 — Pop-Out / Second-Monitor Window (`Pop Out ↗`):** Live browser tab or real native OS window (macOS SwiftUI, `dotwork-metal-preview`, Compose Desktop, Godot) updating live alongside Studio.
-3. **M3 — Zero-Install Phone Browser QR Code:** LAN or tunnel URL for mobile Safari/Chrome with WebSocket live reload.
-4. **M4 — "Dotwork Go" Native Companion App (Expo Go Model — iOS & Android):** App Store Guideline 2.5.2 compliant shell combining `DotworkPlayer` (native 120Hz Metal / Vulkan + `JavaScriptCore` / QuickJS) + data-driven native SwiftUI / Jetpack Compose view interpreter. Custom compiled Swift/Kotlin native modules graduate cleanly to M5/M6 (just like Expo Dev Builds).
-5. **M5 — Direct Native Device Deploy (`devicectl` / `adb`):** USB or Wi-Fi deploy of full custom Swift/Kotlin builds to physical hardware.
-6. **M6 — Cloud / Remote Emulator or Isolated VM Stream:** Local microVM (`libkrun` / Lima) or remote Mac/Linux host streaming real surfaces over WebRTC/HTTP/WS into Studio.
-7. **M7 — Shareable Live Review Link:** Read-only interactive URL/QR for teammates or stakeholders.
+### 1.3 Runner & Two Surface Primitives (`Surface::Web` | `Surface::Native`)
+A `Runner` implements four operations:
+- `prepare(key)` — Warm/reuse the target's own incremental cache (never reinventing Nix/Bazel; delegates to `oxc`/`naga`, `.vite/`, `DerivedData`, Gradle daemon, Cargo `target/`).
+- `start(entry)` — Boot the isolated runtime surface.
+- `update(revision) → hot | restarted | failed` — Apply the latest `.pc` / code revision honestly reporting whether live state survived (`hot`), restarted (`restarted`), or failed (`failed`, keeping the last good frame labelled with its revision).
+- `stop()` — **Kills the runtime surface cleanly while keeping compiler caches warm** (runtime lifetime and compiler-cache lifetime are strictly separate!).
+
+Every platform target collapses into **2 Execution Classes** and **2 Surface Primitives**:
+- **Execution Classes:**
+  - **Dotwork-Owned (`html`, `dotwork/skin`, `dotwork/brushwork`, `custom/*` web):** `dotwork-serve` (`oxc`/`naga`/`DotworkPlayer`) owns compilation and runtime — guaranteed 5–25ms hot updates and 60fps parameter scrubbing.
+  - **Host-Owned (Vite/Next/Webpack, Xcode/SwiftUI, Gradle/Compose, Cargo, Godot):** User's project toolchain owns dependencies, providers, assets, and incremental caches; Dotwork integrates through a thin adapter/plugin.
+- **Surface Primitives:**
+  - **`Surface::Web { originUrl, wsBridge }`:** Covers inline Studio canvas/preview (`<iframe>` on a distinct origin `<id>.localhost:<port>` for true cookie/storage/DOM isolation), browser pop-out tab, phone QR/HTTPS link, and PTY (`xterm.js`). *(QR is access to a URL, not a separate transport.)*
+  - **`Surface::Native { handle, streamUrl? }`:** Covers local macOS/Desktop windows (`dotwork-metal-preview`, SwiftUI macOS), Xcode Simulator / Android Emulator, `devicectl` / `adb pair` physical device deploy, and remote streamed surfaces.
 
 ---
 
-## 4. All 6 Warm-Compiler Tiers
+## 2. The 3-Speed Snappy Editing Ladder (Real-Time Feel Across Every Target)
 
-1. **W1 — In-Process Incremental Reactors (`dotwork-serve`, 1–15ms):** `PcGraph` + `paperclip-html` + `oxc` + `naga`, fed by a unified file watcher observing `*.pc`, `code/*`, `engines/*`, and workspace packages (`T37`).
-2. **W2 — Persistent External Dev-Server Graph (15–60ms HMR):** App-owned Vite / Webpack / Next / Metro / Astro server kept warm; `.pc` updates trigger native HMR preserving UI state.
-3. **W3 — Pre-Warmed Native Host Shell + Leaf Hot-Swap (150–600ms):** Pre-linked SwiftPM / Gradle / Cargo preview host; edits recompile only the single leaf file (`swiftc -emit-library` dylib thunk, Compose Live Edit / JVM hot-swap, Rust dylib).
-4. **W4 — Lazy Pre-Booted Warm Runner Pool (0ms on `⌘P`):** Pre-boot heavy runners/simulators lazily in the background when a project opens, with idle auto-sleep governance.
-5. **W5 — Content-Addressed Persistent Artifact Cache (`ArtifactKey`):** Hash inputs (`.pc` + tokens + schema + controller + packages) so unchanged dependencies never recompile across restarts.
-6. **W6 — Async Shadow Verification:** Background typecheck (`tsc` / `swiftc -typecheck` / `cargo check`) surfacing broken `.pc` ↔ controller bindings in Design mode without blocking edits.
+To keep visual editing 60–120fps snappy even when editing real compiled output, edits route through **3 incremental speeds** based on what changed:
+
+| Speed | Trigger | Target Latency | Mechanism |
+| :--- | :--- | :--- | :--- |
+| **L0 — Live Param / Token / Drag Scrub** | Dragging a slider, scrubbing a color token, moving/resizing a node on stage, toggling a variant | **0–2 ms (60fps)** | Stream `patchVars` / `patchArgs` / `patchTransform` directly over `CanvasBridge` into the running surface (CSS custom properties, GPU uniforms, in-memory node positions) with **zero recompilation during the gesture**. Commit canonical `PcMutationOp` on gesture end. |
+| **L1 — Structural `.pc` Leaf Patch** | Adding/deleting/reordering elements on stage, editing text, changing layout/style rules | **5–25 ms** | Structural diff (`HtmlPatch[]`, `applyPayload` scene delta, or single-leaf HMR) hot-swaps **only the `.pc` leaf module** inside the live Story/App without restarting runtime state. |
+| **L2 — Interface / Controller Rebuild** | Changing prop/slot/variant signatures or editing controller/Story code | **50 ms (Web `oxc`/Vite) · 0.5–3s (Native)** | Debounced, single-flight background compile (latest revision wins; in-flight stale builds cancelled immediately). Last good frame remains visible with its revision badge until the new build swaps in. |
+
+**Why AI-generated Stories & Controllers stay snappy across every target:**
+Every Story/controller follows one uniform shape:
+1. Imports the compiled `.pc` view leaf (never duplicates/inlines `.pc` visual markup).
+2. Holds ephemeral runtime state (modal open, game physics, form inputs) cleanly outside `.pc`.
+3. Mounts inside the target's thin dev shim so L0 live token/param patches and L1 structural `.pc` edits apply immediately while state stays alive.
 
 ---
 
-## 5. Minimal Occam's-Razor Architecture (3 Orthogonals)
+## 3. Unified Canvas Interaction (`Edit` vs. `Interact`) & Nested Renderers
 
-### Orthogonal 1 — Pure Visual Design Surface (`StageHost`)
-- Already in `@dotwork/stage-protocol` (`StageHost` + `StageInteractionHost` + `EngineSelectionManipulator`).
-- Zero user logic, zero keyboard hijack, universal selection/dragging/resizing → canonical `PcMutationOp[]`.
+- **Edit Mode (`ToolsLayer` ON):**
+  - Transparent `ToolsLayer` overlays the live compiled surface, intercepting pointer/keyboard for hover outlines, click-to-select, resize/move handles, comments, and doodles.
+  - Simulation clocks (`pixel-platformer`, animated timelines) pause by default (`setPaused(true)`, audio muted) while visual CSS/layout and optional ambient shaders remain live and inspectable.
+  - **Live third-party visual components** (e.g., `<GoogleMap />`, charts, 3D viewers, `<Mount>` shaders) render genuinely on the canvas while `ToolsLayer` keeps clicking/dragging safe.
+- **Interact Mode (`ToolsLayer` OFF):**
+  - `ToolsLayer` lifts; pointer & keyboard flow directly to the real compiled app/game and simulation clocks unpause.
+  - Because Edit and Interact share the **same** live surface, navigating 4 clicks deep into a checkout modal → flipping `Edit ON` → tweaking padding in `.pc` → flipping `Edit OFF` **preserves your exact live state**.
+  - Studio also supports **docked side-by-side Interact view** and explicit **`Pause` / `Play` / `Reset ↺`** controls.
+- **Nested Renderers (`<Mount>`):**
+  - Single-click selects the `<Mount>` box in the outer layout; double-click drills into the nested scope breadcrumb (`GameScreen / World1_1`) handing `StageInteractionHost` + `selectionManipulator` to the inner engine.
+  - In Interact mode, outer and inner targets compose as **one real target runtime tree** (e.g., HTML HUD over `<dotwork-canvas>` WebGL/2D canvas, or SwiftUI over `DotworkView` Apple Metal) — never brittle iframes-inside-iframes.
 
-### Orthogonal 2 — Persistent Cached Preview Harness + Pluggable `PreviewRunner`
-Every previewable canvas/component can have a persistent, cached preview workspace stored locally (`.dotwork/previews/<target>/<id>/` or committed in `.dotproj/previews/`):
-- **Hot-swappable `.pc` leaf module:** Always compiled deterministically from `.pc` — never copied or rewritten by AI.
-- **Thin Preview Harness:** Wraps the real compiled `.pc` component/page with stateful props, fixtures, providers, or prototype behavior:
-  - *Automatic (0 AI)* when `.pc` defaults + attached `script(...)` or custom engine suffice.
-  - *AI-Synthesized Once (cached as real editable code)* when stateful wiring, fixtures, providers, or prototype behavior is needed — then kept warm forever so `.pc` edits hot-swap instantly with zero AI latency!
-- **Bundler- & Platform-Agnostic `[preview.<id>]` in `dotwork.toml`** (with zero-config defaults built into each target engine):
-  ```toml
-  [preview.app]
-  label = "App Dev Server"
-  command = "pnpm dev --port {port}"
-  ready_url = "http://localhost:{port}"
-  entry_url = "http://localhost:{port}/__dotwork-preview?entry={entry}&component={component}"
-  transport = "iframe"     # iframe | in-process | stream | pty | qr | none
-  qr = true
-  ```
-- **Default scope:** Preview renders **what is currently on the canvas** (single component in isolation, active page, or full app via the scope/runner switcher).
-- **Safe untrusted execution:** Heavy/AI-generated toolchains (Linux/Android/Rust/Godot/TUI/Web) can run inside an isolated microVM (`libkrun`/Lima two-disk layout: resettable toolchain `system.img` + persistent cached preview `data.img`) exposed through a locked per-surface loopback `SurfaceRelay` (`127.0.0.1:0` + `HttpOnly` cookie), while Apple-only targets (`xcodebuild` / SwiftUI / iOS Simulator / Metal) run via explicit `Local Host` companion or Remote Mac.
+---
 
-### Orthogonal 3 — Warm Supervisor & 4-Message Control Bridge
-- **Lifecycle:** `idle → warming → ready → error → sleeping` (debounced single-flight builds; never thrashes during 60fps drag).
-- **Messages (`postMessage` / WS / direct):**
-  - Studio → Runner: `preview:navigate`, `preview:reload`, `preview:reset`
-  - Runner → Studio: `preview:ready`, `preview:error` (`file:line` + *"Fix with AI"*), `preview:exit`
-- **Hard Invariants:**
-  1. Design mode executes zero user controller logic.
-  2. Preview always runs real compiled target code (or honestly disables with `none`).
-  3. Exiting Preview guarantees 100% teardown of timers, audio, listeners, and runtime state without mutating `.pc`.
-  4. Studio UI remains 100% target-agnostic (Wall 20).
+## 4. Hard Guardrails & Security Invariants
+
+1. **Zero-Trust Folder Open:** Opening an untrusted repo executes **zero** external commands (`command = ...`, Vite config, Gradle, `build.rs`). It boots in **Pure `.pc` Safe Mode** until the user explicitly grants trust bound to the command hash.
+2. **Pure `.pc` Safe Mode Crash Recovery:** If a Story, controller, or app fails to compile or crashes at runtime, Studio keeps the last good frame visible with diagnostics (`file:line` + *"Fix with AI"*) and offers a 1-click **Pure `.pc` Safe Mode** switch so a broken controller can **never** lock you out of designing.
+3. **True Origin & Process Isolation:** Web surfaces serve from distinct origins (`<surfaceId>.localhost:<port>`, NOT shared `127.0.0.1:<port>` where cookies collide) with explicit `allow="..."` permissions; apps setting `X-Frame-Options` / OAuth fall back cleanly to pop-out rather than stripping security headers.
+4. **Studio-Owned Exit & Bidirectional `CanvasBridge`:**
+   - Never rely solely on `Esc` (which focused cross-origin iframes, games, modals, and terminals legitimately consume). Always provide a **Studio-owned Stop/Edit toggle + desktop native menu accelerator**.
+   - Full bidirectional bridge messages (handshake + `sessionId` + `revision`):
+     - Studio → Surface: `mount`, `patchVars` (L0), `patchModule` (L1), `setState` (variants/theme/viewport), `setPaused`, `reset`, `hitTest` / `getRects`
+     - Surface → Studio: `ready`, `rectsUpdated`, `navigated`, `stateChanged`, `log(level, text)`, `error(diagnostic)`, `requestExit`
+5. **Memory & Thermal Budget:** Never speculatively boot heavy native simulators (iOS Sim / Android AVD) on folder open. Warm lazily on activation, cap heavy runners (LRU eviction), and cancel superseded builds immediately.
+6. **Honest Platform Claims:**
+   - Companion phone apps ("Dotwork Go") run natively **only where `DotworkPlayer` is the real runtime** (`dotwork/skin`, `portable-gpu`, `dotwork/brushwork` + `behavior.js`).
+   - Web targets preview on phones via mobile browser QR (using HTTPS/tunnel when WebGPU/secure-context APIs are needed).
+   - Native SwiftUI / Jetpack Compose physical devices use Apple `xcrun devicectl` / Android `adb pair`.
+   - Design-mode approximations of native targets (when no native runner is attached) are explicitly labelled as approximations with real-target snapshot comparison.
+
+---
+
+## 5. Build Order & 5 Hard Release Gates
+
+### Phased Build Order
+1. **Step 1 — Live Compiler Warmth & Typed Interface Hygiene:**
+   - Extend `dotwork-server` `watch.rs` to watch `code/*` and `engines/*` alongside `*.pc` so `CodeBundlerReactor` & `CustomEngineReactor` stay genuinely warm on disk edits.
+   - Unify `setMode` across `html-host`, `defineWebEngine`, and `defineGpuEngine`; surface typed interface rename/stale diagnostics.
+2. **Step 2 — Unified Web `Story` & `App` Runner (`Surface::Web`):**
+   - Distinct-origin `iframe` surface + bidirectional `CanvasBridge` (`rectsUpdated`, `patchVars`, `log`, `error`, `hot | restarted | failed`) + Studio-owned Stop/Edit/Pause/Reset controls + Pure `.pc` Safe Mode fallback.
+   - Split `pixel-platformer` cleanly into pure visual `scene.pc`/`engine.ts` + separate controller; prove `interactive-map.pc` and `StatusToast.pc` end to end.
+3. **Step 3 — Existing `DotworkPlayer` GPU/Brushwork Runner:**
+   - 60fps `patchVars`/uniform scrubbing + mobile QR / `DotworkPlayer` parity.
+4. **Step 4 — First Native Spike (macOS SwiftUI):**
+   - Explicit-trust SwiftPM/Xcode runner with honest `restarted` updates first; measure before attempting leaf hot-swap.
+
+### 5 Hard Gates (Must Pass Before Adding a 5th Target)
+1. Renaming a prop/slot/variant never leaves a stale preview looking current.
+2. Opening an untrusted folder executes **nothing**.
+3. Switching back to Edit / Stop works reliably even with a hostile focused iframe or pointer lock.
+4. A slow old build never overwrites a newer revision.
+5. A 60-second continuous slider/canvas scrub keeps background builds bounded (no compile storms).
+
+---
+
+## Appendix — Platform Target Roadmap Reference
+
+| Family | Targets | Surface | Warm Strategy | Phone / Device Path |
+|---|---|---|---|---|
+| **Web UI** | `html` (Vanilla, Web Components, React/Vite/Next, Vue/Svelte/Solid) | `Surface::Web` | `oxc` (`dotwork-serve`) or host Vite/Next HMR | Mobile browser QR (HTTPS/tunnel for WebGPU) |
+| **GPU & Painterly** | `dotwork/skin`, `portable-gpu`, `dotwork/brushwork` | `Surface::Web` / `Surface::Native` (`dotwork-metal-preview`) | `naga` + `DotworkPlayer` (L0 60fps uniforms) | Mobile browser QR + `DotworkPlayer` native companion |
+| **Custom Web Engines** | `custom/*` (2D/3D Canvas, Three.js, Lottie/Rive, Maps, Audio) | `Surface::Web` | `oxc` + `defineWebEngine` L0/L1 scene patches | Mobile browser QR |
+| **Apple Native** | SwiftUI (macOS, iOS, iPadOS, visionOS) | `Surface::Native` | Persistent `DerivedData` + restart-on-change (measure hot-swap) | `xcrun simctl` / `xcrun devicectl` |
+| **Android Native** | Jetpack Compose (Android; Compose Multiplatform Desktop as distinct target) | `Surface::Native` | Persistent Gradle daemon + AVD/`adb` | `adb pair` wireless device deploy |
+| **Native Desktop / Game / TUI** | GPUI/Slint, Godot/Bevy, Ratatui/Ink | `Surface::Native` / `Surface::Web` (PTY) | Target's native incremental build cache | Host native window / PTY |

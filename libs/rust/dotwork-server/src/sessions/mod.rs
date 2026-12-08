@@ -264,6 +264,15 @@ pub struct WatchedPcTarget {
     pub only_rel_paths: Option<Vec<String>>,
 }
 
+/// Disk watching target for sibling `code/*` and `engines/*` directories of a session.
+#[derive(Clone, Debug)]
+pub struct WatchedCodeTarget {
+    pub session_id: String,
+    /// Workspace namespace prefix: `"code"` or `"engines"`.
+    pub namespace: &'static str,
+    pub root_dir: PathBuf,
+}
+
 fn has_parent_dir_component(path: &Path) -> bool {
     path.components()
         .any(|c| matches!(c, std::path::Component::ParentDir))

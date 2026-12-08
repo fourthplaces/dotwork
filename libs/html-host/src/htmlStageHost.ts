@@ -409,6 +409,13 @@ export function createHtmlStageHost(
         emitPlaytest();
         break;
       }
+      case 'setMode': {
+        const nextMode = command.mode === 'preview' ? 'preview' : 'canvas';
+        for (const s of surfaces.values()) {
+          s.setRenderMode(nextMode);
+        }
+        break;
+      }
       case 'inspectNode': {
         selectedNodeId = command.nodeId;
         for (const s of surfaces.values()) {

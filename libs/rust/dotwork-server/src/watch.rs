@@ -84,11 +84,69 @@ fn scan_pc_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, Pat
     out
 }
 
-/// Polls filesystem-backed sessions in [`SessionStore`] for external `.pc` edits.
+fn is_watched_code_ext(ext: Option<&str>) -> bool {
+    matches!(
+        ext,
+        Some("ts" | "tsx" | "js" | "mjs" | "json" | "wgsl" | "css")
+    )
+}
+
+fn scan_code_dir(root: &Path, max_depth: usize, budget: usize) -> Vec<(String, PathBuf)> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
+    while let Some((dir, prefix, level)) = stack.pop() {
+        if out.len() >= budget {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name_os = entry.file_name();
+            let name = name_os.to_string_lossy();
+            if name.starts_with('.')
+                || matches!(
+                    name.as_ref(),
+                    "node_modules" | "target" | "dist" | "dist-embed" | "build"
+                )
+            {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let rel = if prefix.is_empty() {
+                name.into_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if ft.is_dir() {
+                if level < max_depth {
+                    stack.push((path, rel, level + 1));
+                }
+            } else if ft.is_file() && is_watched_code_ext(path.extension().and_then(OsStr::to_str))
+            {
+                out.push((rel, path));
+                if out.len() >= budget {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Polls filesystem-backed sessions in [`SessionStore`] for external `.pc`, `code/*`, and
+/// `engines/*` edits so live compilers and hot-reload reactors stay warm.
 #[derive(Default)]
 pub(crate) struct SessionPcWatcher {
     sigs: HashMap<(String, String), DiskSig>,
     seeded_sessions: HashSet<String>,
+    seeded_code_sessions: HashSet<String>,
 }
 
 impl SessionPcWatcher {
@@ -156,8 +214,60 @@ impl SessionPcWatcher {
             }
         }
 
+        for target in sessions.watched_code_targets() {
+            let seed_key = format!("{}:{}", target.session_id, target.namespace);
+            let is_initial_seed = !self.seeded_code_sessions.contains(&seed_key);
+            self.seeded_code_sessions.insert(seed_key);
+
+            let files = scan_code_dir(&target.root_dir, MAX_DEPTH, MAX_ENTRIES);
+            for (rel, full) in files {
+                let Some(sig) = disk_sig(&full) else {
+                    continue;
+                };
+                let key = (
+                    target.session_id.clone(),
+                    format!("{}:{}", target.namespace, rel),
+                );
+                if is_initial_seed {
+                    keep.insert(key, sig);
+                    continue;
+                }
+                if self.sigs.get(&key) == Some(&sig) {
+                    keep.insert(key, sig);
+                    continue;
+                }
+                match std::fs::read_to_string(&full) {
+                    Ok(content) => {
+                        match sessions.ingest_external_code_change(
+                            &target.session_id,
+                            target.namespace,
+                            &rel,
+                            &content,
+                        ) {
+                            Ok(true) => {
+                                ingested += 1;
+                                keep.insert(key, sig);
+                            }
+                            Ok(false) | Err(_) => {
+                                keep.insert(key, sig);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if let Some(prev) = self.sigs.get(&key).cloned() {
+                            keep.insert(key, prev);
+                        }
+                    }
+                }
+            }
+        }
+
         self.sigs = keep;
         self.seeded_sessions.retain(|sid| open_sessions.contains(sid));
+        self.seeded_code_sessions.retain(|k| {
+            k.split_once(':')
+                .is_some_and(|(sid, _)| open_sessions.contains(sid))
+        });
         ingested
     }
 }
@@ -394,5 +504,56 @@ mod tests {
         std::fs::write(&main_pc, v_ext).unwrap();
         assert_eq!(watcher.poll(&store), 1);
         assert_eq!(store.read_pc_file(&sid, "main.pc").unwrap().as_deref(), Some(v_ext));
+    }
+
+    #[test]
+    fn session_watcher_hot_reloads_external_engine_and_code_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let eng_dir = tmp.path().join("engines").join("demo-game");
+        let code_dir = eng_dir.join("code");
+        std::fs::create_dir_all(&code_dir).unwrap();
+
+        let schema_json = r#"{"id":"custom/demo-game","label":"Demo Game","elements":[{"tag":"Box","args":[{"name":"x","type":"number"}]}]}"#;
+        let engine_v1 = "export const version = 1;\n";
+        let engine_v2 = "export const version = 2;\n";
+        let ctrl_v1 = "export const speed = 10;\n";
+        let ctrl_v2 = "export const speed = 42;\n";
+        let scene_pc = "target custom/demo-game\n\npublic component Scene {\n  render Box b(x: 10)\n}\n";
+
+        let scene_path = eng_dir.join("scene.pc");
+        let engine_path = eng_dir.join("engine.ts");
+        let ctrl_path = code_dir.join("controller.ts");
+        std::fs::write(eng_dir.join("schema.json"), schema_json).unwrap();
+        std::fs::write(&engine_path, engine_v1).unwrap();
+        std::fs::write(&ctrl_path, ctrl_v1).unwrap();
+        std::fs::write(&scene_path, scene_pc).unwrap();
+
+        let store = test_store();
+        let (sid, _, _) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(scene_path),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut watcher = SessionPcWatcher::new();
+        assert_eq!(watcher.poll(&store), 0);
+
+        // External edit to engine.ts updates live workspace & bundle_engine_file automatically
+        std::fs::write(&engine_path, engine_v2).unwrap();
+        assert_eq!(watcher.poll(&store), 1);
+        let eng_bundle = store.bundle_engine_file(&sid, "demo-game/engine.ts").unwrap();
+        assert!(eng_bundle.ok);
+        assert!(eng_bundle.js.contains("version = 2"));
+
+        // External edit to sibling code/controller.ts updates live workspace & bundle_code_file
+        std::fs::write(&ctrl_path, ctrl_v2).unwrap();
+        assert!(watcher.poll(&store) >= 1);
+        assert_eq!(watcher.poll(&store), 0); // zero echo on steady state
+        let code_bundle = store
+            .bundle_code_file(&sid, "controller.ts", crate::code_bundler::BundleTarget::WebEsm)
+            .unwrap();
+        assert!(code_bundle.ok);
+        assert!(code_bundle.js.contains("speed = 42"));
     }
 }

@@ -650,6 +650,9 @@ export const plugin = defineWebEngine<PlatformerState>({
       const onKeyDown = (e: KeyboardEvent) => {
         if (state.mode !== 'preview' || isTyping(e.target)) return;
         if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'Space', 'KeyA', 'KeyD', 'KeyW', 'KeyR'].includes(e.code)) {
+          if (!state.keys.has(e.code) && (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW')) {
+            state.jumpBufferTimer = 0.14;
+          }
           state.keys.add(e.code);
           if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
             e.preventDefault();
