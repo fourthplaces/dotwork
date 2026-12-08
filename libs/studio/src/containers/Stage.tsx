@@ -76,6 +76,7 @@ export function Stage(props: {
   activeDragSource?: DropSource | null;
   onDragActiveChange?: (dragging: boolean) => void;
   onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
+  resolveBlobUrl?: (sha256: string) => string;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -412,6 +413,9 @@ export function Stage(props: {
       streaming: r.streaming,
       pcFilesTouched: r.pcFilesTouched,
       quickReplies: r.quickReplies,
+      attachments: r.attachments,
+      blocks: r.blocks,
+      reactions: r.reactions,
     }));
 
     const basePin = {
@@ -1024,6 +1028,23 @@ export function Stage(props: {
             onPinTypingChange={(pinId, typing) =>
               send({ type: 'ui/typingChanged', threadId: pinId, typing })
             }
+            onPinAnswerPrompt={(entryId, promptId, answer) =>
+              send({
+                type: 'ui/promptAnswered',
+                entryId,
+                promptId,
+                selectedIds: answer.selectedIds,
+                value: answer.value,
+                note: answer.note,
+              })
+            }
+            onPinSelectGallery={(entryId, galleryId, itemId) =>
+              send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
+            }
+            onPinReact={(entryId, emoji) =>
+              send({ type: 'ui/entryReacted', entryId, emoji })
+            }
+            resolveBlobUrl={props.resolveBlobUrl}
             onDraftPinDismiss={() => send({ type: 'ui/draftPinDismissed' })}
             onDraftPinSubmit={(text, isRule) => {
               if (!project || !draftPin) return;

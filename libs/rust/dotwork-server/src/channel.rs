@@ -32,6 +32,8 @@ pub const MAX_AVATAR_UPLOAD_BYTES: usize = 512 * 1024;
 pub const MAX_AVATAR_INPUT_DIM: u32 = 4096;
 pub const MAX_AVATAR_OUTPUT_DIM: u32 = 128;
 pub const MAX_AVATAR_ENTRIES: usize = 512;
+pub const MAX_BLOB_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_BLOB_ENTRIES: usize = 512;
 pub const MAX_RATE_BUCKETS: usize = 4096;
 pub const MAX_DURABLE_REPLAY_EVENTS: usize = 512;
 pub const MAX_CHANNEL_GRANTS: usize = 2048;
@@ -270,6 +272,9 @@ pub struct VolatilePresenceFrame {
     pub cursor: Option<CursorState>,
     #[serde(default)]
     pub selection: Vec<String>,
+    /// Subtle hover target (`sourceId` / `virtId`) on `active_document` before clicking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hover_node_id: Option<String>,
     #[serde(default)]
     pub activity: SessionActivity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -290,6 +295,82 @@ pub struct VolatilePresenceFrame {
     pub updated_at_ms: u64,
 }
 
+/// Two-way boolean host surface capability flags advertised in `Welcome.features`.
+/// Allows the exact same participant/agent to adapt cleanly across Dotwork Studio, Mothership,
+/// Omono's minimal chat drawer, or a plain-text CLI without app-specific branching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceFeatures {
+    pub blocks_attachments: bool,
+    pub blocks_quick_replies: bool,
+    pub blocks_prompt: bool,
+    pub blocks_gallery: bool,
+    pub blocks_filmstrip: bool,
+    pub blocks_steps: bool,
+    pub blocks_revisions: bool,
+    pub blocks_reactions: bool,
+    pub presence_typing: bool,
+    pub presence_cursors: bool,
+    pub presence_selections: bool,
+    pub presence_hover: bool,
+    pub presence_cursor_chat: bool,
+    pub presence_spotlights: bool,
+    pub presence_follow: bool,
+    pub presence_read_receipts: bool,
+    pub spatial_doodles: bool,
+}
+
+impl Default for SurfaceFeatures {
+    fn default() -> Self {
+        Self::dotwork_studio()
+    }
+}
+
+impl SurfaceFeatures {
+    /// Full Dotwork Studio feature set advertised by `dotwork-server`.
+    pub fn dotwork_studio() -> Self {
+        Self {
+            blocks_attachments: true,
+            blocks_quick_replies: true,
+            blocks_prompt: true,
+            blocks_gallery: true,
+            blocks_filmstrip: true,
+            blocks_steps: true,
+            blocks_revisions: true,
+            blocks_reactions: true,
+            presence_typing: true,
+            presence_cursors: true,
+            presence_selections: true,
+            presence_hover: true,
+            presence_cursor_chat: true,
+            presence_spotlights: true,
+            presence_follow: true,
+            presence_read_receipts: true,
+            spatial_doodles: true,
+        }
+    }
+}
+
+/// Optional participant-declared boolean abilities advertised in `Hello.profile.features`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticipantFeatures {
+    #[serde(default)]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub can_stream_steps: bool,
+    #[serde(default)]
+    pub can_handle_cancel: bool,
+    #[serde(default)]
+    pub can_render_capture: bool,
+    #[serde(default)]
+    pub can_propose_options: bool,
+    #[serde(default)]
+    pub can_ask_prompts: bool,
+    #[serde(default)]
+    pub can_interpret_doodles: bool,
+}
+
 /// Public snapshot of a live (Connected or Suspended) ParticipantSession in the workspace roster.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -302,6 +383,8 @@ pub struct ParticipantSession {
     pub color: String,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub features: ParticipantFeatures,
     pub state: SessionLifecycleState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
@@ -320,6 +403,8 @@ pub struct HelloProfile {
     pub avatar_hash: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub features: ParticipantFeatures,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -374,6 +459,9 @@ pub struct WelcomeResponse {
     pub resumed: bool,
     pub workspace: WorkspaceManifestSummary,
     pub roster: Vec<ParticipantSession>,
+    /// Host surface boolean feature flags negotiated at handshake time.
+    #[serde(default)]
+    pub features: SurfaceFeatures,
     /// Current durable feed sequence watermark at handshake time.
     #[serde(default)]
     pub durable_seq: u64,
@@ -864,6 +952,131 @@ impl AvatarStore {
     }
 }
 
+/// Safe content-addressed binary/image/PDF/audio blob store for Room attachments (`BlobRef`).
+/// Explicitly rejects SVG/HTML/JS active-content uploads to prevent stored XSS on localhost.
+#[derive(Debug, Default)]
+pub struct BlobStore {
+    blobs: RwLock<HashMap<String, (String, Vec<u8>)>>,
+    order: RwLock<VecDeque<String>>,
+}
+
+impl BlobStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn put(
+        &self,
+        raw: &[u8],
+        name: &str,
+        declared_media_type: Option<&str>,
+    ) -> Result<crate::room::BlobRef, String> {
+        if raw.is_empty() {
+            return Err("Attachment blob is empty.".to_string());
+        }
+        if raw.len() > MAX_BLOB_BYTES {
+            return Err(format!(
+                "Attachment blob exceeds {} byte limit.",
+                MAX_BLOB_BYTES
+            ));
+        }
+        let media_type = Self::validate_safe_media_type(raw, declared_media_type)?;
+        let clean_name = sanitize_display_name(name, "attachment");
+        let digest = Sha256::digest(raw);
+        let sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+
+        let mut map = self.blobs.write().expect("blob store lock");
+        let mut order = self.order.write().expect("blob order lock");
+        if !map.contains_key(&sha256) {
+            while map.len() >= MAX_BLOB_ENTRIES {
+                if let Some(evict) = order.pop_front() {
+                    map.remove(&evict);
+                } else {
+                    break;
+                }
+            }
+            map.insert(sha256.clone(), (media_type.clone(), raw.to_vec()));
+            order.push_back(sha256.clone());
+        }
+        Ok(crate::room::BlobRef {
+            sha256,
+            media_type,
+            name: clean_name,
+            size: raw.len() as u64,
+        })
+    }
+
+    pub fn get(&self, sha256: &str) -> Option<(String, Vec<u8>)> {
+        self.blobs
+            .read()
+            .expect("blob store lock")
+            .get(sha256)
+            .cloned()
+    }
+
+    fn validate_safe_media_type(raw: &[u8], declared: Option<&str>) -> Result<String, String> {
+        let trimmed_prefix: Vec<u8> = raw
+            .iter()
+            .copied()
+            .skip_while(|b| b.is_ascii_whitespace())
+            .take(32)
+            .collect();
+        let lower_prefix = String::from_utf8_lossy(&trimmed_prefix).to_ascii_lowercase();
+        if lower_prefix.starts_with("<svg")
+            || lower_prefix.starts_with("<?xml")
+            || lower_prefix.starts_with("<!doctype html")
+            || lower_prefix.starts_with("<html")
+            || lower_prefix.starts_with("<script")
+        {
+            return Err(
+                "Active markup/SVG/HTML attachments are not permitted; upload PNG/JPEG/WebP/PDF/JSON/text."
+                    .to_string(),
+            );
+        }
+        if let Some(decl) = declared.map(|s| s.trim().to_ascii_lowercase()) {
+            if decl.contains("svg") || decl.contains("html") || decl.contains("javascript") {
+                return Err(format!(
+                    "Disallowed active content MIME type \"{decl}\"."
+                ));
+            }
+        }
+        if let Ok(fmt) = image::guess_format(raw) {
+            return match fmt {
+                image::ImageFormat::Png => Ok("image/png".to_string()),
+                image::ImageFormat::Jpeg => Ok("image/jpeg".to_string()),
+                image::ImageFormat::WebP => Ok("image/webp".to_string()),
+                image::ImageFormat::Gif => Ok("image/gif".to_string()),
+                _ => Err("Unsupported image attachment format.".to_string()),
+            };
+        }
+        if raw.starts_with(b"%PDF-") {
+            return Ok("application/pdf".to_string());
+        }
+        let mt = declared
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("application/octet-stream")
+            .to_ascii_lowercase();
+        if matches!(
+            mt.as_str(),
+            "text/plain"
+                | "text/markdown"
+                | "application/json"
+                | "audio/mpeg"
+                | "audio/wav"
+                | "audio/ogg"
+                | "audio/webm"
+                | "video/mp4"
+                | "video/webm"
+                | "application/octet-stream"
+        ) {
+            Ok(mt)
+        } else {
+            Ok("application/octet-stream".to_string())
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct SessionEntry {
     session: ParticipantSession,
@@ -989,6 +1202,7 @@ impl SessionRoster {
             avatar_hash: hello.profile.avatar_hash.clone(),
             color,
             capabilities: hello.profile.capabilities.clone(),
+            features: hello.profile.features.clone(),
             state: SessionLifecycleState::Connected,
             channel_id: Some(channel_id.clone()),
             joined_at_ms: now_ms,
@@ -1416,6 +1630,7 @@ impl SessionRoster {
             } else {
                 source_ids
             },
+            hover_node_id: prev.hover_node_id,
             activity: SessionActivity {
                 status: ActivityStatus::Working,
                 label: Some(label),
@@ -1643,6 +1858,7 @@ mod tests {
                 name: "Craig\u{202E}evil".into(),
                 avatar_hash: None,
                 capabilities: vec!["ui".into()],
+                features: ParticipantFeatures::default(),
             },
             topics: vec![FeedTopic::Docs, FeedTopic::Threads],
             cursors: BTreeMap::new(),

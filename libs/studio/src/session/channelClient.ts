@@ -3,7 +3,12 @@
 // replays `missedEvents` on reconnect, triggers full snapshot resync on `resync_required` or
 // epoch mismatch, and isolates Volatile presence frames from Durable document/thread events.
 
-import type { ParticipantPresence } from './types.ts';
+import type {
+  BlobRef,
+  ParticipantFeatures,
+  ParticipantPresence,
+  SurfaceFeatures,
+} from './types.ts';
 
 export type ChannelFeedTopic = 'docs' | 'threads' | 'presence' | 'staging';
 
@@ -40,6 +45,7 @@ export type ChannelWelcome = {
     files: string[];
   };
   roster: Array<Record<string, unknown>>;
+  features?: SurfaceFeatures;
   durableSeq?: number;
   missedEvents?: Array<Record<string, unknown>>;
   resyncRequired?: boolean;
@@ -320,6 +326,91 @@ export class WorkspaceChannelClient {
   /** Set or clear who this session is currently following (enables live follower awareness). */
   follow(targetSessionId: string | null): Promise<unknown> {
     return this.sendCommand('presence.follow', { targetSessionId });
+  }
+
+  /** Lock a first-wins answer on a `MessageBlock::Prompt` card. */
+  answerPrompt(req: {
+    entryId: string;
+    promptId: string;
+    selectedIds?: string[];
+    value?: number | null;
+    note?: string | null;
+    appendReply?: boolean;
+  }): Promise<unknown> {
+    return this.sendCommand('thread.answerPrompt', req);
+  }
+
+  /** Select an item inside a `MessageBlock::Gallery` card. */
+  selectGallery(entryId: string, galleryId: string, itemId: string): Promise<unknown> {
+    return this.sendCommand('thread.selectGallery', { entryId, galleryId, itemId });
+  }
+
+  /** Toggle an emoji reaction on any `RoomMessage` entry. */
+  react(entryId: string, emoji: string, remove?: boolean): Promise<unknown> {
+    return this.sendCommand('thread.react', {
+      entryId,
+      emoji,
+      ...(remove !== undefined ? { remove } : {}),
+    });
+  }
+
+  /** Update this participant's read watermark on `threadId`. */
+  markRead(threadId: string, lastEntryId: string): Promise<unknown> {
+    return this.sendCommand('presence.read', { threadId, lastEntryId });
+  }
+
+  /** Build the immutable HTTP URL for a content-addressed attachment blob. */
+  blobUrl(sha256: string): string {
+    const httpBase = this.opts.url
+      .replace(/^ws:\/\//i, 'http://')
+      .replace(/^wss:\/\//i, 'https://')
+      .replace(/\/channel(\?.*)?$/, '');
+    return `${httpBase}/blobs/${encodeURIComponent(sha256)}`;
+  }
+
+  /** Upload a content-addressed attachment blob (`BlobRef`, SVG/HTML XSS rejected by server). */
+  async uploadBlob(
+    bytes: Blob | ArrayBuffer | Uint8Array,
+    name: string,
+    mediaType = 'application/octet-stream',
+  ): Promise<{ blob: BlobRef; url: string }> {
+    const httpBase = this.opts.url
+      .replace(/^ws:\/\//i, 'http://')
+      .replace(/^wss:\/\//i, 'https://')
+      .replace(/\/channel(\?.*)?$/, '');
+    const qs = `?name=${encodeURIComponent(name)}&mediaType=${encodeURIComponent(mediaType)}`;
+    const body: BodyInit =
+      bytes instanceof Uint8Array
+        ? new Uint8Array(bytes).buffer
+        : bytes;
+    const res = await fetch(`${httpBase}/blobs${qs}`, {
+      method: 'POST',
+      headers: { 'Content-Type': mediaType },
+      body,
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      blob?: BlobRef;
+      url?: string;
+    };
+    if (!res.ok || !data.ok || !data.blob || !data.url) {
+      throw new Error(data.error ?? 'Failed to upload attachment blob');
+    }
+    return { blob: data.blob, url: data.url };
+  }
+
+  /** Declared participant capabilities advertised in `Hello`. */
+  static defaultStudioParticipantFeatures(): ParticipantFeatures {
+    return {
+      canEdit: true,
+      canStreamSteps: false,
+      canHandleCancel: true,
+      canRenderCapture: true,
+      canProposeOptions: false,
+      canAskPrompts: true,
+      canInterpretDoodles: false,
+    };
   }
 
   dispose(): void {

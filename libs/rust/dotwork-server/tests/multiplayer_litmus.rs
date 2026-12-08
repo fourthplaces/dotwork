@@ -129,6 +129,7 @@ fn hello_req(ws_id: &str, name: &str, topics: Vec<FeedTopic>, resume_token: Opti
             name: name.to_string(),
             avatar_hash: None,
             capabilities: vec!["ui".to_string()],
+            features: Default::default(),
         },
         topics,
         cursors: BTreeMap::new(),
@@ -1964,4 +1965,366 @@ async fn l14_ephemeral_typing_ttl_clear_on_post_cursor_chat_spotlight_and_follow
     let a_exp = r_exp.iter().find(|s| s.session_id == sess_a).unwrap();
     assert!(a_exp.presence.as_ref().and_then(|p| p.cursor_chat.as_ref()).is_none());
     assert!(a_exp.presence.as_ref().and_then(|p| p.spotlight.as_ref()).is_none());
+}
+
+#[tokio::test]
+async fn l15_feature_flags_blob_attachments_prompt_first_wins_gallery_reactions_read_and_hover() {
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    store.set_security_config(ChannelSecurityConfig {
+        bearer_token: Some("wave3a-secret".into()),
+        ..Default::default()
+    });
+    let host = spawn_test_server(store.clone()).await;
+    let http = reqwest::Client::new();
+
+    // 1. Blob upload requires bearer auth, blocks SVG/HTML XSS, and round-trips PNG content-addressed!
+    let fake_png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02];
+    let unauth_resp = http
+        .post(format!("http://{host}/api/dotwork/workspaces/{ws_id}/blobs?name=sketch.png"))
+        .header("Content-Type", "image/png")
+        .body(fake_png.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), 401, "blob upload must enforce bearer token");
+
+    let svg_resp = http
+        .post(format!("http://{host}/api/dotwork/workspaces/{ws_id}/blobs?name=evil.svg"))
+        .header("Authorization", "Bearer wave3a-secret")
+        .header("Content-Type", "image/svg+xml")
+        .body("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(svg_resp.status(), 400, "SVG XSS upload must be rejected with 400");
+
+    let html_resp = http
+        .post(format!("http://{host}/api/dotwork/workspaces/{ws_id}/blobs?name=evil.html"))
+        .header("Authorization", "Bearer wave3a-secret")
+        .header("Content-Type", "text/html")
+        .body("<html><script>alert(1)</script></html>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(html_resp.status(), 400, "HTML XSS upload must be rejected with 400");
+
+    let png_upload: Value = http
+        .post(format!("http://{host}/api/dotwork/workspaces/{ws_id}/blobs?name=sketch.png"))
+        .header("Authorization", "Bearer wave3a-secret")
+        .header("Content-Type", "image/png")
+        .body(fake_png.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(png_upload["ok"], true);
+    let blob_ref = png_upload["blob"].clone();
+    let sha = blob_ref["sha256"].as_str().unwrap().to_string();
+    assert_eq!(blob_ref["mediaType"], "image/png");
+    assert_eq!(blob_ref["name"], "sketch.png");
+    assert_eq!(blob_ref["size"], fake_png.len());
+
+    let fetched = http
+        .get(format!("http://{host}/api/dotwork/workspaces/{ws_id}/blobs/{sha}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fetched.status(), 200);
+    assert_eq!(
+        fetched.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(fetched.bytes().await.unwrap().as_ref(), fake_png.as_slice());
+
+    // 2. Connect Alice (declaring ParticipantFeatures) and Bob over WS and verify Welcome.features!
+    let grant_a = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:alice"), None)
+        .unwrap();
+    let grant_b = store
+        .issue_channel_grant(&ws_id, Principal::local_owner("p:bob"), None)
+        .unwrap();
+
+    let (mut ws_a, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?token=wave3a-secret&grant={}",
+        grant_a.token
+    ))
+    .await
+    .unwrap();
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "hello",
+            "protocolVersion": 1,
+            "profile": {
+                "name": "Alice",
+                "features": {
+                    "canEdit": true,
+                    "canAskPrompts": true,
+                    "canInterpretDoodles": true
+                }
+            }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let w_a: Value =
+        serde_json::from_str(&ws_a.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    let sess_a = w_a["welcome"]["sessionId"].as_str().unwrap().to_string();
+    assert_eq!(w_a["welcome"]["features"]["blocksPrompt"], true);
+    assert_eq!(w_a["welcome"]["features"]["blocksAttachments"], true);
+    assert_eq!(w_a["welcome"]["features"]["blocksGallery"], true);
+    assert_eq!(w_a["welcome"]["features"]["presenceHover"], true);
+    assert_eq!(w_a["welcome"]["features"]["presenceReadReceipts"], true);
+
+    let roster_after_hello = store.list_channel_roster(&ws_id).unwrap();
+    let alice_sess = roster_after_hello.iter().find(|s| s.session_id == sess_a).unwrap();
+    assert!(alice_sess.features.can_ask_prompts);
+    assert!(alice_sess.features.can_interpret_doodles);
+
+    let (mut ws_b, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{host}/api/dotwork/workspaces/{ws_id}/channel?token=wave3a-secret&grant={}",
+        grant_b.token
+    ))
+    .await
+    .unwrap();
+    ws_b.send(WsMsg::Text(
+        json!({ "type": "hello", "protocolVersion": 1, "profile": { "name": "Bob" } })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let _w_b: Value =
+        serde_json::from_str(&ws_b.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+
+    // 3. Alice posts a rich entry with replyTo, to, BlobRef attachment, Prompt block, and Gallery block.
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "rich1",
+            "command": "thread.postEntry",
+            "params": {
+                "threadId": "main",
+                "kind": "message",
+                "text": "Pick a brushwork render direction for your doodle:",
+                "replyTo": "m_root_0",
+                "to": ["p:bob"],
+                "attachments": [blob_ref],
+                "blocks": [
+                    {
+                        "type": "prompt",
+                        "promptId": "p-style",
+                        "kind": "singleSelect",
+                        "question": "Which style fits this scene?",
+                        "options": [
+                            { "id": "oil", "label": "Painterly Oil", "swatch": "#d97706" },
+                            { "id": "ink", "label": "Woodcut Ink", "swatch": "#0f172a" }
+                        ],
+                        "defaultIds": ["oil"]
+                    },
+                    {
+                        "type": "gallery",
+                        "galleryId": "g-studies",
+                        "title": "Direction studies",
+                        "items": [
+                            { "id": "study-a", "label": "Study A", "blob": blob_ref },
+                            { "id": "study-b", "label": "Study B", "detail": "Warmer sunset light" }
+                        ]
+                    }
+                ]
+            }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let rich_reply = loop {
+        let txt = ws_a.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "rich1" {
+            break v;
+        }
+    };
+    assert_eq!(rich_reply["ok"], true);
+    let entry_id = rich_reply["result"]["message"]["id"].as_str().unwrap().to_string();
+    assert_eq!(rich_reply["result"]["message"]["replyTo"], "m_root_0");
+    assert_eq!(rich_reply["result"]["message"]["to"], json!(["p:bob"]));
+    assert_eq!(rich_reply["result"]["message"]["attachments"][0]["sha256"], sha);
+    assert_eq!(rich_reply["result"]["message"]["blocks"].as_array().unwrap().len(), 2);
+
+    // 4. First-wins Prompt lock: Bob answers first -> succeeds + appends plain-text fallback reply;
+    //    Alice then tries to overwrite -> MUST fail!
+    ws_b.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "ans1",
+            "command": "thread.answerPrompt",
+            "params": {
+                "entryId": entry_id,
+                "promptId": "p-style",
+                "selectedIds": ["oil"],
+                "appendReply": true
+            }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let ans1 = loop {
+        let txt = ws_b.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "ans1" {
+            break v;
+        }
+    };
+    assert_eq!(ans1["ok"], true, "first answer must succeed");
+    assert_eq!(ans1["result"]["message"]["blocks"][0]["answer"]["actorName"], "Bob");
+    assert_eq!(ans1["result"]["message"]["blocks"][0]["answer"]["selectedIds"], json!(["oil"]));
+    assert!(
+        ans1["result"]["reply"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Painterly Oil"),
+        "plain-text fallback reply must include chosen option label"
+    );
+
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "ans2",
+            "command": "thread.answerPrompt",
+            "params": {
+                "entryId": entry_id,
+                "promptId": "p-style",
+                "selectedIds": ["ink"]
+            }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let ans2 = loop {
+        let txt = ws_a.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "ans2" {
+            break v;
+        }
+    };
+    assert_eq!(ans2["ok"], false, "second conflicting prompt answer must be rejected (first-wins lock)");
+
+    // 5. Gallery selection + emoji reaction toggle + read cursor watermark + hoverNodeId volatile frame!
+    ws_b.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "gal1",
+            "command": "thread.selectGallery",
+            "params": { "entryId": entry_id, "galleryId": "g-studies", "itemId": "study-b" }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let gal1 = loop {
+        let txt = ws_b.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "gal1" {
+            break v;
+        }
+    };
+    assert_eq!(gal1["ok"], true);
+    assert_eq!(gal1["result"]["message"]["blocks"][1]["selectedId"], "study-b");
+
+    ws_b.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "rx1",
+            "command": "thread.react",
+            "params": { "entryId": entry_id, "emoji": "🔥" }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let rx1 = loop {
+        let txt = ws_b.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "rx1" {
+            break v;
+        }
+    };
+    assert_eq!(rx1["ok"], true);
+    assert_eq!(rx1["result"]["message"]["reactions"]["🔥"], json!(["p:bob"]));
+
+    // Toggling the same emoji removes it cleanly
+    ws_b.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "rx2",
+            "command": "thread.react",
+            "params": { "entryId": entry_id, "emoji": "🔥" }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let rx2 = loop {
+        let txt = ws_b.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "rx2" {
+            break v;
+        }
+    };
+    assert_eq!(rx2["ok"], true);
+    assert!(rx2["result"]["message"]["reactions"].get("🔥").is_none());
+
+    // Read receipt watermark
+    ws_b.send(WsMsg::Text(
+        json!({
+            "type": "command",
+            "id": "rd1",
+            "command": "presence.read",
+            "params": { "threadId": "main", "lastEntryId": entry_id }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let rd1 = loop {
+        let txt = ws_b.next().await.unwrap().unwrap().into_text().unwrap();
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        if v["type"] == "reply" && v["id"] == "rd1" {
+            break v;
+        }
+    };
+    assert_eq!(rd1["ok"], true);
+    assert_eq!(rd1["result"]["readCursors"]["p:bob"], entry_id);
+
+    // Volatile hoverNodeId presence
+    ws_a.send(WsMsg::Text(
+        json!({
+            "type": "volatile",
+            "frame": { "epoch": 1, "baseRev": 1, "hoverNodeId": "hero-title" }
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let roster_hover = store.list_channel_roster(&ws_id).unwrap();
+    let a_hover = roster_hover.iter().find(|s| s.session_id == sess_a).unwrap();
+    assert_eq!(
+        a_hover.presence.as_ref().and_then(|p| p.hover_node_id.as_deref()),
+        Some("hero-title")
+    );
 }

@@ -36,6 +36,22 @@ export type RoomEngineDeps = {
     threadId: string;
     typing: boolean;
   }) => Promise<void>;
+  onRoomAnswerPrompt?: (req: {
+    entryId: string;
+    promptId: string;
+    selectedIds?: string[];
+    value?: number | null;
+    note?: string | null;
+  }) => Promise<void>;
+  onRoomSelectGallery?: (req: {
+    entryId: string;
+    galleryId: string;
+    itemId: string;
+  }) => Promise<void>;
+  onRoomReact?: (req: {
+    entryId: string;
+    emoji: string;
+  }) => Promise<void>;
 };
 
 export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDeps> = (
@@ -148,6 +164,49 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
           .catch((err) => {
             if (typeof console !== 'undefined' && console.warn) {
               console.warn('[roomEngine] typing failed', err);
+            }
+          });
+        return;
+      }
+
+      if (event.type === 'ui/promptAnswered' && deps.onRoomAnswerPrompt) {
+        void deps
+          .onRoomAnswerPrompt({
+            entryId: event.entryId,
+            promptId: event.promptId,
+            selectedIds: event.selectedIds,
+            value: event.value,
+            note: event.note,
+          })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] answerPrompt failed', err);
+            }
+          });
+        return;
+      }
+
+      if (event.type === 'ui/galleryItemSelected' && deps.onRoomSelectGallery) {
+        void deps
+          .onRoomSelectGallery({
+            entryId: event.entryId,
+            galleryId: event.galleryId,
+            itemId: event.itemId,
+          })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] selectGallery failed', err);
+            }
+          });
+        return;
+      }
+
+      if (event.type === 'ui/entryReacted' && deps.onRoomReact) {
+        void deps
+          .onRoomReact({ entryId: event.entryId, emoji: event.emoji })
+          .catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] react failed', err);
             }
           });
         return;

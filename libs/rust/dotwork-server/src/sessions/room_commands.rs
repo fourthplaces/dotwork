@@ -152,6 +152,11 @@ impl SessionStore {
                         source_ids: Vec::new(),
                         pc_files_touched: Vec::new(),
                         quick_replies: Vec::new(),
+                        reply_to: None,
+                        to: Vec::new(),
+                        attachments: Vec::new(),
+                        blocks: Vec::new(),
+                        reactions: BTreeMap::new(),
                     },
                     now,
                 );
@@ -230,6 +235,11 @@ impl SessionStore {
                     source_ids: Vec::new(),
                     pc_files_touched,
                     quick_replies,
+                    reply_to: None,
+                    to: Vec::new(),
+                    attachments: Vec::new(),
+                    blocks: Vec::new(),
+                    reactions: BTreeMap::new(),
                 },
                 now,
             );

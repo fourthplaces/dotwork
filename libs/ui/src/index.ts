@@ -87,6 +87,13 @@ export {
   type ThreadViewEntry,
   type ThreadViewStep,
   type ThreadViewActivePeer,
+  type ThreadViewBlobRef,
+  type ThreadViewBlock,
+  type ThreadViewPromptKind,
+  type ThreadViewPromptOption,
+  type ThreadViewPromptSliderSpec,
+  type ThreadViewPromptAnswer,
+  type ThreadViewGalleryItem,
 } from './views/room/ThreadView.tsx';
 export {
   RightDesignerPanel,

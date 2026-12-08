@@ -113,6 +113,7 @@ export function RightPanel(props: {
     message: string,
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
   ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
+  resolveBlobUrl?: (sha256: string) => string;
 } = {}) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -729,6 +730,9 @@ export function RightPanel(props: {
                 }
               : null,
             quickReplies: r.quickReplies?.map((q) => ({ label: q.label, prompt: q.prompt })),
+            attachments: r.attachments,
+            blocks: r.blocks,
+            reactions: r.reactions,
           }));
           const workingLabel =
             activePeers[0]?.label ??
@@ -746,6 +750,7 @@ export function RightPanel(props: {
               entries={entries}
               activePeers={activePeers}
               workingLabel={workingLabel}
+              resolveBlobUrl={props.resolveBlobUrl}
               onReply={(text) =>
                 send({
                   type: 'ui/messageSubmitted',
@@ -773,6 +778,22 @@ export function RightPanel(props: {
               }}
               onRevertTx={(txId, txGroupId) =>
                 send({ type: 'ui/pinRevertRequested', txId, txGroupId })
+              }
+              onAnswerPrompt={(entryId, promptId, answer) =>
+                send({
+                  type: 'ui/promptAnswered',
+                  entryId,
+                  promptId,
+                  selectedIds: answer.selectedIds,
+                  value: answer.value,
+                  note: answer.note,
+                })
+              }
+              onSelectGallery={(entryId, galleryId, itemId) =>
+                send({ type: 'ui/galleryItemSelected', entryId, galleryId, itemId })
+              }
+              onReact={(entryId, emoji) =>
+                send({ type: 'ui/entryReacted', entryId, emoji })
               }
             />
           );

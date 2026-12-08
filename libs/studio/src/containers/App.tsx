@@ -69,6 +69,7 @@ export function App(props: {
     message: string,
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
   ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
+  resolveBlobUrl?: (sha256: string) => string;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
@@ -134,6 +135,7 @@ export function App(props: {
               activeDragSource={props.activeDragSource}
               onDragActiveChange={props.onDragActiveChange}
               onDropTargetCommit={props.onDropTargetCommit}
+              resolveBlobUrl={props.resolveBlobUrl}
             />
           }
           leftPanel={
@@ -172,6 +174,7 @@ export function App(props: {
               onSelectPcPage={props.onSelectPcPage}
               onSaveColorToken={props.onSaveColorToken}
               onSendFeedback={props.onSendFeedback}
+              resolveBlobUrl={props.resolveBlobUrl}
             />
           }
         />

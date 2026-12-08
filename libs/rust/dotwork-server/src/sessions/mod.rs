@@ -25,8 +25,8 @@ use serde_json::{json, Map, Value};
 use tokio::sync::broadcast;
 
 use crate::channel::{
-    AvatarStore, ChannelGrant, ChannelGrantRegistry, ChannelSecurityConfig, Principal, RateLimiter,
-    SessionRoster, MAX_DURABLE_REPLAY_EVENTS,
+    AvatarStore, BlobStore, ChannelGrant, ChannelGrantRegistry, ChannelSecurityConfig, Principal,
+    RateLimiter, SessionRoster, SurfaceFeatures, MAX_DURABLE_REPLAY_EVENTS,
 };
 use crate::designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, DesignerTurnInput, DesignerTurnOutput};
 use crate::dotproj::{
@@ -378,6 +378,7 @@ pub struct SessionStore {
     mcp_clients: std::sync::Mutex<HashMap<String, String>>,
     mcp_channel_sessions: std::sync::Mutex<HashMap<(String, String), String>>,
     avatars: Arc<AvatarStore>,
+    blobs: Arc<BlobStore>,
     grants: Arc<ChannelGrantRegistry>,
     security: RwLock<ChannelSecurityConfig>,
     rate_limiter: std::sync::Mutex<RateLimiter>,
@@ -426,6 +427,7 @@ impl SessionStore {
             mcp_clients: std::sync::Mutex::new(HashMap::new()),
             mcp_channel_sessions: std::sync::Mutex::new(HashMap::new()),
             avatars: Arc::new(AvatarStore::new()),
+            blobs: Arc::new(BlobStore::new()),
             grants: Arc::new(ChannelGrantRegistry::new()),
             security: RwLock::new(ChannelSecurityConfig::default()),
             rate_limiter: std::sync::Mutex::new(RateLimiter::default()),
@@ -434,6 +436,10 @@ impl SessionStore {
 
     pub fn grants(&self) -> &Arc<ChannelGrantRegistry> {
         &self.grants
+    }
+
+    pub fn blobs(&self) -> &Arc<BlobStore> {
+        &self.blobs
     }
 
     pub fn issue_channel_grant(

@@ -252,6 +252,142 @@ pub struct RoomRef {
     pub value: String,
 }
 
+/// Content-addressed attachment reference — 1:1 wire-isomorphic with Mothership's `BlobRef`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobRef {
+    pub sha256: String,
+    pub media_type: String,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptKind {
+    #[default]
+    SingleSelect,
+    MultiSelect,
+    Confirm,
+    Slider,
+    Palette,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swatch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<BlobRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptSliderSpec {
+    pub min: f64,
+    pub max: f64,
+    #[serde(default = "default_slider_step")]
+    pub step: f64,
+    pub default_value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_label: Option<String>,
+}
+
+fn default_slider_step() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptAnswer {
+    pub answered_by: String,
+    pub actor_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryItem {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<BlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_ref: Option<String>,
+}
+
+/// Optional rich interactive UI blocks carried on any `RoomMessage` (always paired with plain `text`
+/// fallback so simpler surfaces like Omono or CLI degrade gracefully).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum MessageBlock {
+    #[serde(rename_all = "camelCase")]
+    Attachment { blob: BlobRef, #[serde(default, skip_serializing_if = "Option::is_none")] intent: Option<String> },
+    #[serde(rename_all = "camelCase")]
+    Prompt {
+        prompt_id: String,
+        #[serde(default)]
+        kind: PromptKind,
+        question: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitle: Option<String>,
+        #[serde(default)]
+        multi_select: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<PromptOption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slider: Option<PromptSliderSpec>,
+        #[serde(default)]
+        allow_custom: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        default_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<PromptAnswer>,
+        #[serde(default)]
+        superseded: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Gallery {
+        gallery_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default)]
+        items: Vec<GalleryItem>,
+        #[serde(default)]
+        selectable: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Filmstrip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default)]
+        frames: Vec<BlobRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadEntryPreview {
@@ -287,6 +423,9 @@ pub struct RoomThread {
     pub entry_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_entry_preview: Option<ThreadEntryPreview>,
+    /// Per-participant read watermarks (`principalId -> lastSeenEntryId`) for "Seen by" & unread badges.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub read_cursors: BTreeMap<String, String>,
 }
 
 fn default_thread_version() -> u64 {
@@ -307,6 +446,12 @@ pub struct RoomMessage {
     pub at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_msg_id: Option<String>,
+    /// Optional parent entry ID for quote/reply threading (Omono/Mothership parity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// Optional explicit wake recipients (prevents broadcast storms in multi-participant rooms).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tx_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -329,6 +474,15 @@ pub struct RoomMessage {
     pub pc_files_touched: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quick_replies: Vec<QuickReplyOption>,
+    /// Content-addressed binary/image/PDF/audio attachments (Mothership `BlobRef` parity).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<BlobRef>,
+    /// Optional typed interactive UI blocks (`Prompt`, `Gallery`, `Filmstrip`, `Attachment`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<MessageBlock>,
+    /// Emoji reactions (`emoji -> sorted participant IDs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reactions: BTreeMap<String, Vec<String>>,
 }
 
 impl RoomMessage {
@@ -385,6 +539,8 @@ impl RoomMessage {
             text: legacy.text.clone(),
             at_ms: legacy.at_ms,
             client_msg_id: None,
+            reply_to: None,
+            to: Vec::new(),
             tx_id: None,
             tx_group_id: None,
             rev: legacy.rev,
@@ -396,6 +552,9 @@ impl RoomMessage {
             source_ids: legacy.source_ids.clone(),
             pc_files_touched: legacy.pc_files_touched.clone(),
             quick_replies: legacy.quick_replies.clone(),
+            attachments: Vec::new(),
+            blocks: Vec::new(),
+            reactions: BTreeMap::new(),
         }
     }
 }
@@ -441,6 +600,7 @@ impl RoomState {
                 active_participants: Vec::new(),
                 entry_count: 0,
                 last_entry_preview: None,
+                read_cursors: BTreeMap::new(),
             });
     }
 
@@ -472,6 +632,7 @@ impl RoomState {
             active_participants: Vec::new(),
             entry_count: 0,
             last_entry_preview: None,
+            read_cursors: BTreeMap::new(),
         };
         self.threads.insert(id, thread.clone());
         thread
@@ -589,6 +750,212 @@ impl RoomState {
             }
         }
         Ok(())
+    }
+
+    /// Record a deterministic first-wins answer on a `MessageBlock::Prompt` inside `entry_id`.
+    /// Returns `(updated_entry, human_readable_summary)` so callers can also append a plain-text
+    /// reply for agents that only read plain text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn answer_prompt(
+        &mut self,
+        entry_id: &str,
+        prompt_id: &str,
+        answered_by: &str,
+        actor_name: &str,
+        selected_ids: Vec<String>,
+        value: Option<f64>,
+        note: Option<String>,
+        now_ms: u64,
+    ) -> Result<(RoomMessage, String), String> {
+        let msg = self
+            .messages
+            .iter_mut()
+            .find(|m| m.id == entry_id)
+            .ok_or_else(|| format!("Entry \"{entry_id}\" not found."))?;
+        let mut summary = String::new();
+        let mut found = false;
+        for block in &mut msg.blocks {
+            if let MessageBlock::Prompt {
+                prompt_id: pid,
+                question,
+                options,
+                answer,
+                superseded,
+                ..
+            } = block
+            {
+                if pid != prompt_id {
+                    continue;
+                }
+                found = true;
+                if *superseded {
+                    return Err(format!("Prompt \"{prompt_id}\" has been superseded."));
+                }
+                if let Some(existing) = answer.as_ref() {
+                    return Err(format!(
+                        "Prompt \"{prompt_id}\" already answered by {}.",
+                        existing.actor_name
+                    ));
+                }
+                let labels: Vec<String> = selected_ids
+                    .iter()
+                    .map(|sid| {
+                        options
+                            .iter()
+                            .find(|o| o.id == *sid)
+                            .map(|o| o.label.clone())
+                            .unwrap_or_else(|| sid.clone())
+                    })
+                    .collect();
+                let mut parts = Vec::new();
+                if !labels.is_empty() {
+                    parts.push(labels.join(", "));
+                }
+                if let Some(v) = value {
+                    parts.push(format!("{v}"));
+                }
+                if let Some(ref n) = note {
+                    let trimmed = n.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_string());
+                    }
+                }
+                if parts.is_empty() {
+                    return Err("Prompt answer must include selectedIds, value, or note.".to_string());
+                }
+                summary = format!("{question}: {}", parts.join(" · "));
+                *answer = Some(PromptAnswer {
+                    answered_by: answered_by.to_string(),
+                    actor_name: actor_name.to_string(),
+                    selected_ids,
+                    value,
+                    note,
+                    at_ms: now_ms,
+                });
+                break;
+            }
+        }
+        if !found {
+            return Err(format!(
+                "Prompt \"{prompt_id}\" not found on entry \"{entry_id}\"."
+            ));
+        }
+        let cloned = msg.clone();
+        if let Some(t) = self.threads.get_mut(&cloned.thread_id) {
+            t.updated_at_ms = now_ms;
+        }
+        Ok((cloned, summary))
+    }
+
+    /// Select an item inside a `MessageBlock::Gallery` on `entry_id`.
+    pub fn select_gallery_item(
+        &mut self,
+        entry_id: &str,
+        gallery_id: &str,
+        item_id: &str,
+        now_ms: u64,
+    ) -> Result<RoomMessage, String> {
+        let msg = self
+            .messages
+            .iter_mut()
+            .find(|m| m.id == entry_id)
+            .ok_or_else(|| format!("Entry \"{entry_id}\" not found."))?;
+        let mut found = false;
+        for block in &mut msg.blocks {
+            if let MessageBlock::Gallery {
+                gallery_id: gid,
+                items,
+                selected_id,
+                ..
+            } = block
+            {
+                if gid != gallery_id {
+                    continue;
+                }
+                if !items.iter().any(|i| i.id == item_id) {
+                    return Err(format!("Gallery item \"{item_id}\" not found."));
+                }
+                *selected_id = Some(item_id.to_string());
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(format!(
+                "Gallery \"{gallery_id}\" not found on entry \"{entry_id}\"."
+            ));
+        }
+        let cloned = msg.clone();
+        if let Some(t) = self.threads.get_mut(&cloned.thread_id) {
+            t.updated_at_ms = now_ms;
+        }
+        Ok(cloned)
+    }
+
+    /// Toggle an emoji reaction for `principal_id` on `entry_id`.
+    pub fn toggle_reaction(
+        &mut self,
+        entry_id: &str,
+        emoji: &str,
+        principal_id: &str,
+        remove_only: Option<bool>,
+        now_ms: u64,
+    ) -> Result<RoomMessage, String> {
+        let clean: String = emoji.trim().chars().take(16).collect();
+        if clean.is_empty() {
+            return Err("Reaction emoji cannot be empty.".to_string());
+        }
+        let msg = self
+            .messages
+            .iter_mut()
+            .find(|m| m.id == entry_id)
+            .ok_or_else(|| format!("Entry \"{entry_id}\" not found."))?;
+        let list = msg.reactions.entry(clean.clone()).or_default();
+        let has = list.iter().any(|id| id == principal_id);
+        match (remove_only, has) {
+            (Some(true), true) | (None, true) => {
+                list.retain(|id| id != principal_id);
+            }
+            (Some(false), false) | (None, false) => {
+                list.push(principal_id.to_string());
+                list.sort();
+            }
+            _ => {}
+        }
+        if list.is_empty() {
+            msg.reactions.remove(&clean);
+        }
+        let cloned = msg.clone();
+        if let Some(t) = self.threads.get_mut(&cloned.thread_id) {
+            t.updated_at_ms = now_ms;
+        }
+        Ok(cloned)
+    }
+
+    /// Record a participant's read watermark on `thread_id` (enables "Seen by" & unread badges).
+    pub fn mark_read(
+        &mut self,
+        thread_id: &str,
+        principal_id: &str,
+        last_entry_id: &str,
+        now_ms: u64,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let tid = if thread_id.trim().is_empty() {
+            MAIN_THREAD_ID
+        } else {
+            thread_id.trim()
+        };
+        if tid == MAIN_THREAD_ID {
+            self.ensure_main_thread(now_ms);
+        }
+        let thread = self
+            .threads
+            .get_mut(tid)
+            .ok_or_else(|| format!("Thread \"{tid}\" not found."))?;
+        thread
+            .read_cursors
+            .insert(principal_id.to_string(), last_entry_id.trim().to_string());
+        Ok(thread.read_cursors.clone())
     }
 
     /// Automatically re-attach orphaned HTML pin anchors when a deleted node is restored via undo
@@ -853,6 +1220,11 @@ mod tests {
                 source_ids: Vec::new(),
                 pc_files_touched: Vec::new(),
                 quick_replies: Vec::new(),
+                reply_to: None,
+                to: Vec::new(),
+                attachments: Vec::new(),
+                blocks: Vec::new(),
+                reactions: BTreeMap::new(),
             },
             100,
         );
@@ -876,6 +1248,11 @@ mod tests {
                 source_ids: Vec::new(),
                 pc_files_touched: Vec::new(),
                 quick_replies: Vec::new(),
+                reply_to: None,
+                to: Vec::new(),
+                attachments: Vec::new(),
+                blocks: Vec::new(),
+                reactions: BTreeMap::new(),
             },
             105,
         );

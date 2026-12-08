@@ -82,6 +82,8 @@ fn event_topic(event_type: &str) -> Option<FeedTopic> {
         "room_thread_created"
         | "room_thread_updated"
         | "room_message_appended"
+        | "room_entry_updated"
+        | "room_read_updated"
         | "room_thread_cancel_requested"
         | "room_anchors_updated"
         | "lease_acquired"
@@ -556,6 +558,14 @@ fn handle_channel_command(
                 .get("clientMsgId")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let reply_to = params
+                .get("replyTo")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let to: Vec<String> = params
+                .get("to")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
             let step: Option<RoomStepMeta> = params
                 .get("step")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -575,22 +585,117 @@ fn handle_channel_command(
                 .get("quickReplies")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
+            let attachments: Vec<crate::room::BlobRef> = params
+                .get("attachments")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let blocks: Vec<crate::room::MessageBlock> = params
+                .get("blocks")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
             let msg = store
-                .post_channel_entry(
+                .post_channel_entry_rich(
                     workspace_id,
                     session_id,
                     thread_id,
                     kind,
                     text,
                     client_msg_id,
+                    reply_to,
+                    to,
                     step,
                     streaming,
                     mentions,
                     refs,
                     quick_replies,
+                    attachments,
+                    blocks,
                 )
                 .map_err(map_err)?;
             Ok(json!({ "message": msg }))
+        }
+        "thread.answerPrompt" => {
+            let entry_id = params
+                .get("entryId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing entryId.".to_string()))?;
+            let prompt_id = params
+                .get("promptId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing promptId.".to_string()))?;
+            let selected_ids: Vec<String> = params
+                .get("selectedIds")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let value = params.get("value").and_then(Value::as_f64);
+            let note = params
+                .get("note")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let append_reply = params
+                .get("appendReply")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let (updated, reply) = store
+                .answer_channel_prompt(
+                    workspace_id,
+                    session_id,
+                    entry_id,
+                    prompt_id,
+                    selected_ids,
+                    value,
+                    note,
+                    append_reply,
+                )
+                .map_err(map_err)?;
+            Ok(json!({ "message": updated, "reply": reply }))
+        }
+        "thread.selectGallery" => {
+            let entry_id = params
+                .get("entryId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing entryId.".to_string()))?;
+            let gallery_id = params
+                .get("galleryId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing galleryId.".to_string()))?;
+            let item_id = params
+                .get("itemId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing itemId.".to_string()))?;
+            let updated = store
+                .select_channel_gallery_item(workspace_id, session_id, entry_id, gallery_id, item_id)
+                .map_err(map_err)?;
+            Ok(json!({ "message": updated }))
+        }
+        "thread.react" => {
+            let entry_id = params
+                .get("entryId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing entryId.".to_string()))?;
+            let emoji = params
+                .get("emoji")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing emoji.".to_string()))?;
+            let remove = params.get("remove").and_then(Value::as_bool);
+            let updated = store
+                .react_channel_entry(workspace_id, session_id, entry_id, emoji, remove)
+                .map_err(map_err)?;
+            Ok(json!({ "message": updated }))
+        }
+        "presence.read" => {
+            let thread_id = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .unwrap_or("main");
+            let last_entry_id = params
+                .get("lastEntryId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "Missing lastEntryId.".to_string()))?;
+            let cursors = store
+                .mark_channel_read(workspace_id, session_id, thread_id, last_entry_id)
+                .map_err(map_err)?;
+            Ok(json!({ "readCursors": cursors }))
         }
         "thread.upsertEntry" => {
             let entry_id = params
@@ -947,6 +1052,87 @@ pub async fn create_workspace_grant_http(
     }
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobUploadQuery {
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+}
+
+/// `POST /api/dotwork/workspaces/{id}/blobs` — Upload content-addressed Room attachment blob
+/// (PNG/JPEG/WebP/GIF/PDF/audio/JSON/text; SVG/HTML/JS XSS rejected). Returns Mothership-isomorphic `BlobRef`.
+pub async fn upload_workspace_blob(
+    State(store): State<Arc<SessionStore>>,
+    Path(workspace_id): Path<String>,
+    Query(query): Query<BlobUploadQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = verify_http_security(&store, &headers, query.token.as_deref()) {
+        return resp;
+    }
+    let header_ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or(s).trim().to_string());
+    let declared_mt = query.media_type.as_deref().or(header_ct.as_deref());
+    let name = query.name.as_deref().unwrap_or("attachment");
+    match store.blobs().put(&body, name, declared_mt) {
+        Ok(blob) => {
+            let url = format!("/api/dotwork/workspaces/{workspace_id}/blobs/{}", blob.sha256);
+            Json(json!({
+                "ok": true,
+                "blob": blob,
+                "url": url,
+            }))
+            .into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/dotwork/workspaces/{id}/blobs/{sha256}` — Serve immutable content-addressed Room attachment blob.
+pub async fn serve_workspace_blob(
+    State(store): State<Arc<SessionStore>>,
+    Path((_workspace_id, sha256)): Path<(String, String)>,
+) -> Response {
+    match store.blobs().get(&sha256) {
+        Some((media_type, bytes)) => {
+            let ct = axum::http::HeaderValue::from_str(&media_type)
+                .unwrap_or_else(|_| axum::http::HeaderValue::from_static("application/octet-stream"));
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, ct),
+                    (
+                        header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("public, max-age=31536000, immutable"),
+                    ),
+                    (
+                        header::X_CONTENT_TYPE_OPTIONS,
+                        axum::http::HeaderValue::from_static("nosniff"),
+                    ),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Attachment blob not found." })),
+        )
+            .into_response(),
+    }
+}
+
 /// Export minimal canonical channel protocol JSON Schema metadata for single-source Rust/TS/Swift sync.
 pub fn channel_protocol_schema_summary() -> Value {
     let mut commands: BTreeMap<&str, &str> = BTreeMap::new();
@@ -966,12 +1152,17 @@ pub fn channel_protocol_schema_summary() -> Value {
     commands.insert("presence.cursorChat", "Set/clear ephemeral Figma-style cursor chat pill with server-side TTL");
     commands.insert("presence.spotlight", "Drop an ephemeral canvas spotlight/ping ripple at (x, y) with server-side TTL");
     commands.insert("presence.follow", "Set/clear live follow target sessionId for follower counts");
+    commands.insert("presence.read", "Update participant read cursor watermark on any threadId");
+    commands.insert("thread.answerPrompt", "Lock a first-wins answer on a MessageBlock::Prompt and optionally append plain-text reply");
+    commands.insert("thread.selectGallery", "Select an item inside a MessageBlock::Gallery");
+    commands.insert("thread.react", "Toggle an emoji reaction on any RoomMessage entry");
     json!({
         "protocolVersion": crate::channel::CHANNEL_PROTOCOL_VERSION,
         "suspendGraceMs": DEFAULT_SUSPEND_GRACE_MS,
         "topics": ["docs", "threads", "presence", "staging"],
         "entryKinds": ["message", "step", "revision", "system"],
         "serverMintedEntryKinds": ["revision", "system"],
+        "surfaceFeatures": crate::channel::SurfaceFeatures::dotwork_studio(),
         "commands": commands,
     })
 }

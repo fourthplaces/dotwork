@@ -171,6 +171,9 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
               streaming: Boolean(m.streaming),
               pcFilesTouched: m.pcFilesTouched,
               ...(m.quickReplies && m.quickReplies.length > 0 ? { quickReplies: m.quickReplies } : {}),
+              ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
+              ...(m.blocks && m.blocks.length > 0 ? { blocks: m.blocks } : {}),
+              ...(m.reactions && Object.keys(m.reactions).length > 0 ? { reactions: m.reactions } : {}),
             })),
           });
         } else {

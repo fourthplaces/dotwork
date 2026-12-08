@@ -1056,6 +1056,18 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!channelClientRef.current) return;
             await channelClientRef.current.typing(threadId || 'main', typing ? 3500 : 0);
           },
+          onRoomAnswerPrompt: async (req) => {
+            if (!channelClientRef.current) return;
+            await channelClientRef.current.answerPrompt({ ...req, appendReply: true });
+          },
+          onRoomSelectGallery: async ({ entryId, galleryId, itemId }) => {
+            if (!channelClientRef.current) return;
+            await channelClientRef.current.selectGallery(entryId, galleryId, itemId);
+          },
+          onRoomReact: async ({ entryId, emoji }) => {
+            if (!channelClientRef.current) return;
+            await channelClientRef.current.react(entryId, emoji);
+          },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
             if (!sessionClient) return { ready: false, provider: null, model: null };
@@ -1795,6 +1807,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onCreatePcPage={sessionClient ? handleCreatePcPage : undefined}
             onSaveColorToken={sessionClient ? handleSaveColorToken : undefined}
             onSendFeedback={sessionClient ? handleSendFeedback : undefined}
+            resolveBlobUrl={(sha256) => channelClientRef.current?.blobUrl(sha256) ?? ''}
             onPreviewVariation={(id) => {
               void sessionClient?.previewVariation(id).catch(() => {});
             }}

@@ -160,6 +160,14 @@ export type ToolsLayerProps = {
   onPinCancelActive?: (pinId: string) => void;
   onPinRevertTx?: (txId: string, txGroupId?: string | null) => void;
   onPinTypingChange?: (pinId: string, typing: boolean) => void;
+  onPinAnswerPrompt?: (
+    entryId: string,
+    promptId: string,
+    answer: { selectedIds?: string[]; value?: number | null; note?: string | null },
+  ) => void;
+  onPinSelectGallery?: (entryId: string, galleryId: string, itemId: string) => void;
+  onPinReact?: (entryId: string, emoji: string) => void;
+  resolveBlobUrl?: (sha256: string) => string;
   onDraftPinSubmit: (text: string, isRule: boolean) => void;
   onDraftPinDismiss: () => void;
   /** Active canvas tool id contributed by the current scope's engine (`'select'` = pointer selection). */
@@ -1129,6 +1137,10 @@ export function ToolsLayer(props: ToolsLayerProps) {
                     }
                     onRevertTx={props.onPinRevertTx}
                     onQuickReply={(prompt) => props.onPinReply?.(pin.id, prompt)}
+                    resolveBlobUrl={props.resolveBlobUrl}
+                    onAnswerPrompt={props.onPinAnswerPrompt}
+                    onSelectGallery={props.onPinSelectGallery}
+                    onReact={props.onPinReact}
                     onClose={props.onPinClose}
                   />
                 }

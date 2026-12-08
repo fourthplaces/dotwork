@@ -1,4 +1,6 @@
 import type {
+  BlobRef,
+  MessageBlock,
   RoomEntryKind,
   RoomStepMeta,
   ThreadAnchor,
@@ -49,6 +51,9 @@ export type NoteReply = {
   choices?: VariationChoice[];
   selectedChoiceId?: string | null;
   quickReplies?: QuickReplyChoice[];
+  attachments?: BlobRef[];
+  blocks?: MessageBlock[];
+  reactions?: Record<string, string[]>;
   agentSteps?: NoteAgentStep[];
   patchSummary?: string | null;
 };

@@ -224,6 +224,14 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             post(crate::channel_routes::create_workspace_grant_http),
         )
         .route(
+            "/api/dotwork/workspaces/{id}/blobs",
+            post(crate::channel_routes::upload_workspace_blob),
+        )
+        .route(
+            "/api/dotwork/workspaces/{id}/blobs/{sha256}",
+            get(crate::channel_routes::serve_workspace_blob),
+        )
+        .route(
             "/api/dotwork/avatars",
             post(crate::channel_routes::upload_avatar),
         )

@@ -34,6 +34,25 @@ export type NotesEvent =
       typing: boolean;
     }
   | {
+      type: 'ui/promptAnswered';
+      entryId: string;
+      promptId: string;
+      selectedIds?: string[];
+      value?: number | null;
+      note?: string | null;
+    }
+  | {
+      type: 'ui/galleryItemSelected';
+      entryId: string;
+      galleryId: string;
+      itemId: string;
+    }
+  | {
+      type: 'ui/entryReacted';
+      entryId: string;
+      emoji: string;
+    }
+  | {
       type: 'ui/messageSubmitted';
       projectId: string;
       text: string;

@@ -154,6 +154,113 @@ export interface RoomRef {
   value: string;
 }
 
+/** Content-addressed attachment reference — 1:1 isomorphic with Mothership `BlobRef`. */
+export interface BlobRef {
+  sha256: string;
+  mediaType: string;
+  name: string;
+  size: number;
+}
+
+export type PromptKind = 'singleSelect' | 'multiSelect' | 'confirm' | 'slider' | 'palette';
+
+export interface PromptOption {
+  id: string;
+  label: string;
+  detail?: string | null;
+  swatch?: string | null;
+  palette?: string[];
+  blob?: BlobRef | null;
+}
+
+export interface PromptSliderSpec {
+  min: number;
+  max: number;
+  step?: number;
+  defaultValue: number;
+  minLabel?: string | null;
+  maxLabel?: string | null;
+}
+
+export interface PromptAnswer {
+  answeredBy: string;
+  actorName: string;
+  selectedIds?: string[];
+  value?: number | null;
+  note?: string | null;
+  atMs: number;
+}
+
+export interface GalleryItem {
+  id: string;
+  label: string;
+  detail?: string | null;
+  blob?: BlobRef | null;
+  url?: string | null;
+  previewRef?: string | null;
+}
+
+export type MessageBlock =
+  | { type: 'attachment'; blob: BlobRef; intent?: string | null }
+  | {
+      type: 'prompt';
+      promptId: string;
+      kind?: PromptKind;
+      question: string;
+      subtitle?: string | null;
+      multiSelect?: boolean;
+      options?: PromptOption[];
+      slider?: PromptSliderSpec | null;
+      allowCustom?: boolean;
+      defaultIds?: string[];
+      answer?: PromptAnswer | null;
+      superseded?: boolean;
+    }
+  | {
+      type: 'gallery';
+      galleryId: string;
+      title?: string | null;
+      items: GalleryItem[];
+      selectable?: boolean;
+      selectedId?: string | null;
+    }
+  | {
+      type: 'filmstrip';
+      title?: string | null;
+      frames: BlobRef[];
+      durationMs?: number | null;
+    };
+
+export interface SurfaceFeatures {
+  blocksAttachments: boolean;
+  blocksQuickReplies: boolean;
+  blocksPrompt: boolean;
+  blocksGallery: boolean;
+  blocksFilmstrip: boolean;
+  blocksSteps: boolean;
+  blocksRevisions: boolean;
+  blocksReactions: boolean;
+  presenceTyping: boolean;
+  presenceCursors: boolean;
+  presenceSelections: boolean;
+  presenceHover: boolean;
+  presenceCursorChat: boolean;
+  presenceSpotlights: boolean;
+  presenceFollow: boolean;
+  presenceReadReceipts: boolean;
+  spatialDoodles: boolean;
+}
+
+export interface ParticipantFeatures {
+  canEdit?: boolean;
+  canStreamSteps?: boolean;
+  canHandleCancel?: boolean;
+  canRenderCapture?: boolean;
+  canProposeOptions?: boolean;
+  canAskPrompts?: boolean;
+  canInterpretDoodles?: boolean;
+}
+
 export interface ThreadParticipantActivity {
   sessionId: string;
   principalId: string;
@@ -207,6 +314,11 @@ export interface RoomMessage {
   sourceIds?: string[];
   pcFilesTouched?: string[];
   quickReplies?: SessionQuickReplyOption[];
+  replyTo?: string | null;
+  to?: string[];
+  attachments?: BlobRef[];
+  blocks?: MessageBlock[];
+  reactions?: Record<string, string[]>;
 }
 
 export interface StudioSessionSnapshot {

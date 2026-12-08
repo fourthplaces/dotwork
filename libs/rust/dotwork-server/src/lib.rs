@@ -63,11 +63,16 @@ pub use routes::{router, App};
 pub use server::{RunningServer, Server, StartError};
 pub use session_routes::{session_router_with_config, standalone_session_router, SessionRouterConfig};
 pub use channel::{
-    ActivityScope, AvatarStore, ChannelPolicy, ChannelSecurityConfig, CursorState, FeedTopic,
-    HelloProfile, HelloRequest, ParticipantSession, Principal, PrincipalBadge, RateBucketKind,
-    RateLimiter, SessionActivity, SessionLifecycleState, SessionRoster, ThreadParticipantActivity,
-    ViewportState, VolatilePresenceFrame, WelcomeResponse, WorkspaceCommandKind,
-    WorkspaceManifestSummary, CHANNEL_PROTOCOL_VERSION, DEFAULT_SUSPEND_GRACE_MS,
+    ActivityScope, AvatarStore, BlobStore, CanvasSpotlight, ChannelGrant, ChannelGrantRegistry,
+    ChannelPolicy, ChannelSecurityConfig, CursorChatBubble, CursorState, FeedTopic, HelloProfile,
+    HelloRequest, ParticipantFeatures, ParticipantSession, Principal, PrincipalBadge,
+    RateBucketKind, RateLimiter, SessionActivity, SessionLifecycleState, SessionRoster,
+    SurfaceFeatures, ThreadParticipantActivity, TypingSignal, ViewportState, VolatilePresenceFrame,
+    WelcomeResponse, WorkspaceCommandKind, WorkspaceManifestSummary, CHANNEL_PROTOCOL_VERSION,
+    DEFAULT_SUSPEND_GRACE_MS,
+};
+pub use room::{
+    BlobRef, GalleryItem, MessageBlock, PromptAnswer, PromptKind, PromptOption, PromptSliderSpec,
 };
 pub use sessions::{
     ChannelBatchOutcome, DiskIngestOutcome, ExportedDotwork, OpenSessionInput, ReconcileOutcome,

@@ -378,6 +378,8 @@ fn durable_event_topic(event_type: &str) -> Option<FeedTopic> {
         "room_thread_created"
         | "room_thread_updated"
         | "room_message_appended"
+        | "room_entry_updated"
+        | "room_read_updated"
         | "room_thread_cancel_requested"
         | "room_anchors_updated"
         | "lease_acquired"
@@ -528,6 +530,7 @@ impl SessionStore {
                     files,
                 },
                 roster: s.roster.list(),
+                features: SurfaceFeatures::dotwork_studio(),
                 durable_seq,
                 missed_events,
                 resync_required,
@@ -1338,6 +1341,11 @@ impl SessionStore {
                             source_ids: Vec::new(),
                             pc_files_touched: changed_files.clone(),
                             quick_replies: Vec::new(),
+                            reply_to: None,
+                            to: Vec::new(),
+                            attachments: Vec::new(),
+                            blocks: Vec::new(),
+                            reactions: BTreeMap::new(),
                         };
                         let (stored_step, ins_s) = s.room.append_message(step_msg, now_ms);
                         if ins_s {
@@ -1366,6 +1374,11 @@ impl SessionStore {
                             source_ids: Vec::new(),
                             pc_files_touched: changed_files.clone(),
                             quick_replies: Vec::new(),
+                            reply_to: None,
+                            to: Vec::new(),
+                            attachments: Vec::new(),
+                            blocks: Vec::new(),
+                            reactions: BTreeMap::new(),
                         };
                         let (stored_rev, ins_r) = s.room.append_message(rev_msg, now_ms);
                         if ins_r {
@@ -1905,6 +1918,46 @@ impl SessionStore {
         refs: Vec<RoomRef>,
         quick_replies: Vec<crate::dotproj::QuickReplyOption>,
     ) -> Result<RoomMessage, String> {
+        self.post_channel_entry_rich(
+            workspace_id,
+            session_id,
+            thread_id,
+            kind,
+            text,
+            client_msg_id,
+            None,
+            Vec::new(),
+            step,
+            streaming,
+            mentions,
+            refs,
+            quick_replies,
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Rich variant of [`Self::post_channel_entry`] carrying `reply_to`, explicit `to` recipients,
+    /// content-addressed `BlobRef` attachments, and typed interactive `MessageBlock`s.
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_channel_entry_rich(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        thread_id: &str,
+        kind: RoomEntryKind,
+        text: String,
+        client_msg_id: Option<String>,
+        reply_to: Option<String>,
+        to: Vec<String>,
+        step: Option<RoomStepMeta>,
+        streaming: bool,
+        mentions: Vec<String>,
+        refs: Vec<RoomRef>,
+        quick_replies: Vec<crate::dotproj::QuickReplyOption>,
+        attachments: Vec<crate::room::BlobRef>,
+        blocks: Vec<crate::room::MessageBlock>,
+    ) -> Result<RoomMessage, String> {
         let now_ms = now_epoch_ms();
         let (sess, actor) = {
             let guard = self.sessions.read().expect("session lock");
@@ -1957,6 +2010,8 @@ impl SessionStore {
                     text,
                     at_ms: now_ms,
                     client_msg_id,
+                    reply_to,
+                    to,
                     tx_id: None,
                     tx_group_id: None,
                     rev: Some(s.rev),
@@ -1968,6 +2023,9 @@ impl SessionStore {
                     source_ids: Vec::new(),
                     pc_files_touched: Vec::new(),
                     quick_replies,
+                    attachments,
+                    blocks,
+                    reactions: BTreeMap::new(),
                 },
                 now_ms,
             );
@@ -2000,6 +2058,242 @@ impl SessionStore {
             );
         }
         Ok(stored)
+    }
+
+    /// Answer a structured `MessageBlock::Prompt` on `entry_id` (first-wins lock) and optionally
+    /// append a plain-text reply entry so text-only participants always see the decision.
+    #[allow(clippy::too_many_arguments)]
+    pub fn answer_channel_prompt(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        entry_id: &str,
+        prompt_id: &str,
+        selected_ids: Vec<String>,
+        value: Option<f64>,
+        note: Option<String>,
+        append_reply: bool,
+    ) -> Result<(RoomMessage, Option<RoomMessage>), String> {
+        let now_ms = now_epoch_ms();
+        let (sess, actor) = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?
+                .clone();
+            authorize_command(
+                sess.principal.policy,
+                WorkspaceCommandKind::ThreadPostMessageOrStep,
+            )?;
+            (sess.clone(), actor_from_session(&sess))
+        };
+        let (rev, updated, reply_msg) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let (updated, summary) = s.room.answer_prompt(
+                entry_id,
+                prompt_id,
+                &sess.principal.id,
+                &sess.name,
+                selected_ids,
+                value,
+                note,
+                now_ms,
+            )?;
+            let reply_msg = if append_reply {
+                let (m, _) = s.room.append_message(
+                    RoomMessage {
+                        id: next_room_id("msg"),
+                        thread_id: updated.thread_id.clone(),
+                        actor,
+                        kind: RoomEntryKind::Message,
+                        text: summary,
+                        at_ms: now_ms,
+                        client_msg_id: None,
+                        reply_to: Some(updated.id.clone()),
+                        to: vec![updated.actor.id.clone()],
+                        tx_id: None,
+                        tx_group_id: None,
+                        rev: Some(s.rev),
+                        step: None,
+                        streaming: false,
+                        refs: vec![RoomRef {
+                            kind: "prompt".to_string(),
+                            value: prompt_id.to_string(),
+                        }],
+                        mentions: Vec::new(),
+                        delegated_origin: sess.principal.is_delegated(),
+                        source_ids: Vec::new(),
+                        pc_files_touched: Vec::new(),
+                        quick_replies: Vec::new(),
+                        attachments: Vec::new(),
+                        blocks: Vec::new(),
+                        reactions: BTreeMap::new(),
+                    },
+                    now_ms,
+                );
+                Some(m)
+            } else {
+                None
+            };
+            if let Some(ref sp) = s.source_path {
+                let _ = s.room.persist_to_dotproj_dir(sp);
+            }
+            (s.rev, updated, reply_msg)
+        };
+        self.emit(
+            workspace_id,
+            "room_entry_updated",
+            rev,
+            json!({ "threadId": updated.thread_id, "message": updated }),
+        );
+        if let Some(ref rm) = reply_msg {
+            self.emit(
+                workspace_id,
+                "room_message_appended",
+                rev,
+                json!({ "threadId": rm.thread_id, "message": rm }),
+            );
+        }
+        Ok((updated, reply_msg))
+    }
+
+    /// Select an item inside a `MessageBlock::Gallery` on `entry_id`.
+    pub fn select_channel_gallery_item(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        entry_id: &str,
+        gallery_id: &str,
+        item_id: &str,
+    ) -> Result<RoomMessage, String> {
+        let now_ms = now_epoch_ms();
+        {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            authorize_command(
+                sess.principal.policy,
+                WorkspaceCommandKind::ThreadPostMessageOrStep,
+            )?;
+        }
+        let (rev, updated) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let updated = s
+                .room
+                .select_gallery_item(entry_id, gallery_id, item_id, now_ms)?;
+            if let Some(ref sp) = s.source_path {
+                let _ = s.room.persist_to_dotproj_dir(sp);
+            }
+            (s.rev, updated)
+        };
+        self.emit(
+            workspace_id,
+            "room_entry_updated",
+            rev,
+            json!({ "threadId": updated.thread_id, "message": updated }),
+        );
+        Ok(updated)
+    }
+
+    /// Toggle an emoji reaction on `entry_id`.
+    pub fn react_channel_entry(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        entry_id: &str,
+        emoji: &str,
+        remove_only: Option<bool>,
+    ) -> Result<RoomMessage, String> {
+        let now_ms = now_epoch_ms();
+        let principal_id = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            authorize_command(
+                sess.principal.policy,
+                WorkspaceCommandKind::ThreadPostMessageOrStep,
+            )?;
+            sess.principal.id.clone()
+        };
+        let (rev, updated) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let updated =
+                s.room
+                    .toggle_reaction(entry_id, emoji, &principal_id, remove_only, now_ms)?;
+            if let Some(ref sp) = s.source_path {
+                let _ = s.room.persist_to_dotproj_dir(sp);
+            }
+            (s.rev, updated)
+        };
+        self.emit(
+            workspace_id,
+            "room_entry_updated",
+            rev,
+            json!({ "threadId": updated.thread_id, "message": updated }),
+        );
+        Ok(updated)
+    }
+
+    /// Update a participant's read cursor on `thread_id` (enables "Seen by" & unread badges).
+    pub fn mark_channel_read(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        thread_id: &str,
+        last_entry_id: &str,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let now_ms = now_epoch_ms();
+        let principal_id = {
+            let guard = self.sessions.read().expect("session lock");
+            let s = guard
+                .get(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let sess = s
+                .roster
+                .session_by_id(session_id)
+                .ok_or_else(|| format!("Unknown channel session \"{session_id}\"."))?;
+            sess.principal.id.clone()
+        };
+        let (rev, cursors) = {
+            let mut guard = self.sessions.write().expect("session lock");
+            let s = guard
+                .get_mut(workspace_id)
+                .ok_or_else(|| format!("Workspace \"{workspace_id}\" not found."))?;
+            let cursors = s
+                .room
+                .mark_read(thread_id, &principal_id, last_entry_id, now_ms)?;
+            (s.rev, cursors)
+        };
+        self.emit(
+            workspace_id,
+            "room_read_updated",
+            rev,
+            json!({ "threadId": thread_id, "principalId": principal_id, "lastEntryId": last_entry_id, "readCursors": cursors }),
+        );
+        Ok(cursors)
     }
 
     /// Update an in-flight `Step` or `streaming` `Message` entry in place by `entry_id`.
@@ -2437,6 +2731,12 @@ impl SessionStore {
                     },
                     avatar_hash: None,
                     capabilities: vec!["headless".to_string()],
+                    features: crate::channel::ParticipantFeatures {
+                        can_edit: true,
+                        can_stream_steps: true,
+                        can_handle_cancel: true,
+                        ..Default::default()
+                    },
                 },
                 topics: vec![FeedTopic::Docs, FeedTopic::Threads, FeedTopic::Presence],
                 cursors: BTreeMap::new(),
