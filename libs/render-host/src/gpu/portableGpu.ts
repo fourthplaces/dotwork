@@ -204,6 +204,13 @@ export class PortableGpuWebGL2Runner {
     return pair.textures[pair.readIndex] ?? pair.textures[0] ?? null;
   }
 
+  /** Marks all offscreen accumulation targets to clear on the next frame (used when live scene args change). */
+  clearOffscreen(): void {
+    for (const pair of this.fbos.values()) {
+      pair.clearedOnce = false;
+    }
+  }
+
   draw(width: number, height: number, input: PortableGpuDrawInput): void {
     if (this.disposed) return;
     const { gl } = this;
@@ -221,6 +228,7 @@ export class PortableGpuWebGL2Runner {
       gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, this.paramsUbo);
     }
 
+    let lastOffscreenTex: WebGLTexture | null = null;
     for (const pass of this.passes) {
       if (pass.spec.isFinalPresent && input.skipFinalPresent) {
         continue;
@@ -232,9 +240,10 @@ export class PortableGpuWebGL2Runner {
 
       let writeFbo: WebGLFramebuffer | null = null;
       let pair: PassFboPair | null = null;
+      let writeIdx = 0;
       if (!pass.spec.isFinalPresent) {
         pair = this.ensureOffscreenTarget(pass.spec.id, pw, ph, Boolean(pass.spec.feedback));
-        const writeIdx = pair.textures[1] ? 1 - pair.readIndex : 0;
+        writeIdx = pair.textures[1] ? 1 - pair.readIndex : 0;
         writeFbo = pair.fbos[writeIdx] ?? pair.fbos[0];
         gl.bindFramebuffer(gl.FRAMEBUFFER, writeFbo);
       } else {
@@ -260,9 +269,13 @@ export class PortableGpuWebGL2Runner {
         gl.uniform1ui(pass.firstInstanceLoc, 0);
       }
 
-      // Bind feedback & static/chained textures on deterministic slots 0..N.
+      // Bind offscreen/feedback & static/chained textures on deterministic slots 0..N.
       let unit = 0;
-      if (pair && pass.spec.feedback) {
+      if (pass.spec.isFinalPresent && lastOffscreenTex) {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, lastOffscreenTex);
+        unit += 1;
+      } else if (pair && pass.spec.feedback) {
         gl.activeTexture(gl.TEXTURE0 + unit);
         gl.bindTexture(gl.TEXTURE_2D, pair.textures[pair.readIndex] ?? pair.textures[0]);
         unit += 1;
@@ -302,8 +315,11 @@ export class PortableGpuWebGL2Runner {
       }
 
       gl.bindVertexArray(null);
-      if (pair && pair.textures[1]) {
-        pair.readIndex = 1 - pair.readIndex;
+      if (pair) {
+        lastOffscreenTex = pair.textures[writeIdx] ?? pair.textures[0];
+        if (pair.textures[1]) {
+          pair.readIndex = 1 - pair.readIndex;
+        }
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

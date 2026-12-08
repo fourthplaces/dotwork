@@ -541,7 +541,7 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       return;
     }
     case 'ui/inspectorControlChanged': {
-      if (event.controlId.startsWith('pc.')) {
+      if (event.controlId.startsWith('pc.') || event.controlId.startsWith('schemaArg.')) {
         const key = `${event.targetId ?? ''}|${event.controlId}`;
         st.liveControlSeq += 1;
         st.liveControlOverrides[key] = { value: event.value, seq: st.liveControlSeq };

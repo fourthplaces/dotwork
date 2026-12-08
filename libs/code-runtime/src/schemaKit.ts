@@ -122,6 +122,68 @@ function titleCase(id: string): string {
     .replace(/\b\w/g, (m) => m.toUpperCase());
 }
 
+function unwrapEvaluatedArg(raw: unknown): {
+  value: unknown;
+  tokenRef?: string;
+  hasExplicitValue: boolean;
+} {
+  if (raw && typeof raw === 'object' && 'value' in raw && 'origin' in raw) {
+    const ev = raw as { value: unknown; tokenRef?: unknown };
+    return {
+      value: ev.value,
+      tokenRef: typeof ev.tokenRef === 'string' && ev.tokenRef.trim() ? ev.tokenRef.trim() : undefined,
+      hasExplicitValue: ev.value !== undefined,
+    };
+  }
+  return {
+    value: raw,
+    hasExplicitValue: raw !== undefined,
+  };
+}
+
+function coerceNumericValue(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string') {
+    const parsed = Number.parseFloat(raw.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (raw && typeof raw === 'object' && 'value' in raw) {
+    const inner = (raw as { value: unknown }).value;
+    if (typeof inner === 'number' && Number.isFinite(inner)) return inner;
+  }
+  return null;
+}
+
+function valueToPcExpr(
+  value: InspectorControlValue,
+  argKind?: EngineArgSpec['type'],
+): Record<string, unknown> {
+  if (typeof value === 'boolean') {
+    return { kind: 'bool', value };
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return { kind: 'number', value };
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const varMatch = /^var\(\s*([a-zA-Z_][\w.-]*)\s*\)$/.exec(trimmed);
+    if (varMatch) {
+      return { kind: 'var', value: { segments: varMatch[1]!.split('.') } };
+    }
+    if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
+      return { kind: 'hexColor', value: trimmed };
+    }
+    if (argKind === 'number' || argKind === 'length' || argKind === 'angle') {
+      const n = Number(trimmed);
+      if (trimmed !== '' && Number.isFinite(n)) {
+        return { kind: 'number', value: n };
+      }
+    }
+    return { kind: 'str', value };
+  }
+  return { kind: 'str', value: String(value ?? '') };
+}
+
 /**
  * Compile a custom engine's `schema.json` into Inspector sections for the selected element tag.
  * Zero custom React/UI adapter code required.
@@ -130,6 +192,7 @@ export function compileSchemaToControls(
   schema: EngineTargetSchema,
   tag: string,
   currentArgs: Record<string, unknown> = {},
+  tokenSwatches?: InspectorTokenSwatch[],
 ): InspectorSection[] {
   const targetId = getSchemaTargetId(schema);
   const el = (schema.elements ?? []).find((e) => getElementTag(e) === tag);
@@ -137,18 +200,38 @@ export function compileSchemaToControls(
   const args = normalizeElementArgs(el);
   if (args.length === 0) return [];
 
+  const swatchByRef = new Map<string, string>();
+  for (const sw of tokenSwatches ?? []) {
+    swatchByRef.set(sw.ref, sw.value);
+    swatchByRef.set(sw.name, sw.value);
+  }
+
   const controls: InspectorControlSpec[] = args.map((arg): InspectorControlSpec => {
     const id = `schemaArg.${arg.name}`;
     const label = titleCase(arg.name);
-    const raw = currentArgs[arg.name] ?? arg.default;
+    const unwrapped = unwrapEvaluatedArg(currentArgs[arg.name]);
+    const raw = unwrapped.hasExplicitValue ? unwrapped.value : arg.default;
     const kind = arg.type ?? inferArgTypeFromName(arg.name);
+    const provenance = unwrapped.tokenRef
+      ? ({ kind: 'token', label: unwrapped.tokenRef } as const)
+      : undefined;
 
     if (kind === 'color') {
+      let resolvedColor = typeof raw === 'string' ? raw : '#ffffff';
+      if (unwrapped.tokenRef && !resolvedColor.startsWith('#')) {
+        resolvedColor =
+          swatchByRef.get(unwrapped.tokenRef) ??
+          swatchByRef.get(`var(${unwrapped.tokenRef})`) ??
+          resolvedColor;
+      }
       return {
         id,
         label,
         kind: 'color',
-        value: typeof raw === 'string' ? raw : '#ffffff',
+        value: resolvedColor,
+        ...(unwrapped.tokenRef ? { tokenRef: unwrapped.tokenRef } : {}),
+        ...(tokenSwatches && tokenSwatches.length > 0 ? { tokenSwatches } : {}),
+        ...(provenance ? { provenance } : {}),
       };
     }
     if (kind === 'boolean') {
@@ -157,6 +240,7 @@ export function compileSchemaToControls(
         label,
         kind: 'toggle',
         value: Boolean(raw),
+        ...(provenance ? { provenance } : {}),
       };
     }
     if (kind === 'enum' && arg.options && arg.options.length > 0) {
@@ -166,11 +250,14 @@ export function compileSchemaToControls(
         kind: 'select',
         value: typeof raw === 'string' ? raw : arg.options[0],
         options: arg.options.map((o) => ({ value: o, label: titleCase(o) })),
+        ...(provenance ? { provenance } : {}),
       };
     }
     if (kind === 'number' || kind === 'length' || kind === 'angle') {
       const { min, max, step } = defaultRangeForArg(arg);
-      const num = typeof raw === 'number' && Number.isFinite(raw) ? raw : min;
+      const coerced = coerceNumericValue(raw);
+      const fallback = coerceNumericValue(arg.default) ?? min;
+      const num = coerced ?? fallback;
       return {
         id,
         label,
@@ -180,6 +267,7 @@ export function compileSchemaToControls(
         max,
         step,
         unit: arg.unit,
+        ...(provenance ? { provenance } : {}),
       };
     }
     return {
@@ -187,6 +275,7 @@ export function compileSchemaToControls(
       label,
       kind: 'text',
       value: raw === undefined || raw === null ? '' : String(raw),
+      ...(provenance ? { provenance } : {}),
     };
   });
 
@@ -202,9 +291,18 @@ export function compileSchemaToControls(
 
 /**
  * Create a full `EnginePcStyleSchema` directly from `schema.json` so Studio's Inspector
- * edits custom engine element args via canonical `PcMutationOp[]` (`setArg`).
+ * edits custom engine element args via canonical `PcMutationOp[]` (`setElementArg`).
  */
 export function createSchemaPcStyleSchema(schema: EngineTargetSchema): EnginePcStyleSchema {
+  const argKindByName = new Map<string, EngineArgSpec['type']>();
+  for (const el of schema.elements ?? []) {
+    for (const arg of normalizeElementArgs(el)) {
+      if (!argKindByName.has(arg.name)) {
+        argKindByName.set(arg.name, arg.type ?? inferArgTypeFromName(arg.name));
+      }
+    }
+  }
+
   return {
     ownsControl(controlId: string) {
       return controlId.startsWith('schemaArg.');
@@ -216,17 +314,17 @@ export function createSchemaPcStyleSchema(schema: EngineTargetSchema): EnginePcS
     }) {
       const node = args.node as { tag?: string; args?: Record<string, unknown> };
       if (!node.tag) return [];
-      return compileSchemaToControls(schema, node.tag, node.args ?? {});
+      return compileSchemaToControls(schema, node.tag, node.args ?? {}, args.tokenSwatches);
     },
     buildMutations(controlId: string, value: InspectorControlValue, ctx) {
       const argName = controlId.slice('schemaArg.'.length);
       if (!argName) return [];
       return [
         {
-          op: 'setArg',
-          targetId: ctx.elementId,
-          name: argName,
-          value,
+          op: 'setElementArg',
+          elementId: ctx.elementId,
+          arg: argName,
+          value: valueToPcExpr(value, argKindByName.get(argName)),
         } as unknown as PcMutationOp,
       ];
     },
@@ -235,9 +333,9 @@ export function createSchemaPcStyleSchema(schema: EngineTargetSchema): EnginePcS
       if (!argName) return [];
       return [
         {
-          op: 'removeArg',
-          targetId: ctx.elementId,
-          name: argName,
+          op: 'removeElementArg',
+          elementId: ctx.elementId,
+          arg: argName,
         } as unknown as PcMutationOp,
       ];
     },

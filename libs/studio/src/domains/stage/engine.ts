@@ -619,7 +619,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.authoring?.activateCanvasLayer?.(event.canvasId, event.layerId);
           return;
         case 'ui/inspectorControlChanged': {
-          if (event.controlId.startsWith('pc.')) {
+          if (event.controlId.startsWith('pc.') || event.controlId.startsWith('schemaArg.')) {
             // Lane 1 (0ms synchronous): stream live prop/arg/style preview straight into the active engine host.
             host.authoring?.previewControl?.(event.controlId, event.value, event.targetId);
             // Lane 2 (async coalesced): persist clean `.pc` AST mutation tagged with optimistic sequence fence.
@@ -642,7 +642,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         }
         case 'ui/inspectorControlReset': {
-          if (event.controlId.startsWith('pc.')) {
+          if (event.controlId.startsWith('pc.') || event.controlId.startsWith('schemaArg.')) {
             void deps.onPcControlReset?.(event.targetId, event.controlId);
           }
           return;

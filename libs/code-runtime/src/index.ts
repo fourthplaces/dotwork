@@ -14,6 +14,8 @@ export {
   createPortableGpuStepper,
   defineGpuEngine,
   formatByteSize,
+  getPortableGpuWebGL2RunnerFactory,
+  registerPortableGpuWebGL2RunnerFactory,
   type GpuAssetTextureManifest,
   type GpuBlendMode,
   type GpuEngineSpec,
@@ -26,6 +28,8 @@ export {
   type GpuResizePolicy,
   type GpuTriangleWriter,
   type PortableGpuDescriptor,
+  type PortableGpuWebGL2RunnerFactory,
+  type PortableGpuWebGL2RunnerHandle,
 } from './defineGpuEngine.ts';
 export {
   buildWebEngineScene,

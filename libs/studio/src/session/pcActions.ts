@@ -507,7 +507,7 @@ export function createPcActions(deps: PcActionsDeps) {
       }
     }
 
-    if (req.controlId.startsWith('pc.')) {
+    if (req.controlId.startsWith('pc.') || req.controlId.startsWith('schemaArg.')) {
       deps.dispatch({
         type: 'ui/inspectorControlChanged',
         targetId: req.targetId,

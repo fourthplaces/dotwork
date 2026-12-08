@@ -2251,13 +2251,112 @@ public component {comp_name} {{\n\
                 .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
             s.workspace.text_map_under("engines/")
         };
-        Ok(crate::code_bundler::bundle_code_entry(
+        let mut out = crate::code_bundler::bundle_code_entry(
             &engine_files,
             &clean,
             crate::code_bundler::BundleTarget::WebEsm,
-        ))
+        );
+        if out.ok {
+            if let Some(prelude) = compile_portable_gpu_passes_prelude(&engine_files, &clean) {
+                out.js = format!("{prelude}\n{}", out.js);
+            }
+        }
+        Ok(out)
     }
 
+}
+
+/// When bundling a `portable-gpu` custom engine (`schema.json` declares `"runtime": "portable-gpu"`),
+/// compiles its `passes/*.wgsl` through `dotwork_compiler::shader::portable_gpu` into GLSL ES 300
+/// and returns a lightweight JS prelude hydrating `globalThis.__dotworkPortableGpuPasses[targetId]`.
+fn compile_portable_gpu_passes_prelude(
+    engine_files: &BTreeMap<String, String>,
+    entry_rel: &str,
+) -> Option<String> {
+    let dir_prefix = match entry_rel.rsplit_once('/') {
+        Some((dir, _)) if !dir.is_empty() => format!("{dir}/"),
+        _ => String::new(),
+    };
+    let schema_key = format!("{dir_prefix}schema.json");
+    let schema_raw = engine_files.get(&schema_key)?;
+    let schema_val: Value = serde_json::from_str(schema_raw).ok()?;
+    if schema_val.get("runtime").and_then(Value::as_str) != Some("portable-gpu") {
+        return None;
+    }
+    let target_id = schema_val
+        .get("id")
+        .or_else(|| schema_val.get("target"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_string();
+    if target_id.is_empty() {
+        return None;
+    }
+
+    let mut instance_fields: Vec<dotwork_compiler::shader::portable_gpu::InstanceFieldSpec> = Vec::new();
+    if let Some(arr) = schema_val.get("instanceLayout").and_then(Value::as_array) {
+        for item in arr {
+            if let Ok(field) = serde_json::from_value(item.clone()) {
+                instance_fields.push(field);
+            }
+        }
+    }
+
+    let passes_prefix = format!("{dir_prefix}passes/");
+    let mut compiled_map = serde_json::Map::new();
+    for (k, wgsl_src) in engine_files {
+        let Some(pass_file) = k.strip_prefix(&passes_prefix) else {
+            continue;
+        };
+        if !pass_file.ends_with(".wgsl") {
+            continue;
+        }
+        let stem = pass_file.trim_end_matches(".wgsl");
+        let is_present = stem == "present";
+        let rel_wgsl = format!("passes/{pass_file}");
+        let req = dotwork_compiler::shader::portable_gpu::PortableGpuPassRequest {
+            id: stem.to_string(),
+            file: rel_wgsl.clone(),
+            wgsl_source: wgsl_src.clone(),
+            blend: if is_present {
+                dotwork_compiler::shader::portable_gpu::PortableBlendMode::None
+            } else {
+                dotwork_compiler::shader::portable_gpu::PortableBlendMode::PremultipliedAlpha
+            },
+            load_op: if is_present {
+                dotwork_compiler::shader::portable_gpu::PortableLoadOp::Clear
+            } else {
+                dotwork_compiler::shader::portable_gpu::PortableLoadOp::Load
+            },
+            is_final_present: is_present,
+            feedback_format: None,
+            instance_layout: if is_present {
+                Vec::new()
+            } else {
+                instance_fields.clone()
+            },
+            asset_textures: Vec::new(),
+        };
+        if let Ok(compiled) = dotwork_compiler::shader::portable_gpu::compile_portable_gpu_pass(&req) {
+            let entry_json = json!({
+                "glslEs300Vs": compiled.glsl_es300_vs,
+                "glslEs300Fs": compiled.glsl_es300_fs,
+                "glslVertexUboBlocks": compiled.glsl_vertex_ubo_blocks,
+                "glslFragmentUboBlocks": compiled.glsl_fragment_ubo_blocks,
+                "glslUsesFirstInstanceUniform": compiled.glsl_uses_first_instance_uniform,
+            });
+            compiled_map.insert(rel_wgsl, entry_json);
+        }
+    }
+
+    if compiled_map.is_empty() {
+        return None;
+    }
+    let id_json = serde_json::to_string(&target_id).ok()?;
+    let passes_json = serde_json::to_string(&compiled_map).ok()?;
+    Some(format!(
+        "globalThis.__dotworkPortableGpuPasses = Object.assign(globalThis.__dotworkPortableGpuPasses || {{}}, {{ [{id_json}]: {passes_json} }});"
+    ))
 }
 
 pub(super) fn resolve_pc_entry_path(

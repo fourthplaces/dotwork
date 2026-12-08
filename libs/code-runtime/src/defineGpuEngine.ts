@@ -112,6 +112,46 @@ export interface GpuFrameContext {
   readonly setUniforms: (values: ArrayLike<number>) => void;
 }
 
+export interface PortableGpuWebGL2RunnerHandle {
+  draw: (
+    width: number,
+    height: number,
+    input: {
+      frameUniformBytes: Uint8Array;
+      paramsUniformBytes: Uint8Array;
+      instanceBytes: Uint8Array;
+      instanceCount: number;
+    },
+  ) => void;
+  clearOffscreen?: () => void;
+  dispose: () => void;
+}
+
+export type PortableGpuWebGL2RunnerFactory = (
+  gl: WebGL2RenderingContext,
+  passes: readonly GpuPassManifest[],
+  layout: readonly GpuInstanceFieldSpec[],
+  strideBytes: number,
+) => PortableGpuWebGL2RunnerHandle;
+
+/**
+ * Register a default WebGL2 runner factory (e.g. `@dotwork/render-host/gpu`'s `PortableGpuWebGL2Runner`)
+ * on `globalThis` so `oxc`-bundled `defineGpuEngine()` custom engines run their real compiled WGSL→GLSL ES 300
+ * shaders inside Studio without coupling `@dotwork/code-runtime` directly to WebGL2.
+ */
+export function registerPortableGpuWebGL2RunnerFactory(
+  factory: PortableGpuWebGL2RunnerFactory | null,
+): void {
+  const g = globalThis as Record<string, unknown>;
+  g.__dotworkPortableGpuWebGL2RunnerFactory = factory;
+}
+
+export function getPortableGpuWebGL2RunnerFactory(): PortableGpuWebGL2RunnerFactory | null {
+  const g = globalThis as Record<string, unknown>;
+  const fn = g.__dotworkPortableGpuWebGL2RunnerFactory;
+  return typeof fn === 'function' ? (fn as PortableGpuWebGL2RunnerFactory) : null;
+}
+
 export interface GpuEngineSpec<TState = Record<string, unknown>> {
   schema: EngineTargetSchema;
   instanceLayout?: GpuInstanceFieldSpec[];
@@ -128,24 +168,7 @@ export interface GpuEngineSpec<TState = Record<string, unknown>> {
    */
   update: (state: TState, doc: WebEngineScene, dt: number, ctx: GpuFrameContext) => number;
   /** Optional custom GPU runner factory (e.g. `@dotwork/render-host/gpu`'s `PortableGpuWebGL2Runner`) for compiled passes. */
-  createWebGL2Runner?: (
-    gl: WebGL2RenderingContext,
-    passes: readonly GpuPassManifest[],
-    layout: readonly GpuInstanceFieldSpec[],
-    strideBytes: number,
-  ) => {
-    draw: (
-      width: number,
-      height: number,
-      input: {
-        frameUniformBytes: Uint8Array;
-        paramsUniformBytes: Uint8Array;
-        instanceBytes: Uint8Array;
-        instanceCount: number;
-      },
-    ) => void;
-    dispose: () => void;
-  };
+  createWebGL2Runner?: PortableGpuWebGL2RunnerFactory;
   /** Optional fallback 2D preview painter used when running in headless DOM/test environments without WebGL2/Metal. */
   fallbackPaint2d?: (
     ctx2d: CanvasRenderingContext2D,
@@ -357,6 +380,16 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
   const targetId = getSchemaTargetId(spec.schema);
   const label = spec.schema.label ?? targetId;
   const pcStyleSchema = createSchemaPcStyleSchema(spec.schema);
+  const precompiledMap = (
+    globalThis as {
+      __dotworkPortableGpuPasses?: Record<string, Record<string, GpuPassManifest['compiled']>>;
+    }
+  ).__dotworkPortableGpuPasses?.[targetId];
+  const resolvedPasses: GpuPassManifest[] = spec.passes.map((p) => {
+    if (p.compiled?.glslEs300Vs && p.compiled?.glslEs300Fs) return p;
+    const hit = precompiledMap?.[p.wgsl] ?? precompiledMap?.[p.id];
+    return hit ? { ...p, compiled: hit } : p;
+  });
   const descriptor: PortableGpuDescriptor = {
     runtime: 'portable-gpu',
     targetId,
@@ -365,9 +398,9 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
     maxInstances: Math.max(1, spec.maxInstances ?? 4096),
     strideBytes: Math.max(4, computeInstanceStride(spec.instanceLayout ?? [])),
     instanceLayout: spec.instanceLayout ?? [],
-    passes: spec.passes,
+    passes: resolvedPasses,
     assets: spec.assets ?? [],
-    passLayoutSignature: computePassLayoutSignature(spec.passes),
+    passLayoutSignature: computePassLayoutSignature(resolvedPasses),
   };
 
   const plugin: RenderEnginePlugin & { readonly portableGpu: PortableGpuDescriptor } = {
@@ -399,19 +432,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
       const stepper = createPortableGpuStepper(spec);
       let canvas: HTMLCanvasElement | null = null;
       let ctx2d: CanvasRenderingContext2D | null = null;
-      let glRunner: {
-        draw: (
-          width: number,
-          height: number,
-          input: {
-            frameUniformBytes: Uint8Array;
-            paramsUniformBytes: Uint8Array;
-            instanceBytes: Uint8Array;
-            instanceCount: number;
-          },
-        ) => void;
-        dispose: () => void;
-      } | null = null;
+      let glRunner: PortableGpuWebGL2RunnerHandle | null = null;
       const frameUniformScratch = new Float32Array(4);
       let width = 640;
       let height = 420;
@@ -432,8 +453,8 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         if (glRunner) {
           const pw = Math.max(1, Math.round(width * dpr));
           const ph = Math.max(1, Math.round(height * dpr));
-          frameUniformScratch[0] = pw;
-          frameUniformScratch[1] = ph;
+          frameUniformScratch[0] = width;
+          frameUniformScratch[1] = height;
           frameUniformScratch[2] = stepRes.time;
           frameUniformScratch[3] = dt > 0 ? dt : descriptor.fixedStepSecs;
           const byteLen = stepRes.instanceCount * stepper.instances.strideBytes;
@@ -497,6 +518,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
             ? ((payload as { tokens?: Record<string, string> }).tokens ?? {})
             : {};
         scene = buildWebEngineScene(payload, {}, {}, rawTokens);
+        glRunner?.clearOffscreen?.();
         const rootNode = scene.nodes[0];
         const sections = compileSchemaToControls(
           spec.schema,
@@ -521,17 +543,23 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         glRunner = null;
         ctx2d = null;
         const hasCompiledGlsl =
-          spec.passes.length > 0 &&
-          spec.passes.every((p) => Boolean(p.compiled?.glslEs300Vs && p.compiled?.glslEs300Fs));
-        if (hasCompiledGlsl && spec.createWebGL2Runner) {
-          const gl = nextCanvas.getContext('webgl2', { preserveDrawingBuffer: true });
-          if (gl) {
-            glRunner = spec.createWebGL2Runner(
-              gl,
-              spec.passes,
-              descriptor.instanceLayout,
-              descriptor.strideBytes,
-            );
+          resolvedPasses.length > 0 &&
+          resolvedPasses.every((p) => Boolean(p.compiled?.glslEs300Vs && p.compiled?.glslEs300Fs));
+        const runnerFactory = spec.createWebGL2Runner ?? getPortableGpuWebGL2RunnerFactory();
+        if (hasCompiledGlsl && runnerFactory) {
+          try {
+            const gl = nextCanvas.getContext('webgl2', { preserveDrawingBuffer: true });
+            if (gl) {
+              glRunner = runnerFactory(
+                gl,
+                resolvedPasses,
+                descriptor.instanceLayout,
+                descriptor.strideBytes,
+              );
+            }
+          } catch (err) {
+            console.warn(`[dotwork] portable-gpu WebGL2 init failed for ${targetId}, falling back to 2D:`, err);
+            glRunner = null;
           }
         }
         if (!glRunner) {

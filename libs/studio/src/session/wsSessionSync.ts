@@ -473,6 +473,15 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
               host.send(cmd);
             }
           }
+        } else if (host && activeEntryPath && (activeProj.isCustom || activeProj.engine === 'custom')) {
+          void sessionClient
+            .compilePcFile(activeEntryPath)
+            .then((compiled) => {
+              if (compiled && deps.getHost() === host) {
+                host.send({ kind: 'applyPayload', payload: compiled.payload });
+              }
+            })
+            .catch(() => {});
         }
         const liveOverlay = deps.getLiveCssOverlay();
         if (liveOverlay && Array.isArray(payload.liveEnvelopes)) {
