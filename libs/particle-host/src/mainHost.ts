@@ -76,6 +76,10 @@ import {
   resolveCueTransition,
   type DriverBindingMap,
 } from './affordances.ts';
+import {
+  buildStoryboardTimeline,
+  storyboardTickForProgress,
+} from './storyboard.ts';
 
 export type MainStageHostOptions = {
   resolvePainting?: PaintingResolver;
@@ -557,6 +561,9 @@ export function createMainStageHost(
   let highlightIds: string[] | null = null;
   let tick = 0;
   let playbackSpeed = 1;
+  let storyboardActive = false;
+  let storyboardTotalTicks = 0;
+  let storyboardBookRef: CompiledBook | null = null;
   let compileSeq = 0;
   let lastCompileSig = '';
   let disposed = false;
@@ -910,8 +917,61 @@ export function createMainStageHost(
     }
   }
 
+  function exitStoryboardMode(resumeLoop = false) {
+    if (!storyboardActive) return;
+    storyboardActive = false;
+    storyboardBookRef = null;
+    storyboardTotalTicks = 0;
+    tick = 0;
+    if (compiled) {
+      for (const s of surfaces.values()) {
+        if (s.canvas) mountCompiledOntoSurface(s);
+      }
+      paintAllSurfaces();
+    }
+    if (resumeLoop && playing && !calm) {
+      lastFrameMs = 0;
+      scheduleFrame();
+    }
+  }
+
+  function scrubStoryboardProgress(progress: number) {
+    const slot = getActiveSurface();
+    if (!slot || !compiled || !slot.painter) return;
+    if (!storyboardActive || storyboardBookRef !== compiled) {
+      if (slot.show) {
+        try {
+          slot.show.letGo();
+        } catch {
+          // ignore
+        }
+      }
+      const timeline = buildStoryboardTimeline({
+        compiled,
+        book,
+        transitionConfig: defaultTransition,
+        ...(useGpuCard ? { strokes: slot.painter.strokes } : {}),
+        resolveTransitionForScene,
+      });
+      slot.show = timeline.show;
+      storyboardTotalTicks = timeline.totalTicks;
+      storyboardBookRef = compiled;
+      storyboardActive = true;
+      applyStyleToSurface(slot);
+      applyHighlightToSurface(slot);
+      stopLoop();
+    }
+    tick = storyboardTickForProgress(progress, storyboardTotalTicks);
+    const nextPage = typeof slot.show?.page === 'function' ? slot.show.page(tick) : slot.sceneIndex;
+    if (Number.isInteger(nextPage) && nextPage >= 0 && nextPage < compiled.count) {
+      slot.sceneIndex = nextPage;
+      slot.activeVariantId = sceneKeyFor(nextPage);
+    }
+    paintAllSurfaces();
+  }
+
   function scheduleFrame() {
-    if (disposed || !playing || calm || !compiled || surfaces.size === 0 || rafHandle !== null) return;
+    if (disposed || !playing || calm || storyboardActive || !compiled || surfaces.size === 0 || rafHandle !== null) return;
     rafHandle = globalThis.requestAnimationFrame?.(onFrame) ?? null;
   }
 
@@ -2180,7 +2240,10 @@ export function createMainStageHost(
         return;
       case 'setPlaying':
         playing = cmd.playing;
-        if (playing && !calm) {
+        if (playing) {
+          exitStoryboardMode(false);
+        }
+        if (playing && !calm && !storyboardActive) {
           lastFrameMs = 0;
           scheduleFrame();
         } else {
@@ -2192,6 +2255,7 @@ export function createMainStageHost(
         paintAllSurfaces();
         return;
       case 'goToScene': {
+        exitStoryboardMode(false);
         const slot = getActiveSurface();
         if (!slot) return;
         const builtInCount = book?.scenes?.length ?? 0;
@@ -2338,6 +2402,7 @@ export function createMainStageHost(
             return;
           }
           case 'scene': {
+            exitStoryboardMode(true);
             const slot = getActiveSurface();
             if (!slot || !book?.scenes) return;
             const idx = book.scenes.findIndex(
@@ -2409,6 +2474,13 @@ export function createMainStageHost(
         if (numVal === null) return;
         const prev = driverValues[cmd.driver] ?? 0;
         driverValues = { ...driverValues, [cmd.driver]: numVal };
+        if (cmd.driver === 'storyboard') {
+          scrubStoryboardProgress(numVal);
+          if ((prev < 0.5 && numVal >= 0.5) || (prev >= 0.5 && numVal < 0.5)) {
+            emit({ kind: 'cueFired', cueId: 'midpoint', source: 'crossing' });
+          }
+          return;
+        }
         syncDriverEvaluations(true);
         paintAllSurfaces();
         if (cmd.driver === 'scroll' && ((prev < 0.5 && numVal >= 0.5) || (prev >= 0.5 && numVal < 0.5))) {
@@ -2470,6 +2542,9 @@ export function createMainStageHost(
         return;
       case 'resetSim': {
         if (!compiled) return;
+        storyboardActive = false;
+        storyboardBookRef = null;
+        storyboardTotalTicks = 0;
         tick = 0;
         driverValues = { scroll: 0 };
         cueLookOverrides = null;

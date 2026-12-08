@@ -37,6 +37,10 @@ import {
   type DriverBindingMap,
 } from './affordances.ts';
 import {
+  buildStoryboardTimeline,
+  storyboardTickForProgress,
+} from './storyboard.ts';
+import {
   DEFAULT_PARTICLE_TRANSITION,
   applyParticleTransitionControlValue,
   buildParticleTransitionManner,
@@ -555,8 +559,73 @@ export function createRendererCore(
     }
   }
 
+  let storyboardActive = false;
+  let storyboardTotalTicks = 0;
+  let storyboardBookRef: CompiledBook | null = null;
+
+  function exitStoryboardMode(resumeLoop = false) {
+    if (!storyboardActive) return;
+    storyboardActive = false;
+    storyboardBookRef = null;
+    storyboardTotalTicks = 0;
+    tick = 0;
+    if (compiled) {
+      if (show) {
+        try {
+          show.letGo();
+        } catch {
+          // ignore
+        }
+      }
+      show = createShow(compiled, {
+        page: Math.max(0, Math.min(sceneIndex, compiled.count - 1)),
+        ...(useGpuCard ? { strokes: painter.strokes } : {}),
+      }) as ShowHandle;
+      applyShowDefaults(show);
+      applyStyle();
+      applyHighlight();
+      paintCurrent();
+    }
+    if (resumeLoop && playing && !calm) {
+      lastFrameMs = 0;
+      scheduleFrame();
+    }
+  }
+
+  function scrubStoryboardProgress(progress: number) {
+    if (!compiled) return;
+    if (!storyboardActive || storyboardBookRef !== compiled) {
+      if (show) {
+        try {
+          show.letGo();
+        } catch {
+          // ignore
+        }
+      }
+      const timeline = buildStoryboardTimeline({
+        compiled,
+        book,
+        transitionConfig,
+        ...(useGpuCard ? { strokes: painter.strokes } : {}),
+      });
+      show = timeline.show;
+      storyboardTotalTicks = timeline.totalTicks;
+      storyboardBookRef = compiled;
+      storyboardActive = true;
+      applyStyle();
+      applyHighlight();
+      stopLoop();
+    }
+    tick = storyboardTickForProgress(progress, storyboardTotalTicks);
+    const nextPage = typeof show?.page === 'function' ? show.page(tick) : sceneIndex;
+    if (Number.isInteger(nextPage) && nextPage >= 0 && nextPage < compiled.count) {
+      sceneIndex = nextPage;
+    }
+    paintCurrent();
+  }
+
   function scheduleFrame() {
-    if (disposed || !playing || !show) return;
+    if (disposed || !playing || storyboardActive || !show) return;
     if (rafHandle !== null) return;
     const raf = globalThis.requestAnimationFrame;
     if (typeof raf === 'function') {
@@ -896,6 +965,9 @@ export function createRendererCore(
       case 'setPlaying':
         playing = cmd.playing;
         if (playing) {
+          exitStoryboardMode(false);
+        }
+        if (playing && !storyboardActive) {
           lastFrameMs = 0;
           scheduleFrame();
         } else {
@@ -910,6 +982,7 @@ export function createRendererCore(
         void handleCaptureFrames(cmd.requestId, cmd.times);
         return;
       case 'goToScene': {
+        exitStoryboardMode(false);
         if (!compiled || !show) return;
         const targetIdx = Math.max(0, Math.min(cmd.sceneIndex, compiled.count - 1));
         const byEntity = compileBookEntityTransitions(book, compiled, sceneIndex, targetIdx);
@@ -1026,6 +1099,15 @@ export function createRendererCore(
         if (numVal === null) return;
         const prev = driverValues[cmd.driver] ?? 0;
         driverValues = { ...driverValues, [cmd.driver]: numVal };
+        if (cmd.driver === 'storyboard') {
+          driverScroll = Math.max(0, Math.min(1, numVal));
+          scrubStoryboardProgress(numVal);
+          if ((prev < 0.5 && numVal >= 0.5) || (prev >= 0.5 && numVal < 0.5)) {
+            emit({ kind: 'cueFired', cueId: 'midpoint', source: 'crossing' });
+          }
+          emitParticlePlaytest();
+          return;
+        }
         if (cmd.driver === 'scroll') driverScroll = Math.max(0, Math.min(1, numVal));
         syncDriverEvaluations(true);
         paintCurrent();

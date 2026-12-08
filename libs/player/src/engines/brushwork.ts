@@ -60,6 +60,7 @@ export const createEngine: CreateEngine = async (ctx) => {
     let mounted: FrameSize | null = null;
     let base = 0;
     let ambientAtBase = 0;
+    let storyboardProgress: number | null = null;
     let loaded = false;
     let pending: Array<() => void> = [];
 
@@ -105,6 +106,7 @@ export const createEngine: CreateEngine = async (ctx) => {
             });
             break;
           case 'scene': {
+            storyboardProgress = null;
             const index = sceneIndex(control.id);
             const t = control.brushwork ?? {};
             whenLoaded(() => {
@@ -129,6 +131,11 @@ export const createEngine: CreateEngine = async (ctx) => {
             ambientAtBase = clock.ambient_secs;
             break;
           case 'driver':
+            if (control.id === 'storyboard' && typeof control.value === 'number') {
+              storyboardProgress = Math.max(0, Math.min(1, control.value));
+              whenLoaded(() => host.send({ kind: 'setDriver', driver: 'storyboard', value: storyboardProgress! }));
+              break;
+            }
             host.send({ kind: 'setDriver', driver: control.id, value: control.value });
             if (control.id === 'scroll' && typeof control.value === 'number') {
               base = control.value * 360;
@@ -143,6 +150,7 @@ export const createEngine: CreateEngine = async (ctx) => {
             host.send({ kind: 'setCalm', calm: control.value });
             break;
           case 'reset':
+            storyboardProgress = null;
             host.send({ kind: 'resetSim' });
             break;
           default:
@@ -158,6 +166,10 @@ export const createEngine: CreateEngine = async (ctx) => {
           host.send({ kind: 'resize', width: size.width / size.dpr, height: size.height / size.dpr, dpr: size.dpr });
         }
         mounted = size;
+        if (storyboardProgress !== null) {
+          if (loaded) host.send({ kind: 'setDriver', driver: 'storyboard', value: storyboardProgress });
+          return { animate: !clock.calm };
+        }
         const tick = Math.round(base + (clock.ambient_secs - ambientAtBase) * 60);
         host.send({ kind: 'seek', timeSeconds: tick / 60 });
         return { animate: !clock.calm };

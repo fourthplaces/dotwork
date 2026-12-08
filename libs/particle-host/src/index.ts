@@ -51,3 +51,11 @@ export {
   createBrushworkEnginePlugin,
   brushworkEnginePlugin,
 } from './enginePlugin.ts';
+export {
+  buildStoryboardTimeline,
+  storyboardTickForProgress,
+  STORYBOARD_HOLD_TICKS,
+  STORYBOARD_SEGMENT_TICKS,
+  STORYBOARD_TRANSITION_SECS,
+  type StoryboardTimeline,
+} from './storyboard.ts';

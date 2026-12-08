@@ -747,6 +747,25 @@ export function bootDotworkSurface(boot: DotworkSurfaceBootConfig): { dispose: (
               }
             };
           },
+          controlMount(target: string | HTMLElement, control: { kind: string; [k: string]: unknown }) {
+            const matched = mountedChildHosts.find((entry) => {
+              if (typeof target !== 'string') return entry.el === target;
+              return (
+                target === '*' ||
+                entry.componentName === target ||
+                entry.el.getAttribute('data-pc-mount') === target ||
+                entry.el.getAttribute('data-pc-name') === target ||
+                entry.el.getAttribute('data-pc-virt-id') === target ||
+                entry.el.getAttribute('id') === target
+              );
+            });
+            if (!matched) return false;
+            matched.host.send({
+              kind: 'applyControl',
+              control: control as never,
+            });
+            return true;
+          },
         };
         const inst = await mod.mount(ctx, {});
         if (gen !== controllerGen || mode !== 'preview' || disposed) {

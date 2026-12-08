@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bookOf, createShow } from '@dotwork/particle-shapes';
 import {
+  buildStoryboardTimeline,
   createParticleBehaviorBridge,
+  DEFAULT_PARTICLE_TRANSITION,
   describeBookInterface,
   evaluateDriverBindings,
   mergeDriverSpecs,
   resolveCueTransition,
   resolveEntityByReference,
+  storyboardTickForProgress,
   type BookDocument,
 } from '../src/index.ts';
 
@@ -246,4 +249,43 @@ test('resolveCueTransition + show.tap execute non-linear, backward, and partial 
   show.tap?.(backCue!.sceneIndex!, 50, compiled.manner?.(backCue!.manner));
   const settled = show.at(200);
   assert.ok(settled.n > 0);
+});
+
+test('buildStoryboardTimeline scrubs deterministically forward, mid-morph, and backward across scenes', () => {
+  const book = makeSampleBook();
+  const paintings = book.paintings as Record<string, unknown>;
+  const compileBook = { ...book };
+  delete compileBook.paintings;
+  delete compileBook.look;
+  delete compileBook.cues;
+  delete compileBook.drivers;
+
+  const compiled = bookOf({ book: compileBook, paintingNamed: (n) => paintings[n] }, { rate: 60 });
+  const timeline = buildStoryboardTimeline({
+    compiled,
+    book,
+    transitionConfig: DEFAULT_PARTICLE_TRANSITION,
+  });
+
+  assert.equal(timeline.sceneCount, 2);
+  assert.equal(timeline.totalTicks, 240);
+
+  const t0 = storyboardTickForProgress(0, timeline.totalTicks);
+  const tMid = storyboardTickForProgress(0.45, timeline.totalTicks);
+  const tEnd = storyboardTickForProgress(1, timeline.totalTicks);
+
+  assert.equal(timeline.show.page?.(t0), 0);
+  assert.equal(timeline.show.page?.(tEnd), 1);
+
+  const frameStart1 = timeline.show.at(t0);
+  const frameMid1 = timeline.show.at(tMid);
+  const frameEnd = timeline.show.at(tEnd);
+  // Scrub backward to exact mid-morph tick and start tick — deterministic!
+  const frameMidBack = timeline.show.at(tMid);
+  const frameStartBack = timeline.show.at(t0);
+
+  assert.ok(frameStart1.n > 0 && frameMid1.n > 0 && frameEnd.n > 0);
+  assert.equal(frameMidBack.n, frameMid1.n);
+  assert.equal(frameStartBack.n, frameStart1.n);
+  assert.equal(timeline.show.page?.(t0), 0);
 });

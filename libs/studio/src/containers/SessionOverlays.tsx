@@ -854,6 +854,30 @@ export function StageTopBar(props: {
               ? `Read-only external component · ${activeDrillScope.label}`
               : `Editing ${activeDrillScope.label} · ${activeDrillScope.usageCount} ${activeDrillScope.usageCount === 1 ? 'usage' : 'usages'}`}
           </span>
+          {!activeDrillScope.readOnly &&
+          activeDrillScope.sourceFile &&
+          props.onSelectPcPage ? (
+            <button
+              type="button"
+              data-testid="drill-in-open-source"
+              onClick={() => {
+                const file = activeDrillScope.sourceFile;
+                send({ type: 'ui/scopePopped' });
+                props.onSelectPcPage?.(file, activeDrillScope.label);
+              }}
+              style={{
+                background: 'rgba(125, 211, 252, 0.16)',
+                border: '1px solid rgba(125, 211, 252, 0.35)',
+                borderRadius: 999,
+                color: '#bae6fd',
+                padding: '2px 9px',
+                fontSize: 11,
+                cursor: 'pointer',
+              }}
+            >
+              Open {activeDrillScope.sourceFile.split('/').pop()} →
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => send({ type: 'ui/scopePopped' })}

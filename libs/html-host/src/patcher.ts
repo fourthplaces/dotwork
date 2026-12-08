@@ -299,6 +299,7 @@ export class HtmlPatchSurface {
 
     this.rootEl = this.doc.createElement('div');
     this.rootEl.setAttribute('data-pc-stage-root', 'true');
+    this.rootEl.setAttribute('data-pc-render-mode', options.renderMode ?? 'canvas');
     this.rootEl.style.position = 'relative';
     this.rootEl.style.width = '100%';
     this.rootEl.style.height = '100%';
