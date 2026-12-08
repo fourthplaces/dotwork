@@ -867,14 +867,18 @@ test('HtmlPatchSurface exposes controlMount to backing scripts and fills viewpor
   const registry = new RenderEngineRegistry();
   const receivedControls: unknown[] = [];
 
+  const mockBrushworkCaps = {
+    ...htmlEnginePlugin.capabilities,
+    targetId: 'dotwork/brushwork',
+    label: 'Mock Brushwork',
+    surfaceKind: 'canvas' as const,
+    supportsNodeRects: false,
+    supportsMultiSurface: false,
+  };
+
   registry.register({
     targetId: 'dotwork/brushwork',
-    displayName: 'Mock Brushwork',
-    capabilities: {
-      surfaceKind: 'canvas',
-      supportsNodeRects: false,
-      supportsMultiSurface: false,
-    },
+    capabilities: mockBrushworkCaps,
     createHost: () =>
       ({
         send: (cmd: { kind: string; control?: unknown }) => {
@@ -895,12 +899,17 @@ test('HtmlPatchSurface exposes controlMount to backing scripts and fills viewpor
     useShadowDom: false,
     initialMountedArtifacts: {
       'brushwork.pc::TheBoatAndTheGull': {
-        artifactKey: { sourceFile: 'brushwork.pc', componentName: 'TheBoatAndTheGull' },
+        artifactKey: { sourceFile: 'brushwork.pc', componentName: 'TheBoatAndTheGull', contentHash: 'h1' },
         targetId: 'dotwork/brushwork',
-        capabilities: {
-          surfaceKind: 'canvas',
-          supportsNodeRects: false,
-          supportsMultiSurface: false,
+        capabilities: mockBrushworkCaps,
+        interface: {
+          params: [],
+          roles: [],
+          variants: [],
+          scenes: [],
+          cues: [],
+          drivers: [],
+          sizing: { mode: 'responsive' },
         },
         payload: { scenes: [] },
       },
