@@ -1433,6 +1433,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         toggleShortcuts: () => dispatchShell({ type: 'toggleShortcuts' }),
         createComponentFromSelection,
         focusFilesSearch: () => dispatchShell({ type: 'bumpFocusFilesSearch' }),
+        focusDirectPrompt: () => dispatchShell({ type: 'bumpDirectPromptFocus' }),
         centerSelectedInCanvas,
         deleteSelectedPcNode,
         duplicateSelectedPcNode,
@@ -1548,7 +1549,37 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             hostRef.current = createMainStageHost(canvas);
           }
         } else {
-          hostRef.current = createMainStageHost(canvas);
+          const created = createMainStageHost(canvas);
+          hostRef.current = created;
+          const initialPcPath =
+            state.session.activePcPath ??
+            activeProject.pcPath ??
+            initialSnapshot?.activePcPath ??
+            null;
+          if (sessionClient && initialPcPath) {
+            void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
+              if (!compiled || hostRef.current !== created) return;
+              const payload = compiled.payload as BookDocument | null | undefined;
+              if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
+                const branch = selectActiveBranch(machine.getState());
+                machine.dispatch({
+                  type: 'catalog/bookLoaded',
+                  projectId: activeProject.id,
+                  branchId: branch.id,
+                  book: payload,
+                  sceneIndex: activeProject.sceneIndex ?? 0,
+                  suggestedLook: activeProject.defaultLook ?? 'brushed',
+                });
+                created.send({ kind: 'applyPayload', payload });
+              }
+              if (Array.isArray(compiled.diagnostics)) {
+                machine.dispatch({
+                  type: 'stage/pcDiagnosticsSynced',
+                  diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                });
+              }
+            });
+          }
         }
         dispatchShell({ type: 'setActiveHost', host: hostRef.current });
 
@@ -1847,6 +1878,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onPcRefactor={sessionClient ? handlePcRefactor : undefined}
             onOverridePcSlot={sessionClient ? handleOverridePcSlot : undefined}
             focusFilesSearchNonce={shell.focusFilesSearchNonce}
+            directPromptFocusNonce={shell.directPromptFocusNonce}
             onSelectPcPage={sessionClient ? handleSelectPcPage : undefined}
             onCreatePcPage={sessionClient ? handleCreatePcPage : undefined}
             onSaveColorToken={sessionClient ? handleSaveColorToken : undefined}
