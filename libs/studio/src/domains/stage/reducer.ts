@@ -576,6 +576,11 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     }
     case 'session/activePcPathChanged': {
       st.liveControlOverrides = {};
+      st.runtimeLayers = [];
+      return;
+    }
+    case 'ui/sceneTapped': {
+      st.runtimeLayers = [];
       return;
     }
     case 'stage/liveControlCommitted': {
@@ -748,6 +753,10 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       if (idx >= 0) {
         st.activeDocVariants.splice(idx, 1);
       } else {
+        if (event.exclusivePeers && event.exclusivePeers.length > 0) {
+          const peerSet = new Set(event.exclusivePeers);
+          st.activeDocVariants = st.activeDocVariants.filter((v) => !peerSet.has(v));
+        }
         st.activeDocVariants.push(name);
       }
       return;

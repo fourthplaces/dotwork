@@ -1,4 +1,6 @@
 //! Developer ergonomics CLI subcommands:
+//! - `dotwork new app <name> [--target swiftui|compose|html] [--dir <root>] [--json]`
+//! - `dotwork new ios|android|web <name> [--dir <root>] [--json]`
 //! - `dotwork new engine <name> [--dir <root>] [--label <Label>] [--json]`
 //! - `dotwork init [<dir>] [--json]`
 //! - `dotwork dev [--target <name>] [--json] [<dir>]`
@@ -6,6 +8,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use dotwork_paperclip::scaffold::{
+    find_app_starter, sanitize_slug, scaffold_app_files, title_from_slug,
+};
 use serde_json::json;
 
 use crate::{build_cmd, exit};
@@ -13,33 +18,134 @@ use crate::{build_cmd, exit};
 const ENGINE_SPEC_MD: &str = include_str!("../../../../docs/ENGINE_SPEC.md");
 
 const NEW_USAGE: &str = "\
-Usage: dotwork new engine <name> [--dir <project-root>] [--label <Label>] [--json]";
+Usage:
+  dotwork new app <name> [--target swiftui|compose|html] [--dir <root>] [--json]
+  dotwork new ios|android|web <name> [--dir <root>] [--json]
+  dotwork new engine <name> [--dir <project-root>] [--label <Label>] [--json]";
 
 const INIT_USAGE: &str = "\
 Usage: dotwork init [<dir>] [--json]";
 
-fn sanitize_slug(raw: &str) -> String {
-    raw.trim()
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
-}
+fn run_new_app_cli(default_target: Option<&str>, arguments: &[String]) -> u8 {
+    let mut name: Option<String> = None;
+    let mut target: Option<String> = default_target.map(str::to_string);
+    let mut dir: Option<PathBuf> = None;
+    let mut json_output = false;
 
-fn title_from_slug(slug: &str) -> String {
-    slug.split('-')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let mut chars = p.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => String::new(),
+    let mut i = 0;
+    while i < arguments.len() {
+        match arguments[i].as_str() {
+            "--target" | "-t" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork new app: --target requires a target id (swiftui, compose, html).");
+                    return exit::USAGE;
+                };
+                target = Some(val.clone());
             }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+            "--dir" | "-d" => {
+                i += 1;
+                let Some(val) = arguments.get(i) else {
+                    eprintln!("dotwork new app: --dir requires a path.");
+                    return exit::USAGE;
+                };
+                dir = Some(PathBuf::from(val));
+            }
+            "--json" => json_output = true,
+            "-h" | "--help" => {
+                println!("{NEW_USAGE}");
+                return exit::DONE;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("dotwork new app: unknown flag `{flag}`.\n{NEW_USAGE}");
+                return exit::USAGE;
+            }
+            pos => {
+                if name.is_some() {
+                    eprintln!("dotwork new app: unexpected extra argument `{pos}`.");
+                    return exit::USAGE;
+                }
+                name = Some(pos.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    let Some(raw_name) = name else {
+        eprintln!("dotwork new app: missing <name>.\n{NEW_USAGE}");
+        return exit::USAGE;
+    };
+    let target_query = target.as_deref().unwrap_or("swiftui");
+    let scaffold = match scaffold_app_files(target_query, &raw_name) {
+        Ok(s) => s,
+        Err(msg) => {
+            eprintln!("dotwork new app: {msg}\n{NEW_USAGE}");
+            return exit::USAGE;
+        }
+    };
+
+    let root = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let app_dir = root.join(&scaffold.slug);
+    if app_dir.exists() {
+        let non_empty = fs::read_dir(&app_dir)
+            .map(|mut rd| rd.next().is_some())
+            .unwrap_or(false);
+        if non_empty {
+            eprintln!(
+                "dotwork new app: target directory {} already exists and is not empty.",
+                app_dir.display()
+            );
+            return exit::COMMAND_ERROR;
+        }
+    }
+    if let Err(e) = fs::create_dir_all(&app_dir) {
+        eprintln!("dotwork new app: failed to create {}: {e}", app_dir.display());
+        return exit::COMMAND_ERROR;
+    }
+
+    let mut written_paths = Vec::with_capacity(scaffold.files.len());
+    for file in &scaffold.files {
+        let dest = app_dir.join(&file.path);
+        if let Some(parent) = dest.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                eprintln!("dotwork new app: failed to create {}: {e}", parent.display());
+                return exit::COMMAND_ERROR;
+            }
+        }
+        if let Err(e) = fs::write(&dest, &file.content) {
+            eprintln!("dotwork new app: failed to write {}: {e}", dest.display());
+            return exit::COMMAND_ERROR;
+        }
+        written_paths.push(dest.display().to_string());
+    }
+
+    let entry_abs = app_dir.join(&scaffold.entry_file);
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "starterId": scaffold.starter_id,
+                "targetId": scaffold.target_id,
+                "slug": scaffold.slug,
+                "title": scaffold.title,
+                "componentName": scaffold.component_name,
+                "dir": app_dir.display().to_string(),
+                "entryFile": entry_abs.display().to_string(),
+                "files": written_paths,
+            }))
+            .unwrap()
+        );
+    } else {
+        println!(
+            "Created `{}` ({}) app in {} (entry: {}).",
+            scaffold.title,
+            scaffold.target_id,
+            app_dir.display(),
+            entry_abs.display()
+        );
+    }
+    exit::DONE
 }
 
 pub(crate) fn run_new_cli(arguments: &[String]) -> u8 {
@@ -47,8 +153,17 @@ pub(crate) fn run_new_cli(arguments: &[String]) -> u8 {
         println!("{NEW_USAGE}");
         return exit::DONE;
     }
+    if arguments[0] == "app" {
+        return run_new_app_cli(None, &arguments[1..]);
+    }
+    if let Some(spec) = find_app_starter(&arguments[0]) {
+        return run_new_app_cli(Some(spec.id), &arguments[1..]);
+    }
     if arguments[0] != "engine" {
-        eprintln!("dotwork new: unknown generator `{}` (expected `engine`).\n{NEW_USAGE}", arguments[0]);
+        eprintln!(
+            "dotwork new: unknown generator `{}` (expected `app`, `ios`, `android`, `web`, or `engine`).\n{NEW_USAGE}",
+            arguments[0]
+        );
         return exit::USAGE;
     }
     let mut name: Option<String> = None;
@@ -370,4 +485,62 @@ pub(crate) fn run_dev_cli(arguments: &[String]) -> u8 {
     let mut forwarded = vec!["--watch".to_string()];
     forwarded.extend(arguments.iter().cloned());
     build_cmd::run_build_cli(&forwarded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_app_scaffolds_swiftui_compose_and_html_and_refuses_clobber() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir_arg = tmp.path().to_string_lossy().into_owned();
+
+        let code_ios = run_new_cli(&[
+            "ios".into(),
+            "Skyline Weather".into(),
+            "--dir".into(),
+            dir_arg.clone(),
+            "--json".into(),
+        ]);
+        assert_eq!(code_ios, exit::DONE);
+        let ios_dir = tmp.path().join("skyline-weather");
+        assert!(ios_dir.join("dotwork.toml").is_file());
+        assert!(ios_dir.join("tokens.pc").is_file());
+        let ios_pc = fs::read_to_string(ios_dir.join("app.pc")).expect("read ios app.pc");
+        assert!(ios_pc.starts_with("target swiftui"));
+
+        // Non-empty directory must not be silently overwritten.
+        let code_clobber = run_new_cli(&[
+            "ios".into(),
+            "Skyline Weather".into(),
+            "--dir".into(),
+            dir_arg.clone(),
+        ]);
+        assert_eq!(code_clobber, exit::COMMAND_ERROR);
+
+        let code_android = run_new_cli(&[
+            "android".into(),
+            "Pulse Fit".into(),
+            "--dir".into(),
+            dir_arg.clone(),
+        ]);
+        assert_eq!(code_android, exit::DONE);
+        let android_pc =
+            fs::read_to_string(tmp.path().join("pulse-fit/app.pc")).expect("read android app.pc");
+        assert!(android_pc.starts_with("target compose"));
+
+        let code_web = run_new_cli(&[
+            "app".into(),
+            "Launch Hub".into(),
+            "--target".into(),
+            "html".into(),
+            "--dir".into(),
+            dir_arg,
+        ]);
+        assert_eq!(code_web, exit::DONE);
+        let web_pc =
+            fs::read_to_string(tmp.path().join("launch-hub/app.pc")).expect("read web app.pc");
+        assert!(web_pc.starts_with("target html"));
+    }
 }

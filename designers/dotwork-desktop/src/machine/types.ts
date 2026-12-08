@@ -28,6 +28,17 @@ export interface GalleryProjectCard {
   previewDataUrl: string | null;
 }
 
+export interface AppStarterDescriptor {
+  id: string;
+  aliases: string[];
+  targetId: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+  categoryBadge: string;
+  entryFile: string;
+}
+
 export interface DesktopInfo {
   httpBase: string;
   grpcAddr: string;
@@ -35,6 +46,8 @@ export interface DesktopInfo {
   projectsDir: string;
   capabilities: StudioCapabilities;
   initialOpenPath?: string | null;
+  initialDeepLink?: string | null;
+  appStarters?: AppStarterDescriptor[];
 }
 
 export type ExportFormatId =
@@ -92,7 +105,8 @@ export type ProjectStarterKind =
   | 'tide'
   | 'specks'
   | 'omono'
-  | 'brushwork';
+  | 'brushwork'
+  | (string & {});
 
 export const EXPORT_FORMATS: Array<{
   id: ExportFormatId;

@@ -152,6 +152,9 @@ export type ToolsLayerProps = {
   activeCanvasToolId?: string;
   /** CSS cursor for the active non-select canvas tool. */
   activeCanvasToolCursor?: string;
+  /** Engine-declared canvas tools whose single-key shortcuts switch the active tool. */
+  canvasToolShortcuts?: ReadonlyArray<{ id: string; shortcut?: string }>;
+  onSelectCanvasTool?: (toolId: string) => void;
   /** Stage-space bounding box of the active drilled-in scope (or full stage when at root). */
   activeScopeBox?: Box | null;
   /** Optional declarative canvas tool statechart mode (T4) gating hover & gesture exclusivity. */
@@ -664,9 +667,64 @@ export function ToolsLayer(props: ToolsLayerProps) {
     }
   };
 
+  const abortDoodleStroke = (ev?: ReactPointerEvent<HTMLDivElement>) => {
+    if (!doodleDrawingRef.current) return;
+    if (ev && ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+      try {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+    }
+    doodleDrawingRef.current = false;
+    doodlePtsRef.current = [];
+    doodleTimesRef.current = [];
+    doodleWidthRef.current = 3;
+    setLocalDoodlePts(null);
+    props.onDoodleLiveStroke?.(null);
+  };
+
+  useEffect(() => {
+    if (!isDoodleActive && doodleDrawingRef.current) {
+      abortDoodleStroke();
+    }
+  }, [isDoodleActive]);
+
+  useEffect(() => {
+    const tools = props.canvasToolShortcuts;
+    if (!tools || tools.length <= 1 || !props.onSelectCanvasTool) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toUpperCase();
+      const matched = tools.find((t) => t.shortcut?.toUpperCase() === key);
+      if (matched) {
+        props.onSelectCanvasTool?.(matched.id);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [props.canvasToolShortcuts, props.onSelectCanvasTool]);
+
   const handleDoodlePointerUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (!doodleDrawingRef.current) return;
     ev.stopPropagation();
+    if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+      try {
+        ev.currentTarget.releasePointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+    }
     doodleDrawingRef.current = false;
     const pts = doodlePtsRef.current;
     const times = doodleTimesRef.current;
@@ -680,6 +738,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     doodleWidthRef.current = 3;
     setLocalDoodlePts(null);
     props.onDoodleLiveStroke?.(null);
+    if (!isDoodleActive) return;
     if (pts.length >= 2) {
       // Keep every freehand pen stroke 100% faithful to what the user actually drew —
       // never rewrite shapes into synthetic arrows or override the chosen ink color.
@@ -692,6 +751,12 @@ export function ToolsLayer(props: ToolsLayerProps) {
         durationMs: durationMs > 0 ? durationMs : undefined,
       });
     }
+  };
+
+  const handleDoodlePointerCancel = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    if (!doodleDrawingRef.current) return;
+    ev.stopPropagation();
+    abortDoodleStroke(ev);
   };
 
   const allDoodleStrokes: StageDoodleStroke[] = [
@@ -732,6 +797,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
       onPointerDown={isDoodleActive ? handleDoodlePointerDown : handleToolPointerDown}
       onPointerMove={isDoodleActive ? handleDoodlePointerMove : handleToolPointerMove}
       onPointerUp={isDoodleActive ? handleDoodlePointerUp : handleToolPointerUp}
+      onPointerCancel={isDoodleActive ? handleDoodlePointerCancel : undefined}
+      onLostPointerCapture={isDoodleActive ? handleDoodlePointerCancel : undefined}
       onMouseMove={isDoodleActive || isActiveDrawTool ? undefined : handlePointerMove}
       onMouseLeave={isDoodleActive || isActiveDrawTool ? undefined : handlePointerLeave}
       onClick={isDoodleActive || isActiveDrawTool ? (e) => e.stopPropagation() : handleClick}

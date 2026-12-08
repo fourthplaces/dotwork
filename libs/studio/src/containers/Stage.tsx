@@ -37,7 +37,7 @@ import {
   resolvePcNodeByRuntimeId,
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
-import { isDomSurfaceProject, peerAccentColor } from '../session/peerSelection.ts';
+import { isDomSurfaceProject, peerNameColor } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
 import { filterDoodleStrokesForDoc, type PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend, useStageTelemetry } from '../app/hooks.ts';
@@ -77,6 +77,8 @@ export function Stage(props: {
   onDragActiveChange?: (dragging: boolean) => void;
   onDropTargetCommit?: (target: DropTarget, source: DropSource) => void;
   resolveBlobUrl?: (sha256: string) => string;
+  selectedCanvasToolId?: string;
+  onSelectCanvasTool?: (toolId: string) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -127,7 +129,7 @@ export function Stage(props: {
             x: peer.focus!.cursor![0],
             y: peer.focus!.cursor![1],
           },
-          accentColor: peerAccentColor(peer.id),
+          accentColor: peerNameColor(peer.name, peer.id),
           cursorChat: peer.cursorChat ?? null,
         })),
     [collaborators],
@@ -146,7 +148,7 @@ export function Stage(props: {
         name: peer.name,
         point: { x: peer.spotlight!.x, y: peer.spotlight!.y },
         label: peer.spotlight!.label ?? null,
-        accentColor: peerAccentColor(peer.id),
+        accentColor: peerNameColor(peer.name, peer.id),
       }));
   }, [collaborators, localActivePcPath]);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
@@ -193,7 +195,9 @@ export function Stage(props: {
     y: number;
     ref: NodeRef | null;
   } | null>(null);
-  const [selectedCanvasToolId, setSelectedCanvasToolId] = useState<string>('select');
+  const [localCanvasToolId, setLocalCanvasToolId] = useState<string>('select');
+  const selectedCanvasToolId = props.selectedCanvasToolId ?? localCanvasToolId;
+  const setSelectedCanvasToolId = props.onSelectCanvasTool ?? setLocalCanvasToolId;
   const [canvasToolState, setCanvasToolState] = useState(IDLE_CANVAS_TOOL_STATE);
   const dispatchCanvasTool = (event: CanvasToolEvent) =>
     setCanvasToolState((prev) => transitionCanvasToolState(prev, event));
@@ -662,6 +666,8 @@ export function Stage(props: {
             activeCanvasToolCursor={
               activeCanvasTools?.find((t) => t.id === resolvedCanvasToolId)?.cursor
             }
+            canvasToolShortcuts={activeCanvasTools}
+            onSelectCanvasTool={setSelectedCanvasToolId}
             activeScopeBox={(() => {
               const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
               if (activeScope?.instanceVirtId) {
@@ -1421,6 +1427,8 @@ export function StageBottomBar(props: {
   onScrubFilmstripTime?: (timeSecs: number) => void;
   engineRegistry?: RenderEngineRegistry;
   directPromptFocusNonce?: number;
+  selectedCanvasToolId?: string;
+  onSelectCanvasTool?: (toolId: string) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -1476,9 +1484,17 @@ export function StageBottomBar(props: {
     (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
     project?.targetId ??
     null;
-  const activeCaps = activeScopeTargetId
-    ? props.engineRegistry?.get(activeScopeTargetId)?.capabilities ?? null
+  const activePlugin = activeScopeTargetId
+    ? props.engineRegistry?.get(activeScopeTargetId) ?? null
     : null;
+  const activeCaps = activePlugin?.capabilities ?? null;
+  const activeCanvasTools = activePlugin?.canvasTools;
+  const resolvedCanvasToolId = activeCanvasTools?.some(
+    (t) => t.id === props.selectedCanvasToolId,
+  )
+    ? props.selectedCanvasToolId
+    : activeCanvasTools?.[0]?.id;
+  const setSelectedCanvasToolId = props.onSelectCanvasTool;
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
   const timelinePlaying = useDotwork((s) => s.stage.timelinePlaying);
@@ -1550,6 +1566,9 @@ export function StageBottomBar(props: {
       }
       onTogglePlay={hasPlaybackClock ? () => send({ type: 'ui/playToggled' }) : undefined}
       onResetSim={hasSimulationReset ? () => send({ type: 'ui/simReset' }) : undefined}
+      canvasTools={activeCanvasTools}
+      activeCanvasToolId={resolvedCanvasToolId}
+      onSelectCanvasTool={setSelectedCanvasToolId}
       onToggleCommentMode={() => send({ type: 'ui/commentModeToggled' })}
       onScrubFilmstripTime={props.onScrubFilmstripTime}
       onClearFilmstrip={() => send({ type: 'ui/filmstripCleared' })}

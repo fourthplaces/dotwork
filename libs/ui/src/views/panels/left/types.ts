@@ -147,6 +147,8 @@ export type LeftEntitiesPanelProps = {
   onComponentDragEnd?: () => void;
   /** Layer IDs collapsed initially (e.g. inactive Canvases, empty-slot Instances). */
   defaultCollapsedIds?: string[];
+  /** Optional layer ID targeted by spatial pointing (`session_point` `layer`) so collapsed ancestors auto-expand. */
+  revealedLayerId?: string | null;
   /** Optional Figma/Framer/Paperclip AST authoring callbacks. */
   layerActions?: LeftLayerTreeActions;
   engines?: LeftEngineOption[];

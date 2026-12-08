@@ -99,7 +99,7 @@ export type StageEvent =
   | { type: 'stage/pcInspectedSynced'; pcInspectedNode: import('../../session/types.ts').PcInspectedNode | null }
   | { type: 'stage/pcDiagnosticsSynced'; diagnostics: import('../../session/types.ts').PcDiagnosticItem[] }
   | { type: 'stage/mountedArtifactsSynced'; artifacts: Record<string, CompiledMountArtifact>; merge?: boolean }
-  | { type: 'ui/docVariantToggled'; name: string }
+  | { type: 'ui/docVariantToggled'; name: string; exclusivePeers?: string[] }
   | { type: 'stage/liveControlCommitted'; key: string; seq: number }
   | { type: 'stage/cutoutFinished'; ok: boolean; text: string }
   | { type: 'stage/exportFinished'; ok: boolean; text: string };

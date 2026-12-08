@@ -14,9 +14,10 @@ use std::sync::Mutex;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use dotwork_server::{
-    AttachmentInput, DotprojArchive, ExportProgress, ExportRequest, OpenSessionInput,
-    ProjectSourceItem, ServerCapabilities, SessionBackend, SessionStore, SourceRole,
-    StyleSuggestionSet, DOTPROJ_EXTENSION,
+    app_starters, find_app_starter, scaffold_app_files, AppStarterInfo, AttachmentInput,
+    DotprojArchive, ExportProgress, ExportRequest, OpenSessionInput, ProjectSourceItem,
+    ServerCapabilities, SessionBackend, SessionStore, SourceRole, StyleSuggestionSet,
+    DOTPROJ_EXTENSION,
 };
 use serde::{Deserialize, Serialize};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -33,6 +34,7 @@ struct DesktopState {
     dropped_paths: Mutex<HashSet<PathBuf>>,
     starter_modules_dir: Option<PathBuf>,
     initial_open_path: Option<String>,
+    initial_deep_link: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -44,6 +46,8 @@ struct DesktopInfo {
     projects_dir: String,
     capabilities: ServerCapabilities,
     initial_open_path: Option<String>,
+    initial_deep_link: Option<String>,
+    app_starters: Vec<AppStarterInfo>,
 }
 
 #[derive(Serialize)]
@@ -92,6 +96,7 @@ struct OpenedSession {
     endpoint: String,
     render_module_id: Option<String>,
     engine: String,
+    target_id: Option<String>,
     active_pc_path: Option<String>,
 }
 
@@ -99,6 +104,175 @@ fn active_pc_path_from_snapshot(snap: &serde_json::Value) -> Option<String> {
     snap.get("activePcPath")
         .and_then(|v| v.as_str())
         .map(str::to_string)
+}
+
+fn target_id_from_snapshot(snap: &serde_json::Value) -> Option<String> {
+    snap.get("targetId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedDeepLink {
+    url: String,
+    session_id: String,
+    query: Option<String>,
+}
+
+fn is_valid_deep_link_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !id.contains("..")
+}
+
+/// Parse and validate an OS-dispatched `dotwork://session/<id>[?query][#fragment]` deep link.
+fn parse_dotwork_deep_link(raw: &str) -> Option<ParsedDeepLink> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return None;
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let prefix = "dotwork://session/";
+    if trimmed.len() <= prefix.len()
+        || !trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+    {
+        return None;
+    }
+    let rest = &trimmed[prefix.len()..];
+    let (raw_sid, tail) = match rest.find(['?', '#', '/']) {
+        Some(idx) => {
+            if rest.as_bytes()[idx] == b'/' {
+                return None;
+            }
+            (&rest[..idx], Some(&rest[idx..]))
+        }
+        None => (rest, None),
+    };
+    if !is_valid_deep_link_session_id(raw_sid) {
+        return None;
+    }
+    let query = tail
+        .map(|t| t.trim_start_matches(['?', '#']).to_string())
+        .filter(|q| !q.is_empty());
+    let canonical_url = match tail {
+        Some(t) => format!("dotwork://session/{raw_sid}{t}"),
+        None => format!("dotwork://session/{raw_sid}"),
+    };
+    Some(ParsedDeepLink {
+        url: canonical_url,
+        session_id: raw_sid.to_string(),
+        query,
+    })
+}
+
+fn unique_app_dir(projects_dir: &Path, slug: &str) -> PathBuf {
+    let base = if slug.is_empty() { "dotwork-app" } else { slug };
+    let first = projects_dir.join(base);
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=999 {
+        let candidate = projects_dir.join(format!("{base}-{n}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    projects_dir.join(format!("{base}-{}", std::process::id()))
+}
+
+fn scaffold_app_into_dir(
+    projects_dir: &Path,
+    starter_id: &str,
+    title: &str,
+) -> Result<(PathBuf, dotwork_server::ScaffoldedApp), String> {
+    let scaffold = scaffold_app_files(starter_id, title)?;
+    let app_dir = unique_app_dir(projects_dir, &scaffold.slug);
+    std::fs::create_dir_all(&app_dir)
+        .map_err(|e| format!("create {}: {e}", app_dir.display()))?;
+    for file in &scaffold.files {
+        let dst = app_dir.join(&file.path);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&dst, &file.content)
+            .map_err(|e| format!("write {}: {e}", dst.display()))?;
+    }
+    let entry_path = app_dir.join(&scaffold.entry_file);
+    Ok((entry_path, scaffold))
+}
+
+fn read_pc_project_card(
+    entry_path: &Path,
+    projects_dir: &Path,
+    recent_set: &HashSet<String>,
+    archived_set: &HashSet<String>,
+) -> Option<GalleryProjectCard> {
+    if entry_path.extension().and_then(OsStr::to_str) != Some("pc") || !entry_path.is_file() {
+        return None;
+    }
+    let src = std::fs::read_to_string(entry_path).ok()?;
+    let target = src
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("target "))
+        .map(str::trim)
+        .unwrap_or("html");
+    let badge = find_app_starter(target)
+        .map(|s| s.category_badge.to_string())
+        .unwrap_or_else(|| target.to_uppercase());
+    let dir = entry_path.parent()?;
+    let pc_count = std::fs::read_dir(dir)
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().extension().and_then(OsStr::to_str) == Some("pc"))
+                .count()
+        })
+        .unwrap_or(1);
+    let folder_name = dir
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("App");
+    let title = folder_name
+        .split(['-', '_'])
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut ch = p.chars();
+            match ch.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), ch.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let path_str = entry_path.display().to_string();
+    Some(GalleryProjectCard {
+        id: format!("pc:{path_str}"),
+        title: if title.is_empty() {
+            "Dotwork App".to_string()
+        } else {
+            title
+        },
+        path: path_str.clone(),
+        display_dir: display_dir_for(entry_path),
+        design_count: 1,
+        source_count: 0,
+        pc_count,
+        is_recent: recent_set.contains(&path_str),
+        is_local: entry_path.starts_with(projects_dir),
+        is_archived: archived_set.contains(&path_str),
+        engine_badge: badge,
+        render_module_id: None,
+        preview_data_url: None,
+    })
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -400,6 +574,8 @@ fn desktop_info(state: State<'_, DesktopState>) -> DesktopInfo {
         projects_dir: display_dir_for(&state.projects_dir.join("x")),
         capabilities: state.server.capabilities(),
         initial_open_path: state.initial_open_path.clone(),
+        initial_deep_link: state.initial_deep_link.clone(),
+        app_starters: app_starters().iter().map(AppStarterInfo::from).collect(),
     }
 }
 
@@ -422,13 +598,18 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
         }
     }
 
-    // 2. Local Projects folder (.dotproj files)
+    // 2. Local Projects folder (.dotproj files + scaffolded .pc app directories)
     let mut local_paths = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&state.projects_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.extension().and_then(OsStr::to_str) == Some(DOTPROJ_EXTENSION) {
                 local_paths.push(p);
+            } else if p.is_dir() {
+                let app_pc = p.join("app.pc");
+                if app_pc.is_file() {
+                    local_paths.push(app_pc);
+                }
             }
         }
     }
@@ -450,6 +631,12 @@ fn gallery_list(state: State<'_, DesktopState>) -> Result<Vec<GalleryProjectCard
 
     let mut cards = Vec::new();
     for path in ordered_paths {
+        if path.extension().and_then(OsStr::to_str) == Some("pc") {
+            if let Some(card) = read_pc_project_card(&path, &state.projects_dir, &recent_set, &archived_set) {
+                cards.push(card);
+            }
+            continue;
+        }
         if let Ok(summary) = DotprojArchive::read_summary(&path) {
             let path_str = path.display().to_string();
             let is_local = path.starts_with(&state.projects_dir);
@@ -566,6 +753,7 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
         });
     let endpoint = state.server.session_endpoint(&session_id);
     let active_pc_path = active_pc_path_from_snapshot(&snap);
+    let target_id = target_id_from_snapshot(&snap);
     Ok(OpenedSession {
         path,
         title,
@@ -573,6 +761,60 @@ fn gallery_open(state: State<'_, DesktopState>, path: String) -> Result<OpenedSe
         endpoint,
         render_module_id,
         engine,
+        target_id,
+        active_pc_path,
+    })
+}
+
+#[tauri::command]
+fn gallery_attach_session(
+    state: State<'_, DesktopState>,
+    session_id: String,
+) -> Result<OpenedSession, String> {
+    if !is_valid_deep_link_session_id(&session_id) {
+        return Err(format!("Invalid session id: {session_id}"));
+    }
+    let (sid, _, snap) = state.server.open_session(OpenSessionInput {
+        session_id: Some(session_id),
+        ..Default::default()
+    })?;
+    let title = snap
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Dotwork Session")
+        .to_string();
+    let render_module_id = snap
+        .get("renderModuleId")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let target_id = target_id_from_snapshot(&snap);
+    let engine = snap
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| target_id.clone())
+        .unwrap_or_else(|| {
+            if render_module_id.is_some() {
+                "render-module".to_string()
+            } else {
+                "particle".to_string()
+            }
+        });
+    let endpoint = state.server.session_endpoint(&sid);
+    let active_pc_path = active_pc_path_from_snapshot(&snap);
+    let path = snap
+        .get("sourcePath")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("session:{sid}"));
+    Ok(OpenedSession {
+        path,
+        title,
+        session_id: sid,
+        endpoint,
+        render_module_id,
+        engine,
+        target_id,
         active_pc_path,
     })
 }
@@ -617,6 +859,39 @@ fn gallery_create(
     starter: Option<String>,
 ) -> Result<OpenedSession, String> {
     let _ = std::fs::create_dir_all(&state.projects_dir);
+
+    // First-party Paperclip app starters (SwiftUI / Compose / HTML) from the single-source catalog.
+    if let Some(spec) = starter.as_deref().and_then(find_app_starter) {
+        let (entry_path, scaffold) = scaffold_app_into_dir(&state.projects_dir, spec.id, &title)?;
+        let (session_id, _, snap) = state.server.open_session(OpenSessionInput {
+            title: Some(scaffold.title.clone()),
+            source_path: Some(entry_path.clone()),
+            ..Default::default()
+        })?;
+        let path_str = entry_path.display().to_string();
+        record_recent(&state, &path_str);
+        let endpoint = state.server.session_endpoint(&session_id);
+        let active_pc_path =
+            active_pc_path_from_snapshot(&snap).or_else(|| Some(scaffold.entry_file.clone()));
+        let target_id =
+            target_id_from_snapshot(&snap).or_else(|| Some(scaffold.target_id.clone()));
+        let engine = snap
+            .get("engine")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| scaffold.target_id.clone());
+        return Ok(OpenedSession {
+            path: path_str,
+            title: scaffold.title,
+            session_id,
+            endpoint,
+            render_module_id: None,
+            engine,
+            target_id,
+            active_pc_path,
+        });
+    }
+
     let (source_path, render_module_id) = match (starter.as_deref(), &state.starter_modules_dir) {
         (Some("currents"), Some(root)) => (Some(root.join("currents-wgsl")), Some("currents-wgsl".to_string())),
         (Some("tide"), Some(root)) => (Some(root.join("tide-wgsl")), Some("tide-wgsl".to_string())),
@@ -643,6 +918,7 @@ fn gallery_create(
     record_recent(&state, &path_str);
     let endpoint = state.server.session_endpoint(&session_id);
     let active_pc_path = active_pc_path_from_snapshot(&snap);
+    let target_id = target_id_from_snapshot(&snap);
     Ok(OpenedSession {
         path: path_str,
         title,
@@ -650,6 +926,7 @@ fn gallery_create(
         endpoint,
         render_module_id,
         engine,
+        target_id,
         active_pc_path,
     })
 }
@@ -696,6 +973,7 @@ fn gallery_create_from_dotwork(
             }
         });
     let active_pc_path = active_pc_path_from_snapshot(&snap);
+    let target_id = target_id_from_snapshot(&snap);
     Ok(OpenedSession {
         path: path_str,
         title,
@@ -703,6 +981,7 @@ fn gallery_create_from_dotwork(
         endpoint,
         render_module_id,
         engine,
+        target_id,
         active_pc_path,
     })
 }
@@ -756,6 +1035,7 @@ fn create_from_attachment_inputs(
         .to_string();
 
     let active_pc_path = active_pc_path_from_snapshot(&snap);
+    let target_id = target_id_from_snapshot(&snap);
     Ok(CreatedFromMediaReply {
         opened: OpenedSession {
             path: path_str,
@@ -764,6 +1044,7 @@ fn create_from_attachment_inputs(
             endpoint,
             render_module_id,
             engine,
+            target_id,
             active_pc_path,
         },
         sources,
@@ -957,6 +1238,7 @@ async fn project_apply_style_and_save(
         .to_string();
     let endpoint = state.server.session_endpoint(&session_id);
     let active_pc_path = active_pc_path_from_snapshot(&snap);
+    let target_id = target_id_from_snapshot(&snap);
     Ok(OpenedSession {
         path,
         title,
@@ -964,6 +1246,7 @@ async fn project_apply_style_and_save(
         endpoint,
         render_module_id: synth.render_module_id,
         engine: synth.engine,
+        target_id,
         active_pc_path,
     })
 }
@@ -1230,9 +1513,18 @@ pub fn run() {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
+            std::env::args().skip(1).find(|arg| {
+                (arg.ends_with(".dotproj") || arg.ends_with(".pc")) && Path::new(arg).exists()
+            })
+        });
+    let initial_deep_link = std::env::var("DOTWORK_DEEP_LINK")
+        .ok()
+        .and_then(|s| parse_dotwork_deep_link(&s))
+        .map(|d| d.url)
+        .or_else(|| {
             std::env::args()
                 .skip(1)
-                .find(|arg| arg.ends_with(".dotproj") && Path::new(arg).exists())
+                .find_map(|arg| parse_dotwork_deep_link(&arg).map(|d| d.url))
         });
 
     let state = DesktopState {
@@ -1244,6 +1536,7 @@ pub fn run() {
         dropped_paths: Mutex::new(HashSet::new()),
         starter_modules_dir,
         initial_open_path,
+        initial_deep_link,
     };
 
     tauri::Builder::default()
@@ -1379,6 +1672,7 @@ pub fn run() {
             desktop_info,
             gallery_list,
             gallery_open,
+            gallery_attach_session,
             gallery_archive,
             gallery_restore,
             gallery_delete_permanent,
@@ -1396,8 +1690,41 @@ pub fn run() {
             reveal_in_finder,
             save_exported_dotwork,
         ])
-        .run(tauri::generate_context!())
-        .expect("error running Dotwork Desktop");
+        .build(tauri::generate_context!())
+        .expect("error building Dotwork Desktop")
+        .run(|app_handle, event| {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            if let tauri::RunEvent::Opened { urls } = event {
+                for url in urls {
+                    let raw = url.as_str();
+                    if let Some(parsed) = parse_dotwork_deep_link(raw) {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                        let _ = app_handle.emit("dotwork://open-url", parsed.url);
+                    } else if url.scheme() == "file" {
+                        if let Ok(path) = url.to_file_path() {
+                            let ext = path.extension().and_then(OsStr::to_str);
+                            if matches!(ext, Some(DOTPROJ_EXTENSION) | Some("pc")) && path.exists() {
+                                if let Some(win) = app_handle.get_webview_window("main") {
+                                    let _ = win.unminimize();
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                                let _ = app_handle.emit(
+                                    "dotwork://open-file",
+                                    path.display().to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            let _ = (app_handle, event);
+        });
 }
 
 #[cfg(test)]
@@ -1450,6 +1777,54 @@ mod tests {
         assert!(canonicalize_reveal_path("-a /Applications/Calculator.app").is_err());
         assert!(canonicalize_reveal_path("bad\npath").is_err());
         assert!(canonicalize_reveal_path(&inside_proj.to_string_lossy()).is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_valid_dotwork_deep_links_and_rejects_malformed() {
+        let parsed = parse_dotwork_deep_link(
+            "dotwork://session/sess_01?file=app.pc&node=HeroCard&select=1",
+        )
+        .expect("valid deep link");
+        assert_eq!(parsed.session_id, "sess_01");
+        assert_eq!(
+            parsed.query.as_deref(),
+            Some("file=app.pc&node=HeroCard&select=1")
+        );
+        assert_eq!(
+            parsed.url,
+            "dotwork://session/sess_01?file=app.pc&node=HeroCard&select=1"
+        );
+
+        let bare = parse_dotwork_deep_link("DOTWORK://SESSION/abc-123.v2").expect("case insensitive");
+        assert_eq!(bare.session_id, "abc-123.v2");
+        assert!(bare.query.is_none());
+
+        assert!(parse_dotwork_deep_link("https://example.com/session/1").is_none());
+        assert!(parse_dotwork_deep_link("dotwork://session/").is_none());
+        assert!(parse_dotwork_deep_link("dotwork://session/../etc").is_none());
+        assert!(parse_dotwork_deep_link("dotwork://session/a/b").is_none());
+        assert!(parse_dotwork_deep_link("dotwork://session/ok\nnewline").is_none());
+    }
+
+    #[test]
+    fn scaffolds_native_app_into_gallery_dir_and_reads_card() {
+        let base = std::env::temp_dir().join(format!("dw-desktop-scaffold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let (entry_path, scaffold) =
+            scaffold_app_into_dir(&base, "swiftui", "Skyline Weather").expect("scaffold ios");
+        assert_eq!(scaffold.target_id, "swiftui");
+        assert!(entry_path.is_file());
+        assert!(entry_path.parent().unwrap().join("tokens.pc").is_file());
+
+        let card = read_pc_project_card(&entry_path, &base, &HashSet::new(), &HashSet::new())
+            .expect("gallery card");
+        assert_eq!(card.engine_badge, "SwiftUI");
+        assert_eq!(card.pc_count, 2);
+        assert!(card.is_local);
 
         let _ = std::fs::remove_dir_all(&base);
     }

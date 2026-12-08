@@ -183,6 +183,10 @@ export function createStudioAttentionController(
       previewPlayback: {
         playing: s.stage.playing,
         sceneIndex: s.stage.sceneIndex,
+        timeSeconds:
+          s.stage.timelineTimeSeconds ?? s.stage.playtest?.timeline?.currentTimeSeconds ?? null,
+        docVariants: [...s.stage.activeDocVariants],
+        activeCueId: s.stage.playtest?.cues.find((c) => c.active)?.id ?? null,
       },
     };
     deps.dispatch({ type: 'session/backSnapshotPushed', snapshot });
@@ -209,17 +213,46 @@ export function createStudioAttentionController(
     }
   };
 
+  const resolveCanonicalLayerId = (st: DotworkState, rawId: string): string => {
+    const trimmed = rawId.trim();
+    if (!trimmed) return rawId;
+    const lower = trimmed.toLowerCase();
+    const rtExact = (st.stage.runtimeLayers ?? []).find((l) => l.id === trimmed);
+    if (rtExact) return rtExact.id;
+    const rtByName = (st.stage.runtimeLayers ?? []).find(
+      (l) => l.name.trim().toLowerCase() === lower,
+    );
+    if (rtByName) return rtByName.id;
+    const walkPc = (
+      nodes: readonly import('./types.ts').PcLayerNode[] | undefined,
+    ): string | null => {
+      if (!nodes) return null;
+      for (const n of nodes) {
+        const canonical = n.virtId || n.sourceId || null;
+        if (canonical && (n.virtId === trimmed || n.sourceId === trimmed)) return canonical;
+        if (canonical && n.label && n.label.trim().toLowerCase() === lower) {
+          return canonical;
+        }
+        const childHit = walkPc(n.children);
+        if (childHit) return childHit;
+      }
+      return null;
+    };
+    const pcHit = walkPc(st.session.pcTree?.nodes);
+    return pcHit ?? trimmed;
+  };
+
   const revealControlRow = (controlId: string, color: string) => {
     const st = deps.getState();
     if (!st.workspace.rightPanelOpen) {
       deps.dispatch({ type: 'ui/panelToggled', side: 'right' });
     }
-    if (st.workspace.rightPanelTab !== 'design') {
-      deps.dispatch({ type: 'ui/rightTabSelected', tab: 'design' });
-    }
     const bare = controlId.includes('.') ? controlId.split('.').pop() ?? controlId : controlId;
     const sections = selectInspectorSections(st);
     let resolvedId = controlId;
+    let targetTab: 'design' | 'properties' = controlId.startsWith('pc.prop:')
+      ? 'properties'
+      : 'design';
     for (const sec of sections) {
       const hit = sec.controls.find(
         (c) =>
@@ -230,8 +263,12 @@ export function createStudioAttentionController(
       );
       if (hit) {
         resolvedId = hit.id;
+        if (sec.tab === 'properties') targetTab = 'properties';
         break;
       }
+    }
+    if (st.workspace.rightPanelTab !== targetTab) {
+      deps.dispatch({ type: 'ui/rightTabSelected', tab: targetTab });
     }
     adapter.pulseControlRow(
       resolvedId === controlId ? [controlId] : [resolvedId, controlId],
@@ -240,10 +277,13 @@ export function createStudioAttentionController(
   };
 
   const revealLayerRow = (layerId: string, color: string) => {
-    if (!deps.getState().workspace.leftPanelOpen) {
+    const st = deps.getState();
+    if (!st.workspace.leftPanelOpen) {
       deps.dispatch({ type: 'ui/panelToggled', side: 'left' });
     }
-    adapter.pulseLayerRow(layerId, color);
+    const canonicalId = resolveCanonicalLayerId(st, layerId);
+    adapter.pulseLayerRow(canonicalId, color);
+    return canonicalId;
   };
 
   const applyPreviewHint = (stop: AttentionStop) => {
@@ -252,6 +292,13 @@ export function createStudioAttentionController(
     if (!pv || !host) return;
     if (pv.scene && host.authoring?.setControl) {
       host.authoring.setControl('render.scene', pv.scene);
+    }
+    if (pv.variant) {
+      if (host.authoring?.setControl) {
+        host.authoring.setControl('docVariants', pv.variant);
+      } else {
+        host.send({ kind: 'setControl', controlId: 'docVariants', value: pv.variant });
+      }
     }
     if (pv.cue) {
       host.send({ kind: 'fireCue', cueId: pv.cue });
@@ -343,13 +390,30 @@ export function createStudioAttentionController(
     } else if (t.kind === 'region') {
       const space = t.space === 'world' ? 'world' : 'norm';
       if (t.rect.length >= 4) {
-        const rawBox: Box = {
-          x: t.rect[0] ?? 0,
-          y: t.rect[1] ?? 0,
-          width: Math.max(4, t.rect[2] ?? 40),
-          height: Math.max(4, t.rect[3] ?? 40),
-        };
-        resolvedBox = space === 'world' ? rawBox : normalizedBoxToStage(rawBox, stageSize);
+        if (space === 'world') {
+          resolvedBox = {
+            x: t.rect[0] ?? 0,
+            y: t.rect[1] ?? 0,
+            width: Math.max(4, t.rect[2] ?? 40),
+            height: Math.max(4, t.rect[3] ?? 40),
+          };
+        } else {
+          const scaled = normalizedBoxToStage(
+            {
+              x: t.rect[0] ?? 0,
+              y: t.rect[1] ?? 0,
+              width: Math.max(0.004, t.rect[2] ?? 0.05),
+              height: Math.max(0.004, t.rect[3] ?? 0.05),
+            },
+            stageSize,
+          );
+          resolvedBox = {
+            x: scaled.x,
+            y: scaled.y,
+            width: Math.max(4, scaled.width),
+            height: Math.max(4, scaled.height),
+          };
+        }
       } else if (t.rect.length >= 2) {
         const rx = t.rect[0] ?? 0.5;
         const ry = t.rect[1] ?? 0.5;
@@ -359,9 +423,9 @@ export function createStudioAttentionController(
         resolvedBox = { x: px - 24, y: py - 24, width: 48, height: 48 };
       }
     } else if (t.kind === 'layer') {
-      revealLayerRow(t.id, author.color);
+      const canonicalLayerId = revealLayerRow(t.id, author.color);
       const hit = resolveTargetSelectionBox({
-        rawTarget: t.id,
+        rawTarget: canonicalLayerId,
         rects: st.stage.rects,
         instanceRects: st.stage.instanceRects,
         pcInterface: st.stage.pcInterface,
@@ -381,7 +445,12 @@ export function createStudioAttentionController(
           isSurfaceEngine: isSurface,
           stageSize,
         });
-        if (hit) resolvedBox = hit.box;
+        if (hit) {
+          resolvedBox = hit.box;
+          if (hit.entityId && st.selection.entityId !== hit.entityId) {
+            deps.dispatch({ type: 'ui/entitySelected', entityId: hit.entityId });
+          }
+        }
       }
       revealControlRow(t.id, author.color);
     }
@@ -640,6 +709,7 @@ export function createStudioAttentionController(
       const st = deps.getState();
       const snap = st.session.backStack[st.session.backStack.length - 1];
       if (!snap) return;
+      lastBackPushAtMs = 0;
       deps.dispatch({ type: 'session/backSnapshotPopped' });
       deps.dispatch({ type: 'session/attentionBeaconSet', beacon: null });
       const curPath = normalizePath(st.session.activePcPath);
@@ -650,20 +720,39 @@ export function createStudioAttentionController(
       if (st.workspace.leftPanelOpen !== snap.leftPanelOpen) {
         deps.dispatch({ type: 'ui/panelToggled', side: 'left' });
       }
-      if (st.workspace.rightPanelOpen !== snap.rightPanelOpen) {
-        deps.dispatch({ type: 'ui/panelToggled', side: 'right' });
-      }
       if (st.workspace.rightPanelTab !== snap.rightPanelTab) {
         deps.dispatch({ type: 'ui/rightTabSelected', tab: snap.rightPanelTab });
+      }
+      if (deps.getState().workspace.rightPanelOpen !== snap.rightPanelOpen) {
+        deps.dispatch({ type: 'ui/panelToggled', side: 'right' });
       }
       if (st.selection.entityId !== snap.selectedEntityId) {
         deps.dispatch({ type: 'ui/entitySelected', entityId: snap.selectedEntityId });
       }
       if (snap.previewPlayback) {
+        const host = deps.getHost();
         if (st.stage.sceneIndex !== snap.previewPlayback.sceneIndex) {
           deps.dispatch({ type: 'ui/sceneTapped', sceneIndex: snap.previewPlayback.sceneIndex });
         }
-        deps.getHost()?.send({ kind: 'setPlaying', playing: snap.previewPlayback.playing });
+        if (snap.previewPlayback.docVariants && host) {
+          const restoredVariants = snap.previewPlayback.docVariants.join(' ');
+          if (host.authoring?.setControl) {
+            host.authoring.setControl('docVariants', restoredVariants);
+          } else {
+            host.send({ kind: 'setControl', controlId: 'docVariants', value: restoredVariants });
+          }
+        }
+        if (snap.previewPlayback.activeCueId && host) {
+          host.send({ kind: 'fireCue', cueId: snap.previewPlayback.activeCueId });
+        }
+        if (
+          typeof snap.previewPlayback.timeSeconds === 'number' &&
+          Number.isFinite(snap.previewPlayback.timeSeconds) &&
+          host
+        ) {
+          host.send({ kind: 'seek', timeSeconds: snap.previewPlayback.timeSeconds });
+        }
+        host?.send({ kind: 'setPlaying', playing: snap.previewPlayback.playing });
       }
       glideToTransform(snap.transform);
     },

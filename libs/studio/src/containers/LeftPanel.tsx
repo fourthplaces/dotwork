@@ -383,6 +383,11 @@ export function LeftPanel(
       : {}),
   };
 
+  const revealedLayerId = useDotwork((s) => {
+    const t = s.session.activeBeacon?.stop.target;
+    return t?.kind === 'layer' ? t.id : null;
+  });
+
   return (
     <LeftEntitiesPanel
       open={open}
@@ -393,6 +398,7 @@ export function LeftPanel(
       entities={entities}
       astLayers={split.canvasLayers}
       componentDefinitions={split.components}
+      revealedLayerId={revealedLayerId}
       previewProvider={props.previewProvider}
       previewRevision={effectivePreviewRevision}
       previewEnvironmentKey={activeDocVariants.length > 0 ? activeDocVariants.join(' ') : 'dark'}

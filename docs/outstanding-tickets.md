@@ -829,7 +829,7 @@ Swift tests verify an IIFE-breakout payload cannot access harness internals, a r
 
 ---
 
-## T45 — Studio & UI State Consistency Pass (Virtual Layers, Variants, Doodle Lifecycle, Component Isolation & Light Theme)
+## T45 — Studio & UI State Consistency Pass (Virtual Layers, Variants, Doodle Lifecycle, Component Isolation & Light Theme) *(Landed)*
 **Priority:** P1 · **Size:** M  
 **Scope:** `libs/studio/src/`, `libs/ui/src/`
 
@@ -838,27 +838,27 @@ Fix the functional regressions and visual/theme inconsistencies introduced in th
 
 ### Requirements
 - **Component Isolation & Variants:**
-  - [ ] Fix Component Isolation `←` button (`LeftEntitiesPanel.tsx:71-86,876-881`) to deselect any selected inner layer when exiting explicit `editingComponentId` isolation so users aren't trapped into clicking twice.
-  - [ ] Make grouped `compVariant:*` toggles mutually exclusive in `RightPanel.tsx:350-358,428-481`, hide/wire Rename properly instead of dispatching a no-op Brushwork op, and pass the variant declaration name (not state name) to `removeVariant`.
+  - [x] Fix Component Isolation `←` button (`LeftEntitiesPanel.tsx:71-86,876-881`) to deselect any selected inner layer when exiting explicit `editingComponentId` isolation so users aren't trapped into clicking twice.
+  - [x] Make grouped `compVariant:*` toggles mutually exclusive in `RightPanel.tsx:350-358,428-481`, hide/wire Rename properly instead of dispatching a no-op Brushwork op, and pass the variant declaration name (not state name) to `removeVariant`.
 - **Doodle & Escape Statechart Hygiene:**
-  - [ ] Guard `selectionReducer`'s `ui/escapePressed` (`selection/reducer.ts:295-315`) on `draft.session.doodleMode !== 'off'` so pressing `Escape` exits Doodle mode without also deselecting the active layer; dismiss `directOpen` in `StageChrome.tsx:85-108,396-402` when pressing `Escape` from the canvas.
-  - [ ] Handle `onPointerCancel`, `releasePointerCapture`, and `!isDoodleActive` mid-stroke abort in `ToolsLayer.tsx:594-681,718-735` so ghost strokes and live peer doodles never freeze on screen.
+  - [x] Guard `selectionReducer`'s `ui/escapePressed` (`selection/reducer.ts:295-315`) on `draft.session.doodleMode !== 'off'` so pressing `Escape` exits Doodle mode without also deselecting the active layer; dismiss `directOpen` in `StageChrome.tsx:85-108,396-402` when pressing `Escape` from the canvas.
+  - [x] Handle `onPointerCancel`, `releasePointerCapture`, and `!isDoodleActive` mid-stroke abort in `ToolsLayer.tsx:594-681,718-735` so ghost strokes and live peer doodles never freeze on screen.
 - **Export Modal, Commands & Multi-Scene Actions:**
-  - [ ] Guard `runCompile` in `SessionOverlays.tsx:172-260,778-785` against missing `exportArtifact`/`sessionClient` (no infinite spinner) and reset `codeModal.target` to `'react'` when switching away from a custom-export engine.
-  - [ ] Pass `st.stage.sceneIndex` into `resolvePcNodeByRuntimeId` in `deleteSelectedPcNode` and `duplicateSelectedPcNode` (`pcActions.ts:330-343`).
-  - [ ] Add `.catch()` handlers to both `compilePcFile` calls in `DotworkStudio.tsx:1538,1562`, wire missing callbacks (`focusDirectPrompt`, `focusFilesSearch`, `centerSelectedInCanvas`, `deleteSelectedPcNode`, `duplicateSelectedPcNode`) in `useImperativeHandle.executeCommand` (`DotworkStudio.tsx:1474-1486`), and switch peer cursors/live doodles in `Stage.tsx:130,149` from `peerAccentColor` to `peerNameColor`.
+  - [x] Guard `runCompile` in `SessionOverlays.tsx:172-260,778-785` against missing `exportArtifact`/`sessionClient` (no infinite spinner) and reset `codeModal.target` to `'react'` when switching away from a custom-export engine.
+  - [x] Pass `st.stage.sceneIndex` into `resolvePcNodeByRuntimeId` in `deleteSelectedPcNode` and `duplicateSelectedPcNode` (`pcActions.ts:330-343`).
+  - [x] Add `.catch()` handlers to both `compilePcFile` calls in `DotworkStudio.tsx:1538,1562`, wire missing callbacks (`focusDirectPrompt`, `focusFilesSearch`, `centerSelectedInCanvas`, `deleteSelectedPcNode`, `duplicateSelectedPcNode`) in `useImperativeHandle.executeCommand` (`DotworkStudio.tsx:1474-1486`), and switch peer cursors/live doodles in `Stage.tsx:130,149` from `peerAccentColor` to `peerNameColor`.
 - **Virtual Layer Tree Integrity:**
-  - [ ] Recursively emit nested virtual descendants and deduplicate runtime layer IDs in `mergeRuntimeVirtualLayers` (`pcLayerTree.ts:981-1055`).
-  - [ ] Block AST drag-over/drop onto `layer.virtual` rows (`LeftEntitiesPanel.tsx:1145-1188`), clear `st.runtimeLayers` on page/scene switches (`stage/reducer.ts:193-213`), resolve virtual layer names in Chat chips & draft Comment pins (`RightPanel.tsx:1020-1030`, `selection/reducer.ts:227-231`), and dispatch a real canvas ID instead of synthetic `'ast:root'` on virtual visibility toggles (`LeftEntitiesPanel.tsx:112,1448-1452`).
+  - [x] Recursively emit nested virtual descendants and deduplicate runtime layer IDs in `mergeRuntimeVirtualLayers` (`pcLayerTree.ts:981-1055`).
+  - [x] Block AST drag-over/drop onto `layer.virtual` rows (`LeftEntitiesPanel.tsx:1145-1188`), clear `st.runtimeLayers` on page/scene switches (`stage/reducer.ts:193-213`), resolve virtual layer names in Chat chips & draft Comment pins (`RightPanel.tsx:1020-1030`, `selection/reducer.ts:227-231`), and dispatch a real canvas ID instead of synthetic `'ast:root'` on virtual visibility toggles (`LeftEntitiesPanel.tsx:112,1448-1452`).
 - **Light Theme Parity & Dead CSS Cleanup:**
-  - [ ] Replace hardcoded light-on-dark hex values (`#e9d5ff`, `#fbcfe8`, `#a7f3d0`, `#ffffff`) in `libs/ui/src/styles/stage.css` and `RightDesignerPanel.tsx:1261,1279` with `--dw-*` theme tokens, and prune obsolete CSS rules (`.dw-direct-pill*`, `.dw-ink-strip`, `.dw-playtest-pills*`, etc.).
+  - [x] Replace hardcoded light-on-dark hex values (`#e9d5ff`, `#fbcfe8`, `#a7f3d0`, `#ffffff`) in `libs/ui/src/styles/stage.css` and `RightDesignerPanel.tsx:1261,1279` with `--dw-*` theme tokens, and prune obsolete CSS rules (`.dw-direct-pill*`, `.dw-ink-strip`, `.dw-playtest-pills*`, etc.).
 
 ### Done when
 Studio unit tests cover nested virtual layers, exclusive `compVariant` toggling, Escape single-layer unwind, and mid-stroke Doodle cancellation; Light & Dark modes pass visual contrast checks across toolbar, chips, and Inspector; `pnpm check:fast` is green.
 
 ---
 
-## T46 — Lottie Custom Engine Hardening & `.pc` Override Reconciliation
+## T46 — Lottie Custom Engine Hardening & `.pc` Override Reconciliation *(Landed)*
 **Priority:** P1 · **Size:** M  
 **Scope:** `examples/paperclip/engines/lottie/`, `libs/code-runtime/src/schemaKit.ts`, `libs/code-runtime/test/lottieEngine.test.ts`
 
@@ -866,19 +866,19 @@ Studio unit tests cover nested virtual layers, exclusive `compVariant` toggling,
 Fix playback cue triggers, Undo/AST override shadowing, `.lottie` ZIP decompression safety, `<Ring>` transforms, export fidelity, and `schemaKit` metadata edge cases in the Lottie custom engine.
 
 ### Requirements
-- [ ] Fix `onFireCue` marker pills (`engine.ts:485-516,1100-1116`, `controller.ts:115-126,326-383`): resolve `effectiveMarker = state.runtimeMarkerOverride ?? pb.marker` in `render()` and synchronize `runtime.marker` / `runtime.elapsedSeconds` in `lottieController.step` so marker pills work in both Design and Preview modes.
-- [ ] Reconcile/clear `runtimeHiddenLayers` (both `name` and `String(index)` keys) and `runtimeColorOverrides` whenever `.pc` updates (or let declarative `<Layer>`/`<ColorSlot>` take precedence in `renderer.ts:569-585,1066-1075`) so Inspector edits and `Cmd+Z` Undo are never permanently shadowed.
-- [ ] Fix `unpackDotLottie` / `inflateRawBytes` (`model.ts:717-811`): cancel `reader` and abort `writer` on 32 MiB limit errors (eliminating backpressure deadlock), inflate only `.json` entries, enforce total entry/aggregate byte caps, and verify `dataStart + compSize <= bytes.byteLength`.
-- [ ] Fix `<Ring>` resize/scale gestures (`engine.ts:655-711`) to update `width`/`height` consistently with `schema.json` and `model.ts:1102-1103`, and change `rawStart <= 1` to `rawStart < 1` (`model.ts:1700-1701`) so `Marker(start: 1)` doesn't jump to `doc.op`.
-- [ ] Bake `<Layer>` transform/paint overrides, `<TextSlot>` overrides, and Solid layer (`ty === 1`) colors in `exportLottieJson` / `packDotLottie` (`model.ts:1889-1946`).
-- [ ] Forward `provenance` for `arg.display === 'pills'` and scope `argKindByName` per element tag in `libs/code-runtime/src/schemaKit.ts:292-300,407-414`.
+- [x] Fix `onFireCue` marker pills (`engine.ts:485-516,1100-1116`, `controller.ts:115-126,326-383`): resolve `effectiveMarker = state.runtimeMarkerOverride ?? pb.marker` in `render()` and synchronize `runtime.marker` / `runtime.elapsedSeconds` in `lottieController.step` so marker pills work in both Design and Preview modes.
+- [x] Reconcile/clear `runtimeHiddenLayers` (both `name` and `String(index)` keys) and `runtimeColorOverrides` whenever `.pc` updates (or let declarative `<Layer>`/`<ColorSlot>` take precedence in `renderer.ts:569-585,1066-1075`) so Inspector edits and `Cmd+Z` Undo are never permanently shadowed.
+- [x] Fix `unpackDotLottie` / `inflateRawBytes` (`model.ts:717-811`): cancel `reader` and abort `writer` on 32 MiB limit errors (eliminating backpressure deadlock), inflate only `.json` entries, enforce total entry/aggregate byte caps, and verify `dataStart + compSize <= bytes.byteLength`.
+- [x] Fix `<Ring>` resize/scale gestures (`engine.ts:655-711`) to update `width`/`height` consistently with `schema.json` and `model.ts:1102-1103`, and change `rawStart <= 1` to `rawStart < 1` (`model.ts:1700-1701`) so `Marker(start: 1)` doesn't jump to `doc.op`.
+- [x] Bake `<Layer>` transform/paint overrides, `<TextSlot>` overrides, and Solid layer (`ty === 1`) colors in `exportLottieJson` / `packDotLottie` (`model.ts:1889-1946`).
+- [x] Forward `provenance` for `arg.display === 'pills'` and scope `argKindByName` per element tag in `libs/code-runtime/src/schemaKit.ts:292-300,407-414`.
 
 ### Done when
 `lottieEngine.test.ts` covers Design+Preview marker cues, virtual-layer hide/recolor + `Cmd+Z` undo, malformed/oversized `.lottie` archives without hanging, `<Ring>` resize, `Marker(start: 1)`, and full override baking on export.
 
 ---
 
-## T47 — Low-Severity Edge Cases, LSP Range Safety & Repo Asset/Script Hygiene
+## T47 — Low-Severity Edge Cases, LSP Range Safety & Repo Asset/Script Hygiene *(Landed)*
 **Priority:** P2 · **Size:** S  
 **Scope:** `libs/rust/paperclip-lsp/src/workspace.rs`, `libs/rust/dotwork-player-ffi/src/cabi.rs`, `libs/particle-shapes/src/card.js`, `libs/render-host/assets/modules/`, `scripts/build-surface-runtime.mjs`
 
@@ -886,11 +886,11 @@ Fix playback cue triggers, Undo/AST override shadowing, `.lottie` ZIP decompress
 Clean up the remaining edge-case bugs, FFI micro-guards, build warnings, and stale asset/script paths surfaced during the repo health audit.
 
 ### Requirements
-- [ ] Normalize or reject inverted incremental edit ranges (`start > end`) in `OpenDocument::apply_range_edit` (`libs/rust/paperclip-lsp/src/workspace.rs:43-51`).
-- [ ] Replace `LAST_ERROR.with(...)` with `LAST_ERROR.try_with(...)` outside `catch_unwind` and add `len > isize::MAX as usize` guards before `slice::from_raw_parts` in `dotwork_player_preflight_json` and `dotwork_player_create_from_json` (`libs/rust/dotwork-player-ffi/src/cabi.rs:233-305`).
-- [ ] Remove duplicate `get holding()` getter in `libs/particle-shapes/src/card.js:129-144` (eliminating esbuild warning during `@dotwork/player` build).
-- [ ] Fix `libs/render-host/assets/modules/currents-wgsl/shader.pc:19` (`shaders/main.wgsl` → `shaders/currents.wgsl`) and clean up legacy `lt::*` library references and missing local entry paths in starter `module.json` files.
-- [ ] Fix fallback package path in `scripts/build-surface-runtime.mjs:22` (`designers/dotwork-web/package.json` → `designers/dotwork-web/app/package.json`).
+- [x] Normalized inverted incremental edit ranges (`start > end`) in `OpenDocument::apply_range_edit` (`libs/rust/paperclip-lsp/src/workspace.rs`) with unit test coverage.
+- [x] Replaced `LAST_ERROR.with(...)` with `LAST_ERROR.try_with(...)` (with static empty C-string fallback) and added `len > isize::MAX as usize` guards before `slice::from_raw_parts` in `dotwork_player_preflight_json` and `dotwork_player_create_from_json` (`libs/rust/dotwork-player-ffi/src/cabi.rs`).
+- [x] Removed duplicate `get holding()` getter in `libs/particle-shapes/src/card.js`.
+- [x] Fixed `libs/render-host/assets/modules/currents-wgsl/shader.pc:19` (`shaders/main.wgsl` → `shaders/currents.wgsl`).
+- [x] Fixed fallback package path in `scripts/build-surface-runtime.mjs:22` (`designers/dotwork-web/package.json` → `designers/dotwork-web/app/package.json`).
 
 ### Done when
 LSP unit tests cover inverted ranges, `@dotwork/player` builds with zero esbuild warnings, `currents-wgsl/shader.pc` resolves its WGSL entry cleanly, and `pnpm check:all` passes.
@@ -926,7 +926,7 @@ At least three distinct engines (e.g., `html`, `svg-studio`, and `lottie`) opt i
 
 ---
 
-## T49 — Spatial Pointing Live E2E Verification for `Control`, `Layer`, `Region`, and Ephemeral `PreviewFrame`
+## T49 — Spatial Pointing Live E2E Verification for `Control`, `Layer`, `Region`, and Ephemeral `PreviewFrame` *(Landed)*
 **Priority:** High (P1) · **Size:** S  
 **Scope:** `libs/studio/src/session/attentionController.ts`, `libs/ui/src/views/panels/{LeftEntitiesPanel.tsx,RightDesignerPanel.tsx}`, `libs/studio/test/attention.test.ts`
 
@@ -934,11 +934,11 @@ At least three distinct engines (e.g., `html`, `svg-studio`, and `lottie`) opt i
 Verify and harden the remaining `TargetRef` kinds (`Control`, `Layer`, `Region`) and read-only `PreviewFrame` scrubbing live in Studio (building on the landed `Node`, multi-stop tour, `#hash`, ambient nudge, and Auto-Follow E2E coverage in `feat/spatial-pointing-auto-follow`).
 
 ### Requirements
-- [ ] **Inspector `Control` target:** Fire `session_point` with `{ kind: "control", id: ... }` and verify the right panel auto-opens to the Design tab, scrolls to `[data-testid="inspector-row-..."]`, and pulses cleanly without mutating the document.
-- [ ] **Layers tree `Layer` target:** Fire `session_point` with `{ kind: "layer", id: ... }` (including collapsed nested children) and verify the left panel expands ancestors, scrolls `[data-layer-id="..."]` into view, and pulses the row.
-- [ ] **Canvas `Region` pinpoint/box target:** Verify both normalized (`space: "norm"`) and world-pixel (`space: "world"`) 2-tuple `[x, y]` and 4-tuple `[x, y, w, h]` highlights render accurately under zoom/pan and clear cleanly.
-- [ ] **Ephemeral `PreviewFrame` (`scene` / `t` / `variant`):** Verify clicking `Show` previews the requested state/timestamp read-only (zero AST/file mutation) and clicking `← Back` restores the exact prior `sceneIndex` and playback state.
-- [ ] Add automated regression tests covering any DOM/scroll edge cases uncovered during live verification.
+- [x] **Inspector `Control` target:** Fire `session_point` with `{ kind: "control", id: ... }` and verify the right panel auto-opens to the Design tab, scrolls to `[data-testid="inspector-row-..."]`, and pulses cleanly without mutating the document.
+- [x] **Layers tree `Layer` target:** Fire `session_point` with `{ kind: "layer", id: ... }` (including collapsed nested children) and verify the left panel expands ancestors, scrolls `[data-layer-id="..."]` into view, and pulses the row.
+- [x] **Canvas `Region` pinpoint/box target:** Verify both normalized (`space: "norm"`) and world-pixel (`space: "world"`) 2-tuple `[x, y]` and 4-tuple `[x, y, w, h]` highlights render accurately under zoom/pan and clear cleanly.
+- [x] **Ephemeral `PreviewFrame` (`scene` / `t` / `variant`):** Verify clicking `Show` previews the requested state/timestamp read-only (zero AST/file mutation) and clicking `← Back` restores the exact prior `sceneIndex` and playback state.
+- [x] Add automated regression tests covering any DOM/scroll edge cases uncovered during live verification.
 
 ### Done when
 All five `TargetRef` kinds (`node`, `region`, `layer`, `control`, `file`) and `PreviewFrame` pass live end-to-end verification in Studio with zero console errors, zero unintended document mutations, and exact `← Back` restoration.

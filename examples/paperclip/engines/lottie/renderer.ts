@@ -567,12 +567,7 @@ function resolveEffectiveColor(
     return hexToRgba01(layerOverride.stroke, baseRgba);
   }
 
-  // 2. Interactive runtime palette recolor (from Studio SPA)
-  if (runtimeColorOverrides && runtimeColorOverrides[baseHex]) {
-    return hexToRgba01(runtimeColorOverrides[baseHex]!, baseRgba);
-  }
-
-  // 3. Declarative `<ColorSlot>` token rules
+  // 2. Declarative `<ColorSlot>` token rules (take precedence over transient runtime recolors so `.pc` edits & Undo always win)
   for (const slot of compiled.colorSlots) {
     if (slot.target !== 'all' && slot.target !== kind) continue;
     const matchHex = slot.match.toLowerCase();
@@ -584,6 +579,11 @@ function resolveEffectiveColor(
       const [r, g, b, a] = hexToRgba01(slot.color, baseRgba);
       return [r, g, b, slot.opacity !== undefined ? a * slot.opacity : a];
     }
+  }
+
+  // 3. Interactive runtime palette recolor (from Studio SPA when no declarative ColorSlot owns it)
+  if (runtimeColorOverrides && runtimeColorOverrides[baseHex]) {
+    return hexToRgba01(runtimeColorOverrides[baseHex]!, baseRgba);
   }
 
   return baseRgba;
@@ -1078,16 +1078,16 @@ function renderLayerList(
     const layer = layers[i]!;
     if (layer.hd === true || layer.td === 1) continue;
     const layerName = layer.nm ?? `Layer ${i + 1}`;
+    const ind = layer.ind ?? i + 1;
+    const ov = isRootComp ? overrideByInd.get(ind) : undefined;
+    if (ov?.visible === false) continue;
     if (
       isRootComp &&
+      ov?.visible !== true &&
       (runtimeHiddenLayers?.[layerName] === true || runtimeHiddenLayers?.[String(i)] === true)
     ) {
       continue;
     }
-
-    const ind = layer.ind ?? i + 1;
-    const ov = isRootComp ? overrideByInd.get(ind) : undefined;
-    if (ov?.visible === false) continue;
 
     const localFrame = frame + (ov?.timeOffset ?? 0);
     if (localFrame < layer.ip || localFrame > layer.op) continue;

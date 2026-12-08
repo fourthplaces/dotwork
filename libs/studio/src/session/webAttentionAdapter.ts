@@ -9,6 +9,21 @@ import type {
 
 export type { SurfaceAttentionAdapter, SurfaceAttentionHostCallbacks };
 
+/** DOM event name used by Desktop/Web hosts to forward OS `dotwork://` deep links into Studio. */
+export const DOTWORK_DEEP_LINK_EVENT = 'dotwork:deep-link';
+
+/** Dispatch an OS or host `dotwork://` deep link to the matching mounted Studio session. */
+export function dispatchStudioDeepLink(url: string, sessionId?: string | null): boolean {
+  if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  return window.dispatchEvent(
+    new CustomEvent(DOTWORK_DEEP_LINK_EVENT, {
+      detail: { url: trimmed, sessionId: sessionId ?? null },
+    }),
+  );
+}
+
 function webPrefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
   try {
@@ -53,7 +68,11 @@ export function createWebAttentionAdapter(options?: {
     if (typeof document === 'undefined') return;
     const attempt = () => pulseDomElement(findEl(), accentColor);
     if (!attempt()) {
-      setTimeout(attempt, 80);
+      setTimeout(() => {
+        if (!attempt()) {
+          setTimeout(attempt, 120);
+        }
+      }, 60);
     }
   };
 
@@ -80,7 +99,11 @@ export function createWebAttentionAdapter(options?: {
     pulseControlRow(candidateIds, accentColor) {
       pulseWithRetry(() => {
         for (const id of candidateIds) {
-          const hit = document.querySelector(`[data-testid="inspector-row-${escapeSelectorAttr(id)}"]`);
+          const escaped = escapeSelectorAttr(id);
+          const hit =
+            document.querySelector(`[data-testid="inspector-row-${escaped}"]`) ??
+            document.querySelector(`[data-testid="inspector-control-${escaped}"]`) ??
+            document.querySelector(`[data-control-id="${escaped}"]`);
           if (hit) return hit;
         }
         return null;
@@ -195,7 +218,17 @@ export function createWebAttentionAdapter(options?: {
         }
       }
 
+      const handleDeepLinkEvent = (evt: Event) => {
+        const detail = (evt as CustomEvent<{ url?: unknown; sessionId?: unknown }>).detail;
+        const url = typeof detail?.url === 'string' ? detail.url : '';
+        if (!url) return;
+        const targetSid = typeof detail?.sessionId === 'string' ? detail.sessionId : null;
+        if (targetSid && wsId && targetSid !== wsId) return;
+        callbacks.onUrlNavigation(url);
+      };
+
       window.addEventListener('hashchange', handleHashChange);
+      window.addEventListener(DOTWORK_DEEP_LINK_EVENT, handleDeepLinkEvent);
       window.addEventListener('focus', callbacks.onWindowSeen);
       document.addEventListener('visibilitychange', callbacks.onWindowSeen);
       window.addEventListener('pointerdown', callbacks.onPointerDown, { passive: true });
@@ -209,6 +242,7 @@ export function createWebAttentionAdapter(options?: {
         clearTimeout(initialHashTimer);
         bc?.close();
         window.removeEventListener('hashchange', handleHashChange);
+        window.removeEventListener(DOTWORK_DEEP_LINK_EVENT, handleDeepLinkEvent);
         window.removeEventListener('focus', callbacks.onWindowSeen);
         document.removeEventListener('visibilitychange', callbacks.onWindowSeen);
         window.removeEventListener('pointerdown', callbacks.onPointerDown);

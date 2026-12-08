@@ -523,3 +523,225 @@ test('PF11: AttentionController runs 100% headlessly via SurfaceAttentionAdapter
   assert.equal(unmounted, true);
   m.dispose();
 });
+
+test('T49: Spatial Pointing covers Control, Layer, Region (norm/world 2- & 4-tuple), and read-only PreviewFrame + exact Back restoration', () => {
+  const m = createMachine<DotworkState, DotworkEvent>({
+    reducer: rootReducer,
+    engines: [],
+    initialState,
+    deps: {},
+  });
+  m.dispatch({ type: 'ui/canvasResized', size: { width: 1000, height: 800 } });
+  m.dispatch({ type: 'canvas/transformSet', transform: { x: 0, y: 0, z: 1 } });
+  m.dispatch({ type: 'ui/rightTabSelected', tab: 'chat' });
+  m.dispatch({ type: 'ui/panelToggled', side: 'left' });
+  m.dispatch({ type: 'ui/panelToggled', side: 'right' });
+  m.dispatch({ type: 'ui/docVariantToggled', name: 'compact' });
+  m.dispatch({ type: 'ui/timelineSeeked', timeSeconds: 0.4 });
+  assert.equal(m.getState().workspace.leftPanelOpen, false);
+  assert.equal(m.getState().workspace.rightPanelOpen, false);
+
+  const hostCommands: Array<Record<string, unknown>> = [];
+  const hostSetControls: Array<[string, unknown]> = [];
+  const pulsedControls: Array<readonly string[]> = [];
+  const pulsedLayers: string[] = [];
+
+  const fakeHost = {
+    send(cmd: Record<string, unknown>) {
+      hostCommands.push(cmd);
+    },
+    subscribe: () => () => {},
+    dispose: () => {},
+    authoring: {
+      setControl(id: string, val: unknown) {
+        hostSetControls.push([id, val]);
+      },
+    },
+  };
+
+  const controller = createStudioAttentionController({
+    getState: () => m.getState(),
+    dispatch: (ev) => m.dispatch(ev),
+    getHost: () => fakeHost as never,
+    getMySessionId: () => 'sess-me',
+    getMyPrincipalId: () => 'user-me',
+    getSessionWorkspaceId: () => 'ws-1',
+    getDraggingControls: () => new Set(),
+    selectPcPage: () => {},
+    adapter: {
+      prefersReducedMotion: () => true,
+      isWindowVisibleAndFocused: () => true,
+      isTextInputFocused: () => false,
+      pulseControlRow: (ids) => pulsedControls.push(ids),
+      pulseLayerRow: (id) => pulsedLayers.push(id),
+      animateTransform: (_from, to, _ms, onFrame) => {
+        onFrame(to);
+        return () => {};
+      },
+      mount: () => () => {},
+    },
+  });
+
+  // 1) Control target opens Right Panel to Design tab and pulses control row without mutating doc
+  controller.applyStops(
+    [
+      {
+        target: { kind: 'control', id: 'schemaArg.speed' },
+        caption: 'Adjust playback speed',
+      },
+    ],
+    { id: 'agent-1', name: 'Designer' },
+    { recordBack: true, pointerId: 't49-ctrl' },
+  );
+  assert.equal(m.getState().workspace.rightPanelOpen, true);
+  assert.equal(m.getState().workspace.rightPanelTab, 'design');
+  assert.deepEqual(pulsedControls, [['schemaArg.speed']]);
+
+  // 2) Layer target opens Left Panel and pulses nested layer ID
+  controller.applyStops(
+    [
+      {
+        target: { kind: 'layer', id: 'lottie-layer:0:Rocket Body' },
+        caption: 'Inspect Rocket Body',
+      },
+    ],
+    { id: 'agent-1', name: 'Designer' },
+    { recordBack: false, pointerId: 't49-layer' },
+  );
+  assert.equal(m.getState().workspace.leftPanelOpen, true);
+  assert.deepEqual(pulsedLayers, ['lottie-layer:0:Rocket Body']);
+
+  // 3) Region targets: norm 2-tuple, norm 4-tuple, world 2-tuple, world 4-tuple
+  controller.applyStops(
+    [{ target: { kind: 'region', rect: [0.5, 0.25], space: 'norm' }, caption: 'Norm pinpoint' }],
+    { id: 'agent-1', name: 'Designer' },
+    { recordBack: false, pointerId: 't49-rn2' },
+  );
+  assert.deepEqual(m.getState().session.activeBeacon?.point, [500, 200]);
+  assert.equal(m.getState().session.activeBeacon?.box, null);
+
+  controller.applyStops(
+    [{ target: { kind: 'region', rect: [0.1, 0.2, 0.3, 0.4], space: 'norm' }, caption: 'Norm box' }],
+    { id: 'agent-1', name: 'Designer' },
+    { recordBack: false, pointerId: 't49-rn4' },
+  );
+  assert.deepEqual(m.getState().session.activeBeacon?.box, { x: 100, y: 160, width: 300, height: 320 });
+  assert.equal(m.getState().session.activeBeacon?.point, null);
+
+  controller.applyStops(
+    [{ target: { kind: 'region', rect: [120, 240], space: 'world' }, caption: 'World pinpoint' }],
+    { id: 'agent-1', name: 'Designer' },
+    { recordBack: false, pointerId: 't49-rw2' },
+  );
+  assert.deepEqual(m.getState().session.activeBeacon?.point, [120, 240]);
+
+  controller.applyStops(
+    [{ target: { kind: 'region', rect: [50, 60, 180, 90], space: 'world' }, caption: 'World box' }],
+    { id: 'agent-1', name: 'Designer' },
+    { recordBack: false, pointerId: 't49-rw4' },
+  );
+  assert.deepEqual(m.getState().session.activeBeacon?.box, { x: 50, y: 60, width: 180, height: 90 });
+
+  // 4) Ephemeral PreviewFrame (scene + variant + cue + t) previews read-only and Back restores exact prior state
+  hostCommands.length = 0;
+  hostSetControls.length = 0;
+  controller.applyStops(
+    [
+      {
+        target: { kind: 'region', rect: [0.5, 0.5], space: 'norm' },
+        caption: 'Preview frame at t=1.25s',
+        preview: { scene: 'orbit', variant: 'dark', cue: 'launch', t: 1.25 },
+      },
+    ],
+    { id: 'agent-1', name: 'Designer' },
+    { recordBack: false, pointerId: 't49-pv' },
+  );
+  assert.deepEqual(hostSetControls, [
+    ['render.scene', 'orbit'],
+    ['docVariants', 'dark'],
+  ]);
+  assert.deepEqual(hostCommands, [
+    { kind: 'fireCue', cueId: 'launch' },
+    { kind: 'setPlaying', playing: false },
+    { kind: 'seek', timeSeconds: 1.25 },
+  ]);
+  // Verify read-only: activeDocVariants in store was NOT mutated
+  assert.deepEqual(m.getState().stage.activeDocVariants, ['compact']);
+
+  // Restore Back restores exact prior panels, tab, docVariants, timeSeconds, and playing state
+  hostCommands.length = 0;
+  hostSetControls.length = 0;
+  controller.restoreBack();
+  assert.equal(m.getState().workspace.leftPanelOpen, false);
+  assert.equal(m.getState().workspace.rightPanelOpen, false);
+  assert.equal(m.getState().workspace.rightPanelTab, 'chat');
+  assert.deepEqual(hostSetControls, [['docVariants', 'compact']]);
+  assert.deepEqual(hostCommands, [
+    { kind: 'seek', timeSeconds: 0.4 },
+    { kind: 'setPlaying', playing: true },
+  ]);
+
+  // 5) 11/10 polish: Layer target resolves plain display name -> canonical virtual layer ID,
+  //    Control target with `pc.prop:*` opens Properties tab & selects `nodeId`, and activeCueId restores on Back
+  m.dispatch({
+    type: 'stage/layersSynced',
+    surfaceId: 'main',
+    layers: [{ id: 'lottie-layer:2:Rocket Body', name: 'Rocket Body', kind: 'element', virtual: true }],
+  });
+  m.dispatch({
+    type: 'stage/rectsCaptured',
+    rects: { badgePill: { x: 100, y: 100, width: 120, height: 24 } },
+  });
+  m.dispatch({
+    type: 'stage/playtestSynced',
+    playtest: {
+      scenes: [],
+      activeSceneIndex: 0,
+      cues: [
+        { id: '__all__', label: 'All', active: false },
+        { id: 'idle', label: 'idle', active: true },
+        { id: 'orbit', label: 'orbit', active: false },
+      ],
+      drivers: [],
+      calm: false,
+      supportsCutout: false,
+      supportsExportBundle: false,
+      variants: [],
+      candidates: [],
+      previewCandidateId: null,
+    },
+  });
+  pulsedLayers.length = 0;
+  controller.applyStops(
+    [{ target: { kind: 'layer', id: 'Rocket Body' }, caption: 'By human name' }],
+    { id: 'agent-1', name: 'Designer' },
+    { recordBack: false, pointerId: 't49-layer-name' },
+  );
+  assert.deepEqual(pulsedLayers, ['lottie-layer:2:Rocket Body']);
+
+  pulsedControls.length = 0;
+  controller.applyStops(
+    [
+      {
+        target: { kind: 'control', id: 'pc.prop:headline', nodeId: 'badgePill' },
+        caption: 'Edit headline prop',
+        preview: { cue: 'orbit' },
+      },
+    ],
+    { id: 'agent-1', name: 'Designer' },
+    { recordBack: true, pointerId: 't49-prop-ctrl' },
+  );
+  assert.equal(m.getState().selection.entityId, 'badgePill');
+  assert.equal(m.getState().workspace.rightPanelTab, 'properties');
+  assert.deepEqual(pulsedControls, [['pc.prop:headline']]);
+
+  hostCommands.length = 0;
+  controller.restoreBack();
+  assert.ok(
+    hostCommands.some((c) => c.kind === 'fireCue' && (c as { cueId?: string }).cueId === 'idle'),
+    'Back restores previously active cue',
+  );
+
+  controller.dispose();
+  m.dispose();
+});

@@ -330,6 +330,7 @@ export interface LottieEngineState {
   runtimeDirectionOverride: LottieDirection | null;
   runtimeMarkerOverride: string | null;
   sceneKey: string;
+  pcNodesKey?: string;
   invalidate?: () => void;
 }
 
@@ -710,7 +711,10 @@ export function parseLottieJson(raw: unknown): LottieJson | null {
   };
 }
 
-async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
+async function inflateRawBytes(
+  compressed: Uint8Array,
+  maxBytes = 32 * 1024 * 1024,
+): Promise<Uint8Array> {
   if (typeof DecompressionStream !== 'undefined') {
     const ds = new DecompressionStream('deflate-raw');
     const writer = ds.writable.getWriter();
@@ -728,14 +732,16 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
     const readPromise = (async () => {
       const chunks: Uint8Array[] = [];
       let total = 0;
-      const MAX_UNCOMPRESSED = 32 * 1024 * 1024;
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         if (value) {
           total += value.byteLength;
-          if (total > MAX_UNCOMPRESSED) {
-            throw new Error('Decompressed .lottie entry exceeds 32 MiB limit');
+          if (total > maxBytes) {
+            const limitErr = new Error('Decompressed .lottie entry exceeds 32 MiB limit');
+            await reader.cancel(limitErr).catch(() => {});
+            await writer.abort(limitErr).catch(() => {});
+            throw limitErr;
           }
           chunks.push(value);
         }
@@ -759,7 +765,10 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
  * Supports both Stored (method 0) and Deflate (method 8) ZIP entries, reads `manifest.json`
  * (dotLottie v1 & v2), and returns every valid Bodymovin animation inside the archive.
  */
-export async function unpackDotLottie(bytes: Uint8Array): Promise<DotLottieAnimationEntry[]> {
+export async function unpackDotLottie(
+  bytes: Uint8Array,
+  options?: { maxEntryBytes?: number; maxTotalBytes?: number; maxEntries?: number },
+): Promise<DotLottieAnimationEntry[]> {
   if (bytes.byteLength < 22) return [];
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // Locate End of Central Directory (0x06054b50) with exact comment-length verification
@@ -776,38 +785,53 @@ export async function unpackDotLottie(bytes: Uint8Array): Promise<DotLottieAnima
   }
   if (eocdOffset < 0) return [];
 
-  const totalEntries = dv.getUint16(eocdOffset + 10, true);
+  const MAX_ENTRIES = options?.maxEntries ?? 256;
+  const MAX_ENTRY_BYTES = options?.maxEntryBytes ?? 32 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = options?.maxTotalBytes ?? 64 * 1024 * 1024;
+  const totalEntries = Math.min(dv.getUint16(eocdOffset + 10, true), MAX_ENTRIES);
   const cdOffset = dv.getUint32(eocdOffset + 16, true);
+  if (cdOffset >= bytes.byteLength) return [];
   const decoder = new TextDecoder('utf-8');
   const files = new Map<string, Uint8Array>();
+  let totalUncompressed = 0;
 
   let pos = cdOffset;
   for (let i = 0; i < totalEntries && pos + 46 <= bytes.byteLength; i += 1) {
     if (dv.getUint32(pos, true) !== 0x02014b50) break;
     const method = dv.getUint16(pos + 10, true);
     const compSize = dv.getUint32(pos + 20, true);
+    const uncompSize = dv.getUint32(pos + 24, true);
     const nameLen = dv.getUint16(pos + 28, true);
     const extraLen = dv.getUint16(pos + 30, true);
     const commentLen = dv.getUint16(pos + 32, true);
     const localHeaderOffset = dv.getUint32(pos + 42, true);
+    if (pos + 46 + nameLen > bytes.byteLength) break;
     const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
     pos += 46 + nameLen + extraLen + commentLen;
 
-    if (name.endsWith('/')) continue;
+    if (name.endsWith('/') || !name.toLowerCase().endsWith('.json')) continue;
     if (localHeaderOffset + 30 > bytes.byteLength) continue;
     if (dv.getUint32(localHeaderOffset, true) !== 0x04034b50) continue;
     const localNameLen = dv.getUint16(localHeaderOffset + 26, true);
     const localExtraLen = dv.getUint16(localHeaderOffset + 28, true);
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart > bytes.byteLength || dataStart + compSize > bytes.byteLength) continue;
+    if (uncompSize > MAX_ENTRY_BYTES) continue;
+    const remainingBudget = MAX_TOTAL_BYTES - totalUncompressed;
+    if (remainingBudget <= 0) break;
+    const entryBudget = Math.min(MAX_ENTRY_BYTES, remainingBudget);
     const rawSlice = bytes.subarray(dataStart, dataStart + compSize);
     if (method === 0) {
+      if (rawSlice.byteLength > entryBudget) continue;
+      totalUncompressed += rawSlice.byteLength;
       files.set(name, rawSlice);
     } else if (method === 8) {
       try {
-        const inflated = await inflateRawBytes(rawSlice);
+        const inflated = await inflateRawBytes(rawSlice, entryBudget);
+        totalUncompressed += inflated.byteLength;
         files.set(name, inflated);
       } catch {
-        // Ignore entries that fail inflate
+        // Ignore entries that fail inflate or exceed size limits
       }
     }
   }
@@ -1700,7 +1724,7 @@ export function compileSceneToLottieDocument(
     for (const m of markerNodes) {
       const cm = str(m.args.name, m.name ?? 'segment');
       const rawStart = num(m.args.start, 0);
-      const tm = rawStart > 0 && rawStart <= 1 ? doc.ip + (doc.op - doc.ip) * rawStart : rawStart;
+      const tm = rawStart > 0 && rawStart < 1 ? doc.ip + (doc.op - doc.ip) * rawStart : rawStart;
       const dr = Math.max(1, num(m.args.duration, Math.round((doc.op - doc.ip) * 0.4)));
       const idx = existing.findIndex((e) => e.cm === cm);
       if (idx >= 0) existing[idx] = { cm, tm, dr };
@@ -1895,9 +1919,16 @@ export function exportLottieJson(
 ): string {
   const out = cloneLottieJson(compiled.json);
 
-  const rewriteColor = (hex: string, layerName: string, shapeName: string, kind: 'fill' | 'stroke'): string | null => {
+  const rewriteColor = (
+    hex: string,
+    layerName: string,
+    shapeName: string,
+    kind: 'fill' | 'stroke',
+    layerOv?: LottieLayerOverride,
+  ): string | null => {
+    if (kind === 'fill' && layerOv?.fill) return layerOv.fill;
+    if (kind === 'stroke' && layerOv?.stroke) return layerOv.stroke;
     const lowerHex = hex.toLowerCase();
-    if (runtimeColorOverrides[lowerHex]) return runtimeColorOverrides[lowerHex]!;
     for (const slot of compiled.colorSlots) {
       if (slot.target !== 'all' && slot.target !== kind) continue;
       if (
@@ -1908,39 +1939,194 @@ export function exportLottieJson(
         return slot.color;
       }
     }
+    if (runtimeColorOverrides[lowerHex]) return runtimeColorOverrides[lowerHex]!;
     return null;
   };
 
-  const patchShapes = (items: LottieShapeItem[] | undefined, layerName: string): void => {
+  const patchShapes = (
+    items: LottieShapeItem[] | undefined,
+    layerName: string,
+    layerOv?: LottieLayerOverride,
+  ): void => {
     if (!items) return;
     for (const item of items) {
       if (item.ty === 'gr' && item.it) {
-        patchShapes(item.it, layerName);
+        patchShapes(item.it, layerName, layerOv);
       } else if ((item.ty === 'fl' || item.ty === 'st') && item.c && !isKeyframeArray(item.c.k)) {
         const curHex = rgba01ToHex(evalColor(item.c, 0));
-        const nextHex = rewriteColor(curHex, layerName, item.nm ?? '', item.ty === 'fl' ? 'fill' : 'stroke');
+        const nextHex = rewriteColor(
+          curHex,
+          layerName,
+          item.nm ?? '',
+          item.ty === 'fl' ? 'fill' : 'stroke',
+          layerOv,
+        );
         if (nextHex) {
           const [r, g, b, a] = hexToRgba01(nextHex);
           item.c = { a: 0, k: [r, g, b, a] };
+        }
+        if (item.ty === 'st' && layerOv?.strokeWidth !== undefined) {
+          item.w = { a: 0, k: layerOv.strokeWidth };
         }
       }
     }
   };
 
+  const bakeScalarOffset = (
+    prop: LottieAnimatable<number> | undefined,
+    delta: number,
+    fallback: number,
+  ): LottieAnimatable<number> => {
+    if (!prop) return { a: 0, k: fallback + delta };
+    if (isKeyframeArray(prop.k)) {
+      return {
+        ...prop,
+        k: (prop.k as LottieKeyframe[]).map((kf) => ({
+          ...kf,
+          s: Array.isArray(kf.s) ? kf.s.map((v) => v + delta) : kf.s,
+          e: Array.isArray(kf.e) ? kf.e.map((v) => v + delta) : kf.e,
+        })),
+      };
+    }
+    if (typeof prop.k === 'number') return { ...prop, k: prop.k + delta };
+    return prop;
+  };
+
+  const bakeVecScale = (
+    prop: LottieAnimatable<number[]> | undefined,
+    factor: number,
+    fallback: number[],
+  ): LottieAnimatable<number[]> => {
+    if (!prop) return { a: 0, k: fallback.map((v) => v * factor) };
+    if (isKeyframeArray(prop.k)) {
+      return {
+        ...prop,
+        k: (prop.k as LottieKeyframe[]).map((kf) => ({
+          ...kf,
+          s: Array.isArray(kf.s) ? kf.s.map((v) => v * factor) : kf.s,
+          e: Array.isArray(kf.e) ? kf.e.map((v) => v * factor) : kf.e,
+        })),
+      };
+    }
+    if (Array.isArray(prop.k)) return { ...prop, k: (prop.k as number[]).map((v) => v * factor) };
+    return prop;
+  };
+
+  const bakeNumberScale = (
+    prop: LottieAnimatable<number> | undefined,
+    factor: number,
+    fallback: number,
+  ): LottieAnimatable<number> => {
+    if (!prop) return { a: 0, k: fallback * factor };
+    if (isKeyframeArray(prop.k)) {
+      return {
+        ...prop,
+        k: (prop.k as LottieKeyframe[]).map((kf) => ({
+          ...kf,
+          s: Array.isArray(kf.s) ? kf.s.map((v) => v * factor) : kf.s,
+          e: Array.isArray(kf.e) ? kf.e.map((v) => v * factor) : kf.e,
+        })),
+      };
+    }
+    if (typeof prop.k === 'number') return { ...prop, k: prop.k * factor };
+    return prop;
+  };
+
   out.layers = out.layers.map((layer, idx) => {
-    const clean = { ...layer };
+    const clean: LottieLayer = { ...layer };
     delete clean._dwSourceId;
     const nm = clean.nm ?? `Layer ${idx + 1}`;
     const ov = compiled.layerOverrides.find((o) => matchesPattern(nm, o.match, idx));
-    if (
-      ov?.visible === false ||
+    const isHidden =
       ov?.replace === true ||
-      runtimeHiddenLayers[nm] === true ||
-      runtimeHiddenLayers[String(idx)] === true
-    ) {
+      (ov?.visible !== undefined
+        ? ov.visible === false
+        : runtimeHiddenLayers[nm] === true || runtimeHiddenLayers[String(idx)] === true);
+    if (isHidden) {
       clean.hd = true;
     }
-    if (clean.ty === 4) patchShapes(clean.shapes, nm);
+
+    // Bake declarative `<Layer>` transform & timing overrides
+    if (ov) {
+      const ks: LottieTransform = { ...(clean.ks ?? {}) };
+      if (ov.x !== undefined || ov.y !== undefined) {
+        if (ks.p && isKeyframeArray(ks.p.k)) {
+          const patchVec = (arr: number[] | undefined): number[] | undefined => {
+            if (!Array.isArray(arr)) return arr;
+            const next = [...arr];
+            if (ov.x !== undefined) next[0] = ov.x;
+            if (ov.y !== undefined) next[1] = ov.y;
+            return next;
+          };
+          ks.p = {
+            ...ks.p,
+            k: (ks.p.k as LottieKeyframe[]).map((kf) => ({
+              ...kf,
+              s: patchVec(kf.s),
+              e: patchVec(kf.e),
+            })),
+          };
+        } else {
+          const curPos = evalMulti(ks.p, 0, [out.w * 0.5, out.h * 0.5, 0]);
+          ks.p = {
+            a: 0,
+            k: [ov.x ?? curPos[0] ?? 0, ov.y ?? curPos[1] ?? 0, curPos[2] ?? 0],
+          };
+        }
+      }
+      if (ov.scale !== undefined) {
+        ks.s = bakeVecScale(ks.s, ov.scale, [100, 100, 100]);
+      }
+      if (ov.rotation !== undefined) {
+        ks.r = bakeScalarOffset(ks.r, ov.rotation, 0);
+      }
+      if (ov.opacity !== undefined) {
+        ks.o = bakeNumberScale(ks.o, clamp(ov.opacity, 0, 1), 100);
+      }
+      clean.ks = ks;
+      if (ov.timeOffset !== undefined && ov.timeOffset !== 0) {
+        clean.st = (clean.st ?? 0) - ov.timeOffset;
+      }
+    }
+
+    // Bake Solid layer (`ty === 1`) colors
+    if (clean.ty === 1 && typeof clean.sc === 'string' && clean.sc) {
+      const nextSolid = rewriteColor(clean.sc, nm, nm, 'fill', ov);
+      if (nextSolid) clean.sc = nextSolid;
+    }
+
+    // Bake Shape layer (`ty === 4`) fill/stroke overrides
+    if (clean.ty === 4) patchShapes(clean.shapes, nm, ov);
+
+    // Bake `<TextSlot>` overrides on Text layers (`ty === 5`)
+    if (clean.ty === 5 && clean.t?.d?.k && Array.isArray(clean.t.d.k)) {
+      const matchedTextSlot = compiled.textSlots.find(
+        (slot) =>
+          matchesPattern(nm, slot.match, idx) ||
+          clean.t!.d!.k!.some((kf) => matchesPattern(kf.s?.t ?? '', slot.match)),
+      );
+      if (matchedTextSlot) {
+        clean.t = {
+          ...clean.t,
+          d: {
+            ...clean.t.d,
+            k: clean.t.d.k.map((kf) => {
+              const nextS = { ...(kf.s ?? {}) };
+              nextS.t = matchedTextSlot.text;
+              if (matchedTextSlot.size !== undefined) {
+                nextS.s = matchedTextSlot.size;
+              }
+              if (matchedTextSlot.color) {
+                const [r, g, b] = hexToRgba01(matchedTextSlot.color);
+                nextS.fc = [r, g, b];
+              }
+              return { ...kf, s: nextS };
+            }),
+          },
+        };
+      }
+    }
+
     return clean;
   });
 

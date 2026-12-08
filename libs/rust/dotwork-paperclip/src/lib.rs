@@ -16,6 +16,7 @@ pub use paperclip_native;
 
 pub mod book;
 pub mod engine;
+pub mod scaffold;
 pub mod schema;
 pub mod skin;
 
@@ -27,6 +28,10 @@ pub use engine::{
     brushwork_capabilities, dotwork_engine_registry, dotwork_mount_codegen,
     dotwork_mount_codegen_for_graph, dotwork_mount_codegen_for_graph_with_schemas,
     skin_capabilities, BrushworkTargetEngine, SkinTargetEngine,
+};
+pub use scaffold::{
+    app_starters, component_name_from_title, find_app_starter, sanitize_slug, scaffold_app_files,
+    title_from_slug, AppStarterInfo, AppStarterSpec, ScaffoldFile, ScaffoldedApp,
 };
 pub use schema::{brushwork_target_schema, dotwork_schema_registry, skin_target_schema};
 pub use skin::{

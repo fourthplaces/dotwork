@@ -120,6 +120,9 @@ export type ViewRestoreSnapshot = {
   previewPlayback?: {
     playing: boolean;
     sceneIndex: number;
+    timeSeconds?: number | null;
+    docVariants?: string[];
+    activeCueId?: string | null;
   } | null;
 };
 

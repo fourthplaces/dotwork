@@ -13,10 +13,12 @@ import {
 import {
   buildWebEngineScene,
   compileSchemaToControls,
+  createSchemaPcStyleSchema,
   defineWebEngine,
   synthesizeAiManifest,
   type EngineTargetSchema,
 } from '../src/index.ts';
+import { lottieController } from '../../../examples/paperclip/engines/lottie/controller.ts';
 import {
   compileSceneToLottieDocument,
   evalMulti,
@@ -952,4 +954,320 @@ test('custom/lottie virtual sub-layers support capability-toggled Move, Scale, R
   assert.equal(muts[0]!.label, 'Rotate Rocket');
   unsub();
   host.dispose();
+});
+
+test('T46: Lottie hardening — marker cues, override reconciliation, ZIP safety, Marker(start:1), export baking, and schemaKit', async () => {
+  // 1. Marker(start: 1) means frame 1 (not doc.op), while fractional 0.5 means midpoint
+  const markerScene = buildWebEngineScene(
+    {
+      root: {
+        id: 'lottie-root',
+        sourceId: 'lottie-root',
+        tag: 'Lottie',
+        args: { src: 'procedural', width: 400, height: 400, duration: 2, fps: 60 },
+        children: [
+          { id: 'm1', sourceId: 'm1', tag: 'Marker', args: { name: 'frameOne', start: 1, duration: 20 }, children: [] },
+          { id: 'm2', sourceId: 'm2', tag: 'Marker', args: { name: 'halfway', start: 0.5, duration: 30 }, children: [] },
+        ],
+      },
+    },
+    {},
+    {},
+    {},
+  );
+  const compiledMarkers = compileSceneToLottieDocument(markerScene, {}, null, {});
+  const m1 = compiledMarkers.markers.find((m) => m.cm === 'frameOne');
+  const m2 = compiledMarkers.markers.find((m) => m.cm === 'halfway');
+  assert.equal(m1?.tm, 1, 'Marker(start: 1) stays at frame 1 rather than jumping to doc.op');
+  assert.equal(m2?.tm, 60, 'Marker(start: 0.5) resolves to fractional midpoint');
+
+  // 2. Preview controller step syncs external runtimeMarkerOverride changes cleanly
+  const ctrlState = {
+    compiled: compiledMarkers,
+    loadedPresets: {},
+    activeSrc: 'procedural',
+    runtimeSrcOverride: null,
+    customJson: null,
+    customName: null,
+    loadedPackEntries: [],
+    externalCache: {},
+    externalPending: {},
+    externalErrors: {},
+    scrubTimeSeconds: null,
+    lastFrame: 0,
+    layerBounds: {},
+    runtimeColorOverrides: {},
+    runtimeHiddenLayers: {},
+    runtimeLayerTransforms: {},
+    dragBaseline: {},
+    runtimeProgressOverride: null,
+    runtimePlayingOverride: true,
+    runtimeSpeedOverride: 1,
+    runtimeLoopOverride: 'loop' as const,
+    runtimeDirectionOverride: 'forward' as const,
+    runtimeMarkerOverride: null as string | null,
+    sceneKey: '',
+  };
+  const runtime = lottieController.create(markerScene, ctrlState);
+  ctrlState.runtimeMarkerOverride = 'halfway';
+  lottieController.step(
+    runtime,
+    markerScene,
+    ctrlState,
+    0.05,
+    { keys: new Set(), justPressed: new Set() },
+    { width: 400, height: 400, dpr: 1 },
+  );
+  assert.equal(runtime.marker, 'halfway');
+  assert.ok(runtime.currentFrame >= 60 && runtime.currentFrame <= 90, 'preview jumped into halfway marker');
+  lottieController.dispose?.(runtime);
+
+  // 3. Export baking: <Layer> transforms/paints, <TextSlot> overrides, and Solid layer (ty === 1) colors
+  const solidAndTextDoc: LottieJson = {
+    v: '5.9.0',
+    fr: 60,
+    ip: 0,
+    op: 120,
+    w: 400,
+    h: 400,
+    nm: 'BakeTest',
+    layers: [
+      {
+        ddd: 0,
+        ind: 1,
+        ty: 1,
+        nm: 'Bg Solid',
+        sc: '#112233',
+        sw: 400,
+        sh: 400,
+        ks: { o: { a: 0, k: 100 }, r: { a: 0, k: 0 }, p: { a: 0, k: [200, 200, 0] }, a: { a: 0, k: [200, 200, 0] }, s: { a: 0, k: [100, 100, 100] } },
+        ip: 0,
+        op: 120,
+        st: 0,
+      },
+      {
+        ddd: 0,
+        ind: 2,
+        ty: 4,
+        nm: 'Hero Badge',
+        ks: { o: { a: 0, k: 100 }, r: { a: 0, k: 10 }, p: { a: 0, k: [100, 100, 0] }, a: { a: 0, k: [0, 0, 0] }, s: { a: 0, k: [100, 100, 100] } },
+        shapes: [
+          { ty: 'rc', nm: 'Box', p: { a: 0, k: [0, 0] }, s: { a: 0, k: [80, 40] }, r: { a: 0, k: 4 } },
+          { ty: 'fl', nm: 'Fill', c: { a: 0, k: [1, 0, 0, 1] }, o: { a: 0, k: 100 } },
+          { ty: 'st', nm: 'Stroke', c: { a: 0, k: [0, 0, 1, 1] }, w: { a: 0, k: 2 }, o: { a: 0, k: 100 } },
+        ],
+        ip: 0,
+        op: 120,
+        st: 0,
+      },
+      {
+        ddd: 0,
+        ind: 3,
+        ty: 5,
+        nm: 'Headline',
+        ks: { o: { a: 0, k: 100 }, r: { a: 0, k: 0 }, p: { a: 0, k: [200, 200, 0] }, a: { a: 0, k: [0, 0, 0] }, s: { a: 0, k: [100, 100, 100] } },
+        t: { d: { k: [{ t: 0, s: { t: 'Old Title', s: 24, fc: [1, 1, 1] } }] } },
+        ip: 0,
+        op: 120,
+        st: 0,
+      },
+    ],
+  };
+  const bakeScene = buildWebEngineScene(
+    {
+      root: {
+        id: 'bake-root',
+        sourceId: 'bake-root',
+        tag: 'Lottie',
+        args: { src: 'bake' },
+        children: [
+          { id: 'cs1', sourceId: 'cs1', tag: 'ColorSlot', args: { match: '#112233', color: '#0b1020' }, children: [] },
+          {
+            id: 'ov-hero',
+            sourceId: 'ov-hero',
+            tag: 'Layer',
+            args: {
+              match: 'Hero Badge',
+              x: 240,
+              y: 180,
+              scale: 1.5,
+              rotation: 25,
+              opacity: 0.5,
+              fill: '#00ff88',
+              stroke: '#ff00aa',
+              strokeWidth: 6,
+            },
+            children: [],
+          },
+          {
+            id: 'ts1',
+            sourceId: 'ts1',
+            tag: 'TextSlot',
+            args: { match: 'Headline', text: 'Shipped!', size: 42, color: '#ffee00' },
+            children: [],
+          },
+        ],
+      },
+    },
+    {},
+    {},
+    {},
+  );
+  const compiledBake = compileSceneToLottieDocument(bakeScene, { bake: solidAndTextDoc }, null, {});
+  const baked = JSON.parse(exportLottieJson(compiledBake)) as LottieJson;
+  assert.equal(baked.layers[0]!.sc, '#0b1020', 'Solid layer color baked via ColorSlot');
+  assert.deepEqual(baked.layers[1]!.ks?.p?.k, [240, 180, 0], 'Layer x/y baked');
+  assert.deepEqual(baked.layers[1]!.ks?.s?.k, [150, 150, 150], 'Layer scale baked');
+  assert.equal(baked.layers[1]!.ks?.r?.k, 35, 'Layer rotation offset baked');
+  assert.equal(baked.layers[1]!.ks?.o?.k, 50, 'Layer opacity baked');
+  assert.equal(baked.layers[1]!.shapes?.[2]?.w?.k, 6, 'Layer strokeWidth baked');
+  assert.equal(baked.layers[2]!.t?.d?.k?.[0]?.s?.t, 'Shipped!', 'TextSlot text baked');
+  assert.equal(baked.layers[2]!.t?.d?.k?.[0]?.s?.s, 42, 'TextSlot size baked');
+  const packed = packDotLottie(compiledBake, {}, {}, 'bake');
+  assert.ok(packed.animationJson.includes('Shipped!'), 'packDotLottie includes baked overrides');
+
+  // 4. Malformed / truncated / non-JSON / oversized deflate-bomb ZIP entries handled safely without hanging
+  const nonJsonZip = makeMinimalStoredZip([
+    { name: 'images/huge.png', data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) },
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify({ animations: [{ id: 'a' }] })) },
+  ]);
+  const unpackedNonJson = await unpackDotLottie(nonJsonZip);
+  assert.equal(unpackedNonJson.length, 0);
+  // Real deflate stream exceeding maxEntryBytes cancels reader + aborts writer cleanly with zero hang
+  const hugeJsonStr = JSON.stringify({ ...solidAndTextDoc, nm: 'x'.repeat(200_000) });
+  const deflateBombZip = makeMinimalStoredZip([
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify({ animations: [{ id: 'bomb' }] })) },
+    { name: 'animations/bomb.json', data: Buffer.from(hugeJsonStr), deflate: true },
+  ]);
+  const t0 = performance.now();
+  const bombRes = await unpackDotLottie(deflateBombZip, { maxEntryBytes: 16 * 1024 });
+  assert.equal(bombRes.length, 0, 'oversized deflate entry rejected cleanly');
+  assert.ok(performance.now() - t0 < 2000, 'oversized deflate abort finished without backpressure deadlock');
+  // Partial-axis keyframed position override preserves untouched Y animation keyframes on export
+  const keyframedPosDoc: LottieJson = {
+    ...solidAndTextDoc,
+    layers: [
+      {
+        ...solidAndTextDoc.layers[1]!,
+        ks: {
+          ...solidAndTextDoc.layers[1]!.ks,
+          p: {
+            a: 1,
+            k: [
+              { t: 0, s: [100, 320, 0], e: [100, 140, 0] },
+              { t: 60, s: [100, 140, 0] },
+            ],
+          },
+        },
+      },
+    ],
+  };
+  const partialAxisScene = buildWebEngineScene(
+    {
+      root: {
+        id: 'pa-root',
+        sourceId: 'pa-root',
+        tag: 'Lottie',
+        args: { src: 'pa' },
+        children: [
+          { id: 'ov-x', sourceId: 'ov-x', tag: 'Layer', args: { match: 'Hero Badge', x: 260 }, children: [] },
+        ],
+      },
+    },
+    {},
+    {},
+    {},
+  );
+  const partialBaked = JSON.parse(
+    exportLottieJson(compileSceneToLottieDocument(partialAxisScene, { pa: keyframedPosDoc }, null, {})),
+  ) as LottieJson;
+  assert.equal(partialBaked.layers[0]!.ks?.p?.a, 1, 'keyframed position stays animated');
+  const kfs = partialBaked.layers[0]!.ks?.p?.k as Array<{ s?: number[]; e?: number[] }>;
+  assert.deepEqual(kfs[0]!.s, [260, 320, 0], 'X replaced while Y keyframe start preserved');
+  assert.deepEqual(kfs[0]!.e, [260, 140, 0], 'X replaced while Y keyframe end preserved');
+  // Truncated/corrupt compSize ZIP returns [] cleanly
+  const corruptZip = new Uint8Array(nonJsonZip);
+  corruptZip[20] = 0xff;
+  assert.deepEqual(await unpackDotLottie(corruptZip.subarray(0, 10)), []);
+
+  // 5. Declarative <Layer visible={true}> overrides stale runtimeHiddenLayers in renderer
+  const noopCtx = new Proxy(
+    {},
+    {
+      get(_t, prop) {
+        if (prop === 'canvas') return { width: 400, height: 400 };
+        if (prop === 'measureText') return () => ({ width: 40 });
+        return () => {};
+      },
+    },
+  ) as unknown as CanvasRenderingContext2D;
+  const visibleScene = buildWebEngineScene(
+    {
+      root: {
+        id: 'vis-root',
+        sourceId: 'vis-root',
+        tag: 'Lottie',
+        args: { src: 'bake' },
+        children: [
+          { id: 'ov-vis', sourceId: 'ov-vis', tag: 'Layer', args: { match: 'Hero Badge', visible: true }, children: [] },
+        ],
+      },
+    },
+    {},
+    {},
+    {},
+  );
+  const compiledVis = compileSceneToLottieDocument(visibleScene, { bake: solidAndTextDoc }, null, {});
+  const visRender = renderLottieFrame(noopCtx, {
+    compiled: compiledVis,
+    frame: 0,
+    width: 400,
+    height: 400,
+    dpr: 1,
+    mode: 'design',
+    runtimeHiddenLayers: { 'Hero Badge': true },
+  });
+  assert.ok(visRender.boundsBySourceId['ov-vis'], 'explicit declarative visible:true overrides stale runtimeHiddenLayers');
+
+  // 6. <Ring> resize/scale uses width/height (not radius)
+  const engineSrc = fs.readFileSync(path.join(LOTTIE_DIR, 'engine.ts'), 'utf8');
+  assert.ok(!engineSrc.includes("shapeKind === 'ring'"), 'Ring no longer routed to radius-only resize/scale branch');
+
+  // 7. schemaKit: pills provenance forwarding + per-tag argKindByTag scoping
+  const testSchema: EngineTargetSchema = {
+    id: 'custom/test-kit',
+    elements: [
+      {
+        tag: 'Alpha',
+        args: [
+          { name: 'mode', type: 'enum', display: 'pills', options: ['a', 'b'], default: 'a' },
+          { name: 'size', type: 'number', default: 10 },
+        ],
+      },
+      {
+        tag: 'Beta',
+        args: [{ name: 'size', type: 'string', default: 'large' }],
+      },
+    ],
+  };
+  const controls = compileSchemaToControls(testSchema, 'Alpha', {
+    mode: { value: 'b', origin: { kind: 'baseStyle' }, tokenRef: 'theme.mode' },
+  });
+  const pillCtrl = controls[0]?.controls.find((c) => c.id === 'schemaArg.mode');
+  assert.ok(
+    pillCtrl && pillCtrl.kind === 'pills' && pillCtrl.provenance?.kind === 'token' && pillCtrl.provenance.label === 'theme.mode',
+    'pills control forwards provenance',
+  );
+
+  const pcStyle = createSchemaPcStyleSchema(testSchema);
+  const alphaMut = pcStyle.buildMutations('schemaArg.size', 42, {
+    elementId: 'a1',
+    node: { tag: 'Alpha' } as never,
+  });
+  const betaMut = pcStyle.buildMutations('schemaArg.size', 'xl', {
+    elementId: 'b1',
+    node: { tag: 'Beta' } as never,
+  });
+  assert.deepEqual((alphaMut[0] as { value: unknown }).value, { kind: 'number', value: 42 });
+  assert.deepEqual((betaMut[0] as { value: unknown }).value, { kind: 'str', value: 'xl' });
 });

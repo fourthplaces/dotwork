@@ -939,6 +939,7 @@ export type InspectorControlSpec = (
       value: string;
       options: Array<{ value: string; label: string }>;
       rowGroup?: string;
+      provenance?: InspectorControlProvenance;
     }
   | {
       kind: 'image';

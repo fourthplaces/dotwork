@@ -2,9 +2,14 @@ import type { EngineCreator } from '@fourthplaces/machine';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen as tauriListen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { loadCustomEnginePlugin } from '@dotwork/code-runtime';
+import {
+  createStreamSurfacePluginFromDescriptor,
+  loadCustomEnginePlugin,
+  type SurfaceRunnerDescriptor,
+} from '@dotwork/code-runtime';
 import type { DropActionSpec, RenderEnginePlugin } from '@dotwork/stage-protocol';
-import type { DotworkStudioHandle } from '@dotwork/studio';
+import { dispatchStudioDeepLink, type DotworkStudioHandle } from '@dotwork/studio';
+import { parseDotworkDeepLink } from './deepLink';
 import type { DesktopEvent } from './events';
 import {
   buildRegistryForSession,
@@ -38,6 +43,7 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
   const doFetch = deps.fetchImpl ?? globalThis.fetch;
 
   let didAutoOpen = false;
+  let didInitialDeepLink = false;
   let exportClearTimer: ReturnType<typeof setTimeout> | null = null;
   const noticeTimers = new Set<ReturnType<typeof setTimeout>>();
   const cleanups: Array<() => void> = [];
@@ -51,6 +57,38 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
     dispatch({ type: 'ui/noticeReported', text });
   };
 
+  const handleDeepLinkUrl = async (rawUrl: string) => {
+    const parsed = parseDotworkDeepLink(rawUrl);
+    if (!parsed) return;
+    const state = getState();
+    const existingTab =
+      state.tabs.find((t) => t.sessionId === parsed.sessionId) ??
+      (parsed.sessionId === 'active' ? selectActiveTab(state) : null);
+    if (existingTab) {
+      dispatch({ type: 'ui/tabSelected', tabId: existingTab.sessionId });
+      if (parsed.hasTargetParams) {
+        dispatchStudioDeepLink(parsed.url, existingTab.sessionId);
+      }
+      return;
+    }
+    try {
+      dispatch({ type: 'desktop/errorCleared' });
+      const attached = await invoke<OpenedTab>('gallery_attach_session', {
+        sessionId: parsed.sessionId,
+      });
+      dispatch({ type: 'desktop/tabOpened', tab: attached });
+      if (parsed.hasTargetParams) {
+        const timer = setTimeout(() => {
+          noticeTimers.delete(timer);
+          dispatchStudioDeepLink(parsed.url, attached.sessionId);
+        }, 120);
+        noticeTimers.add(timer);
+      }
+    } catch (err) {
+      reportError(err);
+    }
+  };
+
   const refreshGallery = async () => {
     if (!deps.isTauri()) return;
     try {
@@ -62,6 +100,10 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
       if (!didAutoOpen && meta.initialOpenPath) {
         didAutoOpen = true;
         void openProjectPath(meta.initialOpenPath);
+      }
+      if (!didInitialDeepLink && meta.initialDeepLink) {
+        didInitialDeepLink = true;
+        void handleDeepLinkUrl(meta.initialDeepLink);
       }
     } catch (err) {
       reportError(err);
@@ -227,6 +269,35 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
           reportError(err);
         }
       }
+      // Also attach any server-advertised stream surface runner (SwiftUI, Compose, external runners)
+      // declaratively so Desktop streams live native previews without any target hardcoding.
+      try {
+        const snapRes = await doFetch(activeTab.endpoint);
+        if (snapRes.ok) {
+          const snapBody = (await snapRes.json()) as {
+            snapshot?: {
+              activePcPath?: string | null;
+              surfaceRunner?: SurfaceRunnerDescriptor | null;
+            };
+            activePcPath?: string | null;
+            surfaceRunner?: SurfaceRunnerDescriptor | null;
+          };
+          const snap = snapBody.snapshot ?? snapBody;
+          const pcPath = snap?.activePcPath ?? activeTab.activePcPath ?? null;
+          if (snap?.surfaceRunner && pcPath) {
+            const streamPlugin = createStreamSurfacePluginFromDescriptor(
+              snap.surfaceRunner,
+              activeTab.endpoint,
+              pcPath,
+            );
+            const idx = loaded.findIndex((p) => p.targetId === snap.surfaceRunner!.targetId);
+            if (idx >= 0) loaded[idx] = streamPlugin;
+            else loaded.push(streamPlugin);
+          }
+        }
+      } catch {
+        /* stream runner discovery is optional */
+      }
       dispatch({ type: 'desktop/customPluginsLoaded', sessionId: activeTab.sessionId, plugins: loaded });
     } catch {
       /* custom engine discovery is optional */
@@ -272,6 +343,26 @@ export const tauriDesktopEngine: EngineCreator<DesktopState, DesktopEvent, Deskt
         dispatch({ type: 'ui/tabCloseRequested', sessionId: activeTab.sessionId });
       } else if (activeTab) {
         deps.getStudioHandle(activeTab.sessionId)?.executeCommand(action);
+      }
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else cleanups.push(unlisten);
+    });
+
+    void tauriListen<string>('dotwork://open-url', (event) => {
+      if (disposed) return;
+      if (typeof event.payload === 'string') {
+        void handleDeepLinkUrl(event.payload);
+      }
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else cleanups.push(unlisten);
+    });
+
+    void tauriListen<string>('dotwork://open-file', (event) => {
+      if (disposed) return;
+      if (typeof event.payload === 'string') {
+        void openProjectPath(event.payload);
       }
     }).then((unlisten) => {
       if (disposed) unlisten();

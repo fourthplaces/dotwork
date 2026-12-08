@@ -208,7 +208,15 @@ export function StageTopBar(props: {
         loading: true,
         error: null,
       }));
-      if (matchedExport && props.stageHost?.authoring?.exportArtifact) {
+      if (matchedExport) {
+        if (!props.stageHost?.authoring?.exportArtifact) {
+          setCodeModal((prev) => ({
+            ...prev,
+            loading: false,
+            error: `Active engine does not expose an artifact exporter for "${matchedExport.label}".`,
+          }));
+          return;
+        }
         void Promise.resolve(props.stageHost.authoring.exportArtifact(matchedExport.id))
           .then((res) => {
             if (seq !== compileSeqRef.current) return;
@@ -253,7 +261,14 @@ export function StageTopBar(props: {
           });
         return;
       }
-      if (!props.sessionClient) return;
+      if (!props.sessionClient) {
+        setCodeModal((prev) => ({
+          ...prev,
+          loading: false,
+          error: 'No active Studio session connected for code compilation.',
+        }));
+        return;
+      }
       const pcTarget = target as PcCodeTarget;
       void props.sessionClient
         .compilePcTarget(pcTarget, {
@@ -852,12 +867,19 @@ export function StageTopBar(props: {
                       ? `Export ${engineExportFormats.map((f) => f.label).join(', ')} and Design Tokens`
                       : 'Inspect compiled React TSX, SwiftUI, Jetpack Compose, and Design Tokens',
                   onClick: () => {
+                    const builtinTargets = new Set(['react', 'swiftui', 'compose', 'tokens']);
+                    const activeTarget = (pcTree?.target ?? project?.targetId ?? '').toLowerCase();
+                    const preferredBuiltin = builtinTargets.has(activeTarget)
+                      ? activeTarget
+                      : 'react';
                     const defaultTarget =
                       engineExportFormats.length > 0
                         ? engineExportFormats.some((f) => f.id === codeModal.target)
                           ? codeModal.target
                           : engineExportFormats[0]!.id
-                        : codeModal.target;
+                        : codeModal.open && builtinTargets.has(codeModal.target)
+                          ? codeModal.target
+                          : preferredBuiltin;
                     runCompile(defaultTarget, codeModal.packageName);
                   },
                 }}

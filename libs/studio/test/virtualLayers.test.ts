@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LayerNode, PlaytestStateSnapshot } from '@dotwork/stage-protocol';
 import { initialState } from '../src/app/state.ts';
+import { selectionReducer } from '../src/domains/selection/reducer.ts';
+import { stageReducer } from '../src/domains/stage/reducer.ts';
+import { sessionReducer } from '../src/domains/session/reducer.ts';
 import { createStudioCommandRegistry } from '../src/commands/registry.ts';
 import { buildStagePlaytestPills, buildStudioFocus } from '../src/session/focusAndPatch.ts';
 import { mergeRuntimeVirtualLayers } from '../src/session/pcLayerTree.ts';
@@ -217,4 +220,73 @@ test('buildStudioFocus exports all active freehand doodle strokes (normalized + 
   state.session.doodlesDimmed = true;
   const dimmedFocus = buildStudioFocus(state);
   assert.equal(dimmedFocus.doodles, undefined);
+});
+
+test('T45: nested virtual layers deduplicate IDs, exclusive compVariants toggle cleanly, Escape unwinds Doodle without deselecting, and page/scene switch clears runtimeLayers', () => {
+  // 1. Recursive nested virtual descendants + duplicate ID dedup
+  const ast: LayerNode[] = [
+    { id: 'host-1', sourceId: 'host-1', name: 'Canvas', kind: 'element', indent: 0 },
+  ];
+  const nestedVirtuals: LayerNode[] = [
+    { id: 'v:group', parentId: 'host-1', name: 'Group', kind: 'element', virtual: true },
+    { id: 'v:group', parentId: 'host-1', name: 'Group Dup', kind: 'element', virtual: true },
+    { id: 'v:child', parentId: 'v:group', name: 'Child', kind: 'element', virtual: true },
+    { id: 'v:leaf', parentId: 'v:child', name: 'Leaf', kind: 'element', virtual: true },
+  ];
+  const merged = mergeRuntimeVirtualLayers(ast, nestedVirtuals, 'v:leaf');
+  assert.deepEqual(
+    merged.map((l) => [l.id, l.indent, Boolean(l.hasChildren)]),
+    [
+      ['host-1', 0, true],
+      ['v:group', 1, true],
+      ['v:child', 2, true],
+      ['v:leaf', 3, false],
+    ],
+  );
+  assert.equal(merged[3]!.selected, true);
+
+  // 2. Exclusive compVariant toggling swaps sibling states atomically
+  const st = structuredClone(initialState);
+  stageReducer(st, { type: 'ui/docVariantToggled', name: 'sm', exclusivePeers: ['md', 'lg'], id: 'e1', at: '0' } as never);
+  assert.deepEqual(st.stage.activeDocVariants, ['sm']);
+  stageReducer(st, { type: 'ui/docVariantToggled', name: 'lg', exclusivePeers: ['sm', 'md'], id: 'e2', at: '0' } as never);
+  assert.deepEqual(st.stage.activeDocVariants, ['lg']);
+  // Toggling an already-active exclusive variant turns it off cleanly
+  stageReducer(st, { type: 'ui/docVariantToggled', name: 'lg', exclusivePeers: ['sm', 'md'], id: 'e3', at: '0' } as never);
+  assert.deepEqual(st.stage.activeDocVariants, []);
+
+  // 3. Escape while doodleMode !== 'off' exits Doodle without deselecting the active layer
+  const escState = structuredClone(initialState);
+  escState.selection.entityId = 'lottie-layer:0:Rocket Body';
+  escState.session.doodleMode = 'stroke';
+  selectionReducer(escState, { type: 'ui/escapePressed', id: 'e4', at: '0' } as never);
+  assert.equal(escState.selection.entityId, 'lottie-layer:0:Rocket Body', 'active layer stays selected on Escape while exiting Doodle');
+  sessionReducer(escState, { type: 'ui/escapePressed', id: 'e4', at: '0' } as never);
+  assert.equal(escState.session.doodleMode, 'off', 'Doodle mode exits cleanly on first Escape');
+  selectionReducer(escState, { type: 'ui/escapePressed', id: 'e5', at: '0' } as never);
+  assert.equal(escState.selection.entityId, null, 'second Escape deselects the active layer');
+
+  // 4. Draft comment pin resolves virtual layer display name cleanly
+  const pinState = structuredClone(initialState);
+  pinState.canvas.size = { width: 800, height: 600 };
+  pinState.canvas.placingComment = true;
+  pinState.selection.entityId = 'lottie-layer:0:Rocket Body';
+  pinState.stage.runtimeLayers = [
+    { id: 'lottie-layer:0:Rocket Body', name: 'Rocket Body', kind: 'element', virtual: true },
+  ];
+  selectionReducer(pinState, { type: 'ui/canvasClicked', point: { x: 200, y: 200 }, id: 'e6', at: '0' } as never);
+  assert.equal(pinState.selection.draftPin?.entityName, 'Rocket Body');
+
+  // 5. Page switch & scene switch clear stale runtimeLayers
+  const switchState = structuredClone(initialState);
+  switchState.stage.runtimeLayers = [
+    { id: 'v:old', name: 'Old Virtual', kind: 'element', virtual: true },
+  ];
+  stageReducer(switchState, { type: 'session/activePcPathChanged', path: 'other.pc', id: 'e7', at: '0' } as never);
+  assert.deepEqual(switchState.stage.runtimeLayers, []);
+  switchState.stage.runtimeLayers = [
+    { id: 'v:old2', name: 'Old Virtual 2', kind: 'element', virtual: true },
+  ];
+  stageReducer(switchState, { type: 'ui/sceneTapped', sceneIndex: 1, id: 'e8', at: '0' } as never);
+  assert.deepEqual(switchState.stage.runtimeLayers, []);
 });

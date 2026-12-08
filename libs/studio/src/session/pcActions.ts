@@ -352,7 +352,7 @@ export function createPcActions(deps: PcActionsDeps) {
     const selId = st.selection.entityId;
     const tree = st.session.pcTree;
     if (!selId || !tree) return false;
-    const target = resolvePcNodeByRuntimeId(tree, selId);
+    const target = resolvePcNodeByRuntimeId(tree, selId, st.stage.sceneIndex);
     if (!target || target.isFallbackPreview || !target.sourceId) return false;
     handlePcLayerMutate({ op: 'deleteNode', nodeId: target.sourceId }, `Delete ${target.label}`);
     deps.dispatch({ type: 'ui/entitySelected', entityId: null });
@@ -365,7 +365,7 @@ export function createPcActions(deps: PcActionsDeps) {
     const selId = st.selection.entityId;
     const tree = st.session.pcTree;
     if (!selId || !tree) return false;
-    const target = resolvePcNodeByRuntimeId(tree, selId);
+    const target = resolvePcNodeByRuntimeId(tree, selId, st.stage.sceneIndex);
     if (!target || target.isFallbackPreview || !target.sourceId) return false;
     handlePcLayerMutate(
       { op: 'duplicateNode', nodeId: target.sourceId },

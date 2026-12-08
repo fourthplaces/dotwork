@@ -194,7 +194,16 @@ function syncStateFromScene(scene: WebEngineScene, state: LottieEngineState): vo
 
   const key = sceneSignature(scene, state);
   if (key === state.sceneKey) return;
+  const nextPcNodesKey = JSON.stringify(scene.nodes);
+  const pcNodesChanged = state.pcNodesKey !== undefined && state.pcNodesKey !== nextPcNodesKey;
+  state.pcNodesKey = nextPcNodesKey;
   state.sceneKey = key;
+  if (pcNodesChanged) {
+    // Reconcile transient runtime visibility/color caches whenever the `.pc` AST updates
+    // (edits or Cmd+Z Undo) so declarative `<Layer>`/`<ColorSlot>` rules are never shadowed.
+    state.runtimeHiddenLayers = {};
+    state.runtimeColorOverrides = {};
+  }
   state.compiled = compileSceneToLottieDocument(
     scene,
     state.loadedPresets,
@@ -548,15 +557,16 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     const compiled = state.compiled;
     const doc = compiled.json;
     const pb = compiled.playback;
+    const effectiveMarker = state.runtimeMarkerOverride !== null ? state.runtimeMarkerOverride : pb.marker;
 
     let frame = doc.ip;
     if (isScrubbed) {
-      // Deterministic Studio Motion Filmstrip or explicit `seek` timestamp
+      // Deterministic Studio Motion Filmstrip or explicit `seek` timestamp (composition-absolute seconds)
       const resolved = resolveFrameForTime(doc, time, {
         speed: pb.speed,
         loopMode: pb.loopMode,
         direction: pb.direction,
-        marker: pb.marker,
+        marker: '',
       });
       frame = resolved.frame;
     } else if (mode === 'preview' && runtime) {
@@ -566,13 +576,13 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
         speed: pb.speed,
         loopMode: pb.loopMode,
         direction: pb.direction,
-        marker: pb.marker,
+        marker: effectiveMarker,
       });
       frame = resolved.frame;
     } else {
       // Design mode: deterministic frame from `progress` prop or driver (0..1)
-      const activeMarker = pb.marker
-        ? (doc.markers ?? []).find((m) => m.cm.toLowerCase() === pb.marker.toLowerCase())
+      const activeMarker = effectiveMarker
+        ? (doc.markers ?? []).find((m) => m.cm.toLowerCase() === effectiveMarker.toLowerCase())
         : undefined;
       const segStart = activeMarker ? clamp(activeMarker.tm, doc.ip, doc.op - 1) : doc.ip;
       const segEnd = activeMarker
@@ -741,7 +751,6 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
         makeSetArgOp(node.sourceId, 'y', nextCy),
       ];
       if (
-        shapeKind === 'ring' ||
         shapeKind === 'star' ||
         shapeKind === 'polygon' ||
         shapeKind === 'heart' ||
@@ -792,7 +801,6 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
           };
         }
         if (
-          shapeKind === 'ring' ||
           shapeKind === 'star' ||
           shapeKind === 'polygon' ||
           shapeKind === 'heart' ||
@@ -923,11 +931,15 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
   ) {
     const parsed = parseLottieVirtualLayerId(layerId);
     if (!parsed) return;
+    const summary = state.compiled.layers[parsed.index];
     const currentlyHidden =
+      (summary ? !summary.visible : false) ||
       Boolean(state.runtimeHiddenLayers[parsed.name]) ||
       Boolean(state.runtimeHiddenLayers[String(parsed.index)]);
     const nextHidden = !currentlyHidden;
-    state.runtimeHiddenLayers[parsed.name] = nextHidden;
+    delete state.runtimeHiddenLayers[String(parsed.index)];
+    if (nextHidden) state.runtimeHiddenLayers[parsed.name] = true;
+    else delete state.runtimeHiddenLayers[parsed.name];
 
     const root = scene.firstTag('Lottie');
     if (!root) return;
@@ -1093,7 +1105,9 @@ export const plugin = defineWebEngine<LottieEngineState, LottiePreviewRuntime>({
     const root = scene.firstTag('Lottie');
 
     if (controlId === 'vlayer.visible' && typeof value === 'boolean') {
-      state.runtimeHiddenLayers[summary.name] = !value;
+      delete state.runtimeHiddenLayers[String(parsed.index)];
+      if (!value) state.runtimeHiddenLayers[summary.name] = true;
+      else delete state.runtimeHiddenLayers[summary.name];
       if (root) {
         const existing = findMatchingLayerNode(scene, summary.name);
         if (existing) {

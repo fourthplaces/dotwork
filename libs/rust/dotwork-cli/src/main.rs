@@ -36,6 +36,9 @@ dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip proj
   dotwork dev [--target <name>] [--json] [<dir>]
                                          Incremental watch mode (`dotwork build --watch`)
   dotwork init [<dir>] [--json]          Initialize a new Dotwork project (`dotwork.toml`, `pc/tokens.pc`, `pc/app.pc`)
+  dotwork new app <name> [--target swiftui|compose|html] [--dir <root>] [--json]
+  dotwork new ios|android|web <name> [--dir <root>] [--json]
+                                         Scaffold a native SwiftUI/Compose or Web Paperclip app
   dotwork new engine <name> [--dir <root>] [--label <Label>] [--json]
                                          Scaffold a custom rendering engine (`engines/<name>/{schema.json,engine.ts,scene.pc,ENGINE_SPEC.md}`)
   dotwork compile <in> [--targets web,ios,android] [--set k=v] [--role r=#hex] [--slot k=v]

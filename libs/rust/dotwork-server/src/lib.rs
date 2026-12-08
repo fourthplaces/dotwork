@@ -43,6 +43,10 @@ pub use code_bundler::{
 };
 pub use config::{ServerConfig, DEFAULT_PORT, PROJECTS_ENV, ROOTS_ENV, USAGE};
 pub use designer::{DesignerCapabilities, DesignerPatch, DesignerProvider, LlmDesignerProvider};
+pub use dotwork_paperclip::scaffold::{
+    app_starters, find_app_starter, scaffold_app_files, AppStarterInfo, AppStarterSpec,
+    ScaffoldFile, ScaffoldedApp,
+};
 pub use dotproj::{
     ConversationMessage, DerivedArtifact, DotprojArchive, DotprojDesignEntry, DotprojManifest,
     DotprojSummary, PcEntrypoint, ProjectSourceItem, SourceRole, SourceStorage, DOTPROJ_EXTENSION,

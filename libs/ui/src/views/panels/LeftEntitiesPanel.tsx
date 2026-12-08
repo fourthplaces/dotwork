@@ -169,27 +169,46 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
     props.projectTitle,
   ]);
 
-  // Derive active selection signature and all ancestor keys so ancestors auto-expand purely in render
-  // whenever selection changes, while still allowing the user to manually collapse an ancestor afterwards.
+  // Derive active selection/reveal signature and all ancestor keys so ancestors auto-expand purely
+  // in render whenever selection or spatial-pointing layer target changes, while still allowing
+  // the user to manually collapse an ancestor afterwards.
+  const revealedLayerId = props.revealedLayerId ?? null;
   const { selectedSignature, selectedAncestors } = useMemo(() => {
     let sig = '';
     const ancestors = new Set<string>();
-    for (const f of frames) {
-      const sel = f.layers.find((l) => l.selected);
-      if (!sel) continue;
-      if (!sig) sig = `${f.id}:${sel.id}`;
+    const collectAncestors = (f: (typeof frames)[number], node: LayerNode) => {
+      if (!sig) sig = `${f.id}:${node.id}`;
       ancestors.add(`canvas:${f.id}`);
       const byId = new Map(f.layers.map((l) => [l.id, l]));
-      let pid = sel.parentId ?? null;
+      let pid = node.parentId ?? null;
       const seen = new Set<string>();
       while (pid && !seen.has(pid)) {
         seen.add(pid);
         ancestors.add(`${f.id}:${pid}`);
         pid = byId.get(pid)?.parentId ?? null;
       }
+    };
+    for (const f of frames) {
+      const sel = f.layers.find((l) => l.selected);
+      if (sel) collectAncestors(f, sel);
+      if (revealedLayerId) {
+        const revLower = revealedLayerId.trim().toLowerCase();
+        const rev =
+          f.layers.find(
+            (l) =>
+              l.id === revealedLayerId ||
+              l.sourceId === revealedLayerId ||
+              l.virtId === revealedLayerId,
+          ) ??
+          f.layers.find((l) => l.name.trim().toLowerCase() === revLower);
+        if (rev) {
+          sig = `${sig}|rev:${f.id}:${rev.id}`;
+          collectAncestors(f, rev);
+        }
+      }
     }
     return { selectedSignature: sig, selectedAncestors: ancestors };
-  }, [frames]);
+  }, [frames, revealedLayerId]);
 
   const layersCollapsed = Boolean(
     ui.layersCollapsed?.collapsed &&
@@ -875,7 +894,10 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                   title: 'Back to Canvases',
                   onClick: () => {
                     dispatch({ type: 'setEditingComponent', id: null });
-                    if (autoSelectedComponent) {
+                    if (
+                      autoSelectedComponent ||
+                      editingComponent.layers.some((l) => l.selected)
+                    ) {
                       props.onDeselectEntity?.();
                     }
                   },
@@ -1135,6 +1157,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
                       const handleDragOver = (e: React.DragEvent<HTMLElement>) => {
                         if (!ui.draggedLayer || !actions?.onMoveLayerNode) return;
+                        if (layer.virtual) return;
                         if (ui.draggedLayer.frameId !== frame.id) return;
                         if (ui.draggedLayer.id === layer.id) return;
                         if (isDescendant(byId, layer.id, ui.draggedLayer.id)) return;
@@ -1166,7 +1189,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
                       const handleDropOnRow = (e: React.DragEvent<HTMLElement>) => {
                         e.preventDefault();
-                        if (!ui.draggedLayer || !ui.dropIndicator || !actions?.onMoveLayerNode) {
+                        if (!ui.draggedLayer || !ui.dropIndicator || !actions?.onMoveLayerNode || layer.virtual) {
                           dispatch({ type: 'endDrag' });
                           return;
                         }
@@ -1466,7 +1489,11 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                       if (isEntityKind && !layer.virtual) {
                                         props.onToggleVisibility(layer.id);
                                       } else {
-                                        props.onToggleCanvasLayer?.(frame.id, layer.id);
+                                        const targetCanvasId =
+                                          frame.isRealCanvas
+                                            ? frame.id
+                                            : (props.activeCanvasId ?? props.canvases?.[0]?.id ?? 'main');
+                                        props.onToggleCanvasLayer?.(targetCanvasId, layer.id);
                                       }
                                     },
                                   }}

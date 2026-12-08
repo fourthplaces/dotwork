@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { InspectorTokenSwatch, PlaytestTimelineSnapshot } from '@dotwork/stage-protocol';
+import type {
+  CanvasToolSpec,
+  InspectorTokenSwatch,
+  PlaytestTimelineSnapshot,
+} from '@dotwork/stage-protocol';
 import {
   IconComment,
   IconMinus,
@@ -81,6 +85,10 @@ export type StageChromeProps = {
   directPromptBusy?: boolean;
   directPromptFocusNonce?: number;
   onSubmitDirectPrompt?: (text: string) => void;
+  /** Optional declarative canvas drawing/insertion tools provided by the active engine plugin. */
+  canvasTools?: readonly CanvasToolSpec[];
+  activeCanvasToolId?: string;
+  onSelectCanvasTool?: (toolId: string) => void;
   /** Optional scrubbable timeline snapshot (shown when active engine declares `clockModel: 'scrubbable'`). */
   timeline?: PlaytestTimelineSnapshot | null;
   timelinePlaying?: boolean;
@@ -127,6 +135,7 @@ export function StageChrome(props: StageChromeProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        e.stopImmediatePropagation?.();
         if (props.doodleActive && directDraft.trim().length > 0) {
           props.onOpenDoodle();
           return;
@@ -578,6 +587,32 @@ export function StageChrome(props: StageChromeProps) {
         <StageToolbarPill
           root={{ role: 'toolbar', 'aria-label': 'Canvas tools', 'data-testid': 'stage-toolbar' }}
         >
+          {props.canvasTools && props.canvasTools.length > 1 && props.onSelectCanvasTool ? (
+            <>
+              {props.canvasTools.map((tool) => {
+                const isActive = tool.id === props.activeCanvasToolId;
+                const badge = tool.shortcut || tool.label.slice(0, 1).toUpperCase();
+                return (
+                  <StageToolBtn
+                    key={tool.id}
+                    active={isActive}
+                    root={{
+                      title: tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label,
+                      'aria-label': tool.label,
+                      'aria-pressed': isActive,
+                      'data-testid': `canvas-tool-${tool.id}`,
+                      onClick: () => props.onSelectCanvasTool?.(tool.id),
+                    }}
+                  >
+                    <span style={{ fontSize: '11px', fontWeight: 600, letterSpacing: '0.02em' }}>
+                      {badge}
+                    </span>
+                  </StageToolBtn>
+                );
+              })}
+              <StageToolSep root={{ 'aria-hidden': true }} />
+            </>
+          ) : null}
           {props.onResetSim ? (
             <>
               <StageToolBtn

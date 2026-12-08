@@ -1520,13 +1520,27 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             },
             toggleShortcuts: () => dispatchShell({ type: 'toggleShortcuts' }),
             createComponentFromSelection,
+            focusFilesSearch: () => dispatchShell({ type: 'bumpFocusFilesSearch' }),
+            focusDirectPrompt: () => dispatchShell({ type: 'bumpDirectPromptFocus' }),
+            centerSelectedInCanvas,
+            deleteSelectedPcNode,
+            duplicateSelectedPcNode,
           });
         },
         listCommands(): CommandListEntry[] {
           return commandRegistry.list(machine.getState(), isMacPlatform);
         },
       }),
-      [commandRegistry, createComponentFromSelection, isMacPlatform, machine, sessionClient],
+      [
+        centerSelectedInCanvas,
+        commandRegistry,
+        createComponentFromSelection,
+        deleteSelectedPcNode,
+        duplicateSelectedPcNode,
+        isMacPlatform,
+        machine,
+        sessionClient,
+      ],
     );
 
     const onCanvasMount = useCallback(
@@ -1576,17 +1590,20 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             }
             const initialPcPath = state.session.activePcPath ?? activeProject.pcPath;
             if (sessionClient && initialPcPath) {
-              void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
-                if (compiled && hostRef.current === created) {
-                  created.send({ kind: 'applyPayload', payload: compiled.payload });
-                  if (Array.isArray(compiled.diagnostics)) {
-                    machine.dispatch({
-                      type: 'stage/pcDiagnosticsSynced',
-                      diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                    });
+              void sessionClient
+                .compilePcFile(initialPcPath)
+                .then((compiled) => {
+                  if (compiled && hostRef.current === created) {
+                    created.send({ kind: 'applyPayload', payload: compiled.payload });
+                    if (Array.isArray(compiled.diagnostics)) {
+                      machine.dispatch({
+                        type: 'stage/pcDiagnosticsSynced',
+                        diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                      });
+                    }
                   }
-                }
-              });
+                })
+                .catch(() => {});
             }
           } else {
             hostRef.current = createMainStageHost(canvas);
@@ -1599,28 +1616,31 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             activeProject.pcPath ??
             null;
           if (sessionClient && initialPcPath) {
-            void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
-              if (!compiled || hostRef.current !== created) return;
-              const payload = compiled.payload as BookDocument | null | undefined;
-              if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
-                const branch = selectActiveBranch(machine.getState());
-                machine.dispatch({
-                  type: 'catalog/bookLoaded',
-                  projectId: activeProject.id,
-                  branchId: branch.id,
-                  book: payload,
-                  sceneIndex: activeProject.sceneIndex ?? 0,
-                  suggestedLook: activeProject.defaultLook ?? 'brushed',
-                });
-                created.send({ kind: 'applyPayload', payload });
-              }
-              if (Array.isArray(compiled.diagnostics)) {
-                machine.dispatch({
-                  type: 'stage/pcDiagnosticsSynced',
-                  diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                });
-              }
-            });
+            void sessionClient
+              .compilePcFile(initialPcPath)
+              .then((compiled) => {
+                if (!compiled || hostRef.current !== created) return;
+                const payload = compiled.payload as BookDocument | null | undefined;
+                if (payload && typeof payload === 'object' && Array.isArray(payload.scenes)) {
+                  const branch = selectActiveBranch(machine.getState());
+                  machine.dispatch({
+                    type: 'catalog/bookLoaded',
+                    projectId: activeProject.id,
+                    branchId: branch.id,
+                    book: payload,
+                    sceneIndex: activeProject.sceneIndex ?? 0,
+                    suggestedLook: activeProject.defaultLook ?? 'brushed',
+                  });
+                  created.send({ kind: 'applyPayload', payload });
+                }
+                if (Array.isArray(compiled.diagnostics)) {
+                  machine.dispatch({
+                    type: 'stage/pcDiagnosticsSynced',
+                    diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                  });
+                }
+              })
+              .catch(() => {});
           }
         }
         dispatchShell({ type: 'setActiveHost', host: hostRef.current });
@@ -1690,28 +1710,31 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           initialPcPath &&
           (targetCaps?.surfaceKind === 'dom' || targetCaps?.supportsNodeRects)
         ) {
-          void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
-            if (compiled && hostRef.current === created) {
-              if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
-                created.send({
-                  kind: 'updateMountedArtifacts',
-                  artifacts: compiled.mountedArtifacts,
-                });
-                machine.dispatch({
-                  type: 'stage/mountedArtifactsSynced',
-                  artifacts: compiled.mountedArtifacts,
-                });
+          void sessionClient
+            .compilePcFile(initialPcPath)
+            .then((compiled) => {
+              if (compiled && hostRef.current === created) {
+                if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {
+                  created.send({
+                    kind: 'updateMountedArtifacts',
+                    artifacts: compiled.mountedArtifacts,
+                  });
+                  machine.dispatch({
+                    type: 'stage/mountedArtifactsSynced',
+                    artifacts: compiled.mountedArtifacts,
+                  });
+                }
+                machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
+                created.send({ kind: 'applyPayload', payload: compiled.payload });
+                if (Array.isArray(compiled.diagnostics)) {
+                  machine.dispatch({
+                    type: 'stage/pcDiagnosticsSynced',
+                    diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
+                  });
+                }
               }
-              machine.dispatch({ type: 'ui/canvasAutoFitRequested', target: { kind: 'all' } });
-              created.send({ kind: 'applyPayload', payload: compiled.payload });
-              if (Array.isArray(compiled.diagnostics)) {
-                machine.dispatch({
-                  type: 'stage/pcDiagnosticsSynced',
-                  diagnostics: compiled.diagnostics as import('./session/types.ts').PcDiagnosticItem[],
-                });
-              }
-            }
-          });
+            })
+            .catch(() => {});
         }
 
         const measureTarget = el.closest('.dw-stage-shell') ?? el;
