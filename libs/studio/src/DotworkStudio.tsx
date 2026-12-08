@@ -65,7 +65,7 @@ import {
   registerEnginePluginMeta,
 } from './app/inspector.ts';
 import { rootReducer } from './app/reducer.ts';
-import { selectActiveProject } from './app/selectors.ts';
+import { selectActiveBranch, selectActiveProject } from './app/selectors.ts';
 import type { RightPanelTab } from './domains/workspace/state.ts';
 import {
   INITIAL_STUDIO_SHELL,
