@@ -57,10 +57,18 @@ function classifyPcOrigin(val: PcEvaluatedValue): {
   kind: 'local' | 'inherited' | 'overridden' | 'token';
   summary: string;
 } {
+  const o = val.origin;
+  if (o.kind === 'override') {
+    return {
+      kind: 'overridden',
+      summary: val.tokenRef
+        ? `Override at ${o.path.join('.')} · Token ${val.tokenRef}`
+        : `Override at ${o.path.join('.')}`,
+    };
+  }
   if (val.tokenRef) {
     return { kind: 'token', summary: `Token ${val.tokenRef}` };
   }
-  const o = val.origin;
   switch (o.kind) {
     case 'inheritedComponentStyle':
       return { kind: 'inherited', summary: `Inherited from ${o.component}` };
@@ -73,8 +81,6 @@ function classifyPcOrigin(val: PcEvaluatedValue): {
         kind: 'overridden',
         summary: `Overridden in variant ${o.combo.join(' + ') || 'active'}`,
       };
-    case 'override':
-      return { kind: 'overridden', summary: `Override at ${o.path.join('.')}` };
     case 'instanceArg':
       return { kind: 'overridden', summary: `Instance arg "${o.argName}"` };
     case 'elementArg':
@@ -637,6 +643,12 @@ export function RightPanel(props: {
   const activePcSourceId = pcInspectedNode?.sourceId ?? null;
   const pcIsReadOnly = Boolean(pcInspectedNode?.isReadOnly);
   const pcIsFallbackPreview = Boolean(pcInspectedNode?.isFallbackPreview);
+  // Shadow children inside a component instance are `isReadOnly` to protect the defining component,
+  // but caller-side `override <path>` style edits/resets remain writable via `ownerInstanceSourceId`.
+  const canOverrideShadowChild = Boolean(
+    activePcNode?.ownerInstanceSourceId && !pcIsFallbackPreview,
+  );
+  const pcStyleIsReadOnly = pcIsReadOnly && !canOverrideShadowChild;
   const pcSlotInfo = pcInspectedNode?.slotInfo ?? null;
   const pcTextValue =
     pcInspectedNode?.text !== undefined && pcInspectedNode?.text !== null
@@ -713,7 +725,7 @@ export function RightPanel(props: {
           originKind: cls.kind,
           originSummary: cls.summary,
           removable:
-            !pcIsReadOnly &&
+            !pcStyleIsReadOnly &&
             (val.origin.kind === 'baseStyle' ||
               val.origin.kind === 'variantStyle' ||
               (val.origin.kind === 'override' && Boolean(activePcNode.ownerInstanceSourceId))),
@@ -795,7 +807,7 @@ export function RightPanel(props: {
     attributes: pcAttrs,
     usedBy: pcUsedBy,
     tokenSuggestions: pcTokenSuggestions,
-    isReadOnly: pcIsReadOnly,
+    isReadOnly: pcStyleIsReadOnly,
     isFallbackPreview: pcIsFallbackPreview,
     slotInfo: pcSlotInfo,
     textValue: pcInspectedNode?.kind === 'text' && hasStructuredStyleSections ? null : pcTextValue,
@@ -823,27 +835,29 @@ export function RightPanel(props: {
               'Edit text',
             )
         : undefined,
-    onRenameNode: props.onPcLayerMutate
-      ? (nodeId: string, nextName: string) =>
-          props.onPcLayerMutate!(
-            { op: 'renameNode', nodeId, name: nextName },
-            `Rename to ${nextName}`,
-          )
-      : undefined,
-    onSetFrameBounds: props.onPcLayerMutate
-      ? (nodeId: string, bounds: { x: number; y: number; width: number; height: number }) =>
-          props.onPcLayerMutate!(
-            {
-              op: 'setFrameBounds',
-              targetId: nodeId,
-              x: bounds.x,
-              y: bounds.y,
-              width: bounds.width,
-              height: bounds.height,
-            },
-            'Resize frame',
-          )
-      : undefined,
+    onRenameNode:
+      props.onPcLayerMutate && !pcIsReadOnly
+        ? (nodeId: string, nextName: string) =>
+            props.onPcLayerMutate!(
+              { op: 'renameNode', nodeId, name: nextName },
+              `Rename to ${nextName}`,
+            )
+        : undefined,
+    onSetFrameBounds:
+      props.onPcLayerMutate && !pcIsReadOnly
+        ? (nodeId: string, bounds: { x: number; y: number; width: number; height: number }) =>
+            props.onPcLayerMutate!(
+              {
+                op: 'setFrameBounds',
+                targetId: nodeId,
+                x: bounds.x,
+                y: bounds.y,
+                width: bounds.width,
+                height: bounds.height,
+              },
+              'Resize frame',
+            )
+        : undefined,
     onSetStyleDecl: props.onPcLayerMutate
       ? (elementId: string, property: string, rawValue: string) => {
           const existingDecl = activePcNode?.styles?.[property];

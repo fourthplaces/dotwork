@@ -279,6 +279,13 @@ function describeStyleProvenance(
     ev.origin.kind === 'baseStyle' ||
     ev.origin.kind === 'variantStyle' ||
     ev.origin.kind === 'override';
+  if (ev.origin.kind === 'override') {
+    return {
+      label: ev.tokenRef ? `Override · ${ev.tokenRef}` : 'Override',
+      kind: 'override',
+      resettable: true,
+    };
+  }
   if (ev.tokenRef) {
     return { label: ev.tokenRef, kind: 'token', resettable: removable };
   }
@@ -827,7 +834,9 @@ export function buildHtmlStyleSections(
   iface: PcGraphInterface | null,
 ): InspectorSection[] {
   if (!node || !node.sourceId) return [];
-  if (node.isReadOnly) return [];
+  // Shadow children inside a component instance are marked `isReadOnly: true` to protect the
+  // defining component, while caller-side `override <path>` style edits/resets remain writable.
+  if (node.isReadOnly && (!node.ownerInstanceSourceId || node.isFallbackPreview)) return [];
 
   const styles = normalizeStyleLookup(node.styles ?? {});
   const targetId = node.sourceId;
