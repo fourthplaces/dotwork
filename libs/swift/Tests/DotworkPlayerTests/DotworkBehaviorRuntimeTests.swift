@@ -91,4 +91,37 @@ final class DotworkBehaviorRuntimeTests: XCTestCase {
             .setActorTransform(id: "orb_a", transform: DotworkActorTransform(x: 0.3, y: 0.5, scale: 1.2))
         ])
     }
+
+    func testIIFEBreakoutPayloadCannotTamperWithHarnessClosures() {
+        let breakout = """
+        })();
+        __params = { hijacked: true };
+        (function() {
+          var __dotworkBehavior = { onTick: function() {} };
+        """
+        let runtime = DotworkBehaviorRuntime(scriptSource: breakout)
+        XCTAssertTrue(runtime.isQuarantined)
+        XCTAssertNotNil(runtime.lastError)
+        XCTAssertTrue(runtime.tick(dt: 0.016, input: DotworkBehaviorInput()).isEmpty)
+    }
+
+    func testSlowBehaviorTickQuarantinesVM() {
+        let slowScript = """
+        var __dotworkBehavior = {
+          onTick: function(world) {
+            var end = Date.now() + 25;
+            while (Date.now() < end) {}
+            world.fireCue("afterSlow");
+          }
+        };
+        """
+        let runtime = DotworkBehaviorRuntime(scriptSource: slowScript, tickDeadlineMs: 8.0)
+        XCTAssertNil(runtime.lastError)
+        let cmds = runtime.tick(dt: 0.016, input: DotworkBehaviorInput())
+        XCTAssertTrue(cmds.isEmpty)
+        XCTAssertTrue(runtime.isQuarantined)
+        XCTAssertNotNil(runtime.lastError)
+        // Subsequent ticks short-circuit immediately on the quarantined VM
+        XCTAssertTrue(runtime.tick(dt: 0.016, input: DotworkBehaviorInput()).isEmpty)
+    }
 }

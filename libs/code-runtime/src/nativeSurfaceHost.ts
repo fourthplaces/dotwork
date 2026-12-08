@@ -13,14 +13,24 @@ import { SurfaceCanvasDecoder, toWebSocketUrl } from '@fourthplaces/surface-stre
 import type {
   AuthoringHost,
   Box,
+  CanvasToolCommitPlan,
+  CanvasToolGesture,
+  CanvasToolSpec,
   EngineCapabilities,
+  EngineSelectionManipulator,
   HitCandidate,
   HitTestRequest,
   HitTestResult,
+  PcLayerNode,
+  PcLayerTree,
+  PcMutationOp,
   RenderEngineHostContext,
   RenderEnginePlugin,
   RendererCommand,
   RendererFact,
+  SelectionManipulatorContext,
+  SelectionTransformGesture,
+  SelectionTransformPlan,
   StageHost,
   StageInteractionHost,
   SurfaceId,
@@ -74,6 +84,7 @@ export interface NativePreviewResponse {
 }
 
 export interface SurfaceUrlParams {
+  pcPath?: string;
   component?: string;
   width: number;
   height: number;
@@ -84,6 +95,8 @@ export interface SurfaceUrlParams {
 export interface NativeSurfaceHostOptions {
   /** Target ID owned by this host (e.g. `'swiftui'`, `'compose'`, `'flutter'`). */
   targetId: string;
+  /** Initial `.pc` file path for multi-page native projects. */
+  initialPcPath?: string;
   /** Optional display label prefix for toolbar status (defaults to `targetId`). */
   displayLabel?: string;
   /** Device viewport presets provided by the target engine (defaults to `NATIVE_DEVICE_PRESETS`). */
@@ -100,6 +113,8 @@ export interface NativeSurfaceHostOptions {
   fetchImpl?: typeof fetch;
   /** Optional error callback when compilation or streaming reports diagnostics. */
   onError?: (error: string, diagnostics: NativePreviewDiagnostic[]) => void;
+  /** Optional callback receiving the live rendered-px / logical-pt ratio for direct manipulation. */
+  onLogicalScaleChange?: (scale: { x: number; y: number }) => void;
 }
 
 export function projectNativeRectsToContainer(
@@ -142,6 +157,16 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let streamDecoder: SurfaceCanvasDecoder | null = null;
   let imgEl: HTMLImageElement | null = null;
   let frameEl: HTMLElement | null = null;
+  let multiDeviceEl: HTMLElement | null = null;
+  let multiDeviceCards: Array<{
+    preset: NativeDevicePreset;
+    card: HTMLElement;
+    bezel: HTMLElement;
+    img: HTMLImageElement;
+    status: HTMLElement;
+  }> = [];
+  let multiDeviceMode = false;
+  let multiRenderGen = 0;
   let statusEl: HTMLElement | null = null;
   let errorEl: HTMLElement | null = null;
   let componentSelectEl: HTMLSelectElement | null = null;
@@ -166,6 +191,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let device: NativeDevicePreset =
     presets.find((d) => d.id === options.initialDevice) ?? presets[0]!;
   let colorScheme: 'dark' | 'light' = options.initialColorScheme ?? 'dark';
+  let activePcPath: string | undefined = options.initialPcPath;
   let selectedComponent: string | undefined = undefined;
   let availableComponents: string[] = [];
 
@@ -207,6 +233,12 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     if (!mediaRect || !containerRect || mediaRect.width <= 0 || mediaRect.height <= 0) {
       projectedRects = { ...latestNativeRects };
     } else {
+      if (latestLogicalWidth > 0 && latestLogicalHeight > 0) {
+        options.onLogicalScaleChange?.({
+          x: mediaRect.width / latestLogicalWidth,
+          y: mediaRect.height / latestLogicalHeight,
+        });
+      }
       projectedRects = projectNativeRectsToContainer(
         latestNativeRects,
         latestLogicalWidth,
@@ -234,14 +266,76 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   };
 
   const syncDeviceFrameChrome = () => {
-    if (!frameEl) return;
-    frameEl.style.borderRadius = `${device.cornerRadius}px`;
-    frameEl.style.aspectRatio = `${device.width} / ${device.height}`;
-    frameEl.style.background = colorScheme === 'light' ? '#f5f7fb' : '#0a0f1c';
-    frameEl.style.border =
+    const bg = colorScheme === 'light' ? '#f5f7fb' : '#0a0f1c';
+    const border =
       colorScheme === 'light'
         ? '1px solid rgba(15, 23, 42, 0.14)'
         : '1px solid rgba(148, 163, 184, 0.22)';
+    if (frameEl) {
+      frameEl.style.borderRadius = `${device.cornerRadius}px`;
+      frameEl.style.aspectRatio = `${device.width} / ${device.height}`;
+      frameEl.style.background = bg;
+      frameEl.style.border = border;
+    }
+    for (const entry of multiDeviceCards) {
+      entry.bezel.style.background = bg;
+      entry.bezel.style.border = border;
+    }
+  };
+
+  const requestMultiDeviceRender = async () => {
+    if (disposed || !multiDeviceMode || !fetchFn || multiDeviceCards.length === 0) return;
+    const gen = ++multiRenderGen;
+    if (statusEl) {
+      statusEl.textContent = `${displayLabel} · All ${presets.length} devices · rendering…`;
+    }
+    const snapshotComponent =
+      selectedComponent === 'DotworkPreviewRoot'
+        ? availableComponents.find((c) => c !== 'DotworkPreviewRoot')
+        : selectedComponent;
+    let okCount = 0;
+    await Promise.all(
+      multiDeviceCards.map(async (entry) => {
+        entry.status.textContent = `${entry.preset.width}×${entry.preset.height} · …`;
+        const url = options.buildPreviewUrl({
+          pcPath: activePcPath,
+          component: snapshotComponent,
+          width: entry.preset.width,
+          height: entry.preset.height,
+          scale: entry.preset.scale,
+          colorScheme,
+        });
+        try {
+          const resp = await fetchFn(url, { headers: { accept: 'application/json' } });
+          if (disposed || gen !== multiRenderGen) return;
+          const body = (await resp.json()) as NativePreviewResponse;
+          if (disposed || gen !== multiRenderGen) return;
+          if (!resp.ok || !body.ok || !body.preview) {
+            entry.status.textContent = body.unavailable
+              ? 'Click to stream live'
+              : body.error || `HTTP ${resp.status}`;
+            return;
+          }
+          okCount += 1;
+          entry.img.src = `data:image/png;base64,${body.preview.pngBase64}`;
+          entry.img.style.display = 'block';
+          const timing = body.preview.cached
+            ? 'cached'
+            : `${(body.preview.compileMs ?? 0) + (body.preview.renderMs ?? 0)} ms`;
+          entry.status.textContent = `${entry.preset.width}×${entry.preset.height} · ${timing}`;
+        } catch {
+          if (disposed || gen !== multiRenderGen) return;
+          entry.status.textContent = 'Click to stream live';
+        }
+      }),
+    );
+    if (disposed || gen !== multiRenderGen) return;
+    if (statusEl) {
+      statusEl.textContent =
+        okCount > 0
+          ? `${displayLabel} · All ${okCount}/${presets.length} devices · synced`
+          : `${displayLabel} · All ${presets.length} devices · click any device to stream`;
+    }
   };
 
   const syncComponentOptions = () => {
@@ -384,6 +478,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         : `${displayLabel} · starting live runner…`;
     }
     const rawUrl = options.buildStreamUrl({
+      pcPath: activePcPath,
       component: selectedComponent,
       width: device.width,
       height: device.height,
@@ -460,6 +555,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     if (disposed || !fetchFn) return;
     const rawUrl = options.buildStreamUrl
       ? options.buildStreamUrl({
+          pcPath: activePcPath,
           component: selectedComponent,
           width: device.width,
           height: device.height,
@@ -467,6 +563,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           colorScheme,
         })
       : options.buildPreviewUrl({
+          pcPath: activePcPath,
           component: selectedComponent,
           width: device.width,
           height: device.height,
@@ -501,6 +598,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     }
 
     const url = options.buildPreviewUrl({
+      pcPath: activePcPath,
       component: selectedComponent,
       width: device.width,
       height: device.height,
@@ -599,6 +697,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     canvasEl = null;
     imgEl = null;
     frameEl = null;
+    multiDeviceEl = null;
+    multiDeviceCards = [];
+    multiDeviceMode = false;
     statusEl = null;
     errorEl = null;
     componentSelectEl = null;
@@ -654,11 +755,48 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       const deviceButtons: HTMLButtonElement[] = [];
       const refreshDeviceButtonStyles = () => {
         for (const btn of deviceButtons) {
-          const active = btn.getAttribute('data-device-id') === device.id;
+          const btnId = btn.getAttribute('data-device-id');
+          const active = multiDeviceMode ? btnId === '__all__' : btnId === device.id;
           btn.style.background = active ? 'rgba(82, 255, 216, 0.18)' : 'transparent';
           btn.style.color = active ? '#52ffd8' : '#cbd5e1';
           btn.style.borderColor = active ? 'rgba(82, 255, 216, 0.45)' : 'transparent';
         }
+      };
+
+      const activateSingleDevice = (preset: NativeDevicePreset) => {
+        const wasMulti = multiDeviceMode;
+        if (!wasMulti && device.id === preset.id) return;
+        multiDeviceMode = false;
+        device = preset;
+        latestLogicalWidth = device.width;
+        latestLogicalHeight = device.height;
+        if (frameEl) frameEl.style.display = 'flex';
+        if (multiDeviceEl) multiDeviceEl.style.display = 'none';
+        refreshDeviceButtonStyles();
+        syncDeviceFrameChrome();
+        if (wsConnected) {
+          sendStreamJson({
+            type: 'resize',
+            width: device.width,
+            height: device.height,
+            scale: device.scale,
+          });
+        } else if (options.buildStreamUrl && typeof WebSocket !== 'undefined') {
+          connectStream();
+        } else {
+          void requestNativeRender();
+        }
+      };
+
+      const activateMultiDevice = () => {
+        if (multiDeviceMode) return;
+        multiDeviceMode = true;
+        if (frameEl) frameEl.style.display = 'none';
+        if (multiDeviceEl) multiDeviceEl.style.display = 'grid';
+        refreshDeviceButtonStyles();
+        syncDeviceFrameChrome();
+        emit({ kind: 'rectsUpdated', rects: {} });
+        void requestMultiDeviceRender();
       };
 
       for (const preset of presets) {
@@ -672,26 +810,26 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         btn.style.cursor = 'pointer';
         btn.style.fontSize = '11px';
         btn.style.fontWeight = '600';
-        btn.addEventListener('click', () => {
-          if (device.id === preset.id) return;
-          device = preset;
-          latestLogicalWidth = device.width;
-          latestLogicalHeight = device.height;
-          refreshDeviceButtonStyles();
-          syncDeviceFrameChrome();
-          if (wsConnected) {
-            sendStreamJson({
-              type: 'resize',
-              width: device.width,
-              height: device.height,
-              scale: device.scale,
-            });
-          } else {
-            void requestNativeRender();
-          }
-        });
+        btn.addEventListener('click', () => activateSingleDevice(preset));
         deviceButtons.push(btn);
         bar.appendChild(btn);
+      }
+
+      if (presets.length > 1) {
+        const allBtn = doc.createElement('button');
+        allBtn.type = 'button';
+        allBtn.setAttribute('data-device-id', '__all__');
+        allBtn.textContent = 'All';
+        allBtn.title = 'Compare all device presets side-by-side';
+        allBtn.style.border = '1px solid transparent';
+        allBtn.style.borderRadius = '999px';
+        allBtn.style.padding = '3px 8px';
+        allBtn.style.cursor = 'pointer';
+        allBtn.style.fontSize = '11px';
+        allBtn.style.fontWeight = '600';
+        allBtn.addEventListener('click', activateMultiDevice);
+        deviceButtons.push(allBtn);
+        bar.appendChild(allBtn);
       }
       refreshDeviceButtonStyles();
 
@@ -711,7 +849,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         colorScheme = colorScheme === 'dark' ? 'light' : 'dark';
         schemeBtn.textContent = colorScheme === 'dark' ? 'Dark' : 'Light';
         syncDeviceFrameChrome();
-        if (wsConnected) {
+        if (multiDeviceMode) {
+          void requestMultiDeviceRender();
+        } else if (wsConnected) {
           sendStreamJson({ type: 'colorScheme', value: colorScheme });
         } else {
           void requestNativeRender();
@@ -730,7 +870,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       compSelect.style.fontSize = '11px';
       compSelect.addEventListener('change', () => {
         selectedComponent = compSelect.value || undefined;
-        if (wsConnected && selectedComponent) {
+        if (multiDeviceMode) {
+          void requestMultiDeviceRender();
+        } else if (wsConnected && selectedComponent) {
           sendStreamJson({ type: 'component', name: selectedComponent });
         } else {
           void requestNativeRender();
@@ -908,7 +1050,99 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       errBox.style.zIndex = '20';
       errorEl = errBox;
 
+      // Multi-device side-by-side simultaneous viewport gallery (activated via "All" preset button)
+      const gallery = doc.createElement('div');
+      gallery.setAttribute('data-dotwork-native-multidevice', 'true');
+      gallery.style.display = 'none';
+      gallery.style.flex = '1 1 auto';
+      gallery.style.minHeight = '0';
+      gallery.style.width = '100%';
+      gallery.style.maxWidth = '100%';
+      gallery.style.height = '100%';
+      gallery.style.gridTemplateColumns = `repeat(${Math.max(1, presets.length)}, minmax(0, 1fr))`;
+      gallery.style.alignItems = 'center';
+      gallery.style.justifyItems = 'center';
+      gallery.style.gap = '16px';
+      gallery.style.overflow = 'hidden';
+      gallery.style.padding = '8px 16px';
+      gallery.style.boxSizing = 'border-box';
+      gallery.style.pointerEvents = 'auto';
+
+      const builtCards: typeof multiDeviceCards = [];
+      for (const preset of presets) {
+        const card = doc.createElement('div');
+        card.setAttribute('data-multi-device-card', preset.id);
+        card.style.display = 'flex';
+        card.style.flexDirection = 'column';
+        card.style.alignItems = 'center';
+        card.style.justifyContent = 'center';
+        card.style.gap = '6px';
+        card.style.width = '100%';
+        card.style.height = '100%';
+        card.style.minWidth = '0';
+        card.style.minHeight = '0';
+        card.style.overflow = 'hidden';
+        card.style.cursor = 'pointer';
+        card.title = `Click to focus ${preset.label} live 60fps stream`;
+        card.addEventListener('click', () => activateSingleDevice(preset));
+
+        const header = doc.createElement('div');
+        header.style.display = 'flex';
+        header.style.alignItems = 'center';
+        header.style.gap = '6px';
+        header.style.flexShrink = '0';
+        header.style.fontFamily = 'ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif';
+        header.style.fontSize = '11px';
+        header.style.color = '#e2e8f0';
+        header.style.whiteSpace = 'nowrap';
+        header.style.overflow = 'hidden';
+        header.style.textOverflow = 'ellipsis';
+        header.style.maxWidth = '100%';
+
+        const titleSpan = doc.createElement('strong');
+        titleSpan.textContent = preset.label;
+        const metaSpan = doc.createElement('span');
+        metaSpan.style.color = '#94a3b8';
+        metaSpan.textContent = `${preset.width}×${preset.height}`;
+        header.appendChild(titleSpan);
+        header.appendChild(metaSpan);
+
+        const miniBezel = doc.createElement('div');
+        miniBezel.style.position = 'relative';
+        miniBezel.style.width = '100%';
+        miniBezel.style.flex = '0 1 auto';
+        miniBezel.style.minWidth = '0';
+        miniBezel.style.minHeight = '0';
+        miniBezel.style.maxWidth = '100%';
+        miniBezel.style.maxHeight = 'calc(100% - 24px)';
+        miniBezel.style.aspectRatio = `${preset.width} / ${preset.height}`;
+        miniBezel.style.borderRadius = `${Math.max(8, Math.round(preset.cornerRadius * 0.55))}px`;
+        miniBezel.style.overflow = 'hidden';
+        miniBezel.style.display = 'flex';
+        miniBezel.style.alignItems = 'center';
+        miniBezel.style.justifyContent = 'center';
+        miniBezel.style.boxShadow = '0 16px 40px rgba(0, 0, 0, 0.45)';
+
+        const miniImg = doc.createElement('img');
+        miniImg.alt = `${preset.label} preview`;
+        miniImg.style.width = '100%';
+        miniImg.style.height = '100%';
+        miniImg.style.objectFit = 'contain';
+        miniImg.style.display = 'none';
+        miniImg.draggable = false;
+        miniBezel.appendChild(miniImg);
+
+        card.appendChild(header);
+        card.appendChild(miniBezel);
+        gallery.appendChild(card);
+        builtCards.push({ preset, card, bezel: miniBezel, img: miniImg, status: metaSpan });
+      }
+      multiDeviceEl = gallery;
+      multiDeviceCards = builtCards;
+      syncDeviceFrameChrome();
+
       stageWrap.appendChild(bezel);
+      stageWrap.appendChild(gallery);
       stageWrap.appendChild(bar);
       stageWrap.appendChild(errBox);
       container.appendChild(stageWrap);
@@ -991,20 +1225,32 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         case 'applyPayload': {
           revision += 1;
           const p = command.payload as {
+            pcPath?: string;
             previewableComponents?: string[];
             defaultComponent?: string;
           } | null;
-          if (!wsConnected && p && Array.isArray(p.previewableComponents) && p.previewableComponents.length > 0) {
+          const nextPcPath = typeof p?.pcPath === 'string' && p.pcPath ? p.pcPath : undefined;
+          const pcPathChanged = Boolean(nextPcPath && nextPcPath !== activePcPath);
+          if (pcPathChanged) {
+            activePcPath = nextPcPath;
+            selectedComponent = undefined;
+            availableComponents = [];
+            lastClientState = null;
+            selectedRuntimeBySource.clear();
+          }
+          if ((!wsConnected || pcPathChanged) && p && Array.isArray(p.previewableComponents) && p.previewableComponents.length > 0) {
             availableComponents = p.previewableComponents;
-            if (selectedComponent && !availableComponents.includes(selectedComponent)) {
+            if (!selectedComponent || !availableComponents.includes(selectedComponent)) {
               selectedComponent = p.defaultComponent ?? availableComponents[availableComponents.length - 1];
             }
             syncComponentOptions();
           }
-          if (options.buildStreamUrl && typeof WebSocket !== 'undefined') {
+          if (multiDeviceMode) {
+            void requestMultiDeviceRender();
+          } else if (options.buildStreamUrl && typeof WebSocket !== 'undefined') {
             // Skip redundant reconnect on initial payload right after attachSurfaceElement;
-            // reconnect cleanly on subsequent `.pc` edits to hot-swap the compiled runner!
-            if (payloadInitialized) {
+            // reconnect cleanly on subsequent `.pc` edits or page switches!
+            if (payloadInitialized || pcPathChanged) {
               connectStream();
             }
             payloadInitialized = true;
@@ -1019,7 +1265,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             colorScheme = darkFlag ? 'dark' : 'light';
             syncDeviceFrameChrome();
           }
-          if (wsConnected) {
+          if (multiDeviceMode) {
+            void requestMultiDeviceRender();
+          } else if (wsConnected) {
             sendStreamJson({ type: 'colorScheme', value: colorScheme });
           } else {
             void requestNativeRender();
@@ -1088,6 +1336,7 @@ export interface NativeSurfacePluginSpec {
   resolvePreview: (ctx: RenderEngineHostContext) => {
     buildPreviewUrl: NativeSurfaceHostOptions['buildPreviewUrl'];
     buildStreamUrl?: NativeSurfaceHostOptions['buildStreamUrl'];
+    initialPcPath?: string;
     presets?: readonly NativeDevicePreset[];
     initialDevice?: string;
     initialColorScheme?: 'dark' | 'light';
@@ -1097,18 +1346,309 @@ export interface NativeSurfacePluginSpec {
   onError?: NativeSurfaceHostOptions['onError'];
 }
 
+function findEditableNativeElementNode(
+  entityId: string | null | undefined,
+  pcTree: PcLayerTree | null | undefined,
+): PcLayerNode | null {
+  if (!entityId || !pcTree?.nodes?.length) return null;
+  const walk = (nodes: readonly PcLayerNode[]): PcLayerNode | null => {
+    for (const n of nodes) {
+      if (n.virtId === entityId || n.sourceId === entityId) {
+        if (!n.isFallbackPreview && n.sourceId && (n.kind === 'element' || n.kind === 'instance')) {
+          return n;
+        }
+        return null;
+      }
+      if (n.children?.length) {
+        const hit = walk(n.children);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return walk(pcTree.nodes);
+}
+
+/**
+ * Universal direct-manipulation adapter for streamed native surfaces (SwiftUI, Compose, Flutter, …).
+ * Exposes truthful 8-handle box resizing that projects stage pixels back into native logical points
+ * and commits canonical Paperclip `width` / `height` style declarations only for changed axes.
+ */
+export function createNativeSelectionManipulator(
+  getLogicalScale: () => { x: number; y: number } = () => ({ x: 1, y: 1 }),
+): EngineSelectionManipulator {
+  return {
+    describeSelection(ctx: SelectionManipulatorContext) {
+      const node = findEditableNativeElementNode(ctx.entityId, ctx.pcTree);
+      if (!node) {
+        return {
+          canMove: false,
+          canResizeBox: false,
+          canScale: false,
+          canRotate: false,
+        };
+      }
+      return {
+        canMove: false,
+        canResizeBox: true,
+        canScale: false,
+        canRotate: false,
+      };
+    },
+
+    planTransform(
+      gesture: SelectionTransformGesture,
+      ctx: SelectionManipulatorContext,
+    ): SelectionTransformPlan | null {
+      if (gesture.kind !== 'resizeBox' || gesture.phase !== 'end') return null;
+      const node = findEditableNativeElementNode(ctx.entityId, ctx.pcTree);
+      if (!node?.sourceId) return null;
+
+      const scale = getLogicalScale();
+      const sx = Number.isFinite(scale.x) && scale.x > 0 ? scale.x : 1;
+      const sy = Number.isFinite(scale.y) && scale.y > 0 ? scale.y : 1;
+
+      const widthChanged = Math.abs(gesture.nextBox.width - ctx.box.width) >= 1;
+      const heightChanged = Math.abs(gesture.nextBox.height - ctx.box.height) >= 1;
+      const ops: PcMutationOp[] = [];
+
+      if (widthChanged) {
+        const logicalW = Math.max(8, Math.round(gesture.nextBox.width / sx));
+        ops.push({
+          op: 'setElementStyleDecl',
+          elementId: node.sourceId,
+          property: 'width',
+          value: { kind: 'raw', value: `${logicalW}px` },
+        });
+      }
+      if (heightChanged) {
+        const logicalH = Math.max(8, Math.round(gesture.nextBox.height / sy));
+        ops.push({
+          op: 'setElementStyleDecl',
+          elementId: node.sourceId,
+          property: 'height',
+          value: { kind: 'raw', value: `${logicalH}px` },
+        });
+      }
+      if (ops.length === 0) return null;
+      return {
+        kind: 'pcMutate',
+        label: `Resize ${ctx.entityLabel}`,
+        ops,
+      };
+    },
+  };
+}
+
+export const NATIVE_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
+  { id: 'select', label: 'Select', shortcut: 'V', cursor: 'default' },
+  { id: 'frame', label: 'Card', shortcut: 'F', cursor: 'crosshair' },
+  { id: 'box', label: 'Row', shortcut: 'R', cursor: 'crosshair' },
+  { id: 'text', label: 'Text', shortcut: 'T', cursor: 'text' },
+  { id: 'image', label: 'Icon', shortcut: 'I', cursor: 'copy' },
+];
+
+export function buildNativeToolGestureOps(
+  gesture: CanvasToolGesture,
+  context: { targetId: string; parentId: string; sceneIndex?: number; scopeLabel?: string },
+): CanvasToolCommitPlan | null {
+  const toolId = gesture.toolId;
+  if (!toolId || toolId === 'select') return null;
+  const uid = `${Date.now().toString(36).slice(-4)}${Math.floor(Math.random() * 1296).toString(36)}`;
+  const isCompose = context.targetId === 'compose';
+  const stackTag = isCompose ? 'Column' : 'VStack';
+  const rowTag = isCompose ? 'Row' : 'HStack';
+
+  if (toolId === 'text') {
+    const id = `text_${uid}`;
+    return {
+      label: 'Insert Text',
+      ops: [
+        {
+          op: 'insertChildElement',
+          parentId: context.parentId,
+          element: {
+            id,
+            tag: 'Text',
+            name: null,
+            args: [],
+            styles: [],
+            overrides: [],
+            children: [
+              {
+                kind: 'text',
+                id: `${id}_t`,
+                value: { kind: 'str', value: 'New label' },
+                span: { start: 0, end: 0 },
+              },
+            ],
+          },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'color',
+          value: { kind: 'hexColor', value: '#f8fafc' },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'fontSize',
+          value: { kind: 'str', value: '16px' },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'fontWeight',
+          value: { kind: 'raw', value: '600' },
+        },
+      ],
+    };
+  }
+
+  if (toolId === 'image') {
+    const id = `icon_${uid}`;
+    return {
+      label: 'Insert Icon',
+      ops: [
+        {
+          op: 'insertChildElement',
+          parentId: context.parentId,
+          element: {
+            id,
+            tag: 'Image',
+            name: null,
+            args: isCompose
+              ? []
+              : [
+                  {
+                    name: 'systemName',
+                    value: { kind: 'str', value: 'sparkles' },
+                  },
+                ],
+            styles: [],
+            overrides: [],
+            children: [],
+          },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'color',
+          value: { kind: 'hexColor', value: '#52ffd8' },
+        },
+        {
+          op: 'setElementStyleDecl',
+          elementId: id,
+          property: 'fontSize',
+          value: { kind: 'str', value: '22px' },
+        },
+      ],
+    };
+  }
+
+  const isRow = toolId === 'box';
+  const id = `${isRow ? 'row' : 'card'}_${uid}`;
+  return {
+    label: isRow ? `Insert ${rowTag}` : `Insert ${stackTag} Card`,
+    ops: [
+      {
+        op: 'insertChildElement',
+        parentId: context.parentId,
+        element: {
+          id,
+          tag: isRow ? rowTag : stackTag,
+          name: null,
+          args: [],
+          styles: [],
+          overrides: [],
+          children: [
+            {
+              kind: 'element',
+              id: `${id}_lbl`,
+              tag: 'Text',
+              name: null,
+              args: [],
+              styles: [],
+              overrides: [],
+              children: [
+                {
+                  kind: 'text',
+                  id: `${id}_txt`,
+                  value: { kind: 'str', value: isRow ? 'Row Item' : 'Card Title' },
+                  span: { start: 0, end: 0 },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'width',
+        value: { kind: 'str', value: '100%' },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'padding',
+        value: { kind: 'str', value: '16px' },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'gap',
+        value: { kind: 'str', value: '8px' },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'background',
+        value: { kind: 'hexColor', value: '#151b26' },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: id,
+        property: 'borderRadius',
+        value: { kind: 'str', value: '16px' },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: `${id}_lbl`,
+        property: 'color',
+        value: { kind: 'hexColor', value: '#f8fafc' },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: `${id}_lbl`,
+        property: 'fontSize',
+        value: { kind: 'str', value: '15px' },
+      },
+      {
+        op: 'setElementStyleDecl',
+        elementId: `${id}_lbl`,
+        property: 'fontWeight',
+        value: { kind: 'raw', value: '600' },
+      },
+    ],
+  };
+}
+
 /**
  * Wrap any external native/streaming runner (SwiftUI, Jetpack Compose, Android `scrcpy`, Flutter,
  * Godot, etc.) into a universal, target-agnostic `RenderEnginePlugin` — zero Studio core coupling.
  */
 export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): RenderEnginePlugin {
   const label = spec.label ?? spec.targetId;
+  let activeLogicalScale = { x: 1, y: 1 };
   const capabilities: EngineCapabilities = {
     targetId: spec.targetId,
     label,
     categoryLabel: spec.categoryLabel ?? 'Native',
     pluralLabel: spec.pluralLabel ?? 'Views',
     surfaceKind: 'dom',
+    defaultElementTag: spec.targetId === 'compose' ? 'Column' : 'VStack',
     interaction: {
       hitTest: true,
       drillIn: false,
@@ -1135,11 +1675,15 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
   return {
     targetId: spec.targetId,
     capabilities,
+    selectionManipulator: createNativeSelectionManipulator(() => activeLogicalScale),
+    canvasTools: NATIVE_CANVAS_TOOLS,
+    buildToolGestureOps: buildNativeToolGestureOps,
     createHost(ctx: RenderEngineHostContext): StageHost {
       const resolved = spec.resolvePreview(ctx);
       return createNativeSurfaceHost({
         targetId: spec.targetId,
         displayLabel: label,
+        initialPcPath: resolved.initialPcPath,
         presets: resolved.presets ?? spec.presets,
         buildPreviewUrl: resolved.buildPreviewUrl,
         buildStreamUrl: resolved.buildStreamUrl,
@@ -1147,6 +1691,9 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
         initialColorScheme: resolved.initialColorScheme,
         fetchImpl: resolved.fetchImpl,
         onError: spec.onError,
+        onLogicalScaleChange: (scale) => {
+          activeLogicalScale = scale;
+        },
       });
     },
   };
@@ -1175,11 +1722,12 @@ export function createStreamSurfacePluginFromDescriptor(
   sessionEndpoint: string,
   activePcPath: string,
 ): RenderEnginePlugin {
-  const encodedPc = activePcPath
-    .replace(/^\/+/, '')
-    .split('/')
-    .map((seg) => encodeURIComponent(seg))
-    .join('/');
+  const encodePcPath = (rawPath: string) =>
+    rawPath
+      .replace(/^\/+/, '')
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
   const base = sessionEndpoint.replace(/\/$/, '');
   const buildQs = ({ component, width, height, scale, colorScheme }: SurfaceUrlParams) => {
     const qs = new URLSearchParams({
@@ -1198,10 +1746,11 @@ export function createStreamSurfacePluginFromDescriptor(
     pluralLabel: descriptor.pluralLabel,
     presets: descriptor.presets && descriptor.presets.length > 0 ? descriptor.presets : undefined,
     resolvePreview: () => ({
-      buildPreviewUrl: (p) => `${base}/native-preview/${encodedPc}?${buildQs(p)}`,
+      initialPcPath: activePcPath,
+      buildPreviewUrl: (p) => `${base}/native-preview/${encodePcPath(p.pcPath ?? activePcPath)}?${buildQs(p)}`,
       buildStreamUrl:
         descriptor.supportsStream !== false
-          ? (p) => `${base}/surface-stream/${encodedPc}?${buildQs(p)}`
+          ? (p) => `${base}/surface-stream/${encodePcPath(p.pcPath ?? activePcPath)}?${buildQs(p)}`
           : undefined,
     }),
   });

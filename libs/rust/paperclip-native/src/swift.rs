@@ -308,7 +308,7 @@ impl<'a> SwiftCtx<'a> {
                             out.push_str(&format!(
                                 "        case {} = \"{}\"\n",
                                 swift_case_ident(&opt),
-                                opt
+                                escape_swift_str(&opt)
                             ));
                         }
                         out.push_str("    }\n\n");
@@ -323,7 +323,8 @@ impl<'a> SwiftCtx<'a> {
                         if f.name == arm.discriminator {
                             out.push_str(&format!(
                                 "    {vis}var {}: String {{ \"{}\" }}\n",
-                                arm.discriminator, arm.tag
+                                escape_swift_ident(&arm.discriminator),
+                                escape_swift_str(&arm.tag)
                             ));
                             continue;
                         }
@@ -386,7 +387,8 @@ impl<'a> SwiftCtx<'a> {
                     ));
                     for (tag, case_name, _, _) in &arm_payloads {
                         out.push_str(&format!(
-                            "        case .{case_name}: return \"{tag}\"\n"
+                            "        case .{case_name}: return \"{}\"\n",
+                            escape_swift_str(tag)
                         ));
                     }
                     out.push_str("        }\n    }\n");
@@ -436,8 +438,9 @@ impl<'a> SwiftCtx<'a> {
                         } = v
                         {
                             out.push_str(&format!(
-                                "    case {} = \"{s}\"\n",
-                                swift_case_ident(s)
+                                "    case {} = \"{}\"\n",
+                                swift_case_ident(s),
+                                escape_swift_str(s)
                             ));
                         }
                     }
@@ -716,13 +719,14 @@ impl<'a> SwiftCtx<'a> {
                     let mut entries = Vec::new();
                     for (k, v) in &el.args {
                         let val = self.swift_expr_for_type(file, v, None);
-                        entries.push(format!("\"{k}\": {val}"));
+                        entries.push(format!("\"{}\": {val}", escape_swift_str(k)));
                     }
+                    let safe_stem = escape_swift_str(bundle_stem);
                     if entries.is_empty() {
-                        out.push_str(&format!("{pad}DotworkView(bundle: .module(\"{bundle_stem}\"))\n"));
+                        out.push_str(&format!("{pad}DotworkView(bundle: .module(\"{safe_stem}\"))\n"));
                     } else {
                         out.push_str(&format!(
-                            "{pad}DotworkView(bundle: .module(\"{bundle_stem}\"), params: [{}])\n",
+                            "{pad}DotworkView(bundle: .module(\"{safe_stem}\"), params: [{}])\n",
                             entries.join(", ")
                         ));
                     }
@@ -1116,7 +1120,13 @@ impl<'a> SwiftCtx<'a> {
         ) {
             out.push_str(&format!("\n{pad}.frame(width: {w})"));
         }
-        if let Some(h) = self.swift_layered_style_expr(
+        let height_is_full_pct = matches!(
+            collect_style_property_layers(el, &["height"]).0,
+            Some(Expr::Measurement { value, unit }) if (*value - 100.0).abs() < f64::EPSILON && unit == "%"
+        );
+        if height_is_full_pct {
+            out.push_str(&format!("\n{pad}.frame(maxHeight: .infinity, alignment: .top)"));
+        } else if let Some(h) = self.swift_layered_style_expr(
             file,
             comp,
             el,
@@ -2077,7 +2087,17 @@ fn swift_font_weight(weight: u16) -> &'static str {
 }
 
 fn escape_swift_str(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            other => out.push(other),
+        }
+    }
+    out
 }

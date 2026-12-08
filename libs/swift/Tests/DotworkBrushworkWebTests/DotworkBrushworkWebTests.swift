@@ -48,4 +48,19 @@ struct DotworkBrushworkWebTests {
         let occurrences = html.components(separatedBy: "post({ type: 'firstFrameReady' })").count - 1
         #expect(occurrences == 1)
     }
+
+    @Test("Host HTML enforces strict dotwork-bundle CSP and navigation policy blocks external origins")
+    func enforcesZeroNetworkIsolation() {
+        let html = DotworkBrushworkSchemeHandler.hostHTML
+        #expect(html.contains("Content-Security-Policy"))
+        #expect(html.contains("default-src 'none'"))
+        #expect(html.contains("connect-src dotwork-bundle:"))
+
+        #expect(DotworkBrushworkSchemeHandler.isAllowedNavigationURL(URL(string: "dotwork-bundle://app/index.html")))
+        #expect(DotworkBrushworkSchemeHandler.isAllowedNavigationURL(URL(string: "about:blank")))
+        #expect(!DotworkBrushworkSchemeHandler.isAllowedNavigationURL(URL(string: "https://example.com/")))
+        #expect(!DotworkBrushworkSchemeHandler.isAllowedNavigationURL(URL(string: "http://127.0.0.1:8080/")))
+        #expect(!DotworkBrushworkSchemeHandler.isAllowedNavigationURL(URL(string: "file:///etc/passwd")))
+        #expect(!DotworkBrushworkSchemeHandler.isAllowedNavigationURL(nil))
+    }
 }

@@ -1215,12 +1215,17 @@ public component {comp_name} {{\n\
         }
         if let Some(ref src) = s.source_path {
             if src.is_file() {
+                let candidate = src.parent().map(|dir| dir.join(clean));
+                if let Some(c) = candidate {
+                    return Some(c);
+                }
                 return Some(src.clone());
             }
             let candidate = src.join(clean);
             if candidate.is_file() {
                 return Some(candidate);
             }
+            return Some(candidate);
         }
         None
     }

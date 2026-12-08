@@ -57,6 +57,7 @@ export {
   type WebSurfacePluginSpec,
 } from './webSurfaceHost.ts';
 export {
+  createNativeSelectionManipulator,
   createNativeSurfaceHost,
   createStreamSurfacePluginFromDescriptor,
   defineNativeSurfacePlugin,

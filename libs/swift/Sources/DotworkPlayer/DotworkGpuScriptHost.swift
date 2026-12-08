@@ -150,16 +150,20 @@ public final class DotworkGpuScriptHost: @unchecked Sendable {
             defineWebEngine: function(spec) { return spec; }
           };
 
-          var __spec = (function(window, document, fetch, XMLHttpRequest, WebSocket) {
-            "use strict";
-            \(scriptSource)
-            if (typeof __dotworkGpuEngine !== "undefined" && __dotworkGpuEngine) {
-              return __dotworkGpuEngine.default || __dotworkGpuEngine.plugin || __dotworkGpuEngine;
-            }
-            return null;
-          })(undefined, undefined, undefined, undefined, undefined);
-
-          var __state = (__spec && typeof __spec.init === "function") ? __spec.init(\(seed)) : {};
+          var __spec = null;
+          var __state = {};
+          globalThis.__dwLoadSpec = function(rawSource) {
+            var fn = new Function(
+              "window",
+              "document",
+              "fetch",
+              "XMLHttpRequest",
+              "WebSocket",
+              "'use strict';\\n" + String(rawSource || "") + "\\nif (typeof __dotworkGpuEngine !== 'undefined' && __dotworkGpuEngine) { return __dotworkGpuEngine.default || __dotworkGpuEngine.plugin || __dotworkGpuEngine; }\\nreturn null;"
+            );
+            __spec = fn(undefined, undefined, undefined, undefined, undefined);
+            __state = (__spec && typeof __spec.init === "function") ? __spec.init(\(seed)) : {};
+          };
           var __instances = {
             capacity: \(self.maxInstances),
             strideBytes: \(self.strideBytes),
@@ -225,6 +229,12 @@ public final class DotworkGpuScriptHost: @unchecked Sendable {
                 self?.quarantine(reason: msg)
             }
             _ = ctx?.evaluateScript(harness)
+            if self.quarantineReason == nil,
+               let loadFn = ctx?.objectForKeyedSubscript("__dwLoadSpec"),
+               !loadFn.isUndefined {
+                _ = loadFn.call(withArguments: [scriptSource])
+                _ = ctx?.evaluateScript("delete globalThis.__dwLoadSpec;")
+            }
             self.vm = newVM
             self.context = ctx
             initError = self.quarantineReason

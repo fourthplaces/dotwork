@@ -9,12 +9,46 @@
  */
 
 import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.argv[2] || 0);
 const COMPILED_PATH = process.env.DOTWORK_COMPILED_JSON || '';
+
+// Auto-delegate to the real headless Jetpack Compose Desktop (Skiko/JVM) fat JAR when built & JDK is available.
+function tryLaunchSkikoJvmRunner() {
+  const libsDir = path.join(__dirname, 'skiko-runner', 'build', 'libs');
+  if (!fs.existsSync(libsDir)) return false;
+  const jarName = fs
+    .readdirSync(libsDir)
+    .find((f) => f.startsWith('dotwork-compose-skiko-runner') && f.endsWith('.jar'));
+  if (!jarName) return false;
+  const probe = spawnSync('java', ['-version'], { stdio: 'ignore' });
+  if (probe.status !== 0) return false;
+
+  const jarPath = path.join(libsDir, jarName);
+  const child = spawn('java', ['-Djava.awt.headless=true', '-jar', jarPath, String(PORT)], {
+    env: process.env,
+    stdio: 'inherit',
+  });
+  const forward = (sig) => {
+    try { child.kill(sig); } catch {}
+  };
+  process.on('SIGINT', () => forward('SIGINT'));
+  process.on('SIGTERM', () => forward('SIGTERM'));
+  child.on('exit', (code) => process.exit(code ?? 0));
+  return true;
+}
+
+if (tryLaunchSkikoJvmRunner()) {
+  // Delegated to live JVM/Skiko Compose Desktop runner; keep parent alive until child exits.
+  await new Promise(() => {});
+}
 
 let compiled = { kotlin: '', emittedComponents: ['PulseComposeScreen'], defaultComponent: 'PulseComposeScreen' };
 try {
@@ -327,6 +361,7 @@ server.on('upgrade', (req, socket) => {
     sendJson({
       type: 'hello',
       target: 'compose',
+      renderer: 'node-fallback',
       capabilities: { h264: false, losslessSettle: true, input: true, rects: true },
       components,
       component: state.component,
@@ -339,6 +374,10 @@ server.on('upgrade', (req, socket) => {
     });
     socket.write(wsFrame(0x2, packLosslessPng(state.width, state.height, state.seq, png)));
     sendJson({ type: 'rects', width: state.width, height: state.height, scale: 1, rects });
+    sendJson({
+      type: 'clientState',
+      state: { activeTab: String(state.activeTab), steps: String(state.steps) },
+    });
     sendJson({ type: 'stats', idle: true, framesEncoded: state.seq, avgCaptureMs: ms });
   };
 
@@ -380,6 +419,16 @@ server.on('upgrade', (req, socket) => {
             push();
           } else if (msg.type === 'component' && typeof msg.name === 'string') {
             state.component = msg.name;
+            push();
+          } else if (msg.type === 'restoreState' && msg.state && typeof msg.state === 'object') {
+            if (typeof msg.state.activeTab === 'string') {
+              const tab = Number(msg.state.activeTab);
+              if (Number.isFinite(tab)) state.activeTab = tab;
+            }
+            if (typeof msg.state.steps === 'string') {
+              const st = Number(msg.state.steps);
+              if (Number.isFinite(st)) state.steps = st;
+            }
             push();
           } else if (msg.type === 'pointer' && (msg.action === 'down' || msg.action === 'click')) {
             const x = Number(msg.x) || 0;

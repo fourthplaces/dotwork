@@ -227,7 +227,7 @@ public struct DotworkBrushworkWebView: View {
 /// Shared zero-network `WKURLSchemeHandler` serving a single `.dotwork` Brushwork archive
 /// over `dotwork-bundle://app/...`.
 final class DotworkBrushworkSchemeHandler: NSObject, WKURLSchemeHandler {
-    static let scheme = "dotwork-bundle"
+    nonisolated static let scheme = "dotwork-bundle"
     private let bundle: DotworkBundle
     private let runtimeJS: String
 
@@ -284,11 +284,21 @@ final class DotworkBrushworkSchemeHandler: NSObject, WKURLSchemeHandler {
         return "application/octet-stream"
     }
 
+    nonisolated static func isAllowedNavigationURL(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        if let scheme = url.scheme?.lowercased() {
+            if scheme == Self.scheme { return true }
+            if scheme == "about", url.absoluteString.lowercased() == "about:blank" { return true }
+        }
+        return false
+    }
+
     nonisolated static let hostHTML = """
     <!doctype html>
     <html>
     <head>
       <meta charset="utf-8" />
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src dotwork-bundle: 'unsafe-inline'; style-src 'unsafe-inline'; img-src dotwork-bundle: data: blob:; connect-src dotwork-bundle:; font-src dotwork-bundle: data:; frame-src 'none'; object-src 'none'; base-uri 'none';" />
       <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
       <style>
         html, body, #stage { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
@@ -440,6 +450,14 @@ final class DotworkBrushworkHostUIView: UIView, WKNavigationDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        decisionHandler(DotworkBrushworkSchemeHandler.isAllowedNavigationURL(navigationAction.request.url) ? .allow : .cancel)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isPageLoaded = true
         let queued = pendingCommands
@@ -574,6 +592,14 @@ final class DotworkBrushworkHostNSView: NSView, WKNavigationDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        decisionHandler(DotworkBrushworkSchemeHandler.isAllowedNavigationURL(navigationAction.request.url) ? .allow : .cancel)
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isPageLoaded = true

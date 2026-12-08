@@ -272,19 +272,34 @@ fn load_sibling_swift_controllers(pc_path: Option<&Path>) -> Vec<(String, String
     let Some(parent) = pc_file.parent() else {
         return Vec::new();
     };
+    let pc_stem = pc_file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_entry_file = matches!(pc_stem.as_str(), "app" | "main" | "index");
     let Ok(entries) = std::fs::read_dir(parent) else {
         return Vec::new();
     };
     let mut files: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|de| de.path()))
         .filter(|p| {
-            p.is_file()
-                && p.extension().and_then(|ext| ext.to_str()) == Some("swift")
-                && !p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-                    .starts_with('.')
+            if !p.is_file() || p.extension().and_then(|ext| ext.to_str()) != Some("swift") {
+                return false;
+            }
+            let file_name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if file_name.starts_with('.') {
+                return false;
+            }
+            if is_entry_file {
+                return true;
+            }
+            let swift_stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            swift_stem == pc_stem || swift_stem == format!("{pc_stem}controller")
         })
         .collect();
     files.sort();
