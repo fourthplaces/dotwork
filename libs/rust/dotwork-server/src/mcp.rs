@@ -745,6 +745,29 @@ pub fn tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         }),
         json!({
+            "name": "dotwork_engine_spec",
+            "description": "Return the complete generated Dotwork Custom Engine Specification (`ENGINE_SPEC.md`) covering `engines/<name>/schema.json`, `defineWebEngine()`, fault isolation, HMR `snapshot()`/`restore()`, and `PcMutationOp[]` write-back.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "dotwork_engine_scaffold",
+            "description": "Scaffold a complete custom rendering engine (`engines/<name>/schema.json`, `engines/<name>/engine.ts` via `defineWebEngine()`, and `pc/<name>.pc`) into an open Studio session in a single atomic transaction.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "name": { "type": "string", "description": "Kebab-case engine slug (e.g. \"aurora-field\")." },
+                    "label": { "type": "string", "description": "Optional human display label." },
+                    "description": { "type": "string", "description": "Optional short description of what this engine renders." }
+                },
+                "required": ["sessionId", "name"]
+            }
+        }),
+        json!({
             "name": "dotwork_workspace_tx",
             "description": "Apply an atomic multi-file transaction to the Studio WorkspaceDocumentStore across ANY file types (.pc, JS/TS, shaders, custom engines, assets). Automatically records ONE undoable delta history step and triggers all interested engine reactors (JS bundler, HTML VDOM differ, Brushwork lowering, Skin tokens).",
             "inputSchema": {
@@ -2351,6 +2374,154 @@ pub async fn dispatch_session_tool(
                 }
                 Ok(reply)
             }
+        }
+        "dotwork_engine_spec" => {
+            const ENGINE_SPEC_MD: &str = include_str!("../../../../docs/ENGINE_SPEC.md");
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "spec": ENGINE_SPEC_MD,
+            })))
+        }
+        "dotwork_engine_scaffold" => {
+            let sid = str_arg("sessionId")?;
+            let raw_name = str_arg("name")?;
+            let slug: String = raw_name
+                .trim()
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .trim_matches('-')
+                .to_string();
+            if slug.is_empty() {
+                return Err("engine name must contain at least one ASCII letter or digit".to_string());
+            }
+            let label = args
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    slug.split('-')
+                        .filter(|p| !p.is_empty())
+                        .map(|p| {
+                            let mut chars = p.chars();
+                            match chars.next() {
+                                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                                None => String::new(),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+            let description = args
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Custom Dotwork rendering engine.");
+            let target_id = format!("custom/{slug}");
+            let schema_json = serde_json::to_string_pretty(&json!({
+                "id": target_id,
+                "label": label,
+                "description": description,
+                "runtime": "web-dom",
+                "mountable": true,
+                "embedModes": ["layer"],
+                "allowUnknownElements": false,
+                "elements": [
+                    {
+                        "tag": "Stage",
+                        "description": "Root canvas stage",
+                        "allowedArgs": ["tint", "accent", "speed"],
+                        "args": [
+                            { "name": "tint", "type": "color", "default": "#101218", "doc": "Background color" },
+                            { "name": "accent", "type": "color", "default": "#818cf8", "doc": "Primary accent pigment" },
+                            { "name": "speed", "type": "number", "default": 1.0, "min": 0.0, "max": 4.0, "step": 0.05, "doc": "Animation speed multiplier" }
+                        ],
+                        "strictArgs": false
+                    }
+                ]
+            }))
+            .unwrap_or_else(|_| "{}".to_string());
+            let engine_ts = r#"import { defineWebEngine } from '@dotwork/engine-kit';
+import schema from './schema.json';
+
+interface EngineState {
+  phase: number;
+}
+
+export const plugin = defineWebEngine<EngineState>({
+  schema,
+  init() {
+    return { phase: 0 };
+  },
+  render({ ctx2d, width, height, dt, scene, state }) {
+    if (!ctx2d) return;
+    const stage = scene.firstTag('Stage');
+    const tint = typeof stage?.args.tint === 'string' ? stage.args.tint : '#101218';
+    const accent = typeof stage?.args.accent === 'string' ? stage.args.accent : '#818cf8';
+    const speed = typeof stage?.args.speed === 'number' ? stage.args.speed : 1.0;
+    state.phase += dt * speed;
+    ctx2d.fillStyle = tint;
+    ctx2d.fillRect(0, 0, width, height);
+    const cx = width * (0.5 + Math.cos(state.phase) * 0.18);
+    const cy = height * (0.5 + Math.sin(state.phase * 1.3) * 0.18);
+    const r = Math.min(width, height) * 0.24;
+    const grad = ctx2d.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+    grad.addColorStop(0, accent);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx2d.fillStyle = grad;
+    ctx2d.beginPath();
+    ctx2d.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx2d.fill();
+  },
+  snapshot(state) {
+    return { phase: state.phase };
+  },
+  restore(saved, state) {
+    if (saved && typeof saved === 'object' && typeof (saved as { phase?: unknown }).phase === 'number') {
+      state.phase = (saved as { phase: number }).phase;
+    }
+  },
+});
+
+export default plugin;
+"#;
+            let comp_name = label.replace(' ', "");
+            let scene_pc = format!(
+                "target {target_id}\n\npublic component {comp_name}Scene {{\n  render Stage root(tint: \"#101218\", accent: \"#818cf8\", speed: 1.0)\n}}\n"
+            );
+            let tx_json = json!({
+                "label": format!("Scaffold custom engine {target_id}"),
+                "ops": [
+                    { "op": "put_text", "path": format!("engines/{slug}/schema.json"), "content": schema_json },
+                    { "op": "put_text", "path": format!("engines/{slug}/engine.ts"), "content": engine_ts },
+                    { "op": "put_text", "path": format!("pc/{slug}.pc"), "content": scene_pc }
+                ]
+            });
+            let tx = crate::workspace_store::parse_workspace_tx_from_json(
+                &tx_json,
+                &mcp_client_name,
+                "ai",
+            )?;
+            let (commit, report, snap) = store.apply_workspace_transaction(&sid, tx)?;
+            Ok(ToolReply::json(&json!({
+                "ok": true,
+                "targetId": target_id,
+                "slug": slug,
+                "files": [
+                    format!("engines/{slug}/schema.json"),
+                    format!("engines/{slug}/engine.ts"),
+                    format!("pc/{slug}.pc"),
+                ],
+                "rev": commit.rev,
+                "bundleOk": report.bundle_ok,
+                "pcDiagnostics": report.pc_diagnostics,
+                "codeDiagnostics": report.code_diagnostics,
+                "snapshot": snap,
+            })))
         }
         "dotwork_workspace_tx" => {
             let sid = str_arg("sessionId")?;

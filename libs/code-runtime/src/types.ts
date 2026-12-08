@@ -51,6 +51,9 @@ export interface CodeRuntimeError {
   phase: 'load' | 'mount' | 'update' | 'tick' | 'unmount';
   message: string;
   stack?: string;
+  file?: string;
+  line?: number;
+  column?: number;
 }
 
 export interface ActorTransform {

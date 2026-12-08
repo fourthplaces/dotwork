@@ -1,0 +1,64 @@
+# AGENTS.md — Dotwork Repository Guide
+
+Concise orientation for AI coding agents and human contributors working in this repo.
+
+## Essential Commands (Always Use These Exact Wrappers on macOS)
+
+| Purpose | Command |
+|---|---|
+| Fast inner-loop verification | `RUSTC_WRAPPER='' pnpm check:fast` |
+| Full repo gate (walls, `.pc`, Rust, TS, Tauri, Swift) | `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all` |
+| Architecture walls & wall self-tests | `node scripts/check-walls.mjs && pnpm test:walls` |
+| Regenerate `.pc.tsx` / `.pc.css` from `.pc` | `RUSTC_WRAPPER='' pnpm pc:build` |
+| Regenerate `docs/ENGINE_SPEC.md` | `node scripts/generate-engine-spec.mjs` |
+| Build WASM player (`pkg-player`) | `RUSTC_WRAPPER='' bash scripts/build-rust-wasm.sh` |
+| Build release Apple XCFrameworks | `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/build-swift-xcframeworks.sh --release` |
+| Scaffold a custom rendering engine | `dotwork new engine <name>` |
+
+> **macOS Environment Notes:**
+> - Always prefix Cargo commands with `RUSTC_WRAPPER=''` so stale global sccache wrappers do not interfere.
+> - Always prefix `swift test` / `swift build` with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+
+---
+
+## Architecture Map (14 Rust Crates + Zero-Leak Walls)
+
+### Rust Workspace (`libs/rust/`)
+- **`dotwork-runtime`** — Pure, zero-I/O, zero-GPU core IR, `.dotwork` bundle/skin/book schemas, expression evaluator, and safe `Player`. (`legacy-codecs` feature-gated off for `pkg-player` & `dotwork-player-ffi`.)
+- **`dotwork-compiler`** — CPU-only WGSL → MSL/GLSL/SPIR-V (`naga`), `.dotwork` ZIP/JSON exporter, stateless compile/check/inspect service, and in-process `oxc` TypeScript/TSX bundler (`code_bundler`). Zero `wgpu`, zero `paperclip`.
+- **`paperclip`** — Pure, target-agnostic Paperclip DSL parser, semantic graph, typechecker, AST mutator, `engine` protocol, and `live` session. Zero `dotwork-*`, zero HTML/CSS types.
+- **`paperclip-html`** — `target html` CSS/DOM/React codegen & `pc-react` CLI. Dotwork-agnostic.
+- **`paperclip-native`** — `target swiftui` (Swift 6 + `#Preview`) & `target compose` (Jetpack Compose + `@Preview`).
+- **`paperclip-lsp`** — Pure Paperclip LSP library (injects `TargetSchemaRegistry` + auto-discovers `engines/*/schema.json`). Zero `dotwork-*` deps.
+- **`dotwork-paperclip`** — Dotwork target adapter registering `dotwork/skin` & `dotwork/brushwork` and schema-driven `MountCodegen`.
+- **`dotwork-headless-render`** — Leaf `wgpu` headless PNG renderer (CLI only).
+- **`dotwork-cli`** — `dotwork` CLI (`build`, `compile`, `check`, `export`, `render`, `new`, `init`, `dev`, `mcp`) and `pc-lsp` binary.
+- **`dotwork-server`** — Local Studio HTTP/WS/MCP server & live workspace reactors.
+- **`dotwork-wasm` / `dotwork-player-ffi` / `dotwork-compiler-ffi`** — Thin WASM & C-ABI bindings (zero `dotwork-player-ffi` inside `dotwork-wasm`).
+
+### TypeScript Workspace (`libs/` & `designers/`)
+- **`@dotwork/stage-protocol`** — Target-agnostic engine/stage/inspector contracts.
+- **`@dotwork/code-runtime`** — `defineWebEngine()`, Proxy `guardEnginePlugin()`, `schemaKit` (`compileSchemaToControls`, `generateEngineDts`, `synthesizeAiManifest`), and zero-DOM `behavior.js` runner.
+- **`@dotwork/html-host`** — Zero-React Shadow DOM HTML/CSS live renderer.
+- **`@dotwork/render-host`** — GPU/canvas renderer host + WASM loader.
+- **`@dotwork/player`** — Standalone web `<dotwork-canvas>` player.
+- **`@dotwork/ui` & `@dotwork/studio`** — Shared Paperclip-authored Studio UI & state/orchestration.
+- **`designers/dotwork-desktop` & `designers/dotwork-web`** — Thin Tauri desktop and web shells.
+
+### Apple Native SDK (`libs/swift/`)
+- Pure Metal + `JavaScriptCore` native iOS/macOS player (`DotworkPlayer`, `DotworkCompiler`).
+
+---
+
+## Custom Engines (`engines/<name>/`)
+
+Read [`docs/ENGINE_SPEC.md`](docs/ENGINE_SPEC.md) (or invoke MCP tool `dotwork_engine_spec`) before authoring or modifying custom engines. Never modify Rust or Studio core to add a new custom engine.
+
+## Architectural Rules (Enforced by `scripts/check-walls.mjs`)
+
+1. Never break `.pc` language syntax/grammar.
+2. Never add `std::fs`, `wgpu`, or `naga` to `dotwork-runtime`.
+3. Never add `dotwork-*` dependencies to `paperclip`, `paperclip-html`, or `paperclip-lsp`.
+4. Never import across designers (`designers/*`) or import a designer from `libs/*`.
+5. Never deep-import into another workspace package's `src/` or `wasm/` internals.
+6. Every PR/wave must exit 0 on `pnpm check:all`.

@@ -1,157 +1,287 @@
-// Fault-isolated dynamic loader for vibe-coded custom `RenderEnginePlugin` modules
-// stored inside `.dotproj/engines/<name>/engine.ts` and served via `engines-esm/*`.
+// Fault-isolated dynamic loader & Proxy error boundary for vibe-coded custom `RenderEnginePlugin`
+// modules stored inside `.dotproj/engines/<name>/engine.ts` and served via `engines-esm/*`.
 
 import type {
+  AuthoringHost,
   RenderEngineHostContext,
   RenderEnginePlugin,
-  RendererCommand,
   StageHost,
   SurfaceId,
 } from '@dotwork/stage-protocol';
-import { renderCodeErrorCard } from './backing.ts';
+import { parseErrorLocation, renderCodeErrorCard } from './backing.ts';
+import {
+  buildWebEngineScene,
+  defineWebEngine,
+  type SnapshotCapableHost,
+} from './defineWebEngine.ts';
+import {
+  compileSchemaToControls,
+  createSchemaPcStyleSchema,
+  generateEngineDts,
+  synthesizeAiManifest,
+} from './schemaKit.ts';
 import type { CodeRuntimeError } from './types.ts';
 
+/**
+ * Register the `@dotwork/engine-kit` runtime shim on `globalThis.__dotworkEngineKit` so
+ * in-process `oxc`-bundled custom `engine.ts` modules can `import { defineWebEngine } from "@dotwork/engine-kit"`
+ * inside Blob URLs without needing external bare-specifier import maps.
+ */
+export function installGlobalEngineKit(): void {
+  const g = globalThis as Record<string, unknown>;
+  g.__dotworkEngineKit = {
+    defineWebEngine,
+    buildWebEngineScene,
+    compileSchemaToControls,
+    createSchemaPcStyleSchema,
+    generateEngineDts,
+    synthesizeAiManifest,
+    guardEnginePlugin,
+    captureEngineSnapshot,
+    restoreEngineSnapshot,
+  };
+}
+
 export interface GuardEnginePluginOptions {
+  /** Optional logical source file label for diagnostics (e.g. `engines/watercolor-sim/engine.ts`). */
+  sourceFile?: string;
   onError?: (err: CodeRuntimeError) => void;
   onRequestAiFix?: (err: CodeRuntimeError) => void;
 }
 
+function buildCodeError(
+  moduleName: string,
+  phase: CodeRuntimeError['phase'],
+  err: unknown,
+  sourceFile?: string,
+): CodeRuntimeError {
+  if (err instanceof Error) {
+    const loc = parseErrorLocation(err.stack);
+    return {
+      moduleName,
+      phase,
+      message: err.message,
+      stack: err.stack,
+      file: loc.file ?? sourceFile,
+      line: loc.line,
+      column: loc.column,
+    };
+  }
+  return { moduleName, phase, message: String(err), file: sourceFile };
+}
+
 /**
- * Wrap any custom or vibe-coded `RenderEnginePlugin` in an error boundary so a runtime exception
- * during `createHost`, `attachSurfaceElement`, `send`, or `onToolPointer` renders an inline error
- * card on that canvas without crashing Dotwork Studio.
+ * Safely capture live engine state before an HMR reload (returns `undefined` if unsupported or throws).
+ */
+export function captureEngineSnapshot(host: StageHost | null | undefined): unknown {
+  const snapHost = host as SnapshotCapableHost | null | undefined;
+  if (!snapHost || typeof snapHost.snapshot !== 'function') return undefined;
+  try {
+    return snapHost.snapshot();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Safely restore captured simulation state into a freshly reloaded custom engine host.
+ */
+export function restoreEngineSnapshot(host: StageHost | null | undefined, saved: unknown): boolean {
+  if (saved === undefined) return false;
+  const snapHost = host as SnapshotCapableHost | null | undefined;
+  if (!snapHost || typeof snapHost.restore !== 'function') return false;
+  try {
+    snapHost.restore(saved);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Wrap any custom or vibe-coded `RenderEnginePlugin` in a Proxy-based fault boundary so a runtime
+ * exception in ANY method (`createHost`, `attachSurfaceElement`, `send`, `getGizmos`,
+ * `onToolPointer`, `onDropAction`, `captureFrame`, `snapshot`, `restore`, `dispose`, or
+ * `requestAnimationFrame` callbacks) renders an inline `file:line` error card on that canvas
+ * with a working "Fix with AI" button without crashing Dotwork Studio.
  */
 export function guardEnginePlugin(
   plugin: RenderEnginePlugin,
   options?: GuardEnginePluginOptions,
 ): RenderEnginePlugin {
+  const reportStatic = (phase: CodeRuntimeError['phase'], err: unknown) => {
+    options?.onError?.(buildCodeError(plugin.targetId, phase, err, options?.sourceFile));
+  };
+
   return {
-    targetId: plugin.targetId,
-    capabilities: plugin.capabilities,
-    canvasTools: plugin.canvasTools,
+    ...plugin,
     dropActions: plugin.dropActions
       ? (kind) => {
           try {
             return plugin.dropActions?.(kind) ?? [];
           } catch (err) {
-            options?.onError?.({
-              moduleName: plugin.targetId,
-              phase: 'update',
-              message: err instanceof Error ? err.message : String(err),
-            });
+            reportStatic('update', err);
             return [];
           }
         }
       : undefined,
-    aiManifest: plugin.aiManifest,
+    buildToolGestureOps: plugin.buildToolGestureOps
+      ? (gesture, ctx) => {
+          try {
+            return plugin.buildToolGestureOps?.(gesture, ctx) ?? null;
+          } catch (err) {
+            reportStatic('update', err);
+            return null;
+          }
+        }
+      : undefined,
     createHost(ctx: RenderEngineHostContext): StageHost {
-      let inner: StageHost | null = null;
+      let inner: SnapshotCapableHost | null = null;
       let lastContainer: HTMLElement | null = null;
+      let faulted = false;
 
       const report = (phase: CodeRuntimeError['phase'], err: unknown) => {
-        const ce: CodeRuntimeError = {
-          moduleName: plugin.targetId,
-          phase,
-          message: err instanceof Error ? err.message : String(err),
-          stack: err instanceof Error ? err.stack : undefined,
-        };
+        faulted = true;
+        const ce = buildCodeError(plugin.targetId, phase, err, options?.sourceFile);
         if (lastContainer) {
           renderCodeErrorCard(lastContainer, ce, options?.onRequestAiFix);
         }
         options?.onError?.(ce);
       };
 
-      try {
-        inner = plugin.createHost(ctx);
-      } catch (err) {
-        report('mount', err);
-      }
-
-      return {
-        send(command: RendererCommand) {
-          try {
-            inner?.send(command);
-          } catch (err) {
-            report('update', err);
+      // Run a function with a scoped guarded `requestAnimationFrame` so async tick throws inside
+      // custom engines are caught and rendered on the canvas error card instead of unhandled errors!
+      const withGuardedRaf = <T>(phase: CodeRuntimeError['phase'], fn: () => T): T | undefined => {
+        const g = globalThis as { requestAnimationFrame?: typeof requestAnimationFrame };
+        const origRaf = g.requestAnimationFrame;
+        if (typeof origRaf === 'function') {
+          g.requestAnimationFrame = ((cb: FrameRequestCallback) =>
+            origRaf((ts: number) => {
+              if (faulted) return;
+              try {
+                withGuardedRaf('tick', () => cb(ts));
+              } catch (err) {
+                report('tick', err);
+              }
+            })) as typeof requestAnimationFrame;
+        }
+        try {
+          return fn();
+        } catch (err) {
+          report(phase, err);
+          return undefined;
+        } finally {
+          if (typeof origRaf === 'function') {
+            g.requestAnimationFrame = origRaf;
           }
+        }
+      };
+
+      inner = withGuardedRaf('mount', () => plugin.createHost(ctx) as SnapshotCapableHost) ?? null;
+
+      const wrapAuthoring = (rawAuthoring: AuthoringHost | undefined): AuthoringHost => {
+        const target = (rawAuthoring ?? {}) as AuthoringHost;
+        return new Proxy(target, {
+          get(obj, prop, receiver) {
+            if (prop === 'attachSurfaceElement') {
+              return (surfaceId: SurfaceId, container: HTMLElement | null) => {
+                lastContainer = container;
+                if (!inner) {
+                  if (container) {
+                    renderCodeErrorCard(
+                      container,
+                      {
+                        moduleName: plugin.targetId,
+                        phase: 'mount',
+                        file: options?.sourceFile,
+                        message: `Custom engine "${plugin.targetId}" failed during createHost().`,
+                      },
+                      options?.onRequestAiFix,
+                    );
+                  }
+                  return;
+                }
+                faulted = false;
+                withGuardedRaf('mount', () => {
+                  obj.attachSurfaceElement?.(surfaceId, container);
+                });
+              };
+            }
+            const val = Reflect.get(obj, prop, receiver);
+            if (typeof val !== 'function') return val;
+            return (...args: unknown[]) => {
+              if (!inner || faulted) return undefined;
+              return withGuardedRaf('update', () => val.apply(obj, args));
+            };
+          },
+        });
+      };
+
+      const guardedAuthoring = wrapAuthoring(inner?.authoring);
+
+      const fallbackHost: SnapshotCapableHost = {
+        send: () => {},
+        subscribe: () => () => {},
+        dispose: () => {
+          inner = null;
+          lastContainer = null;
         },
-        subscribe(listener) {
-          if (!inner) return () => {};
-          return inner.subscribe(listener);
-        },
-        captureFrame: inner?.captureFrame
-          ? async (opts) => {
+        authoring: guardedAuthoring,
+      };
+
+      return new Proxy(inner ?? fallbackHost, {
+        get(obj, prop, receiver) {
+          if (prop === 'authoring') return guardedAuthoring;
+          if (prop === 'dispose') {
+            return () => {
+              try {
+                inner?.dispose();
+              } catch (err) {
+                report('unmount', err);
+              } finally {
+                inner = null;
+                lastContainer = null;
+              }
+            };
+          }
+          if (prop === 'subscribe') {
+            return (listener: Parameters<StageHost['subscribe']>[0]) => {
+              if (!inner) return () => {};
+              return withGuardedRaf('mount', () => inner!.subscribe(listener)) ?? (() => {});
+            };
+          }
+          if (prop === 'captureFrame') {
+            if (!inner?.captureFrame) return undefined;
+            return async (opts?: Parameters<NonNullable<StageHost['captureFrame']>>[0]) => {
               try {
                 return (await inner?.captureFrame?.(opts)) ?? null;
               } catch (err) {
                 report('tick', err);
                 return null;
               }
-            }
-          : undefined,
-        dispose() {
-          try {
-            inner?.dispose();
-          } catch (err) {
-            report('unmount', err);
-          } finally {
-            inner = null;
-            lastContainer = null;
+            };
           }
+          const val = Reflect.get(obj, prop, receiver);
+          if (typeof val !== 'function') return val;
+          return (...args: unknown[]) => {
+            if (!inner) return undefined;
+            return withGuardedRaf('update', () => val.apply(obj, args));
+          };
         },
-        authoring: {
-          ...inner?.authoring,
-          attachSurfaceElement(surfaceId: SurfaceId, container: HTMLElement | null) {
-            lastContainer = container;
-            if (!inner) {
-              if (container) {
-                renderCodeErrorCard(
-                  container,
-                  {
-                    moduleName: plugin.targetId,
-                    phase: 'mount',
-                    message: `Custom engine "${plugin.targetId}" failed during createHost().`,
-                  },
-                  options?.onRequestAiFix,
-                );
-              }
-              return;
-            }
-            try {
-              inner.authoring?.attachSurfaceElement?.(surfaceId, container);
-            } catch (err) {
-              report('mount', err);
-            }
-          },
-          onToolPointer(ev) {
-            try {
-              inner?.authoring?.onToolPointer?.(ev);
-            } catch (err) {
-              report('update', err);
-            }
-          },
-          onDropAction(actionId, source) {
-            try {
-              return inner?.authoring?.onDropAction?.(actionId, source);
-            } catch (err) {
-              report('update', err);
-              return undefined;
-            }
-          },
-        },
-      };
+      });
     },
   };
 }
 
 /**
  * Dynamically load a bundled ESM custom rendering engine (`engines-esm/<folder>/engine.ts`)
- * and wrap it in a fault-isolated [`guardEnginePlugin`] boundary.
+ * and wrap it in a fault-isolated Proxy [`guardEnginePlugin`] boundary.
  */
 export async function loadCustomEnginePlugin(
   esmUrl: string,
   options?: GuardEnginePluginOptions & { cacheBust?: string | number },
 ): Promise<RenderEnginePlugin> {
+  installGlobalEngineKit();
   const sep = esmUrl.includes('?') ? '&' : '?';
   const finalUrl =
     options?.cacheBust !== undefined
@@ -175,7 +305,10 @@ export async function loadCustomEnginePlugin(
         `Custom engine module ${esmUrl} must export a RenderEnginePlugin as default or named \`plugin\`.`,
       );
     }
-    return guardEnginePlugin(resolved, options);
+    return guardEnginePlugin(resolved, {
+      ...options,
+      sourceFile: options?.sourceFile ?? esmUrl,
+    });
   } finally {
     URL.revokeObjectURL(blobUrl);
   }

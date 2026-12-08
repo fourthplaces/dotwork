@@ -3,12 +3,13 @@ name = "dotwork-compiler"
 description = "CPU-only Dotwork compiler & exporter: WGSL -> MSL / GLSL ES 3.00 / SPIR-V via naga, .dotwork ZIP/JSON packaging, remix compilation, declaration codegen, and stateless compile/check/inspect service. Zero wgpu and zero paperclip dependencies."
 version.workspace = true
 edition.workspace = true
-rust-version = "1.89"
+rust-version = "1.93"
 publish.workspace = true
 
 [dependencies]
 dotwork-runtime = { workspace = true, features = ["legacy-codecs"] }
 naga.workspace = true
+oxc = { version = "=0.115.0", features = ["semantic", "transformer", "codegen"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

@@ -30,13 +30,33 @@ export interface GuardedBackingHandle {
   getError: () => CodeRuntimeError | null;
 }
 
+export function parseErrorLocation(stack?: string): { file?: string; line?: number; column?: number } {
+  if (!stack) return {};
+  for (const rawLine of stack.split('\n')) {
+    // Match V8 / JSC / Firefox frames: `(file:line:col)` or `at file:line:col` or `fn@file:line:col`
+    const m =
+      rawLine.match(/\(([^()\s]+):(\d+):(\d+)\)/) ??
+      rawLine.match(/(?:at\s+|@)([^\s()]+):(\d+):(\d+)/);
+    if (m) {
+      const file = m[1];
+      const line = Number.parseInt(m[2], 10);
+      const column = Number.parseInt(m[3], 10);
+      if (Number.isFinite(line)) {
+        return { file, line, column: Number.isFinite(column) ? column : undefined };
+      }
+    }
+  }
+  return {};
+}
+
 function toErrorObject(
   moduleName: string,
   phase: CodeRuntimeError['phase'],
   err: unknown,
 ): CodeRuntimeError {
   if (err instanceof Error) {
-    return { moduleName, phase, message: err.message, stack: err.stack };
+    const loc = parseErrorLocation(err.stack);
+    return { moduleName, phase, message: err.message, stack: err.stack, ...loc };
   }
   return { moduleName, phase, message: String(err) };
 }
@@ -63,9 +83,22 @@ export function renderCodeErrorCard(
   card.style.flexDirection = 'column';
   card.style.gap = '6px';
 
+  const loc = err.file ? { file: err.file, line: err.line, column: err.column } : parseErrorLocation(err.stack);
+  const locStr =
+    loc.file && loc.line !== undefined
+      ? loc.column !== undefined
+        ? `${loc.file}:${loc.line}:${loc.column}`
+        : `${loc.file}:${loc.line}`
+      : '';
+
   const heading = doc.createElement('div');
   heading.style.fontWeight = '600';
-  heading.textContent = `Code Error in ${err.moduleName} (${err.phase})`;
+  if (locStr) {
+    heading.setAttribute('data-dotwork-error-location', locStr);
+    heading.textContent = `Code Error in ${err.moduleName} (${err.phase}) — ${locStr}`;
+  } else {
+    heading.textContent = `Code Error in ${err.moduleName} (${err.phase})`;
+  }
   card.appendChild(heading);
 
   const msg = doc.createElement('div');

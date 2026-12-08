@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod code_bundler;
 pub mod export;
 pub mod service;
 pub mod shader;

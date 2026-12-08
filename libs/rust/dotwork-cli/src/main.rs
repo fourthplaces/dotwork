@@ -9,6 +9,7 @@ mod config;
 mod export_cmd;
 mod mcp_cmd;
 mod render_cmd;
+mod scaffold_cmd;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -29,8 +30,13 @@ use crate::config::DotworkConfig;
 const USAGE: &str = "\
 dotwork: compile, export, render, check, and drive Dotwork skins, Paperclip projects, and studio sessions.
 
-  dotwork build [--target <name>] [--check] [--json] [<dir-or-file.pc>]
+  dotwork build [--target <name>] [--check] [--watch] [--json] [<dir-or-file.pc>]
                                          Build all configured [[paperclip.targets]] (React, CSS, d.ts, SwiftUI, Compose, Tokens)
+  dotwork dev [--target <name>] [--json] [<dir>]
+                                         Incremental watch mode (`dotwork build --watch`)
+  dotwork init [<dir>] [--json]          Initialize a new Dotwork project (`dotwork.toml`, `pc/tokens.pc`, `pc/app.pc`)
+  dotwork new engine <name> [--dir <root>] [--label <Label>] [--json]
+                                         Scaffold a custom rendering engine (`engines/<name>/{schema.json,engine.ts,scene.pc,ENGINE_SPEC.md}`)
   dotwork compile <in> [--targets web,ios,android] [--set k=v] [--role r=#hex] [--slot k=v]
                        [--scene <id>] [--seed <seed>] [--spices <dir>] [--container auto|json|zip]
                        --out <file.dotwork> [--swift <Art.swift>] [--types <art.d.ts>]
@@ -62,6 +68,9 @@ fn main() -> ExitCode {
     let rest = arguments.get(1..).unwrap_or(&[]);
     let code = match arguments.first().map(String::as_str) {
         Some("build") => build_cmd::run_build_cli(rest),
+        Some("dev") => scaffold_cmd::run_dev_cli(rest),
+        Some("init") => scaffold_cmd::run_init_cli(rest),
+        Some("new") => scaffold_cmd::run_new_cli(rest),
         Some("compile") => run_compile(rest),
         Some("commands") => list_commands(rest),
         Some("check") => check(rest),

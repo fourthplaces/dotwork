@@ -9,7 +9,12 @@ import React, {
 } from 'react';
 import { createMachine, type Stamped } from '@fourthplaces/machine';
 import { MachineProvider } from '@fourthplaces/machine/react';
-import { loadCodeModule } from '@dotwork/code-runtime';
+import {
+  captureEngineSnapshot,
+  loadCodeModule,
+  loadCustomEnginePlugin,
+  restoreEngineSnapshot,
+} from '@dotwork/code-runtime';
 import {
   ShortcutsModal,
   type SaveColorTokenRequest,
@@ -666,6 +671,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const previewBaselineRef = useRef<PersistedBoardSnapshot | null>(null);
     const draggingControlsRef = useRef<Set<string>>(new Set());
     const heldAiParamsRef = useRef<Map<string, unknown>>(new Map());
+    const pendingEngineSnapshotRef = useRef<Map<string, unknown>>(new Map());
     const recentEditsRef = useRef<StudioRecentEdit[]>([]);
 
     const recordRecentEdit = useCallback((entry: Omit<StudioRecentEdit, 'at'>) => {
@@ -1784,6 +1790,68 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             return;
           }
 
+          if (ev.eventType === 'engine_updated') {
+            const relPath = typeof payload.path === 'string' ? payload.path : '';
+            const rev = typeof payload.rev === 'number' ? payload.rev : Date.now();
+            const isScript = /\.(?:ts|tsx|js|mjs)$/.test(relPath);
+            const cleanEp = sessionClient.endpoint.replace(/\/$/, '');
+            if (payload.bundleOk !== false && isScript && cleanEp) {
+              const savedSnap = captureEngineSnapshot(hostRef.current);
+              const esmUrl = `${cleanEp}/engines-esm/${encodeURI(relPath)}`;
+              void loadCustomEnginePlugin(esmUrl, {
+                cacheBust: rev,
+                sourceFile: `engines/${relPath}`,
+                onRequestAiFix: (err) => {
+                  const activeProj = selectActiveProject(machine.getState()) ?? projectRef.current;
+                  const loc = err.file && err.line ? ` at ${err.file}:${err.line}` : '';
+                  machine.dispatch({
+                    type: 'ui/messageSubmitted',
+                    projectId: activeProj.id,
+                    text: `Fix custom engine error in ${err.moduleName}${loc}: ${err.message}`,
+                    isRule: false,
+                    entityId: null,
+                    pinId: null,
+                    attachments: [],
+                  });
+                },
+              })
+                .then((reloadedPlugin) => {
+                  engineRegistry.register(reloadedPlugin);
+                  const activeProj = selectActiveProject(machine.getState()) ?? projectRef.current;
+                  const el = surfaceRef.current;
+                  if (el && activeProj.targetId === reloadedPlugin.targetId) {
+                    hostRef.current?.dispose();
+                    const nextHost = engineRegistry.createHost(reloadedPlugin.targetId, {
+                      signals: signalBus,
+                    });
+                    if (nextHost) {
+                      hostRef.current = nextHost;
+                      dispatchShell({ type: 'setActiveHost', host: nextHost });
+                      nextHost.authoring?.attachSurfaceElement?.('main', el);
+                      if (savedSnap !== undefined) {
+                        restoreEngineSnapshot(nextHost, savedSnap);
+                      }
+                      const activePc = machine.getState().session.activePcPath ?? activeProj.pcPath;
+                      if (activePc) {
+                        void sessionClient.compilePcFile(activePc).then((compiled) => {
+                          if (compiled && hostRef.current === nextHost) {
+                            nextHost.send({ kind: 'applyPayload', payload: compiled.payload });
+                          }
+                        });
+                      }
+                    }
+                  } else if (savedSnap !== undefined) {
+                    pendingEngineSnapshotRef.current.set(reloadedPlugin.targetId, savedSnap);
+                  }
+                  machine.dispatch({ type: 'session/previewRevisionBumped' });
+                })
+                .catch(() => {});
+            } else if (payload.schemaUpdated === true) {
+              machine.dispatch({ type: 'session/previewRevisionBumped' });
+            }
+            return;
+          }
+
           // Live Paperclip HTML incremental VDOM/CSSOM patching + refresh inferred Paperclip interface
           if (ev.eventType === 'pc_updated') {
             if (Array.isArray(payload.diagnostics)) {
@@ -2471,12 +2539,21 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         hostRef.current = created;
         dispatchShell({ type: 'setActiveHost', host: created });
         created.authoring?.attachSurfaceElement?.('main', el);
+        if (pendingEngineSnapshotRef.current.has(targetId)) {
+          const savedSnap = pendingEngineSnapshotRef.current.get(targetId);
+          pendingEngineSnapshotRef.current.delete(targetId);
+          restoreEngineSnapshot(created, savedSnap);
+        }
         for (const cb of [...hostWaitersRef.current]) cb(created);
 
-        // Hydrate initial compiled `.pc` payload for DOM surface hosts when bound to a live session
+        // Hydrate initial compiled `.pc` payload for DOM or custom engine surface hosts
         const targetCaps = engineRegistry.get(targetId)?.capabilities;
         const initialPcPath = state.session.activePcPath ?? activeProject.pcPath;
-        if (sessionClient && targetCaps?.surfaceKind === 'dom' && initialPcPath) {
+        if (
+          sessionClient &&
+          initialPcPath &&
+          (targetCaps?.surfaceKind === 'dom' || targetId.startsWith('custom/'))
+        ) {
           void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
             if (compiled && hostRef.current === created) {
               if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {

@@ -950,3 +950,86 @@ out_dir = "dist/web"
     let status = child.wait().unwrap();
     assert!(status.success(), "dotwork build --watch exited with {status}");
 }
+
+#[test]
+fn wave25_init_new_engine_and_oxc_bundle_watercolor_sim() {
+    let work = std::env::temp_dir().join("dotwork_wave25_scaffold_test");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+
+    // 1. `dotwork init` scaffolds dotwork.toml + pc/tokens.pc + pc/app.pc
+    let (code, init_res, stderr) = run_json(&["init", "--json", work.to_str().unwrap()], None);
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {init_res}");
+    assert_eq!(init_res["ok"], json!(true));
+    assert!(work.join("dotwork.toml").is_file());
+    assert!(work.join("pc/tokens.pc").is_file());
+    assert!(work.join("pc/app.pc").is_file());
+
+    // 2. `dotwork new engine aurora-field` scaffolds engines/aurora-field/*
+    let (code, new_res, stderr) = run_json(
+        &[
+            "new",
+            "engine",
+            "aurora-field",
+            "--dir",
+            work.to_str().unwrap(),
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {new_res}");
+    assert_eq!(new_res["ok"], json!(true));
+    assert_eq!(new_res["targetId"], json!("custom/aurora-field"));
+    let engine_dir = work.join("engines/aurora-field");
+    assert!(engine_dir.join("schema.json").is_file());
+    assert!(engine_dir.join("engine.ts").is_file());
+    assert!(engine_dir.join("scene.pc").is_file());
+    assert!(engine_dir.join("ENGINE_SPEC.md").is_file());
+
+    // 3. `dotwork build` succeeds on the initialized project (using readable `--dw-*` token_prefix!)
+    let (code, build_res, stderr) = run_json(&["build", "--json", work.to_str().unwrap()], None);
+    assert_eq!(code, 0, "stderr: {stderr}\nres: {build_res}");
+    assert_eq!(build_res["ok"], json!(true));
+    let tokens_css = std::fs::read_to_string(work.join("pc/tokens.pc.css")).unwrap();
+    assert!(tokens_css.contains("--dw-surface: #121216;"), "{tokens_css}");
+
+    // 4. In-process `oxc` bundler compiles BOTH scaffolded `aurora-field/engine.ts` AND real
+    //    `examples/paperclip/engines/watercolor-sim/engine.ts` with zero Node/esbuild!
+    let mut aurora_files = std::collections::BTreeMap::new();
+    aurora_files.insert(
+        "aurora-field/schema.json".to_string(),
+        std::fs::read_to_string(engine_dir.join("schema.json")).unwrap(),
+    );
+    aurora_files.insert(
+        "aurora-field/engine.ts".to_string(),
+        std::fs::read_to_string(engine_dir.join("engine.ts")).unwrap(),
+    );
+    let aurora_bundle = dotwork_compiler::code_bundler::bundle_code_entry(
+        &aurora_files,
+        "aurora-field/engine.ts",
+        dotwork_compiler::code_bundler::BundleTarget::WebEsm,
+    );
+    assert!(aurora_bundle.ok, "aurora bundle failed: {:?}", aurora_bundle.diagnostics);
+    assert_eq!(aurora_bundle.bundler, "oxc");
+    assert!(aurora_bundle.js.contains("@dotwork/engine-kit"));
+
+    let wc_dir = repo_root().join("examples/paperclip/engines/watercolor-sim");
+    let mut wc_files = std::collections::BTreeMap::new();
+    wc_files.insert(
+        "watercolor-sim/schema.json".to_string(),
+        std::fs::read_to_string(wc_dir.join("schema.json")).unwrap(),
+    );
+    wc_files.insert(
+        "watercolor-sim/engine.ts".to_string(),
+        std::fs::read_to_string(wc_dir.join("engine.ts")).unwrap(),
+    );
+    let wc_bundle = dotwork_compiler::code_bundler::bundle_code_entry(
+        &wc_files,
+        "watercolor-sim/engine.ts",
+        dotwork_compiler::code_bundler::BundleTarget::WebEsm,
+    );
+    assert!(wc_bundle.ok, "watercolor bundle failed: {:?}", wc_bundle.diagnostics);
+    assert_eq!(wc_bundle.bundler, "oxc");
+    assert!(wc_bundle.js.contains("custom/watercolor"));
+    let _ = std::fs::remove_dir_all(&work);
+}

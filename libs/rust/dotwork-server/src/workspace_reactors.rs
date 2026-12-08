@@ -148,9 +148,10 @@ impl WorkspaceReactor for PaperclipSyncReactor {
     }
 
     fn interests(&self, changed_paths: &[String]) -> bool {
-        changed_paths
-            .iter()
-            .any(|p| p.starts_with("pc/") && p.ends_with(".pc"))
+        changed_paths.iter().any(|p| {
+            (p.starts_with("pc/") && p.ends_with(".pc"))
+                || (p.starts_with("engines/") && p.ends_with("schema.json"))
+        })
     }
 
     fn react(
@@ -159,7 +160,18 @@ impl WorkspaceReactor for PaperclipSyncReactor {
         changed_paths: &[String],
         report: &mut ReactorReport,
     ) {
-        let rels = changed_pc_rel_paths(changed_paths);
+        let schema_changed = changed_paths
+            .iter()
+            .any(|p| p.starts_with("engines/") && p.ends_with("schema.json"));
+        let mut rels = changed_pc_rel_paths(changed_paths);
+        if schema_changed {
+            for rel in ctx.workspace.text_map_under("pc/").keys() {
+                if rel.ends_with(".pc") && !rels.contains(rel) {
+                    rels.push(rel.clone());
+                }
+            }
+            rels.sort();
+        }
         let mem = pc_loader_from_workspace(ctx.workspace);
         let engine_files = ctx.workspace.text_map_under("engines/");
         let mut reg = dotwork_paperclip::dotwork_engine_registry();
@@ -409,9 +421,10 @@ impl WorkspaceReactor for HtmlReactor {
     }
 
     fn interests(&self, changed_paths: &[String]) -> bool {
-        changed_paths
-            .iter()
-            .any(|p| p.starts_with("pc/") && p.ends_with(".pc"))
+        changed_paths.iter().any(|p| {
+            (p.starts_with("pc/") && p.ends_with(".pc"))
+                || (p.starts_with("engines/") && p.ends_with("schema.json"))
+        })
     }
 
     fn react(
@@ -420,7 +433,18 @@ impl WorkspaceReactor for HtmlReactor {
         changed_paths: &[String],
         report: &mut ReactorReport,
     ) {
-        let rels = changed_pc_rel_paths(changed_paths);
+        let schema_changed = changed_paths
+            .iter()
+            .any(|p| p.starts_with("engines/") && p.ends_with("schema.json"));
+        let mut rels = changed_pc_rel_paths(changed_paths);
+        if schema_changed {
+            for rel in ctx.workspace.text_map_under("pc/").keys() {
+                if rel.ends_with(".pc") && !rels.contains(rel) {
+                    rels.push(rel.clone());
+                }
+            }
+            rels.sort();
+        }
         let mem = pc_loader_from_workspace(ctx.workspace);
         let workspace_pc_files = ctx.workspace.text_map_under("pc/");
         let engine_files = ctx.workspace.text_map_under("engines/");
@@ -892,6 +916,7 @@ impl WorkspaceReactor for CustomEngineReactor {
                 event_type: "engine_updated".to_string(),
                 payload: json!({
                     "path": rel,
+                    "schemaUpdated": rel.ends_with("schema.json"),
                     "bundleOk": bundle_ok,
                     "diagnostics": diags,
                     "rev": ctx.rev,
