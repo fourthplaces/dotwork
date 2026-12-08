@@ -349,6 +349,12 @@ export type LayerNode = {
   deletable?: boolean;
   /** True when emitted dynamically by an asset-backed engine (not a `.pc` AST node yet). */
   virtual?: boolean;
+  /** Optional universal on-canvas manipulation capability toggles for this layer. */
+  transformCaps?: {
+    canMove?: boolean;
+    canResizeBox?: boolean;
+    canScale?: boolean;
+  };
   /** Optional target-agnostic structured metadata surfaced into AI `focus` context. */
   meta?: Record<string, unknown>;
   normRect?: Box;

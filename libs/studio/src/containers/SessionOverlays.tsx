@@ -99,6 +99,25 @@ export function StageTopBar(props: {
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
   const [stateMenuOpen, setStateMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [studioTheme, setStudioTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof document === 'undefined') return 'dark';
+    const cur = document.documentElement.getAttribute('data-pc-variant') ?? '';
+    return cur.split(/\s+/).includes('light') ? 'light' : 'dark';
+  });
+
+  const applyStudioTheme = useCallback((next: 'dark' | 'light') => {
+    setStudioTheme(next);
+    if (typeof document === 'undefined') return;
+    const existing = (document.documentElement.getAttribute('data-pc-variant') ?? '')
+      .split(/\s+/)
+      .filter((t) => Boolean(t) && t !== 'light');
+    if (next === 'light') existing.push('light');
+    if (existing.length > 0) {
+      document.documentElement.setAttribute('data-pc-variant', existing.join(' '));
+    } else {
+      document.documentElement.removeAttribute('data-pc-variant');
+    }
+  }, []);
 
   const historyItems =
     sessionHistory.length > 0
@@ -524,14 +543,23 @@ export function StageTopBar(props: {
           ) : null}
 
           <StagePresenceGroup root={{ 'data-testid': 'presence-cluster', className: 'dw-presence-stack' }}>
-            <div className="dw-presence-stack-item">
+            <div
+              className={`dw-presence-stack-item${openPeerId === '__self__' ? ' dw-presence-stack-item--open' : ''}`}
+            >
               <PresenceAvatar
                 self
                 root={{
                   'data-testid': 'presence-avatar-self',
-                  title: 'You · Online in this room',
-                  'aria-label': 'Profile online',
+                  title: 'You · Online · Studio appearance',
+                  'aria-label': 'Profile and Studio appearance',
+                  'aria-expanded': openPeerId === '__self__',
                   className: 'dw-presence-avatar-ring',
+                  style: { cursor: 'pointer' },
+                  onClick: () => {
+                    setStateMenuOpen(false);
+                    setHistoryOpen(false);
+                    setOpenPeerId((cur) => (cur === '__self__' ? null : '__self__'));
+                  },
                 }}
               >
                 <svg
@@ -550,6 +578,50 @@ export function StageTopBar(props: {
                   <path d="M3.2 13.4c.7-2.2 2.4-3.4 4.8-3.4s4.1 1.2 4.8 3.4" />
                 </svg>
               </PresenceAvatar>
+              {openPeerId === '__self__' ? (
+                <div
+                  className="dw-peer-popover"
+                  role="dialog"
+                  aria-label="Profile and Studio appearance"
+                  data-testid="presence-popover-self"
+                >
+                  <div className="dw-peer-popover-head">
+                    <span className="dw-peer-popover-badge">ME</span>
+                    <div className="dw-peer-popover-title-wrap">
+                      <div className="dw-peer-popover-name">
+                        <span>You</span>
+                        <span className="dw-peer-popover-kind">Online</span>
+                      </div>
+                      <div className="dw-peer-popover-status">Studio appearance</div>
+                    </div>
+                  </div>
+                  <div
+                    className="dw-theme-segmented"
+                    role="group"
+                    aria-label="Studio theme"
+                    data-testid="studio-theme-toggle"
+                  >
+                    <button
+                      type="button"
+                      className={`dw-theme-seg-btn${studioTheme === 'dark' ? ' dw-theme-seg-btn--active' : ''}`}
+                      data-testid="studio-theme-dark"
+                      aria-pressed={studioTheme === 'dark'}
+                      onClick={() => applyStudioTheme('dark')}
+                    >
+                      Dark
+                    </button>
+                    <button
+                      type="button"
+                      className={`dw-theme-seg-btn${studioTheme === 'light' ? ' dw-theme-seg-btn--active' : ''}`}
+                      data-testid="studio-theme-light"
+                      aria-pressed={studioTheme === 'light'}
+                      onClick={() => applyStudioTheme('light')}
+                    >
+                      Light
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
             {collaborators.map((peer) => {
               const isFollowing = followingPeerId === peer.id;

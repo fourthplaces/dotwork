@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { RendererFact } from '@dotwork/stage-protocol';
-import { defineWebEngine, type EngineTargetSchema } from '../src/index.ts';
+import { defineWebEngine, guardEnginePlugin, type EngineTargetSchema } from '../src/index.ts';
 import { parseSvgMarkup } from '../../../examples/paperclip/engines/svg-studio/model.ts';
 import { createSvgStudioSpec } from '../../../examples/paperclip/engines/svg-studio/spec.ts';
 
@@ -151,6 +151,122 @@ test('custom/svg-studio proves Lego Inspector, virtual sub-layers, style cues, .
   assert.equal(droppedLayers.layers.length, 2);
   assert.equal(droppedLayers.layers[1]!.name, 'Orb');
 
+  unsub();
+  host.dispose();
+});
+
+test('capability-toggled virtual sub-layer direct manipulation (move/scale/nudge) + instant fireCue Inspector sync + Canvas fault isolation', async () => {
+  const plugin = defineWebEngine(createSvgStudioSpec(svgSchema));
+  const host = plugin.createHost({});
+  const facts: RendererFact[] = [];
+  const unsub = host.subscribe((f) => facts.push(f));
+  host.authoring?.mountCanvas?.(makeMockCanvas());
+  host.send({
+    kind: 'applyPayload',
+    payload: {
+      root: {
+        id: 'svg-stage',
+        sourceId: 'svg-stage',
+        tag: 'SvgCanvas',
+        args: { src: 'spark-mark', styleMode: 'default', width: 256, height: 256, padding: 28 },
+        children: [],
+      },
+    },
+  });
+
+  // 1. Virtual sub-layer declares transformCaps and unlocks Studio's universal selectionManipulator
+  const layersFact = [...facts].reverse().find((f) => f.kind === 'layersSynced');
+  assert.ok(layersFact && layersFact.kind === 'layersSynced');
+  const sparkLayer = layersFact.layers[2]!;
+  assert.deepEqual(sparkLayer.transformCaps, { canMove: true, canScale: true });
+
+  const caps = plugin.selectionManipulator!.describeSelection({
+    entityId: sparkLayer.id,
+    entityLabel: sparkLayer.name,
+    box: { x: 100, y: 100, width: 150, height: 150 },
+    stageSize: { width: 560, height: 560 },
+    zoom: 1,
+    inspectorSections: [],
+  });
+  assert.deepEqual(caps, { canMove: true, canResizeBox: false, canScale: true });
+
+  // 2. Dragging North Spark emits live frame update on move and ONE clean undoable .pc mutation on end
+  facts.length = 0;
+  plugin.selectionManipulator!.planTransform(
+    {
+      kind: 'move',
+      phase: 'start',
+      dxScreen: 0,
+      dyScreen: 0,
+      startBox: { x: 100, y: 100, width: 150, height: 150 },
+      coalesceKey: 'drag-1',
+    },
+    {
+      entityId: sparkLayer.id,
+      entityLabel: sparkLayer.name,
+      box: { x: 100, y: 100, width: 150, height: 150 },
+      stageSize: { width: 560, height: 560 },
+      zoom: 2,
+      inspectorSections: [],
+    },
+  );
+  assert.equal(facts.filter((f) => f.kind === 'pcMutationRequested').length, 0);
+
+  plugin.selectionManipulator!.planTransform(
+    {
+      kind: 'move',
+      phase: 'end',
+      dxScreen: 40,
+      dyScreen: -20,
+      startBox: { x: 100, y: 100, width: 150, height: 150 },
+      coalesceKey: 'drag-1',
+    },
+    {
+      entityId: sparkLayer.id,
+      entityLabel: sparkLayer.name,
+      box: { x: 100, y: 100, width: 150, height: 150 },
+      stageSize: { width: 560, height: 560 },
+      zoom: 2,
+      inspectorSections: [],
+    },
+  );
+  const moveMuts = facts.filter((f) => f.kind === 'pcMutationRequested');
+  assert.equal(moveMuts.length, 1, 'entire drag gesture must commit as a single undoable mutation');
+  const svgAfterDrag = await host.authoring?.exportArtifact?.('svg');
+  assert.ok(svgAfterDrag?.text?.includes('translate('), 'exported SVG reflects dragged offset');
+
+  // 3. Top Bar fireCue immediately updates Inspector controls on the very same frame
+  facts.length = 0;
+  host.send({ kind: 'fireCue', cueId: 'outline' });
+  const syncedInspector = [...facts].reverse().find((f) => f.kind === 'inspectorUpdated');
+  assert.ok(syncedInspector && syncedInspector.kind === 'inspectorUpdated');
+  const modeCtrl = syncedInspector.sections
+    .flatMap((s) => s.controls)
+    .find((c) => c.id === 'schemaArg.styleMode');
+  assert.equal(modeCtrl?.value, 'outline', 'Inspector Mode must sync immediately with Top Bar cue');
+
+  // 4. Export failure is isolated and NEVER faults the live guarded canvas host
+  let guardFaults = 0;
+  const faultyExportPlugin = guardEnginePlugin(
+    defineWebEngine({
+      targetId: 'custom/export-fault-test',
+      animate: false,
+      exportFormats: [{ id: 'bad', label: 'Bad', filename: 'bad.txt', mimeType: 'text/plain' }],
+      render() {},
+      onExportArtifact(id) {
+        if (id === 'bad') throw new Error('Simulated export bug');
+        return { filename: 'ok.txt', mimeType: 'text/plain', text: 'ok' };
+      },
+    }),
+    { onError: () => { guardFaults += 1; } },
+  );
+  const guardedHost = faultyExportPlugin.createHost({});
+  await assert.rejects(() => Promise.resolve(guardedHost.authoring?.exportArtifact?.('bad')), /Simulated export bug/);
+  assert.equal(guardFaults, 0, 'export throw must not fault the live canvas host');
+  const okExport = await guardedHost.authoring?.exportArtifact?.('good');
+  assert.equal(okExport?.text, 'ok');
+
+  guardedHost.dispose();
   unsub();
   host.dispose();
 });

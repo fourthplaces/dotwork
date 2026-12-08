@@ -204,6 +204,26 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
     state: TState,
     mutate: (ops: PcMutationOp[], label?: string) => void,
   ) => boolean | void;
+  /**
+   * Handle universal on-canvas direct manipulation (move, scale, resize, arrow nudge) on a
+   * virtual sub-layer whose `LayerNode.transformCaps` enables the gesture.
+   */
+  onLayerTransform?: (
+    layerId: string,
+    gesture: SelectionTransformGesture,
+    scene: WebEngineScene,
+    state: TState,
+    viewport: WebEngineViewport,
+    mutate: (ops: PcMutationOp[], label?: string) => void,
+  ) => SelectionTransformPlan | null | void;
+  /**
+   * Optional live arg overrides merged into the primary schema element's Inspector controls so
+   * Top Bar cues and live state changes stay 100% in sync with the Right Inspector on the same frame.
+   */
+  getPrimaryInspectorArgs?: (
+    scene: WebEngineScene,
+    state: TState,
+  ) => Record<string, unknown>;
   /** Optional playtest snapshot exposing interactive cues, states, or markers as stage pills. */
   getPlaytestState?: (
     scene: WebEngineScene,

@@ -30,6 +30,7 @@ export interface SvgStudioState {
   hostNodeId: string;
   hostSourceId: string;
   droppedSvgRaw: string | null;
+  dragBaseline: Record<string, { dx: number; dy: number; scale: number }>;
 }
 
 const LAYER_PREFIX = 'svg-layer:';
@@ -83,6 +84,8 @@ function extractOverrides(canvasNode: WebEngineNode | null): SvgLayerOverride[] 
     if (typeof ch.args.stroke === 'string') ov.stroke = ch.args.stroke;
     if (typeof ch.args.strokeWidth === 'number') ov.strokeWidth = ch.args.strokeWidth;
     if (typeof ch.args.opacity === 'number') ov.opacity = ch.args.opacity;
+    if (typeof ch.args.dx === 'number') ov.dx = ch.args.dx;
+    if (typeof ch.args.dy === 'number') ov.dy = ch.args.dy;
     if (typeof ch.args.scale === 'number') ov.scale = ch.args.scale;
     if (typeof ch.args.rotation === 'number') ov.rotation = ch.args.rotation;
     if (typeof ch.args.visible === 'boolean') ov.visible = ch.args.visible;
@@ -114,7 +117,9 @@ function syncFromScene(scene: WebEngineScene, state: SvgStudioState): void {
   state.height = numArg(args, 'height', 256);
   state.padding = numArg(args, 'padding', 28);
   state.showGrid = boolArg(args, 'showGrid', true);
-  state.overrides = extractOverrides(canvasNode);
+  if (Object.keys(state.dragBaseline).length === 0) {
+    state.overrides = extractOverrides(canvasNode);
+  }
 }
 
 function computeArtboardTransform(
@@ -165,6 +170,17 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+function effectiveLayerBbox(layer: SvgVectorLayer): Box {
+  const dx = layer.dx ?? 0;
+  const dy = layer.dy ?? 0;
+  const scale = layer.scale ?? 1;
+  const cx = layer.bbox.x + layer.bbox.width / 2 + dx;
+  const cy = layer.bbox.y + layer.bbox.height / 2 + dy;
+  const w = Math.max(4, layer.bbox.width * scale);
+  const h = Math.max(4, layer.bbox.height * scale);
+  return { x: cx - w / 2, y: cy - h / 2, width: w, height: h };
+}
+
 function drawVectorLayer(
   ctx: CanvasRenderingContext2D,
   layer: SvgVectorLayer,
@@ -175,6 +191,11 @@ function drawVectorLayer(
   ctx.save();
   ctx.globalAlpha *= Math.max(0, Math.min(1, layer.opacity ?? 1));
 
+  const dx = layer.dx ?? 0;
+  const dy = layer.dy ?? 0;
+  if (Math.abs(dx) > 1e-3 || Math.abs(dy) > 1e-3) {
+    ctx.translate(dx, dy);
+  }
   const scale = layer.scale ?? 1;
   const rot = ((layer.rotation ?? 0) * Math.PI) / 180;
   if (Math.abs(scale - 1) > 1e-4 || Math.abs(rot) > 1e-4) {
@@ -308,6 +329,7 @@ export function createSvgStudioSpec(
         hostNodeId: 'svg-stage',
         hostSourceId: 'svg-stage',
         droppedSvgRaw: null,
+        dragBaseline: {},
       };
       syncFromScene(scene, state);
       return state;
@@ -318,14 +340,17 @@ export function createSvgStudioSpec(
     render({ canvas, width, height, dpr, state }) {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
+      const safeDpr = dpr && dpr > 0 ? dpr : 1;
+      const cssW = width / safeDpr;
+      const cssH = height / safeDpr;
       ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
       ctx.fillStyle = state.background;
-      ctx.fillRect(0, 0, width, height);
+      ctx.fillRect(0, 0, cssW, cssH);
 
       const { ox, oy, scale, boardRect } = computeArtboardTransform(
         state.doc,
-        { width, height },
+        { width: cssW, height: cssH },
         state.padding,
       );
 
@@ -375,14 +400,29 @@ export function createSvgStudioSpec(
         [state.hostSourceId]: boardRect,
       };
       for (const layer of state.doc.layers) {
+        const styled = applyOverridesAndStyle(layer, state.overrides, {
+          styleMode: state.styleMode,
+          accent: state.accent,
+          baseStrokeWidth: state.strokeWidth,
+        });
+        const eb = effectiveLayerBbox(styled);
         rects[makeLayerId(layer.id)] = {
-          x: ox + layer.bbox.x * scale,
-          y: oy + layer.bbox.y * scale,
-          width: Math.max(12, layer.bbox.width * scale),
-          height: Math.max(12, layer.bbox.height * scale),
+          x: ox + eb.x * scale,
+          y: oy + eb.y * scale,
+          width: Math.max(12, eb.width * scale),
+          height: Math.max(12, eb.height * scale),
         };
       }
       return rects;
+    },
+    getPrimaryInspectorArgs(_scene, state) {
+      return {
+        styleMode: state.styleMode,
+        strokeWidth: state.strokeWidth,
+        lineCap: state.lineCap,
+        accent: state.accent,
+        background: state.background,
+      };
     },
     getLayers(_scene, state, viewport): LayerNode[] {
       const { ox, oy, scale } = computeArtboardTransform(state.doc, viewport, state.padding);
@@ -392,6 +432,7 @@ export function createSvgStudioSpec(
           accent: state.accent,
           baseStrokeWidth: state.strokeWidth,
         });
+        const eb = effectiveLayerBbox(styled);
         return {
           id: makeLayerId(raw.id),
           parentId: state.hostSourceId,
@@ -402,11 +443,15 @@ export function createSvgStudioSpec(
           hidden: styled.visible === false,
           toggleable: true,
           virtual: true,
+          transformCaps: {
+            canMove: true,
+            canScale: true,
+          },
           normRect: {
-            x: (ox + raw.bbox.x * scale) / Math.max(1, viewport.width),
-            y: (oy + raw.bbox.y * scale) / Math.max(1, viewport.height),
-            width: (raw.bbox.width * scale) / Math.max(1, viewport.width),
-            height: (raw.bbox.height * scale) / Math.max(1, viewport.height),
+            x: (ox + eb.x * scale) / Math.max(1, viewport.width),
+            y: (oy + eb.y * scale) / Math.max(1, viewport.height),
+            width: (eb.width * scale) / Math.max(1, viewport.width),
+            height: (eb.height * scale) / Math.max(1, viewport.height),
           },
           meta: {
             svgId: raw.id,
@@ -415,6 +460,9 @@ export function createSvgStudioSpec(
             stroke: styled.stroke,
             strokeWidth: styled.strokeWidth ?? state.strokeWidth,
             opacity: styled.opacity ?? 1,
+            dx: styled.dx ?? 0,
+            dy: styled.dy ?? 0,
+            scale: styled.scale ?? 1,
           },
         };
       });
@@ -499,12 +547,36 @@ export function createSvgStudioSpec(
           tab: 'design',
           controls: [
             {
+              id: 'svg.dx',
+              label: 'Offset X',
+              prefix: 'X',
+              kind: 'number',
+              display: 'box',
+              rowGroup: 'offset',
+              value: Math.round((styled.dx ?? 0) * 10) / 10,
+              min: -256,
+              max: 256,
+              step: 1,
+            },
+            {
+              id: 'svg.dy',
+              label: 'Offset Y',
+              prefix: 'Y',
+              kind: 'number',
+              display: 'box',
+              rowGroup: 'offset',
+              value: Math.round((styled.dy ?? 0) * 10) / 10,
+              min: -256,
+              max: 256,
+              step: 1,
+            },
+            {
               id: 'svg.scale',
               label: 'Scale',
               kind: 'slider',
               value: styled.scale ?? 1,
               min: 0.25,
-              max: 2,
+              max: 2.5,
               step: 0.05,
               unit: '×',
             },
@@ -544,6 +616,98 @@ export function createSvgStudioSpec(
         `Update ${raw.name} ${prop}`,
       );
       return true;
+    },
+    onLayerTransform(layerId, gesture, scene, state, viewport, mutate) {
+      const rawId = parseLayerId(layerId);
+      if (!rawId) return null;
+      const raw = state.doc.layers.find((l) => l.id === rawId);
+      if (!raw) return null;
+      const styled = applyOverridesAndStyle(raw, state.overrides, {
+        styleMode: state.styleMode,
+        accent: state.accent,
+        baseStrokeWidth: state.strokeWidth,
+      });
+      const { scale: boardScale } = computeArtboardTransform(state.doc, viewport, state.padding);
+      const zoom = Math.max(0.1, viewport.zoom ?? 1);
+      const pxToViewBox = 1 / Math.max(0.05, boardScale * zoom);
+
+      const upsertLocal = (patch: Partial<SvgLayerOverride>) => {
+        const existing = state.overrides.find(
+          (o) => o.match.toLowerCase() === raw.name.toLowerCase(),
+        );
+        const merged: SvgLayerOverride = { ...(existing ?? { match: raw.name }), ...patch };
+        state.overrides = [
+          ...state.overrides.filter((o) => o.match.toLowerCase() !== raw.name.toLowerCase()),
+          merged,
+        ];
+      };
+
+      if (gesture.kind === 'move') {
+        if (gesture.phase === 'start' || !state.dragBaseline[raw.id]) {
+          state.dragBaseline[raw.id] = {
+            dx: styled.dx ?? 0,
+            dy: styled.dy ?? 0,
+            scale: styled.scale ?? 1,
+          };
+        }
+        const base = state.dragBaseline[raw.id]!;
+        const nextDx = Math.round((base.dx + gesture.dxScreen * pxToViewBox) * 10) / 10;
+        const nextDy = Math.round((base.dy + gesture.dyScreen * pxToViewBox) * 10) / 10;
+        upsertLocal({ dx: nextDx, dy: nextDy });
+        if (gesture.phase === 'end') {
+          delete state.dragBaseline[raw.id];
+          upsertLayerOverrideMutation(
+            scene,
+            raw,
+            { dx: nextDx, dy: nextDy },
+            mutate,
+            `Move ${raw.name}`,
+          );
+        }
+        return null;
+      }
+
+      if (gesture.kind === 'scale') {
+        if (gesture.phase === 'start' || !state.dragBaseline[raw.id]) {
+          state.dragBaseline[raw.id] = {
+            dx: styled.dx ?? 0,
+            dy: styled.dy ?? 0,
+            scale: styled.scale ?? 1,
+          };
+        }
+        const base = state.dragBaseline[raw.id]!;
+        const ratio = Number.isFinite(gesture.scaleRatio) && gesture.scaleRatio > 0 ? gesture.scaleRatio : 1;
+        const nextScale = Math.round(Math.max(0.25, Math.min(2.5, base.scale * ratio)) * 100) / 100;
+        upsertLocal({ scale: nextScale });
+        if (gesture.phase === 'end') {
+          delete state.dragBaseline[raw.id];
+          upsertLayerOverrideMutation(
+            scene,
+            raw,
+            { scale: nextScale },
+            mutate,
+            `Scale ${raw.name}`,
+          );
+        }
+        return null;
+      }
+
+      if (gesture.kind === 'nudge') {
+        const stepX = typeof gesture.dxPx === 'number' ? gesture.dxPx : gesture.dxNorm * viewport.width;
+        const stepY = typeof gesture.dyPx === 'number' ? gesture.dyPx : gesture.dyNorm * viewport.height;
+        const nextDx = Math.round(((styled.dx ?? 0) + stepX / Math.max(0.05, boardScale)) * 10) / 10;
+        const nextDy = Math.round(((styled.dy ?? 0) + stepY / Math.max(0.05, boardScale)) * 10) / 10;
+        upsertLocal({ dx: nextDx, dy: nextDy });
+        upsertLayerOverrideMutation(
+          scene,
+          raw,
+          { dx: nextDx, dy: nextDy },
+          mutate,
+          `Nudge ${raw.name}`,
+        );
+        return null;
+      }
+      return null;
     },
     getPlaytestState(_scene, state) {
       return {

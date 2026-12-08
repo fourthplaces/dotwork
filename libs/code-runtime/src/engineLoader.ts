@@ -8,7 +8,12 @@ import type {
   StageHost,
   SurfaceId,
 } from '@dotwork/stage-protocol';
-import { parseErrorLocation, renderCodeErrorCard } from './backing.ts';
+import {
+  clearCanvasErrorOverlay,
+  parseErrorLocation,
+  renderCanvasErrorOverlay,
+  renderCodeErrorCard,
+} from './backing.ts';
 import {
   buildWebEngineScene,
   defineWebEngine,
@@ -186,14 +191,42 @@ export function guardEnginePlugin(
     createHost(ctx: RenderEngineHostContext): StageHost {
       let inner: SnapshotCapableHost | null = null;
       let lastContainer: HTMLElement | null = null;
+      let lastCanvasContainer: HTMLElement | null = null;
+      let lastCanvasSurfaceId: SurfaceId = 'main';
+      let lastCanvasEl: HTMLCanvasElement | null = null;
+      let lastPayloadCmd: Parameters<StageHost['send']>[0] | null = null;
+      let lastError: CodeRuntimeError | null = null;
       let faulted = false;
+
+      const retryCanvas = () => {
+        if (!lastCanvasEl || !inner) return;
+        clearCanvasErrorOverlay(lastCanvasContainer);
+        faulted = false;
+        lastError = null;
+        withGuardedRaf('mount', () => {
+          inner?.authoring?.attachCanvasElement?.(lastCanvasSurfaceId, lastCanvasEl);
+          if (lastPayloadCmd) {
+            inner?.send(lastPayloadCmd);
+          }
+        });
+      };
+
+      const renderFaultUi = (ce: CodeRuntimeError) => {
+        if (lastContainer) {
+          renderCodeErrorCard(lastContainer, ce, options?.onRequestAiFix);
+        } else if (lastCanvasContainer) {
+          renderCanvasErrorOverlay(lastCanvasContainer, ce, {
+            onRequestAiFix: options?.onRequestAiFix,
+            onRetry: inner && lastCanvasEl ? retryCanvas : undefined,
+          });
+        }
+      };
 
       const report = (phase: CodeRuntimeError['phase'], err: unknown) => {
         faulted = true;
         const ce = buildCodeError(plugin.targetId, phase, err, options?.sourceFile);
-        if (lastContainer) {
-          renderCodeErrorCard(lastContainer, ce, options?.onRequestAiFix);
-        }
+        lastError = ce;
+        renderFaultUi(ce);
         options?.onError?.(ce);
       };
 
@@ -250,9 +283,50 @@ export function guardEnginePlugin(
                   return;
                 }
                 faulted = false;
+                lastError = null;
                 withGuardedRaf('mount', () => {
                   obj.attachSurfaceElement?.(surfaceId, container);
                 });
+              };
+            }
+            if (prop === 'attachCanvasElement') {
+              return (surfaceId: SurfaceId, canvasEl: HTMLCanvasElement | null) => {
+                clearCanvasErrorOverlay(lastCanvasContainer);
+                lastCanvasSurfaceId = surfaceId;
+                lastCanvasEl = canvasEl;
+                lastCanvasContainer = canvasEl?.parentElement ?? null;
+                if (!inner) {
+                  if (lastCanvasContainer) {
+                    const ce = lastError ?? {
+                      moduleName: plugin.targetId,
+                      phase: 'mount' as const,
+                      file: options?.sourceFile,
+                      message: `Custom engine "${plugin.targetId}" failed during createHost().`,
+                    };
+                    renderFaultUi(ce);
+                  }
+                  return;
+                }
+                if (!canvasEl) {
+                  withGuardedRaf('unmount', () => {
+                    obj.attachCanvasElement?.(surfaceId, null);
+                  });
+                  return;
+                }
+                faulted = false;
+                lastError = null;
+                withGuardedRaf('mount', () => {
+                  obj.attachCanvasElement?.(surfaceId, canvasEl);
+                });
+              };
+            }
+            if (prop === 'exportArtifact') {
+              const rawExport = Reflect.get(obj, prop, receiver);
+              if (typeof rawExport !== 'function') return rawExport;
+              // Isolate export faults strictly inside the Export drawer without crashing the live canvas.
+              return async (...args: unknown[]) => {
+                if (!inner || faulted) return null;
+                return await rawExport.apply(obj, args);
               };
             }
             const val = Reflect.get(obj, prop, receiver);
@@ -327,6 +401,7 @@ export function guardEnginePlugin(
           if (prop === 'interaction') return guardedInteraction;
           if (prop === 'dispose') {
             return () => {
+              clearCanvasErrorOverlay(lastCanvasContainer);
               try {
                 inner?.dispose();
               } catch (err) {
@@ -334,7 +409,19 @@ export function guardEnginePlugin(
               } finally {
                 inner = null;
                 lastContainer = null;
+                lastCanvasContainer = null;
+                lastCanvasEl = null;
+                lastPayloadCmd = null;
               }
+            };
+          }
+          if (prop === 'send') {
+            return (cmd: Parameters<StageHost['send']>[0]) => {
+              if (cmd && typeof cmd === 'object' && cmd.kind === 'applyPayload') {
+                lastPayloadCmd = cmd;
+              }
+              if (!inner || faulted) return undefined;
+              return withGuardedRaf('update', () => inner!.send(cmd));
             };
           }
           if (prop === 'subscribe') {

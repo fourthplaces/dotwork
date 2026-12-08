@@ -23,6 +23,8 @@ export interface SvgVectorLayer {
   strokeWidth?: number;
   opacity?: number;
   visible?: boolean;
+  dx?: number;
+  dy?: number;
   scale?: number;
   rotation?: number;
   /** Path data (`kind === 'path'`). */
@@ -56,6 +58,8 @@ export interface SvgLayerOverride {
   stroke?: string;
   strokeWidth?: number;
   opacity?: number;
+  dx?: number;
+  dy?: number;
   scale?: number;
   rotation?: number;
   visible?: boolean;
@@ -574,6 +578,8 @@ export function applyOverridesAndStyle(
       if (ov.stroke !== undefined) out.stroke = ov.stroke;
       if (ov.strokeWidth !== undefined) out.strokeWidth = ov.strokeWidth;
       if (ov.opacity !== undefined) out.opacity = ov.opacity;
+      if (ov.dx !== undefined) out.dx = ov.dx;
+      if (ov.dy !== undefined) out.dy = ov.dy;
       if (ov.scale !== undefined) out.scale = ov.scale;
       if (ov.rotation !== undefined) out.rotation = ov.rotation;
       if (ov.visible !== undefined) out.visible = ov.visible;
@@ -602,15 +608,23 @@ function escapeXml(value: string): string {
 }
 
 function layerTransformAttr(layer: SvgVectorLayer): string {
+  const dx = layer.dx ?? 0;
+  const dy = layer.dy ?? 0;
   const scale = layer.scale ?? 1;
   const rot = layer.rotation ?? 0;
-  if (Math.abs(scale - 1) < 1e-4 && Math.abs(rot) < 1e-4) return '';
-  const cx = layer.bbox.x + layer.bbox.width / 2;
-  const cy = layer.bbox.y + layer.bbox.height / 2;
-  const parts: string[] = [`translate(${cx.toFixed(1)} ${cy.toFixed(1)})`];
-  if (Math.abs(rot) >= 1e-4) parts.push(`rotate(${rot.toFixed(1)})`);
-  if (Math.abs(scale - 1) >= 1e-4) parts.push(`scale(${scale.toFixed(3)})`);
-  parts.push(`translate(${(-cx).toFixed(1)} ${(-cy).toFixed(1)})`);
+  const hasOffset = Math.abs(dx) >= 1e-3 || Math.abs(dy) >= 1e-3;
+  const hasScaleOrRot = Math.abs(scale - 1) >= 1e-4 || Math.abs(rot) >= 1e-4;
+  if (!hasOffset && !hasScaleOrRot) return '';
+  const parts: string[] = [];
+  if (hasOffset) parts.push(`translate(${dx.toFixed(1)} ${dy.toFixed(1)})`);
+  if (hasScaleOrRot) {
+    const cx = layer.bbox.x + layer.bbox.width / 2;
+    const cy = layer.bbox.y + layer.bbox.height / 2;
+    parts.push(`translate(${cx.toFixed(1)} ${cy.toFixed(1)})`);
+    if (Math.abs(rot) >= 1e-4) parts.push(`rotate(${rot.toFixed(1)})`);
+    if (Math.abs(scale - 1) >= 1e-4) parts.push(`scale(${scale.toFixed(3)})`);
+    parts.push(`translate(${(-cx).toFixed(1)} ${(-cy).toFixed(1)})`);
+  }
   return ` transform="${parts.join(' ')}"`;
 }
 

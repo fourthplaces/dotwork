@@ -162,11 +162,13 @@ test('schemaKit compiles watercolor-sim schema.json into Inspector sections, eng
     radius: 0.26,
     opacity: 0.45,
   });
-  assert.equal(sections.length, 1);
-  assert.equal(sections[0].title, 'Wash Properties');
-  assert.equal(sections[0].controls.length, 5);
+  assert.equal(sections.length, 2);
+  assert.equal(sections[0].title, 'Pigment');
+  assert.equal(sections[0].controls.length, 2);
   assert.equal(sections[0].controls[0].kind, 'color');
   assert.equal(sections[0].controls[1].kind, 'slider');
+  assert.equal(sections[1].title, 'Placement');
+  assert.equal(sections[1].controls.length, 3);
 
   const styleSchema = createSchemaPcStyleSchema(schema);
   assert.equal(styleSchema.ownsControl('schemaArg.wetness'), true);
