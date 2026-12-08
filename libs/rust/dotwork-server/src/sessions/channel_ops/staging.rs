@@ -273,8 +273,27 @@ impl SessionStore {
 
         let mut diagnostics: Vec<Value> = Vec::new();
         let mut pc_sources = s.workspace.text_map_under("pc/");
+        let existing_target = pc_sources
+            .get(clean)
+            .and_then(|existing_src| paperclip::parse_document(existing_src, clean).ok())
+            .and_then(|existing_doc| existing_doc.target);
         match paperclip::parse_document(pc_content, clean) {
             Ok(doc) => {
+                if let Some(ref expected_target) = existing_target {
+                    if doc.target.as_deref() != Some(expected_target.as_str()) {
+                        diagnostics.push(json!({
+                            "severity": "error",
+                            "file": clean,
+                            "code": "pc.missing_target",
+                            "message": format!(
+                                "Line 1 of `{clean}` must start with `target {expected_target}` (found `{}`).",
+                                doc.target.as_deref().unwrap_or("none/html")
+                            ),
+                            "line": 1,
+                            "col": 1,
+                        }));
+                    }
+                }
                 pc_sources.insert(clean.to_string(), paperclip::serialize_document(&doc));
                 let mut loader = paperclip::MemoryFileLoader::default();
                 for (rel, src) in &pc_sources {

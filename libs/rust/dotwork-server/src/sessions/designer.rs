@@ -1041,7 +1041,7 @@ Available tools (identical to Dotwork MCP):
 - "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing", "focusUser"?: boolean } — highlight a component/frame on canvas; pass `focusUser: true` when the user asks to show/locate/focus a component so Studio selects it and glides their camera directly onto it
 - "session_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
 - "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (note: `Expr` values use tagged objects like `{"kind":"string","value":"#f59e0b"}` or `{"kind":"number","value":0.5}`)
-- "project_write_pc": { "path": string, "content": string, "label"?: string } — write a complete, verified `.pc` file atomically in one step (preferred for concise `.pc` scenes and custom engines; pair with `verify_pc_draft` first!)
+- "project_write_pc": { "path": string, "content": string, "label"?: string } — write a complete, verified `.pc` file atomically in one step (preferred for concise `.pc` scenes and custom engines; ALWAYS start line 1 with `target <brief.target>` when `brief.target` is non-empty, since `dotwork_pc_read_component` omits file-level `target` directives; pair with `verify_pc_draft` first!)
 - "dotwork_pc_stream": { "path": string, "mode": "replace"|"append"|"commit"|"abort", "chunk"?: string } — stream or commit full Paperclip `.pc` component edits live
 - "session_observe": { "includeImage"?: boolean } — capture a fresh rendered canvas PNG
 - "dotwork_read_code": { "path": string } — read `behavior.js` or engine code
