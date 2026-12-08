@@ -578,6 +578,65 @@ export function Stage(props: {
 
   const effectiveTransform = previewMode ? { x: 0, y: 0, z: 1 } : transform;
 
+  const hitTestBoardEntity = (normPoint: { x: number; y: number }): { id: string; name: string } | null => {
+    const hits: Array<{ id: string; name: string; area: number; isBackdrop: boolean }> = [];
+    for (const ent of entityRows) {
+      if (ent.hidden) continue;
+      const nr = stageRects[ent.id] ?? ent.normRect;
+      if (!nr) continue;
+      if (
+        normPoint.x >= nr.x &&
+        normPoint.x <= nr.x + nr.width &&
+        normPoint.y >= nr.y &&
+        normPoint.y <= nr.y + nr.height
+      ) {
+        const area = Math.max(0, nr.width) * Math.max(0, nr.height);
+        const isBackdrop = Boolean(ent.isBackdrop || area > 0.68);
+        hits.push({ id: ent.id, name: ent.name, area, isBackdrop });
+      }
+    }
+    hits.sort((a, b) => {
+      if (a.isBackdrop !== b.isBackdrop) return a.isBackdrop ? 1 : -1;
+      return a.area - b.area;
+    });
+    const best = hits.find((h) => !h.isBackdrop) ?? hits[0] ?? null;
+    return best ? { id: best.id, name: best.name } : null;
+  };
+
+  const enterComponentWorkshopForNode = (lookupId: string): boolean => {
+    if (!pcTree) return false;
+    const node = resolvePcNodeByRuntimeId(pcTree, lookupId, activeSceneIndex);
+    if (!node || node.isFallbackPreview || node.kind !== 'instance' || !node.componentRef) {
+      return false;
+    }
+    const activePcEntry = (localActivePcPath ?? pcTree.entry ?? pcInterface?.entry ?? '')
+      .replace(/^\/+/, '')
+      .replace(/^pc\//, '');
+    const compIface = pcInterface?.components?.find((c) => c.name === node.componentRef) ?? null;
+    const targetFile = (compIface?.file ?? node.sourceFile ?? '')
+      .replace(/^\/+/, '')
+      .replace(/^pc\//, '');
+    workshopReturnEntityIdRef.current = lookupId;
+    setWorkshopAddingVariant(false);
+    if (targetFile && activePcEntry && targetFile !== activePcEntry && props.onSelectPcPage) {
+      props.onSelectPcPage(compIface?.file ?? node.sourceFile!, node.componentRef);
+      return true;
+    }
+    const compNode = pcTree.nodes.find(
+      (n) =>
+        n.kind === 'component' &&
+        ((node.componentSourceId && n.sourceId === node.componentSourceId) ||
+          n.label === node.componentRef),
+    );
+    if (!compNode) return false;
+    send({ type: 'ui/entitySelected', entityId: compNode.virtId });
+    const compBox = stageRects[compNode.virtId];
+    if (compBox) {
+      send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
+    }
+    return true;
+  };
+
   return (
     <StageShell
       transform={effectiveTransform}
@@ -641,12 +700,49 @@ export function Stage(props: {
                     send({ type: 'ui/canvasClicked', point: { x: screenX, y: screenY }, altKey });
                   }
             }
+            onSurfaceDoubleClick={
+              previewMode
+                ? undefined
+                : (_canvasId, normPoint) => {
+                    const hit = hitTestBoardEntity(normPoint);
+                    if (!hit) return;
+                    if (!enterComponentWorkshopForNode(hit.id)) {
+                      send({ type: 'ui/entitySelected', entityId: hit.id });
+                    }
+                  }
+            }
+            onSurfaceContextMenu={
+              previewMode
+                ? undefined
+                : (_canvasId, normPoint, clientPt) => {
+                    const hit = hitTestBoardEntity(normPoint);
+                    const targetId = hit?.id ?? selectedEntityId ?? null;
+                    if (hit) {
+                      send({ type: 'ui/entitySelected', entityId: hit.id });
+                    }
+                    const ref: NodeRef | null = targetId
+                      ? {
+                          targetId: activeScopeTargetId ?? project?.targetId ?? 'any',
+                          surfaceId: 'main',
+                          mountPath: [],
+                          runtimeId: targetId,
+                          sourceId: targetId,
+                        }
+                      : null;
+                    const menuW = 216;
+                    const menuH = 220;
+                    const x = Math.max(8, Math.min(clientPt.x, window.innerWidth - menuW));
+                    const y = Math.max(8, Math.min(clientPt.y, window.innerHeight - menuH));
+                    setCanvasMenu({ x, y, ref });
+                  }
+            }
           />
         ) : undefined
       }
       toolsLayer={
         previewMode ||
         (canvases.length > 0 &&
+          !canvasMenu &&
           !placingComment &&
           !draftPin &&
           pinItems.length === 0 &&
@@ -1426,7 +1522,7 @@ export function Stage(props: {
                   onClick={(e) => e.stopPropagation()}
                   style={{
                     position: 'absolute',
-                    top: 12,
+                    top: 64,
                     left: '50%',
                     transform: 'translateX(-50%)',
                     zIndex: 42,

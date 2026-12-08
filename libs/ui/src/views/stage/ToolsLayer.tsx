@@ -367,7 +367,15 @@ export function ToolsLayer(props: ToolsLayerProps) {
   };
 
   const handleDoubleClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
-    if (props.placingComment || !props.interaction?.hitTest || !props.onSelectRef) return;
+    if (props.placingComment) return;
+    if (!props.interaction?.hitTest) {
+      if (props.selectedRef && props.onDoubleClickRef) {
+        ev.stopPropagation();
+        props.onDoubleClickRef(props.selectedRef);
+      }
+      return;
+    }
+    if (!props.onSelectRef) return;
     const rect = ev.currentTarget.getBoundingClientRect();
     const screenPt: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
     const surfacePt = toSurfacePoint(screenPt, props.transform);

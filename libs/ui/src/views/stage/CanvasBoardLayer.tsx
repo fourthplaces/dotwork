@@ -10,6 +10,12 @@ export type CanvasBoardLayerProps = {
   onMoveCanvas: (canvasId: string, x: number, y: number) => void;
   onCanvasElement: (canvasId: string, el: HTMLCanvasElement | null) => void;
   onSurfaceClick?: (canvasId: string, normPoint: { x: number; y: number }, altKey: boolean) => void;
+  onSurfaceDoubleClick?: (canvasId: string, normPoint: { x: number; y: number }) => void;
+  onSurfaceContextMenu?: (
+    canvasId: string,
+    normPoint: { x: number; y: number },
+    clientPoint: { x: number; y: number },
+  ) => void;
 };
 
 type DragSession = {
@@ -30,6 +36,8 @@ export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
     onMoveCanvas,
     onCanvasElement,
     onSurfaceClick,
+    onSurfaceDoubleClick,
+    onSurfaceContextMenu,
   } = props;
   const dragRef = useRef<DragSession | null>(null);
   const elMapRef = useRef(new Map<string, HTMLCanvasElement>());
@@ -101,6 +109,27 @@ export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
     onSurfaceClick(item.id, { x: nx, y: ny }, ev.altKey);
   };
 
+  const handleBodyDoubleClick = (ev: ReactMouseEvent<HTMLDivElement>, item: BoardCanvasItem) => {
+    if (!onSurfaceDoubleClick) return;
+    ev.stopPropagation();
+    const rect = ev.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = (ev.clientX - rect.left) / rect.width;
+    const ny = (ev.clientY - rect.top) / rect.height;
+    onSurfaceDoubleClick(item.id, { x: nx, y: ny });
+  };
+
+  const handleBodyContextMenu = (ev: ReactMouseEvent<HTMLDivElement>, item: BoardCanvasItem) => {
+    if (!onSurfaceContextMenu) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const rect = ev.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = (ev.clientX - rect.left) / rect.width;
+    const ny = (ev.clientY - rect.top) / rect.height;
+    onSurfaceContextMenu(item.id, { x: nx, y: ny }, { x: ev.clientX, y: ev.clientY });
+  };
+
   return (
     <div className="dw-board-layer" data-testid="canvas-board-layer">
       {canvases.map((item) => {
@@ -143,6 +172,8 @@ export function CanvasBoardLayer(props: CanvasBoardLayerProps) {
               className="dw-board-card-body"
               style={{ width: `${item.width}px`, height: `${item.height}px` }}
               onClick={(ev) => handleBodyClick(ev, item)}
+              onDoubleClick={(ev) => handleBodyDoubleClick(ev, item)}
+              onContextMenu={(ev) => handleBodyContextMenu(ev, item)}
             >
               <canvas ref={getCanvasRef(item.id)} />
             </div>
