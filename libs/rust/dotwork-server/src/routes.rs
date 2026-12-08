@@ -124,11 +124,26 @@ fn refuse(config: &ServerConfig, method: &Method, uri: &Uri, headers: &HeaderMap
         ));
     }
     if method == Method::POST {
-        let is_binary_import = uri.path().ends_with("/import-dotwork");
+        let path = uri.path();
+        let is_binary_import = path.ends_with("/import-dotwork");
+        let is_binary_upload = path.ends_with("/blobs") || path.ends_with("/avatars");
         let ct = header_text(headers, header::CONTENT_TYPE).unwrap_or("");
         let essence = ct.split(';').next().unwrap_or("").trim();
+        let is_safe_blob_ct = matches!(
+            essence.to_ascii_lowercase().as_str(),
+            "application/octet-stream"
+                | "image/png"
+                | "image/jpeg"
+                | "image/webp"
+                | "image/gif"
+                | "application/pdf"
+                | "audio/mpeg"
+                | "audio/wav"
+                | "video/mp4"
+        );
         let ok_type = essence.eq_ignore_ascii_case("application/json")
-            || (is_binary_import && essence.eq_ignore_ascii_case("application/octet-stream"));
+            || (is_binary_import && essence.eq_ignore_ascii_case("application/octet-stream"))
+            || (is_binary_upload && is_safe_blob_ct);
         if !ok_type {
             return Some(json_error(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
