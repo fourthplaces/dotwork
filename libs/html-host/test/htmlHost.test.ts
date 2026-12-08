@@ -859,3 +859,126 @@ test('HtmlPatchSurface CSSOM delete/replace falls back to full sync when browser
   assert.equal(rulesStyleEl.textContent.includes('@keyframes pc_spin'), true);
   surface.dispose();
 });
+
+test('HtmlPatchSurface exposes controlMount to backing scripts and fills viewport in single-frame Preview mode', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+  const receivedControls: unknown[] = [];
+
+  registry.register({
+    targetId: 'dotwork/brushwork',
+    displayName: 'Mock Brushwork',
+    capabilities: {
+      surfaceKind: 'canvas',
+      supportsNodeRects: false,
+      supportsLivePreview: true,
+      supportsMultiSurface: false,
+    },
+    createHost: () =>
+      ({
+        send: (cmd: { kind: string; control?: unknown }) => {
+          if (cmd.kind === 'applyControl') receivedControls.push(cmd.control);
+        },
+        subscribe: () => () => {},
+        dispose: () => {},
+      }) as unknown as StageHost,
+  });
+
+  let capturedControlMount:
+    | ((target: string | HTMLElement, control: { kind: string; [k: string]: unknown }) => boolean)
+    | undefined;
+
+  const surface = new HtmlPatchSurface(container, {
+    registry,
+    doc: doc as unknown as Document,
+    useShadowDom: false,
+    initialMountedArtifacts: {
+      'brushwork.pc::TheBoatAndTheGull': {
+        targetId: 'dotwork/brushwork',
+        componentName: 'TheBoatAndTheGull',
+        sourceFile: 'brushwork.pc',
+        payload: { scenes: [] },
+      },
+    },
+    resolveBackingModule: () => ({
+      mount: (ctx) => {
+        capturedControlMount = ctx.controlMount as typeof capturedControlMount;
+      },
+    }),
+  });
+
+  const output: HtmlCssOutput = {
+    css: '',
+    rules: [],
+    keyframes: [],
+    components: [
+      {
+        name: 'VoyageSite',
+        isPublic: true,
+        variants: [],
+        scripts: [{ src: './code/voyage-scroll.ts', target: 'web', name: 'VoyageScroll' }],
+        frame: { x: 40, y: 40, width: 1200, height: 760 },
+        rootClass: '_pc_VoyageSite_root',
+        root: {
+          kind: 'element',
+          tag: 'section',
+          sourceId: 'root-1',
+          className: '_pc_VoyageSite_root',
+          attrs: {},
+          children: [
+            {
+              kind: 'mountedTarget',
+              virtId: 'mount-ship-1',
+              sourceId: 'ship-1',
+              target: 'dotwork/brushwork',
+              componentName: 'TheBoatAndTheGull',
+              sourceFile: 'brushwork.pc',
+              className: '_pc_ship_stage',
+              params: {},
+              variants: {},
+            },
+          ],
+        },
+      },
+    ],
+    frames: [],
+  };
+
+  surface.renderInitial(output);
+
+  // Backing script receives target-agnostic controlMount and drives mounted child host
+  assert.equal(typeof capturedControlMount, 'function');
+  const sent = capturedControlMount!('TheBoatAndTheGull', {
+    kind: 'scene',
+    id: 'boat, near',
+    request: { durationSecs: 2.0 },
+  });
+  assert.equal(sent, true);
+  assert.deepEqual(receivedControls.at(-1), {
+    kind: 'scene',
+    id: 'boat, near',
+    request: { durationSecs: 2.0 },
+  });
+
+  const rootHost = (container as unknown as MockElement).childNodes.find(
+    (n): n is MockElement =>
+      n instanceof MockElement && n.getAttribute('data-pc-stage-root') === 'true',
+  )!;
+  const frame0 = rootHost.childNodes[0] as MockElement;
+  assert.equal(frame0.style.left, '40px');
+  assert.equal(frame0.style.width, '1200px');
+
+  // Preview mode expands single frame to 100% × 100% viewport fill; Design mode restores @frame
+  surface.setRenderMode('preview');
+  assert.equal(rootHost.getAttribute('data-pc-render-mode'), 'preview');
+  assert.equal(frame0.style.width, '100%');
+  assert.equal(frame0.style.height, '100%');
+  assert.equal(frame0.style.left, '');
+
+  surface.setRenderMode('canvas');
+  assert.equal(rootHost.getAttribute('data-pc-render-mode'), 'canvas');
+  assert.equal(frame0.style.left, '40px');
+  assert.equal(frame0.style.width, '1200px');
+  surface.dispose();
+});

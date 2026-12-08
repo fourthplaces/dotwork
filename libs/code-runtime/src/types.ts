@@ -1,6 +1,8 @@
 // Framework-agnostic contracts for Dotwork live backing components (`target: "web"`)
 // and portable zero-DOM behavior scripts (`target: "behavior"` -> `behavior.js`).
 
+import type { MountControl } from '@dotwork/stage-protocol';
+
 export type RenderMode = 'canvas' | 'preview' | 'export';
 
 export interface CodeBoxRect {
@@ -23,6 +25,12 @@ export interface BackingComponentContext {
   setVariant: (name: string, active: boolean) => void;
   /** Read measured sibling rects in canvas space (useful for HUD/widget coordination). */
   getSiblingRects: () => Array<{ id: string; rect: CodeBoxRect }>;
+  /**
+   * Send a canonical target-agnostic `MountControl` (`scene`, `driver`, `param`, `cue`, `role`,
+   * `playing`, `calm`) to a mounted cross-target child engine inside this component, addressed by
+   * `HTMLElement`, `data-pc-name`, `data-pc-mount-component`, `virtId`, or `'*'` (first mount).
+   */
+  controlMount?: (target: string | HTMLElement, control: MountControl) => boolean;
 }
 
 export interface BackingComponentInstance {

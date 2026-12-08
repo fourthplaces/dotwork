@@ -500,6 +500,8 @@ export class HtmlPatchSurface {
   setRenderMode(mode: RenderMode): void {
     if (this.renderMode === mode) return;
     this.renderMode = mode;
+    this.rootEl.setAttribute('data-pc-render-mode', mode);
+    this.relayoutFrames();
     this.mountManager.setMode(mode === 'preview' ? 'preview' : 'design');
     for (const bm of this.backingMounts) {
       bm.handle.update(bm.props, this.forcedVariants, this.renderMode);
@@ -1219,6 +1221,31 @@ export class HtmlPatchSurface {
                   height: r.bounds.height,
                 },
               })),
+            controlMount: (target, control) => {
+              let live =
+                typeof target !== 'string'
+                  ? this.mountManager.getByElement(target)
+                  : this.mountManager.getByVirtId(target);
+              if (!live && typeof target === 'string') {
+                for (const candidate of this.mountManager.values()) {
+                  if (
+                    target === '*' ||
+                    candidate.virtId === target ||
+                    candidate.nodeId === target ||
+                    candidate.componentName === target ||
+                    candidate.container.getAttribute('data-pc-name') === target ||
+                    candidate.container.getAttribute('data-pc-source-id') === target ||
+                    candidate.container.getAttribute('id') === target
+                  ) {
+                    live = candidate;
+                    break;
+                  }
+                }
+              }
+              if (!live?.host) return false;
+              live.host.send({ kind: 'applyControl', control });
+              return true;
+            },
           },
           initialProps: {},
           initialVariants: this.variantsForFrame(frameEl!, idx),
@@ -1376,6 +1403,26 @@ export class HtmlPatchSurface {
    *   so newly added components/root nodes never collide with positioned artboards.
    */
   private relayoutFrames(): void {
+    // In interactive Preview/Export mode with a single page frame, fill the viewport edge-to-edge
+    // so websites and scrollytelling stages present cleanly across Fill, 16:9, and Mobile frames.
+    if (this.renderMode !== 'canvas' && this.frameEls.length === 1) {
+      const wrapper = this.frameEls[0]!;
+      this.rootEl.style.position = 'relative';
+      this.rootEl.style.display = 'block';
+      this.rootEl.style.flexWrap = '';
+      this.rootEl.style.alignItems = '';
+      this.rootEl.style.gap = '';
+      this.rootEl.style.padding = '0';
+      wrapper.style.position = 'relative';
+      wrapper.style.left = '';
+      wrapper.style.top = '';
+      wrapper.style.width = '100%';
+      wrapper.style.height = '100%';
+      wrapper.style.minWidth = '';
+      wrapper.style.minHeight = '';
+      return;
+    }
+
     const hasExplicitCoords = this.frameBounds.some((b) => b !== null);
     this.rootEl.style.position = 'relative';
     this.rootEl.style.display = hasExplicitCoords ? 'block' : 'flex';
@@ -1390,6 +1437,7 @@ export class HtmlPatchSurface {
         wrapper.style.left = '';
         wrapper.style.top = '';
         wrapper.style.width = 'fit-content';
+        wrapper.style.height = '';
         wrapper.style.minWidth = '220px';
         wrapper.style.minHeight = '';
       }
@@ -1414,12 +1462,14 @@ export class HtmlPatchSurface {
         wrapper.style.left = `${bounds.x}px`;
         wrapper.style.top = `${bounds.y}px`;
         wrapper.style.width = `${bounds.width}px`;
+        wrapper.style.height = `${bounds.height}px`;
         wrapper.style.minWidth = '';
         wrapper.style.minHeight = `${bounds.height}px`;
       } else {
         wrapper.style.left = `${unframedCursorX}px`;
         wrapper.style.top = `${baseTop}px`;
         wrapper.style.width = 'fit-content';
+        wrapper.style.height = '';
         wrapper.style.minWidth = '220px';
         wrapper.style.minHeight = '';
         unframedCursorX += defaultUnframedWidth + 48;
