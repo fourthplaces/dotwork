@@ -951,8 +951,37 @@ export function Stage(props: {
               }
 
               // Framer-style double-click on a same-target Component Instance -> enter Component Workshop!
-              if (enterComponentWorkshopForNode(mountLookupId)) {
-                return;
+              if (!activeCompScope) {
+                if (
+                  ref.componentRef?.name &&
+                  enterComponentWorkshopByName(ref.componentRef.name, {
+                    componentFile: ref.componentRef.file ?? null,
+                    returnEntityId: mountLookupId,
+                  })
+                ) {
+                  return;
+                }
+                if (
+                  enterComponentWorkshopForNode(mountLookupId) ||
+                  (ref.sourceId &&
+                    ref.sourceId !== mountLookupId &&
+                    enterComponentWorkshopForNode(ref.sourceId))
+                ) {
+                  return;
+                }
+                // If double-clicked an internal child of a component instance artboard (e.g. `frame:1/1` on HTML),
+                // drill into that component's Workshop unless the hit is directly editable caller-slotted text.
+                const isDirectEditableText = Boolean(
+                  node &&
+                    !node.isFallbackPreview &&
+                    (node.kind === 'text' ||
+                      (node.children?.length === 1 && node.children[0]?.kind === 'text')) &&
+                    node.sourceId,
+                );
+                const frameRootId = mountLookupId.match(/^(frame:\d+)\//)?.[1] ?? null;
+                if (!isDirectEditableText && frameRootId && enterComponentWorkshopForNode(frameRootId)) {
+                  return;
+                }
               }
 
               if (!props.onPcLayerMutate || !pcTree) return;

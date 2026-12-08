@@ -290,7 +290,9 @@ export function StageTopBar(props: {
       ? `${errCount} err${warnCount > 0 ? ` · ${warnCount} warn` : ''}`
       : `${warnCount} warn`;
 
-  const activeDrillScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]! : null;
+  const topScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]! : null;
+  // Component Workshop renders its own unified floating bar in `Stage.tsx`; only show mount breadcrumb for non-component scopes.
+  const activeDrillScope = topScope && topScope.kind !== 'component' ? topScope : null;
 
   return (
     <>
