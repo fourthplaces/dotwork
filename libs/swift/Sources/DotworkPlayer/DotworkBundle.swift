@@ -5,6 +5,39 @@ import Foundation
 public enum DotworkBundleKind: String, Sendable, Equatable, Codable {
     case skin
     case brushwork
+    case portableGpu = "portable-gpu"
+}
+
+/// Decoded `portable-gpu` runtime specification embedded in a `runtimeClass == "portable-gpu"` `.dotwork` bundle.
+public struct DotworkPortableGpuBundleSpec: Sendable {
+    public let id: String
+    public let title: String
+    public let maxInstances: Int
+    public let strideBytes: Int
+    public let fixedStepSecs: Double
+    public let seed: UInt32
+    public let passes: [DotworkPortablePassDescriptor]
+    public let scriptSource: String
+
+    public init(
+        id: String,
+        title: String,
+        maxInstances: Int,
+        strideBytes: Int,
+        fixedStepSecs: Double,
+        seed: UInt32,
+        passes: [DotworkPortablePassDescriptor],
+        scriptSource: String
+    ) {
+        self.id = id
+        self.title = title
+        self.maxInstances = maxInstances
+        self.strideBytes = strideBytes
+        self.fixedStepSecs = fixedStepSecs
+        self.seed = seed
+        self.passes = passes
+        self.scriptSource = scriptSource
+    }
 }
 
 public struct DotworkBrushworkSceneDescriptor: Codable, Sendable, Equatable, Identifiable {
@@ -98,6 +131,8 @@ public struct DotworkBundle: Sendable {
     public let brushworkInterface: DotworkBrushworkInterface?
     /// Optional embedded minified Brushwork JS runtime (`runtime.js`) if shipped inside the archive.
     public let brushworkRuntimeJS: String?
+    /// Decoded portable-GPU pass graph & `ScriptArtifact` JS for `kind == .portableGpu` bundles.
+    public let portableGpuSpec: DotworkPortableGpuBundleSpec?
     private let entries: [String: Data]
 
     public var allAssetKeys: [String] {
@@ -123,24 +158,27 @@ public struct DotworkBundle: Sendable {
             } else {
                 self.brushworkRuntimeJS = nil
             }
-            let parsed = Self.parseBrushworkManifest(manifest, entries: files)
+            let parsed = Self.parseBundleManifest(manifest, entries: files)
             self.kind = parsed.kind
             self.brushworkBookJSON = parsed.bookJSON
             self.brushworkInterface = parsed.interface
+            self.portableGpuSpec = parsed.portableGpu
         } else {
             self.bundleJSON = data
             self.entries = [:]
             self.posterData = Self.extractInlinePoster(from: data)
             self.behaviorJS = nil
             self.brushworkRuntimeJS = nil
-            let parsed = Self.parseBrushworkManifest(data, entries: [:])
+            let parsed = Self.parseBundleManifest(data, entries: [:])
             self.kind = parsed.kind
             self.brushworkBookJSON = parsed.bookJSON
             self.brushworkInterface = parsed.interface
+            self.portableGpuSpec = parsed.portableGpu
         }
     }
 
     private struct ManifestHeader: Decodable {
+        let id: String?
         let kind: String?
         let runtimeClass: String?
         let title: String?
@@ -148,27 +186,110 @@ public struct DotworkBundle: Sendable {
         let requiredCapabilities: [String]?
         let interface: DotworkBrushworkInterface?
         let brushwork: BrushworkSection?
+        let portableGpu: PortableGpuSection?
+        let scripts: [ScriptSection]?
 
         struct BrushworkSection: Decodable {
             let bookPath: String?
         }
+
+        struct ScriptSection: Decodable {
+            let role: String?
+            let path: String?
+            let source: String?
+        }
+
+        struct PortableGpuSection: Decodable {
+            let maxInstances: Int?
+            let strideBytes: Int?
+            let fixedStepSecs: Double?
+            let seed: UInt32?
+            let passes: [PassSection]?
+        }
+
+        struct PassSection: Decodable {
+            let id: String
+            let metalMsl: String
+            let blend: String?
+            let loadOp: String?
+            let isFinalPresent: Bool?
+            let scale: Double?
+            let instanceLayout: InstanceLayoutSection?
+        }
+
+        struct InstanceLayoutSection: Decodable {
+            let strideBytes: Int
+            let attributes: [InstanceAttrSection]
+        }
+
+        struct InstanceAttrSection: Decodable {
+            let location: Int
+            let format: String
+            let offsetBytes: Int
+        }
     }
 
-    private static func parseBrushworkManifest(
+    private static func parseBundleManifest(
         _ manifest: Data,
         entries: [String: Data]
-    ) -> (kind: DotworkBundleKind, bookJSON: Data?, interface: DotworkBrushworkInterface?) {
+    ) -> (
+        kind: DotworkBundleKind,
+        bookJSON: Data?,
+        interface: DotworkBrushworkInterface?,
+        portableGpu: DotworkPortableGpuBundleSpec?
+    ) {
         guard let header = try? JSONDecoder().decode(ManifestHeader.self, from: manifest) else {
-            return (.skin, nil, nil)
+            return (.skin, nil, nil, nil)
         }
         let allCaps = (header.capabilities ?? []) + (header.requiredCapabilities ?? [])
+
+        if header.runtimeClass == "portable-gpu" || allCaps.contains("portable-gpu"),
+           let pg = header.portableGpu,
+           let rawPasses = pg.passes, !rawPasses.isEmpty {
+            let passes: [DotworkPortablePassDescriptor] = rawPasses.map { p in
+                let blend = p.blend.flatMap(DotworkPortableBlendMode.init(rawValue:)) ?? .none
+                let loadOp = p.loadOp.flatMap(DotworkPortableLoadOp.init(rawValue:)) ?? .clear
+                let attrs: [DotworkInstanceAttributeDescriptor] = (p.instanceLayout?.attributes ?? []).compactMap { a in
+                    guard let fmt = DotworkInstanceFormat(rawValue: a.format) else { return nil }
+                    return DotworkInstanceAttributeDescriptor(location: a.location, format: fmt, offsetBytes: a.offsetBytes)
+                }
+                return DotworkPortablePassDescriptor(
+                    id: p.id,
+                    metalMsl: p.metalMsl,
+                    blend: blend,
+                    loadOp: loadOp,
+                    isFinalPresent: p.isFinalPresent ?? false,
+                    feedback: false,
+                    scale: p.scale ?? 1.0,
+                    instanceStrideBytes: p.instanceLayout?.strideBytes ?? (pg.strideBytes ?? 0),
+                    instanceAttributes: attrs
+                )
+            }
+            let scriptSource = header.scripts?
+                .first(where: { $0.role == "gpu-engine" })?
+                .source
+                ?? entries["engine.js"].flatMap { String(data: $0, encoding: .utf8) }
+                ?? ""
+            let spec = DotworkPortableGpuBundleSpec(
+                id: header.id ?? "custom/engine",
+                title: header.title ?? header.id ?? "Portable GPU Engine",
+                maxInstances: pg.maxInstances ?? 1024,
+                strideBytes: pg.strideBytes ?? 20,
+                fixedStepSecs: pg.fixedStepSecs ?? (1.0 / 60.0),
+                seed: pg.seed ?? 42,
+                passes: passes,
+                scriptSource: scriptSource
+            )
+            return (.portableGpu, nil, nil, spec)
+        }
+
         let isBrushwork =
             header.kind == "brushwork"
             || header.runtimeClass == "brushwork"
             || allCaps.contains("brushwork-js")
             || allCaps.contains("brushwork-gpu")
         guard isBrushwork else {
-            return (.skin, nil, nil)
+            return (.skin, nil, nil, nil)
         }
         // Support both ZIP-chunked `book.json` (`bookPath`) and canonical `DotworkBundle` inline `skin.book`.
         let bookPath = header.brushwork?.bookPath ?? "book.json"
@@ -192,7 +313,7 @@ public struct DotworkBundle: Sendable {
         } else {
             iface = nil
         }
-        return (.brushwork, bookData, iface)
+        return (.brushwork, bookData, iface, nil)
     }
 
     public init(url: URL) throws {

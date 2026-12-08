@@ -1053,3 +1053,231 @@ pub fn compile_portable_gpu_pass(
         instance_layout: compiled_layout,
     })
 }
+
+/// Compiles a complete `portable-gpu` custom engine directory (`schema.json` + `engine.ts` +
+/// `passes/*.wgsl`) into a self-contained `.dotwork` bundle JSON artifact (`runtimeClass: "portable-gpu"`)
+/// executable directly on Apple Metal + `JavaScriptCore`, WebGPU, and WebGL2.
+pub fn compile_portable_gpu_engine_dir(
+    engine_dir: &std::path::Path,
+) -> Result<serde_json::Value, Vec<PortableGpuDiagnostic>> {
+    let schema_path = engine_dir.join("schema.json");
+    let schema_raw = std::fs::read_to_string(&schema_path).map_err(|e| {
+        vec![PortableGpuDiagnostic {
+            code: "portable_gpu.missing_schema".to_string(),
+            message: format!("Failed to read {}: {e}", schema_path.display()),
+            file: "schema.json".to_string(),
+            line: 1,
+            col: 1,
+            fix_recipe: "Create a valid `schema.json` with `\"runtime\": \"portable-gpu\"`.".to_string(),
+        }]
+    })?;
+    let schema_val: serde_json::Value = serde_json::from_str(&schema_raw).map_err(|e| {
+        vec![PortableGpuDiagnostic {
+            code: "portable_gpu.invalid_schema".to_string(),
+            message: format!("Invalid schema.json: {e}"),
+            file: "schema.json".to_string(),
+            line: 1,
+            col: 1,
+            fix_recipe: "Fix JSON syntax in schema.json.".to_string(),
+        }]
+    })?;
+
+    let runtime_kind = schema_val
+        .get("runtime")
+        .and_then(|v| v.as_str())
+        .unwrap_or("web-dom");
+    if runtime_kind != "portable-gpu" {
+        return Err(vec![PortableGpuDiagnostic {
+            code: "portable_gpu.wrong_runtime".to_string(),
+            message: format!(
+                "Engine schema declares `runtime: \"{runtime_kind}\"`, expected `\"portable-gpu\"`."
+            ),
+            file: "schema.json".to_string(),
+            line: 1,
+            col: 1,
+            fix_recipe: "Set `\"runtime\": \"portable-gpu\"` in schema.json.".to_string(),
+        }]);
+    }
+
+    let engine_id = schema_val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("custom/engine")
+        .to_string();
+    let title = schema_val
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&engine_id)
+        .to_string();
+
+    let mut instance_fields: Vec<InstanceFieldSpec> = Vec::new();
+    if let Some(arr) = schema_val.get("instanceLayout").and_then(|v| v.as_array()) {
+        for item in arr {
+            let field: InstanceFieldSpec = serde_json::from_value(item.clone()).map_err(|e| {
+                vec![PortableGpuDiagnostic {
+                    code: "portable_gpu.invalid_instance_layout".to_string(),
+                    message: format!("Invalid instanceLayout field in schema.json: {e}"),
+                    file: "schema.json".to_string(),
+                    line: 1,
+                    col: 1,
+                    fix_recipe: "Use `{ \"name\": \"...\", \"format\": \"f32|f32x2|f32x3|f32x4|unorm8x4|u32\" }`.".to_string(),
+                }]
+            })?;
+            instance_fields.push(field);
+        }
+    }
+
+    // Discover passes/*.wgsl deterministically (non-present passes sorted first, present.wgsl last).
+    let passes_dir = engine_dir.join("passes");
+    let mut wgsl_files: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&passes_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("wgsl") {
+                wgsl_files.push(p);
+            }
+        }
+    }
+    wgsl_files.sort_by(|a, b| {
+        let a_present = a.file_stem().and_then(|s| s.to_str()) == Some("present");
+        let b_present = b.file_stem().and_then(|s| s.to_str()) == Some("present");
+        a_present.cmp(&b_present).then_with(|| a.cmp(b))
+    });
+    if wgsl_files.is_empty() {
+        return Err(vec![PortableGpuDiagnostic {
+            code: "portable_gpu.missing_passes".to_string(),
+            message: format!("No `.wgsl` shader passes found under {}.", passes_dir.display()),
+            file: "passes/".to_string(),
+            line: 1,
+            col: 1,
+            fix_recipe: "Add at least one `passes/<name>.wgsl` pass (and `passes/present.wgsl`).".to_string(),
+        }]);
+    }
+
+    let mut compiled_passes = Vec::with_capacity(wgsl_files.len());
+    let mut compiled_layout: Option<CompiledInstanceLayout> = None;
+    for path in &wgsl_files {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("pass")
+            .to_string();
+        let rel = format!("passes/{stem}.wgsl");
+        let wgsl_source = std::fs::read_to_string(path).map_err(|e| {
+            vec![PortableGpuDiagnostic {
+                code: "portable_gpu.io".to_string(),
+                message: format!("Failed to read {rel}: {e}"),
+                file: rel.clone(),
+                line: 1,
+                col: 1,
+                fix_recipe: "Ensure the pass WGSL file is readable UTF-8.".to_string(),
+            }]
+        })?;
+        let is_present = stem == "present";
+        let req = PortableGpuPassRequest {
+            id: stem,
+            wgsl_source,
+            file: rel,
+            blend: if is_present {
+                PortableBlendMode::None
+            } else {
+                PortableBlendMode::PremultipliedAlpha
+            },
+            load_op: if is_present {
+                PortableLoadOp::Clear
+            } else {
+                PortableLoadOp::Load
+            },
+            is_final_present: is_present,
+            feedback_format: if is_present {
+                None
+            } else {
+                Some("rgba16float".to_string())
+            },
+            instance_layout: if is_present {
+                Vec::new()
+            } else {
+                instance_fields.clone()
+            },
+            asset_textures: Vec::new(),
+        };
+        let compiled = compile_portable_gpu_pass(&req)?;
+        if compiled_layout.is_none() {
+            compiled_layout = compiled.instance_layout.clone();
+        }
+        compiled_passes.push(compiled);
+    }
+
+    // Bundle `engine.ts` in-process via `oxc` as a zero-DOM `PortableGpuEngine` IIFE script.
+    let mut code_files = BTreeMap::new();
+    code_files.insert("schema.json".to_string(), schema_raw);
+    if let Ok(rd) = std::fs::read_dir(engine_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if matches!(ext, "ts" | "tsx" | "js" | "mjs" | "json") {
+                    if let (Some(name), Ok(content)) =
+                        (p.file_name().and_then(|n| n.to_str()), std::fs::read_to_string(&p))
+                    {
+                        code_files.insert(name.to_string(), content);
+                    }
+                }
+            }
+        }
+    }
+    let bundled = crate::code_bundler::bundle_code_entry(
+        &code_files,
+        "engine.ts",
+        crate::code_bundler::BundleTarget::PortableGpuEngine,
+    );
+    if !bundled.ok {
+        return Err(bundled
+            .diagnostics
+            .into_iter()
+            .map(|d| PortableGpuDiagnostic {
+                code: "portable_gpu.script_bundle".to_string(),
+                message: d.message,
+                file: d.file.unwrap_or_else(|| "engine.ts".to_string()),
+                line: d.line.unwrap_or(1),
+                col: d.column.unwrap_or(1),
+                fix_recipe: "Fix the TypeScript/JavaScript error in engine.ts.".to_string(),
+            })
+            .collect());
+    }
+
+    let mut script_hasher = Sha256::new();
+    script_hasher.update(bundled.js.as_bytes());
+    let script_sha = format!("sha256:{:x}", script_hasher.finalize());
+
+    let stride_bytes = compiled_layout
+        .as_ref()
+        .map(|l| l.stride_bytes)
+        .unwrap_or(20);
+
+    Ok(serde_json::json!({
+        "format": "dotwork.bundle",
+        "version": 1,
+        "runtimeClass": "portable-gpu",
+        "capabilities": ["portable-gpu", "gpu-engine-js"],
+        "id": engine_id,
+        "title": title,
+        "portableGpu": {
+            "profile": PORTABLE_GPU_PROFILE_VERSION,
+            "maxInstances": 1024,
+            "strideBytes": stride_bytes,
+            "fixedStepSecs": 1.0 / 60.0,
+            "seed": 42,
+            "instanceLayout": compiled_layout,
+            "passes": compiled_passes,
+        },
+        "scripts": [
+            {
+                "role": "gpu-engine",
+                "path": "engine.js",
+                "sha256": script_sha,
+                "source": bundled.js,
+            }
+        ],
+    }))
+}

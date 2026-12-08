@@ -127,6 +127,25 @@ export interface GpuEngineSpec<TState = Record<string, unknown>> {
    * `ctx.triangles`) and returns the number of instances to draw this frame.
    */
   update: (state: TState, doc: WebEngineScene, dt: number, ctx: GpuFrameContext) => number;
+  /** Optional custom GPU runner factory (e.g. `@dotwork/render-host/gpu`'s `PortableGpuWebGL2Runner`) for compiled passes. */
+  createWebGL2Runner?: (
+    gl: WebGL2RenderingContext,
+    passes: readonly GpuPassManifest[],
+    layout: readonly GpuInstanceFieldSpec[],
+    strideBytes: number,
+  ) => {
+    draw: (
+      width: number,
+      height: number,
+      input: {
+        frameUniformBytes: Uint8Array;
+        paramsUniformBytes: Uint8Array;
+        instanceBytes: Uint8Array;
+        instanceCount: number;
+      },
+    ) => void;
+    dispose: () => void;
+  };
   /** Optional fallback 2D preview painter used when running in headless DOM/test environments without WebGL2/Metal. */
   fallbackPaint2d?: (
     ctx2d: CanvasRenderingContext2D,
@@ -380,6 +399,20 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
       const stepper = createPortableGpuStepper(spec);
       let canvas: HTMLCanvasElement | null = null;
       let ctx2d: CanvasRenderingContext2D | null = null;
+      let glRunner: {
+        draw: (
+          width: number,
+          height: number,
+          input: {
+            frameUniformBytes: Uint8Array;
+            paramsUniformBytes: Uint8Array;
+            instanceBytes: Uint8Array;
+            instanceCount: number;
+          },
+        ) => void;
+        dispose: () => void;
+      } | null = null;
+      const frameUniformScratch = new Float32Array(4);
       let width = 640;
       let height = 420;
       let dpr = 1;
@@ -396,7 +429,29 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
       const renderFrame = (dt: number) => {
         if (disposed) return;
         const stepRes = stepper.step(scene, dt, width, height, dpr);
-        if (ctx2d && spec.fallbackPaint2d) {
+        if (glRunner) {
+          const pw = Math.max(1, Math.round(width * dpr));
+          const ph = Math.max(1, Math.round(height * dpr));
+          frameUniformScratch[0] = pw;
+          frameUniformScratch[1] = ph;
+          frameUniformScratch[2] = stepRes.time;
+          frameUniformScratch[3] = dt > 0 ? dt : descriptor.fixedStepSecs;
+          const byteLen = stepRes.instanceCount * stepper.instances.strideBytes;
+          glRunner.draw(pw, ph, {
+            frameUniformBytes: new Uint8Array(
+              frameUniformScratch.buffer,
+              frameUniformScratch.byteOffset,
+              frameUniformScratch.byteLength,
+            ),
+            paramsUniformBytes: new Uint8Array(
+              stepper.uniforms.buffer,
+              stepper.uniforms.byteOffset,
+              stepper.uniforms.byteLength,
+            ),
+            instanceBytes: stepper.instances.u8.subarray(0, byteLen),
+            instanceCount: stepRes.instanceCount,
+          });
+        } else if (ctx2d && spec.fallbackPaint2d) {
           ctx2d.save();
           ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
           spec.fallbackPaint2d(
@@ -458,7 +513,26 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         height = Math.max(1, nextH || nextCanvas.clientHeight || 420);
         nextCanvas.width = Math.round(width * dpr);
         nextCanvas.height = Math.round(height * dpr);
-        ctx2d = nextCanvas.getContext('2d');
+        glRunner?.dispose();
+        glRunner = null;
+        ctx2d = null;
+        const hasCompiledGlsl =
+          spec.passes.length > 0 &&
+          spec.passes.every((p) => Boolean(p.compiled?.glslEs300Vs && p.compiled?.glslEs300Fs));
+        if (hasCompiledGlsl && spec.createWebGL2Runner) {
+          const gl = nextCanvas.getContext('webgl2', { preserveDrawingBuffer: true });
+          if (gl) {
+            glRunner = spec.createWebGL2Runner(
+              gl,
+              spec.passes,
+              descriptor.instanceLayout,
+              descriptor.strideBytes,
+            );
+          }
+        }
+        if (!glRunner) {
+          ctx2d = nextCanvas.getContext('2d');
+        }
         renderFrame(descriptor.fixedStepSecs);
         scheduleTick();
       };
@@ -564,6 +638,8 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
             cancelAnimationFrame(rafId);
             rafId = null;
           }
+          glRunner?.dispose();
+          glRunner = null;
           stepper.dispose();
           listeners.clear();
         },

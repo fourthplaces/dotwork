@@ -1033,3 +1033,86 @@ fn wave25_init_new_engine_and_oxc_bundle_watercolor_sim() {
     assert!(wc_bundle.js.contains("custom/watercolor"));
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn portable_gpu_end_to_end_compile_and_metal_preview() {
+    let work = scratch("portable-gpu-e2e");
+    let root = repo_root();
+    let wc_dir = root.join("examples/paperclip/engines/watercolor-sim");
+    let out_bundle = work.join("watercolor.dotwork");
+
+    // 1. Compile custom portable-gpu engine directory -> self-contained .dotwork bundle.
+    let (code, receipt, stderr) = run_json(
+        &[
+            "compile",
+            wc_dir.to_str().unwrap(),
+            "--out",
+            out_bundle.to_str().unwrap(),
+            "--receipt",
+        ],
+        Some(&root),
+    );
+    assert_eq!(code, 0, "dotwork compile failed:\nstderr: {stderr}");
+    assert!(out_bundle.is_file());
+    assert_eq!(receipt["ok"], json!(true));
+    assert_eq!(receipt["runtimeClass"], json!("portable-gpu"));
+
+    let bundle_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_bundle).unwrap()).unwrap();
+    assert_eq!(bundle_json["runtimeClass"], json!("portable-gpu"));
+    assert_eq!(bundle_json["portableGpu"]["passes"].as_array().unwrap().len(), 2);
+    assert_eq!(bundle_json["scripts"][0]["role"], json!("gpu-engine"));
+
+    // 2. On macOS with Metal, render 60 real frames via `dotwork preview --metal --headless`
+    //    AND verify 60-frame Metal vs wgpu pixel parity on `currents.dotwork`!
+    #[cfg(target_os = "macos")]
+    {
+        let out_png = work.join("watercolor-metal.png");
+        let (pcode, pjson, pstderr) = run_json(
+            &[
+                "preview",
+                out_bundle.to_str().unwrap(),
+                "--metal",
+                "--headless",
+                "--width",
+                "64",
+                "--height",
+                "64",
+                "--frames",
+                "60",
+                "--out",
+                out_png.to_str().unwrap(),
+                "--json",
+            ],
+            Some(&root),
+        );
+        assert_eq!(pcode, 0, "dotwork preview --metal failed:\nstderr: {pstderr}");
+        assert_eq!(pjson["ok"], json!(true));
+        let png_bytes = std::fs::read(&out_png).expect("read metal png");
+        assert!(png_bytes.starts_with(&[0x89, b'P', b'N', b'G']), "must emit valid PNG");
+        assert!(png_bytes.len() > 200, "rendered metal PNG should be non-empty");
+
+        let currents = root.join("libs/swift/Tests/DotworkPlayerTests/Resources/currents.dotwork");
+        let (dcode, diff_json, dstderr) = run_json(
+            &[
+                "preview",
+                currents.to_str().unwrap(),
+                "--diff",
+                "--width",
+                "64",
+                "--height",
+                "64",
+                "--frames",
+                "60",
+                "--json",
+            ],
+            Some(&root),
+        );
+        assert_eq!(dcode, 0, "dotwork preview --diff 60 frames failed:\nstderr: {dstderr}");
+        assert_eq!(diff_json["ok"], json!(true));
+        assert!(diff_json["pctWithin1"].as_f64().unwrap() >= 99.9);
+        assert!(diff_json["maxChannelDelta"].as_u64().unwrap() <= 2);
+    }
+
+    let _ = std::fs::remove_dir_all(&work);
+}

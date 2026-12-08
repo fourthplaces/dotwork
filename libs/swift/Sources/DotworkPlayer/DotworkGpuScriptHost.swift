@@ -139,12 +139,16 @@ public final class DotworkGpuScriptHost: @unchecked Sendable {
 
           globalThis.__dwInstanceBytes = __instU8;
           globalThis.__dwUniforms = __uniforms;
+          globalThis.__dotworkEngineKit = {
+            defineGpuEngine: function(spec) { return spec; },
+            defineWebEngine: function(spec) { return spec; }
+          };
 
           var __spec = (function(window, document, fetch, XMLHttpRequest, WebSocket) {
             "use strict";
             \(scriptSource)
             if (typeof __dotworkGpuEngine !== "undefined" && __dotworkGpuEngine) {
-              return __dotworkGpuEngine.default || __dotworkGpuEngine;
+              return __dotworkGpuEngine.default || __dotworkGpuEngine.plugin || __dotworkGpuEngine;
             }
             return null;
           })(undefined, undefined, undefined, undefined, undefined);
@@ -160,9 +164,30 @@ public final class DotworkGpuScriptHost: @unchecked Sendable {
             view: __instView
           };
 
+          function __wrapScene(raw) {
+            var nodes = Array.isArray(raw && raw.nodes) ? raw.nodes : [];
+            function collect(list, tag, out) {
+              for (var i = 0; i < list.length; i++) {
+                var n = list[i];
+                if (n && n.tag === tag) out.push(n);
+                if (n && Array.isArray(n.children)) collect(n.children, tag, out);
+              }
+            }
+            function byTag(tag) { var r = []; collect(nodes, tag, r); return r; }
+            return {
+              nodes: nodes,
+              tokens: (raw && raw.tokens) || {},
+              drivers: (raw && raw.drivers) || {},
+              variants: (raw && raw.variants) || {},
+              params: (raw && raw.params) || {},
+              byTag: byTag,
+              firstTag: function(tag) { return byTag(tag)[0]; }
+            };
+          }
+
           globalThis.__dwStep = function(docJson, dt, width, height, dpr, time, frame, samplesJson) {
             if (!__spec || typeof __spec.update !== "function") return 0;
-            var doc = docJson ? JSON.parse(docJson) : {};
+            var doc = __wrapScene(docJson ? JSON.parse(docJson) : {});
             var samples = samplesJson ? JSON.parse(samplesJson) : [];
             var ctx = {
               width: width,

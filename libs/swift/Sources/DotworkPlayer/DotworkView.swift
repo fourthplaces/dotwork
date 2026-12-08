@@ -200,11 +200,11 @@ public struct DotworkViewConfig {
 
 private final class BundleRouteCache: ObservableObject {
     private var cachedSource: DotworkView.Source?
-    private var cachedBrushworkBundle: DotworkBundle?
+    private var cachedBundle: DotworkBundle?
 
-    func brushworkBundle(for source: DotworkView.Source) -> DotworkBundle? {
+    func loadedBundle(for source: DotworkView.Source) -> DotworkBundle? {
         if cachedSource == source {
-            return cachedBrushworkBundle
+            return cachedBundle
         }
         let loaded: DotworkBundle?
         switch source {
@@ -215,29 +215,250 @@ private final class BundleRouteCache: ObservableObject {
         case let .data(data):
             loaded = try? DotworkBundle(data: data)
         }
-        let result = (loaded?.kind == .brushwork) ? loaded : nil
         cachedSource = source
-        cachedBrushworkBundle = result
-        return result
+        cachedBundle = loaded
+        return loaded
     }
 }
 
-/// Pure-Metal `DotworkView` router. `DotworkPlayer` itself never links `WebKit`;
-/// if a `.brushwork` bundle is passed directly to `DotworkView`, renders its embedded
-/// poster image as a graceful fallback. For interactive Brushwork WebGL2 playback,
-/// import the optional `DotworkBrushworkWeb` product and use `DotworkBrushworkWebView`.
+/// Pure-Metal `DotworkView` router. `DotworkPlayer` itself never links `WebKit`:
+/// - `.skin` bundles route into `DotworkMetalRenderer`
+/// - `.portableGpu` bundles route directly into `DotworkPortableGpuRenderer` + `DotworkGpuScriptHost` (Metal + JSC)
+/// - `.brushwork` bundles render their embedded poster fallback unless the optional `DotworkBrushworkWeb` product is used.
 private struct DotworkRoutedView: View {
     let config: DotworkViewConfig
     @StateObject private var routeCache = BundleRouteCache()
 
     var body: some View {
-        if let bwBundle = routeCache.brushworkBundle(for: config.source) {
-            DotworkPosterFallbackView(posterData: bwBundle.posterData)
+        if let bundle = routeCache.loadedBundle(for: config.source) {
+            switch bundle.kind {
+            case .brushwork:
+                DotworkPosterFallbackView(posterData: bundle.posterData)
+            case .portableGpu:
+                if let spec = bundle.portableGpuSpec {
+                    DotworkPortableGpuRepresentable(spec: spec, config: config)
+                } else {
+                    Color.clear
+                }
+            case .skin:
+                DotworkMetalRepresentable(config: config)
+            }
         } else {
             DotworkMetalRepresentable(config: config)
         }
     }
 }
+
+// MARK: - Portable GPU Native Metal + JSC Host View
+
+#if os(iOS)
+private struct DotworkPortableGpuRepresentable: UIViewRepresentable {
+    let spec: DotworkPortableGpuBundleSpec
+    let config: DotworkViewConfig
+
+    func makeUIView(context: Context) -> DotworkPortableGpuHostUIView {
+        let view = DotworkPortableGpuHostUIView(spec: spec)
+        view.apply(config: config)
+        return view
+    }
+
+    func updateUIView(_ uiView: DotworkPortableGpuHostUIView, context: Context) {
+        uiView.apply(config: config)
+    }
+}
+
+@MainActor
+private final class DotworkPortableGpuHostUIView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    private var renderer: DotworkPortableGpuRenderer?
+    private var scriptHost: DotworkGpuScriptHost?
+    private var displayLink: CADisplayLink?
+    private var playing = true
+
+    init(spec: DotworkPortableGpuBundleSpec) {
+        super.init(frame: .zero)
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        backgroundColor = .clear
+        do {
+            let r = try DotworkPortableGpuRenderer(passes: spec.passes)
+            let host = try DotworkGpuScriptHost(
+                scriptSource: spec.scriptSource,
+                maxInstances: spec.maxInstances,
+                strideBytes: spec.strideBytes,
+                fixedStepSecs: spec.fixedStepSecs,
+                seed: spec.seed
+            )
+            self.metalLayer.device = r.device
+            self.renderer = r
+            self.scriptHost = host
+        } catch {
+            self.renderer = nil
+            self.scriptHost = nil
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            displayLink?.invalidate()
+            displayLink = nil
+        } else if renderer != nil {
+            ensureDisplayLink()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let scale = min(window?.screen.scale ?? UIScreen.main.scale, 2.0)
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
+    }
+
+    func apply(config: DotworkViewConfig) {
+        playing = config.playing
+        ensureDisplayLink()
+        displayLink?.isPaused = !playing
+    }
+
+    private func ensureDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func tick() {
+        guard playing, let renderer, let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
+        let w = Double(metalLayer.drawableSize.width)
+        let h = Double(metalLayer.drawableSize.height)
+        scriptHost.scheduleStepAsync(width: w, height: h, dpr: Double(metalLayer.contentsScale))
+        guard let ready = scriptHost.latestReadyFrame(),
+              let drawable = metalLayer.nextDrawable(),
+              let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
+        var frameU: [Float] = [Float(w), Float(h), Float(ready.time), Float(scriptHost.fixedStepSecs)]
+        let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
+        let paramsData = ready.uniforms.withUnsafeBytes { Data($0) }
+        try? renderer.encodeFrame(
+            into: cmd,
+            target: drawable.texture,
+            frameUniforms: frameData,
+            paramsUniforms: paramsData,
+            instanceBytes: ready.instanceBytes,
+            instanceCount: ready.instanceCount
+        )
+        cmd.present(drawable)
+        cmd.commit()
+    }
+}
+#elseif os(macOS)
+private struct DotworkPortableGpuRepresentable: NSViewRepresentable {
+    let spec: DotworkPortableGpuBundleSpec
+    let config: DotworkViewConfig
+
+    func makeNSView(context: Context) -> DotworkPortableGpuHostNSView {
+        let view = DotworkPortableGpuHostNSView(spec: spec)
+        view.apply(config: config)
+        return view
+    }
+
+    func updateNSView(_ nsView: DotworkPortableGpuHostNSView, context: Context) {
+        nsView.apply(config: config)
+    }
+}
+
+@MainActor
+private final class DotworkPortableGpuHostNSView: NSView {
+    private let metalLayer = CAMetalLayer()
+    private var renderer: DotworkPortableGpuRenderer?
+    private var scriptHost: DotworkGpuScriptHost?
+    private var timer: Timer?
+    private var playing = true
+
+    init(spec: DotworkPortableGpuBundleSpec) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        layer = metalLayer
+        do {
+            let r = try DotworkPortableGpuRenderer(passes: spec.passes)
+            let host = try DotworkGpuScriptHost(
+                scriptSource: spec.scriptSource,
+                maxInstances: spec.maxInstances,
+                strideBytes: spec.strideBytes,
+                fixedStepSecs: spec.fixedStepSecs,
+                seed: spec.seed
+            )
+            self.metalLayer.device = r.device
+            self.renderer = r
+            self.scriptHost = host
+        } catch {
+            self.renderer = nil
+            self.scriptHost = nil
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            timer?.invalidate()
+            timer = nil
+        } else if renderer != nil {
+            ensureTimer()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let scale = min(window?.backingScaleFactor ?? 2.0, 2.0)
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
+    }
+
+    func apply(config: DotworkViewConfig) {
+        playing = config.playing
+        ensureTimer()
+    }
+
+    private func ensureTimer() {
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.drawOneFrame()
+            }
+        }
+    }
+
+    private func drawOneFrame() {
+        guard playing, let renderer, let scriptHost, bounds.width > 0, bounds.height > 0 else { return }
+        let w = Double(metalLayer.drawableSize.width)
+        let h = Double(metalLayer.drawableSize.height)
+        scriptHost.scheduleStepAsync(width: w, height: h, dpr: Double(metalLayer.contentsScale))
+        guard let ready = scriptHost.latestReadyFrame(),
+              let drawable = metalLayer.nextDrawable(),
+              let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
+        var frameU: [Float] = [Float(w), Float(h), Float(ready.time), Float(scriptHost.fixedStepSecs)]
+        let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
+        let paramsData = ready.uniforms.withUnsafeBytes { Data($0) }
+        try? renderer.encodeFrame(
+            into: cmd,
+            target: drawable.texture,
+            frameUniforms: frameData,
+            paramsUniforms: paramsData,
+            instanceBytes: ready.instanceBytes,
+            instanceCount: ready.instanceCount
+        )
+        cmd.present(drawable)
+        cmd.commit()
+    }
+}
+#endif
 
 private struct DotworkPosterFallbackView: View {
     let posterData: Data?

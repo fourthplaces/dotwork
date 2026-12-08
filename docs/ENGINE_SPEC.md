@@ -233,6 +233,25 @@ export interface GpuEngineSpec<TState = Record<string, unknown>> {
    * `ctx.triangles`) and returns the number of instances to draw this frame.
    */
   update: (state: TState, doc: WebEngineScene, dt: number, ctx: GpuFrameContext) => number;
+  /** Optional custom GPU runner factory (e.g. `@dotwork/render-host/gpu`'s `PortableGpuWebGL2Runner`) for compiled passes. */
+  createWebGL2Runner?: (
+    gl: WebGL2RenderingContext,
+    passes: readonly GpuPassManifest[],
+    layout: readonly GpuInstanceFieldSpec[],
+    strideBytes: number,
+  ) => {
+    draw: (
+      width: number,
+      height: number,
+      input: {
+        frameUniformBytes: Uint8Array;
+        paramsUniformBytes: Uint8Array;
+        instanceBytes: Uint8Array;
+        instanceCount: number;
+      },
+    ) => void;
+    dispose: () => void;
+  };
   /** Optional fallback 2D preview painter used when running in headless DOM/test environments without WebGL2/Metal. */
   fallbackPaint2d?: (
     ctx2d: CanvasRenderingContext2D,

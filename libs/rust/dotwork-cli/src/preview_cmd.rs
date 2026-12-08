@@ -310,11 +310,9 @@ pub fn run_preview_cli(args: &[String]) -> u8 {
             out: ref_png.clone(),
             width: Some(w),
             height: Some(h),
-            time: if frames > 1 {
-                f64::from(frames - 1) / 60.0
-            } else {
-                0.0
-            },
+            // `render_cmd` advances `step * (1/60)` from `time` when `frames > 1`; keep `time = 0.0`
+            // so Metal and wgpu step identical frames `0..frames-1` in lockstep.
+            time: 0.0,
             frames: Some(frames),
             spices: None,
             remix: Remix::default(),

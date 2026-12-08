@@ -658,7 +658,17 @@ pub fn bundle_code_entry(
         }
         BundleTarget::PortableGpuEngine => {
             out = format!(
-                "var __dotworkGpuEngine = (function() {{\n{}\n  return __dw_require({entry_key});\n}})();\n",
+                "var __dotworkGpuEngine = (function() {{\n\
+                   if (!globalThis.__dotworkEngineKit) {{\n\
+                     globalThis.__dotworkEngineKit = {{\n\
+                       defineGpuEngine: function(spec) {{ return spec; }},\n\
+                       defineWebEngine: function(spec) {{ return spec; }}\n\
+                     }};\n\
+                   }}\n\
+                   {}\n\
+                   var __mod = __dw_require({entry_key});\n\
+                   return (__mod && (__mod.default || __mod.plugin)) || __mod;\n\
+                 }})();\n",
                 out
             );
         }

@@ -367,6 +367,58 @@ fn run_compile(arguments: &[String]) -> u8 {
         return exit::USAGE;
     };
 
+    // Portable-GPU custom engine compilation (`engines/<name>/` with `schema.json` runtime == "portable-gpu").
+    let portable_engine_dir = if input_path.is_dir() && input_path.join("schema.json").is_file() {
+        Some(input_path.clone())
+    } else if input_path.is_file()
+        && input_path.file_name() == Some(OsStr::new("schema.json"))
+    {
+        input_path.parent().map(Path::to_path_buf)
+    } else {
+        None
+    };
+    if let Some(ref eng_dir) = portable_engine_dir {
+        if let Ok(raw) = std::fs::read_to_string(eng_dir.join("schema.json")) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if val.get("runtime").and_then(Value::as_str) == Some("portable-gpu") {
+                    return match dotwork_compiler::shader::compile_portable_gpu_engine_dir(eng_dir) {
+                        Ok(bundle_json) => {
+                            let bytes = match serde_json::to_vec_pretty(&bundle_json) {
+                                Ok(b) => b,
+                                Err(e) => {
+                                    eprintln!("Failed to serialize portable-gpu bundle: {e}");
+                                    return exit::COMMAND_ERROR;
+                                }
+                            };
+                            if let Err(e) = write_atomic(&out_path, &bytes) {
+                                eprintln!("Failed to write {}: {e}", out_path.display());
+                                return exit::COMMAND_ERROR;
+                            }
+                            if print_receipt {
+                                println!(
+                                    "{}",
+                                    json!({
+                                        "ok": true,
+                                        "runtimeClass": "portable-gpu",
+                                        "out": out_path.display().to_string(),
+                                        "bytes": bytes.len(),
+                                    })
+                                );
+                            }
+                            exit::DONE
+                        }
+                        Err(diags) => {
+                            for d in &diags {
+                                eprintln!("{}", d.format_one_line());
+                            }
+                            exit::COMMAND_ERROR
+                        }
+                    };
+                }
+            }
+        }
+    }
+
     let platforms = match targets_arg.as_deref() {
         Some(list) => match parse_platforms(list) {
             Ok(p) => Some(p),
