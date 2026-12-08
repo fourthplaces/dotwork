@@ -31,6 +31,7 @@ import type { LiveCssEnvelope, LiveCssOverlayController } from './pcSelfHostHmr.
 import type {
   CapturePlan,
   CapturedFramePayload,
+  DoodleStroke,
   ParticipantPresence,
   PcDiagnosticItem,
   PcRefactorSuggestion,
@@ -75,6 +76,105 @@ export interface StudioSessionWsDeps {
 }
 
 /**
+ * Composites active multiplayer doodle ink strokes directly over a captured stage PNG
+ * so any vision-capable AI calling `session_observe` or `capture` sees the user's exact
+ * hand-drawn arrows, shapes, and annotations in place over the live scene.
+ */
+async function compositeDoodlesOntoPngAsync(
+  pngDataUrl: string,
+  strokes: DoodleStroke[],
+  transform: { x: number; y: number; z: number },
+  stageSize: { width: number; height: number },
+): Promise<string> {
+  if (
+    strokes.length === 0 ||
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined'
+  ) {
+    return pngDataUrl;
+  }
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (w <= 0 || h <= 0) {
+          resolve(pngDataUrl);
+          return;
+        }
+        const off = document.createElement('canvas');
+        off.width = w;
+        off.height = h;
+        const ctx = off.getContext('2d');
+        if (!ctx) {
+          resolve(pngDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const sx = w / Math.max(1, stageSize.width);
+        const sy = h / Math.max(1, stageSize.height);
+        const strokeScale = (sx + sy) * 0.5;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
+        ctx.shadowBlur = Math.max(2, 3 * strokeScale);
+        for (const st of strokes) {
+          if (!Array.isArray(st.points) || st.points.length < 2) continue;
+          const pts = st.points.map(([wx, wy]) => [
+            (wx * transform.z + transform.x) * sx,
+            (wy * transform.z + transform.y) * sy,
+          ]);
+          ctx.beginPath();
+          ctx.strokeStyle = st.color || '#6ee7b7';
+          ctx.lineWidth = Math.max(2, (st.width || 3) * strokeScale);
+          if (st.kind === 'arrow') {
+            ctx.setLineDash([8 * strokeScale, 5 * strokeScale]);
+          } else {
+            ctx.setLineDash([]);
+          }
+          ctx.moveTo(pts[0]![0]!, pts[0]![1]!);
+          for (let i = 1; i < pts.length - 1; i += 1) {
+            const mx = (pts[i]![0]! + pts[i + 1]![0]!) / 2;
+            const my = (pts[i]![1]! + pts[i + 1]![1]!) / 2;
+            ctx.quadraticCurveTo(pts[i]![0]!, pts[i]![1]!, mx, my);
+          }
+          const last = pts[pts.length - 1]!;
+          ctx.lineTo(last[0]!, last[1]!);
+          ctx.stroke();
+          if (st.kind === 'arrow') {
+            const prev = pts[Math.max(0, pts.length - 2)]!;
+            const ang = Math.atan2(last[1]! - prev[1]!, last[0]! - prev[0]!);
+            const head = 12 * strokeScale;
+            ctx.setLineDash([]);
+            ctx.fillStyle = st.color || '#6ee7b7';
+            ctx.beginPath();
+            ctx.moveTo(last[0]!, last[1]!);
+            ctx.lineTo(
+              last[0]! - head * Math.cos(ang - Math.PI / 6),
+              last[1]! - head * Math.sin(ang - Math.PI / 6),
+            );
+            ctx.lineTo(
+              last[0]! - head * Math.cos(ang + Math.PI / 6),
+              last[1]! - head * Math.sin(ang + Math.PI / 6),
+            );
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+        resolve(off.toDataURL('image/png'));
+      } catch {
+        resolve(pngDataUrl);
+      }
+    };
+    img.onerror = () => resolve(pngDataUrl);
+    img.src = pngDataUrl;
+  });
+}
+
+/**
  * Attaches the bidirectional `dotwork-server` live WebSocket to a Studio session
  * (remote capture plans, live MCP parameter/PC edits, custom engine HMR, and staging variations).
  * Returns a cleanup callback that restores any active variation preview and closes the socket.
@@ -84,12 +184,28 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
 
   const captureCurrentPngAsync = async (): Promise<string | null> => {
     const candidate = deps.findActiveCanvas();
-    if (candidate) return captureCanvasPngAsync(candidate);
-    const captured = await deps.getHost()?.captureFrame?.({ format: 'png' });
-    if (captured?.dataUrl && captured.dataUrl.startsWith('data:image/png')) {
-      return captured.dataUrl;
+    let png: string | null = null;
+    if (candidate) {
+      png = await captureCanvasPngAsync(candidate);
+    } else {
+      const captured = await deps.getHost()?.captureFrame?.({ format: 'png' });
+      if (captured?.dataUrl && captured.dataUrl.startsWith('data:image/png')) {
+        png = captured.dataUrl;
+      }
     }
-    return null;
+    if (!png) return null;
+    const st = deps.getState();
+    const strokes = st.session.doodleStrokes;
+    if (strokes.length > 0) {
+      const stageSize = candidate
+        ? {
+            width: candidate.clientWidth || st.canvas.size.width,
+            height: candidate.clientHeight || st.canvas.size.height,
+          }
+        : st.canvas.size;
+      return compositeDoodlesOntoPngAsync(png, strokes, st.canvas.transform, stageSize);
+    }
+    return png;
   };
 
   const restoreBaseline = () => {

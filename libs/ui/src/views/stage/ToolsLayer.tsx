@@ -214,52 +214,26 @@ export type ToolsLayerProps = {
   }) => void;
 };
 
-/**
- * Pure geometric classifier: lets a user express a directional motion arrow naturally with the
- * plain Doodle pen by ending a stroke with a quick arrowhead hook/barb (>115° turn in the final
- * 32% of arc length), without ever needing to switch into a separate "Motion Arrow" mode.
- */
-function classifyDrawnStroke(
-  pts: Array<[number, number]>,
-  forcedArrow: boolean,
-): { kind: 'stroke' | 'arrow'; points: Array<[number, number]> } {
-  if (forcedArrow || pts.length < 5) {
-    return { kind: forcedArrow ? 'arrow' : 'stroke', points: pts };
+/** Smooth quadratic midpoint SVG path so hand-drawn ink lines, arrows, and shapes stay faithful and crisp. */
+function buildSmoothInkPath(pts: Array<[number, number]>): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0]![0]} ${pts[0]![1]}`;
+  if (pts.length === 2) {
+    return `M ${pts[0]![0]} ${pts[0]![1]} L ${pts[1]![0]} ${pts[1]![1]}`;
   }
-  const cum: number[] = [0];
-  for (let i = 1; i < pts.length; i += 1) {
-    const dx = pts[i]![0] - pts[i - 1]![0];
-    const dy = pts[i]![1] - pts[i - 1]![1];
-    cum.push(cum[i - 1]! + Math.hypot(dx, dy));
+  let d = `M ${pts[0]![0]} ${pts[0]![1]}`;
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const cx = pts[i]![0];
+    const cy = pts[i]![1];
+    const nx = pts[i + 1]![0];
+    const ny = pts[i + 1]![1];
+    const mx = (cx + nx) / 2;
+    const my = (cy + ny) / 2;
+    d += ` Q ${cx} ${cy} ${mx} ${my}`;
   }
-  const totalLen = cum[cum.length - 1]!;
-  if (totalLen < 48) return { kind: 'stroke', points: pts };
-
-  // Scan the final 32% of arc length for a sharp arrowhead reversal (>115° turn).
-  let tipIdx = -1;
-  for (let i = pts.length - 2; i >= 2; i -= 1) {
-    const tailFrac = (totalLen - cum[i]!) / totalLen;
-    if (tailFrac > 0.34) break;
-    if (tailFrac < 0.05) continue;
-    const prevIdx = Math.max(0, i - 2);
-    const v1x = pts[i]![0] - pts[prevIdx]![0];
-    const v1y = pts[i]![1] - pts[prevIdx]![1];
-    const v2x = pts[pts.length - 1]![0] - pts[i]![0];
-    const v2y = pts[pts.length - 1]![1] - pts[i]![1];
-    const m1 = Math.hypot(v1x, v1y);
-    const m2 = Math.hypot(v2x, v2y);
-    if (m1 > 8 && m2 > 8) {
-      const cos = (v1x * v2x + v1y * v2y) / (m1 * m2);
-      if (cos < -0.42) {
-        tipIdx = i;
-        break;
-      }
-    }
-  }
-  if (tipIdx >= 2) {
-    return { kind: 'arrow', points: pts.slice(0, tipIdx + 1) };
-  }
-  return { kind: 'stroke', points: pts };
+  const last = pts[pts.length - 1]!;
+  d += ` L ${last[0]} ${last[1]}`;
+  return d;
 }
 
 export function ToolsLayer(props: ToolsLayerProps) {
@@ -742,12 +716,13 @@ export function ToolsLayer(props: ToolsLayerProps) {
     setLocalDoodlePts(null);
     props.onDoodleLiveStroke?.(null);
     if (pts.length >= 2) {
-      const classified = classifyDrawnStroke(pts, props.doodleMode === 'arrow');
+      // Keep every freehand pen stroke 100% faithful to what the user actually drew —
+      // never rewrite shapes into synthetic arrows or override the chosen ink color.
       props.onDoodleStrokeCommit?.({
-        kind: classified.kind,
-        color: classified.kind === 'arrow' ? '#7dd3fc' : doodleColor,
+        kind: props.doodleMode === 'arrow' ? 'arrow' : 'stroke',
+        color: doodleColor,
         width: 3,
-        points: classified.points,
+        points: pts,
       });
     }
   };
@@ -815,11 +790,11 @@ export function ToolsLayer(props: ToolsLayerProps) {
         >
           {allDoodleStrokes.map((st) => {
             if (st.points.length === 0) return null;
-            const screenPts = st.points.map(([wx, wy]) => [
+            const screenPts: Array<[number, number]> = st.points.map(([wx, wy]) => [
               wx * props.transform.z + props.transform.x,
               wy * props.transform.z + props.transform.y,
             ]);
-            const ptsAttr = screenPts.map(([sx, sy]) => `${sx},${sy}`).join(' ');
+            const smoothPath = buildSmoothInkPath(screenPts);
             const last = screenPts[screenPts.length - 1]!;
             const prev = screenPts[Math.max(0, screenPts.length - 2)]!;
             const angle = Math.atan2(last[1]! - prev[1]!, last[0]! - prev[0]!);
@@ -830,8 +805,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
             const ay2 = last[1]! - head * Math.sin(angle + Math.PI / 6);
             return (
               <g key={st.id}>
-                <polyline
-                  points={ptsAttr}
+                <path
+                  d={smoothPath}
                   fill="none"
                   stroke={st.color}
                   strokeWidth={Math.max(2, st.width)}
