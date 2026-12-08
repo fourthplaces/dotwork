@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { InspectorControlSpec, InspectorTokenSwatch } from '@dotwork/stage-protocol';
-import { AnchoredPopover } from '../../primitives/AnchoredPopover.tsx';
+import { AnchoredPopover, type AnchoredPopoverPlacement } from '../../primitives/AnchoredPopover.tsx';
 import {
   createDefaultGradientFromColor,
   formatColorForDisplay,
@@ -65,6 +66,14 @@ export type ColorPickerControlProps = {
   ) => Promise<SaveColorTokenResult | void> | SaveColorTokenResult | void;
   /** Short display name of the project's canonical token file (e.g. `tokens.pc`, `groove-theme.pc`). */
   colorTokenTargetLabel?: string | null;
+  /** Optional popover placement override (defaults to `'left-of-sidebar'`). */
+  placement?: AnchoredPopoverPlacement;
+  /** Optional custom trigger renderer (e.g. radial toolbar color wheel) reusing the full Studio popover. */
+  renderTrigger?: (args: {
+    open: boolean;
+    toggle: (el: HTMLElement) => void;
+    previewCss: string;
+  }) => ReactNode;
 };
 
 type EyeDropperCtor = new () => { open: () => Promise<{ sRGBHex: string }> };
@@ -611,27 +620,37 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
   const showTokensFooter =
     tokenSwatches.length > 0 || fallbackSwatches.length > 0 || Boolean(onSaveColorToken);
 
+  const togglePopover = (el: HTMLElement) => {
+    setAnchorEl(el);
+    setSaveNotice(null);
+    setOpen((cur) => !cur);
+  };
+
   return (
     <>
-      <ColorFieldTrigger
-        ref={triggerRef}
-        open={open}
-        tokenized={isTokenized}
-        root={{
-          'data-testid': `inspector-color-trigger-${control.id}`,
-          'aria-expanded': open,
-          'aria-haspopup': 'dialog',
-          title: `Edit ${control.label} (${summary.primary})`,
-          onClick: (e) => {
-            setAnchorEl(e.currentTarget);
-            setSaveNotice(null);
-            setOpen((cur) => !cur);
-          },
-        }}
-        swatchFill={{ style: { background: triggerPreviewCss } }}
-        value={summary.primary}
-        alpha={summary.alpha}
-      />
+      {props.renderTrigger ? (
+        props.renderTrigger({
+          open,
+          toggle: togglePopover,
+          previewCss: triggerPreviewCss,
+        })
+      ) : (
+        <ColorFieldTrigger
+          ref={triggerRef}
+          open={open}
+          tokenized={isTokenized}
+          root={{
+            'data-testid': `inspector-color-trigger-${control.id}`,
+            'aria-expanded': open,
+            'aria-haspopup': 'dialog',
+            title: `Edit ${control.label} (${summary.primary})`,
+            onClick: (e) => togglePopover(e.currentTarget),
+          }}
+          swatchFill={{ style: { background: triggerPreviewCss } }}
+          value={summary.primary}
+          alpha={summary.alpha}
+        />
+      )}
 
       <AnchoredPopover
         open={open}
@@ -640,7 +659,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
           endDrag();
           setOpen(false);
         }}
-        placement="left-of-sidebar"
+        placement={props.placement ?? 'left-of-sidebar'}
         gap={12}
         viewportPadding={12}
         ariaLabel={`${control.label} color picker`}

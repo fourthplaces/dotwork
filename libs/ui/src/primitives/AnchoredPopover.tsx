@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-export type AnchoredPopoverPlacement = 'left-of-sidebar' | 'left' | 'right' | 'bottom';
+export type AnchoredPopoverPlacement = 'left-of-sidebar' | 'left' | 'right' | 'top' | 'bottom';
 
 export type AnchoredPopoverProps = {
   open: boolean;
@@ -99,6 +99,14 @@ export function AnchoredPopover(props: AnchoredPopoverProps) {
           ? preferredLeft
           : Math.max(viewportPadding, anchorRect.left - gap - popW);
       top = Math.max(viewportPadding, Math.min(vh - popH - viewportPadding, anchorRect.top - 8));
+    } else if (placement === 'top') {
+      const idealLeft = anchorRect.left + anchorRect.width / 2 - popW / 2;
+      left = Math.max(viewportPadding, Math.min(vw - popW - viewportPadding, idealLeft));
+      const aboveTop = anchorRect.top - gap - popH;
+      top =
+        aboveTop >= viewportPadding
+          ? aboveTop
+          : Math.min(vh - popH - viewportPadding, anchorRect.bottom + gap);
     } else {
       left = Math.max(viewportPadding, Math.min(vw - popW - viewportPadding, anchorRect.left));
       const belowTop = anchorRect.bottom + gap;

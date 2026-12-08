@@ -12,6 +12,7 @@ import {
   StageToolBtn,
   StageToolSep,
 } from '../../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
+import { ColorPickerControl } from '../panels/ColorPickerControl.tsx';
 
 export type HistoryStepItem = {
   id: string;
@@ -365,49 +366,63 @@ export function StageChrome(props: StageChromeProps) {
                     />
                   );
                 })}
-                <label
-                  title="Custom doodle color"
-                  aria-label="Custom doodle color"
-                  style={{
-                    position: 'absolute',
-                    left: 68 - 11,
-                    top: -22 - 11,
-                    width: 22,
-                    height: 22,
-                    borderRadius: 999,
-                    background:
-                      'conic-gradient(#f43f5e, #f59e0b, #10b981, #38bdf8, #a855f7, #f43f5e)',
-                    border: '1.5px solid rgba(255,255,255,0.75)',
-                    boxShadow: '0 4px 10px rgba(0,0,0,0.42)',
-                    cursor: 'pointer',
-                    pointerEvents: 'auto',
-                    overflow: 'hidden',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
+                <ColorPickerControl
+                  targetId={null}
+                  placement="top"
+                  control={{
+                    kind: 'color',
+                    id: 'doodle-ink',
+                    label: 'Doodle ink',
+                    value: props.doodleColor || '#6ee7b7',
+                    allowGradient: false,
+                    swatches: ['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6', '#f8fafc'],
                   }}
-                >
-                  <input
-                    type="color"
-                    data-testid="doodle-custom-color-input"
-                    value={props.doodleColor || '#6ee7b7'}
-                    onChange={(e) => props.onDoodleColorChange?.(e.target.value)}
-                    style={{
-                      opacity: 0,
-                      width: 28,
-                      height: 28,
-                      cursor: 'pointer',
-                      border: 'none',
-                      padding: 0,
-                    }}
-                  />
-                </label>
+                  onChange={(_targetId, _controlId, nextColor) => {
+                    props.onDoodleColorChange?.(nextColor);
+                  }}
+                  renderTrigger={({ open, toggle }) => (
+                    <button
+                      type="button"
+                      title="Custom doodle color"
+                      aria-label="Custom doodle color"
+                      aria-expanded={open}
+                      aria-haspopup="dialog"
+                      data-testid="doodle-custom-color-trigger"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggle(e.currentTarget);
+                      }}
+                      style={{
+                        position: 'absolute',
+                        left: 68 - 11,
+                        top: -22 - 11,
+                        width: 22,
+                        height: 22,
+                        borderRadius: 999,
+                        padding: 0,
+                        background:
+                          'conic-gradient(#f43f5e, #f59e0b, #10b981, #38bdf8, #a855f7, #f43f5e)',
+                        border: open
+                          ? '2.5px solid #ffffff'
+                          : '1.5px solid rgba(255,255,255,0.75)',
+                        boxShadow: open
+                          ? '0 0 0 2px rgba(255,255,255,0.35), 0 6px 14px rgba(0,0,0,0.45)'
+                          : '0 4px 10px rgba(0,0,0,0.42)',
+                        cursor: 'pointer',
+                        pointerEvents: 'auto',
+                        transform: open ? 'scale(1.14)' : 'scale(1)',
+                        transition:
+                          'transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease',
+                      }}
+                    />
+                  )}
+                />
               </div>
             ) : null}
             <StageToolBtn
               active={Boolean(props.doodleActive)}
               root={{
-                title: 'Doodle pen (draw freely or add an arrow hook)',
+                title: 'Doodle pen',
                 'aria-label': 'Doodle',
                 'aria-pressed': Boolean(props.doodleActive),
                 'data-testid': 'stage-doodle-btn',
