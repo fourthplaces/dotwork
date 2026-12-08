@@ -305,30 +305,77 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/studio", get(studio_redirect))
         .route("/studio/", get(studio_index))
         .route("/studio/{*path}", get(studio_asset))
-        .with_state(store)
-        .layer(axum::middleware::from_fn(surface_host_isolation_middleware))
+        .with_state(store.clone())
+        .layer(axum::middleware::from_fn(move |req, next| {
+            let st = store.clone();
+            surface_host_isolation_middleware(req, next, st)
+        }))
 }
 
 fn extract_host_name(raw: &str) -> String {
     let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return String::new();
+    }
     let without_scheme = trimmed
         .split_once("://")
         .map(|(_, rest)| rest)
         .unwrap_or(trimmed);
-    without_scheme
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return String::new();
+    }
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((v6, rest)) = after_bracket.split_once(']') else {
+            return String::new();
+        };
+        if !rest.is_empty()
+            && !rest
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok())
+        {
+            return String::new();
+        }
+        return v6.trim_end_matches('.').to_ascii_lowercase();
+    }
+    if let Some((h, port)) = authority.split_once(':') {
+        if h.is_empty() || port.is_empty() || port.parse::<u16>().is_err() {
+            return String::new();
+        }
+        return h.trim_end_matches('.').to_ascii_lowercase();
+    }
+    authority.trim_end_matches('.').to_ascii_lowercase()
 }
 
 pub fn is_surface_subdomain_host(host_or_origin: &str) -> bool {
     let host = extract_host_name(host_or_origin);
     host.starts_with("dw-surface-") && host.ends_with(".localhost")
+}
+
+/// Routes intentionally readable without a Dotwork bearer token when `DOTWORK_AUTH_TOKEN` is set.
+pub fn is_public_unauthenticated_route(method: &Method, path: &str) -> bool {
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        return false;
+    }
+    path == "/api/dotwork/health"
+        || path == "/api/dotwork/surface-runtime.js"
+        || path.starts_with("/api/dotwork/avatars/")
+        || path == "/studio"
+        || path == "/studio/"
+        || path.starts_with("/studio/")
+}
+
+/// Extract optional `?token=...` query parameter (used by WS/SSE/iframe requests).
+pub fn extract_query_token(query: Option<&str>) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "token" && !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
 }
 
 pub fn is_read_only_surface_route(method: &Method, path: &str) -> bool {
@@ -437,19 +484,30 @@ async fn standalone_security_middleware(
             );
         }
     }
+    if !is_public_unauthenticated_route(request.method(), request.uri().path()) {
+        let auth_hdr = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        let q_tok = extract_query_token(request.uri().query());
+        if let Err(err) = sec.verify_bearer(auth_hdr, q_tok.as_deref()) {
+            return err_json(StatusCode::UNAUTHORIZED, err);
+        }
+    }
     next.run(request).await
 }
 
 async fn surface_host_isolation_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
+    store: Arc<SessionStore>,
 ) -> Response {
-    let host_is_surface = request
+    let host_header = request
         .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .map(is_surface_subdomain_host)
-        .unwrap_or(false);
+        .map(str::trim);
+    let host_is_surface = host_header.map(is_surface_subdomain_host).unwrap_or(false);
     let origin_header = request
         .headers()
         .get(header::ORIGIN)
@@ -474,8 +532,27 @@ async fn surface_host_isolation_middleware(
                 "Isolated surface origins may only access read-only surface, ESM, asset, and event routes.",
             );
         }
-        // Prevent an isolated surface iframe for session A from reading another open session B.
+        // Server-bound `dw-surface-<token>.localhost` -> `session_id` isolation (immune to
+        // `Referrer-Policy: no-referrer` stripping the `Referer` header).
+        let surface_host = if origin_is_surface {
+            origin_header.map(extract_host_name).unwrap_or_default()
+        } else {
+            host_header.map(extract_host_name).unwrap_or_default()
+        };
         if let Some(target_sid) = extract_session_id_from_path(request.uri().path()) {
+            let is_surface_doc = request
+                .uri()
+                .path()
+                .strip_prefix(&format!("/api/dotwork/sessions/{target_sid}/"))
+                .is_some_and(|tail| tail.starts_with("surface/"));
+            if is_surface_doc {
+                if let Err(msg) = store.bind_surface_host(&surface_host, target_sid) {
+                    return err_json(StatusCode::FORBIDDEN, msg);
+                }
+            } else if let Err(msg) = store.check_surface_host_session(&surface_host, target_sid) {
+                return err_json(StatusCode::FORBIDDEN, msg);
+            }
+            // Defense-in-depth Referer check when present.
             if let Some(referer) = request
                 .headers()
                 .get(header::REFERER)
@@ -530,20 +607,24 @@ async fn cors_middleware(
 }
 
 pub fn is_loopback_origin(origin: &str) -> bool {
-    let Some((scheme, rest)) = origin.trim().split_once("://") else {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
         return false;
     };
     if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "tauri") {
         return false;
     }
-    let authority = rest.split('/').next().unwrap_or_default();
-    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
-        after_bracket.split(']').next().unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or_default()
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return false;
     }
-    .trim_end_matches('.')
-    .to_ascii_lowercase();
+    let host = extract_host_name(authority);
+    if host.is_empty() {
+        return false;
+    }
     host == "localhost"
         || host == "127.0.0.1"
         || host == "::1"
@@ -2455,7 +2536,10 @@ struct NativePreviewQuery {
 }
 
 async fn serve_surface_stream(
-    ws: axum::extract::ws::WebSocketUpgrade,
+    ws: Result<
+        axum::extract::ws::WebSocketUpgrade,
+        axum::extract::ws::rejection::WebSocketUpgradeRejection,
+    >,
     State(store): State<Arc<SessionStore>>,
     Path((id, path)): Path<(String, String)>,
     Query(query): Query<NativePreviewQuery>,
@@ -2485,7 +2569,7 @@ async fn serve_surface_stream(
         scale,
         color_scheme,
     };
-    crate::surface_runner::handle_surface_stream_upgrade(ws, launch).await
+    crate::surface_runner::handle_surface_stream_request(ws.ok(), launch).await
 }
 
 async fn serve_native_preview(

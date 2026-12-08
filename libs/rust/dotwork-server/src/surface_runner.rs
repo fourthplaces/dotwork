@@ -31,6 +31,7 @@ use tokio_tungstenite::tungstenite::Message as TungWsMsg;
 const MAX_ACTIVE_RUNNERS: usize = 4;
 const MAX_CONCURRENT_STREAM_WS: usize = 32;
 const READY_TIMEOUT_SECS: u64 = 12;
+const IDLE_REAP_TTL: Duration = Duration::from_secs(180);
 
 /// Input passed by `dotwork-server` to a target-specific [`SurfaceRunnerBackend`].
 #[derive(Debug, Clone)]
@@ -117,6 +118,8 @@ struct ActiveRunner {
     port: u16,
     child: Child,
     last_used: Instant,
+    active_clients: usize,
+    idle_since: Option<Instant>,
 }
 
 impl ActiveRunner {
@@ -146,6 +149,51 @@ impl RunnerBroker {
             runners: Mutex::new(VecDeque::new()),
             ws_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_STREAM_WS)),
         }
+    }
+
+    fn mark_client_connected(&self, port: u16) {
+        let mut guard = self.runners.lock();
+        if let Some(entry) = guard.iter_mut().find(|r| r.port == port) {
+            entry.active_clients += 1;
+            entry.idle_since = None;
+            entry.last_used = Instant::now();
+        }
+    }
+
+    fn mark_client_disconnected(&self, port: u16) {
+        let mut guard = self.runners.lock();
+        if let Some(entry) = guard.iter_mut().find(|r| r.port == port) {
+            entry.active_clients = entry.active_clients.saturating_sub(1);
+            if entry.active_clients == 0 {
+                entry.idle_since = Some(Instant::now());
+            }
+        }
+    }
+
+    fn reap_idle_with_ttl(&self, ttl: Duration) -> usize {
+        let now = Instant::now();
+        let mut guard = self.runners.lock();
+        let mut reaped = 0usize;
+        let mut idx = 0usize;
+        while idx < guard.len() {
+            let should_reap = {
+                let entry = &mut guard[idx];
+                !entry.is_alive()
+                    || (entry.active_clients == 0
+                        && entry
+                            .idle_since
+                            .is_some_and(|since| now.saturating_duration_since(since) >= ttl))
+            };
+            if should_reap {
+                if let Some(mut removed) = guard.remove(idx) {
+                    removed.kill_now();
+                    reaped += 1;
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        reaped
     }
 
     async fn ensure_running(&self, prepared: PreparedRunner) -> Result<u16, SurfaceRunnerError> {
@@ -257,6 +305,8 @@ impl RunnerBroker {
                 port: bound_port,
                 child,
                 last_used: Instant::now(),
+                active_clients: 0,
+                idle_since: Some(Instant::now()),
             });
         }
 
@@ -266,7 +316,20 @@ impl RunnerBroker {
 
 fn broker() -> &'static RunnerBroker {
     static BROKER: OnceLock<RunnerBroker> = OnceLock::new();
-    BROKER.get_or_init(RunnerBroker::new)
+    let b = BROKER.get_or_init(RunnerBroker::new);
+    static REAPER_STARTED: OnceLock<()> = OnceLock::new();
+    REAPER_STARTED.get_or_init(|| {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(30));
+                loop {
+                    tick.tick().await;
+                    broker().reap_idle_with_ttl(IDLE_REAP_TTL);
+                }
+            });
+        }
+    });
+    b
 }
 
 fn pick_free_loopback_port() -> std::io::Result<u16> {
@@ -508,11 +571,12 @@ pub fn resolve_backend(target_id: &str) -> Option<&'static dyn SurfaceRunnerBack
     crate::runners::resolve_runner_backend(target_id)
 }
 
-/// Prepare and start (or reuse) the target runner (checking external `engines/*/runner.json`
-/// first, then built-in adapters), then upgrade the client HTTP request into a bidirectional
-/// binary+JSON WebSocket tunnel to the runner's loopback endpoint.
-pub async fn handle_surface_stream_upgrade(
-    ws: WebSocketUpgrade,
+/// Prepare the target runner (checking external `engines/*/runner.json` first, then built-in
+/// adapters). When `ws` is `Some(upgrade)`, starts/reuses the loopback runner and upgrades into
+/// a bidirectional binary+JSON WebSocket tunnel. When `ws` is `None` (plain HTTP `GET` preflight),
+/// returns the exact same single-source-of-truth compile status & structured diagnostics as JSON.
+pub async fn handle_surface_stream_request(
+    ws: Option<WebSocketUpgrade>,
     req: SurfaceRunnerLaunch,
 ) -> Response {
     let req_clone = req.clone();
@@ -565,6 +629,18 @@ pub async fn handle_surface_stream_upgrade(
         }
     };
 
+    let Some(ws) = ws else {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "targetId": req.target_id,
+                "cacheKey": prepared.cache_key,
+            })),
+        )
+            .into_response();
+    };
+
     let port = match broker().ensure_running(prepared).await {
         Ok(p) => p,
         Err(err) => {
@@ -614,6 +690,14 @@ async fn proxy_bidirectional(
     let Ok(_permit) = broker().ws_slots.clone().try_acquire_owned() else {
         return;
     };
+    struct ClientLease(u16);
+    impl Drop for ClientLease {
+        fn drop(&mut self) {
+            broker().mark_client_disconnected(self.0);
+        }
+    }
+    broker().mark_client_connected(runner_port);
+    let _client_lease = ClientLease(runner_port);
 
     let upstream_url = format!("ws://127.0.0.1:{runner_port}/");
     let Ok((mut upstream_ws, _)) = tokio_tungstenite::connect_async(&upstream_url).await else {
@@ -758,6 +842,52 @@ mod tests {
         .unwrap();
         let err = discover_external_runner(&sample_launch(pc_file, "compose")).unwrap_err();
         assert!(err.message.contains("unsupported"));
+    }
+
+    #[tokio::test]
+    async fn broker_reaps_idle_zero_client_runners_but_preserves_active_ones() {
+        let broker = RunnerBroker::new();
+        let child_active = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn active sleep");
+        let child_idle = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn idle sleep");
+
+        {
+            let mut guard = broker.runners.lock();
+            guard.push_back(ActiveRunner {
+                cache_key: "active".to_string(),
+                port: 41001,
+                child: child_active,
+                last_used: Instant::now(),
+                active_clients: 1,
+                idle_since: None,
+            });
+            guard.push_back(ActiveRunner {
+                cache_key: "idle".to_string(),
+                port: 41002,
+                child: child_idle,
+                last_used: Instant::now(),
+                active_clients: 0,
+                idle_since: Some(Instant::now() - Duration::from_secs(10)),
+            });
+        }
+
+        let reaped = broker.reap_idle_with_ttl(Duration::from_secs(5));
+        assert_eq!(reaped, 1);
+        assert_eq!(broker.runners.lock().len(), 1);
+        assert_eq!(broker.runners.lock()[0].cache_key, "active");
+
+        // Disconnecting last client marks idle_since and allows reaping once TTL elapses
+        broker.mark_client_disconnected(41001);
+        let reaped2 = broker.reap_idle_with_ttl(Duration::from_secs(0));
+        assert_eq!(reaped2, 1);
+        assert!(broker.runners.lock().is_empty());
     }
 }
 

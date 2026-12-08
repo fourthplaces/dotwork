@@ -590,16 +590,25 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   };
 
   const probeHotReloadDiagnostics = async () => {
-    if (disposed || !fetchFn || !options.buildPreviewUrl) return;
+    if (disposed || !fetchFn) return;
+    const rawUrl = options.buildStreamUrl
+      ? options.buildStreamUrl({
+          component: selectedComponent,
+          width: device.width,
+          height: device.height,
+          scale: device.scale,
+          colorScheme,
+        })
+      : options.buildPreviewUrl({
+          component: selectedComponent,
+          width: device.width,
+          height: device.height,
+          scale: device.scale,
+          colorScheme,
+        });
+    const httpUrl = rawUrl.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:');
     try {
-      const url = options.buildPreviewUrl({
-        component: selectedComponent,
-        width: device.width,
-        height: device.height,
-        scale: device.scale,
-        colorScheme,
-      });
-      const resp = await fetchFn(url, { headers: { accept: 'application/json' } });
+      const resp = await fetchFn(httpUrl, { headers: { accept: 'application/json' } });
       if (disposed || resp.ok) return;
       const body = (await resp.json()) as NativePreviewResponse;
       if (disposed) return;
