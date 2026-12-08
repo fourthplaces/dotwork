@@ -15,6 +15,7 @@ import type {
   NodeRef,
   OverlayPrimitive,
   Point,
+  SelectionGesturePhase,
   Size,
   StageInteractionHost,
   Transform,
@@ -24,7 +25,11 @@ function toSurfacePoint(pt: Point, transform: Transform): Point {
   const z = transform.z || 1;
   return { x: (pt.x - transform.x) / z, y: (pt.y - transform.y) / z };
 }
-import { Selectable, type SelectableAccentColor } from './Selectable.tsx';
+import {
+  Selectable,
+  type SelectableAccentColor,
+  type SelectableSnapGuides,
+} from './Selectable.tsx';
 import { OverlayRenderer } from './OverlayRenderer.tsx';
 import { DoodleLayer, type StageDoodleStroke } from './DoodleLayer.tsx';
 import { PinOverlayLayer, type StageDraftPin, type StagePinItem } from './PinOverlayLayer.tsx';
@@ -43,7 +48,7 @@ export type ToolsLayerProps = {
   stageSize: Size;
   transform: Transform;
   placingComment: boolean;
-  selected: { id: string; label: string; box: Box } | null;
+  selected: { id: string; label: string; box: Box; rotationDeg?: number } | null;
   highlighted: { id: string; label: string; box: Box } | null;
   /** Engine-owned target-agnostic interaction host (`hitTest`, `measure`, `observeSelection`, `resolveDropTargets`). */
   interaction?: StageInteractionHost | null;
@@ -92,18 +97,24 @@ export type ToolsLayerProps = {
   onMoveSelected?: (
     dxScreen: number,
     dyScreen: number,
-    phase: 'start' | 'move' | 'end',
+    phase: SelectionGesturePhase,
     coalesceKey: string,
   ) => void;
   onResizeSelected?: (
     scaleRatio: number,
-    phase: 'start' | 'move' | 'end',
+    phase: SelectionGesturePhase,
     coalesceKey: string,
   ) => void;
   /** Exact 8-point independent box resize (corners + edges) for artboards & layout elements. */
   onResizeSelectedBox?: (
     nextBox: Box,
-    phase: 'start' | 'move' | 'end',
+    phase: SelectionGesturePhase,
+    coalesceKey: string,
+  ) => void;
+  /** Outer-corner rotation gesture for rotatable elements / virtual sub-layers. */
+  onRotateSelected?: (
+    deltaDeg: number,
+    phase: SelectionGesturePhase,
     coalesceKey: string,
   ) => void;
   onNudgeSelected?: (dxNorm: number, dyNorm: number) => void;
@@ -192,6 +203,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const [measureOverlays, setMeasureOverlays] = useState<OverlayPrimitive[]>([]);
   const [observedOverlays, setObservedOverlays] = useState<OverlayPrimitive[]>([]);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [snapGuides, setSnapGuides] = useState<SelectableSnapGuides | null>(null);
   const [altHeld, setAltHeld] = useState(false);
   const [draggingFrame, setDraggingFrame] = useState<{
     id: string;
@@ -1049,19 +1061,47 @@ export function ToolsLayer(props: ToolsLayerProps) {
         );
       })}
 
+      {snapGuides && typeof snapGuides.x === 'number' ? (
+        <div
+          className="dw-snap-guide dw-snap-guide--x"
+          data-testid="snap-guide-x"
+          style={{ left: `${snapGuides.x * props.transform.z + props.transform.x}px` }}
+        />
+      ) : null}
+      {snapGuides && typeof snapGuides.y === 'number' ? (
+        <div
+          className="dw-snap-guide dw-snap-guide--y"
+          data-testid="snap-guide-y"
+          style={{ top: `${snapGuides.y * props.transform.z + props.transform.y}px` }}
+        />
+      ) : null}
+
       {props.selected && observedOverlays.length === 0 ? (
         <Selectable
           label={props.selected.label}
           box={props.selected.box}
+          rotationDeg={props.selected.rotationDeg}
+          snapBounds={
+            props.stageSize.width > 0 && props.stageSize.height > 0
+              ? { x: 0, y: 0, width: props.stageSize.width, height: props.stageSize.height }
+              : null
+          }
+          onSnapGuidesChange={setSnapGuides}
           transform={props.transform}
           variant="selected"
           interactive={
             !props.placingComment &&
-            Boolean(props.onMoveSelected || props.onResizeSelected || props.onResizeSelectedBox)
+            Boolean(
+              props.onMoveSelected ||
+                props.onResizeSelected ||
+                props.onResizeSelectedBox ||
+                props.onRotateSelected,
+            )
           }
           onDragMove={props.onMoveSelected}
           onResize={props.onResizeSelected}
           onResizeBox={props.onResizeSelectedBox}
+          onRotate={props.onRotateSelected}
           onNudge={props.onNudgeSelected}
         />
       ) : null}

@@ -1346,23 +1346,40 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                             ) : layer.badge &&
                               layer.badge !== 'Active' &&
                               !/^\d+\s+slots?$/i.test(layer.badge) ? (
-                              <BadgePill
-                                tone={
-                                  layer.kind === 'slot' || layer.kind === 'insert'
-                                    ? 'slot'
-                                    : layer.kind === 'component'
-                                      ? 'component'
-                                      : 'neutral'
-                                }
-                                root={{
-                                  title:
-                                    layer.kind === 'state'
-                                      ? `Click to toggle ${layer.name} state`
-                                      : layer.badge,
-                                }}
-                              >
-                                {layer.badge}
-                              </BadgePill>
+                              <>
+                                {layer.modified ? (
+                                  <span
+                                    className="dw-layer-modified-dot"
+                                    data-testid="layer-modified-dot"
+                                    title="Has declarative .pc overrides"
+                                    aria-label="Modified"
+                                  />
+                                ) : null}
+                                <BadgePill
+                                  tone={
+                                    layer.kind === 'slot' || layer.kind === 'insert'
+                                      ? 'slot'
+                                      : layer.kind === 'component'
+                                        ? 'component'
+                                        : 'neutral'
+                                  }
+                                  root={{
+                                    title:
+                                      layer.kind === 'state'
+                                        ? `Click to toggle ${layer.name} state`
+                                        : layer.badge,
+                                  }}
+                                >
+                                  {layer.badge}
+                                </BadgePill>
+                              </>
+                            ) : layer.modified ? (
+                              <span
+                                className="dw-layer-modified-dot"
+                                data-testid="layer-modified-dot"
+                                title="Has declarative .pc overrides"
+                                aria-label="Modified"
+                              />
                             ) : null
                           }
                           actions={

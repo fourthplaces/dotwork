@@ -1,5 +1,5 @@
 import type { WebEngineNode, WebEngineScene, WebEngineSpec } from '@dotwork/code-runtime';
-import type { Box, InspectorSection, LayerNode, PcMutationOp } from '@dotwork/stage-protocol';
+import type { Box, InspectorSection, LayerNode, PcExpr, PcMutationOp } from '@dotwork/stage-protocol';
 import {
   applyOverridesAndStyle,
   exportCleanSvg,
@@ -30,10 +30,15 @@ export interface SvgStudioState {
   hostNodeId: string;
   hostSourceId: string;
   droppedSvgRaw: string | null;
-  dragBaseline: Record<string, { dx: number; dy: number; scale: number }>;
+  dragBaseline: Record<string, { dx: number; dy: number; scale: number; rotation: number }>;
 }
 
 const LAYER_PREFIX = 'svg-layer:';
+
+function wrapAngle180(deg: number): number {
+  const wrapped = ((((deg + 180) % 360) + 360) % 360) - 180;
+  return Math.round(wrapped * 10) / 10;
+}
 
 function makeLayerId(layerId: string): string {
   return `${LAYER_PREFIX}${layerId}`;
@@ -252,6 +257,19 @@ function drawVectorLayer(
   ctx.restore();
 }
 
+function toPcExpr(value: unknown): PcExpr {
+  if (typeof value === 'boolean') return { kind: 'bool', value };
+  if (typeof value === 'number' && Number.isFinite(value)) return { kind: 'number', value };
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const varMatch = /^var\(\s*([a-zA-Z_][\w.-]*)\s*\)$/.exec(trimmed);
+    if (varMatch) return { kind: 'var', value: { segments: varMatch[1]!.split('.') } };
+    if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) return { kind: 'hexColor', value: trimmed };
+    return { kind: 'str', value };
+  }
+  return { kind: 'str', value: String(value ?? '') };
+}
+
 function upsertLayerOverrideMutation(
   scene: WebEngineScene,
   layer: SvgVectorLayer,
@@ -267,26 +285,32 @@ function upsertLayerOverrideMutation(
       strArg(ch.args, 'match', '').toLowerCase() === layer.name.toLowerCase(),
   );
   if (existing?.sourceId) {
-    const ops: PcMutationOp[] = Object.entries(patch).map(([name, value]) => ({
-      op: 'setArg',
-      targetId: existing.sourceId,
-      name,
-      value,
+    const ops: PcMutationOp[] = Object.entries(patch).map(([arg, value]) => ({
+      op: 'setElementArg',
+      elementId: existing.sourceId,
+      arg,
+      value: toPcExpr(value),
     }));
     mutate(ops, label);
     return;
   }
-  const argEntries = Object.entries({ match: layer.name, ...patch }).map(([k, v]) =>
-    typeof v === 'string'
-      ? `${k}: ${JSON.stringify(v)}`
-      : `${k}: ${String(v)}`,
+  const args: Array<[string, PcExpr]> = Object.entries({ match: layer.name, ...patch }).map(
+    ([k, v]) => [k, toPcExpr(v)],
   );
   mutate(
     [
       {
-        op: 'insertChild',
+        op: 'insertChildElement',
         parentId: canvasNode.sourceId,
-        snippet: `LayerOverride(${argEntries.join(', ')})`,
+        element: {
+          id: `svg-override-${layer.id}-${Math.random().toString(36).slice(2, 8)}`,
+          tag: 'LayerOverride',
+          name: null,
+          args,
+          styles: [],
+          overrides: [],
+          children: [],
+        },
       },
     ],
     label,
@@ -427,6 +451,9 @@ export function createSvgStudioSpec(
     getLayers(_scene, state, viewport): LayerNode[] {
       const { ox, oy, scale } = computeArtboardTransform(state.doc, viewport, state.padding);
       return state.doc.layers.map((raw) => {
+        const hasOverride = state.overrides.some(
+          (o) => o.match.toLowerCase() === raw.name.toLowerCase(),
+        );
         const styled = applyOverridesAndStyle(raw, state.overrides, {
           styleMode: state.styleMode,
           accent: state.accent,
@@ -443,9 +470,12 @@ export function createSvgStudioSpec(
           hidden: styled.visible === false,
           toggleable: true,
           virtual: true,
+          modified: hasOverride,
+          rotationDeg: styled.rotation ?? 0,
           transformCaps: {
             canMove: true,
             canScale: true,
+            canRotate: true,
           },
           normRect: {
             x: (ox + eb.x * scale) / Math.max(1, viewport.width),
@@ -504,6 +534,7 @@ export function createSvgStudioSpec(
         {
           id: `svg-layer-appearance:${raw.id}`,
           title: `${raw.name} · Appearance`,
+          scope: 'entity',
           tab: 'design',
           controls: [
             {
@@ -544,6 +575,7 @@ export function createSvgStudioSpec(
         {
           id: `svg-layer-transform:${raw.id}`,
           title: 'Transform',
+          scope: 'entity',
           tab: 'design',
           controls: [
             {
@@ -551,7 +583,6 @@ export function createSvgStudioSpec(
               label: 'Offset X',
               prefix: 'X',
               kind: 'number',
-              display: 'box',
               rowGroup: 'offset',
               value: Math.round((styled.dx ?? 0) * 10) / 10,
               min: -256,
@@ -563,7 +594,6 @@ export function createSvgStudioSpec(
               label: 'Offset Y',
               prefix: 'Y',
               kind: 'number',
-              display: 'box',
               rowGroup: 'offset',
               value: Math.round((styled.dy ?? 0) * 10) / 10,
               min: -256,
@@ -585,10 +615,7 @@ export function createSvgStudioSpec(
               label: 'Rotate',
               kind: 'angle',
               value: styled.rotation ?? 0,
-              min: -180,
-              max: 180,
               step: 1,
-              unit: '°',
             },
           ],
         },
@@ -642,12 +669,22 @@ export function createSvgStudioSpec(
         ];
       };
 
+      const cancelActiveGesture = () => {
+        delete state.dragBaseline[raw.id];
+        state.overrides = extractOverrides(findCanvasNode(scene));
+      };
+
       if (gesture.kind === 'move') {
+        if (gesture.phase === 'cancel') {
+          cancelActiveGesture();
+          return null;
+        }
         if (gesture.phase === 'start' || !state.dragBaseline[raw.id]) {
           state.dragBaseline[raw.id] = {
             dx: styled.dx ?? 0,
             dy: styled.dy ?? 0,
             scale: styled.scale ?? 1,
+            rotation: styled.rotation ?? 0,
           };
         }
         const base = state.dragBaseline[raw.id]!;
@@ -668,11 +705,16 @@ export function createSvgStudioSpec(
       }
 
       if (gesture.kind === 'scale') {
+        if (gesture.phase === 'cancel') {
+          cancelActiveGesture();
+          return null;
+        }
         if (gesture.phase === 'start' || !state.dragBaseline[raw.id]) {
           state.dragBaseline[raw.id] = {
             dx: styled.dx ?? 0,
             dy: styled.dy ?? 0,
             scale: styled.scale ?? 1,
+            rotation: styled.rotation ?? 0,
           };
         }
         const base = state.dragBaseline[raw.id]!;
@@ -687,6 +729,37 @@ export function createSvgStudioSpec(
             { scale: nextScale },
             mutate,
             `Scale ${raw.name}`,
+          );
+        }
+        return null;
+      }
+
+      if (gesture.kind === 'rotate') {
+        if (gesture.phase === 'cancel') {
+          cancelActiveGesture();
+          return null;
+        }
+        if (gesture.phase === 'start' || !state.dragBaseline[raw.id]) {
+          state.dragBaseline[raw.id] = {
+            dx: styled.dx ?? 0,
+            dy: styled.dy ?? 0,
+            scale: styled.scale ?? 1,
+            rotation: styled.rotation ?? 0,
+          };
+        }
+        const base = state.dragBaseline[raw.id]!;
+        const nextRotation = wrapAngle180(
+          base.rotation + (Number.isFinite(gesture.deltaDeg) ? gesture.deltaDeg : 0),
+        );
+        upsertLocal({ rotation: nextRotation });
+        if (gesture.phase === 'end') {
+          delete state.dragBaseline[raw.id];
+          upsertLayerOverrideMutation(
+            scene,
+            raw,
+            { rotation: nextRotation },
+            mutate,
+            `Rotate ${raw.name}`,
           );
         }
         return null;
@@ -734,7 +807,14 @@ export function createSvgStudioSpec(
       const canvasNode = findCanvasNode(scene);
       if (canvasNode?.sourceId) {
         mutate(
-          [{ op: 'setArg', targetId: canvasNode.sourceId, name: 'styleMode', value: matched.id }],
+          [
+            {
+              op: 'setElementArg',
+              elementId: canvasNode.sourceId,
+              arg: 'styleMode',
+              value: toPcExpr(matched.id),
+            },
+          ],
           `Switch style mode to ${matched.label}`,
         );
       }
@@ -763,7 +843,14 @@ export function createSvgStudioSpec(
       const canvasNode = findCanvasNode(scene);
       if (canvasNode?.sourceId && raw.length <= 24_000) {
         mutate(
-          [{ op: 'setArg', targetId: canvasNode.sourceId, name: 'src', value: raw }],
+          [
+            {
+              op: 'setElementArg',
+              elementId: canvasNode.sourceId,
+              arg: 'src',
+              value: toPcExpr(raw),
+            },
+          ],
           `Import ${title}.svg`,
         );
       }

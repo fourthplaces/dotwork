@@ -115,6 +115,7 @@
     {
       "tag": "LayerOverride",
       "doc": "Declarative override bound to a named SVG sub-layer inside SvgCanvas (lazily promoted when edited in Studio).",
+      "hiddenInLayers": true,
       "allowsChildren": false,
       "args": [
         { "name": "match", "label": "Layer", "type": "string", "required": true, "group": "Target" },

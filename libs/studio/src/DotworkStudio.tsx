@@ -596,6 +596,9 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     projectRef.current = project;
 
     const machine = useMemo(() => {
+      // Discard any host-ready callbacks leaked by a prior React StrictMode throwaway render
+      // so only the active machine's `stageEngine` subscribes to the mounted `StageHost`.
+      hostWaitersRef.current.clear();
       const kept: Stamped<DotworkEvent>[] = [];
 
       const seedState: DotworkState = {
@@ -620,7 +623,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         },
       };
 
-      return createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>({
+      const createdMachine = createMachine<DotworkState, DotworkEvent, EmbeddedEngineDeps>({
         reducer: rootReducer,
         engines: [
           catalogEngine,
@@ -1073,6 +1076,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             }
           },
           onPcLayerMutate: (ops, label) => {
+            if (machineRef.current !== createdMachine) return;
             handlePcLayerMutateRef.current?.(ops, label);
           },
           onRoomCreateThread: async (req) => {
@@ -1214,6 +1218,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           },
         },
       });
+      return createdMachine;
     }, [project.id, project.renderModuleId, sessionClient, bookLoader, initialSnapshot, shell.machineBump]);
 
     machineRef.current = machine;
@@ -1293,6 +1298,25 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
 
     machineDispatchRef.current = machine.dispatch;
 
+    const requestEngineAiFix = useCallback(
+      (err: import('@dotwork/stage-protocol').EngineAiFixError) => {
+        const curState = machine.getState();
+        const activeProj = selectActiveProject(curState) ?? projectRef.current;
+        const loc = err.file ? ` at ${err.file}${err.line ? `:${err.line}` : ''}` : '';
+        machine.dispatch({ type: 'ui/rightTabSelected', tab: 'chat' });
+        machine.dispatch({
+          type: 'ui/messageSubmitted',
+          projectId: activeProj.id,
+          entityId: null,
+          pinId: null,
+          text: `Fix custom engine error in ${err.moduleName}${loc} (${err.phase}): ${err.message}`,
+          isRule: false,
+          attachments: [],
+        });
+      },
+      [machine],
+    );
+
     // Attach studio live-socket capture, HMR, and staging sync onto the channel owned by `channelEngine`.
     useEffect(() => {
       if (!sessionClient) return;
@@ -1336,6 +1360,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         notifySessionMutated,
         onExportProgress: (prog) => onExportProgressRef.current?.(prog),
         onPresenceChange: (others) => onPresenceChangeRef.current?.(others),
+        onRequestAiFix: requestEngineAiFix,
         selectPcPage: (path, focusTargetId, selectNodeId, opts) => {
           handleSelectPcPageRef.current?.(path, focusTargetId, selectNodeId, opts);
         },
@@ -1344,7 +1369,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       return () => {
         wsCleanup();
       };
-    }, [machine, sessionClient, engineRegistry, signalBus, syncSnapshotIntoMachine, notifySessionMutated]);
+    }, [
+      machine,
+      sessionClient,
+      engineRegistry,
+      signalBus,
+      syncSnapshotIntoMachine,
+      notifySessionMutated,
+      requestEngineAiFix,
+    ]);
 
     const flushBufferedHostCommands = useCallback(() => {
       if (bufferedHostCommandsRef.current.length === 0) return;
@@ -1520,7 +1553,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           registeredPlugin !== skinEnginePlugin &&
           registeredPlugin !== brushworkEnginePlugin
         ) {
-          const created = engineRegistry.createHost(targetId, { signals: signalBus });
+          const created = engineRegistry.createHost(targetId, {
+            signals: signalBus,
+            onRequestAiFix: requestEngineAiFix,
+          });
           if (created) {
             hostRef.current = created;
             if (created.authoring?.attachCanvasElement) {
@@ -1607,7 +1643,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
         measure();
       },
-      [machine, engineRegistry, signalBus, sessionClient],
+      [machine, engineRegistry, signalBus, sessionClient, requestEngineAiFix],
     );
 
     const onSurfaceMount = useCallback(
@@ -1626,7 +1662,10 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const state = machine.getState();
         const activeProject = selectActiveProject(state) ?? projectRef.current;
         const targetId = activeProject.targetId ?? 'html';
-        const created = engineRegistry.createHost(targetId, { signals: signalBus });
+        const created = engineRegistry.createHost(targetId, {
+          signals: signalBus,
+          onRequestAiFix: requestEngineAiFix,
+        });
         if (!created) return;
 
         hostRef.current = created;
@@ -1691,7 +1730,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
         measure();
       },
-      [machine, engineRegistry, sessionClient],
+      [machine, engineRegistry, signalBus, sessionClient, requestEngineAiFix],
     );
 
     const onBoardCanvasElement = useCallback((canvasId: string, el: HTMLCanvasElement | null) => {

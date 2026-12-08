@@ -215,12 +215,18 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
     state: TState,
     viewport: WebEngineViewport,
   ) => Record<string, Box>;
-  /** Declare whether a selected scene node supports direct canvas move/resize/scale in Design mode. */
+  /** Declare whether a selected scene node supports direct canvas move/resize/scale/rotate in Design mode. */
   describeNodeTransform?: (
     node: WebEngineNode,
     scene: WebEngineScene,
     state: TState,
-  ) => { canMove?: boolean; canResizeBox?: boolean; canScale?: boolean };
+  ) => {
+    canMove?: boolean;
+    canResizeBox?: boolean;
+    canScale?: boolean;
+    canRotate?: boolean;
+    rotationDeg?: number;
+  };
   /** Translate a direct canvas drag/resize/nudge gesture on a selected node into canonical `.pc` mutations. */
   planNodeTransform?: (
     gesture: SelectionTransformGesture,
@@ -527,11 +533,16 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
   const animate = spec.animate ?? true;
   const clockModel: ClockModel = spec.clockModel ?? (animate ? 'simulation' : 'static');
   const hasNodeBounds = typeof spec.getNodeBounds === 'function';
+  const hiddenLayerTags = (spec.schema?.elements ?? [])
+    .filter((el) => el.hiddenInLayers === true)
+    .map((el) => (el.tag ?? el.name ?? '').trim())
+    .filter(Boolean);
 
   const capabilities: EngineCapabilities = {
     targetId,
     label,
     surfaceKind: 'canvas',
+    ...(hiddenLayerTags.length > 0 ? { hiddenLayerTags } : {}),
     ...(hasNodeBounds
       ? {
           rectSpace: 'world-px' as const,
@@ -582,7 +593,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           describeSelection(ctx) {
             const activeHostAccessor = getActiveHostAccessor();
             if (!activeHostAccessor) {
-              return { canMove: false, canResizeBox: false, canScale: false };
+              return { canMove: false, canResizeBox: false, canScale: false, canRotate: false };
             }
             const scene = activeHostAccessor.getScene();
             const state = activeHostAccessor.getState();
@@ -594,9 +605,13 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
                   canMove: Boolean(caps.canMove),
                   canResizeBox: Boolean(caps.canResizeBox),
                   canScale: Boolean(caps.canScale),
+                  canRotate: Boolean(caps.canRotate),
+                  ...(typeof caps.rotationDeg === 'number' && Number.isFinite(caps.rotationDeg)
+                    ? { rotationDeg: caps.rotationDeg }
+                    : {}),
                 };
               }
-              return { canMove: true, canResizeBox: false, canScale: false };
+              return { canMove: true, canResizeBox: false, canScale: false, canRotate: false };
             }
             if (spec.onLayerTransform) {
               const vLayer = activeHostAccessor.getLayers().find((l) => l.id === ctx.entityId);
@@ -605,10 +620,14 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
                   canMove: Boolean(vLayer.transformCaps.canMove),
                   canResizeBox: Boolean(vLayer.transformCaps.canResizeBox),
                   canScale: Boolean(vLayer.transformCaps.canScale),
+                  canRotate: Boolean(vLayer.transformCaps.canRotate),
+                  ...(typeof vLayer.rotationDeg === 'number' && Number.isFinite(vLayer.rotationDeg)
+                    ? { rotationDeg: vLayer.rotationDeg }
+                    : {}),
                 };
               }
             }
-            return { canMove: false, canResizeBox: false, canScale: false };
+            return { canMove: false, canResizeBox: false, canScale: false, canRotate: false };
           },
           planTransform(gesture, ctx) {
             const activeHostAccessor = getActiveHostAccessor();
@@ -1172,14 +1191,16 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
                     return;
                   }
                 }
-                if (controlId.startsWith('schemaArg.') && spec.schema) {
+                if (controlId.startsWith('schemaArg.') && pcStyleSchema) {
                   const primary = findPrimarySchemaNode();
                   if (primary?.sourceId) {
                     const argName = controlId.slice('schemaArg.'.length);
-                    mutate(
-                      [{ op: 'setArg', targetId: primary.sourceId, name: argName, value }],
-                      `Set ${argName}`,
-                    );
+                    const ops = pcStyleSchema.buildMutations(controlId, value, {
+                      elementId: primary.sourceId,
+                    });
+                    if (ops.length > 0) {
+                      mutate(ops, `Set ${argName}`);
+                    }
                     renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
                     emitRects();
                     emitInspectorForSelection(true);

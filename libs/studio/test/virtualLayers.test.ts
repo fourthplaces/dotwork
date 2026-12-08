@@ -65,6 +65,37 @@ test('mergeRuntimeVirtualLayers nests asset virtual sub-layers beneath their own
   assert.equal(merged[2]!.selected, true);
   assert.equal(merged[3]!.id, 'lottie-layer:1:Exhaust Flame');
   assert.equal(merged[3]!.selected, false);
+
+  // Backing override plumbing nodes (`hiddenLayerTags`) are omitted when unselected, while
+  // keeping virtual rows (with modified dot) clean — and still revealed if explicitly selected.
+  const astWithOverride: LayerNode[] = [
+    ...astLayers,
+    {
+      id: 'ov-1',
+      sourceId: 'ov-1',
+      parentId: 'lottie-1',
+      name: 'Layer',
+      kind: 'element',
+      tagType: 'Layer',
+      indent: 2,
+    },
+  ];
+  const hiddenMerged = mergeRuntimeVirtualLayers(
+    astWithOverride,
+    virtualLayers.map((v, i) => (i === 0 ? { ...v, modified: true } : v)),
+    'lottie-layer:0:Rocket Body',
+    ['Layer'],
+  );
+  assert.equal(hiddenMerged.some((r) => r.id === 'ov-1'), false, 'unselected backing override row is hidden');
+  assert.equal(hiddenMerged.find((r) => r.id === 'lottie-layer:0:Rocket Body')?.modified, true);
+
+  const selectedOverrideMerged = mergeRuntimeVirtualLayers(
+    astWithOverride,
+    virtualLayers,
+    'ov-1',
+    ['Layer'],
+  );
+  assert.equal(selectedOverrideMerged.some((r) => r.id === 'ov-1'), true, 'explicitly selected backing row stays visible');
 });
 
 test('buildStudioFocus surfaces selected virtual sub-layer identity, bounds, and meta for AI directing', () => {
@@ -170,6 +201,7 @@ test('buildStudioFocus exports all active freehand doodle strokes (normalized + 
         [500, 250],
       ],
       createdAtMs: 1,
+      updatedAtMs: 1,
     },
   ];
   const focus = buildStudioFocus(state);

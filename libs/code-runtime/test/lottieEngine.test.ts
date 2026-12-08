@@ -732,3 +732,182 @@ test('packDotLottie round-trips cleanly through unpackDotLottie and defineWebEng
   assert.equal(res?.text, '{"ok":true}');
   host.dispose();
 });
+
+test('custom/lottie virtual sub-layers support capability-toggled Move, Scale, Rotate, and Nudge', async () => {
+  // 1. Verify Lottie renderer applies live runtimeLayerTransforms to boundsBySourceId & preserves virtual ID bounds
+  const rocketRaw = fs.readFileSync(path.join(LOTTIE_DIR, 'animations', 'rocket-launch.json'), 'utf8');
+  const rocketDoc = parseLottieJson(rocketRaw)!;
+  const baseScene = buildWebEngineScene(
+    { root: { id: 'lottie-stage', sourceId: 'lottie-stage', tag: 'Lottie', args: { src: 'rocket-launch' }, children: [] } },
+    {},
+    {},
+    {},
+  );
+  const compiled = compileSceneToLottieDocument(baseScene, { 'rocket-launch': rocketDoc }, null, {});
+  const rocketSummary = compiled.layers.find((l) => l.name.toLowerCase().includes('rocket'))!;
+  assert.ok(rocketSummary, 'Rocket layer exists in bundled animation');
+  const rocketVid = compiled.sourceIdByLayerIndex[rocketSummary.index]!;
+  assert.ok(rocketVid.startsWith('lottie-layer:'), 'unpromoted layer uses virtual ID');
+
+  const noopCtx = {
+    save() {},
+    restore() {},
+    setTransform() {},
+    transform() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    bezierCurveTo() {},
+    rect() {},
+    clip() {},
+    fill() {},
+    stroke() {},
+    fillText() {},
+    setLineDash() {},
+    roundRect() {},
+    measureText: (t: string) => ({ width: t.length * 8 }),
+  } as unknown as CanvasRenderingContext2D;
+
+  const baseRender = renderLottieFrame(noopCtx, {
+    compiled,
+    frame: 15,
+    width: 560,
+    height: 560,
+    dpr: 1,
+    mode: 'design',
+  });
+  const baseBox = baseRender.boundsBySourceId[rocketVid];
+  assert.ok(baseBox, 'baseline render computes virtual layer bounds');
+
+  const shiftedRender = renderLottieFrame(noopCtx, {
+    compiled,
+    frame: 15,
+    width: 560,
+    height: 560,
+    dpr: 1,
+    mode: 'design',
+    runtimeLayerTransforms: {
+      [rocketSummary.name]: { x: 340, y: 180, scale: 1.35, rotation: 25 },
+    },
+  });
+  const shiftedBox = shiftedRender.boundsBySourceId[rocketVid];
+  assert.ok(shiftedBox, 'live transform render computes updated virtual layer bounds');
+  assert.notEqual(Math.round(shiftedBox.x), Math.round(baseBox.x), 'runtime x override shifts layer bounds');
+  assert.ok(shiftedBox.width > baseBox.width, 'runtime scale override enlarges layer bounds');
+
+  // 2. Verify promoted <Layer> keeps virtual layer ID bounds warm so selection never vanishes after first drag
+  const promotedScene = buildWebEngineScene(
+    {
+      root: {
+        id: 'lottie-stage',
+        sourceId: 'lottie-stage',
+        tag: 'Lottie',
+        args: { src: 'rocket-launch' },
+        children: [
+          {
+            id: 'ov-rocket',
+            sourceId: 'ov-rocket',
+            tag: 'Layer',
+            args: { match: rocketSummary.name, x: 340, y: 180, rotation: 25 },
+            children: [],
+          },
+        ],
+      },
+    },
+    {},
+    {},
+    {},
+  );
+  const compiledPromoted = compileSceneToLottieDocument(promotedScene, { 'rocket-launch': rocketDoc }, null, {});
+  const promotedRender = renderLottieFrame(noopCtx, {
+    compiled: compiledPromoted,
+    frame: 15,
+    width: 560,
+    height: 560,
+    dpr: 1,
+    mode: 'design',
+  });
+  assert.ok(promotedRender.boundsBySourceId['ov-rocket'], 'promoted <Layer> has bounds');
+  assert.ok(promotedRender.boundsBySourceId[rocketVid], 'virtual ID bounds remain warm after promotion');
+
+  // 3. Verify custom/lottie engine.ts declares canMove/canScale/canRotate virtual layer manipulation + Transform controls
+  const engineSrc = fs.readFileSync(path.join(LOTTIE_DIR, 'engine.ts'), 'utf8');
+  assert.ok(engineSrc.includes('canRotate: true'), 'engine.ts enables canRotate capability');
+  assert.ok(engineSrc.includes('onLayerTransform('), 'engine.ts implements onLayerTransform');
+  assert.ok(engineSrc.includes("gesture.kind === 'rotate'"), 'engine.ts handles rotate gesture');
+  assert.ok(engineSrc.includes("'vlayer.rotation'"), 'engine.ts exposes Rotate control in virtual layer Inspector');
+
+  // 4. Verify universal defineWebEngine selectionManipulator routes canRotate + rotate gesture cleanly
+  const facts: RendererFact[] = [];
+  let liveAngle = 0;
+  const rotPlugin = defineWebEngine<{ angle: number }>({
+    targetId: 'custom/demo-rotate-vlayer',
+    animate: false,
+    init: () => ({ angle: 0 }),
+    render: () => {},
+    getLayers: (scene) => [
+      {
+        id: 'vlayer:0:Rocket',
+        parentId: scene.nodes[0]?.sourceId ?? null,
+        name: 'Rocket',
+        kind: 'element',
+        virtual: true,
+        transformCaps: { canMove: true, canScale: true, canRotate: true },
+      },
+    ],
+    onLayerTransform: (_layerId, gesture, _scene, state, _viewport, mutate) => {
+      if (gesture.kind === 'rotate') {
+        state.angle = gesture.deltaDeg;
+        liveAngle = state.angle;
+        if (gesture.phase === 'end') {
+          mutate(
+            [{ op: 'setElementArg', elementId: 'r', arg: 'rotation', value: { kind: 'number', value: state.angle } } as never],
+            'Rotate Rocket',
+          );
+        }
+      }
+      return null;
+    },
+  });
+  const host = rotPlugin.createHost({} as never);
+  const unsub = host.subscribe((f) => facts.push(f));
+  host.send({ kind: 'applyPayload', payload: { root: { id: 'r', sourceId: 'r', tag: 'Lottie', args: {}, children: [] } } });
+  const manipCtx = {
+    entityId: 'vlayer:0:Rocket',
+    entityLabel: 'Rocket',
+    box: { x: 100, y: 100, width: 120, height: 120 },
+    stageSize: { width: 560, height: 560 },
+    zoom: 1,
+    inspectorSections: [],
+  };
+  assert.deepEqual(rotPlugin.selectionManipulator!.describeSelection(manipCtx), {
+    canMove: true,
+    canResizeBox: false,
+    canScale: true,
+    canRotate: true,
+  });
+  facts.length = 0;
+  rotPlugin.selectionManipulator!.planTransform(
+    { kind: 'rotate', phase: 'move', deltaDeg: 30, startBox: manipCtx.box, coalesceKey: 'rot' },
+    manipCtx,
+  );
+  assert.equal(liveAngle, 30);
+  assert.equal(facts.filter((f) => f.kind === 'pcMutationRequested').length, 0);
+  rotPlugin.selectionManipulator!.planTransform(
+    { kind: 'rotate', phase: 'end', deltaDeg: 45, startBox: manipCtx.box, coalesceKey: 'rot' },
+    manipCtx,
+  );
+  assert.equal(liveAngle, 45);
+  const muts = facts.filter((f) => f.kind === 'pcMutationRequested');
+  assert.equal(muts.length, 1);
+  assert.equal(muts[0]!.label, 'Rotate Rocket');
+  unsub();
+  host.dispose();
+});

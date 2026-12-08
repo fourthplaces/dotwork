@@ -51,6 +51,8 @@ export interface EngineElementSchema {
   args?: EngineArgSpec[];
   strictArgs?: boolean;
   children?: 'any' | 'none' | string[];
+  /** Hide this backing override/plumbing element from the Layers tree when virtual sub-layers are active. */
+  hiddenInLayers?: boolean;
 }
 
 export interface EngineArgSpec {
@@ -149,12 +151,18 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
     state: TState,
     viewport: WebEngineViewport,
   ) => Record<string, Box>;
-  /** Declare whether a selected scene node supports direct canvas move/resize/scale in Design mode. */
+  /** Declare whether a selected scene node supports direct canvas move/resize/scale/rotate in Design mode. */
   describeNodeTransform?: (
     node: WebEngineNode,
     scene: WebEngineScene,
     state: TState,
-  ) => { canMove?: boolean; canResizeBox?: boolean; canScale?: boolean };
+  ) => {
+    canMove?: boolean;
+    canResizeBox?: boolean;
+    canScale?: boolean;
+    canRotate?: boolean;
+    rotationDeg?: number;
+  };
   /** Translate a direct canvas drag/resize/nudge gesture on a selected node into canonical `.pc` mutations. */
   planNodeTransform?: (
     gesture: SelectionTransformGesture,

@@ -11,6 +11,7 @@ import {
   evalShape,
   hexToRgba01,
   lerp,
+  makeLottieVirtualLayerId,
   matchesPattern,
   normalizeColorArray,
   rgba01ToCss,
@@ -76,6 +77,7 @@ export interface RenderLottieOptions {
   mode: 'design' | 'preview';
   runtimeColorOverrides?: Record<string, string>;
   runtimeHiddenLayers?: Record<string, boolean>;
+  runtimeLayerTransforms?: Record<string, { x?: number; y?: number; scale?: number; rotation?: number }>;
   onAssetReady?: () => void;
 }
 
@@ -978,6 +980,7 @@ function renderSingleLayerContent(
         compiled,
         runtimeColorOverrides,
         runtimeHiddenLayers,
+        undefined,
         boundsBySourceId,
         false,
         onAssetReady,
@@ -1042,6 +1045,9 @@ function renderLayerList(
   compiled: LottieCompiledScene,
   runtimeColorOverrides: Record<string, string> | undefined,
   runtimeHiddenLayers: Record<string, boolean> | undefined,
+  runtimeLayerTransforms:
+    | Record<string, { x?: number; y?: number; scale?: number; rotation?: number }>
+    | undefined,
   boundsBySourceId: Record<string, { x: number; y: number; width: number; height: number }>,
   isRootComp: boolean,
   onAssetReady?: () => void,
@@ -1053,8 +1059,17 @@ function renderLayerList(
     const ind = layer.ind ?? idx + 1;
     layersByInd.set(ind, layer);
     if (isRootComp) {
-      const ov = compiled.layerOverrides.find((o) => matchesPattern(layer.nm ?? '', o.match, idx));
-      if (ov) overrideByInd.set(ind, ov);
+      const layerName = layer.nm ?? `Layer ${idx + 1}`;
+      const baseOv = compiled.layerOverrides.find((o) => matchesPattern(layer.nm ?? '', o.match, idx));
+      const liveOv = runtimeLayerTransforms?.[layerName] ?? runtimeLayerTransforms?.[String(idx)];
+      if (baseOv || liveOv) {
+        overrideByInd.set(ind, {
+          sourceId: baseOv?.sourceId ?? makeLottieVirtualLayerId(idx, layerName),
+          match: baseOv?.match ?? layerName,
+          ...(baseOv ?? {}),
+          ...(liveOv ?? {}),
+        });
+      }
     }
   });
 
@@ -1087,6 +1102,18 @@ function renderLayerList(
     if (opacity <= 1e-3) continue;
 
     const worldMat = matMul(parentWorldMat, layerMat);
+    const ovRotDeg = isRootComp && ov && typeof ov.rotation === 'number' && Number.isFinite(ov.rotation)
+      ? ov.rotation
+      : 0;
+    let boundsWorldMat = worldMat;
+    if (isRootComp && Math.abs(ovRotDeg) > 1e-3 && ov) {
+      // Compute bounds in the layer's pre-override-rotation frame so Studio's OBB selection box
+      // stays tight around the true rotated geometry rather than inflating into an axis-aligned AABB.
+      const unrotOverrides = new Map(overrideByInd);
+      unrotOverrides.set(ind, { ...ov, rotation: 0 });
+      const unrot = resolveLayerWorldMatrix(layer, layersByInd, localFrame, unrotOverrides);
+      boundsWorldMat = matMul(parentWorldMat, unrot.mat);
+    }
     const boundsAcc = {
       minX: Number.POSITIVE_INFINITY,
       minY: Number.POSITIVE_INFINITY,
@@ -1116,7 +1143,7 @@ function renderLayerList(
         assetsById,
         localFrame,
         opacity,
-        worldMat,
+        boundsWorldMat,
         compiled,
         ov,
         runtimeColorOverrides,
@@ -1181,7 +1208,7 @@ function renderLayerList(
         assetsById,
         localFrame,
         opacity,
-        worldMat,
+        boundsWorldMat,
         compiled,
         ov,
         runtimeColorOverrides,
@@ -1202,12 +1229,33 @@ function renderLayerList(
         boundsAcc.maxX > boundsAcc.minX &&
         boundsAcc.maxY > boundsAcc.minY
       ) {
-        boundsBySourceId[sourceId] = {
-          x: boundsAcc.minX,
-          y: boundsAcc.minY,
-          width: Math.max(12, boundsAcc.maxX - boundsAcc.minX),
-          height: Math.max(12, boundsAcc.maxY - boundsAcc.minY),
-        };
+        let bx = boundsAcc.minX;
+        let by = boundsAcc.minY;
+        const bw = Math.max(12, boundsAcc.maxX - boundsAcc.minX);
+        const bh = Math.max(12, boundsAcc.maxY - boundsAcc.minY);
+        if (Math.abs(ovRotDeg) > 1e-3) {
+          const anchor = evalMulti(layer.ks?.a, localFrame, [0, 0]);
+          const [pivotX, pivotY] = matPoint(worldMat, anchor[0] ?? 0, anchor[1] ?? 0);
+          const cx0 = bx + bw * 0.5;
+          const cy0 = by + bh * 0.5;
+          const rad = ovRotDeg * DEG_TO_RAD;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          const dx = cx0 - pivotX;
+          const dy = cy0 - pivotY;
+          const rotCx = pivotX + dx * cos - dy * sin;
+          const rotCy = pivotY + dx * sin + dy * cos;
+          bx = rotCx - bw * 0.5;
+          by = rotCy - bh * 0.5;
+        }
+        const box = { x: bx, y: by, width: bw, height: bh };
+        boundsBySourceId[sourceId] = box;
+        if (!layer._dwSourceId) {
+          const vid = makeLottieVirtualLayerId(i, layer.nm ?? `Layer ${i + 1}`);
+          if (vid !== sourceId && !boundsBySourceId[vid]) {
+            boundsBySourceId[vid] = box;
+          }
+        }
       }
     }
   }
@@ -1298,6 +1346,7 @@ export function renderLottieFrame(
     compiled,
     opts.runtimeColorOverrides,
     opts.runtimeHiddenLayers,
+    opts.runtimeLayerTransforms,
     boundsBySourceId,
     true,
     opts.onAssetReady,

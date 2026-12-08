@@ -923,8 +923,13 @@ export function mergeRuntimeVirtualLayers(
   astLayers: LayerNode[],
   runtimeLayers: LayerNode[],
   selectedEntityId?: string | null,
+  hiddenLayerTags?: readonly string[],
 ): LayerNode[] {
   if (!runtimeLayers || runtimeLayers.length === 0) return astLayers;
+  const hiddenTagSet =
+    hiddenLayerTags && hiddenLayerTags.length > 0
+      ? new Set(hiddenLayerTags.map((t) => t.trim().toLowerCase()).filter(Boolean))
+      : null;
   const existingIds = new Set(astLayers.map((l) => l.id));
   const byParent = new Map<string, LayerNode[]>();
   const orphanVirtuals: LayerNode[] = [];
@@ -954,6 +959,17 @@ export function mergeRuntimeVirtualLayers(
   const matchedParents = new Set<string>();
   const out: LayerNode[] = [];
   for (const row of astLayers) {
+    if (hiddenTagSet && !row.virtual && row.kind === 'element') {
+      const rowTag = (row.tagType ?? row.name ?? '').trim().toLowerCase();
+      const isRowSelected =
+        Boolean(selectedEntityId) &&
+        (row.id === selectedEntityId ||
+          row.sourceId === selectedEntityId ||
+          row.virtId === selectedEntityId);
+      if (!isRowSelected && hiddenTagSet.has(rowTag)) {
+        continue;
+      }
+    }
     const candidateKeys = [row.id, row.sourceId, row.virtId].filter(
       (k): k is string => Boolean(k),
     );

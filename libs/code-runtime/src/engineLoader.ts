@@ -211,12 +211,14 @@ export function guardEnginePlugin(
         });
       };
 
+      const requestAiFix = options?.onRequestAiFix ?? ctx.onRequestAiFix;
+
       const renderFaultUi = (ce: CodeRuntimeError) => {
         if (lastContainer) {
-          renderCodeErrorCard(lastContainer, ce, options?.onRequestAiFix);
+          renderCodeErrorCard(lastContainer, ce, requestAiFix);
         } else if (lastCanvasContainer) {
           renderCanvasErrorOverlay(lastCanvasContainer, ce, {
-            onRequestAiFix: options?.onRequestAiFix,
+            onRequestAiFix: requestAiFix,
             onRetry: inner && lastCanvasEl ? retryCanvas : undefined,
           });
         }
@@ -277,7 +279,7 @@ export function guardEnginePlugin(
                         file: options?.sourceFile,
                         message: `Custom engine "${plugin.targetId}" failed during createHost().`,
                       },
-                      options?.onRequestAiFix,
+                      requestAiFix,
                     );
                   }
                   return;
@@ -324,9 +326,9 @@ export function guardEnginePlugin(
               const rawExport = Reflect.get(obj, prop, receiver);
               if (typeof rawExport !== 'function') return rawExport;
               // Isolate export faults strictly inside the Export drawer without crashing the live canvas.
-              return async (...args: unknown[]) => {
+              return async (formatId: string) => {
                 if (!inner || faulted) return null;
-                return await rawExport.apply(obj, args);
+                return await rawExport.call(obj, formatId);
               };
             }
             const val = Reflect.get(obj, prop, receiver);

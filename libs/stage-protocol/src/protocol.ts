@@ -349,11 +349,16 @@ export type LayerNode = {
   deletable?: boolean;
   /** True when emitted dynamically by an asset-backed engine (not a `.pc` AST node yet). */
   virtual?: boolean;
+  /** True when this virtual sub-layer currently has declarative `.pc` overrides applied. */
+  modified?: boolean;
+  /** Optional current rotation angle in degrees (used for oriented selection frames). */
+  rotationDeg?: number;
   /** Optional universal on-canvas manipulation capability toggles for this layer. */
   transformCaps?: {
     canMove?: boolean;
     canResizeBox?: boolean;
     canScale?: boolean;
+    canRotate?: boolean;
   };
   /** Optional target-agnostic structured metadata surfaced into AI `focus` context. */
   meta?: Record<string, unknown>;

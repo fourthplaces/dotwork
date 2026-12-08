@@ -436,8 +436,8 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     }
   }
 
-  const initialHost = deps.getStageHost();
-  if (initialHost) attachHost(initialHost);
+  // Defer initial host attachment until `handleEvent` (`reconcileHost()`) or `onStageHostReady`
+  // so discarded React StrictMode render-phase machines never leak live StageHost subscriptions.
   const stopWaitingForHost = deps.onStageHostReady?.((host) => attachHost(host));
 
   return {

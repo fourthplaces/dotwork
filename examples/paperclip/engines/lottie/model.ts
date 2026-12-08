@@ -321,6 +321,8 @@ export interface LottieEngineState {
   layerBounds: Record<string, { x: number; y: number; width: number; height: number }>;
   runtimeColorOverrides: Record<string, string>;
   runtimeHiddenLayers: Record<string, boolean>;
+  runtimeLayerTransforms: Record<string, { x?: number; y?: number; scale?: number; rotation?: number }>;
+  dragBaseline: Record<string, { x: number; y: number; scale: number; rotation: number }>;
   runtimeProgressOverride: number | null;
   runtimePlayingOverride: boolean | null;
   runtimeSpeedOverride: number | null;

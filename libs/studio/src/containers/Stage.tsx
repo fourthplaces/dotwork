@@ -237,7 +237,7 @@ export function Stage(props: {
   const selectionCaps =
     activeManipulator && manipulatorCtx
       ? activeManipulator.describeSelection(manipulatorCtx)
-      : { canMove: false, canResizeBox: false, canScale: false };
+      : { canMove: false, canResizeBox: false, canScale: false, canRotate: false };
 
   const commitTransformPlan = (plan: SelectionTransformPlan | null) => {
     if (!plan) return;
@@ -610,6 +610,9 @@ export function Stage(props: {
                     id: selected.entity.id,
                     label: selected.entity.name,
                     box: selected.box,
+                    ...(typeof selectionCaps.rotationDeg === 'number'
+                      ? { rotationDeg: selectionCaps.rotationDeg }
+                      : {}),
                   }
                 : null
             }
@@ -729,7 +732,7 @@ export function Stage(props: {
                         manipulatorCtx,
                       ),
                     );
-                    if (phase === 'end') transformStartBoxRef.current = null;
+                    if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
                   }
                 : undefined
             }
@@ -1002,7 +1005,24 @@ export function Stage(props: {
                         manipulatorCtx,
                       ),
                     );
-                    if (phase === 'end') transformStartBoxRef.current = null;
+                    if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
+                  }
+                : undefined
+            }
+            onRotateSelected={
+              activeManipulator && manipulatorCtx && selectionCaps.canRotate
+                ? (deltaDeg, phase, coalesceKey) => {
+                    if (phase === 'start') {
+                      transformStartBoxRef.current = { ...manipulatorCtx.box };
+                    }
+                    const startBox = transformStartBoxRef.current ?? manipulatorCtx.box;
+                    commitTransformPlan(
+                      activeManipulator.planTransform(
+                        { kind: 'rotate', deltaDeg, phase, startBox, coalesceKey },
+                        manipulatorCtx,
+                      ),
+                    );
+                    if (phase === 'end' || phase === 'cancel') transformStartBoxRef.current = null;
                   }
                 : undefined
             }

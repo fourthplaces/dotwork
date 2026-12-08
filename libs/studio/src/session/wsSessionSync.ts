@@ -5,6 +5,7 @@ import {
 } from '@dotwork/code-runtime';
 import type { HtmlCssOutput } from '@dotwork/html-host';
 import type {
+  EngineAiFixError,
   PersistedBoardSnapshot,
   RenderEngineRegistry,
   RendererCommand,
@@ -68,6 +69,7 @@ export interface StudioSessionWsDeps {
   ) => void;
   onExportProgress?: (progress: StudioExportProgress) => void;
   onPresenceChange?: (participants: ParticipantPresence[]) => void;
+  onRequestAiFix?: (error: EngineAiFixError) => void;
   selectPcPage?: (
     path: string,
     focusTargetId?: string,
@@ -499,20 +501,11 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           void loadCustomEnginePlugin(esmUrl, {
             cacheBust: `${rev}-${reloadGen}`,
             sourceFile: `engines/${entryPath}`,
-            onRequestAiFix: (err) => {
-              if (disposed) return;
-              const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
-              const loc = err.file && err.line ? ` at ${err.file}:${err.line}` : '';
-              deps.dispatch({
-                type: 'ui/messageSubmitted',
-                projectId: activeProj.id,
-                text: `Fix custom engine error in ${err.moduleName}${loc}: ${err.message}`,
-                isRule: false,
-                entityId: null,
-                pinId: null,
-                attachments: [],
-              });
-            },
+            onRequestAiFix: deps.onRequestAiFix
+              ? (err) => {
+                  if (!disposed) deps.onRequestAiFix?.(err);
+                }
+              : undefined,
           })
             .then((reloadedPlugin) => {
               if (disposed || reloadGen !== engineReloadGen) return;
@@ -525,6 +518,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                 deps.getHost()?.dispose();
                 const nextHost = deps.engineRegistry.createHost(reloadedPlugin.targetId, {
                   signals: deps.signalBus,
+                  onRequestAiFix: deps.onRequestAiFix,
                 });
                 if (nextHost) {
                   deps.setHost(nextHost);

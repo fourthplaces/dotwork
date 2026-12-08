@@ -722,8 +722,11 @@
 
 .dw-selectable--interactive {
   pointer-events: auto;
-  cursor: grab;
   transition: box-shadow 110ms ease;
+}
+
+.dw-selectable--movable {
+  cursor: grab;
 }
 
 .dw-selectable--interactive:hover {
@@ -751,11 +754,49 @@
   border: 1.5px solid #0e1017;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
   pointer-events: auto;
+  z-index: 3;
   transition: transform 90ms ease;
 }
 
 .dw-selectable-handle:hover {
   transform: scale(1.25);
+}
+
+.dw-selectable-rotate {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  pointer-events: auto;
+  z-index: 1;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18' fill='none'%3E%3Cpath d='M13.5 5.5A5.5 5.5 0 0 0 4.8 4.4M4.5 12.5A5.5 5.5 0 0 0 13.2 13.6' stroke='%230b0c0f' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M13.5 5.5A5.5 5.5 0 0 0 4.8 4.4M4.5 12.5A5.5 5.5 0 0 0 13.2 13.6' stroke='%23ecebe6' stroke-width='1.5' stroke-linecap='round'/%3E%3Cpath d='M14 2.5v3.2h-3.2M4 15.5v-3.2h3.2' stroke='%230b0c0f' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M14 2.5v3.2h-3.2M4 15.5v-3.2h3.2' stroke='%23ecebe6' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 9 9, grab;
+  transition: background 110ms ease, border-color 110ms ease;
+  border: 1px solid transparent;
+}
+
+.dw-selectable-rotate:hover {
+  background: rgba(236, 235, 230, 0.16);
+  border-color: rgba(236, 235, 230, 0.55);
+}
+
+.dw-selectable-rotate--nw {
+  top: -15px;
+  left: -15px;
+}
+
+.dw-selectable-rotate--ne {
+  top: -15px;
+  right: -15px;
+}
+
+.dw-selectable-rotate--sw {
+  bottom: -15px;
+  left: -15px;
+}
+
+.dw-selectable-rotate--se {
+  bottom: -15px;
+  right: -15px;
 }
 
 .dw-selectable-handle--nw {
@@ -874,6 +915,28 @@
   color: #062119;
   border: 1px solid rgba(6, 33, 25, 0.35);
   font-weight: 600;
+}
+
+.dw-snap-guide {
+  position: absolute;
+  pointer-events: none;
+  z-index: 22;
+}
+
+.dw-snap-guide--x {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(244, 63, 94, 0.85);
+  box-shadow: 0 0 6px rgba(244, 63, 94, 0.45);
+}
+
+.dw-snap-guide--y {
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(244, 63, 94, 0.85);
+  box-shadow: 0 0 6px rgba(244, 63, 94, 0.45);
 }
 
 /* Pins Overlay */

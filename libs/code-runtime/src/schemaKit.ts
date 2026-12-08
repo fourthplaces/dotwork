@@ -44,6 +44,8 @@ export interface EngineElementSchema {
   args?: EngineArgSpec[];
   strictArgs?: boolean;
   children?: 'any' | 'none' | string[];
+  /** Hide this backing override/plumbing element from the Layers tree when virtual sub-layers are active. */
+  hiddenInLayers?: boolean;
 }
 
 export interface EngineTriggerSchema {
