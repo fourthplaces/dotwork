@@ -9,6 +9,7 @@
 //      JSON `hello` / `rects` / `stats` <-> `pointer` / `wheel` / `key` / `resize` / `colorScheme` / `component`
 //  - Graceful fallback to HTTP PNG + `rects` snapshots when `buildStreamUrl` is omitted or offline.
 
+import { SurfaceCanvasDecoder, toWebSocketUrl } from '@fourthplaces/surface-stream/browser';
 import type {
   AuthoringHost,
   Box,
@@ -128,21 +129,6 @@ export function projectNativeRectsToContainer(
   return out;
 }
 
-function hex2(n: number): string {
-  return n.toString(16).padStart(2, '0');
-}
-
-function toWebSocketUrl(raw: string): string {
-  if (/^wss?:\/\//i.test(raw)) return raw;
-  if (/^https?:\/\//i.test(raw)) return raw.replace(/^http/i, 'ws');
-  if (typeof window !== 'undefined' && window.location) {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const path = raw.startsWith('/') ? raw : `/${raw}`;
-    return `${proto}//${window.location.host}${path}`;
-  }
-  return raw;
-}
-
 export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): StageHost {
   const listeners = new Set<(fact: RendererFact) => void>();
   const fetchFn =
@@ -153,7 +139,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 
   let containerEl: HTMLElement | null = null;
   let canvasEl: HTMLCanvasElement | null = null;
-  let canvasCtx: CanvasRenderingContext2D | null = null;
+  let streamDecoder: SurfaceCanvasDecoder | null = null;
   let imgEl: HTMLImageElement | null = null;
   let frameEl: HTMLElement | null = null;
   let statusEl: HTMLElement | null = null;
@@ -169,13 +155,10 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 
   let ws: WebSocket | null = null;
   let wsConnected = false;
-  let decoder: VideoDecoder | null = null;
-  let awaitingKey = true;
   let streamActiveMode = false;
   let hasReceivedStreamFrame = false;
   let hasEverPaintedCanvas = false;
   let lastClientState: Record<string, string> | null = null;
-  let h264Supported = typeof VideoDecoder !== 'undefined';
   let isPointerDown = false;
   let lastMoveSentAt = 0;
   let payloadInitialized = false;
@@ -302,7 +285,6 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     streamGen += 1;
     wsConnected = false;
     hasReceivedStreamFrame = false;
-    awaitingKey = true;
     if (ws) {
       try {
         ws.onopen = null;
@@ -315,122 +297,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       }
       ws = null;
     }
-    if (decoder) {
-      try {
-        decoder.close();
-      } catch {
-        /* ignore */
-      }
-      decoder = null;
-    }
-  };
-
-  const handleStreamBinary = (ab: ArrayBuffer) => {
-    if (disposed || !canvasEl || !canvasCtx || ab.byteLength < 12) return;
-    const view = new DataView(ab);
-    const msgType = view.getUint8(0);
-
-    if (msgType === 0x01) {
-      // VideoConfig (avcC) — MUST configure synchronously before the next 0x03 IDR chunk arrives!
-      if (!h264Supported) return;
-      const codedWidth = view.getUint16(4, true);
-      const codedHeight = view.getUint16(6, true);
-      const profile = view.getUint8(8);
-      const compat = view.getUint8(9);
-      const level = view.getUint8(10);
-      const codec = `avc1.${hex2(profile)}${hex2(compat)}${hex2(level)}`;
-      const description = new Uint8Array(ab, 12);
-      const cfg: VideoDecoderConfig = {
-        codec,
-        codedWidth,
-        codedHeight,
-        description,
-        optimizeForLatency: true,
-        hardwareAcceleration: 'prefer-hardware',
-      };
-      if (decoder) {
-        try {
-          decoder.close();
-        } catch {
-          /* ignore */
-        }
-      }
-      try {
-        decoder = new VideoDecoder({
-          output: (frame) => {
-            if (!disposed && canvasEl && canvasCtx) {
-              if (canvasEl.width !== frame.displayWidth || canvasEl.height !== frame.displayHeight) {
-                canvasEl.width = frame.displayWidth;
-                canvasEl.height = frame.displayHeight;
-              }
-              canvasCtx.drawImage(frame, 0, 0, canvasEl.width, canvasEl.height);
-              if (!hasReceivedStreamFrame) {
-                hasReceivedStreamFrame = true;
-                hasEverPaintedCanvas = true;
-                setVisualMode(true);
-                syncProjectedRects();
-              }
-            }
-            frame.close();
-          },
-          error: () => {
-            awaitingKey = true;
-            sendStreamJson({ type: 'requestKeyframe' });
-          },
-        });
-        decoder.configure(cfg);
-        awaitingKey = true;
-      } catch {
-        h264Supported = false;
-        decoder = null;
-      }
-    } else if (msgType === 0x03) {
-      // H264Chunk (AVCC)
-      if (!decoder || decoder.state !== 'configured') return;
-      const isKey = (view.getUint8(1) & 1) !== 0;
-      if (awaitingKey && !isKey) return;
-      awaitingKey = false;
-      const tsUs = view.getUint32(8, true);
-      const data = new Uint8Array(ab, 12);
-      try {
-        decoder.decode(
-          new EncodedVideoChunk({
-            type: isKey ? 'key' : 'delta',
-            timestamp: tsUs,
-            data,
-          }),
-        );
-      } catch {
-        awaitingKey = true;
-      }
-    } else if (msgType === 0x02) {
-      // Lossless PNG (instant first paint, idle-settle sharpness, or PNG-only runner)
-      const pw = view.getUint16(4, true);
-      const ph = view.getUint16(6, true);
-      const blob = new Blob([new Uint8Array(ab, 12)], { type: 'image/png' });
-      if (typeof createImageBitmap === 'function') {
-        void createImageBitmap(blob)
-          .then((bmp) => {
-            if (disposed || !canvasEl || !canvasCtx) {
-              bmp.close();
-              return;
-            }
-            if (canvasEl.width !== pw || canvasEl.height !== ph) {
-              canvasEl.width = pw;
-              canvasEl.height = ph;
-            }
-            canvasCtx.drawImage(bmp, 0, 0, canvasEl.width, canvasEl.height);
-            bmp.close();
-            if (!hasReceivedStreamFrame) {
-              hasReceivedStreamFrame = true;
-              hasEverPaintedCanvas = true;
-              setVisualMode(true);
-              syncProjectedRects();
-            }
-          })
-          .catch(() => {});
-      }
-    }
+    streamDecoder?.reset();
   };
 
   const handleStreamJson = (msg: Record<string, unknown>) => {
@@ -551,7 +418,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             /* ignore malformed json */
           }
         } else if (ev.data instanceof ArrayBuffer) {
-          handleStreamBinary(ev.data);
+          streamDecoder?.push(ev.data);
         }
       };
 
@@ -727,8 +594,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       containerEl.textContent = '';
       containerEl = null;
     }
+    streamDecoder?.dispose();
+    streamDecoder = null;
     canvasEl = null;
-    canvasCtx = null;
     imgEl = null;
     frameEl = null;
     statusEl = null;
@@ -989,7 +857,22 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       });
 
       canvasEl = canvas;
-      canvasCtx = canvas.getContext?.('2d') ?? null;
+      streamDecoder =
+        typeof canvas.getContext === 'function'
+          ? new SurfaceCanvasDecoder(canvas, {
+              onKeyframeRequest: () => {
+                sendStreamJson({ type: 'requestKeyframe' });
+              },
+              onPaint: () => {
+                if (!hasReceivedStreamFrame) {
+                  hasReceivedStreamFrame = true;
+                  hasEverPaintedCanvas = true;
+                  setVisualMode(true);
+                  syncProjectedRects();
+                }
+              },
+            })
+          : null;
       bezel.appendChild(canvas);
 
       // Snapshot fallback image

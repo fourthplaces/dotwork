@@ -80,7 +80,12 @@ Any custom engine can provide live streaming without touching Dotwork Rust or St
 
 ---
 
-## 5. Cross-Repo Compatibility (Mothership `M-25` & `SurfaceProxy`)
+## 5. Shared Cross-Repo Implementation (`fourthplaces/shared`)
+
+The canonical domain-free wire codec, macOS VideoToolbox/Network Swift core, and browser WebCodecs + PNG `<canvas>` decoder live in `fourthplaces/shared` and are consumed by both **Dotwork** and **Mothership** (`M-25`):
+
+- `rust/surface-stream` (`surface-stream`) — 0-dependency 12-byte wire codec + embedded `SWIFT_STREAM_CORE`.
+- `swift/SurfaceStreamCore.swift` — composable `SurfaceWire`, `SurfaceH264Encoder`, and `SurfaceWebSocketHub`.
+- `ts/surface-stream` (`@fourthplaces/surface-stream`) — 0-dependency wire codec (`.`) and `SurfaceCanvasDecoder` (`./browser`).
 
 - **Mothership `SurfaceProxy`:** Because this protocol uses strictly relative HTTP + RFC 6455 WebSockets (`<= 16 MB` frames), Dotwork Studio's live 60 fps native streams tunnel cleanly through Mothership's authenticated `/proxy/surfaces/{id}/...` proxy over Tailscale with zero changes to Mothership.
-- **Mothership `M-25` reuse:** The 12-byte binary frame header (`0x01` `avcC`, `0x02` lossless PNG, `0x03` AVCC H.264) and WebCodecs `<canvas>` decoder are intentionally self-contained so Mothership `M-25` (macOS `ScreenCaptureKit` + `VideoToolbox`) can adopt the exact same transport framing without any cross-repo build dependency.

@@ -11,6 +11,7 @@
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
-    "@dotwork/stage-protocol": "workspace:*"
+    "@dotwork/stage-protocol": "workspace:*",
+    "@fourthplaces/surface-stream": "https://github.com/fourthplaces/shared/releases/download/ts-v0.4.0/fourthplaces-surface-stream-0.1.0.tgz"
   }
 }

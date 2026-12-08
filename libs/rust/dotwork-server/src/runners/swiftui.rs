@@ -21,8 +21,10 @@ pub struct SwiftUiRunnerBackend;
 
 pub static SWIFTUI_RUNNER_BACKEND: SwiftUiRunnerBackend = SwiftUiRunnerBackend;
 
-const HARNESS_VERSION: &str = "dw-swiftui-stream-v2";
+const HARNESS_VERSION: &str = "dw-swiftui-stream-v3";
 const SWIFTUI_HARNESS_TEMPLATE: &str = include_str!("swiftui_stream_harness.swift");
+#[cfg(target_os = "macos")]
+const SURFACE_STREAM_CORE_SWIFT: &str = surface_stream::SWIFT_STREAM_CORE;
 
 impl SurfaceRunnerBackend for SwiftUiRunnerBackend {
     fn target_id(&self) -> &'static str {
@@ -142,6 +144,7 @@ fn prepare_macos_swiftui_runner(
 
     let mut hasher = Sha256::new();
     hasher.update(HARNESS_VERSION.as_bytes());
+    hasher.update(SURFACE_STREAM_CORE_SWIFT.as_bytes());
     hasher.update(SWIFTUI_HARNESS_TEMPLATE.as_bytes());
     hasher.update(b"\n---SWIFT---\n");
     hasher.update(instrumented_swift.as_bytes());
@@ -169,7 +172,16 @@ fn prepare_macos_swiftui_runner(
     if !bin_path.is_file() {
         let build_dir = cache_dir.join(format!("build-{short_hash}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&build_dir);
+        let core_swift_path = build_dir.join("SurfaceStreamCore.swift");
         let main_swift_path = build_dir.join("main.swift");
+
+        std::fs::write(&core_swift_path, SURFACE_STREAM_CORE_SWIFT).map_err(|e| {
+            SurfaceRunnerError {
+                message: format!("Failed to write SurfaceStreamCore.swift: {e}"),
+                diagnostics: Vec::new(),
+                unavailable: false,
+            }
+        })?;
 
         let harness_src = build_swiftui_stream_harness(
             instrumented_swift,
@@ -187,6 +199,7 @@ fn prepare_macos_swiftui_runner(
         let output = Command::new("swiftc")
             .arg("-Onone")
             .arg("-parse-as-library")
+            .arg(&core_swift_path)
             .arg(&main_swift_path)
             .arg("-o")
             .arg(&tmp_bin)
