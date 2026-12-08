@@ -182,6 +182,8 @@ async function compositeDoodlesOntoPngAsync(
  */
 export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   const { sessionClient } = deps;
+  let disposed = false;
+  let engineReloadGen = 0;
 
   const captureCurrentPngAsync = async (): Promise<string | null> => {
     const candidate = deps.findActiveCanvas();
@@ -481,16 +483,22 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
 
       if (ev.eventType === 'engine_updated') {
         const relPath = typeof payload.path === 'string' ? payload.path : '';
+        const entryPath =
+          typeof payload.entryPath === 'string' && payload.entryPath.length > 0
+            ? payload.entryPath
+            : relPath;
         const rev = typeof payload.rev === 'number' ? payload.rev : Date.now();
-        const isScript = /\.(?:ts|tsx|js|mjs)$/.test(relPath);
+        const isScript = /\.(?:ts|tsx|js|mjs)$/.test(entryPath);
         const cleanEp = sessionClient.endpoint.replace(/\/$/, '');
         if (payload.bundleOk !== false && isScript && cleanEp) {
+          const reloadGen = ++engineReloadGen;
           const savedSnap = captureEngineSnapshot(deps.getHost());
-          const esmUrl = `${cleanEp}/engines-esm/${encodeURI(relPath)}`;
+          const esmUrl = `${cleanEp}/engines-esm/${encodeURI(entryPath)}`;
           void loadCustomEnginePlugin(esmUrl, {
-            cacheBust: rev,
-            sourceFile: `engines/${relPath}`,
+            cacheBust: `${rev}-${reloadGen}`,
+            sourceFile: `engines/${entryPath}`,
             onRequestAiFix: (err) => {
+              if (disposed) return;
               const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
               const loc = err.file && err.line ? ` at ${err.file}:${err.line}` : '';
               deps.dispatch({
@@ -505,18 +513,30 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             },
           })
             .then((reloadedPlugin) => {
+              if (disposed || reloadGen !== engineReloadGen) return;
               deps.engineRegistry.register(reloadedPlugin);
               registerEnginePluginMeta(reloadedPlugin);
               const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
-              const el = deps.getSurfaceElement();
-              if (el && activeProj.targetId === reloadedPlugin.targetId) {
+              const surfaceEl = deps.getSurfaceElement();
+              const canvasEl = deps.findActiveCanvas();
+              if (activeProj.targetId === reloadedPlugin.targetId && (surfaceEl || canvasEl)) {
                 deps.getHost()?.dispose();
                 const nextHost = deps.engineRegistry.createHost(reloadedPlugin.targetId, {
                   signals: deps.signalBus,
                 });
                 if (nextHost) {
                   deps.setHost(nextHost);
-                  nextHost.authoring?.attachSurfaceElement?.('main', el);
+                  if (
+                    reloadedPlugin.capabilities.surfaceKind === 'canvas' &&
+                    canvasEl &&
+                    nextHost.authoring?.attachCanvasElement
+                  ) {
+                    nextHost.authoring.attachCanvasElement('main', canvasEl);
+                  } else if (surfaceEl && nextHost.authoring?.attachSurfaceElement) {
+                    nextHost.authoring.attachSurfaceElement('main', surfaceEl);
+                  } else if (canvasEl && nextHost.authoring?.attachSurfaceElement) {
+                    nextHost.authoring.attachSurfaceElement('main', canvasEl);
+                  }
                   nextHost.send({
                     kind: 'setMode',
                     mode: deps.getState().workspace.previewMode ? 'preview' : 'design',
@@ -526,11 +546,14 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                   }
                   const activePc = deps.getState().session.activePcPath ?? activeProj.pcPath;
                   if (activePc) {
-                    void sessionClient.compilePcFile(activePc).then((compiled) => {
-                      if (compiled && deps.getHost() === nextHost) {
-                        nextHost.send({ kind: 'applyPayload', payload: compiled.payload });
-                      }
-                    });
+                    void sessionClient
+                      .compilePcFile(activePc)
+                      .then((compiled) => {
+                        if (!disposed && compiled && deps.getHost() === nextHost) {
+                          nextHost.send({ kind: 'applyPayload', payload: compiled.payload });
+                        }
+                      })
+                      .catch(() => {});
                   }
                 }
               } else if (savedSnap !== undefined) {
@@ -596,7 +619,11 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
               host.send(cmd);
             }
           }
-        } else if (host && activeEntryPath && projCaps?.supportsNodeRects) {
+        } else if (
+          host &&
+          activeEntryPath &&
+          (projCaps?.supportsNodeRects || activeProj.engine === 'custom')
+        ) {
           void sessionClient
             .compilePcFile(activeEntryPath)
             .then((compiled) => {
@@ -731,6 +758,8 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
   });
 
   return () => {
+    disposed = true;
+    engineReloadGen += 1;
     restoreBaseline();
     disconnect();
   };
