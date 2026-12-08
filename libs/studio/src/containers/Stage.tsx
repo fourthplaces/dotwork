@@ -1090,6 +1090,7 @@ export function Stage(props: {
             resolveBlobUrl={props.resolveBlobUrl}
             doodleMode={doodleMode}
             doodleColor={doodleColor}
+            selectedTargetLabel={selectedTargetLabel}
             doodlesDimmed={doodlesDimmed}
             doodleStrokes={filterDoodleStrokesForDoc(doodleStrokes, localActivePcPath)}
             liveDoodleStrokes={liveDoodleStrokes}

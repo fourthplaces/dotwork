@@ -150,6 +150,8 @@ export type ToolsLayerProps = {
   doodleMode?: 'off' | 'stroke' | 'arrow';
   /** Active ink color selected from the bottom-bar Doodle pen fan-out. */
   doodleColor?: string;
+  /** Human-readable label of the currently selected layer/component (`.pc` AST or stage entity). */
+  selectedTargetLabel?: string | null;
   /** Gently dim fulfilled strokes after an AI turn finishes. */
   doodlesDimmed?: boolean;
   doodleStrokes?: StageDoodleStroke[];
@@ -1117,7 +1119,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
         transform={props.transform}
         pins={props.pins}
         draftPin={props.draftPin}
-        selectedTargetLabel={props.selected?.label ?? null}
+        selectedTargetLabel={props.selectedTargetLabel ?? props.selected?.label ?? null}
         activeSketchCount={props.doodlesDimmed ? 0 : (props.doodleStrokes?.length ?? 0)}
         doodleColor={doodleColor}
         onPinClick={props.onPinClick}

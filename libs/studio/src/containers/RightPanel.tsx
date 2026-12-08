@@ -144,6 +144,7 @@ export function RightPanel(props: {
   const doodleColor = useDotwork((s) => s.session.doodleColor);
   const doodlesDimmed = useDotwork((s) => s.session.doodlesDimmed);
   const activePcPath = useDotwork((s) => s.session.activePcPath);
+  const selectedEntityId = useDotwork((s) => s.selection.entityId);
   const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
   const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
   const playtest = useDotwork((s) => s.stage.playtest);
@@ -854,9 +855,17 @@ export function RightPanel(props: {
       doodleColor={doodleColor}
       doodlesDimmed={doodlesDimmed}
       selectedLayerLabel={
-        scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity' ? scopeTitle : null
+        scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity'
+          ? scopeTitle
+          : selectedEntityId
+            ? pcInspectedNode &&
+              (pcInspectedNode.sourceId === selectedEntityId ||
+                pcInspectedNode.virtId === selectedEntityId)
+              ? pcInspectedNode.name || pcInspectedNode.tag || selectedEntityId
+              : selectedEntityId
+            : null
       }
-      onClearSelectedLayer={() => send({ type: 'ui/scopeBackPressed' })}
+      onClearSelectedLayer={() => send({ type: 'ui/nodeRefSelected', ref: null })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
       onToggleDoodlesDimmed={() => send({ type: 'ui/doodlesDimmedToggled' })}
       canUndoEdit={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
