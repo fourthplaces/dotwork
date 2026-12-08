@@ -36,10 +36,12 @@ export {
   defineWebEngine,
   type SnapshotCapableHost,
   type WebEngineFrameContext,
+  type WebEngineMode,
   type WebEngineNode,
   type WebEnginePointerEvent,
   type WebEngineScene,
   type WebEngineSpec,
+  type WebEngineViewport,
 } from './defineWebEngine.ts';
 export {
   captureEngineSnapshot,

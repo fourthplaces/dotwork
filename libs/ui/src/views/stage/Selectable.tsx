@@ -121,6 +121,8 @@ export function Selectable({
     e.preventDefault();
     const startX = e.clientX;
     const startY = e.clientY;
+    const startBox = { ...box };
+    const z = Math.max(0.1, transform.z || 1);
     seqRef.current += 1;
     const key = `layer-move:${seqRef.current}`;
     let moved = false;
@@ -132,6 +134,11 @@ export function Selectable({
       const dy = ev.clientY - startY;
       if (Math.abs(dx) > 1 || Math.abs(dy) > 1) moved = true;
       if (!moved) return;
+      setPreviewBox({
+        ...startBox,
+        x: startBox.x + dx / z,
+        y: startBox.y + dy / z,
+      });
       setGestureLabel(`${dx >= 0 ? '+' : ''}${Math.round(dx)}, ${dy >= 0 ? '+' : ''}${Math.round(dy)}`);
       onDragMove(dx, dy, 'move', key);
     };
@@ -140,6 +147,7 @@ export function Selectable({
       cleanup();
       setIsDragging(false);
       setGestureLabel(null);
+      setPreviewBox(null);
       if (moved) {
         onDragMove(ev.clientX - startX, ev.clientY - startY, 'end', key);
       }

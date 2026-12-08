@@ -19,7 +19,7 @@ import {
 } from '../session/peerSelection.ts';
 import { findMountedArtifactEntry, resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import type { DotworkState } from './state.ts';
-import { getInspectorAdapter, getPcStyleSchema } from './inspector.ts';
+import { getEngineCapabilities, getInspectorAdapter, getPcStyleSchema } from './inspector.ts';
 import {
   buildMountedInterfaceSections,
   buildPcInspectorSections,
@@ -118,17 +118,23 @@ function normToActiveSurfaceBox(norm: Box, s: DotworkState): Box {
   return normalizedBoxToStage(norm, s.canvas.size);
 }
 
-/** Resolve a DOM surface Paperclip node (`virtId`, slot anchor, or top-level `frame:N`) into a canvas box. */
+/** Resolve a Paperclip node (`virtId`, `sourceId`, slot anchor, or `frame:N`) into a canvas box for any `world-px` engine. */
 function resolveSurfacePcBox(
   s: DotworkState,
   targetId: string | null,
 ): { entity: RenderedEntity; box: Box } | null {
   if (!targetId) return null;
   const proj = selectActiveProject(s);
-  if (!isDomSurfaceProject(proj)) return null;
+  const usesWorldPx =
+    isDomSurfaceProject(proj) || getEngineCapabilities(proj?.targetId)?.rectSpace === 'world-px';
+  if (!usesWorldPx) return null;
   const pcNode = resolvePcNodeByRuntimeId(s.session.pcTree, targetId);
   const directBox =
-    s.stage.rects[targetId] ?? (pcNode ? s.stage.rects[pcNode.virtId] : undefined);
+    s.stage.rects[targetId] ??
+    (pcNode
+      ? s.stage.rects[pcNode.virtId] ??
+        (pcNode.sourceId ? s.stage.rects[pcNode.sourceId] : undefined)
+      : undefined);
   if (!directBox) return null;
   const label = pcNode
     ? pcNode.kind === 'insert'
@@ -189,7 +195,8 @@ export const selectPeerSelectionBoxes = (s: DotworkState): ResolvedPeerSelection
     rects: s.stage.rects,
     pcInterface: s.stage.pcInterface,
     entities: s.stage.entities,
-    isSurfaceEngine: isDomSurfaceProject(proj),
+    isSurfaceEngine:
+      isDomSurfaceProject(proj) || getEngineCapabilities(proj?.targetId)?.rectSpace === 'world-px',
     stageSize: s.canvas.size,
   });
 };

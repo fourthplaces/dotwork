@@ -13,9 +13,13 @@ import type {
   Box,
   DropActionSpec,
   GizmoSpec,
+  HitCandidate,
+  HitTestRequest,
+  HitTestResult,
   PointerSample,
   RenderEnginePlugin,
   StageHost,
+  StageInteractionHost,
 } from '@dotwork/stage-protocol';
 import {
   buildWebEngineScene,
@@ -100,6 +104,8 @@ export interface GpuFrameContext {
   readonly time: number;
   readonly frame: number;
   readonly dt: number;
+  /** Current Studio stage mode (`'design'` vs `'preview'`). */
+  readonly mode?: 'design' | 'preview';
   /** Deterministic seeded PRNG matching `libs/spices/js/rng.js` (0 <= x < 1). */
   readonly rng: () => number;
   /** Coalesced pointer/stylus samples captured since the previous fixed tick. */
@@ -413,6 +419,17 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
       surfaceKind: 'canvas',
       rectSpace: 'world-px',
       clockModel: 'simulation',
+      ...(spec.bounds
+        ? {
+            interaction: {
+              hitTest: true,
+              drillIn: false,
+              geometryCadence: 'on-layout' as const,
+              measurements: [],
+              dropPlacements: [],
+            },
+          }
+        : {}),
       defaultEntryFile: 'scene.pc',
       supportsNodeRects: Boolean(spec.bounds),
       supportsComputedProps: false,
@@ -438,6 +455,8 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
       let height = 420;
       let dpr = 1;
       let playing = true;
+      let mode: 'design' | 'preview' = 'design';
+      let revision = 0;
       let rafId: number | null = null;
       let disposed = false;
       let scene: WebEngineScene = buildWebEngineScene({}, {}, {}, {});
@@ -486,6 +505,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
               time: stepRes.time,
               frame: stepRes.frame,
               dt,
+              mode,
               rng: createDeterministicRng(descriptor.seed + stepRes.frame),
               pointerSamples: [],
               instances: stepper.instances,
@@ -570,6 +590,56 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         scheduleTick();
       };
 
+      const interaction: StageInteractionHost | undefined = spec.bounds
+        ? {
+            async hitTest(request: HitTestRequest): Promise<HitTestResult> {
+              const bounds = spec.bounds!(scene, width, height);
+              const hits: Array<{ id: string; box: Box; area: number }> = [];
+              for (const [id, box] of Object.entries(bounds)) {
+                if (
+                  box.width > 0 &&
+                  box.height > 0 &&
+                  request.point.x >= box.x &&
+                  request.point.x <= box.x + box.width &&
+                  request.point.y >= box.y &&
+                  request.point.y <= box.y + box.height
+                ) {
+                  hits.push({ id, box, area: box.width * box.height });
+                }
+              }
+              hits.sort((a, b) => b.area - a.area);
+              const path: HitCandidate[] = hits.map(({ id, box }) => ({
+                ref: {
+                  targetId,
+                  surfaceId: request.surfaceId,
+                  mountPath: [],
+                  runtimeId: id,
+                  virtId: id,
+                  sourceId: id,
+                },
+                label: id,
+                role: 'object',
+                selectable: true,
+                drillable: false,
+                overlays: [
+                  {
+                    id: `hit:${id}`,
+                    shape: { kind: 'rect', box },
+                    tone: request.intent === 'hover' ? 'hover' : 'selection',
+                    label: id,
+                  },
+                ],
+              }));
+              return {
+                requestId: request.requestId,
+                revision,
+                target: path.length > 0 ? path[path.length - 1]! : null,
+                path,
+              };
+            },
+          }
+        : undefined;
+
       const host: StageHost & SnapshotCapableHost = {
         send(cmd) {
           switch (cmd.kind) {
@@ -597,7 +667,16 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
               return;
             }
             case 'applyPayload': {
+              revision += 1;
               applyPayload(cmd.payload);
+              return;
+            }
+            case 'setMode': {
+              mode = cmd.mode;
+              renderFrame(0);
+              if (spec.bounds) {
+                emit({ kind: 'rectsUpdated', rects: spec.bounds(scene, width, height) });
+              }
               return;
             }
             case 'setPlaying': {
@@ -688,6 +767,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
           stepper.dispose();
           listeners.clear();
         },
+        ...(interaction ? { interaction } : {}),
       };
 
       return host;

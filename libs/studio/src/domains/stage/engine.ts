@@ -357,6 +357,10 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       height: state.canvas.size.height,
       dpr: deps.getDpr ? deps.getDpr() : 1,
     });
+    host.send({
+      kind: 'setMode',
+      mode: state.workspace.previewMode ? 'preview' : 'design',
+    });
     syncProjectionToHost(state);
   }
 
@@ -437,6 +441,13 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           width: state.canvas.size.width,
           height: state.canvas.size.height,
           dpr: deps.getDpr ? deps.getDpr() : 1,
+        });
+      }
+
+      if (host && state.workspace.previewMode !== before.workspace.previewMode) {
+        host.send({
+          kind: 'setMode',
+          mode: state.workspace.previewMode ? 'preview' : 'design',
         });
       }
 

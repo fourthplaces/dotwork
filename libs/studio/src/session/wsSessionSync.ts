@@ -12,6 +12,7 @@ import type {
   StageHost,
 } from '@dotwork/stage-protocol';
 import type { DotworkEvent } from '../app/events.ts';
+import { registerEnginePluginMeta } from '../app/inspector.ts';
 import { selectActiveProject } from '../app/selectors.ts';
 import type { DotworkState } from '../app/state.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
@@ -388,6 +389,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
           })
             .then((reloadedPlugin) => {
               deps.engineRegistry.register(reloadedPlugin);
+              registerEnginePluginMeta(reloadedPlugin);
               const activeProj = selectActiveProject(deps.getState()) ?? deps.getProject();
               const el = deps.getSurfaceElement();
               if (el && activeProj.targetId === reloadedPlugin.targetId) {
@@ -398,6 +400,10 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
                 if (nextHost) {
                   deps.setHost(nextHost);
                   nextHost.authoring?.attachSurfaceElement?.('main', el);
+                  nextHost.send({
+                    kind: 'setMode',
+                    mode: deps.getState().workspace.previewMode ? 'preview' : 'design',
+                  });
                   if (savedSnap !== undefined) {
                     restoreEngineSnapshot(nextHost, savedSnap);
                   }

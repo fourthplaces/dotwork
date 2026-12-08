@@ -463,6 +463,7 @@ export type RendererCommand =
   | { kind: 'setScene'; sceneIndex: number }
   | { kind: 'setStyle'; style: RenderStyle }
   | { kind: 'setHighlight'; entityIds: string[] | null }
+  | { kind: 'setMode'; mode: 'design' | 'preview' }
   | { kind: 'setPlaying'; playing: boolean }
   | { kind: 'seek'; timeSeconds: number }
   | { kind: 'captureFrames'; requestId: string; times: number[] }

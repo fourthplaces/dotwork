@@ -4,6 +4,7 @@
 // rendering-engine imports or hardcoded prefix checks.
 
 import type {
+  EngineCapabilities,
   EnginePcStyleSchema,
   InspectorAdapter,
   RenderEnginePlugin,
@@ -11,6 +12,7 @@ import type {
 
 const adaptersByTarget = new Map<string, InspectorAdapter<unknown>>();
 const styleSchemasByTarget = new Map<string, EnginePcStyleSchema>();
+const capabilitiesByTarget = new Map<string, EngineCapabilities>();
 let defaultAdapter: InspectorAdapter<unknown> | null = null;
 
 export function registerInspectorAdapter<T = unknown>(
@@ -38,6 +40,14 @@ export function registerEnginePluginMeta(
   if (plugin.pcStyleSchema) {
     styleSchemasByTarget.set(plugin.targetId, plugin.pcStyleSchema);
   }
+  capabilitiesByTarget.set(plugin.targetId, plugin.capabilities);
+}
+
+export function getEngineCapabilities(targetId?: string | null): EngineCapabilities | null {
+  if (targetId && capabilitiesByTarget.has(targetId)) {
+    return capabilitiesByTarget.get(targetId) ?? null;
+  }
+  return null;
 }
 
 export function registerPcStyleSchema(targetId: string, schema: EnginePcStyleSchema): void {

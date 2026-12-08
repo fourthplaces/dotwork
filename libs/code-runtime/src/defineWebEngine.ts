@@ -8,20 +8,30 @@
 
 import type {
   AuthoringHost,
+  Box,
   CanvasToolSpec,
   ClockModel,
   DropActionSpec,
   DropSourceKind,
   EngineAiManifest,
   EngineCapabilities,
+  EngineSelectionManipulator,
   GizmoSpec,
+  HitCandidate,
+  HitTestRequest,
+  HitTestResult,
+  PcLayerNode,
   PcMutationOp,
   RenderEngineHostContext,
   RenderEnginePlugin,
   RendererCommand,
   RendererFact,
+  SelectionManipulatorContext,
+  SelectionTransformGesture,
+  SelectionTransformPlan,
   SignalBus,
   StageHost,
+  StageInteractionHost,
   SurfaceId,
 } from '@dotwork/stage-protocol';
 import {
@@ -59,6 +69,18 @@ export interface WebEngineScene {
   firstTag: (tag: string) => WebEngineNode | undefined;
 }
 
+export type WebEngineMode = 'design' | 'preview';
+
+export interface WebEngineViewport {
+  /** Surface logical CSS pixel width. */
+  width: number;
+  /** Surface logical CSS pixel height. */
+  height: number;
+  dpr: number;
+  /** Current Studio canvas zoom factor (1.0 at 100%, provided during transform gestures). */
+  zoom?: number;
+}
+
 export interface WebEngineFrameContext<TState> {
   canvas: HTMLCanvasElement;
   ctx2d: CanvasRenderingContext2D | null;
@@ -67,6 +89,8 @@ export interface WebEngineFrameContext<TState> {
   dpr: number;
   time: number;
   dt: number;
+  /** Current Studio stage mode (`'design'` for scene editing, `'preview'` for interactive playback). */
+  mode: WebEngineMode;
   scene: WebEngineScene;
   state: TState;
   signals?: SignalBus;
@@ -104,8 +128,34 @@ export interface WebEngineSpec<TState = Record<string, unknown>> {
   init?: (scene: WebEngineScene) => TState;
   /** Called whenever the `.pc` scene, tokens, drivers, or params change. */
   onSceneUpdate?: (scene: WebEngineScene, state: TState) => void;
+  /** Called whenever Studio toggles between Design (`'design'`) and interactive Preview (`'preview'`) mode. */
+  onModeChange?: (mode: WebEngineMode, scene: WebEngineScene, state: TState) => void;
   /** Render one frame to the managed `<canvas>`. */
   render: (frame: WebEngineFrameContext<TState>) => void;
+  /**
+   * Return surface-local logical CSS pixel bounding boxes keyed by `node.sourceId` (or `node.id`).
+   * Automatically synthesizes a universal `StageInteractionHost` (canvas hover, click-to-select,
+   * selection outlines, and Layers-to-canvas sync) with zero Studio special cases.
+   */
+  getNodeBounds?: (
+    scene: WebEngineScene,
+    state: TState,
+    viewport: WebEngineViewport,
+  ) => Record<string, Box>;
+  /** Declare whether a selected scene node supports direct canvas move/resize/scale in Design mode. */
+  describeNodeTransform?: (
+    node: WebEngineNode,
+    scene: WebEngineScene,
+    state: TState,
+  ) => { canMove?: boolean; canResizeBox?: boolean; canScale?: boolean };
+  /** Translate a direct canvas drag/resize/nudge gesture on a selected node into canonical `.pc` mutations. */
+  planNodeTransform?: (
+    gesture: SelectionTransformGesture,
+    node: WebEngineNode,
+    scene: WebEngineScene,
+    state: TState,
+    viewport: WebEngineViewport,
+  ) => SelectionTransformPlan | null;
   /** Handle canvas tool pointer interactions (optional). */
   onPointer?: (ev: WebEnginePointerEvent, scene: WebEngineScene, state: TState, mutate: (ops: PcMutationOp[]) => void) => void;
   /** Return canvas gizmos for the selected node (optional). */
@@ -217,10 +267,56 @@ export function buildWebEngineScene(
   };
 }
 
+function findWebEngineNode(nodes: WebEngineNode[], id: string): WebEngineNode | null {
+  for (const n of nodes) {
+    if (n.sourceId === id || n.id === id) return n;
+    if (n.children.length > 0) {
+      const hit = findWebEngineNode(n.children, id);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function findPcLayerNodeSourceId(nodes: readonly PcLayerNode[] | undefined, targetId: string): string | null {
+  if (!nodes) return null;
+  for (const n of nodes) {
+    if (n.virtId === targetId || n.sourceId === targetId) {
+      return n.sourceId ?? null;
+    }
+    if (n.children?.length) {
+      const hit = findPcLayerNodeSourceId(n.children, targetId);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function resolveNodeForManipulator(
+  scene: WebEngineScene,
+  ctx: SelectionManipulatorContext,
+): WebEngineNode | null {
+  const direct = findWebEngineNode(scene.nodes, ctx.entityId);
+  if (direct) return direct;
+  const sourceId = findPcLayerNodeSourceId(ctx.pcTree?.nodes, ctx.entityId);
+  if (sourceId) return findWebEngineNode(scene.nodes, sourceId);
+  return null;
+}
+
+function boxArea(box: Box): number {
+  return Math.max(0, box.width) * Math.max(0, box.height);
+}
+
+function boxContains(box: Box, x: number, y: number): boolean {
+  return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
+}
+
 /**
  * Define a custom web rendering engine with minimal boilerplate.
  * Automatically infers capabilities, manages DPR canvas + rAF, extracts `.pc` scene nodes,
- * wires `schema.json` Inspector + AI manifest, and supports `snapshot()`/`restore()` across HMR.
+ * wires `schema.json` Inspector + AI manifest, synthesizes universal `StageInteractionHost`
+ * & `selectionManipulator` when `getNodeBounds` / `planNodeTransform` are provided,
+ * and supports `snapshot()`/`restore()` across HMR.
  */
 export function defineWebEngine<TState = Record<string, unknown>>(
   spec: WebEngineSpec<TState>,
@@ -232,11 +328,24 @@ export function defineWebEngine<TState = Record<string, unknown>>(
   const label = spec.label ?? spec.schema?.label ?? targetId;
   const animate = spec.animate ?? true;
   const clockModel: ClockModel = spec.clockModel ?? (animate ? 'simulation' : 'static');
+  const hasNodeBounds = typeof spec.getNodeBounds === 'function';
 
   const capabilities: EngineCapabilities = {
     targetId,
     label,
     surfaceKind: 'canvas',
+    ...(hasNodeBounds
+      ? {
+          rectSpace: 'world-px' as const,
+          interaction: {
+            hitTest: true,
+            drillIn: false,
+            geometryCadence: 'on-layout' as const,
+            measurements: [],
+            dropPlacements: [],
+          },
+        }
+      : {}),
     clockModel,
     supportsNodeRects: true,
     supportsComputedProps: true,
@@ -257,6 +366,46 @@ export function defineWebEngine<TState = Record<string, unknown>>(
 
   const pcStyleSchema = spec.schema ? createSchemaPcStyleSchema(spec.schema) : undefined;
 
+  let activeHostAccessor: {
+    getScene: () => WebEngineScene;
+    getState: () => TState;
+    getViewport: () => WebEngineViewport;
+  } | null = null;
+
+  const selectionManipulator: EngineSelectionManipulator | undefined = spec.planNodeTransform
+    ? {
+        describeSelection(ctx) {
+          if (!activeHostAccessor) {
+            return { canMove: false, canResizeBox: false, canScale: false };
+          }
+          const scene = activeHostAccessor.getScene();
+          const state = activeHostAccessor.getState();
+          const node = resolveNodeForManipulator(scene, ctx);
+          if (!node) {
+            return { canMove: false, canResizeBox: false, canScale: false };
+          }
+          if (spec.describeNodeTransform) {
+            const caps = spec.describeNodeTransform(node, scene, state);
+            return {
+              canMove: Boolean(caps.canMove),
+              canResizeBox: Boolean(caps.canResizeBox),
+              canScale: Boolean(caps.canScale),
+            };
+          }
+          return { canMove: true, canResizeBox: false, canScale: false };
+        },
+        planTransform(gesture, ctx) {
+          if (!activeHostAccessor) return null;
+          const scene = activeHostAccessor.getScene();
+          const state = activeHostAccessor.getState();
+          const viewport = { ...activeHostAccessor.getViewport(), zoom: ctx.zoom || 1 };
+          const node = resolveNodeForManipulator(scene, ctx);
+          if (!node) return null;
+          return spec.planNodeTransform!(gesture, node, scene, state, viewport);
+        },
+      }
+    : undefined;
+
   return {
     targetId,
     capabilities,
@@ -264,6 +413,7 @@ export function defineWebEngine<TState = Record<string, unknown>>(
     dropActions: spec.dropActions,
     aiManifest,
     pcStyleSchema,
+    selectionManipulator,
     createHost(ctx: RenderEngineHostContext): SnapshotCapableHost {
       const listeners = new Set<(fact: RendererFact) => void>();
       const drivers: Record<string, number> = {};
@@ -282,9 +432,33 @@ export function defineWebEngine<TState = Record<string, unknown>>(
       let startTime = 0;
       let lastTime = 0;
       let playing = true;
+      let mode: WebEngineMode = 'design';
+      let revision = 0;
+      let cssWidth = 640;
+      let cssHeight = 400;
+      let currentDpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+
+      const getViewport = (): WebEngineViewport => ({
+        width: cssWidth,
+        height: cssHeight,
+        dpr: currentDpr,
+      });
+
+      const hostAccessor = {
+        getScene: () => scene,
+        getState: () => state,
+        getViewport,
+      };
+      activeHostAccessor = hostAccessor;
 
       const emit = (fact: RendererFact) => {
         for (const l of listeners) l(fact);
+      };
+
+      const emitRects = () => {
+        if (!spec.getNodeBounds || disposed) return;
+        const rects = spec.getNodeBounds(scene, state, getViewport());
+        emit({ kind: 'rectsUpdated', rects });
       };
 
       const mutate = (ops: PcMutationOp[]) => {
@@ -307,7 +481,8 @@ export function defineWebEngine<TState = Record<string, unknown>>(
         if (changed) {
           scene = buildWebEngineScene(payload, drivers, variants, params);
           spec.onSceneUpdate?.(scene, state);
-          if (!animate) renderOneFrame(0);
+          renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+          emitRects();
         }
       });
 
@@ -316,7 +491,7 @@ export function defineWebEngine<TState = Record<string, unknown>>(
         if (startTime === 0) startTime = nowMs;
         const dt = lastTime === 0 ? 1 / 60 : Math.min(0.1, Math.max(0, (nowMs - lastTime) / 1000));
         lastTime = nowMs;
-        const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+        const dpr = currentDpr;
         const ctx2d = canvas.getContext('2d');
         spec.render({
           canvas,
@@ -326,6 +501,7 @@ export function defineWebEngine<TState = Record<string, unknown>>(
           dpr,
           time: (nowMs - startTime) / 1000,
           dt,
+          mode,
           scene,
           state,
           signals: ctx.signals,
@@ -344,28 +520,109 @@ export function defineWebEngine<TState = Record<string, unknown>>(
         });
       };
 
+      let ownedCanvas = false;
+
+      const mountTargetCanvas = (el: HTMLCanvasElement, w?: number, h?: number) => {
+        currentDpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+        const rect = el.getBoundingClientRect?.();
+        cssWidth = Math.max(240, Math.round(w || rect?.width || el.clientWidth || 640));
+        cssHeight = Math.max(180, Math.round(h || rect?.height || el.clientHeight || 400));
+        el.width = Math.round(cssWidth * currentDpr);
+        el.height = Math.round(cssHeight * currentDpr);
+        canvas = el;
+        lastTime = 0;
+        emit({ kind: 'ready', scenes: [], sceneIndex: 0 } as unknown as RendererFact);
+        renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+        emitRects();
+        scheduleFrame();
+      };
+
+      const interaction: StageInteractionHost | undefined = spec.getNodeBounds
+        ? {
+            async hitTest(request: HitTestRequest): Promise<HitTestResult> {
+              const bounds = spec.getNodeBounds!(scene, state, getViewport());
+              const hits: Array<{ id: string; box: Box; area: number }> = [];
+              for (const [id, box] of Object.entries(bounds)) {
+                if (box.width <= 0 || box.height <= 0) continue;
+                if (boxContains(box, request.point.x, request.point.y)) {
+                  hits.push({ id, box, area: boxArea(box) });
+                }
+              }
+              // Root -> deepest (largest -> smallest area)
+              hits.sort((a, b) => b.area - a.area);
+              const path: HitCandidate[] = hits.map(({ id, box }) => {
+                const node = findWebEngineNode(scene.nodes, id);
+                const displayLabel = node?.name
+                  ? `${node.tag} ${node.name}`
+                  : (node?.tag ?? id);
+                return {
+                  ref: {
+                    targetId,
+                    surfaceId: request.surfaceId,
+                    mountPath: [],
+                    runtimeId: id,
+                    virtId: id,
+                    sourceId: node?.sourceId ?? id,
+                  },
+                  label: displayLabel,
+                  role: 'object',
+                  selectable: true,
+                  drillable: false,
+                  overlays: [
+                    {
+                      id: `hit:${id}`,
+                      shape: { kind: 'rect', box },
+                      tone: request.intent === 'hover' ? 'hover' : 'selection',
+                      label: displayLabel,
+                    },
+                  ],
+                };
+              });
+              const target = path.length > 0 ? path[path.length - 1]! : null;
+              return {
+                requestId: request.requestId,
+                revision,
+                target,
+                path,
+              };
+            },
+          }
+        : undefined;
+
       const authoring: AuthoringHost = {
+        attachCanvasElement(_canvasId: SurfaceId, el: HTMLCanvasElement | null) {
+          if (rafId && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          if (ownedCanvas) canvas?.remove();
+          ownedCanvas = false;
+          canvas = null;
+          if (!el || disposed) return;
+          mountTargetCanvas(el);
+        },
         attachSurfaceElement(_surfaceId: SurfaceId, container: HTMLElement | null) {
           if (rafId && typeof cancelAnimationFrame === 'function') {
             cancelAnimationFrame(rafId);
             rafId = 0;
           }
-          canvas?.remove();
+          if (ownedCanvas) canvas?.remove();
+          ownedCanvas = false;
           canvas = null;
           if (!container || disposed) return;
+          if (typeof HTMLCanvasElement !== 'undefined' && container instanceof HTMLCanvasElement) {
+            mountTargetCanvas(container);
+            return;
+          }
           container.textContent = '';
           const el = container.ownerDocument.createElement('canvas');
           el.style.width = '100%';
           el.style.height = '100%';
           el.style.display = 'block';
           const rect = container.getBoundingClientRect?.();
-          el.width = Math.max(240, Math.round(rect?.width || 640));
-          el.height = Math.max(180, Math.round(rect?.height || 400));
           container.appendChild(el);
-          canvas = el;
-          lastTime = 0;
-          renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
-          scheduleFrame();
+          ownedCanvas = true;
+          mountTargetCanvas(el, rect?.width, rect?.height);
         },
         getGizmos: spec.getGizmos
           ? (nodeId: string) => spec.getGizmos!(nodeId, scene, state)
@@ -391,16 +648,48 @@ export function defineWebEngine<TState = Record<string, unknown>>(
 
       const host: SnapshotCapableHost = {
         send(command: RendererCommand) {
-          if (command.kind === 'setDriver' && typeof command.value === 'number') {
+          if (command.kind === 'mount') {
+            currentDpr =
+              command.dpr || (typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1);
+            if (command.width > 0 && command.height > 0) {
+              cssWidth = Math.max(1, command.width);
+              cssHeight = Math.max(1, command.height);
+              if (canvas) {
+                canvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
+                canvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
+              }
+            }
+            renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            emitRects();
+          } else if (command.kind === 'setMode') {
+            if (mode !== command.mode) {
+              mode = command.mode;
+              spec.onModeChange?.(mode, scene, state);
+            }
+            renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            emitRects();
+          } else if (command.kind === 'setDriver' && typeof command.value === 'number') {
             drivers[command.driver] = command.value;
             scene = buildWebEngineScene(payload, drivers, variants, params);
             spec.onSceneUpdate?.(scene, state);
-            if (!animate) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            emitRects();
           } else if (command.kind === 'applyPayload') {
+            revision += 1;
             payload = command.payload;
             scene = buildWebEngineScene(payload, drivers, variants, params);
             spec.onSceneUpdate?.(scene, state);
-            if (!animate) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            emitRects();
+          } else if (command.kind === 'resize' && canvas) {
+            currentDpr =
+              command.dpr || (typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1);
+            cssWidth = Math.max(1, command.width);
+            cssHeight = Math.max(1, command.height);
+            canvas.width = Math.max(1, Math.round(cssWidth * currentDpr));
+            canvas.height = Math.max(1, Math.round(cssHeight * currentDpr));
+            renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            emitRects();
           } else if (command.kind === 'setPlaying') {
             playing = Boolean(command.playing);
             if (playing && animate && !rafId) {
@@ -431,21 +720,27 @@ export function defineWebEngine<TState = Record<string, unknown>>(
               const next = spec.restore!(saved, state);
               if (next !== undefined) state = next;
               if (canvas) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              emitRects();
             }
           : undefined,
         dispose() {
           disposed = true;
+          if (activeHostAccessor === hostAccessor) {
+            activeHostAccessor = null;
+          }
           unsubSignals?.();
           if (rafId && typeof cancelAnimationFrame === 'function') {
             cancelAnimationFrame(rafId);
             rafId = 0;
           }
           spec.dispose?.(state);
-          canvas?.remove();
+          if (ownedCanvas) canvas?.remove();
+          ownedCanvas = false;
           canvas = null;
           listeners.clear();
         },
         authoring,
+        ...(interaction ? { interaction } : {}),
       };
 
       return host;

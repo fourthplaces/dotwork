@@ -1,0 +1,48 @@
+target custom/platformer
+
+public component World1_1 {
+  render Level stage(gravity: 1650, skyTop: "#5c94fc", skyBottom: "#a4d4ff", worldWidth: 2240) {
+    Player hero(x: 96, y: 338, speed: 245, jump: 600, capColor: "#e52521")
+
+    // Main ground segments with a classic pit gap in the middle
+    Platform groundStart(x: 0, y: 368, width: 920, height: 96, kind: "ground")
+    Platform groundMid(x: 1048, y: 368, width: 460, height: 96, kind: "ground")
+    Platform groundEnd(x: 1620, y: 368, width: 620, height: 96, kind: "ground")
+
+    // Floating brick & stone platforms
+    Platform bricksA(x: 240, y: 252, width: 128, height: 28, kind: "brick")
+    Platform bricksHigh(x: 680, y: 196, width: 128, height: 28, kind: "brick")
+    Platform bridge(x: 936, y: 276, width: 96, height: 28, kind: "brick")
+    Platform stairs1(x: 1680, y: 336, width: 128, height: 32, kind: "stone")
+    Platform stairs2(x: 1712, y: 304, width: 96, height: 32, kind: "stone")
+    Platform stairs3(x: 1744, y: 272, width: 64, height: 32, kind: "stone")
+    Platform stairs4(x: 1776, y: 240, width: 32, height: 32, kind: "stone")
+
+    // Bumpable ? blocks
+    QuestionBlock qCoin1(x: 204, y: 252, reward: "coin")
+    QuestionBlock qMushroom(x: 288, y: 156, reward: "mushroom")
+    QuestionBlock qCoin2(x: 1180, y: 244, reward: "coin")
+    QuestionBlock qCoin3(x: 1220, y: 244, reward: "coin")
+
+    // Classic green warp pipes
+    Pipe pipe1(x: 496, y: 304, height: 64)
+    Pipe pipe2(x: 1360, y: 280, height: 88)
+
+    // Stompable patrolling enemies
+    Enemy walker1(x: 400, y: 338, speed: 72, patrolMin: 260, patrolMax: 472)
+    Enemy walker2(x: 780, y: 338, speed: 84, patrolMin: 560, patrolMax: 890)
+    Enemy walker3(x: 1210, y: 338, speed: 78, patrolMin: 1080, patrolMax: 1330)
+
+    // Floating coin arcs
+    Coin c1(x: 264, y: 212)
+    Coin c2(x: 304, y: 212)
+    Coin c3(x: 712, y: 152)
+    Coin c4(x: 752, y: 152)
+    Coin c5(x: 972, y: 228)
+    Coin c6(x: 1196, y: 196)
+    Coin c7(x: 1236, y: 196)
+
+    // Goal flagpole
+    Flagpole goal(x: 1968, y: 136, height: 232)
+  }
+}

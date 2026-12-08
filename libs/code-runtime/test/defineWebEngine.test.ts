@@ -342,3 +342,148 @@ test('golden path: defineWebEngine renders real .pc scene, preserves state acros
     (globalThis as Record<string, unknown>).cancelAnimationFrame = origCancel;
   }
 });
+
+test('defineWebEngine synthesizes StageInteractionHost, selectionManipulator, and Design/Preview mode', async () => {
+  const seenModes: string[] = [];
+  const modeChanges: string[] = [];
+  const plugin = defineWebEngine({
+    targetId: 'custom/editable-scene',
+    animate: false,
+    onModeChange(mode) {
+      modeChanges.push(mode);
+    },
+    render({ mode }) {
+      seenModes.push(mode);
+    },
+    getNodeBounds(scene) {
+      const out: Record<string, { x: number; y: number; width: number; height: number }> = {};
+      for (const n of scene.byTag('Box')) {
+        out[n.sourceId] = {
+          x: Number(n.args.x ?? 0),
+          y: Number(n.args.y ?? 0),
+          width: Number(n.args.width ?? 40),
+          height: Number(n.args.height ?? 40),
+        };
+      }
+      return out;
+    },
+    describeNodeTransform(node) {
+      return { canMove: node.tag === 'Box', canResizeBox: true, canScale: false };
+    },
+    planNodeTransform(gesture, node) {
+      if (gesture.kind === 'move' && gesture.phase === 'end') {
+        return {
+          kind: 'pcMutate',
+          label: `Move ${node.name ?? node.tag}`,
+          ops: [
+            {
+              op: 'setElementArg',
+              elementId: node.sourceId,
+              arg: 'x',
+              value: { kind: 'number', value: Math.round(Number(node.args.x ?? 0) + gesture.dxScreen) },
+            },
+          ],
+        };
+      }
+      return null;
+    },
+  });
+
+  assert.equal(plugin.capabilities.rectSpace, 'world-px');
+  assert.equal(plugin.capabilities.interaction?.hitTest, true);
+  assert.ok(plugin.selectionManipulator);
+
+  const registry = new RenderEngineRegistry();
+  const host = plugin.createHost({ registry });
+  const env = createMockCanvasEnv();
+  const rectsEvents: Array<Record<string, { x: number; y: number; width: number; height: number }>> = [];
+  host.subscribe((fact) => {
+    if (fact.kind === 'rectsUpdated') rectsEvents.push(fact.rects);
+  });
+  host.authoring?.attachSurfaceElement?.('main', env.container as unknown as HTMLElement);
+  host.send({
+    kind: 'applyPayload',
+    payload: {
+      nodes: [
+        {
+          id: 'src-big',
+          sourceId: 'src-big',
+          tag: 'Box',
+          name: 'bg',
+          args: { x: 0, y: 0, width: 200, height: 200 },
+        },
+        {
+          id: 'src-small',
+          sourceId: 'src-small',
+          tag: 'Box',
+          name: 'hero',
+          args: { x: 40, y: 50, width: 30, height: 30 },
+        },
+      ],
+    },
+  });
+
+  // Design mode is default; switching to preview invokes onModeChange and renders with mode='preview'
+  assert.equal(seenModes[seenModes.length - 1], 'design');
+  host.send({ kind: 'setMode', mode: 'preview' });
+  assert.deepEqual(modeChanges, ['preview']);
+  assert.equal(seenModes[seenModes.length - 1], 'preview');
+
+  // Synthesized StageInteractionHost prefers smallest foreground node under cursor
+  assert.ok(host.interaction?.hitTest);
+  const hit = await host.interaction!.hitTest({
+    requestId: 1,
+    surfaceId: 'main',
+    point: { x: 50, y: 60 },
+    intent: 'select',
+  });
+  assert.equal(hit.target?.ref.sourceId, 'src-small');
+  assert.equal(hit.target?.label, 'Box hero');
+  assert.equal(hit.path.length, 2);
+  assert.ok(rectsEvents.some((r) => Boolean(r['src-small'])));
+
+  // Synthesized selectionManipulator plans canonical PcMutationOp on drag end
+  const caps = plugin.selectionManipulator!.describeSelection({
+    entityId: 'src-small',
+    entityLabel: 'Box hero',
+    box: { x: 40, y: 50, width: 30, height: 30 },
+    stageSize: { width: 640, height: 400 },
+    zoom: 1,
+    inspectorSections: [],
+  });
+  assert.equal(caps.canMove, true);
+  assert.equal(caps.canResizeBox, true);
+
+  const plan = plugin.selectionManipulator!.planTransform(
+    {
+      kind: 'move',
+      dxScreen: 25,
+      dyScreen: 0,
+      phase: 'end',
+      startBox: { x: 40, y: 50, width: 30, height: 30 },
+      coalesceKey: 'move:1',
+    },
+    {
+      entityId: 'src-small',
+      entityLabel: 'Box hero',
+      box: { x: 40, y: 50, width: 30, height: 30 },
+      stageSize: { width: 640, height: 400 },
+      zoom: 1,
+      inspectorSections: [],
+    },
+  );
+  assert.deepEqual(plan, {
+    kind: 'pcMutate',
+    label: 'Move hero',
+    ops: [
+      {
+        op: 'setElementArg',
+        elementId: 'src-small',
+        arg: 'x',
+        value: { kind: 'number', value: 65 },
+      },
+    ],
+  });
+
+  host.dispose();
+});

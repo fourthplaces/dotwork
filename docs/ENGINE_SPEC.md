@@ -119,8 +119,34 @@ export interface WebEngineSpec<TState = Record<string, unknown>> {
   init?: (scene: WebEngineScene) => TState;
   /** Called whenever the `.pc` scene, tokens, drivers, or params change. */
   onSceneUpdate?: (scene: WebEngineScene, state: TState) => void;
+  /** Called whenever Studio toggles between Design (`'design'`) and interactive Preview (`'preview'`) mode. */
+  onModeChange?: (mode: WebEngineMode, scene: WebEngineScene, state: TState) => void;
   /** Render one frame to the managed `<canvas>`. */
   render: (frame: WebEngineFrameContext<TState>) => void;
+  /**
+   * Return surface-local logical CSS pixel bounding boxes keyed by `node.sourceId` (or `node.id`).
+   * Automatically synthesizes a universal `StageInteractionHost` (canvas hover, click-to-select,
+   * selection outlines, and Layers-to-canvas sync) with zero Studio special cases.
+   */
+  getNodeBounds?: (
+    scene: WebEngineScene,
+    state: TState,
+    viewport: WebEngineViewport,
+  ) => Record<string, Box>;
+  /** Declare whether a selected scene node supports direct canvas move/resize/scale in Design mode. */
+  describeNodeTransform?: (
+    node: WebEngineNode,
+    scene: WebEngineScene,
+    state: TState,
+  ) => { canMove?: boolean; canResizeBox?: boolean; canScale?: boolean };
+  /** Translate a direct canvas drag/resize/nudge gesture on a selected node into canonical `.pc` mutations. */
+  planNodeTransform?: (
+    gesture: SelectionTransformGesture,
+    node: WebEngineNode,
+    scene: WebEngineScene,
+    state: TState,
+    viewport: WebEngineViewport,
+  ) => SelectionTransformPlan | null;
   /** Handle canvas tool pointer interactions (optional). */
   onPointer?: (ev: WebEnginePointerEvent, scene: WebEngineScene, state: TState, mutate: (ops: PcMutationOp[]) => void) => void;
   /** Return canvas gizmos for the selected node (optional). */
@@ -160,6 +186,8 @@ export interface WebEngineFrameContext<TState> {
   dpr: number;
   time: number;
   dt: number;
+  /** Current Studio stage mode (`'design'` for scene editing, `'preview'` for interactive playback). */
+  mode: WebEngineMode;
   scene: WebEngineScene;
   state: TState;
   signals?: SignalBus;
@@ -285,6 +313,8 @@ export interface GpuFrameContext {
   readonly time: number;
   readonly frame: number;
   readonly dt: number;
+  /** Current Studio stage mode (`'design'` vs `'preview'`). */
+  readonly mode?: 'design' | 'preview';
   /** Deterministic seeded PRNG matching `libs/spices/js/rng.js` (0 <= x < 1). */
   readonly rng: () => number;
   /** Coalesced pointer/stylus samples captured since the previous fixed tick. */
