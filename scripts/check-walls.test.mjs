@@ -183,3 +183,21 @@ test('wall 5 + wall 15 + wall 19 forbid desktop CSS, desktop /conversations/, an
   assert.match(run.output, /wall 19 .*designers\/dotwork-desktop\/src\/chat\.ts/, run.output);
   assert.match(run.output, /wall 15 .*libs\/swift\/Sources\/DotworkPlayer\/Bad\.swift/, run.output);
 });
+
+test('wall 22 + wall 23 + wall 24 enforce surface isolation, zero inline JS in Rust, and view/controller purity', () => {
+  const run = check({
+    'libs/ui/src/views/stage/Bolted.tsx': 'export const X = () => <iframe src="/surface/a.pc" />;\n',
+    'libs/code-runtime/src/webSurfaceHost.ts': 'export const s = "allow-scripts allow-modals";\n',
+    'libs/rust/dotwork-server/src/bad_surface.rs': 'const H: &str = "<script type=\\"module\\">function defineWebEngine(){}</script>";\n',
+    'libs/code-runtime/src/bad_cast.ts': 'export const f = ({ kind: "ready" } as unknown as RendererFact); window.postMessage({}, "*");\n',
+    'examples/paperclip/engines/demo/engine.ts': 'window.addEventListener("keydown", () => new AudioContext());\n',
+    'examples/paperclip/engines/demo/model.ts': 'import { c } from "./controller.ts"; export const x = c;\n',
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 22 .*libs\/ui\/src\/views\/stage\/Bolted\.tsx/, run.output);
+  assert.match(run.output, /wall 22 .*libs\/code-runtime\/src\/webSurfaceHost\.ts/, run.output);
+  assert.match(run.output, /wall 23 .*libs\/rust\/dotwork-server\/src\/bad_surface\.rs/, run.output);
+  assert.match(run.output, /wall 24 .*libs\/code-runtime\/src\/bad_cast\.ts/, run.output);
+  assert.match(run.output, /wall 24 .*examples\/paperclip\/engines\/demo\/engine\.ts/, run.output);
+  assert.match(run.output, /wall 24 .*examples\/paperclip\/engines\/demo\/model\.ts/, run.output);
+});

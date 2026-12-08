@@ -52,6 +52,13 @@ export interface WebEngineNode {
   children: WebEngineNode[];
 }
 
+export interface WebEngineScriptRef {
+  src: string;
+  target?: string;
+  name?: string;
+  args: Record<string, unknown>;
+}
+
 export interface WebEngineScene {
   /** Flattened root nodes from the compiled `.pc` payload. */
   nodes: WebEngineNode[];
@@ -63,6 +70,8 @@ export interface WebEngineScene {
   variants: Record<string, boolean | string>;
   /** Mount params passed from a parent component (if mounted cross-target). */
   params: Record<string, unknown>;
+  /** Script declarations attached to compiled `.pc` components (if any). */
+  scripts: WebEngineScriptRef[];
   /** Helper: find all nodes with a given tag recursively in document order. */
   byTag: (tag: string) => WebEngineNode[];
   /** Helper: find the first node with a given tag recursively. */
@@ -81,7 +90,37 @@ export interface WebEngineViewport {
   zoom?: number;
 }
 
-export interface WebEngineFrameContext<TState> {
+export interface WebEngineInput {
+  /** Currently held keyboard `KeyboardEvent.code`s (only populated in Preview mode). */
+  readonly keys: ReadonlySet<string>;
+  /** Keys pressed since the previous frame (latched on keydown, drained each tick — never misses quick taps). */
+  readonly justPressed: ReadonlySet<string>;
+}
+
+/**
+ * Strictly decoupled Preview-only controller contract for `defineWebEngine()`.
+ * Never instantiated, stepped, or given keyboard listeners in Design mode (`mode === 'design'`),
+ * and cleanly torn down on exit from Preview or `resetSim`.
+ */
+export interface WebEngineController<TState, TRuntime> {
+  /** Create fresh runtime state when entering Preview (or on Reset). Never called in Design mode. */
+  create: (scene: WebEngineScene, state: TState) => TRuntime;
+  /** Optional L1 hot-sync when `.pc` edits arrive while Preview is running. */
+  onSceneUpdate?: (runtime: TRuntime, scene: WebEngineScene, state: TState) => void;
+  /** Step one simulation frame with host-managed Preview input (never called in Design mode). */
+  step: (
+    runtime: TRuntime,
+    scene: WebEngineScene,
+    state: TState,
+    dt: number,
+    input: WebEngineInput,
+    viewport: WebEngineViewport,
+  ) => void;
+  /** Clean up runtime resources (e.g. AudioContext) when leaving Preview or resetting. */
+  dispose?: (runtime: TRuntime) => void;
+}
+
+export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   canvas: HTMLCanvasElement;
   ctx2d: CanvasRenderingContext2D | null;
   width: number;
@@ -93,6 +132,8 @@ export interface WebEngineFrameContext<TState> {
   mode: WebEngineMode;
   scene: WebEngineScene;
   state: TState;
+  /** Active Preview controller runtime (`null` in Design mode!). */
+  runtime: TRuntime | null;
   signals?: SignalBus;
   /** Single canonical write-back channel: emit Paperclip AST mutations to the active `.pc` file. */
   mutate: (ops: PcMutationOp[]) => void;
@@ -107,7 +148,7 @@ export interface WebEnginePointerEvent {
   altKey?: boolean;
 }
 
-export interface WebEngineSpec<TState = Record<string, unknown>> {
+export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unknown> {
   /** Target ID declared in `.pc` (e.g. `"custom/watercolor"`). Optional if `schema.id` is provided. */
   targetId?: string;
   /** Human-readable label shown in Studio. Optional if `schema.label` is provided. */
@@ -124,14 +165,19 @@ export interface WebEngineSpec<TState = Record<string, unknown>> {
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
   /** Optional explicit AI manifest (auto-synthesized from `schema` if omitted). */
   aiManifest?: EngineAiManifest;
-  /** Initialize mutable engine state (called once per host instance, or hydrated via `restore`). */
+  /** Initialize mutable visual state (called once per host instance, or hydrated via `restore`). */
   init?: (scene: WebEngineScene) => TState;
+  /**
+   * Optional decoupled Preview-only controller. Never created or ticked in Design mode;
+   * automatically receives scoped Preview keyboard input and tears down cleanly on exit/reset.
+   */
+  controller?: WebEngineController<TState, TRuntime>;
   /** Called whenever the `.pc` scene, tokens, drivers, or params change. */
   onSceneUpdate?: (scene: WebEngineScene, state: TState) => void;
   /** Called whenever Studio toggles between Design (`'design'`) and interactive Preview (`'preview'`) mode. */
   onModeChange?: (mode: WebEngineMode, scene: WebEngineScene, state: TState) => void;
-  /** Render one frame to the managed `<canvas>`. */
-  render: (frame: WebEngineFrameContext<TState>) => void;
+  /** Render one frame to the managed `<canvas>` (pure visual rendering). */
+  render: (frame: WebEngineFrameContext<TState, TRuntime>) => void;
   /**
    * Return surface-local logical CSS pixel bounding boxes keyed by `node.sourceId` (or `node.id`).
    * Automatically synthesizes a universal `StageInteractionHost` (canvas hover, click-to-select,
@@ -241,6 +287,31 @@ function collectByTag(nodes: WebEngineNode[], tag: string, out: WebEngineNode[])
   }
 }
 
+function extractScriptsFromPayload(payload: unknown): WebEngineScriptRef[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const p = payload as Record<string, unknown>;
+  const out: WebEngineScriptRef[] = [];
+  if (Array.isArray(p.components)) {
+    for (const comp of p.components) {
+      const c = asRecord(comp);
+      if (Array.isArray(c.scripts)) {
+        for (const sc of c.scripts) {
+          const s = asRecord(sc);
+          if (typeof s.src === 'string' && s.src.trim().length > 0) {
+            out.push({
+              src: s.src,
+              target: typeof s.target === 'string' ? s.target : undefined,
+              name: typeof s.name === 'string' ? s.name : undefined,
+              args: asRecord(s.args),
+            });
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export function buildWebEngineScene(
   payload: unknown,
   drivers: Record<string, number>,
@@ -249,6 +320,7 @@ export function buildWebEngineScene(
 ): WebEngineScene {
   const p = asRecord(payload);
   const nodes = extractNodesFromPayload(payload);
+  const scripts = extractScriptsFromPayload(payload);
   const tokens = asRecord(p.tokens);
   const mergedParams = { ...asRecord(p.params), ...params };
   const byTag = (tag: string): WebEngineNode[] => {
@@ -262,6 +334,7 @@ export function buildWebEngineScene(
     drivers: { ...drivers },
     variants: { ...variants },
     params: mergedParams,
+    scripts,
     byTag,
     firstTag: (tag: string) => byTag(tag)[0],
   };
@@ -318,8 +391,8 @@ function boxContains(box: Box, x: number, y: number): boolean {
  * & `selectionManipulator` when `getNodeBounds` / `planNodeTransform` are provided,
  * and supports `snapshot()`/`restore()` across HMR.
  */
-export function defineWebEngine<TState = Record<string, unknown>>(
-  spec: WebEngineSpec<TState>,
+export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unknown>(
+  spec: WebEngineSpec<TState, TRuntime>,
 ): RenderEnginePlugin {
   const targetId = spec.targetId ?? (spec.schema ? getSchemaTargetId(spec.schema) : '');
   if (!targetId) {
@@ -366,15 +439,19 @@ export function defineWebEngine<TState = Record<string, unknown>>(
 
   const pcStyleSchema = spec.schema ? createSchemaPcStyleSchema(spec.schema) : undefined;
 
-  let activeHostAccessor: {
+  type HostAccessor = {
     getScene: () => WebEngineScene;
     getState: () => TState;
     getViewport: () => WebEngineViewport;
-  } | null = null;
+  };
+  const hostAccessors: HostAccessor[] = [];
+  const getActiveHostAccessor = (): HostAccessor | null =>
+    hostAccessors.length > 0 ? hostAccessors[hostAccessors.length - 1]! : null;
 
   const selectionManipulator: EngineSelectionManipulator | undefined = spec.planNodeTransform
     ? {
         describeSelection(ctx) {
+          const activeHostAccessor = getActiveHostAccessor();
           if (!activeHostAccessor) {
             return { canMove: false, canResizeBox: false, canScale: false };
           }
@@ -395,6 +472,7 @@ export function defineWebEngine<TState = Record<string, unknown>>(
           return { canMove: true, canResizeBox: false, canScale: false };
         },
         planTransform(gesture, ctx) {
+          const activeHostAccessor = getActiveHostAccessor();
           if (!activeHostAccessor) return null;
           const scene = activeHostAccessor.getScene();
           const state = activeHostAccessor.getState();
@@ -426,6 +504,7 @@ export function defineWebEngine<TState = Record<string, unknown>>(
       let payload: unknown = ctx.mount?.compiledPayload ?? ctx.initialPayload ?? null;
       let scene = buildWebEngineScene(payload, drivers, variants, params);
       let state: TState = spec.init ? spec.init(scene) : ({} as TState);
+      let runtime: TRuntime | null = null;
       let canvas: HTMLCanvasElement | null = null;
       let rafId = 0;
       let disposed = false;
@@ -438,18 +517,113 @@ export function defineWebEngine<TState = Record<string, unknown>>(
       let cssHeight = 400;
       let currentDpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
 
+      const keys = new Set<string>();
+      const justPressed = new Set<string>();
+      let keysAttached = false;
+      const CONTROLLER_PREVENT_KEYS = new Set([
+        'ArrowUp',
+        'ArrowDown',
+        'ArrowLeft',
+        'ArrowRight',
+        'Space',
+      ]);
+
+      const isEditableTarget = (target: EventTarget | null): boolean => {
+        if (!target || typeof target !== 'object') return false;
+        const el = target as { tagName?: string; isContentEditable?: boolean };
+        const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true;
+      };
+
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (disposed || mode !== 'preview' || isEditableTarget(e.target)) return;
+        if (!e.repeat) justPressed.add(e.code);
+        keys.add(e.code);
+        if (CONTROLLER_PREVENT_KEYS.has(e.code)) {
+          e.preventDefault();
+        }
+      };
+
+      const onKeyUp = (e: KeyboardEvent) => {
+        keys.delete(e.code);
+      };
+
+      const onWindowBlur = () => {
+        keys.clear();
+        justPressed.clear();
+      };
+
+      const attachPreviewKeys = () => {
+        if (!spec.controller || keysAttached || typeof window === 'undefined') return;
+        window.addEventListener('keydown', onKeyDown);
+        window.addEventListener('keyup', onKeyUp);
+        window.addEventListener('blur', onWindowBlur);
+        keysAttached = true;
+      };
+
+      const detachPreviewKeys = () => {
+        if (keysAttached && typeof window !== 'undefined') {
+          window.removeEventListener('keydown', onKeyDown);
+          window.removeEventListener('keyup', onKeyUp);
+          window.removeEventListener('blur', onWindowBlur);
+        }
+        keysAttached = false;
+        keys.clear();
+        justPressed.clear();
+      };
+
+      const enterPreviewController = () => {
+        if (!spec.controller) return;
+        attachPreviewKeys();
+        if (runtime === null) {
+          runtime = spec.controller.create(scene, state);
+        }
+      };
+
+      const exitPreviewController = () => {
+        detachPreviewKeys();
+        if (runtime !== null) {
+          const prev = runtime;
+          runtime = null;
+          spec.controller?.dispose?.(prev);
+        }
+      };
+
+      const resetPreviewController = () => {
+        keys.clear();
+        justPressed.clear();
+        if (runtime !== null) {
+          const prev = runtime;
+          runtime = null;
+          spec.controller?.dispose?.(prev);
+        }
+        if (mode === 'preview' && spec.controller) {
+          runtime = spec.controller.create(scene, state);
+        }
+      };
+
+      const shouldAnimateNow = (): boolean =>
+        spec.controller ? animate && playing && mode === 'preview' : animate && playing;
+
+      const stopRaf = () => {
+        if (rafId && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      };
+
       const getViewport = (): WebEngineViewport => ({
         width: cssWidth,
         height: cssHeight,
         dpr: currentDpr,
       });
 
-      const hostAccessor = {
+      const hostAccessor: HostAccessor = {
         getScene: () => scene,
         getState: () => state,
         getViewport,
       };
-      activeHostAccessor = hostAccessor;
+      hostAccessors.push(hostAccessor);
 
       const emit = (fact: RendererFact) => {
         for (const l of listeners) l(fact);
@@ -466,7 +640,7 @@ export function defineWebEngine<TState = Record<string, unknown>>(
         emit({
           kind: 'pcMutationRequested',
           ops,
-        } as unknown as RendererFact);
+        });
       };
 
       const unsubSignals = ctx.signals?.subscribe('*', () => {
@@ -481,6 +655,9 @@ export function defineWebEngine<TState = Record<string, unknown>>(
         if (changed) {
           scene = buildWebEngineScene(payload, drivers, variants, params);
           spec.onSceneUpdate?.(scene, state);
+          if (runtime !== null) {
+            spec.controller?.onSceneUpdate?.(runtime, scene, state);
+          }
           renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
           emitRects();
         }
@@ -491,6 +668,10 @@ export function defineWebEngine<TState = Record<string, unknown>>(
         if (startTime === 0) startTime = nowMs;
         const dt = lastTime === 0 ? 1 / 60 : Math.min(0.1, Math.max(0, (nowMs - lastTime) / 1000));
         lastTime = nowMs;
+        if (mode === 'preview' && spec.controller && runtime !== null && playing) {
+          spec.controller.step(runtime, scene, state, dt, { keys, justPressed }, getViewport());
+          justPressed.clear();
+        }
         const dpr = currentDpr;
         const ctx2d = canvas.getContext('2d');
         spec.render({
@@ -504,13 +685,14 @@ export function defineWebEngine<TState = Record<string, unknown>>(
           mode,
           scene,
           state,
+          runtime,
           signals: ctx.signals,
           mutate,
         });
       };
 
       const scheduleFrame = () => {
-        if (disposed || !canvas || !animate || !playing) return;
+        if (disposed || !canvas || !shouldAnimateNow()) return;
         if (typeof requestAnimationFrame !== 'function') return;
         rafId = requestAnimationFrame((nowMs) => {
           rafId = 0;
@@ -531,7 +713,6 @@ export function defineWebEngine<TState = Record<string, unknown>>(
         el.height = Math.round(cssHeight * currentDpr);
         canvas = el;
         lastTime = 0;
-        emit({ kind: 'ready', scenes: [], sceneIndex: 0 } as unknown as RendererFact);
         renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
         emitRects();
         scheduleFrame();
@@ -630,7 +811,7 @@ export function defineWebEngine<TState = Record<string, unknown>>(
         onToolPointer: spec.onPointer
           ? (ev) => {
               spec.onPointer!(ev, scene, state, mutate);
-              if (!animate) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              if (!shouldAnimateNow()) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             }
           : undefined,
         onDropAction: spec.onDropAction
@@ -641,7 +822,7 @@ export function defineWebEngine<TState = Record<string, unknown>>(
                 scene,
                 state,
               );
-              if (!animate) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+              if (!shouldAnimateNow()) renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             }
           : undefined,
       };
@@ -664,14 +845,33 @@ export function defineWebEngine<TState = Record<string, unknown>>(
           } else if (command.kind === 'setMode') {
             if (mode !== command.mode) {
               mode = command.mode;
+              if (mode === 'preview') {
+                enterPreviewController();
+                lastTime = 0;
+              } else {
+                exitPreviewController();
+                if (!shouldAnimateNow()) stopRaf();
+              }
               spec.onModeChange?.(mode, scene, state);
             }
+            renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
+            emitRects();
+            if (shouldAnimateNow() && !rafId) {
+              lastTime = 0;
+              scheduleFrame();
+            }
+          } else if (command.kind === 'resetSim') {
+            resetPreviewController();
+            lastTime = 0;
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
           } else if (command.kind === 'setDriver' && typeof command.value === 'number') {
             drivers[command.driver] = command.value;
             scene = buildWebEngineScene(payload, drivers, variants, params);
             spec.onSceneUpdate?.(scene, state);
+            if (runtime !== null) {
+              spec.controller?.onSceneUpdate?.(runtime, scene, state);
+            }
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
           } else if (command.kind === 'applyPayload') {
@@ -679,6 +879,9 @@ export function defineWebEngine<TState = Record<string, unknown>>(
             payload = command.payload;
             scene = buildWebEngineScene(payload, drivers, variants, params);
             spec.onSceneUpdate?.(scene, state);
+            if (runtime !== null) {
+              spec.controller?.onSceneUpdate?.(runtime, scene, state);
+            }
             renderOneFrame(typeof performance !== 'undefined' ? performance.now() : 0);
             emitRects();
           } else if (command.kind === 'resize' && canvas) {
@@ -692,12 +895,11 @@ export function defineWebEngine<TState = Record<string, unknown>>(
             emitRects();
           } else if (command.kind === 'setPlaying') {
             playing = Boolean(command.playing);
-            if (playing && animate && !rafId) {
+            if (shouldAnimateNow() && !rafId) {
               lastTime = 0;
               scheduleFrame();
-            } else if (!playing && rafId && typeof cancelAnimationFrame === 'function') {
-              cancelAnimationFrame(rafId);
-              rafId = 0;
+            } else if (!shouldAnimateNow()) {
+              stopRaf();
             }
           }
         },
@@ -725,14 +927,11 @@ export function defineWebEngine<TState = Record<string, unknown>>(
           : undefined,
         dispose() {
           disposed = true;
-          if (activeHostAccessor === hostAccessor) {
-            activeHostAccessor = null;
-          }
+          const idx = hostAccessors.indexOf(hostAccessor);
+          if (idx >= 0) hostAccessors.splice(idx, 1);
           unsubSignals?.();
-          if (rafId && typeof cancelAnimationFrame === 'function') {
-            cancelAnimationFrame(rafId);
-            rafId = 0;
-          }
+          stopRaf();
+          exitPreviewController();
           spec.dispose?.(state);
           if (ownedCanvas) canvas?.remove();
           ownedCanvas = false;

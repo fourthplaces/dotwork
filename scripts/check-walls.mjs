@@ -309,6 +309,58 @@ for (const f of all) {
       fail(19, f, 'dotwork-server references retired StudioHost (use SessionStore directly)');
     }
   }
+  // Wall 22: Surface isolation & zero bolted-on iframe/bridge hacks in Studio, UI, or designers.
+  if (
+    (f.rel.startsWith('libs/studio/src/') ||
+      f.rel.startsWith('libs/ui/src/') ||
+      (f.rel.startsWith('designers/') && !f.rel.includes('/src-tauri/') && !f.rel.includes('/dist-embed/'))) &&
+    /\.(ts|tsx|js|mjs|cjs)$/.test(f.rel)
+  ) {
+    if (/<iframe\b|createElement\(\s*['"]iframe['"]\s*\)/.test(f.code)) {
+      fail(22, f, 'bolts on an <iframe> directly in Studio/UI/designer (use createWebSurfaceHost behind StageHost in @dotwork/code-runtime)');
+    }
+    if (/contentWindow\??\.postMessage\(|['"]dotwork\.canvas-bridge\//.test(f.code)) {
+      fail(22, f, 'speaks CanvasBridge postMessage directly outside @dotwork/stage-protocol + @dotwork/code-runtime');
+    }
+  }
+  if (f.rel === 'libs/code-runtime/src/webSurfaceHost.ts') {
+    if (/allow-modals/.test(f.code)) {
+      fail(22, f, 'webSurfaceHost must never grant allow-modals to isolated surfaces');
+    }
+  }
+  // Wall 23: Single source of truth for Surface::Web runtime — zero inline JS engine/bridge shims in Rust
+  // and zero wildcard postMessage(..., '*') across code-runtime and dotwork-server.
+  if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('.rs')) {
+    const prodRust = f.text.split('#[cfg(test)]')[0] ?? f.text;
+    if (
+      (f.rel.includes('surface') || f.rel.includes('session_routes') || f.rel.includes('pc_live')) &&
+      /<script\s+type="module"\s*>/.test(prodRust)
+    ) {
+      fail(23, f, 'embeds inline <script type="module"> JS in Rust surface server (bundle from libs/code-runtime/src/surfaceRuntime.ts instead)');
+    }
+    if (/\bfunction\s+(defineWebEngine|buildWebEngineScene)\b/.test(prodRust)) {
+      fail(23, f, 'duplicates engine-kit JS inside Rust (must serve single-source surface-runtime.js)');
+    }
+    if (/['"]dotwork\.canvas-bridge\//.test(prodRust)) {
+      fail(23, f, 'hardcodes CanvasBridge channel string in Rust (single source of truth is libs/stage-protocol/src/canvasBridge.ts)');
+    }
+    if (/\.postMessage\([^)]*,\s*['"]\*['"]\s*\)/.test(prodRust)) {
+      fail(23, f, 'uses wildcard postMessage(..., "*") in Rust (pin explicit parentOrigin)');
+    }
+  }
+  // Wall 24: Zero contract-bypass RendererFact casts or wildcard postMessage in @dotwork/code-runtime,
+  // and zero wildcard CanvasBridge literals outside canvasBridge.ts.
+  if (f.rel.startsWith('libs/code-runtime/src/') && f.rel.endsWith('.ts')) {
+    if (/as\s+unknown\s+as\s+RendererFact\b/.test(f.code)) {
+      fail(24, f, 'uses contract-bypass cast "as unknown as RendererFact" (add proper variant to RendererFact)');
+    }
+    if (/\.postMessage\([^)]*,\s*['"]\*['"]\s*\)/.test(f.code)) {
+      fail(24, f, 'uses wildcard postMessage(..., "*") (pin explicit targetOrigin / parentOrigin)');
+    }
+    if (/['"]dotwork\.canvas-bridge\//.test(f.code)) {
+      fail(24, f, 'hardcodes CanvasBridge channel literal (import CANVAS_BRIDGE_CHANNEL from @dotwork/stage-protocol)');
+    }
+  }
   if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('Cargo.toml')) {
     if (/^\s*dotwork-studio(?:\.workspace)?\s*=/m.test(f.text)) {
       fail(19, f, 'dotwork-studio is retired — use dotwork-runtime + dotwork-server SessionStore');
@@ -644,6 +696,30 @@ for (const ef of eventFiles) {
   }
 }
 
+// Wall 24b: Example engine View/Model purity — view `engine.ts` has zero global keyboard listeners,
+// AudioContext, or setInterval; leaf `model.ts` imports neither `./engine` nor `./controller`.
+for (const engFile of walkFiles(join(root, 'examples'))) {
+  const rel = relative(root, engFile);
+  if (!/\/engines\/[^/]+\/(engine|model)\.ts$/.test(rel)) continue;
+  const text = readFileSync(engFile, 'utf8');
+  const code = text.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  if (rel.endsWith('/engine.ts')) {
+    if (/window\.addEventListener\(\s*['"](keydown|keyup)['"]/.test(code)) {
+      fail(24, { rel }, 'engine.ts registers global keyboard listeners (move gameplay input to controller.ts via WebEngineController)');
+    }
+    if (/\b(AudioContext|webkitAudioContext)\b/.test(code)) {
+      fail(24, { rel }, 'engine.ts instantiates AudioContext (move audio strictly into Preview-only controller.ts)');
+    }
+    if (/\bsetInterval\s*\(/.test(code)) {
+      fail(24, { rel }, 'engine.ts uses setInterval (drive simulation strictly through WebEngineController.step)');
+    }
+  } else if (rel.endsWith('/model.ts')) {
+    if (/from\s+['"]\.\/(engine|controller)(?:\.ts)?['"]/.test(code)) {
+      fail(24, { rel }, 'model.ts must stay a pure leaf module (must not import ./engine or ./controller)');
+    }
+  }
+}
+
 if (broken.length > 0) {
   console.error(
     `The walls are broken in ${broken.length} place${broken.length === 1 ? '' : 's'}:\n` +
@@ -652,4 +728,4 @@ if (broken.length > 0) {
   process.exit(1);
 }
 
-console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–21).`);
+console.log(`The walls hold: ${all.length} files checked across ${TARGET_ROOTS.length} web packages (walls 1–24).`);

@@ -98,7 +98,7 @@ export interface EngineArgSpec {
 Import `defineWebEngine` from `@dotwork/engine-kit` — `dotwork-compiler` compiles TypeScript/TSX in-process via `oxc` with inline sourcemaps (zero Node.js or `esbuild` required at runtime).
 
 ```ts
-export interface WebEngineSpec<TState = Record<string, unknown>> {
+export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unknown> {
   /** Target ID declared in `.pc` (e.g. `"custom/watercolor"`). Optional if `schema.id` is provided. */
   targetId?: string;
   /** Human-readable label shown in Studio. Optional if `schema.label` is provided. */
@@ -115,14 +115,19 @@ export interface WebEngineSpec<TState = Record<string, unknown>> {
   dropActions?: (kind: DropSourceKind) => DropActionSpec[];
   /** Optional explicit AI manifest (auto-synthesized from `schema` if omitted). */
   aiManifest?: EngineAiManifest;
-  /** Initialize mutable engine state (called once per host instance, or hydrated via `restore`). */
+  /** Initialize mutable visual state (called once per host instance, or hydrated via `restore`). */
   init?: (scene: WebEngineScene) => TState;
+  /**
+   * Optional decoupled Preview-only controller. Never created or ticked in Design mode;
+   * automatically receives scoped Preview keyboard input and tears down cleanly on exit/reset.
+   */
+  controller?: WebEngineController<TState, TRuntime>;
   /** Called whenever the `.pc` scene, tokens, drivers, or params change. */
   onSceneUpdate?: (scene: WebEngineScene, state: TState) => void;
   /** Called whenever Studio toggles between Design (`'design'`) and interactive Preview (`'preview'`) mode. */
   onModeChange?: (mode: WebEngineMode, scene: WebEngineScene, state: TState) => void;
-  /** Render one frame to the managed `<canvas>`. */
-  render: (frame: WebEngineFrameContext<TState>) => void;
+  /** Render one frame to the managed `<canvas>` (pure visual rendering). */
+  render: (frame: WebEngineFrameContext<TState, TRuntime>) => void;
   /**
    * Return surface-local logical CSS pixel bounding boxes keyed by `node.sourceId` (or `node.id`).
    * Automatically synthesizes a universal `StageInteractionHost` (canvas hover, click-to-select,
@@ -172,13 +177,15 @@ export interface WebEngineScene {
   variants: Record<string, boolean | string>;
   /** Mount params passed from a parent component (if mounted cross-target). */
   params: Record<string, unknown>;
+  /** Script declarations attached to compiled `.pc` components (if any). */
+  scripts: WebEngineScriptRef[];
   /** Helper: find all nodes with a given tag recursively in document order. */
   byTag: (tag: string) => WebEngineNode[];
   /** Helper: find the first node with a given tag recursively. */
   firstTag: (tag: string) => WebEngineNode | undefined;
 }
 
-export interface WebEngineFrameContext<TState> {
+export interface WebEngineFrameContext<TState, TRuntime = unknown> {
   canvas: HTMLCanvasElement;
   ctx2d: CanvasRenderingContext2D | null;
   width: number;
@@ -190,6 +197,8 @@ export interface WebEngineFrameContext<TState> {
   mode: WebEngineMode;
   scene: WebEngineScene;
   state: TState;
+  /** Active Preview controller runtime (`null` in Design mode!). */
+  runtime: TRuntime | null;
   signals?: SignalBus;
   /** Single canonical write-back channel: emit Paperclip AST mutations to the active `.pc` file. */
   mutate: (ops: PcMutationOp[]) => void;

@@ -19,6 +19,7 @@ import type {
   RenderedNode,
 } from './engine.ts';
 import type { StageInteractionHost } from './interaction.ts';
+import type { PcMutationOp } from './paperclip.ts';
 
 export type BookEntity = Record<string, unknown>;
 
@@ -525,7 +526,8 @@ export type RendererFact =
   | { kind: 'computedUpdated'; state: ComputedNodeState }
   | { kind: 'nodesSynced'; nodes: RenderedNode[] }
   | { kind: 'gizmosUpdated'; nodeId: string; gizmos: GizmoSpec[] }
-  | { kind: 'editsEmitted'; edits: AuthoringEdit[] };
+  | { kind: 'editsEmitted'; edits: AuthoringEdit[] }
+  | { kind: 'pcMutationRequested'; ops: PcMutationOp[] };
 
 /**
  * Optional studio-only authoring capability implemented symmetrically by RenderHost, ParticleHost,

@@ -1,0 +1,458 @@
+// Decoupled `Surface::Web` StageHost mounting any isolated compiled target URL inside a
+// sandboxed distinct-origin `<iframe>` and speaking the universal `CanvasBridge`
+// (`dotwork.canvas-bridge/v1`) wire protocol over `postMessage`.
+// Zero React, zero Studio imports, zero target branching.
+
+import {
+  createCanvasBridgeEnvelope,
+  isCanvasBridgeEnvelope,
+  isSurfaceToStudioMessage,
+  type AuthoringHost,
+  type Box,
+  type CanvasLogLevel,
+  type CanvasSurfaceDiagnostic,
+  type CanvasUpdateOutcome,
+  type HitTestRequest,
+  type HitTestResult,
+  type InspectorControlValue,
+  type RendererCommand,
+  type RendererFact,
+  type StageHost,
+  type StageInteractionHost,
+  type StudioToSurfaceMessage,
+  type SurfaceId,
+} from '@dotwork/stage-protocol';
+
+export interface IsolatedSurfaceUrlOptions {
+  /** Base HTTP endpoint of `dotwork-server` (e.g. `http://127.0.0.1:8659`). */
+  apiBase: string;
+  /** Active session ID. */
+  sessionId: string;
+  /** Entry `.pc` path relative to the session (e.g. `scene.pc`). */
+  entryPath: string;
+  /** Unique surface instance ID used to derive a distinct `<surfaceId>.localhost` origin. */
+  surfaceId: string;
+  /** Initial mode (`'design'` when embedded in Studio, `'preview'` when standalone). */
+  mode?: 'design' | 'preview';
+  /** Studio parent origin for strict `postMessage` pinning. */
+  parentOrigin?: string;
+  /** Unguessable per-mount bridge token validated on every envelope. */
+  bridgeToken?: string;
+}
+
+/**
+ * Generate a 128-bit hex nonce for authenticating CanvasBridge envelopes.
+ */
+export function generateBridgeToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+}
+
+/**
+ * Build a distinct-origin `Surface::Web` URL so embedded iframes never share an origin with Studio.
+ * Maps loopback hosts (`127.0.0.1` / `localhost`) to `dw-surface-<safeId>.localhost:<port>`.
+ */
+export function buildIsolatedSurfaceUrl(opts: IsolatedSurfaceUrlOptions): string {
+  const base = new URL(opts.apiBase);
+  const safeId = opts.surfaceId.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '') || 'main';
+  if (
+    base.hostname === '127.0.0.1' ||
+    base.hostname === 'localhost' ||
+    base.hostname === '::1' ||
+    base.hostname === '[::1]'
+  ) {
+    base.hostname = `dw-surface-${safeId}.localhost`;
+  }
+  const cleanEntry = opts.entryPath.replace(/^\/+/, '');
+  const encodedEntry = cleanEntry
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  base.pathname = `/api/dotwork/sessions/${encodeURIComponent(opts.sessionId)}/surface/${encodedEntry}`;
+  base.search = '';
+  if (opts.mode) base.searchParams.set('mode', opts.mode);
+  if (opts.parentOrigin) base.searchParams.set('parentOrigin', opts.parentOrigin);
+  if (opts.bridgeToken) base.searchParams.set('token', opts.bridgeToken);
+  return base.toString();
+}
+
+export interface WebSurfaceHostOptions {
+  /** Target ID owned by this host (e.g. `'html'`, `'custom/platformer'`). */
+  targetId: string;
+  /** Distinct-origin isolated URL to mount inside the sandboxed iframe. */
+  surfaceUrl: string;
+  /** Active session ID bound to this surface instance. */
+  sessionId: string;
+  /** Unguessable per-mount token pinned on every CanvasBridge envelope. */
+  bridgeToken?: string;
+  /** Explicit postMessage targetOrigin (defaults to `new URL(surfaceUrl).origin`; never `'*'`). */
+  targetOrigin?: string;
+  /** Optional iframe `sandbox` attribute override (never includes `allow-modals` by default). */
+  sandbox?: string;
+  /** Optional iframe `allow` permissions policy. */
+  allow?: string;
+  /** Called when the surface finishes booting and completes the CanvasBridge handshake. */
+  onReady?: (capabilities?: { supportsHotPatch?: boolean }) => void;
+  /** Optional runtime log callback from the isolated surface. */
+  onLog?: (level: CanvasLogLevel, text: string) => void;
+  /** Optional runtime/compiler diagnostic callback from the isolated surface. */
+  onError?: (diagnostic: CanvasSurfaceDiagnostic) => void;
+  /** Optional callback when the surface requests returning to Edit mode. */
+  onRequestExit?: () => void;
+  /** Optional callback reporting whether a revision updated hot, restarted, or failed. */
+  onUpdateOutcome?: (revision: number, outcome: CanvasUpdateOutcome) => void;
+}
+
+function resolveStrictOrigin(url: string): string | null {
+  try {
+    const parsed =
+      typeof window !== 'undefined' && window.location
+        ? new URL(url, window.location.href)
+        : new URL(url);
+    return parsed.origin && parsed.origin !== 'null' ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost {
+  const listeners = new Set<(fact: RendererFact) => void>();
+  const pendingHits = new Map<
+    number,
+    { resolve: (res: HitTestResult) => void; timer: ReturnType<typeof setTimeout> | null }
+  >();
+  const targetOrigin = options.targetOrigin ?? resolveStrictOrigin(options.surfaceUrl);
+  const bridgeToken = options.bridgeToken;
+
+  let iframe: HTMLIFrameElement | null = null;
+  let containerEl: HTMLElement | null = null;
+  let disposed = false;
+  let ready = false;
+  let mode: 'design' | 'preview' = 'design';
+  let paused = true;
+  let revision = 0;
+  let lastRects: Record<string, Box> = {};
+
+  // Desired state snapshot replayed on every `ready` so an iframe reload never loses Studio state.
+  let desiredPayload: { payload: unknown; revision: number } | null = null;
+  const desiredVars: Record<string, string | number> = {};
+  let desiredVariants: Record<string, boolean> | null = null;
+
+  const emit = (fact: RendererFact) => {
+    for (const fn of listeners) fn(fact);
+  };
+
+  const postToSurface = (message: StudioToSurfaceMessage) => {
+    if (disposed || !targetOrigin || targetOrigin === '*') return;
+    const win = iframe?.contentWindow;
+    if (!win || (!ready && message.type !== 'handshake')) return;
+    try {
+      win.postMessage(
+        createCanvasBridgeEnvelope(options.sessionId, revision, message, bridgeToken),
+        targetOrigin,
+      );
+    } catch {
+      // Ignore transient detached window postMessage errors during teardown
+    }
+  };
+
+  const replayDesiredState = () => {
+    if (!ready || disposed) return;
+    if (desiredPayload) {
+      postToSurface({
+        type: 'applyPayload',
+        payload: desiredPayload.payload,
+        revision: desiredPayload.revision,
+      });
+    }
+    if (Object.keys(desiredVars).length > 0) {
+      postToSurface({ type: 'patchVars', vars: { ...desiredVars } });
+    }
+    if (desiredVariants) {
+      postToSurface({ type: 'setVariants', variants: { ...desiredVariants } });
+    }
+  };
+
+  const syncIframePointerMode = (allowFocus: boolean) => {
+    if (!iframe) return;
+    iframe.style.pointerEvents = mode === 'preview' ? 'auto' : 'none';
+    if (!allowFocus) return;
+    if (mode === 'preview') {
+      try {
+        iframe.contentWindow?.focus?.();
+      } catch {
+        // Cross-origin focus may be ignored by browser policy
+      }
+    } else {
+      try {
+        iframe.blur?.();
+      } catch {
+        // Ignore
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          window.focus?.();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  };
+
+  const handleWindowMessage = (event: MessageEvent) => {
+    if (disposed || !iframe || !targetOrigin) return;
+    if (event.source !== iframe.contentWindow) return;
+    if (event.origin !== targetOrigin) return;
+    if (!isCanvasBridgeEnvelope(event.data, options.sessionId, bridgeToken)) return;
+    if (!isSurfaceToStudioMessage(event.data.message)) return;
+
+    const msg = event.data.message;
+    switch (msg.type) {
+      case 'ready': {
+        ready = true;
+        postToSurface({ type: 'handshake', mode, paused });
+        replayDesiredState();
+        if (mode === 'preview') syncIframePointerMode(true);
+        options.onReady?.(msg.capabilities);
+        break;
+      }
+      case 'updated': {
+        options.onUpdateOutcome?.(msg.revision, msg.outcome);
+        break;
+      }
+      case 'rectsUpdated': {
+        lastRects = msg.rects;
+        emit({ kind: 'rectsUpdated', rects: msg.rects });
+        break;
+      }
+      case 'hitTestResult': {
+        const entry = pendingHits.get(msg.requestId);
+        if (entry) {
+          pendingHits.delete(msg.requestId);
+          if (entry.timer !== null) clearTimeout(entry.timer);
+          entry.resolve({
+            requestId: msg.requestId,
+            revision: msg.revision,
+            target: msg.target,
+            path: msg.path,
+          });
+        }
+        break;
+      }
+      case 'log': {
+        options.onLog?.(msg.level, msg.text);
+        break;
+      }
+      case 'error': {
+        options.onError?.(msg.diagnostic);
+        if (msg.fatal) {
+          emit({ kind: 'loadFailed', message: msg.diagnostic.message });
+        }
+        break;
+      }
+      case 'requestExit': {
+        options.onRequestExit?.();
+        break;
+      }
+    }
+  };
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', handleWindowMessage);
+  }
+
+  const detachIframe = () => {
+    ready = false;
+    for (const [reqId, entry] of pendingHits.entries()) {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      entry.resolve({ requestId: reqId, revision, target: null, path: [] });
+    }
+    pendingHits.clear();
+    iframe?.remove();
+    iframe = null;
+    if (containerEl) {
+      containerEl.textContent = '';
+      containerEl = null;
+    }
+  };
+
+  const disposeHost = () => {
+    if (disposed) return;
+    disposed = true;
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('message', handleWindowMessage);
+    }
+    detachIframe();
+    listeners.clear();
+  };
+
+  const authoring: AuthoringHost = {
+    attachSurfaceElement(_surfaceId: SurfaceId, container: HTMLElement | null) {
+      detachIframe();
+      if (!container || disposed) return;
+      if (!targetOrigin || targetOrigin === '*') {
+        emit({ kind: 'loadFailed', message: `Invalid surface URL origin: ${options.surfaceUrl}` });
+        return;
+      }
+      const studioOrigin =
+        typeof window !== 'undefined' && window.location ? window.location.origin : null;
+      if (studioOrigin && studioOrigin !== 'null' && targetOrigin === studioOrigin) {
+        emit({
+          kind: 'loadFailed',
+          message: `Refusing to mount isolated surface on Studio origin (${targetOrigin}); use buildIsolatedSurfaceUrl().`,
+        });
+        return;
+      }
+      containerEl = container;
+      container.textContent = '';
+      const frame = container.ownerDocument.createElement('iframe');
+      frame.setAttribute('data-dotwork-web-surface', options.targetId);
+      // Distinct-origin isolation (`dw-surface-<id>.localhost:<port>`) + zero `allow-modals`
+      frame.setAttribute(
+        'sandbox',
+        options.sandbox ?? 'allow-scripts allow-same-origin allow-forms',
+      );
+      if (options.allow) {
+        frame.setAttribute('allow', options.allow);
+      }
+      frame.style.width = '100%';
+      frame.style.height = '100%';
+      frame.style.border = '0';
+      frame.style.display = 'block';
+      frame.style.background = 'transparent';
+      frame.src = options.surfaceUrl;
+      iframe = frame;
+      syncIframePointerMode(false);
+      container.appendChild(frame);
+      if (mode === 'preview') {
+        syncIframePointerMode(true);
+      }
+    },
+    setControl(controlId: string, value: InspectorControlValue) {
+      if (controlId.startsWith('var.') && (typeof value === 'string' || typeof value === 'number')) {
+        const key = controlId.slice('var.'.length);
+        desiredVars[key] = value;
+        postToSurface({ type: 'patchVars', vars: { [key]: value } });
+      }
+    },
+  };
+
+  const interaction: StageInteractionHost = {
+    hitTest(request: HitTestRequest): Promise<HitTestResult> {
+      if (disposed || !iframe || !ready) {
+        const hits: Array<{ id: string; box: Box; area: number }> = [];
+        for (const [id, box] of Object.entries(lastRects)) {
+          if (
+            box.width > 0 &&
+            box.height > 0 &&
+            request.point.x >= box.x &&
+            request.point.x <= box.x + box.width &&
+            request.point.y >= box.y &&
+            request.point.y <= box.y + box.height
+          ) {
+            hits.push({ id, box, area: box.width * box.height });
+          }
+        }
+        hits.sort((a, b) => b.area - a.area);
+        const path = hits.map(({ id, box }) => ({
+          ref: {
+            targetId: options.targetId,
+            surfaceId: request.surfaceId,
+            mountPath: [] as readonly string[],
+            runtimeId: id,
+            virtId: id,
+            sourceId: id,
+          },
+          label: id,
+          role: 'object' as const,
+          selectable: true,
+          drillable: false,
+          overlays: [
+            {
+              id: `hit:${id}`,
+              shape: { kind: 'rect' as const, box },
+              tone: request.intent === 'hover' ? ('hover' as const) : ('selection' as const),
+              label: id,
+            },
+          ],
+        }));
+        return Promise.resolve({
+          requestId: request.requestId,
+          revision,
+          target: path.length > 0 ? path[path.length - 1]! : null,
+          path,
+        });
+      }
+
+      return new Promise<HitTestResult>((resolve) => {
+        const timer = setTimeout(() => {
+          pendingHits.delete(request.requestId);
+          resolve({ requestId: request.requestId, revision, target: null, path: [] });
+        }, 120);
+        pendingHits.set(request.requestId, { resolve, timer });
+        postToSurface({
+          type: 'hitTest',
+          requestId: request.requestId,
+          surfaceId: request.surfaceId,
+          x: request.point.x,
+          y: request.point.y,
+          intent: request.intent,
+        });
+      });
+    },
+  };
+
+  return {
+    send(command: RendererCommand) {
+      if (disposed) return;
+      switch (command.kind) {
+        case 'setMode': {
+          mode = command.mode;
+          paused = mode !== 'preview';
+          syncIframePointerMode(true);
+          postToSurface({ type: 'setMode', mode });
+          postToSurface({ type: 'setPaused', paused });
+          break;
+        }
+        case 'setPlaying': {
+          paused = !command.playing;
+          postToSurface({ type: 'setPaused', paused });
+          break;
+        }
+        case 'applyPayload': {
+          revision += 1;
+          desiredPayload = { payload: command.payload, revision };
+          for (const k of Object.keys(desiredVars)) delete desiredVars[k];
+          postToSurface({ type: 'applyPayload', payload: command.payload, revision });
+          break;
+        }
+        case 'setVariants': {
+          desiredVariants = { ...command.variants };
+          postToSurface({ type: 'setVariants', variants: command.variants });
+          break;
+        }
+        case 'resetSim': {
+          postToSurface({ type: 'reset' });
+          break;
+        }
+        case 'dispose': {
+          disposeHost();
+          break;
+        }
+      }
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    dispose: disposeHost,
+    authoring,
+    interaction,
+  };
+}

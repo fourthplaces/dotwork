@@ -1213,6 +1213,50 @@ public component {comp_name} {{\n\
         }))
     }
 
+    /// Render a warm, isolated `Surface::Web` HTML shell for any `.pc` entry in the session.
+    /// Zero inline JS — loads the single-source `/api/dotwork/surface-runtime.js` bundle.
+    pub fn render_session_surface_html(
+        &self,
+        session_id: &str,
+        pc_path: &str,
+        opts: &crate::surface_html::SurfaceRenderOptions<'_>,
+    ) -> Result<String, String> {
+        let compiled = self.compile_pc_engine(session_id, pc_path)?;
+        let target_id = compiled
+            .get("targetId")
+            .and_then(Value::as_str)
+            .unwrap_or("html");
+        let engine_entry = if target_id != "html" {
+            self.list_engine_files(session_id)
+                .ok()
+                .and_then(|v| {
+                    v.get("customEngines")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| {
+                            arr.iter().find_map(|item| {
+                                let tid = item.get("targetId").and_then(Value::as_str)?;
+                                if tid == target_id {
+                                    item.get("entryPath")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string)
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                })
+        } else {
+            None
+        };
+        Ok(crate::surface_html::render_surface_html(
+            session_id,
+            pc_path,
+            &compiled,
+            engine_entry.as_deref(),
+            opts,
+        ))
+    }
+
     pub fn read_pc_file(&self, session_id: &str, rel_path: &str) -> Result<Option<String>, String> {
         let guard = self.sessions.read().expect("session lock");
         let s = guard

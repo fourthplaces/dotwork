@@ -487,3 +487,143 @@ test('defineWebEngine synthesizes StageInteractionHost, selectionManipulator, an
 
   host.dispose();
 });
+
+test('defineWebEngine controller is strictly dormant in Design mode, steps with latched input in Preview, resets cleanly, and detaches listeners on exit', () => {
+  const winListeners = new Map<string, Set<(e: unknown) => void>>();
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+  const queuedRaf: FrameRequestCallback[] = [];
+
+  (globalThis as Record<string, unknown>).window = {
+    devicePixelRatio: 1,
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (e: unknown) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+  (globalThis as Record<string, unknown>).requestAnimationFrame = (cb: FrameRequestCallback) => {
+    queuedRaf.push(cb);
+    return queuedRaf.length;
+  };
+  (globalThis as Record<string, unknown>).cancelAnimationFrame = () => {};
+
+  try {
+    let createdCount = 0;
+    let disposedCount = 0;
+    let sceneUpdateCount = 0;
+    let jumpEvents = 0;
+    const seenRuntimes: Array<{ steps: number } | null> = [];
+
+    const plugin = defineWebEngine<{ theme: string }, { steps: number; x: number }>({
+      targetId: 'custom/controller-separation',
+      animate: true,
+      init() {
+        return { theme: 'calm' };
+      },
+      controller: {
+        create() {
+          createdCount += 1;
+          return { steps: 0, x: 100 };
+        },
+        onSceneUpdate() {
+          sceneUpdateCount += 1;
+        },
+        step(rt, _scene, _state, _dt, input) {
+          rt.steps += 1;
+          if (input.keys.has('ArrowRight')) rt.x += 10;
+          if (input.justPressed.has('Space')) jumpEvents += 1;
+        },
+        dispose() {
+          disposedCount += 1;
+        },
+      },
+      render({ runtime }) {
+        seenRuntimes.push(runtime ? { steps: runtime.steps } : null);
+      },
+    });
+
+    const registry = new RenderEngineRegistry();
+    const env = createMockCanvasEnv();
+    const host = plugin.createHost({ registry });
+    host.authoring?.attachSurfaceElement?.('main', env.container as unknown as HTMLElement);
+
+    // 1. Design mode: controller NEVER created, ZERO keyboard listeners, ZERO idle rAF loops!
+    assert.equal(createdCount, 0);
+    assert.equal(disposedCount, 0);
+    assert.equal(winListeners.get('keydown')?.size ?? 0, 0);
+    assert.equal(queuedRaf.length, 0);
+    assert.equal(seenRuntimes[seenRuntimes.length - 1], null);
+
+    // 2. Enter Preview: controller created, keyboard attached, rAF scheduled
+    host.send({ kind: 'setMode', mode: 'preview' });
+    assert.equal(createdCount, 1);
+    assert.equal(winListeners.get('keydown')?.size, 1);
+    assert.ok(queuedRaf.length >= 1);
+    assert.equal(seenRuntimes[seenRuntimes.length - 1]?.steps, 1);
+
+    // 3. Simulate a quick Space tap (keydown + keyup BEFORE next rAF) -> latched in justPressed!
+    let prevented = false;
+    const keydownHandler = [...(winListeners.get('keydown') ?? [])][0]!;
+    const keyupHandler = [...(winListeners.get('keyup') ?? [])][0]!;
+    keydownHandler({
+      code: 'Space',
+      repeat: false,
+      target: null,
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    keyupHandler({ code: 'Space' });
+    assert.equal(prevented, true);
+
+    // Fire next rAF tick -> step consumes latched justPressed Space and drains it
+    queuedRaf.shift()!(33.3);
+    assert.equal(jumpEvents, 1);
+    assert.equal(seenRuntimes[seenRuntimes.length - 1]?.steps, 2);
+
+    // Fire another tick without keydown -> justPressed must be drained (no double jump!)
+    queuedRaf.shift()!(50.0);
+    assert.equal(jumpEvents, 1);
+
+    // 4. L1 scene update while Preview is running notifies controller.onSceneUpdate
+    host.send({
+      kind: 'applyPayload',
+      payload: {
+        components: [
+          {
+            name: 'Stage',
+            scripts: [{ src: './controller.ts', target: 'web', args: {} }],
+            root: { id: 'root-1', tag: 'World', args: {}, children: [] },
+          },
+        ],
+      },
+    });
+    assert.equal(sceneUpdateCount, 1);
+
+    // 5. Reset recreates runtime cleanly
+    host.send({ kind: 'resetSim' });
+    assert.equal(disposedCount, 1);
+    assert.equal(createdCount, 2);
+    assert.equal(seenRuntimes[seenRuntimes.length - 1]?.steps, 1);
+
+    // 6. Return to Design: controller disposed, listeners removed, runtime is null
+    host.send({ kind: 'setMode', mode: 'design' });
+    assert.equal(disposedCount, 2);
+    assert.equal(winListeners.get('keydown')?.size ?? 0, 0);
+    assert.equal(seenRuntimes[seenRuntimes.length - 1], null);
+
+    host.dispose();
+  } finally {
+    (globalThis as Record<string, unknown>).window = prevWindow;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancel;
+  }
+});

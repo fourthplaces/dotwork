@@ -35,14 +35,29 @@ export {
   buildWebEngineScene,
   defineWebEngine,
   type SnapshotCapableHost,
+  type WebEngineController,
   type WebEngineFrameContext,
+  type WebEngineInput,
   type WebEngineMode,
   type WebEngineNode,
   type WebEnginePointerEvent,
   type WebEngineScene,
+  type WebEngineScriptRef,
   type WebEngineSpec,
   type WebEngineViewport,
 } from './defineWebEngine.ts';
+export {
+  buildIsolatedSurfaceUrl,
+  createWebSurfaceHost,
+  generateBridgeToken,
+  type IsolatedSurfaceUrlOptions,
+  type WebSurfaceHostOptions,
+} from './webSurfaceHost.ts';
+export {
+  bootDotworkSurface,
+  type DotworkSurfaceBootConfig,
+  type SurfaceScriptMeta,
+} from './surfaceRuntime.ts';
 export {
   captureEngineSnapshot,
   guardEnginePlugin,

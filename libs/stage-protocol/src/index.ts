@@ -1,3 +1,4 @@
+export * from './canvasBridge.ts';
 export * from './geom.ts';
 export * from './engine.ts';
 export * from './gpuBudget.ts';

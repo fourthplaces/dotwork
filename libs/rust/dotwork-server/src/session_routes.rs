@@ -94,6 +94,7 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/capabilities", get(capabilities))
         .route("/api/dotwork/schemas", get(list_target_schemas))
         .route("/api/dotwork/engines", get(list_engines))
+        .route("/api/dotwork/surface-runtime.js", get(serve_surface_runtime_js))
         .route(
             "/api/dotwork/sessions/{id}",
             get(get_snapshot).delete(close_session),
@@ -168,6 +169,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route(
             "/api/dotwork/sessions/{id}/pc-compile/{*path}",
             get(compile_pc_file),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/surface/{*path}",
+            get(serve_session_surface),
         )
         .route("/api/dotwork/sessions/{id}/code", get(list_code_files))
         .route(
@@ -286,6 +291,95 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/studio/", get(studio_index))
         .route("/studio/{*path}", get(studio_asset))
         .with_state(store)
+        .layer(axum::middleware::from_fn(surface_host_isolation_middleware))
+}
+
+fn extract_host_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    without_scheme
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+pub fn is_surface_subdomain_host(host_or_origin: &str) -> bool {
+    let host = extract_host_name(host_or_origin);
+    host.starts_with("dw-surface-") && host.ends_with(".localhost")
+}
+
+pub fn is_read_only_surface_route(method: &Method, path: &str) -> bool {
+    if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return false;
+    }
+    if path == "/api/dotwork/surface-runtime.js" {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix("/api/dotwork/sessions/") else {
+        return false;
+    };
+    let Some((session_id, tail)) = rest.split_once('/') else {
+        return false;
+    };
+    if session_id.is_empty() {
+        return false;
+    }
+    tail == "events"
+        || tail.starts_with("surface/")
+        || tail.starts_with("engines-esm/")
+        || tail.starts_with("code-esm/")
+        || tail.starts_with("assets/")
+        || tail.starts_with("pc-compile/")
+}
+
+pub fn is_mutating_method(method: &Method) -> bool {
+    !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+async fn surface_host_isolation_middleware(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let host_is_surface = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(is_surface_subdomain_host)
+        .unwrap_or(false);
+    let origin_header = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    let origin_is_surface = origin_header.map(is_surface_subdomain_host).unwrap_or(false);
+    let origin_is_null = origin_header
+        .map(|o| o.eq_ignore_ascii_case("null"))
+        .unwrap_or(false);
+
+    if origin_is_null && is_mutating_method(request.method()) {
+        return err_json(
+            StatusCode::FORBIDDEN,
+            "Sandboxed null origins may not invoke mutating session or workspace routes.",
+        );
+    }
+
+    if (host_is_surface || origin_is_surface)
+        && !is_read_only_surface_route(request.method(), request.uri().path())
+    {
+        return err_json(
+            StatusCode::FORBIDDEN,
+            "Isolated surface origins may only access read-only surface, ESM, asset, and event routes.",
+        );
+    }
+
+    next.run(request).await
 }
 
 async fn cors_middleware(
@@ -2103,6 +2197,77 @@ async fn compile_pc_file(
     }
 }
 
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct SurfaceQuery {
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    parent_origin: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
+}
+
+async fn serve_surface_runtime_js() -> Response {
+    let mut resp = Response::new(axum::body::Body::from(
+        crate::surface_html::SURFACE_RUNTIME_JS,
+    ));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/javascript; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
+async fn serve_session_surface(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, path)): Path<(String, String)>,
+    Query(query): Query<SurfaceQuery>,
+) -> Response {
+    let opts = crate::surface_html::SurfaceRenderOptions {
+        initial_mode: query.mode.as_deref(),
+        parent_origin: query.parent_origin.as_deref(),
+        bridge_token: query.token.as_deref(),
+    };
+    let (status, html) = match store.render_session_surface_html(&id, &path, &opts) {
+        Ok(doc) => (StatusCode::OK, doc),
+        Err(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            crate::surface_html::render_surface_error_html(&path, &e),
+        ),
+    };
+    let mut resp = Response::new(axum::body::Body::from(html));
+    *resp.status_mut() = status;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self' http://localhost:* http://127.0.0.1:* tauri://localhost",
+        ),
+    );
+    resp
+}
+
 async fn stream_pc_chunk(
     State(store): State<Arc<SessionStore>>,
     Path(id): Path<String>,
@@ -2920,4 +3085,90 @@ async fn live_feedback_queue(
         &headers,
     )
     .await
+}
+
+#[cfg(test)]
+mod surface_isolation_tests {
+    use super::*;
+
+    #[test]
+    fn surface_subdomains_are_restricted_to_read_only_surface_routes() {
+        assert!(is_surface_subdomain_host("dw-surface-main.localhost:8659"));
+        assert!(is_surface_subdomain_host("http://dw-surface-s1.localhost:8659"));
+        assert!(!is_surface_subdomain_host("localhost:5185"));
+        assert!(!is_surface_subdomain_host("127.0.0.1:8659"));
+
+        assert!(is_read_only_surface_route(&Method::GET, "/api/dotwork/surface-runtime.js"));
+        assert!(is_read_only_surface_route(&Method::GET, "/api/dotwork/sessions/sess-1/surface/scene.pc"));
+        assert!(is_read_only_surface_route(&Method::GET, "/api/dotwork/sessions/sess-1/engines-esm/pixel-platformer/engine.ts"));
+        assert!(is_read_only_surface_route(&Method::GET, "/api/dotwork/sessions/sess-1/code-esm/interactive-map.ts"));
+        assert!(is_read_only_surface_route(&Method::GET, "/api/dotwork/sessions/sess-1/events"));
+
+        // Mutations, MCP, Studio, and workspace transactions MUST be blocked for surface origins
+        assert!(!is_read_only_surface_route(&Method::POST, "/api/dotwork/sessions/sess-1/tx"));
+        assert!(!is_read_only_surface_route(&Method::POST, "/api/dotwork/sessions/sess-1/command"));
+        assert!(!is_read_only_surface_route(&Method::GET, "/api/dotwork/sessions/sess-1/tx"));
+        assert!(!is_read_only_surface_route(&Method::GET, "/studio/"));
+        assert!(!is_read_only_surface_route(&Method::POST, "/mcp"));
+        assert!(is_mutating_method(&Method::POST));
+        assert!(is_mutating_method(&Method::PUT));
+        assert!(is_mutating_method(&Method::DELETE));
+        assert!(!is_mutating_method(&Method::GET));
+    }
+
+    #[tokio::test]
+    async fn middleware_blocks_null_origin_and_surface_host_mutations_while_serving_runtime() {
+        let store = SessionStore::new(
+            crate::designer::LlmDesignerProvider::from_env(),
+            crate::vision::AutoVisionProvider::from_env(),
+            false,
+        );
+        let app = standalone_session_router(store);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 1. Sandboxed `Origin: null` POST to /tx MUST be 403 Forbidden
+        let resp = client
+            .post(format!("http://{addr}/api/dotwork/sessions/sess-1/tx"))
+            .header("Origin", "null")
+            .header("Content-Type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 2. Surface subdomain Origin POST to /tx MUST be 403 Forbidden
+        let resp = client
+            .post(format!("http://{addr}/api/dotwork/sessions/sess-1/tx"))
+            .header("Origin", format!("http://dw-surface-main.localhost:{}", addr.port()))
+            .header("Content-Type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 3. Surface subdomain Host GET /api/dotwork/surface-runtime.js MUST be 200 OK
+        let resp = client
+            .get(format!("http://{addr}/api/dotwork/surface-runtime.js"))
+            .header("Host", format!("dw-surface-main.localhost:{}", addr.port()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert!(resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("javascript"));
+
+        server.abort();
+    }
 }

@@ -47,10 +47,27 @@ pub fn lower_generic_json(graph: &PcGraph) -> Result<EngineCompileOutput, String
         if let Some(ref el) = comp.render {
             nodes.push(build_generic_node(&format!("comp:{ci}"), el));
         }
+        let scripts_json: Vec<Value> = comp
+            .scripts
+            .iter()
+            .map(|sc| {
+                let mut args = Map::new();
+                for (k, v) in &sc.args {
+                    args.insert(k.clone(), resolve_expr_to_json(graph, &graph.entry, v));
+                }
+                json!({
+                    "src": args.get("src").cloned().unwrap_or(Value::Null),
+                    "target": args.get("target").cloned().unwrap_or(Value::Null),
+                    "name": args.get("name").cloned().unwrap_or(Value::Null),
+                    "args": args,
+                })
+            })
+            .collect();
         components_json.push(json!({
             "name": comp.name,
             "isPublic": comp.is_public,
             "props": props_json,
+            "scripts": scripts_json,
             "root": root_json,
         }));
     }
