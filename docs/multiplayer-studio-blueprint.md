@@ -1,7 +1,8 @@
 # Dotwork Multiplayer Studio & Headless Designer Blueprint
 
-> **Status:** Locked Architecture Specification (v1.0 — Post-Pressure-Test & Adversarial Review)
-> **Scope:** Central Workspace Hub (`dotworkd`), `Principal → Session → Channel` Identity, Two-Lane `WorkspaceChannel`, Consistency & Causality Model, Localhost Threat Model, `source_id` / Disk-Participant Stability, Unified Participant Messaging (Stage Comments + Chat), Coarse MCP Participant Adapter, and Litmus Tests `L1–L9`.
+> **Status:** Locked Architecture Specification (v1.0 — Implemented & Verified via `L1–L14`)
+> **Scope:** Central Workspace Hub (`dotworkd`), `Principal → Session → Channel` Identity, Two-Lane `WorkspaceChannel`, Consistency & Causality Model, Localhost Threat Model, `source_id` / Disk-Participant Stability, Unified Participant Messaging (Stage Comments + Chat), Server-TTL Ephemeral Presence, Coarse MCP Participant Adapter, and Litmus Tests `L1–L14`.
+> **Companion Roadmap & Design Homework:** [agentic-canvas-capabilities-homework.md](agentic-canvas-capabilities-homework.md) — Expressive spatial communication (Doodle + Motion-Arrow overlay), boolean capability negotiation across Dotwork/Mothership/Omono, typed interactive `MessageBlock`s, and multi-stage engine pipelines.
 
 ---
 
