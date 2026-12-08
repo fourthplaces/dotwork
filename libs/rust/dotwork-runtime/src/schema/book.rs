@@ -37,7 +37,14 @@ pub struct BookDocument {
 impl BookDocument {
     /// Reads a book straight from its text, so entities and holds keep their order.
     pub fn from_json(text: &str) -> Result<BookDocument, SchemaError> {
-        Ok(serde_json::from_str(text)?)
+        #[cfg(feature = "legacy-codecs")]
+        {
+            Ok(serde_json::from_str(text)?)
+        }
+        #[cfg(not(feature = "legacy-codecs"))]
+        {
+            crate::schema::decode::typed(crate::schema::decode::parse(text)?)
+        }
     }
 
     pub fn to_json(&self) -> String {

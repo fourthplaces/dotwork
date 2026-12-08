@@ -3,7 +3,7 @@
 // 1) Code-split ESM package outputs in `dist/` (engines as lazy chunks).
 // 2) Lean shader-only standalone browser embed `dist/dotwork-player-shader.js` (+ `dist/player_wasm_bg.wasm`)
 //    with ZERO Brushwork/particle-shapes/web-frame/legacy-ReaderPlayer bloat.
-// 3) Full multi-engine standalone browser embed `dist/dotwork-player.js` (+ `dist/runtime_wasm_bg.wasm`).
+// 3) Full multi-engine standalone browser embed `dist/dotwork-player.js` (+ `dist/player_wasm_bg.wasm`).
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,6 @@ import { build } from 'esbuild';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..');
-const readerWasmPath = resolve(pkgRoot, '../render-host/wasm/pkg-reader/runtime_wasm_bg.wasm');
 const playerWasmPath = resolve(pkgRoot, '../render-host/wasm/pkg-player/player_wasm_bg.wasm');
 
 const shared = {
@@ -103,7 +102,6 @@ await build({
 });
 
 mkdirSync(resolve(pkgRoot, 'dist'), { recursive: true });
-copyFileSync(readerWasmPath, resolve(pkgRoot, 'dist/runtime_wasm_bg.wasm'));
 copyFileSync(playerWasmPath, resolve(pkgRoot, 'dist/player_wasm_bg.wasm'));
 
 // 4) Self-contained ESM package (`dist/standalone/`) bundling internal workspace deps
@@ -130,7 +128,6 @@ await build({
   },
   logLevel: 'info',
 });
-copyFileSync(readerWasmPath, resolve(standaloneDir, 'runtime_wasm_bg.wasm'));
 copyFileSync(playerWasmPath, resolve(standaloneDir, 'player_wasm_bg.wasm'));
 writeFileSync(
   resolve(standaloneDir, 'index.d.ts'),

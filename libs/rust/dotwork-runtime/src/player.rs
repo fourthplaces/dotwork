@@ -1372,15 +1372,17 @@ impl Player {
     pub fn from_json_supporting(text: &str, options: PlayerOptions, supported: &[Capability]) -> Result<Self, PlayerError> {
         let value: Value =
             serde_json::from_str(text).map_err(|e| invalid_bundle(format!("The bundle isn't JSON: {e}.")))?;
-        let is_dotwork = value.get("format").and_then(Value::as_str) == Some(DOTWORK_FORMAT) || value.get("skin").is_some();
+        let is_dotwork =
+            value.get("format").and_then(Value::as_str) == Some(DOTWORK_FORMAT) || value.get("skin").is_some();
         if is_dotwork {
-            let bundle: DotworkBundle =
-                serde_json::from_value(value).map_err(|e| invalid_bundle(format!("The .dotwork bundle can't be read: {e}.")))?;
+            let bundle: DotworkBundle = serde_json::from_value(value)
+                .map_err(|e| invalid_bundle(format!("The .dotwork bundle can't be read: {e}.")))?;
             return Self::from_dotwork_supporting(bundle, options, supported);
         }
+        #[cfg(feature = "legacy-codecs")]
         if value.get("document").is_some() {
-            let bundle: PublishedBundle =
-                serde_json::from_value(value).map_err(|e| invalid_bundle(format!("The render bundle can't be read: {e}.")))?;
+            let bundle: PublishedBundle = serde_json::from_value(value)
+                .map_err(|e| invalid_bundle(format!("The render bundle can't be read: {e}.")))?;
             return Self::from_published(bundle, options);
         }
         Err(invalid_bundle("This is neither a .dotwork bundle nor a render-bundle/v2."))

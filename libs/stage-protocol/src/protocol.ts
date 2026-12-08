@@ -609,6 +609,14 @@ export type StageHost = {
   send: (command: RendererCommand) => void;
   subscribe: (listener: (fact: RendererFact) => void) => () => void;
   dispose: () => void;
+  /** Unified lean StageHost methods (preferred over legacy `RendererCommand` / `AuthoringHost`). */
+  applyDocument?: (doc: unknown) => void;
+  setControl?: (
+    controlId: string,
+    value: InspectorControlValue,
+    opts?: { preview?: boolean; targetId?: string | null },
+  ) => void;
+  invokeAction?: (actionId: string, payload?: Record<string, unknown>) => void | Promise<unknown>;
   /** Engine-owned frame capture for AI Live Eyes, thumbnails, filmstrips, and media export. */
   captureFrame?: (opts?: {
     width?: number;
@@ -616,7 +624,7 @@ export type StageHost = {
     time?: number;
     format?: 'png' | 'webp' | 'svg';
   }) => Promise<CapturedFrameResult | null>;
-  /** Optional authoring capability (present on studio-authorable hosts like RenderBoardHost). */
+  /** Optional authoring capability (present on studio-authorable hosts). */
   readonly authoring?: AuthoringHost;
   /** Optional target-agnostic visual interaction facet (hitTest, measure, drop targets, live overlays). */
   readonly interaction?: StageInteractionHost;

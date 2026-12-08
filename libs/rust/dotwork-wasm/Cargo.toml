@@ -1,6 +1,6 @@
 [package]
 name = "dotwork-wasm"
-description = "WASM bindings over dotwork-runtime (and optional dotwork-studio until Wave 4): pkg-player builds with default-features=false (zero legacy-codecs, zero dotwork-player-ffi)."
+description = "Lean WASM bindings over dotwork-runtime (`pkg-player` / `WasmDotworkPlayer` only — zero legacy codecs, zero studio, zero dotwork-player-ffi)."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.89"
@@ -9,25 +9,14 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[features]
-# - default (`pkg-studio`): WasmRenderStudio + WasmStudioProject + WasmRenderPlayer + WasmDotworkPlayer
-# - `--no-default-features --features reader` (`pkg-reader`): WasmRenderPlayer + WasmDotworkPlayer + legacy helpers
-# - `--no-default-features` (`pkg-player`): WasmDotworkPlayer ONLY over lean dotwork-runtime (legacy-codecs OFF!)
-default = ["reader", "studio"]
-reader = ["dotwork-runtime/legacy-codecs"]
-studio = ["reader", "dep:dotwork-studio"]
-
 [dependencies]
-dotwork-runtime.workspace = true
+dotwork-runtime = { workspace = true, default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.130"
-
-# Studio only (pkg-studio; removed in Wave 4).
-dotwork-studio = { workspace = true, optional = true }
 
 [lints.rust]
 unsafe_code = "deny"
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--strip-debug"]
+wasm-opt = ["-Oz", "--converge", "--dce", "--vacuum", "--low-memory-unused", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--strip-debug"]

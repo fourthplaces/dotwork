@@ -5,7 +5,7 @@
 // a scroll driver sets the tick to `u * 360`; a cue adds 8), so a frame at a time is a replay.
 
 import { createMainStageHost, DEFAULT_STYLE_KNOBS, type BookDocument, type RendererFact, type StyleKnobs } from '@dotwork/particle-host';
-import type { ReaderClock } from '@dotwork/render-host/reader';
+import type { ReaderClock } from '@dotwork/render-host/player-wasm';
 import { bookFromRecipe } from '../bundle.ts';
 import type { Control } from '../clock.ts';
 import { DotworkError } from '../types.ts';

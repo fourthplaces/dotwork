@@ -1,7 +1,7 @@
 // 100% target-agnostic Paperclip Render Engine protocol & registry — 1:1 TypeScript mirror of
 // `libs/rust/paperclip-engine`. Zero HTML/CSS, zero DOM/React/WebGL dependencies.
 
-import type { Box, Size } from './geom.ts';
+import type { Box, RectSpace, Size } from './geom.ts';
 import type {
   ComponentPreviewPolicy,
   ComponentPreviewProvider,
@@ -98,6 +98,8 @@ export type CanvasToolGesture = {
   end: readonly [number, number];
   /** Pixel dimensions of the active scope surface (used by pixel-layout engines like HTML). */
   surfaceSize?: { width: number; height: number };
+  /** World CSS pixel bounds of the active scope surface. */
+  scopeBox?: Box;
   shiftKey?: boolean;
   altKey?: boolean;
 };
@@ -213,6 +215,8 @@ export type EngineCapabilities = {
   categoryLabel?: string;
   pluralLabel?: string;
   surfaceKind?: EngineSurfaceKind;
+  /** Coordinate space of reported node bounding boxes (`'world-px'` for layout engines, `'normalized'` for proportional canvases). */
+  rectSpace?: RectSpace;
   defaultEntryFile?: string;
   /** Default primitive container tag when creating a blank component or element (e.g. `div`, `Entity`, `Layer`). */
   defaultElementTag?: string;
@@ -481,8 +485,13 @@ export type SelectionTransformGesture =
     }
   | {
       kind: 'nudge';
+      /** World CSS pixel delta (preferred; `1px` or `10px` with Shift). */
+      dxPx?: number;
+      dyPx?: number;
+      /** Normalized fraction of `stageSize` (`dxPx / stageSize.width`). */
       dxNorm: number;
       dyNorm: number;
+      scopeBox?: Box;
     };
 
 export type SelectionTransformPlan =

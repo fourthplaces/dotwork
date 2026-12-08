@@ -262,7 +262,14 @@ pub struct RenderDocument {
 
 impl RenderDocument {
     pub fn from_json(text: &str) -> Result<RenderDocument, SchemaError> {
-        Ok(serde_json::from_str(text)?)
+        #[cfg(feature = "legacy-codecs")]
+        {
+            Ok(serde_json::from_str(text)?)
+        }
+        #[cfg(not(feature = "legacy-codecs"))]
+        {
+            crate::schema::decode::typed(crate::schema::decode::parse(text)?)
+        }
     }
 
     pub fn to_json(&self) -> String {
@@ -522,7 +529,14 @@ pub struct PublishedBundle {
 
 impl PublishedBundle {
     pub fn from_json(text: &str) -> Result<PublishedBundle, SchemaError> {
-        Ok(serde_json::from_str(text)?)
+        #[cfg(feature = "legacy-codecs")]
+        {
+            Ok(serde_json::from_str(text)?)
+        }
+        #[cfg(not(feature = "legacy-codecs"))]
+        {
+            crate::schema::decode::typed(crate::schema::decode::parse(text)?)
+        }
     }
 
     pub fn to_json(&self) -> String {

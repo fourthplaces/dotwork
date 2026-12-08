@@ -246,10 +246,16 @@ export class HtmlPatchSurface {
   private lastHeadSignature = '';
   private slotStartMeta = new WeakMap<Node, SlotStartMeta>();
   private slotEndMeta = new WeakMap<Node, SlotEndMeta>();
+  private readonly handleWindowBlur = () => {
+    this.clearPreviewStyles();
+  };
 
   constructor(container: HTMLElement, options: HtmlPatchSurfaceOptions) {
     this.container = container;
     this.doc = options.doc ?? container.ownerDocument;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('blur', this.handleWindowBlur);
+    }
     this.registry = options.registry;
     this.mountManager = new HtmlMountManager({
       doc: this.doc,
@@ -1109,6 +1115,10 @@ export class HtmlPatchSurface {
   }
 
   dispose(): void {
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('blur', this.handleWindowBlur);
+    }
+    this.clearPreviewStyles();
     this.mountGeneration += 1;
     this.disposeHeadNodes();
     this.disposeBackingMounts();

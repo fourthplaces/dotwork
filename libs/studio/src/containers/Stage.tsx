@@ -885,10 +885,23 @@ export function Stage(props: {
             }
             onNudgeSelected={
               activeManipulator && manipulatorCtx && selectionCaps.canMove
-                ? (dxNorm, dyNorm) => {
+                ? (dxPx, dyPx) => {
+                    const scopeBox = {
+                      x: 0,
+                      y: 0,
+                      width: Math.max(1, manipulatorCtx.stageSize.width),
+                      height: Math.max(1, manipulatorCtx.stageSize.height),
+                    };
                     commitTransformPlan(
                       activeManipulator.planTransform(
-                        { kind: 'nudge', dxNorm, dyNorm },
+                        {
+                          kind: 'nudge',
+                          dxPx,
+                          dyPx,
+                          dxNorm: dxPx / scopeBox.width,
+                          dyNorm: dyPx / scopeBox.height,
+                          scopeBox,
+                        },
                         manipulatorCtx,
                       ),
                     );

@@ -9,10 +9,22 @@
 
 use std::ffi::OsStr;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use dotwork_studio::normalize;
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
 
 /// Where the dev companion listens unless told otherwise (the Python server is 8650).
 pub const DEFAULT_PORT: u16 = 8651;
@@ -110,7 +122,7 @@ impl Default for ServerConfig {
 /// An absolute, lexically normal path: relative ones against the current folder.
 fn absolute(path: &std::path::Path) -> Option<PathBuf> {
     let absolute = std::path::absolute(path).ok()?;
-    normalize(&absolute)
+    Some(normalize(&absolute))
 }
 
 fn push_unique(roots: &mut Vec<PathBuf>, path: PathBuf) {

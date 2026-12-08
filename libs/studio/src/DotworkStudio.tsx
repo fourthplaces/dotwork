@@ -58,13 +58,12 @@ import {
   type StageHost,
 } from '@dotwork/stage-protocol';
 import {
-  createRenderBoardHost,
-  ensureStudioWasmReady,
+  createSkinStageHost,
+  loadPlayerWasm,
   loadStarterRenderModule,
   buildDefaultRenderDocument,
   skinEnginePlugin,
   STARTER_RENDER_PROJECTS,
-  upgradeLegacyModuleJson,
 } from '@dotwork/render-host';
 import { initialState, type DotworkState } from './app/state.ts';
 import type { DotworkEvent } from './app/events.ts';
@@ -889,8 +888,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     const machine = useMemo(() => {
       const kept: Stamped<DotworkEvent>[] = [];
       const loadArtworkModule = async (moduleId: string): Promise<ArtworkModule> => {
-        await ensureStudioWasmReady();
-        const loaded = await loadStarterRenderModule(moduleId, upgradeLegacyModuleJson);
+        await loadPlayerWasm().catch(() => {});
+        const loaded = await loadStarterRenderModule(moduleId);
         const manifest = loaded.manifest;
         const spec = STARTER_RENDER_PROJECTS.find((s) => s.moduleId === moduleId);
         return {
@@ -1401,7 +1400,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           // Artwork engine deps
           loadArtworkModule,
           createArtworkHost: (moduleId, snap) =>
-            createRenderBoardHost({ moduleId, initialSnapshot: snap }),
+            createSkinStageHost({ moduleId, initialSnapshot: snap }),
           watchArtworkElements: (cb) => {
             artworkWatchersRef.current.add(cb);
             return () => artworkWatchersRef.current.delete(cb);
@@ -2483,7 +2482,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         const state = machine.getState();
         const activeProject = selectActiveProject(state) ?? projectRef.current;
         if (activeProject.engine === 'render-module' && activeProject.renderModuleId) {
-          hostRef.current = createRenderBoardHost({
+          hostRef.current = createSkinStageHost({
             moduleId: activeProject.renderModuleId,
             initialSnapshot: state.stage.renderBoardsByProject[activeProject.id] ?? null,
           });

@@ -1181,7 +1181,6 @@ dependencies = [
  "dotwork-paperclip",
  "dotwork-player-ffi",
  "dotwork-runtime",
- "dotwork-studio",
  "futures-util",
  "image",
  "live-view",
@@ -1195,17 +1194,6 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "zip",
-]
-
-[[package]]
-name = "dotwork-studio"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "dotwork-compiler",
- "dotwork-runtime",
- "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]

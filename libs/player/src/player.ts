@@ -155,7 +155,7 @@ class PlayerImpl {
   private rejectMounted!: (err: unknown) => void;
   private ac: AbortController;
   private lastScene: string | null = null;
-  private lastPlan: import('@dotwork/render-host/reader').RenderPlan | null = null;
+  private lastPlan: import('@dotwork/render-host/player-wasm').RenderPlan | null = null;
   private behaviorRunner: BehaviorRunner | null = null;
   private pointerX = 0.5;
   private pointerY = 0.5;

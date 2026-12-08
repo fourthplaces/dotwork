@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod build_cmd;
+mod catalog;
 mod config;
 mod export_cmd;
 mod mcp_cmd;
@@ -22,7 +23,6 @@ use dotwork_compiler::export::{
 };
 use dotwork_runtime::schema::skin::{Skin, Validation, SKIN_FILE};
 use dotwork_runtime::schema::Platform;
-use dotwork_studio::catalog;
 use serde_json::{json, Map, Value};
 
 use crate::config::DotworkConfig;

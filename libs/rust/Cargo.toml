@@ -8,7 +8,6 @@ members = [
     "dotwork-runtime",
     "dotwork-compiler",
     "dotwork-headless-render",
-    "dotwork-studio",
     "dotwork-wasm",
     # The lean mobile/native player: dotwork-core + dotwork-schema + dotwork-eval only
     # (no naga, wgpu, export or studio). See docs/export-and-player-api.md, section 8.
@@ -63,7 +62,6 @@ bytemuck = { version = "1.21", features = ["derive"] }
 dotwork-runtime = { path = "dotwork-runtime", default-features = false }
 dotwork-compiler = { path = "dotwork-compiler" }
 dotwork-headless-render = { path = "dotwork-headless-render", default-features = false }
-dotwork-studio = { path = "dotwork-studio" }
 dotwork-player-ffi = { path = "dotwork-player-ffi" }
 # Library consumers (FFI, CLI) get no default features, so the sandbox binary's optional winit
 # window isn't compiled into them; the crate's own binary keeps its default `window` feature.

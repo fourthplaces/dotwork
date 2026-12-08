@@ -6,13 +6,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./reader": "./src/reader.ts",
+    "./gpu": "./src/gpu/index.ts",
     "./player-wasm": "./src/playerWasm.ts",
     "./engines/*": "./src/runtime/*-engine.ts"
   },
   "scripts": {
-    "test": "tsx --test test/*.test.ts",
-    "build:embed": "node scripts/build-embed.mjs"
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@dotwork/stage-protocol": "workspace:*"

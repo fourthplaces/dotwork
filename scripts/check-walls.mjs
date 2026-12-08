@@ -289,6 +289,19 @@ for (const f of all) {
     if (/["'][^"']*designers\/[^"']*["']/.test(f.code)) {
       fail(13, f, 'dotwork-server hardcodes a designers/ path (host shells must pass UI dirs explicitly)');
     }
+    if (/\bStudioHost\b/.test(f.code)) {
+      fail(19, f, 'dotwork-server references retired StudioHost (use SessionStore directly)');
+    }
+  }
+  if (f.rel.startsWith('libs/rust/') && f.rel.endsWith('Cargo.toml')) {
+    if (/^\s*dotwork-studio(?:\.workspace)?\s*=/m.test(f.text)) {
+      fail(19, f, 'dotwork-studio is retired — use dotwork-runtime + dotwork-server SessionStore');
+    }
+  }
+  if (/\.(ts|tsx|js|mjs|cjs)$/.test(f.rel) && !f.rel.includes('/test/')) {
+    if (/\bpkg-(?:studio|reader)\b|@dotwork\/render-host\/reader/.test(f.code)) {
+      fail(19, f, 'pkg-studio / pkg-reader / @dotwork/render-host/reader are retired — use @dotwork/render-host/player-wasm and @dotwork/render-host/gpu');
+    }
   }
   // Wall 18b: paperclip-html and html-host stay Dotwork-agnostic (no hardcoded "dotwork/*"
   // target IDs, no dotwork_* crate deps, and no DotworkCanvas leakage).

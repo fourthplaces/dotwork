@@ -33,7 +33,7 @@ export type SelectableProps = {
     phase: 'start' | 'move' | 'end',
     coalesceKey: string,
   ) => void;
-  onNudge?: (dxNorm: number, dyNorm: number) => void;
+  onNudge?: (dxPx: number, dyPx: number) => void;
 };
 
 const CORNERS = ['nw', 'ne', 'sw', 'se'] as const;
@@ -78,19 +78,19 @@ export function Selectable({
       ) {
         return;
       }
-      const step = e.shiftKey ? 0.05 : 0.01;
+      const stepPx = e.shiftKey ? 10 : 1;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        onNudge(-step, 0);
+        onNudge(-stepPx, 0);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        onNudge(step, 0);
+        onNudge(stepPx, 0);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        onNudge(0, -step);
+        onNudge(0, -stepPx);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        onNudge(0, step);
+        onNudge(0, stepPx);
       }
     };
     window.addEventListener('keydown', onKeyDown);

@@ -1,76 +1,64 @@
-//! The routes (axum): see the crate's contract. Studio work runs on Tokio's blocking pool
-//! ([`StudioHost`] is synchronous); events stream from the [`Hub`] over SSE or WebSocket.
+//! HTTP/WS router and security guard for `dotwork-server`.
+//!
+//! Enforces loopback `Host` (DNS-rebinding defense), `Origin` allowlist, `Sec-Fetch-Site`
+//! cross-site refusal, strict `Content-Type` on POST bodies, `DefaultBodyLimit`, and
+//! `Cache-Control: no-store` / `X-Content-Type-Options: nosniff` / `Referrer-Policy: no-referrer`
+//! across all `/api/dotwork/*`, `/ws`, `/mcp`, and `/studio/*` routes.
 
-use std::collections::HashMap;
-use std::convert::Infallible;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
-use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Query, Request, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
-use dotwork_studio::{catalog, Rev};
-use futures_util::stream::{self, Stream, StreamExt};
 use serde_json::{json, Value};
-use tokio::sync::broadcast::error::RecvError;
 
 use crate::config::ServerConfig;
 use crate::designer::LlmDesignerProvider;
-use crate::events::Hub;
-use crate::host::{CallError, CallRequest, StudioHost, ADAPTER_COMMANDS};
 use crate::session_routes::{attach_cors, session_routes_inner};
 use crate::sessions::SessionStore;
 use crate::vision::AutoVisionProvider;
 
-/// The largest request body: a call can carry a board's worth of mutations.
-pub const MAX_BODY: usize = 32 * 1024 * 1024;
+/// Maximum HTTP request body size (64 MB for media attachments / `.dotwork` imports).
+pub const MAX_BODY: usize = 64 * 1024 * 1024;
 
-/// What every route shares.
+/// Shared state mounted on [`router`].
 #[derive(Clone)]
 pub struct App {
     config: Arc<ServerConfig>,
-    host: StudioHost,
-    hub: Hub,
-    /// Polls the watcher finished (0 and staying 0 when it is off).
     ticks: Arc<AtomicU64>,
     sessions: Arc<SessionStore>,
 }
 
 impl App {
-    pub fn new(config: Arc<ServerConfig>, host: StudioHost, ticks: Arc<AtomicU64>) -> App {
-        let sessions = SessionStore::new(LlmDesignerProvider::from_env(), AutoVisionProvider::from_env(), false);
+    pub fn new(config: Arc<ServerConfig>, ticks: Arc<AtomicU64>) -> App {
+        let sessions = SessionStore::new(
+            LlmDesignerProvider::from_env(),
+            AutoVisionProvider::from_env(),
+            false,
+        );
         sessions.set_allowed_roots(config.roots.clone());
         sessions.set_server_mode("standalone");
         sessions.set_studio_ui_dir(config.resolved_ui_dir());
         if config.bind.port() != 0 {
             sessions.set_http_base(format!("http://{}", config.bind));
         }
-        App::with_sessions(config, host, ticks, sessions)
+        App::with_sessions(config, ticks, sessions)
     }
 
     pub fn with_sessions(
         config: Arc<ServerConfig>,
-        host: StudioHost,
         ticks: Arc<AtomicU64>,
         sessions: Arc<SessionStore>,
     ) -> App {
-        let hub = host.hub().clone();
-        App { config, host, hub, ticks, sessions }
+        App { config, ticks, sessions }
     }
 
     pub fn config(&self) -> &ServerConfig {
         &self.config
-    }
-
-    pub fn host(&self) -> &StudioHost {
-        &self.host
     }
 
     pub fn sessions(&self) -> &Arc<SessionStore> {
@@ -78,19 +66,10 @@ impl App {
     }
 }
 
-/// The `/api/dotwork/...` routes over `app`, with the request guard (loopback `Host` and
-/// `Origin`, no cross-site requests, JSON POST bodies) and `Cache-Control: no-store` on every
-/// answer. Mount it in a larger router with `Router::merge`.
+/// Unified HTTP/WS/MCP router over `app` with loopback `Host`/`Origin` guard and security headers.
 pub fn router(app: App) -> Router {
     let sessions = app.sessions.clone();
     Router::new()
-        .route("/api/dotwork/call", post(call))
-        .route("/api/dotwork/events", get(events))
-        .route("/api/dotwork/ws", get(events))
-        .route("/api/dotwork/snapshot", get(snapshot))
-        .route("/api/dotwork/revert", post(revert))
-        .route("/api/dotwork/file", get(file))
-        .route("/api/dotwork/commands", get(commands))
         .route("/api/dotwork/health", get(health))
         .with_state(app.clone())
         .merge(session_routes_inner(sessions))
@@ -99,75 +78,50 @@ pub fn router(app: App) -> Router {
         .layer(middleware::from_fn_with_state(app, guard))
 }
 
-// MARK: - Answers
-
-fn json_response(status: StatusCode, body: Value) -> Response {
-    (status, Json(body)).into_response()
+fn json_error(status: StatusCode, code: &'static str, error: impl Into<String>) -> Response {
+    (
+        status,
+        Json(json!({
+            "ok": false,
+            "code": code,
+            "error": error.into(),
+        })),
+    )
+        .into_response()
 }
-
-fn refusal(status: StatusCode, error: CallError) -> Response {
-    json_response(status, error.to_json())
-}
-
-/// `/call` and `/revert`: a refused command is still a well-formed answer (200).
-fn call_status(error: &CallError) -> StatusCode {
-    match error.code {
-        "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::OK,
-    }
-}
-
-/// `/snapshot` and `/file`: a resource, so the status says what went wrong.
-fn resource_status(error: &CallError) -> StatusCode {
-    match error.code {
-        "denied" => StatusCode::FORBIDDEN,
-        "not_found" | "unreadable" => StatusCode::NOT_FOUND,
-        "conflict" => StatusCode::CONFLICT,
-        "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::BAD_REQUEST,
-    }
-}
-
-/// Runs studio work on the blocking pool.
-async fn blocking<T, F>(job: F) -> Result<T, CallError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, CallError> + Send + 'static,
-{
-    tokio::task::spawn_blocking(job)
-        .await
-        .unwrap_or_else(|_| Err(CallError::unavailable("The studio failed while answering; see the server's log.")))
-}
-
-// MARK: - The guard
 
 fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
-/// Why a request is refused before any route sees it, if it is.
 fn refuse(config: &ServerConfig, method: &Method, uri: &Uri, headers: &HeaderMap) -> Option<Response> {
-    let host = header_text(headers, header::HOST).or_else(|| uri.authority().map(|authority| authority.as_str()));
-    if !host.is_some_and(|host| config.admits_host(host)) {
-        return Some(refusal(
+    let host = header_text(headers, header::HOST).or_else(|| uri.authority().map(|a| a.as_str()));
+    if !host.is_some_and(|h| config.admits_host(h)) {
+        return Some(json_error(
             StatusCode::FORBIDDEN,
-            CallError::denied(format!(
+            "denied",
+            format!(
                 "This server answers only requests for localhost (Host was {}). Start it with --allow-host to add a name.",
                 host.unwrap_or("missing")
-            )),
+            ),
         ));
     }
     if let Some(origin) = headers.get(header::ORIGIN) {
         let origin = origin.to_str().unwrap_or("");
         if !config.admits_origin(origin) {
-            return Some(refusal(
+            return Some(json_error(
                 StatusCode::FORBIDDEN,
-                CallError::denied(format!("This server answers only pages from localhost, not {origin}.")),
+                "denied",
+                format!("This server answers only pages from localhost, not {origin}."),
             ));
         }
     }
     if header_text(headers, header::HeaderName::from_static("sec-fetch-site")) == Some("cross-site") {
-        return Some(refusal(StatusCode::FORBIDDEN, CallError::denied("This server answers no cross-site requests.")));
+        return Some(json_error(
+            StatusCode::FORBIDDEN,
+            "denied",
+            "This server answers no cross-site requests.",
+        ));
     }
     if method == Method::POST {
         let is_binary_import = uri.path().ends_with("/import-dotwork");
@@ -176,9 +130,10 @@ fn refuse(config: &ServerConfig, method: &Method, uri: &Uri, headers: &HeaderMap
         let ok_type = essence.eq_ignore_ascii_case("application/json")
             || (is_binary_import && essence.eq_ignore_ascii_case("application/octet-stream"));
         if !ok_type {
-            return Some(refusal(
+            return Some(json_error(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                CallError::bad_request("Send the body as Content-Type: application/json."),
+                "bad_request",
+                "Send the body as Content-Type: application/json.",
             ));
         }
     }
@@ -212,342 +167,30 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
 }
 
 async fn not_found(uri: Uri) -> Response {
-    refusal(
+    json_error(
         StatusCode::NOT_FOUND,
-        CallError::not_found(format!("No route {}. GET /api/dotwork/health lists them.", uri.path())),
+        "not_found",
+        format!("No route {}. GET /api/dotwork/health lists them.", uri.path()),
     )
 }
 
-// MARK: - Calls
-
-/// A JSON body, or the 400 that says why not.
-fn json_body(body: &[u8]) -> Result<Value, Response> {
-    serde_json::from_slice(body).map_err(|error| {
-        refusal(StatusCode::BAD_REQUEST, CallError::bad_request(format!("The body isn't JSON: {error}.")))
-    })
-}
-
-async fn call(State(app): State<App>, body: Bytes) -> Response {
-    let request = match json_body(&body).and_then(|body| {
-        CallRequest::from_json(&body).map_err(|error| refusal(StatusCode::BAD_REQUEST, error))
-    }) {
-        Ok(request) => request,
-        Err(response) => return response,
-    };
-    let host = app.host.clone();
-    match blocking(move || host.call(request)).await {
-        Ok(reply) => json_response(StatusCode::OK, reply.to_json()),
-        Err(error) => refusal(call_status(&error), error),
-    }
-}
-
-async fn revert(State(app): State<App>, body: Bytes) -> Response {
-    let body = match json_body(&body) {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    let field = |name: &str| body.get(name).and_then(Value::as_str).map(str::to_string);
-    let (Some(board), Some(id)) = (field("board"), field("id")) else {
-        return refusal(
-            StatusCode::BAD_REQUEST,
-            CallError::bad_request("Send {board, id}: the board's absolute path and the activity entry to revert."),
-        );
-    };
-    let host = app.host.clone();
-    match blocking(move || host.revert(&board, &id)).await {
-        Ok(reply) => json_response(StatusCode::OK, reply.to_json()),
-        Err(error) => refusal(call_status(&error), error),
-    }
-}
-
-async fn snapshot(State(app): State<App>, Query(query): Query<HashMap<String, String>>) -> Response {
-    let Some(board) = query.get("board").cloned() else {
-        return refusal(
-            StatusCode::BAD_REQUEST,
-            CallError::bad_request("Give board, the board file's absolute path: /api/dotwork/snapshot?board=/..."),
-        );
-    };
-    let host = app.host.clone();
-    match blocking(move || host.snapshot(&board)).await {
-        Ok(snapshot) => json_response(StatusCode::OK, snapshot),
-        Err(error) => refusal(resource_status(&error), error),
-    }
-}
-
-fn adapter_spec(name: &str, summary: &str, read_only: bool) -> Value {
-    let mut properties = serde_json::Map::new();
-    properties.insert(
-        "board".into(),
-        json!({ "type": "string", "description": "The board file's absolute path (or an open board's name). Missing means the only open board." }),
-    );
-    let mut required: Vec<&str> = Vec::new();
-    if name == "activity.revert" {
-        properties.insert("id".into(), json!({ "type": "string", "description": "The activity entry's id (activity.list)." }));
-        required.push("id");
-    }
-    json!({
-        "name": name,
-        "tool": name.replace('.', "_"),
-        "summary": summary,
-        "params": { "type": "object", "properties": properties, "required": required },
-        "readOnly": read_only,
-        "destructive": false,
-        "kind": "server",
-    })
-}
-
-async fn commands() -> Response {
-    let mut commands: Vec<Value> = catalog::all().iter().map(|spec| spec.to_json()).collect();
-    for (name, summary, read_only) in ADAPTER_COMMANDS {
-        if catalog::named(name).is_none() {
-            commands.push(adapter_spec(name, summary, read_only));
+async fn health(State(app): State<App>) -> Json<Value> {
+    let roots: Vec<String> = app
+        .config
+        .roots
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    Json(json!({
+        "ok": true,
+        "result": {
+            "server": "dotwork-server",
+            "version": env!("CARGO_PKG_VERSION"),
+            "roots": roots,
+            "routes": crate::ROUTES,
+            "sessions": app.sessions.list_sessions().len(),
+            "watching": app.config.poll_interval.is_some(),
+            "watchTicks": app.ticks.load(Ordering::Relaxed),
         }
-    }
-    json_response(StatusCode::OK, json!({ "ok": true, "result": { "commands": commands } }))
-}
-
-async fn health(State(app): State<App>) -> Response {
-    let roots: Vec<String> = app.host.roots().iter().map(|root| root.display().to_string()).collect();
-    let address = app.sessions.http_base();
-    let mcp_url = address.as_ref().map(|b| format!("{b}/mcp"));
-    let studio_url = address.as_ref().map(|b| format!("{b}/studio/"));
-    json_response(
-        StatusCode::OK,
-        json!({
-            "ok": true,
-            "result": {
-                "server": "dotwork-server",
-                "version": env!("CARGO_PKG_VERSION"),
-                "mode": app.sessions.server_mode(),
-                "address": address,
-                "mcpUrl": mcp_url,
-                "studioUrl": studio_url,
-                "sessions": app.sessions.list_sessions().len(),
-                "policy": "roots_only",
-                "roots": roots,
-                "routes": crate::ROUTES,
-                "subscribers": app.hub.subscribers(),
-                "watching": app.config.poll_interval.is_some(),
-                "ticks": app.ticks.load(Ordering::Relaxed),
-            }
-        }),
-    )
-}
-
-// MARK: - Files
-
-/// What to call a file's bytes. Nothing here is served as HTML or script.
-fn content_type(path: &Path, bytes: &[u8]) -> &'static str {
-    let extension = path.extension().map(|extension| extension.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    match extension.as_str() {
-        "dotwork" | "dotwork-board" => {
-            if bytes.starts_with(b"PK") {
-                "application/zip"
-            } else {
-                "application/json"
-            }
-        }
-        "json" => "application/json",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "wav" => "audio/wav",
-        "mp3" => "audio/mpeg",
-        "ogg" => "audio/ogg",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        "ttf" => "font/ttf",
-        "otf" => "font/otf",
-        "woff" => "font/woff",
-        "woff2" => "font/woff2",
-        "metal" | "wgsl" | "glsl" | "frag" | "vert" | "txt" | "md" | "csv" | "yaml" | "yml" | "toml" => {
-            "text/plain; charset=utf-8"
-        }
-        _ => "application/octet-stream",
-    }
-}
-
-fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
-    header_text(headers, header::IF_NONE_MATCH).is_some_and(|wanted| {
-        wanted.split(',').map(str::trim).any(|tag| tag == "*" || tag == etag || tag.strip_prefix("W/") == Some(etag))
-    })
-}
-
-fn file_response(headers: &HeaderMap, path: &Path, bytes: Vec<u8>, rev: &Rev) -> Response {
-    let etag = format!("\"{}\"", rev.as_str());
-    let mut response = if not_modified(headers, &etag) {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        let kind = content_type(path, &bytes);
-        let mut response = Body::from(bytes).into_response();
-        response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
-        response
-    };
-    let out = response.headers_mut();
-    if let Ok(value) = HeaderValue::from_str(&etag) {
-        out.insert(header::ETAG, value);
-    }
-    if let Ok(value) = HeaderValue::from_str(rev.as_str()) {
-        out.insert("x-dotwork-rev", value);
-    }
-    out.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
-    response
-}
-
-async fn file(State(app): State<App>, Query(query): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
-    let host = app.host.clone();
-    if let Some(path) = query.get("path").cloned() {
-        return match blocking(move || host.read_file(&path)).await {
-            Ok((path, stored)) => file_response(&headers, &path, stored.bytes, &stored.rev),
-            Err(error) => refusal(resource_status(&error), error),
-        };
-    }
-    if let (Some(board), Some(entry)) = (query.get("board").cloned(), query.get("entry").cloned()) {
-        let name = entry.clone();
-        return match blocking(move || host.embedded(&board, &entry)).await {
-            Ok(bytes) => {
-                let rev = Rev::of(&bytes);
-                file_response(&headers, Path::new(&name), bytes, &rev)
-            }
-            Err(error) => refusal(resource_status(&error), error),
-        };
-    }
-    refusal(
-        StatusCode::BAD_REQUEST,
-        CallError::bad_request("Give path (an absolute path), or board and entry (an entry inside a .dotwork-board)."),
-    )
-}
-
-// MARK: - Events
-
-fn ready_event() -> String {
-    json!({ "type": "ready", "server": "dotwork-server", "version": env!("CARGO_PKG_VERSION") }).to_string()
-}
-
-fn lagged_event(skipped: u64) -> String {
-    json!({ "type": "lagged", "skipped": skipped }).to_string()
-}
-
-/// `GET /api/dotwork/events` (and `/ws`): a WebSocket when the request asks to upgrade, otherwise
-/// Server-Sent Events.
-async fn events(State(app): State<App>, request: Request) -> Response {
-    if app.hub.subscribers() >= app.config.max_connections {
-        return refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            CallError::unavailable("Too many event streams are open; close one and try again."),
-        );
-    }
-    let upgrade = header_text(request.headers(), header::UPGRADE).is_some_and(|word| word.eq_ignore_ascii_case("websocket"));
-    if upgrade {
-        let (mut parts, _) = request.into_parts();
-        return match WebSocketUpgrade::from_request_parts(&mut parts, &app).await {
-            Ok(socket) => socket.on_upgrade(move |socket| websocket(app, socket)).into_response(),
-            Err(rejection) => rejection.into_response(),
-        };
-    }
-    if request.uri().path().ends_with("/ws") {
-        return refusal(
-            StatusCode::UPGRADE_REQUIRED,
-            CallError::bad_request("/api/dotwork/ws is a WebSocket; GET /api/dotwork/events for Server-Sent Events."),
-        );
-    }
-    sse(&app.hub).into_response()
-}
-
-fn sse(hub: &Hub) -> Sse<impl Stream<Item = Result<Event, Infallible>> + Send + 'static> {
-    let subscription = hub.subscribe();
-    let ready = stream::once(async { Ok::<Event, Infallible>(Event::default().data(ready_event())) });
-    let changes = stream::unfold(subscription, |mut subscription| async move {
-        let text = match subscription.recv().await {
-            Ok(text) => text.to_string(),
-            Err(RecvError::Lagged(skipped)) => lagged_event(skipped),
-            Err(RecvError::Closed) => return None,
-        };
-        Some((Ok(Event::default().data(text)), subscription))
-    });
-    Sse::new(ready.chain(changes)).keep_alive(KeepAlive::default())
-}
-
-/// One WebSocket: every event as a text frame; every text frame a call, answered by
-/// `{type: "reply", id, ...}`.
-async fn websocket(app: App, mut socket: WebSocket) {
-    let mut subscription = app.hub.subscribe();
-    if socket.send(Message::Text(ready_event().into())).await.is_err() {
-        return;
-    }
-    loop {
-        tokio::select! {
-            event = subscription.recv() => {
-                let text = match event {
-                    Ok(text) => text.to_string(),
-                    Err(RecvError::Lagged(skipped)) => lagged_event(skipped),
-                    Err(RecvError::Closed) => {
-                        let _ = socket.send(Message::Close(None)).await;
-                        break;
-                    }
-                };
-                if socket.send(Message::Text(text.into())).await.is_err() {
-                    break;
-                }
-            }
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    let answer = answer_frame(&app, &text).await;
-                    if socket.send(Message::Text(answer.to_string().into())).await.is_err() {
-                        break;
-                    }
-                }
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                // Pings are answered by axum; binary frames mean nothing here.
-                Some(Ok(_)) => {}
-            },
-        }
-    }
-}
-
-async fn answer_frame(app: &App, text: &str) -> Value {
-    let frame: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-    let id = frame.get("id").cloned().unwrap_or(Value::Null);
-    let answer = match CallRequest::from_json(&frame) {
-        Ok(request) => {
-            let host = app.host.clone();
-            match blocking(move || host.call(request)).await {
-                Ok(reply) => reply.to_json(),
-                Err(error) => error.to_json(),
-            }
-        }
-        Err(error) => error.to_json(),
-    };
-    let mut answer = match answer {
-        Value::Object(fields) => fields,
-        _ => serde_json::Map::new(),
-    };
-    answer.insert("type".into(), Value::from("reply"));
-    answer.insert("id".into(), id);
-    Value::Object(answer)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn files_are_never_served_as_pages_or_scripts() {
-        assert_eq!(content_type(Path::new("/r/a.dotwork-board"), b"PK\x03\x04"), "application/zip");
-        assert_eq!(content_type(Path::new("/r/a.dotwork-board"), b"{}"), "application/json");
-        assert_eq!(content_type(Path::new("/r/look.metal"), b""), "text/plain; charset=utf-8");
-        for page in ["index.html", "app.js", "x.mjs", "frame.htm", "none"] {
-            assert_eq!(content_type(Path::new(page), b"<script>"), "application/octet-stream", "{page}");
-        }
-    }
-
-    #[test]
-    fn etags_match_strong_weak_and_lists() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"a\", W/\"b\""));
-        assert!(not_modified(&headers, "\"a\"") && not_modified(&headers, "\"b\""));
-        assert!(!not_modified(&headers, "\"c\"") && !not_modified(&HeaderMap::new(), "\"a\""));
-    }
+    }))
 }

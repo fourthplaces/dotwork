@@ -44,6 +44,6 @@ public component Pop {
       paper: #161822
       wobble: 0.45
     }
-    Pass main(kind: metal, entry: "shader.metal")
+    Pass main(kind: metal, entry: "../../compiled/pop/shader.wgsl")
   }
 }

@@ -1,7 +1,7 @@
 // The contract between the player core and an engine module (`engines/wgsl`, `engines/brushwork`,
 // `engines/web-frame`), each loaded with a standard dynamic `import()` only when a bundle needs it.
 
-import type { ReaderClock, ReaderWasmSource, RenderPlan } from '@dotwork/render-host/reader';
+import type { ReaderClock, ReaderWasmSource, RenderPlan } from '@dotwork/render-host/player-wasm';
 import type { DotworkBundleJson } from '../bundle.ts';
 import type { Control } from '../clock.ts';
 import type { LoadedDotwork } from '../container.ts';

@@ -11,7 +11,7 @@
 // Every generated `<Name>Config` satisfies `DotworkConfigShape`; the React props, the element and the
 // player's methods are typed from it, so a host gets the bundle's own ids and value types.
 
-import type { PublishedBundle, RenderDocument, RenderPlan } from '@dotwork/render-host/reader';
+import type { PublishedBundle, RenderDocument, RenderPlan } from '@dotwork/render-host/player-wasm';
 import type { DotworkBundleJson } from './bundle.ts';
 import type { LoadedDotwork } from './container.ts';
 

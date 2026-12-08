@@ -218,6 +218,31 @@ export function guardEnginePlugin(
       };
 
       const guardedAuthoring = wrapAuthoring(inner?.authoring);
+      const rawInteraction = inner?.interaction;
+      const guardedInteraction = rawInteraction
+        ? new Proxy(rawInteraction, {
+            get(obj, prop, receiver) {
+              const val = Reflect.get(obj, prop, receiver);
+              if (typeof val !== 'function') return val;
+              return (...args: unknown[]) => {
+                if (!inner || faulted) return undefined;
+                try {
+                  const res = val.apply(obj, args);
+                  if (res && typeof (res as Promise<unknown>).catch === 'function') {
+                    return (res as Promise<unknown>).catch((err) => {
+                      report('update', err);
+                      return null;
+                    });
+                  }
+                  return res;
+                } catch (err) {
+                  report('update', err);
+                  return undefined;
+                }
+              };
+            },
+          })
+        : undefined;
 
       const fallbackHost: SnapshotCapableHost = {
         send: () => {},
@@ -232,6 +257,7 @@ export function guardEnginePlugin(
       return new Proxy(inner ?? fallbackHost, {
         get(obj, prop, receiver) {
           if (prop === 'authoring') return guardedAuthoring;
+          if (prop === 'interaction') return guardedInteraction;
           if (prop === 'dispose') {
             return () => {
               try {

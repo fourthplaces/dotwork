@@ -28,9 +28,10 @@ use serde_json::{Map, Value};
 
 use crate::schema::decode::{self, SchemaError};
 use crate::schema::document::{
-    CompiledShaderBundle, ParamTarget, ParamValue, PortRef, RenderDocument, ShaderTargets, SlotKind, SpirvTarget,
-    SPIRV_MIME_TYPE,
+    CompiledShaderBundle, ParamTarget, ParamValue, PortRef, RenderDocument, ShaderTargets, SlotKind,
 };
+#[cfg(feature = "legacy-codecs")]
+use crate::schema::document::{SpirvTarget, SPIRV_MIME_TYPE};
 use crate::schema::module::{Backend, CostTier, ModuleManifest};
 use crate::schema::skin::{Capability, Skin as Recipe, RECIPE_KEY};
 
@@ -456,7 +457,14 @@ pub struct DiceRoll {
 impl DotworkBundle {
     /// Reads a JSON `.dotwork` straight from its text (presets keep their order).
     pub fn from_json(text: &str) -> Result<DotworkBundle, SchemaError> {
-        Ok(serde_json::from_str(text)?)
+        #[cfg(feature = "legacy-codecs")]
+        {
+            Ok(serde_json::from_str(text)?)
+        }
+        #[cfg(not(feature = "legacy-codecs"))]
+        {
+            crate::schema::decode::typed(crate::schema::decode::parse(text)?)
+        }
     }
 
     pub fn to_json(&self) -> String {
@@ -562,15 +570,18 @@ impl DotworkBundle {
         out.extend(self.graph_problems());
         out.extend(self.runtime_problems());
         out.extend(self.slot_problems());
+        #[cfg(feature = "legacy-codecs")]
         out.extend(self.stage_problems());
         out.extend(self.config_problems());
         out.extend(self.baked_problems());
+        #[cfg(feature = "legacy-codecs")]
         out.extend(self.platform_problems());
         out
     }
 
     /// Every declared platform has every shader target it needs, for every module written in WGSL; a
     /// SPIR-V reference names a SPIR-V asset; an Android GLSL shader declares high precision.
+    #[cfg(feature = "legacy-codecs")]
     fn platform_problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         let baked = &self.baked;
@@ -772,6 +783,7 @@ impl DotworkBundle {
         out
     }
 
+    #[cfg(feature = "legacy-codecs")]
     fn stage_problems(&self) -> Vec<String> {
         let stages = &self.skin.stages;
         let mut out = duplicates(stages.iter().map(|stage| stage.id.as_str()), "Stage id");
@@ -920,6 +932,7 @@ impl DotworkBundle {
 }
 
 /// Pipeline order: `prepare` runs before `rebake`, which runs before `live`.
+#[cfg(feature = "legacy-codecs")]
 fn tier_rank(tier: &CostTier) -> Option<u8> {
     match tier {
         CostTier::Prepare => Some(1),

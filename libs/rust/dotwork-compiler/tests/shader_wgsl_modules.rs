@@ -34,9 +34,9 @@ use dotwork_compiler::shader::{
 use naga::ShaderStage;
 use serde_json::Value;
 
-/// The six modules the repository ships WGSL for.
-const WGSL_MODULES: [&str; 6] =
-    ["currents-wgsl", "omono-icon-wgsl", "riso-print", "screen-wgsl", "specks-wgsl", "tide-wgsl"];
+/// The seven modules the repository ships WGSL for (all starters except Canvas2D `poster`).
+const WGSL_MODULES: [&str; 7] =
+    ["currents-wgsl", "omono-icon-wgsl", "pop", "riso-print", "screen-wgsl", "specks-wgsl", "tide-wgsl"];
 
 fn modules() -> Vec<(String, Value)> {
     folders_with(&repo().join("libs/render-host/assets/modules"), "module.json")
@@ -293,11 +293,14 @@ fn every_starter_module_compiles_from_the_wgsl_it_ships() {
         // The manifest's Params layout is the one the shipped WGSL declares (checked inside compile_wgsl).
         let params = compiled.reflection.resource(0, 1).unwrap_or_else(|| panic!("{id}: no Params binding"));
         assert_eq!(params.size, Some(host.params.size), "{id}");
-        // Every shipped module was saved with the legacy 32-byte frame, and says so.
-        assert_eq!(compiled.frame, Some(FrameLayout::Legacy), "{id}");
+        // Shipped modules compiled in Wave 4+ (`pop`) use the canonical 48-byte frame; older ones keep legacy 32-byte.
+        let expected_frame = if id == "pop" { FrameLayout::Canonical } else { FrameLayout::Legacy };
+        assert_eq!(compiled.frame, Some(expected_frame), "{id}");
         let bundle = compiled.to_shader_bundle_json();
-        assert_eq!(bundle["frame_layout"]["size"], 32, "{id}");
-        assert_eq!(bundle["frame_layout"]["y_sign"], Value::Null, "{id}");
+        assert_eq!(bundle["frame_layout"]["size"], if id == "pop" { 48 } else { 32 }, "{id}");
+        if id != "pop" {
+            assert_eq!(bundle["frame_layout"]["y_sign"], Value::Null, "{id}");
+        }
         // The binding map is the manifest's: frame, params, then source and mask where they always were.
         assert_eq!(compiled.bindings, host.bindings(), "{id}");
         assert_eq!(bundle["binding_map"].as_array().map(Vec::len), Some(compiled.bindings.len()), "{id}");

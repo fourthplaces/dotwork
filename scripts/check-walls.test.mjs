@@ -161,3 +161,13 @@ test('wall 18c keeps libs/rust/paperclip-lsp free of dotwork-* deps and referenc
   assert.equal(run.status, 1, run.output);
   assert.equal((run.output.match(/wall 18 /g) ?? []).length, 2, run.output);
 });
+
+test('wall 19 forbids retired dotwork-studio, StudioHost, pkg-studio, and pkg-reader references', () => {
+  const run = check({
+    'libs/rust/dotwork-server/Cargo.toml': '[dependencies]\ndotwork-studio.workspace = true\n',
+    'libs/rust/dotwork-server/src/bad.rs': 'pub struct X(StudioHost);\n',
+    'libs/player/src/bad.ts': "import { x } from '@dotwork/render-host/reader';\n",
+  });
+  assert.equal(run.status, 1, run.output);
+  assert.equal((run.output.match(/wall 19 /g) ?? []).length, 3, run.output);
+});

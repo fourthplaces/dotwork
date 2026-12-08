@@ -119,6 +119,14 @@ export const htmlSelectionManipulator: EngineSelectionManipulator = {
         };
       }
       case 'nudge': {
+        const dx =
+          typeof gesture.dxPx === 'number'
+            ? gesture.dxPx
+            : Math.round(gesture.dxNorm * Math.max(1, ctx.stageSize.width));
+        const dy =
+          typeof gesture.dyPx === 'number'
+            ? gesture.dyPx
+            : Math.round(gesture.dyNorm * Math.max(1, ctx.stageSize.height));
         return {
           kind: 'pcMutate',
           label: `Nudge frame ${ctx.entityLabel}`,
@@ -126,8 +134,8 @@ export const htmlSelectionManipulator: EngineSelectionManipulator = {
             {
               op: 'setFrameBounds',
               targetId,
-              x: Math.round(ctx.box.x + gesture.dxNorm * 200),
-              y: Math.round(ctx.box.y + gesture.dyNorm * 200),
+              x: Math.round(ctx.box.x + dx),
+              y: Math.round(ctx.box.y + dy),
               width: Math.max(80, Math.round(ctx.box.width)),
               height: Math.max(40, Math.round(ctx.box.height)),
             },

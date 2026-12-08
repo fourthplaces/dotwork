@@ -9,13 +9,19 @@ import {
   loadPlayerWasm,
   PlayerWasmArtwork,
   type ArtworkFramePlan,
+  type ReaderClock,
+  type ReaderTransition,
 } from '@dotwork/render-host/player-wasm';
-import type { ReaderClock, ReaderTransition } from '@dotwork/render-host/reader';
+import {
+  acquireWebGPU,
+  buildGraph,
+  GraphRenderer,
+  WebGpuRenderer,
+  type PassGraph,
+} from '@dotwork/render-host/gpu';
 import { slotAssets } from '../bundle.ts';
 import type { Control } from '../clock.ts';
 import { DotworkError } from '../types.ts';
-import { buildGraph, GraphRenderer, type PassGraph } from './gl.ts';
-import { acquireWebGPU, WebGpuRenderer } from './webgpu.ts';
 import type { CreateEngine, EngineContext, EngineSession, FrameSize, LiveMedia } from './types.ts';
 
 type Ctx2D = CanvasRenderingContext2D;

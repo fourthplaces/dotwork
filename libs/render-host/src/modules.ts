@@ -136,22 +136,34 @@ export const STARTER_RENDER_PROJECTS: StarterRenderProjectSpec[] = [
     moduleId: 'riso-print',
     title: 'Riso Print',
     collectionTitle: 'Render Modules',
-    badge: 'Riso Print',
+    badge: 'WGSL Style',
     supportsCutout: true,
     manifestPath: '../assets/modules/riso-print/module.json',
     manifestUrl: new URL('../assets/modules/riso-print/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/riso-print.jpg', import.meta.url).href,
+    compiledDir: '../assets/compiled/riso-print',
+    compiledUrls: {
+      glsl: new URL('../assets/compiled/riso-print/shader.glsl', import.meta.url).href,
+      wgsl: new URL('../assets/compiled/riso-print/shader.wgsl', import.meta.url).href,
+      metal: new URL('../assets/compiled/riso-print/shader.metal', import.meta.url).href,
+    },
   },
   {
     id: 'render:pop',
     moduleId: 'pop',
     title: 'Dotwork Pop',
     collectionTitle: 'Render Modules',
-    badge: 'State Machine',
+    badge: 'WGSL Style',
     supportsCutout: false,
     manifestPath: '../assets/modules/pop/module.json',
     manifestUrl: new URL('../assets/modules/pop/module.json', import.meta.url).href,
     thumbnailUrl: new URL('../assets/thumbnails/pop.jpg', import.meta.url).href,
+    compiledDir: '../assets/compiled/pop',
+    compiledUrls: {
+      glsl: new URL('../assets/compiled/pop/shader.glsl', import.meta.url).href,
+      wgsl: new URL('../assets/compiled/pop/shader.wgsl', import.meta.url).href,
+      metal: new URL('../assets/compiled/pop/shader.metal', import.meta.url).href,
+    },
   },
 ];
 
@@ -164,9 +176,41 @@ export interface LoadedRenderModule {
 
 const moduleCache = new Map<string, Promise<LoadedRenderModule>>();
 
+function normalizeStarterManifest(raw: Record<string, unknown>): ModuleManifest {
+  const inputs = Array.isArray(raw.inputs)
+    ? raw.inputs.map((inp) => {
+        const obj = inp as Record<string, unknown>;
+        return {
+          ...obj,
+          kind: (obj.kind ?? obj.type ?? 'unknown') as string,
+        };
+      })
+    : [];
+  const params = Array.isArray(raw.params)
+    ? raw.params.map((p) => {
+        const obj = p as Record<string, unknown>;
+        if (!obj.press && Array.isArray(obj.validRange)) {
+          if (obj.type === 'color') {
+            return { ...obj, press: { policy: 'sweet_palette', colors: obj.validRange } };
+          }
+          if (obj.type === 'number' && obj.validRange.length >= 2) {
+            return { ...obj, press: { policy: 'sweet_range', min: obj.validRange[0], max: obj.validRange[1] } };
+          }
+        }
+        return obj;
+      })
+    : [];
+  return {
+    ...raw,
+    schema: 'render-module/v2',
+    inputs,
+    params,
+  } as unknown as ModuleManifest;
+}
+
 export async function loadStarterRenderModule(
   moduleId: string,
-  upgradeLegacyModuleJson: (raw: string) => string = (raw) => raw,
+  upgradeLegacyModuleJson?: (raw: string) => string,
 ): Promise<LoadedRenderModule> {
   const existing = moduleCache.get(moduleId);
   if (existing) return existing;
@@ -181,7 +225,9 @@ export async function loadStarterRenderModule(
     }
     const rawText = await rawResp.text();
     const rawManifestJson = JSON.parse(rawText) as Record<string, unknown>;
-    const manifest = JSON.parse(upgradeLegacyModuleJson(rawText)) as ModuleManifest;
+    const manifest = upgradeLegacyModuleJson
+      ? (JSON.parse(upgradeLegacyModuleJson(rawText)) as ModuleManifest)
+      : normalizeStarterManifest(rawManifestJson);
 
     let compiledShader: CompiledShaderBundle | null = null;
     if (spec.compiledUrls) {

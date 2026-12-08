@@ -6,7 +6,7 @@
 //                  { dotwork: 'control', control, clock } | { dotwork: 'frame', size, clock }
 //   frame -> host  { dotwork: 'cue', id } | { dotwork: 'scene', id } | { dotwork: 'error', message }
 
-import type { ReaderClock } from '@dotwork/render-host/reader';
+import type { ReaderClock } from '@dotwork/render-host/player-wasm';
 import { essence } from '../bundle.ts';
 import type { Control } from '../clock.ts';
 import { DotworkError } from '../types.ts';

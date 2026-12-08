@@ -2,7 +2,7 @@
 // problems that refuse it, required capabilities, the public interface, the reader's render-bundle/v2
 // (dotwork-export `published.rs`), and a Brushwork book from a recipe (dotwork-schema `edge.rs`).
 
-import type { ModuleManifest, PublishedBundle, RenderDocument } from '@dotwork/render-host/reader';
+import type { ModuleManifest, PublishedBundle, RenderDocument } from '@dotwork/render-host/player-wasm';
 import { base64ToBytes, sha256Hex } from './hash.ts';
 import type { InterfaceParam, PlayerInterface } from './types.ts';
 

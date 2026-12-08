@@ -20,7 +20,6 @@ path = "src/bin/dotwork-migrate-pc.rs"
 [dependencies]
 dotwork-runtime = { workspace = true, features = ["legacy-codecs"] }
 dotwork-compiler.workspace = true
-dotwork-studio.workspace = true
 paperclip.workspace = true
 paperclip-html.workspace = true
 dotwork-paperclip.workspace = true

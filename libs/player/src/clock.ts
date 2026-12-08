@@ -3,7 +3,7 @@
 // The clocks follow dotwork-player-ffi: transition time always advances; the cue clock only while
 // playing; ambient time only while playing and not calm.
 
-import type { ReaderClock, ReaderRollMode, ReaderTransition } from '@dotwork/render-host/reader';
+import type { ReaderClock, ReaderRollMode, ReaderTransition } from '@dotwork/render-host/player-wasm';
 import type { SlotInputJson } from './bundle.ts';
 
 /** dotwork-player-ffi `MAX_STEP_SECS`: a stalled frame loop advances time at most this much per frame. */

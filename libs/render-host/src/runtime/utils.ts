@@ -2,36 +2,6 @@
 
 import type { EvaluatedPass, ParamValue, RenderPlan } from './types.js';
 
-const SHADER_LIB_URLS: Record<string, string> = {
-  'blend.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/blend.glsl', import.meta.url).href,
-  'color.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/color.glsl', import.meta.url).href,
-  'dither.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/dither.glsl', import.meta.url).href,
-  'halftone.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/halftone.glsl', import.meta.url).href,
-  'hash.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/hash.glsl', import.meta.url).href,
-  'noise.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/noise.glsl', import.meta.url).href,
-  'paper.glsl': new URL(/* @vite-ignore */ '../../assets/shader-lib/paper.glsl', import.meta.url).href,
-};
-
-const SHADER_LIB_CACHE = new Map<string, string>();
-
-export async function loadShaderLibs(names: readonly string[]): Promise<Record<string, string>> {
-  const out: Record<string, string> = {};
-  for (const name of names) {
-    let cached = SHADER_LIB_CACHE.get(name);
-    if (cached === undefined) {
-      const inEmbed =
-        typeof location !== 'undefined' && location.pathname.startsWith('/render-embed');
-      const url = inEmbed ? `/shader-lib/${name}` : (SHADER_LIB_URLS[name] ?? `/shader-lib/${name}`);
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`Failed to load shader lib '${name}' (${res.status})`);
-      cached = await res.text();
-      SHADER_LIB_CACHE.set(name, cached);
-    }
-    out[name] = cached;
-  }
-  return out;
-}
-
 export function flatParamsFromPass(pass: EvaluatedPass | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (!pass?.values) return out;

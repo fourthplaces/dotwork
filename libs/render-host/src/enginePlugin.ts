@@ -20,7 +20,7 @@ import {
   type StageInteractionHost,
   type SurfaceId,
 } from '@dotwork/stage-protocol';
-import { createRenderBoardHost, type RenderBoardHostOptions } from './renderBoardHost.ts';
+import { createSkinStageHost, type SkinStageHostOptions } from './skinHost.ts';
 
 export const SKIN_ENGINE_CAPABILITIES: EngineCapabilities = {
   targetId: 'dotwork/skin',
@@ -28,6 +28,7 @@ export const SKIN_ENGINE_CAPABILITIES: EngineCapabilities = {
   categoryLabel: 'Skin',
   pluralLabel: 'Skins',
   surfaceKind: 'canvas',
+  rectSpace: 'normalized',
   defaultEntryFile: 'skin.pc',
   defaultElementTag: 'Layer',
   clockModel: 'scrubbable',
@@ -192,8 +193,8 @@ function resolveSkinModuleId(ctx: RenderEngineHostContext, fallbackModuleId: str
 
 export interface SkinEnginePluginOptions {
   defaultModuleId?: string;
-  ensureWasm?: RenderBoardHostOptions['ensureWasm'];
-  loadModule?: RenderBoardHostOptions['loadModule'];
+  ensureWasm?: SkinStageHostOptions['ensureWasm'];
+  loadModule?: SkinStageHostOptions['loadModule'];
 }
 
 export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): RenderEnginePlugin {
@@ -205,32 +206,77 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
     dropActions: skinDropActions,
     aiManifest: SKIN_AI_MANIFEST,
     createPreviewProvider() {
+      const activeHosts = new Set<StageHost>();
       return {
         acquire(req, onFrame) {
           const w = Math.max(80, Math.round(req.width));
           const h = Math.max(48, Math.round(req.height));
-          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="s" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.5"/><stop offset="50%" stop-color="#a78bfa" stop-opacity="0.35"/><stop offset="100%" stop-color="#0f1116" stop-opacity="1"/></linearGradient></defs><rect width="${w}" height="${h}" fill="url(#s)"/></svg>`;
-          onFrame({
-            dataUrl: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
-            width: w,
-            height: h,
-            format: 'svg',
-            revision: req.compiledRevision,
-            environmentKey: req.environmentKey,
-          });
-          return { update() {}, release() {} };
+          const compKey = req.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const moduleId = COMPONENT_MODULE_ALIASES[compKey] ?? defaultModuleId;
+          let released = false;
+
+          if (typeof document !== 'undefined') {
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const previewHost = createSkinStageHost({
+              moduleId,
+              useSharedContext: true,
+              transparent: false,
+              preserveDrawingBuffer: true,
+              ensureWasm: options?.ensureWasm,
+              loadModule: options?.loadModule,
+            });
+            activeHosts.add(previewHost);
+            previewHost.authoring?.attachCanvasElement?.(`preview-${req.componentId}`, canvas);
+            previewHost.send({ kind: 'mount', width: w, height: h, dpr: 1 });
+            void previewHost
+              .captureFrame?.({ width: w, height: h, time: 1.5, format: 'png' })
+              .then((captured) => {
+                if (released || !captured) return;
+                onFrame({
+                  dataUrl: captured.dataUrl,
+                  width: captured.width,
+                  height: captured.height,
+                  format: captured.format,
+                  revision: req.compiledRevision,
+                  environmentKey: req.environmentKey,
+                });
+              })
+              .catch(() => {
+                /* headless fallback */
+              });
+            return {
+              update() {},
+              release() {
+                released = true;
+                activeHosts.delete(previewHost);
+                previewHost.dispose();
+              },
+            };
+          }
+
+          return {
+            update() {},
+            release() {
+              released = true;
+            },
+          };
         },
-        dispose() {},
+        dispose() {
+          for (const h of activeHosts) h.dispose();
+          activeHosts.clear();
+        },
       };
     },
     createHost(ctx: RenderEngineHostContext): StageHost {
       const compiledMeta = extractSkinPayloadMeta(ctx.mount?.compiledPayload ?? ctx.initialPayload);
       const moduleId = resolveSkinModuleId(ctx, defaultModuleId);
-      const ownedCanvases = new Map<SurfaceId, HTMLCanvasElement>();
-      const inner = createRenderBoardHost({
+      const inner = createSkinStageHost({
         moduleId,
         useSharedContext: Boolean(ctx.mount),
         transparent: Boolean(compiledMeta.transparent),
+        preserveDrawingBuffer: true,
         ensureWasm: options?.ensureWasm,
         loadModule: options?.loadModule,
       });
@@ -244,25 +290,8 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
       });
 
       const attachSurfaceElement = (surfaceId: SurfaceId, container: HTMLElement | null) => {
-        const prev = ownedCanvases.get(surfaceId);
-        if (prev) {
-          inner.authoring?.attachCanvasElement?.('canvas-1', null);
-          prev.remove();
-          ownedCanvases.delete(surfaceId);
-        }
+        inner.authoring?.attachSurfaceElement?.(surfaceId, container);
         if (!container) return;
-
-        const doc = container.ownerDocument;
-        const canvas = doc.createElement('canvas');
-        canvas.style.width = '100%';
-        canvas.style.height = '100%';
-        canvas.style.minHeight = '140px';
-        canvas.style.display = 'block';
-        canvas.style.borderRadius = 'inherit';
-        container.appendChild(canvas);
-        ownedCanvases.set(surfaceId, canvas);
-
-        inner.authoring?.attachCanvasElement?.('canvas-1', canvas);
 
         const rect = container.getBoundingClientRect?.();
         const width = Math.max(120, Math.round(rect?.width || 320));
@@ -293,21 +322,7 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
         format?: 'png' | 'webp' | 'svg';
         time?: number;
       }): Promise<CapturedFrameResult | null> => {
-        if (typeof opts?.time === 'number' && Number.isFinite(opts.time)) {
-          inner.send({ kind: 'seek', timeSeconds: opts.time });
-        }
-        const first = ownedCanvases.values().next().value;
-        if (!first || first.width === 0 || first.height === 0) return null;
-        try {
-          return {
-            dataUrl: first.toDataURL('image/png'),
-            width: first.width,
-            height: first.height,
-            format: 'png',
-          };
-        } catch {
-          return null;
-        }
+        return (await inner.captureFrame?.(opts)) ?? null;
       };
 
       const interaction: StageInteractionHost = {
@@ -410,11 +425,12 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
           inner.send(command);
         },
         subscribe: inner.subscribe,
+        applyDocument: inner.applyDocument,
+        setControl: inner.setControl,
+        invokeAction: inner.invokeAction,
         captureFrame,
         dispose() {
           unsubSignals?.();
-          for (const canvas of ownedCanvases.values()) canvas.remove();
-          ownedCanvases.clear();
           inner.dispose();
         },
         authoring,

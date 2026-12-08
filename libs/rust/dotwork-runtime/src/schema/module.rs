@@ -459,7 +459,14 @@ pub struct ModuleManifest {
 impl ModuleManifest {
     /// A `render-module/v2` manifest. Reads straight from the text, so presets keep their order.
     pub fn from_json(text: &str) -> Result<ModuleManifest, SchemaError> {
-        Ok(serde_json::from_str(text)?)
+        #[cfg(feature = "legacy-codecs")]
+        {
+            Ok(serde_json::from_str(text)?)
+        }
+        #[cfg(not(feature = "legacy-codecs"))]
+        {
+            crate::schema::decode::typed(crate::schema::decode::parse(text)?)
+        }
     }
 
     /// Pretty JSON; presets stay in order.

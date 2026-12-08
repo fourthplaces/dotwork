@@ -73,6 +73,16 @@ export const stageBoxToNormalized = (box: Box, stageSize: Size): Box => {
   };
 };
 
+export type RectSpace = 'world-px' | 'normalized';
+
+/**
+ * Project an engine-reported box into stage world CSS pixels using its declared `rectSpace`.
+ * - `'world-px'`: already in world CSS px (e.g. HTML/CSS frames & elements).
+ * - `'normalized'`: `[0..1]` fraction of `surfaceSize` (e.g. proportional Brushwork/Skin entities).
+ */
+export const projectSurfaceBox = (box: Box, rectSpace: RectSpace, surfaceSize: Size): Box =>
+  rectSpace === 'normalized' ? normalizedBoxToStage(box, surfaceSize) : box;
+
 export const roundBox = (box: Box): Box => ({
   x: Math.round(box.x),
   y: Math.round(box.y),

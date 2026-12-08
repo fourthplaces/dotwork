@@ -640,7 +640,6 @@ dependencies = [
  "dotwork-headless-render",
  "dotwork-paperclip",
  "dotwork-runtime",
- "dotwork-studio",
  "image",
  "paperclip",
  "paperclip-html",
@@ -725,7 +724,6 @@ dependencies = [
  "dotwork-paperclip",
  "dotwork-player-ffi",
  "dotwork-runtime",
- "dotwork-studio",
  "futures-util",
  "image",
  "live-view",
@@ -744,22 +742,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "dotwork-studio"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "dotwork-compiler",
- "dotwork-runtime",
- "serde_json",
- "sha2",
-]
-
-[[package]]
 name = "dotwork-wasm"
 version = "0.1.0"
 dependencies = [
  "dotwork-runtime",
- "dotwork-studio",
  "serde",
  "serde_json",
  "wasm-bindgen",

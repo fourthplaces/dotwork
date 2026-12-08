@@ -1,28 +1,115 @@
 // Lean consumer player WASM entry (`@dotwork/render-host/player-wasm`):
-// Loads `wasm/pkg-player/player_wasm.js` (WasmDotworkPlayer only — zero studio, zero legacy
-// WasmRenderPlayer, zero project upgraders). Used by `@dotwork/player`'s shader-only embed.
+// Loads `wasm/pkg-player/player_wasm.js` (`WasmDotworkPlayer` only — zero studio, zero legacy
+// `WasmRenderPlayer`, zero project upgraders). Shared by `@dotwork/player` and Studio's skin host.
 
 import initPlayerWasm, { initSync, WasmDotworkPlayer } from '../wasm/pkg-player/player_wasm.js';
-import {
-  ARTWORK_STATUS,
-  type ArtworkEvent,
-  type ArtworkFramePlan,
-  type ArtworkNodeRoll,
-  type ArtworkPassPlan,
-  type ArtworkPlayerOptions,
-  type ArtworkPreflight,
-} from './artworkReader.ts';
 
-export {
-  ARTWORK_STATUS,
-  type ArtworkEvent,
-  type ArtworkFramePlan,
-  type ArtworkNodeRoll,
-  type ArtworkPassPlan,
-  type ArtworkPlayerOptions,
-  type ArtworkPreflight,
-};
+export type {
+  BundledAsset,
+  CanvasEngine,
+  CompiledShaderBundle,
+  EvaluatedPass,
+  FrameUniforms,
+  GraphNode,
+  ModuleManifest,
+  PackedDials,
+  ParamSpec,
+  ParamValue,
+  PresetSpec,
+  PublicInterface,
+  PublishedBundle,
+  RenderDocument,
+  RenderFrameInput,
+  RenderPlan,
+  RenderPlanTransition,
+  SlotInputValue,
+  SlotKind,
+} from './runtime/types.ts';
 
+// Status table constants (mirror `libs/rust/dotwork-wasm/src/artwork.rs`).
+export const ARTWORK_STATUS = {
+  /** u32s per pass in the status table. */
+  stride: 4,
+  /** Pass flag: params bytes changed (or first frame). */
+  paramsDirty: 1,
+  /** Pass flag: the pass has feedback. */
+  feedback: 2,
+  /** Pass flag: clear the feedback texture. */
+  feedbackClear: 4,
+  /** Pass flag: resample the feedback texture to new size. */
+  feedbackResample: 8,
+} as const;
+
+/** Preflight result from `PlayerWasmArtwork.preflight()`. */
+export interface ArtworkPreflight {
+  playable: boolean;
+  required: string[];
+  declared: boolean;
+  missing: string[];
+  poster: {
+    key: string;
+    mimeType: string;
+    hash: string;
+    chunk: string;
+    inline: boolean;
+    bytes?: number;
+  } | null;
+}
+
+/** One pass in the frame plan from `PlayerWasmArtwork.framePlan()`. */
+export interface ArtworkPassPlan {
+  id: string;
+  node: string;
+  output: string;
+  shader: string | null;
+  packing: 'std140' | 'float4_per_dial';
+  format: 'rgba8_unorm' | 'rgba16_float';
+  scale: number;
+  colorSpace: 'srgb' | 'linear';
+  feedback: { onResize: 'clear' | 'resample'; warmupFrames: number } | null;
+  inputs: Array<{
+    port: string;
+    textureSlot: number | null;
+    from:
+      | { kind: 'pass'; pass: number; port: string }
+      | { kind: 'baked'; pass: string; port: string }
+      | { kind: 'slot'; slot: string }
+      | { kind: 'feedback' };
+  }>;
+  frame: { offset: number; size: number };
+  params: { offset: number; size: number };
+  frameLayoutBytes: number | null;
+  packedLayout: unknown;
+}
+
+/** The full frame plan from `PlayerWasmArtwork.framePlan()`. */
+export interface ArtworkFramePlan {
+  arenaLen: number;
+  frameRecordBytes: number;
+  status: typeof ARTWORK_STATUS;
+  passes: ArtworkPassPlan[];
+}
+
+/** Player event from `PlayerWasmArtwork.takeEvents()`. */
+export type ArtworkEvent =
+  | { kind: 'cue'; id: string; source: 'host' | 'crossing' }
+  | { kind: 'scene'; id: string };
+
+/** A roll result node. */
+export interface ArtworkNodeRoll {
+  node: string;
+  rolled: Array<{ param: string; value: number; exploredOutsideSweet: boolean }>;
+}
+
+/** Options for the `PlayerWasmArtwork` constructor. */
+export interface ArtworkPlayerOptions {
+  capabilities?: string[];
+  sweetGuard?: boolean;
+  maxScale?: number;
+  historySecs?: number | null;
+}
+
+/** Where the player WASM comes from when it isn't beside the glue. */
 export type PlayerWasmSource =
   | BufferSource
   | WebAssembly.Module
@@ -30,6 +117,27 @@ export type PlayerWasmSource =
   | string
   | Response
   | Promise<Response>;
+
+/** Alias for consumer player APIs. */
+export type ReaderWasmSource = PlayerWasmSource;
+
+/** The host's clocks for one evaluation (`dotwork-runtime` `FrameClock`). */
+export interface ReaderClock {
+  transition_secs: number;
+  cue_clock: { mode: 'free_running' | 'paused'; secs: number };
+  ambient_secs: number;
+  since_last_input_secs: number;
+  calm: boolean;
+}
+
+/** How to go to a scene; missing members take the defaults. */
+export interface ReaderTransition {
+  duration_secs?: number;
+  curve?: string;
+  mode?: 'auto' | 'native_engine' | 'cross_dissolve' | 'cut';
+}
+
+export type ReaderRollMode = 'sweet_only' | 'explore15' | 'full_range';
 
 let readyPromise: Promise<void> | null = null;
 let ready = false;
@@ -63,7 +171,7 @@ export function loadPlayerWasm(source?: PlayerWasmSource): Promise<void> {
 
 /**
  * Lean consumer `ArtworkPlayer` backed exclusively by `pkg-player/player_wasm.js`
- * (`dotwork-player-ffi` binary `FrameArena`, zero studio/legacy overhead).
+ * (`dotwork-runtime` binary `FrameArena`, zero studio/legacy overhead).
  */
 export class PlayerWasmArtwork {
   private inner: WasmDotworkPlayer | null;
