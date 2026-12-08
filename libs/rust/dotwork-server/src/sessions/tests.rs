@@ -684,6 +684,35 @@ public component StatusBadge {
             .collect();
         assert!(scene_errors.is_empty(), "lottie scene.pc errors: {scene_errors:?}");
 
+        // Also verify vibe-badge.pc compiles cleanly using distinct semantic Lottie tags (Ring, Star, Bolt, Text)
+        let vibe_badge_path = repo_root.join("examples/paperclip/engines/lottie/vibe-badge.pc");
+        let (badge_sid, _badge_rev, badge_snap) = store
+            .open_session(OpenSessionInput {
+                source_path: Some(vibe_badge_path),
+                session_id: Some("lottie-badge-e2e".to_string()),
+                title: None,
+                engine: None,
+                render_module_id: None,
+                dotwork_bytes: None,
+                filename: None,
+                dotproj_bytes: None,
+            })
+            .expect("open lottie vibe-badge.pc session");
+        let badge_pc_path = badge_snap["activePcPath"]
+            .as_str()
+            .unwrap_or("vibe-badge.pc");
+        let compiled_badge = store
+            .compile_pc_engine(&badge_sid, badge_pc_path)
+            .expect("compile lottie vibe-badge.pc");
+        assert_eq!(compiled_badge["targetId"], json!("custom/lottie"));
+        let badge_errors: Vec<_> = compiled_badge["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["severity"] == "error")
+            .collect();
+        assert!(badge_errors.is_empty(), "lottie vibe-badge.pc errors: {badge_errors:?}");
+
         // Verify multi-file HMR reactor resolves folder entry when editing a bundled animation JSON
         let rocket_json = store
             .read_engine_file(&sid, "lottie/animations/rocket-launch.json")

@@ -998,19 +998,57 @@ impl DotprojArchive {
     }
 }
 
+const MAX_DOTPROJ_DIR_DEPTH: usize = 32;
+const MAX_DOTPROJ_DIR_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+
 fn collect_dir_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut out = BTreeMap::new();
-    if !root.is_dir() {
+    let root_meta = match std::fs::symlink_metadata(root) {
+        Ok(m) => m,
+        Err(_) => return Ok(out),
+    };
+    if root_meta.file_type().is_symlink() {
+        return Err(format!(
+            "Refusing symlink directory \"{}\" while reading .dotproj.",
+            root.display()
+        ));
+    }
+    if !root_meta.is_dir() {
         return Ok(out);
     }
-    fn walk(base: &Path, cur: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+    fn walk(
+        base: &Path,
+        cur: &Path,
+        depth: usize,
+        total_bytes: &mut u64,
+        out: &mut BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), String> {
+        if depth > MAX_DOTPROJ_DIR_DEPTH {
+            return Err(format!(
+                ".dotproj directory exceeds max recursion depth ({MAX_DOTPROJ_DIR_DEPTH})."
+            ));
+        }
         for entry in std::fs::read_dir(cur).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
+            let ft = entry.file_type().map_err(|e| e.to_string())?;
             let path = entry.path();
-            if path.is_dir() {
-                walk(base, &path, out)?;
-            } else if path.is_file() {
+            if ft.is_symlink() {
+                return Err(format!(
+                    "Refusing symlink \"{}\" inside .dotproj directory.",
+                    path.display()
+                ));
+            }
+            if ft.is_dir() {
+                walk(base, &path, depth + 1, total_bytes, out)?;
+            } else if ft.is_file() {
                 if let Ok(rel) = path.strip_prefix(base) {
+                    let meta = entry.metadata().map_err(|e| e.to_string())?;
+                    *total_bytes = total_bytes.saturating_add(meta.len());
+                    if *total_bytes > MAX_DOTPROJ_DIR_TOTAL_BYTES {
+                        return Err(format!(
+                            ".dotproj directory exceeds max total size ({MAX_DOTPROJ_DIR_TOTAL_BYTES} bytes)."
+                        ));
+                    }
                     let key = rel.to_string_lossy().replace('\\', "/");
                     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
                     out.insert(key, bytes);
@@ -1019,7 +1057,8 @@ fn collect_dir_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
         }
         Ok(())
     }
-    walk(root, root, &mut out)?;
+    let mut total_bytes = 0u64;
+    walk(root, root, 0, &mut total_bytes, &mut out)?;
     Ok(out)
 }
 

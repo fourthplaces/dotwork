@@ -310,7 +310,12 @@ pub(super) fn design_from_dotwork_bytes(
     fallback_id: Option<&str>,
     fallback_name: Option<&str>,
 ) -> Result<SessionDesign, String> {
-    let packed = PackedBundle::from_bytes(bytes, None, ReadLimits::default())
+    let limits = ReadLimits {
+        max_entry_bytes: 64 << 20,
+        max_total_bytes: 256 << 20,
+        ..ReadLimits::default()
+    };
+    let packed = PackedBundle::from_bytes(bytes, None, limits)
         .map_err(|e| format!("invalid .dotwork bundle: {e}"))?;
     design_from_packed(packed, fallback_id, fallback_name)
 }

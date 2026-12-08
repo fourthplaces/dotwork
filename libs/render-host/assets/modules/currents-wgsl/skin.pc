@@ -9,23 +9,23 @@ import "./theme.pc" as theme
  */
 public component RisoPrint {
   namespace inks {
-    prop paper = theme.palette.paper { label: "Paper Stock", role: paper }
-    prop inkPrimary = theme.palette.inkprimary { label: "Ink Drum 1", role: ink }
-    prop inkSecondary = theme.palette.inksecondary { label: "Ink Drum 2", role: ink }
+    prop paper = theme.palette.paper where { label: "Paper Stock", role: paper }
+    prop inkPrimary = theme.palette.inkprimary where { label: "Ink Drum 1", role: ink }
+    prop inkSecondary = theme.palette.inksecondary where { label: "Ink Drum 2", role: ink }
   }
   namespace screen {
-    prop screenCell = 5.5 { label: "Halftone Cell (px)", range: 2.5..18, step: 0.5 }
-    prop dotGain = 0.22 { label: "Dot Gain", range: 0..0.7, step: 0.02 }
+    prop screenCell = 5.5 where { label: "Halftone Cell (px)", range: 2.5..18, step: 0.5 }
+    prop dotGain = 0.22 where { label: "Dot Gain", range: 0..0.7, step: 0.02 }
   }
   namespace press {
-    prop misregister = 4.5 { label: "Plate Offset (px)", range: 0..18, step: 0.5 }
-    prop tooth = 0.7 { label: "Paper Tooth", range: 0..1, step: 0.05 }
-    prop contrast = 1.25 { label: "Ink Contrast", range: 0.5..2.4, step: 0.05 }
-    prop seed: seed = "press1" { label: "Seed" }
+    prop misregister = 4.5 where { label: "Plate Offset (px)", range: 0..18, step: 0.5 }
+    prop tooth = 0.7 where { label: "Paper Tooth", range: 0..1, step: 0.05 }
+    prop contrast = 1.25 where { label: "Ink Contrast", range: 0.5..2.4, step: 0.05 }
+    prop seed: seed = "press1" where { label: "Seed" }
   }
   namespace source {
-    prop invertSource = false { label: "Invert Light-on-Dark" }
-    prop useMask = true { label: "Isolate Cutout Mask" }
+    prop invertSource = false where { label: "Invert Light-on-Dark" }
+    prop useMask = true where { label: "Isolate Cutout Mask" }
   }
 
   variant editorial

@@ -30,10 +30,12 @@ jobs:
           workspaces: libs/rust -> target
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
-      - name: Architecture walls & regression tests
+      - name: Architecture walls, spec checks & regression tests
         run: |
           node scripts/check-walls.mjs
           pnpm test:walls
+          node scripts/generate-engine-spec.mjs --check
+          node scripts/build-surface-runtime.mjs --check
       - name: Rust workspace tests
         run: cargo test --manifest-path libs/rust/Cargo.toml --workspace
       - name: Build paperclip CLI binaries for pc:check
@@ -46,7 +48,6 @@ jobs:
       - name: Build player, web designer & desktop web bundles
         run: |
           pnpm --filter @dotwork/player build
-          pnpm --filter @dotwork/render-host build:embed
           pnpm --filter @dotwork/web-designer build
           pnpm --filter @dotwork/desktop build:embed
           pnpm --filter @dotwork/desktop build
@@ -67,6 +68,11 @@ jobs:
           workspaces: |
             libs/rust -> target
             designers/dotwork-desktop/src-tauri -> target
+      - name: Install JS dependencies & build desktop web dist
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @dotwork/desktop build:embed
+          pnpm --filter @dotwork/desktop build
       - name: Check Tauri desktop Rust crate
         run: cargo check --manifest-path designers/dotwork-desktop/src-tauri/Cargo.toml
       - name: Run Swift SDK tests (DotworkPlayer + Metal)

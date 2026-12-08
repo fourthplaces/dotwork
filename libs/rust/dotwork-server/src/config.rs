@@ -265,25 +265,64 @@ impl ServerConfig {
     /// Whether a `Host` header (`name[:port]`, `[v6]:port`) names this machine or an allowed host.
     pub fn admits_host(&self, host: &str) -> bool {
         let host = host.trim();
+        if host.is_empty()
+            || host.contains('@')
+            || host.contains('/')
+            || host.contains('\\')
+            || host.contains('?')
+            || host.contains('#')
+            || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return false;
+        }
         let name = if let Some(rest) = host.strip_prefix('[') {
-            rest.split(']').next().unwrap_or_default()
+            let Some((v6, after)) = rest.split_once(']') else {
+                return false;
+            };
+            if v6.is_empty() {
+                return false;
+            }
+            if !after.is_empty() {
+                let Some(port) = after.strip_prefix(':') else {
+                    return false;
+                };
+                if port.is_empty() || port.parse::<u16>().is_err() {
+                    return false;
+                }
+            }
+            v6
         } else if host.matches(':').count() > 1 {
             // A bare IPv6 address.
             host
+        } else if let Some((h, port)) = host.split_once(':') {
+            if h.is_empty() || port.is_empty() || port.parse::<u16>().is_err() {
+                return false;
+            }
+            h
         } else {
-            host.split(':').next().unwrap_or_default()
+            host
         };
+        if name.is_empty() {
+            return false;
+        }
         self.admits_name(name)
     }
 
     /// Whether an `Origin` header (`scheme://host[:port]`) is this machine or an allowed host.
     /// `null` (a sandboxed or file page) never is.
     pub fn admits_origin(&self, origin: &str) -> bool {
-        let Some((scheme, rest)) = origin.trim().split_once("://") else { return false };
+        let trimmed = origin.trim();
+        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return false;
+        }
+        let Some((scheme, rest)) = trimmed.split_once("://") else { return false };
         if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "tauri") {
             return false;
         }
-        let authority = rest.split('/').next().unwrap_or_default();
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.is_empty() {
+            return false;
+        }
         self.admits_host(authority)
     }
 

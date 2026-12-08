@@ -142,6 +142,8 @@ export const htmlSelectionManipulator: EngineSelectionManipulator = {
           ],
         };
       }
+      default:
+        return null;
     }
   },
 

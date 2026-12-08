@@ -375,6 +375,73 @@ struct HarnessMetaJson {
     rects: BTreeMap<String, NativePreviewRect>,
 }
 
+#[cfg(target_os = "macos")]
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: std::time::Duration,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to invoke {label}: {e}"))?;
+
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = out_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = err_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_thread.join();
+                    let _ = err_thread.join();
+                    return Err(format!(
+                        "{label} timed out after {}s and was terminated.",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Error waiting for {label}: {e}"));
+            }
+        }
+    };
+
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// Compile and render a Paperclip-generated SwiftUI view natively on macOS, returning a
 /// Retina PNG (base64) and pixel-accurate SwiftUI layout `rects` keyed by Paperclip `sourceId`.
 pub fn render_swiftui_native_preview(
@@ -447,8 +514,13 @@ pub fn render_swiftui_native_preview(
         }
 
         let t_compile = Instant::now();
-        let compile_out = compile_cmd.output().map_err(|e| NativePreviewError {
-            error: format!("Failed to invoke swiftc (is Xcode installed?): {e}"),
+        let compile_out = run_command_with_timeout(
+            &mut compile_cmd,
+            std::time::Duration::from_secs(30),
+            "swiftc (is Xcode installed?)",
+        )
+        .map_err(|e| NativePreviewError {
+            error: e,
             diagnostics: Vec::new(),
             unavailable: true,
         })?;
@@ -468,8 +540,14 @@ pub fn render_swiftui_native_preview(
         }
 
         let t_render = Instant::now();
-        let run_out = Command::new(&bin_path).output().map_err(|e| NativePreviewError {
-            error: format!("Failed to execute native SwiftUI preview binary: {e}"),
+        let mut run_cmd = Command::new(&bin_path);
+        let run_out = run_command_with_timeout(
+            &mut run_cmd,
+            std::time::Duration::from_secs(15),
+            "native SwiftUI preview binary",
+        )
+        .map_err(|e| NativePreviewError {
+            error: e,
             diagnostics: Vec::new(),
             unavailable: false,
         })?;

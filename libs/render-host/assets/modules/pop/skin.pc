@@ -8,17 +8,17 @@ import "./theme.pc" as theme
  * @label("Pop (WebGL2)")
  */
 public component Pop {
-  prop open = 1 { label: "Open", range: 0..1, step: 0.01, hidden: true }
+  prop open = 1 where { label: "Open", range: 0..1, step: 0.01, hidden: true }
 
   namespace colors {
-    prop paper = theme.palette.paper { label: "Paper", role: paper }
-    prop ink = theme.palette.ink { label: "Ink", role: ink }
+    prop paper = theme.palette.paper where { label: "Paper", role: paper }
+    prop ink = theme.palette.ink where { label: "Ink", role: ink }
   }
 
   namespace grid {
-    prop cells = 9 { label: "Cells", range: 3..36, step: 1 }
-    prop wobble = 0.3 { label: "Wobble", range: 0..1, step: 0.01 }
-    prop seed: seed = "a1" { label: "Seed" }
+    prop cells = 9 where { label: "Cells", range: 3..36, step: 1 }
+    prop wobble = 0.3 where { label: "Wobble", range: 0..1, step: 0.01 }
+    prop seed: seed = "a1" where { label: "Seed" }
   }
 
   variant editorial

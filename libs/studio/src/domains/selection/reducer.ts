@@ -9,6 +9,7 @@ import type { Point } from '@dotwork/particle-host/protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { isDomSurfaceProject, resolveTargetSelectionBox } from '../../session/peerSelection.ts';
+import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
 
 function hitTestEntity(state: DotworkState, screenPoint: Point): { id: string; name: string } | null {
   const pid = state.workspace.openProjectId;
@@ -224,7 +225,9 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       if (draft.canvas.placingComment) {
         const entityId = sel.entityId || hit?.id || null;
         const entityName = entityId
-          ? draft.stage.entities.find((e) => e.id === entityId)?.name ?? entityId
+          ? draft.stage.entities.find((e) => e.id === entityId)?.name ??
+            resolvePcNodeByRuntimeId(draft.session.pcTree, entityId, draft.stage.sceneIndex)?.label ??
+            entityId
           : null;
         sel.draftPin = {
           x: nx,

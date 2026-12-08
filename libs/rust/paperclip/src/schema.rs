@@ -244,6 +244,10 @@ pub struct TargetSchema {
     /// or `modifier` for `compose`). Checked by `validate_graph` with zero target hardcoding in core.
     #[serde(default)]
     pub reserved_props: Vec<String>,
+    /// Additional target-scoped arguments accepted on every component instance in this target
+    /// (e.g. placement/depth/composition args on scene-graph targets). Zero target hardcoding in core.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instance_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -800,7 +804,7 @@ fn validate_element(
                 }
             }
         }
-        validate_component_instance_args(file, el, target_comp, diags);
+        validate_component_instance_args(file, el, target_comp, schema, diags);
         crate::typecheck::validate_instance_arg_types(
             graph,
             file,
@@ -1970,6 +1974,7 @@ fn validate_component_instance_args(
     file: &str,
     el: &ElementNode,
     target_comp: &ComponentDecl,
+    schema: &TargetSchema,
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut allowed = BTreeSet::new();
@@ -1979,6 +1984,9 @@ fn validate_component_instance_args(
     let mut exclusive_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for common in COMMON_INSTANCE_ARGS {
         allowed.insert((*common).to_string());
+    }
+    for extra in &schema.instance_args {
+        allowed.insert(extra.clone());
     }
     for (ns, p) in target_comp.all_props() {
         allowed.insert(p.name.clone());

@@ -671,7 +671,7 @@ export function Stage(props: {
                       parentId = sceneNode?.sourceId ?? null;
                     } else {
                       const selNode = selected?.entity.id
-                        ? resolvePcNodeByRuntimeId(pcTree, selected.entity.id)
+                        ? resolvePcNodeByRuntimeId(pcTree, selected.entity.id, activeSceneIndex)
                         : null;
                       parentId =
                         (selNode && (selNode.kind === 'element' || selNode.kind === 'scene')
@@ -839,6 +839,7 @@ export function Stage(props: {
                 const menuNode = resolvePcNodeByRuntimeId(
                   pcTree,
                   canvasMenu.ref?.virtId ?? canvasMenu.ref?.runtimeId ?? selectedEntityId,
+                  activeSceneIndex,
                 );
                 const targetBox =
                   (canvasMenu.ref?.virtId ? stageRects[canvasMenu.ref.virtId] : null) ??
@@ -846,16 +847,39 @@ export function Stage(props: {
                   (canvasMenu.ref?.sourceId ? stageRects[canvasMenu.ref.sourceId] : null) ??
                   selected?.box ??
                   null;
+                const activePcEntry = (
+                  localActivePcPath ??
+                  pcTree?.entry ??
+                  pcInterface?.entry ??
+                  ''
+                )
+                  .replace(/^\/+/, '')
+                  .replace(/^pc\//, '');
                 const instanceCompDef =
                   canvasMenu.ref?.componentRef ??
                   (menuNode?.kind === 'instance' && menuNode.componentRef
-                    ? pcInterface?.components?.find((c) => c.name === menuNode.componentRef) ?? null
+                    ? pcInterface?.components?.find((c) => c.name === menuNode.componentRef) ?? {
+                        name: menuNode.componentRef,
+                        file: menuNode.sourceFile ?? activePcEntry ?? null,
+                      }
                     : null);
+                const canGoToComponent = Boolean(
+                  instanceCompDef &&
+                    (instanceCompDef.name || menuNode?.componentSourceId),
+                );
                 return (
                   <>
                     <div
                       style={{ position: 'fixed', inset: 0, zIndex: 59, pointerEvents: 'auto' }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setCanvasMenu(null);
+                      }}
                       onMouseDown={(e) => {
+                        e.stopPropagation();
+                        setCanvasMenu(null);
+                      }}
+                      onClick={(e) => {
                         e.stopPropagation();
                         setCanvasMenu(null);
                       }}
@@ -867,11 +891,20 @@ export function Stage(props: {
                     />
                     <PopoverSurface
                       placement="fixed"
-                      style={{ left: `${canvasMenu.x}px`, top: `${canvasMenu.y}px`, zIndex: 60 }}
+                      style={{
+                        left: `${canvasMenu.x}px`,
+                        top: `${canvasMenu.y}px`,
+                        zIndex: 60,
+                        pointerEvents: 'auto',
+                      }}
                       root={{
                         role: 'menu',
                         'data-testid': 'canvas-context-menu',
+                        onPointerDown: (e) => e.stopPropagation(),
+                        onPointerUp: (e) => e.stopPropagation(),
                         onMouseDown: (e) => e.stopPropagation(),
+                        onClick: (e) => e.stopPropagation(),
+                        onDoubleClick: (e) => e.stopPropagation(),
                       }}
                     >
                     {targetBox ? (
@@ -946,18 +979,45 @@ export function Stage(props: {
                       </MenuRow>
                     ) : null}
 
-                    {instanceCompDef?.file && props.onSelectPcPage ? (
+                    {canGoToComponent && instanceCompDef ? (
                       <MenuRow
                         root={{
                           role: 'menuitem',
                           'data-testid': 'canvas-ctx-go-to-main',
                           onClick: () => {
-                            props.onSelectPcPage!(instanceCompDef.file!, instanceCompDef.name);
+                            const targetFile = (instanceCompDef.file ?? '')
+                              .replace(/^\/+/, '')
+                              .replace(/^pc\//, '');
+                            if (
+                              targetFile &&
+                              activePcEntry &&
+                              targetFile !== activePcEntry &&
+                              props.onSelectPcPage
+                            ) {
+                              props.onSelectPcPage(instanceCompDef.file!, instanceCompDef.name);
+                            } else {
+                              const compNode = pcTree?.nodes.find(
+                                (n) =>
+                                  n.kind === 'component' &&
+                                  ((menuNode?.componentSourceId &&
+                                    n.sourceId === menuNode.componentSourceId) ||
+                                    n.label === instanceCompDef.name),
+                              );
+                              const targetId =
+                                compNode?.virtId ??
+                                menuNode?.componentSourceId ??
+                                instanceCompDef.name;
+                              send({ type: 'ui/entitySelected', entityId: targetId });
+                              const compBox = compNode?.virtId ? stageRects[compNode.virtId] : null;
+                              if (compBox) {
+                                send({ type: 'ui/canvasCenterBox', box: compBox, fitZoom: false });
+                              }
+                            }
                             setCanvasMenu(null);
                           },
                         }}
                       >
-                        Go to Main ({instanceCompDef.name})
+                        Go to Component ({instanceCompDef.name})
                       </MenuRow>
                     ) : null}
 
@@ -1387,6 +1447,17 @@ export function StageBottomBar(props: {
     [pcInterface],
   );
 
+  const directPromptTargetLabel = useMemo(() => {
+    if (!selectedEntityId) return null;
+    const vLayer = runtimeLayers.find((l) => l.id === selectedEntityId);
+    if (vLayer) return vLayer.name;
+    const pcNode = resolvePcNodeByRuntimeId(pcTree, selectedEntityId, activeSceneIndex);
+    if (pcNode) return pcNode.label;
+    const ent = entities.find((e) => e.id === selectedEntityId);
+    if (ent) return ent.name;
+    return null;
+  }, [activeSceneIndex, entities, pcTree, runtimeLayers, selectedEntityId]);
+
   if (previewMode) return null;
 
   const activeScopeTargetId =
@@ -1461,7 +1532,8 @@ export function StageBottomBar(props: {
                 entityId: selectedEntityId ?? null,
                 pinId: null,
                 attachments,
-              })
+              });
+            }
           : undefined
       }
     />

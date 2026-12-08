@@ -235,7 +235,9 @@ export function LayerMenus(props: LayerMenusProps) {
                 }}
                 icon={<LayerKindIcon kind="component" />}
               >
-                Edit Main Component
+                {contextMenu.layer.componentRef
+                  ? `Go to Component (${contextMenu.layer.componentRef})`
+                  : 'Go to Component'}
               </MenuRow>
             ) : null}
 

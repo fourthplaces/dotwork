@@ -1,4 +1,5 @@
 target any
+
 public namespace palette {
   token paper = #f4efe4
   token ink = #1d3fbb

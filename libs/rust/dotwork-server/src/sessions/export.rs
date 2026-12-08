@@ -335,11 +335,24 @@ impl SessionStore {
         let eid = export_id
             .map(str::to_string)
             .unwrap_or_else(|| format!("exp-{}", self.next_seq.fetch_add(1, Ordering::Relaxed)));
+        struct ActiveExportGuard<'a> {
+            exports: &'a Mutex<HashMap<String, (String, ExportFormat)>>,
+            session_id: String,
+        }
+        impl Drop for ActiveExportGuard<'_> {
+            fn drop(&mut self) {
+                self.exports.lock().remove(&self.session_id);
+            }
+        }
         {
             self.active_exports
                 .lock()
                 .insert(session_id.to_string(), (eid.clone(), req.format));
         }
+        let _active_export_guard = ActiveExportGuard {
+            exports: &self.active_exports,
+            session_id: session_id.to_string(),
+        };
         self.emit_export_progress(ExportProgress {
             export_id: eid.clone(),
             session_id: session_id.to_string(),
@@ -626,11 +639,7 @@ impl SessionStore {
         }
         .await;
 
-        {
-            self.active_exports
-                .lock()
-                .remove(session_id);
-        }
+        drop(_active_export_guard);
 
         if let Err(ref err) = result {
             self.emit_export_progress(ExportProgress {

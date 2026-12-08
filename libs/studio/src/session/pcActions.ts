@@ -405,6 +405,15 @@ export function createPcActions(deps: PcActionsDeps) {
               targetFrameId = `frame:${compIdx}`;
               deps.dispatch({ type: 'ui/entitySelected', entityId: targetFrameId });
               pendingTarget = { kind: 'target', targetId: targetFrameId, fitZoom: true };
+            } else {
+              const compNode = deps
+                .getState()
+                .session.pcTree?.nodes.find(
+                  (n) => n.kind === 'component' && n.label === focusComponent,
+                );
+              if (compNode) {
+                deps.dispatch({ type: 'ui/entitySelected', entityId: compNode.virtId });
+              }
             }
           }
           if (compiled.mountedArtifacts && Object.keys(compiled.mountedArtifacts).length > 0) {

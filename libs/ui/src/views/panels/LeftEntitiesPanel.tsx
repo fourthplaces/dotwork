@@ -67,13 +67,22 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
   const componentSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   const componentDefs = props.componentDefinitions ?? [];
+  // Auto-enter Component Isolation when selection lands directly on a reusable component (e.g. Canvas "Go to Component")
+  const autoSelectedComponent = useMemo(() => {
+    if (ui.editingComponentId) return null;
+    if (props.astLayers?.some((l) => l.selected)) return null;
+    return (
+      componentDefs.find((c) => c.scope !== 'global' && c.layers.some((l) => l.selected)) ?? null
+    );
+  }, [ui.editingComponentId, props.astLayers, componentDefs]);
+
   // Pure derivation: if the isolated component was deleted, editingComponent becomes null cleanly
   const editingComponent = useMemo(
     () =>
-      ui.editingComponentId
+      (ui.editingComponentId
         ? componentDefs.find((c) => c.id === ui.editingComponentId) ?? null
-        : null,
-    [ui.editingComponentId, componentDefs],
+        : null) ?? autoSelectedComponent,
+    [ui.editingComponentId, componentDefs, autoSelectedComponent],
   );
 
   const defaultCollapsedSet = useMemo(
@@ -864,7 +873,12 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
               <RowIconAction
                 root={{
                   title: 'Back to Canvases',
-                  onClick: () => dispatch({ type: 'setEditingComponent', id: null }),
+                  onClick: () => {
+                    dispatch({ type: 'setEditingComponent', id: null });
+                    if (autoSelectedComponent) {
+                      props.onDeselectEntity?.();
+                    }
+                  },
                 }}
               >
                 ←

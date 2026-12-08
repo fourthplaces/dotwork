@@ -179,7 +179,29 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
 
     let mut response = match refuse(&app.config, request.method(), request.uri(), request.headers()) {
         Some(refused) => refused,
-        None => next.run(request).await,
+        None => {
+            if !crate::session_routes::is_public_unauthenticated_route(
+                request.method(),
+                request.uri().path(),
+            ) {
+                let sec = app.sessions.security_config();
+                let auth_hdr = header_text(request.headers(), header::AUTHORIZATION);
+                let q_tok = crate::session_routes::extract_query_token(request.uri().query());
+                if let Err(err) = sec.verify_bearer(auth_hdr, q_tok.as_deref()) {
+                    let mut resp = json_error(StatusCode::UNAUTHORIZED, "unauthorized", err);
+                    let headers = resp.headers_mut();
+                    attach_cors(headers, allowed_origin);
+                    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    headers.insert(
+                        header::X_CONTENT_TYPE_OPTIONS,
+                        HeaderValue::from_static("nosniff"),
+                    );
+                    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+                    return resp;
+                }
+            }
+            next.run(request).await
+        }
     };
     let headers = response.headers_mut();
     attach_cors(headers, allowed_origin);
@@ -291,5 +313,50 @@ mod tests {
             ("content-type", "application/json"),
         ]);
         assert!(refuse(&config, &Method::POST, &tx_uri, &tx_headers).is_some());
+    }
+
+    #[tokio::test]
+    async fn main_router_guard_enforces_bearer_token_and_keeps_health_public() {
+        let app = App::new(Arc::new(ServerConfig::default()), Arc::new(AtomicU64::new(0)));
+        app.sessions().set_security_config(crate::channel::ChannelSecurityConfig {
+            bearer_token: Some("routes-secret-41".into()),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router(app)).await;
+        });
+
+        let client = reqwest::Client::new();
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/api/dotwork/health"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/api/dotwork/sessions"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/api/dotwork/sessions"))
+                .header("Authorization", "Bearer routes-secret-41")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        srv.abort();
     }
 }

@@ -368,7 +368,8 @@ impl SessionStore {
                                 }
                             }
                         }
-                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed);
+                        let allowed = self.allowed_roots();
+                        s.persist_pc_changes_to_disk(&written_pc_files, &staged_pc_removed, &allowed);
                     }
 
                     let report = if changed_paths.is_empty() {

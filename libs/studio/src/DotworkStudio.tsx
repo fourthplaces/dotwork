@@ -706,7 +706,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               const pcPath =
                 proj.pcPath ??
                 machineRef.current?.getState().session.activePcPath ??
-                initialSnapshot?.activePcPath ??
                 null;
               if (sessionClient && pcPath && proj.engine === 'particle') {
                 try {
@@ -1592,7 +1591,6 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           const initialPcPath =
             state.session.activePcPath ??
             activeProject.pcPath ??
-            initialSnapshot?.activePcPath ??
             null;
           if (sessionClient && initialPcPath) {
             void sessionClient.compilePcFile(initialPcPath).then((compiled) => {

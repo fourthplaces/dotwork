@@ -21,6 +21,9 @@ impl SessionStore {
     ) -> Result<(Vec<ProjectSourceItem>, StyleSuggestionSet, Value), String> {
         let mut ingested = Vec::with_capacity(inputs.len());
         for inp in inputs {
+            if let Some(ref disk_path) = inp.disk_path {
+                self.check_path_allowed(disk_path)?;
+            }
             ingested.push(ingest::ingest_attachment(inp)?);
         }
 

@@ -486,4 +486,84 @@ describe('Paperclip Figma-style Layers AST projection', () => {
       namespace: 'buttons',
     });
   });
+
+  it('resolves runtime entity IDs like "boat" to the matching scene instance for Go-to-Component and AST inspection', () => {
+    const brushworkTree: PcLayerTree = {
+      entry: 'brushwork.pc',
+      target: 'dotwork/brushwork',
+      revision: 1,
+      nodes: [
+        {
+          virtId: 'comp-boat',
+          sourceId: 'comp-boat',
+          kind: 'component',
+          label: 'TheBoat',
+          tagType: 'Entity',
+          children: [
+            {
+              virtId: 'boat-entity',
+              sourceId: 'boat-entity',
+              kind: 'element',
+              label: 'the boat',
+              tagType: 'Entity',
+            },
+          ],
+        },
+        {
+          virtId: 'book-root',
+          sourceId: 'book-root',
+          kind: 'component',
+          label: 'TheBoatAndTheGull',
+          tagType: 'Book',
+          isDocumentRoot: true,
+          children: [
+            {
+              virtId: 'scene-0',
+              sourceId: 'scene-0',
+              kind: 'scene',
+              label: 'boat',
+              sceneIndex: 0,
+              children: [
+                {
+                  virtId: 'inst-boat-0',
+                  sourceId: 'src-boat-0',
+                  kind: 'instance',
+                  label: 'boat',
+                  componentRef: 'TheBoat',
+                  componentSourceId: 'comp-boat',
+                },
+              ],
+            },
+            {
+              virtId: 'scene-1',
+              sourceId: 'scene-1',
+              kind: 'scene',
+              label: 'boat, near',
+              sceneIndex: 1,
+              children: [
+                {
+                  virtId: 'inst-boat-1',
+                  sourceId: 'src-boat-1',
+                  kind: 'instance',
+                  label: 'boat',
+                  componentRef: 'TheBoat',
+                  componentSourceId: 'comp-boat',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const resolvedScene0 = resolvePcNodeByRuntimeId(brushworkTree, 'boat', 0);
+    assert.equal(resolvedScene0?.virtId, 'inst-boat-0');
+    assert.equal(resolvedScene0?.componentRef, 'TheBoat');
+
+    const resolvedScene1 = resolvePcNodeByRuntimeId(brushworkTree, 'boat', 1);
+    assert.equal(resolvedScene1?.virtId, 'inst-boat-1');
+
+    const resolvedComp = resolvePcNodeByRuntimeId(brushworkTree, 'TheBoat', 0);
+    assert.equal(resolvedComp?.virtId, 'comp-boat');
+  });
 });

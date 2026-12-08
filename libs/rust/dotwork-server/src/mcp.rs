@@ -3504,11 +3504,15 @@ async fn handle_paperclip_verify(
     }
 
     // 9. Opt-in trajectory logging (active only when DOTWORK_LOG_TRAJECTORIES=1 or explicit path).
-    let explicit_traj = args
+    let explicit_traj = match args
         .get("trajectoryPath")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from);
+        .map(PathBuf::from)
+    {
+        Some(path) => Some(store.check_path_allowed(&path)?),
+        None => None,
+    };
     let request_text = args
         .get("request")
         .and_then(Value::as_str)
