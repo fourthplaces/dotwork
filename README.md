@@ -1,56 +1,59 @@
 # Dotwork
 
-Visual particle & GPU shader engine, multi-target `.dotwork` compiler, native Swift Package (`DotworkPlayer` + `DotworkCompiler`), lean Web Player (`@dotwork/player`), and visual Designer (`designers/dotwork-web/`).
+Multi-target visual design & GPU engine platform: pure target-agnostic Paperclip DSL (`.pc`), write-once WGSL & `portable-gpu` custom engines running natively on **Apple Metal + `JavaScriptCore` (zero `WKWebView`)**, **WebGPU**, and **WebGL2**, lean `< 1 MB` WASM consumer player (`@dotwork/player`), native Apple Swift SDK (`DotworkPlayer`, `DotworkBrushworkWeb`, `DotworkCompiler`), and thin Web & Tauri Desktop Studio shells.
 
-## Workspace layout
+## Workspace Layout
 
 | Path | Description |
 | --- | --- |
-| `libs/rust/` | Shared Rust workspace: `dotwork-core`, `dotwork-schema`, `dotwork-eval`, `dotwork-shader`, `dotwork-export`, `dotwork-studio`, `dotwork-server`, `dotwork-wasm`, `dotwork-player-ffi`, `dotwork-compiler-ffi`, `dotwork-cli`, `dotwork-brushwork`. |
-| `libs/swift/` | Two-product Swift Package (`DotworkPlayer` for macOS/iOS + `DotworkCompiler` for macOS) and `Examples/DotworkIOSDemo/`. |
-| `libs/player/` | Lean consumer Web Player (`@dotwork/player`), `<dotwork-canvas>` Web Component, React `<DotworkCanvas />`, and scroll-bound Currents demo. |
-| `libs/render-host/` | WGSL / WebGL2 Render Module runtime, WASM bindings, and starter modules. |
-| `libs/particle-shapes/` | Standalone WebGL2 Brushwork particle & painterly engine (`@dotwork/particle-shapes`). |
-| `libs/particle-host/` | Stage host adapter over `particle-shapes` (`@dotwork/particle-host`). |
-| `libs/stage-protocol/` | Zero-dependency engine/stage wire contract (`@dotwork/stage-protocol`). |
-| `libs/machine/` | Deterministic state-machine runtime (`@dotwork/machine`). |
-| `libs/spices/` | Shared shader libraries (`wgsl/`, `glsl/`, `metal/`). |
-| `designers/dotwork-web/app` | Dotwork Web Designer (`@dotwork/studio`). |
-| `designers/dotwork-web/ui` | Pure React UI kit and styling (`@dotwork/ui`). |
-| `server/` | Local Python backend for projects, studio state, notes, and layered image decomposition. |
-| `scripts/check-walls.mjs` | Architectural boundary checker (walls 1–16). |
-| `docs/` | Architecture, skin DSL & springs, export & player API specs. |
+| `libs/rust/` | 13-crate Rust workspace: pure zero-I/O `dotwork-runtime`, CPU-only `dotwork-compiler` (Naga WGSL → MSL/GLSL/SPIR-V/WGSL + `portable-gpu` validator + in-process `oxc` TS bundler), pure `paperclip`, `paperclip-html`, `paperclip-native` (SwiftUI/Compose), pure `paperclip-lsp`, `dotwork-paperclip`, leaf `dotwork-headless-render`, `dotwork-cli` (`dotwork` + `pc-lsp`), single-port HTTP/WS/MCP `dotwork-server`, and thin `dotwork-wasm` / `dotwork-player-ffi` / `dotwork-compiler-ffi`. |
+| `libs/swift/` | Swift 6 Package with pure-Metal + JSC `DotworkPlayer` (zero `WebKit`), optional `DotworkBrushworkWeb`, macOS `DotworkCompiler`, lightweight `dotwork-metal-preview` CLI helper, and `Examples/DotworkIOSDemo/`. |
+| `libs/player/` | Standalone consumer Web Player (`@dotwork/player`): `<dotwork-canvas>` Web Component, React `<DotworkCanvas />`, shared `@dotwork/render-host/gpu`, and `< 1 MB` `pkg-player` WASM. |
+| `libs/render-host/` | Shared WebGPU/WebGL2 + `portable-gpu` runtime (`@dotwork/render-host/gpu`), lean `pkg-player` WASM (`< 1 MB` raw / `< 400 KB` gzip), and `dotwork/skin` Studio host. |
+| `libs/code-runtime/` | Custom engine authoring kit: `defineWebEngine()`, `defineGpuEngine()`, Proxy fault-isolation (`guardEnginePlugin()`), `schemaKit` (`compileSchemaToControls`, `generateEngineDts`, `synthesizeAiManifest`), and zero-DOM `behavior.js` runner. |
+| `libs/html-host/` | Zero-React Shadow DOM HTML/CSS live renderer (`@dotwork/html-host`). |
+| `libs/particle-shapes/` & `libs/particle-host/` | Standalone painterly Brushwork engine and stage host adapter. |
+| `libs/stage-protocol/` | Zero-dependency engine/stage/inspector wire contract (`@dotwork/stage-protocol`). |
+| `libs/ui/` | Paperclip-authored Studio UI primitives & views with single-source `--dw-*` tokens (`tokens.pc.css`). |
+| `libs/studio/` | Portable `<DotworkStudio />` SDK, live `/ws` session client, and 60fps `telemetryBus`. |
+| `libs/spices/` | Single-source WGSL shader libraries (`wgsl/`, compiled via Naga) + deterministic Mulberry32 `js/rng.js`. |
+| `designers/dotwork-web/app` | Thin web Studio shell mounting `<DotworkStudio />` against `dotwork-server`. |
+| `designers/dotwork-desktop` | Thin Tauri desktop shell + unified `/studio/` embed entry. |
+| `scripts/check-walls.mjs` | Mechanical architecture boundary enforcer (Walls 1–21 + self-test suite). |
+| `docs/` | Auto-generated [`ENGINE_SPEC.md`](docs/ENGINE_SPEC.md), architecture & player API specs, and [`AGENTS.md`](AGENTS.md). |
 
-## Running locally
+## Quick Start
 
 ```bash
 pnpm install
-```
 
-Start the local project & API server in one terminal:
+# Scaffold a new project or custom rendering engine
+dotwork init
+dotwork new engine my-sim
 
-```bash
+# Run the single-port Dotwork Studio server (HTTP + /ws + MCP)
 pnpm server
-```
 
-Start the Studio UI in another terminal:
-
-```bash
+# Start the Studio UI
 pnpm dev
+
+# Preview a compiled .dotwork bundle natively on Apple Metal or diff Metal vs reference GPU
+dotwork preview path/to/art.dotwork --metal
+dotwork preview path/to/art.dotwork --diff --frames 60
 ```
 
-Open http://localhost:5185/.
-
-## Local design projects (gitignored)
-
-Personal design files, books, sketches, references, and studio workspace state are stored locally in `projects/` (ignored by Git) — never committed to the repository.
-
-Set `DOTWORK_PROJECTS_DIR=/path/to/your/projects` to point the local server at any folder on your machine.
-
-## Verification
+## Verification Gates
 
 ```bash
-RUSTC_WRAPPER='' cargo test --manifest-path libs/rust/Cargo.toml --workspace
-pnpm check:dotwork
-swift test --package-path libs/swift
+# Fast inner-loop verification (< 2 min)
+RUSTC_WRAPPER='' pnpm check:fast
+
+# Full repo gate (walls, ENGINE_SPEC, .pc, Rust workspace, TypeScript, JS tests, Web/Desktop/Player builds, Tauri, Swift 6 + Metal)
+RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer pnpm check:all
+
+# Rebuild < 1 MB consumer WASM (pkg-player)
+RUSTC_WRAPPER='' bash scripts/build-rust-wasm.sh
+
+# Rebuild 3-slice release Apple XCFrameworks (macOS + iOS + iOS Simulator)
+RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/build-swift-xcframeworks.sh --release
 ```

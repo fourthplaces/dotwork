@@ -1,58 +1,21 @@
-# The spice drawer
+# The Spice Drawer (`libs/spices/`)
 
-Basic ingredients a look pulls in by name. Each file starts with a comment
-saying what it gives, the inputs it is safe for, and its function names;
-every function carries the spice's name as a prefix. See docs/CONTRACT.md,
-"Spice drawer".
+Single-source reusable shader and RNG libraries pulled in by name (`dw::<name>`; legacy `lt::<name>` remains supported as a deprecated alias for existing `.dotwork` skins).
 
-| Spice | Metal | GLSL | WGSL | JS | What |
-|---|---|---|---|---|---|
-| hash | yes | yes | yes | | Random numbers from positions and whole-number cells |
-| noise | yes | yes | yes | | Value and gradient noise, fbm, ridges, warp, and cell-hash versions for big inputs. Needs hash |
-| color | yes | yes | yes | | sRGB and linear, OKLab, luminance |
-| halftone | yes | yes | yes | | Round, cosine and line screens, dot gain |
-| dither | yes | yes | yes | | Bayer 4 and 8, interleaved gradient noise, quantizing |
-| blend | yes | yes | yes | | The standard blend modes (as in CSS), straight-alpha compositing |
-| paper | yes | yes | yes | | Fibre, tooth, flecks and grain of a sheet, with its tuning as parameters. Needs hash and noise |
-| rng | | | | yes | Seeded random streams per purpose, and a seed's four Metal floats |
+All GPU spices are authored **once in WGSL** under `libs/spices/wgsl/` and compiled automatically by `dotwork-compiler` via Naga into Metal MSL 2.4, GLSL ES 3.00, SPIR-V, and canonical WGSL. Legacy hand-maintained `glsl/` and `metal/` duplicates were retired in Wave 1.
 
-A Metal look lists spices by name in its output's `spices` and the app pastes
-them in. A web page asks the bridge: `await dotwork.spice("glsl/hash.glsl")`
-gives the source text, `dotwork.spiceURL("js/rng.js")` an address to
-`import()`. A copy at `<look>/spices/<lang>/<file>` wins over the drawer, in the
-app and in a browser.
+| Spice | Target | Path | Purpose |
+| --- | --- | --- | --- |
+| `hash` | WGSL → MSL / GLSL / SPIR-V | `wgsl/hash.wgsl` | Deterministic hash functions from positions and integer cells |
+| `noise` | WGSL → MSL / GLSL / SPIR-V | `wgsl/noise.wgsl` | Value & gradient noise, fbm, ridges, domain warp (requires `hash`) |
+| `color` | WGSL → MSL / GLSL / SPIR-V | `wgsl/color.wgsl` | sRGB ↔ linear conversion, OKLab, luminance |
+| `halftone` | WGSL → MSL / GLSL / SPIR-V | `wgsl/halftone.wgsl` | Round, cosine, and line halftone screens with dot gain |
+| `dither` | WGSL → MSL / GLSL / SPIR-V | `wgsl/dither.wgsl` | Bayer 4×4 / 8×8, interleaved gradient noise, quantization |
+| `blend` | WGSL → MSL / GLSL / SPIR-V | `wgsl/blend.wgsl` | Standard blend modes and straight/premultiplied alpha compositing |
+| `paper` | WGSL → MSL / GLSL / SPIR-V | `wgsl/paper.wgsl` | Cold-press fiber, tooth, flecks, and paper grain (requires `hash`, `noise`) |
+| `rng` | JS / JavaScriptCore | `js/rng.js` | Deterministic Mulberry32 PRNG streams shared bit-exact across Web and Apple `JavaScriptCore` |
 
-GLSL files are GLSL ES 3.00 (WebGL2) and need `precision highp float;`; the
-integer hashes also need `precision highp int;`.
+## Verification
 
-WGSL files are for WebGPU, pasted in the same order as the Metal ones. WGSL has
-no default arguments or overloads, so `paper_stock` and `paper_sheet` take
-every parameter; `wgsl/paper.wgsl` lists the values the Metal defaults use.
-
-## What is checked
-
-- Metal: the engine tests compile the Metal spices (`make test`), and Riso
-  Dots compiles hash, noise, paper and color whenever it opens.
-- GLSL: `glsl/check.html` compiles and links every GLSL file in WebGL2,
-  calling each function. Serve the repo (`python3 -m http.server`) and open
-  `/libs/spices/glsl/check.html`. It is not part of `make test`.
-- WGSL: `wgsl/check.html` does the same in WebGPU: it compiles every WGSL
-  file with a fragment shader that calls each function and builds a render
-  pipeline. Open `/libs/spices/wgsl/check.html` the same way, in a browser with
-  WebGPU. It passed in headless Chrome 158 on 2026-12-01. It is not part of
-  `make test`.
-- JS: `js/rng.test.js` checks `rng_seedFloats` against the engine's test
-  vectors. Run it with macOS's JavaScriptCore:
-  `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -m libs/spices/js/rng.test.js`.
-  It is not part of `make test`.
-
-## What is not checked
-
-- That a Metal spice and its GLSL and WGSL twins draw the same pixels. They
-  share names and formulas line for line, but GPUs, compilers and fast maths
-  differ in the last bits, and no standing test compares their output. Once,
-  on 2026-12-01, a throwaway page ran every WGSL function against its GLSL
-  twin in headless Chrome on an Apple GPU, 256 inputs each: the largest
-  difference was 3e-5.
-- The safe input ranges in each file's comment. They were measured once, on
-  Apple GPUs with the Metal files, and no test holds them.
+- WGSL spices are linked, validated, and compiled to MSL 2.4, GLSL ES 3.00, and SPIR-V in `dotwork-compiler`'s test suite (`RUSTC_WRAPPER='' cargo test --manifest-path libs/rust/Cargo.toml -p dotwork-compiler`).
+- Deterministic Mulberry32 parity between Node and macOS `JSC_useJIT=false jsc` is verified in `libs/code-runtime/test/defineGpuEngine.test.ts` and `libs/spices/js/rng.test.js`.

@@ -95,9 +95,12 @@ describe('Dotwork Desktop pure state machine (@fourthplaces/machine)', () => {
         mcpUrl: 'http://127.0.0.1:41234/mcp',
         projectsDir: '/tmp',
         capabilities: {
+          server: 'dotwork-server',
           version: '1',
-          vision: { provider: 'coreml', ready: true, coremlAvailable: true },
-          designer: { provider: 'claude-cli', ready: true, model: 'sonnet' },
+          grpc: false,
+          mcp: true,
+          vision: { provider: 'coreml', ready: true, coremlAvailable: true, qwenAvailable: false, ops: [] },
+          designer: { provider: 'claude-cli', ready: true, model: 'sonnet', hasGemini: false, hasAnthropic: true },
         },
       },
       projects: [

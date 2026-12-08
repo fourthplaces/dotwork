@@ -22,9 +22,12 @@
   },
   "include": [
     "libs/*/src/**/*.ts",
-    "designers/dotwork-web/*/src/**/*.ts",
-    "designers/dotwork-web/*/src/**/*.tsx",
-    "designers/dotwork-web/*/test/**/*.ts",
-    "libs/*/test/**/*.ts"
+    "libs/*/src/**/*.tsx",
+    "libs/*/test/**/*.ts",
+    "designers/dotwork-web/app/src/**/*.ts",
+    "designers/dotwork-web/app/src/**/*.tsx",
+    "designers/dotwork-desktop/src/**/*.ts",
+    "designers/dotwork-desktop/src/**/*.tsx",
+    "designers/dotwork-desktop/test/**/*.ts"
   ]
 }

@@ -14,6 +14,7 @@ Concise orientation for AI coding agents and human contributors working in this 
 | Build WASM player (`pkg-player`) | `RUSTC_WRAPPER='' bash scripts/build-rust-wasm.sh` |
 | Build release Apple XCFrameworks | `RUSTC_WRAPPER='' DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash scripts/build-swift-xcframeworks.sh --release` |
 | Scaffold a custom rendering engine | `dotwork new engine <name>` |
+| Native Metal preview / cross-backend diff | `dotwork preview <file.dotwork> --metal` / `--diff` |
 
 > **macOS Environment Notes:**
 > - Always prefix Cargo commands with `RUSTC_WRAPPER=''` so stale global sccache wrappers do not interfere.
@@ -21,32 +22,32 @@ Concise orientation for AI coding agents and human contributors working in this 
 
 ---
 
-## Architecture Map (14 Rust Crates + Zero-Leak Walls)
+## Architecture Map (13 Rust Crates + Zero-Leak Walls)
 
 ### Rust Workspace (`libs/rust/`)
 - **`dotwork-runtime`** — Pure, zero-I/O, zero-GPU core IR, `.dotwork` bundle/skin/book schemas, expression evaluator, and safe `Player`. (`legacy-codecs` feature-gated off for `pkg-player` & `dotwork-player-ffi`.)
-- **`dotwork-compiler`** — CPU-only WGSL → MSL/GLSL/SPIR-V (`naga`), `.dotwork` ZIP/JSON exporter, stateless compile/check/inspect service, and in-process `oxc` TypeScript/TSX bundler (`code_bundler`). Zero `wgpu`, zero `paperclip`.
+- **`dotwork-compiler`** — CPU-only WGSL → MSL/GLSL/SPIR-V/WGSL (`naga`), `portable-gpu` profile validator & `instanceLayout` generator, `.dotwork` ZIP/JSON exporter, stateless compile/check/inspect service, and in-process `oxc` TypeScript/TSX bundler (`code_bundler`). Zero `wgpu`, zero `paperclip`.
 - **`paperclip`** — Pure, target-agnostic Paperclip DSL parser, semantic graph, typechecker, AST mutator, `engine` protocol, and `live` session. Zero `dotwork-*`, zero HTML/CSS types.
-- **`paperclip-html`** — `target html` CSS/DOM/React codegen & `pc-react` CLI. Dotwork-agnostic.
+- **`paperclip-html`** — `target html` CSS/DOM/React codegen & `pc-react` CLI (`--dw-*` prefixed tokens, single `:root`). Dotwork-agnostic.
 - **`paperclip-native`** — `target swiftui` (Swift 6 + `#Preview`) & `target compose` (Jetpack Compose + `@Preview`).
 - **`paperclip-lsp`** — Pure Paperclip LSP library (injects `TargetSchemaRegistry` + auto-discovers `engines/*/schema.json`). Zero `dotwork-*` deps.
 - **`dotwork-paperclip`** — Dotwork target adapter registering `dotwork/skin` & `dotwork/brushwork` and schema-driven `MountCodegen`.
 - **`dotwork-headless-render`** — Leaf `wgpu` headless PNG renderer (CLI only).
-- **`dotwork-cli`** — `dotwork` CLI (`build`, `compile`, `check`, `export`, `render`, `new`, `init`, `dev`, `mcp`) and `pc-lsp` binary.
-- **`dotwork-server`** — Local Studio HTTP/WS/MCP server & live workspace reactors.
-- **`dotwork-wasm` / `dotwork-player-ffi` / `dotwork-compiler-ffi`** — Thin WASM & C-ABI bindings (zero `dotwork-player-ffi` inside `dotwork-wasm`).
+- **`dotwork-cli`** — `dotwork` CLI (`build`, `compile`, `check`, `export`, `render`, `preview`, `new`, `init`, `dev`, `mcp`) and `pc-lsp` binary.
+- **`dotwork-server`** — Single-port local Studio HTTP/WS/MCP server & live workspace reactors.
+- **`dotwork-wasm` / `dotwork-player-ffi` / `dotwork-compiler-ffi`** — Thin WASM (`pkg-player` < 1 MB raw) & C-ABI bindings (zero `dotwork-player-ffi` inside `dotwork-wasm`).
 
 ### TypeScript Workspace (`libs/` & `designers/`)
-- **`@dotwork/stage-protocol`** — Target-agnostic engine/stage/inspector contracts.
-- **`@dotwork/code-runtime`** — `defineWebEngine()`, Proxy `guardEnginePlugin()`, `schemaKit` (`compileSchemaToControls`, `generateEngineDts`, `synthesizeAiManifest`), and zero-DOM `behavior.js` runner.
+- **`@dotwork/stage-protocol`** — Target-agnostic engine/stage/inspector contracts (`StageHost`, `PointerSample`, `rectSpace`).
+- **`@dotwork/code-runtime`** — `defineWebEngine()`, `defineGpuEngine()`, Proxy `guardEnginePlugin()`, `schemaKit` (`compileSchemaToControls`, `generateEngineDts`, `synthesizeAiManifest`), and zero-DOM `behavior.js` runner.
 - **`@dotwork/html-host`** — Zero-React Shadow DOM HTML/CSS live renderer.
-- **`@dotwork/render-host`** — GPU/canvas renderer host + WASM loader.
+- **`@dotwork/render-host`** — Shared WebGPU/WebGL2 + `portable-gpu` host (`@dotwork/render-host/gpu`) + `< 1 MB` `pkg-player` WASM.
 - **`@dotwork/player`** — Standalone web `<dotwork-canvas>` player.
-- **`@dotwork/ui` & `@dotwork/studio`** — Shared Paperclip-authored Studio UI & state/orchestration.
-- **`designers/dotwork-desktop` & `designers/dotwork-web`** — Thin Tauri desktop and web shells.
+- **`@dotwork/ui` & `@dotwork/studio`** — Paperclip-authored Studio UI (single-source `--dw-*` tokens) & state/orchestration + 60fps `telemetryBus`.
+- **`designers/dotwork-desktop` & `designers/dotwork-web`** — Thin Tauri desktop (with single canonical `/studio/` embed entry) and web shells (zero CSS outside `libs/ui`).
 
 ### Apple Native SDK (`libs/swift/`)
-- Pure Metal + `JavaScriptCore` native iOS/macOS player (`DotworkPlayer`, `DotworkCompiler`).
+- Pure Metal + `JavaScriptCore` native iOS/macOS player (`DotworkPlayer` — zero `WebKit`, `DotworkPortableGpuRenderer`, `DotworkGpuScriptHost`), optional `DotworkBrushworkWeb`, macOS `DotworkCompiler`, and `dotwork-metal-preview`.
 
 ---
 
