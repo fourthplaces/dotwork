@@ -186,6 +186,7 @@ test('wall 5 + wall 15 + wall 19 forbid desktop CSS, desktop /conversations/, an
 
 test('wall 22 + wall 23 + wall 24 enforce surface isolation, zero inline JS in Rust, and view/controller purity', () => {
   const run = check({
+    'libs/studio/src/TargetLeak.ts': 'export const isCustom = (targetId: string) => targetId.startsWith("custom/");\n',
     'libs/ui/src/views/stage/Bolted.tsx': 'export const X = () => <iframe src="/surface/a.pc" />;\n',
     'libs/code-runtime/src/webSurfaceHost.ts': 'export const s = "allow-scripts allow-modals";\n',
     'libs/rust/dotwork-server/src/bad_surface.rs': 'const H: &str = "<script type=\\"module\\">function defineWebEngine(){}</script>";\n',
@@ -194,6 +195,7 @@ test('wall 22 + wall 23 + wall 24 enforce surface isolation, zero inline JS in R
     'examples/paperclip/engines/demo/model.ts': 'import { c } from "./controller.ts"; export const x = c;\n',
   });
   assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /wall 20 .*libs\/studio\/src\/TargetLeak\.ts/, run.output);
   assert.match(run.output, /wall 22 .*libs\/ui\/src\/views\/stage\/Bolted\.tsx/, run.output);
   assert.match(run.output, /wall 22 .*libs\/code-runtime\/src\/webSurfaceHost\.ts/, run.output);
   assert.match(run.output, /wall 23 .*libs\/rust\/dotwork-server\/src\/bad_surface\.rs/, run.output);

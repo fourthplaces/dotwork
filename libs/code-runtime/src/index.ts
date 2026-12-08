@@ -49,9 +49,11 @@ export {
 export {
   buildIsolatedSurfaceUrl,
   createWebSurfaceHost,
+  defineWebSurfacePlugin,
   generateBridgeToken,
   type IsolatedSurfaceUrlOptions,
   type WebSurfaceHostOptions,
+  type WebSurfacePluginSpec,
 } from './webSurfaceHost.ts';
 export {
   bootDotworkSurface,

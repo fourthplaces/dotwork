@@ -137,7 +137,7 @@ for (const f of all) {
     /\.(ts|tsx)$/.test(f.rel)
   ) {
     const targetBranch = f.code.match(
-      /\b(?:engine|targetId|target|surface)\s*[!=]==?\s*['"](?:html|dotwork\/brushwork|dotwork\/skin)['"]/,
+      /\b(?:engine|targetId|target|surface)\s*[!=]==?\s*['"](?:html|dotwork\/brushwork|dotwork\/skin)['"]|\btargetId\.startsWith\(\s*['"]custom\/['"]\s*\)/,
     );
     if (targetBranch) {
       fail(

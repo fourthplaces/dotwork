@@ -596,7 +596,7 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
               host.send(cmd);
             }
           }
-        } else if (host && activeEntryPath && (activeProj.isCustom || activeProj.engine === 'custom')) {
+        } else if (host && activeEntryPath && projCaps?.supportsNodeRects) {
           void sessionClient
             .compilePcFile(activeEntryPath)
             .then((compiled) => {

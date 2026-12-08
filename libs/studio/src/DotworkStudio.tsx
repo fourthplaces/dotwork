@@ -1563,13 +1563,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         }
         for (const cb of [...hostWaitersRef.current]) cb(created);
 
-        // Hydrate initial compiled `.pc` payload for DOM or custom engine surface hosts
+        // Hydrate initial compiled `.pc` payload for any plugin surface host that accepts compiled `.pc` trees
         const targetCaps = engineRegistry.get(targetId)?.capabilities;
         const initialPcPath = state.session.activePcPath ?? activeProject.pcPath;
         if (
           sessionClient &&
           initialPcPath &&
-          (targetCaps?.surfaceKind === 'dom' || targetId.startsWith('custom/'))
+          (targetCaps?.surfaceKind === 'dom' || targetCaps?.supportsNodeRects)
         ) {
           void sessionClient.compilePcFile(initialPcPath).then((compiled) => {
             if (compiled && hostRef.current === created) {

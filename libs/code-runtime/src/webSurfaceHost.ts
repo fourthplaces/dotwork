@@ -12,9 +12,12 @@ import {
   type CanvasLogLevel,
   type CanvasSurfaceDiagnostic,
   type CanvasUpdateOutcome,
+  type EngineCapabilities,
   type HitTestRequest,
   type HitTestResult,
   type InspectorControlValue,
+  type RenderEngineHostContext,
+  type RenderEnginePlugin,
   type RendererCommand,
   type RendererFact,
   type StageHost,
@@ -22,6 +25,12 @@ import {
   type StudioToSurfaceMessage,
   type SurfaceId,
 } from '@dotwork/stage-protocol';
+import {
+  createSchemaPcStyleSchema,
+  getSchemaTargetId,
+  synthesizeAiManifest,
+  type EngineTargetSchema,
+} from './schemaKit.ts';
 
 export interface IsolatedSurfaceUrlOptions {
   /** Base HTTP endpoint of `dotwork-server` (e.g. `http://127.0.0.1:8659`). */
@@ -454,5 +463,94 @@ export function createWebSurfaceHost(options: WebSurfaceHostOptions): StageHost 
     dispose: disposeHost,
     authoring,
     interaction,
+  };
+}
+
+export interface WebSurfacePluginSpec {
+  /** Target ID owned by this plugin (optional if `schema.id` is provided). */
+  targetId?: string;
+  /** Human-readable label shown in Studio (optional if `schema.label` is provided). */
+  label?: string;
+  /** Optional Paperclip `schema.json` — auto-wires Inspector controls & `aiManifest`. */
+  schema?: EngineTargetSchema;
+  /** Resolve the distinct-origin surface URL & bridge token for each mounted host instance. */
+  resolveSurface: (ctx: RenderEngineHostContext) => {
+    surfaceUrl: string;
+    sessionId: string;
+    bridgeToken?: string;
+    targetOrigin?: string;
+    sandbox?: string;
+    allow?: string;
+  };
+  /** Optional capabilities overrides (defaults to DOM surface + hitTest + nodeRects + variants). */
+  capabilities?: Partial<EngineCapabilities>;
+  onReady?: WebSurfaceHostOptions['onReady'];
+  onLog?: WebSurfaceHostOptions['onLog'];
+  onError?: WebSurfaceHostOptions['onError'];
+  onRequestExit?: WebSurfaceHostOptions['onRequestExit'];
+  onUpdateOutcome?: WebSurfaceHostOptions['onUpdateOutcome'];
+}
+
+/**
+ * Wrap any isolated distinct-origin `Surface::Web` (Vite/React app runner, server `/surface/*`,
+ * or custom web runtime) into a standard target-agnostic `RenderEnginePlugin`.
+ * Studio registers it in `RenderEngineRegistry` and mounts it via `StageHost` without ever
+ * importing `createWebSurfaceHost`, `CanvasBridge`, or knowing an `<iframe>` exists.
+ */
+export function defineWebSurfacePlugin(spec: WebSurfacePluginSpec): RenderEnginePlugin {
+  const targetId = spec.targetId ?? (spec.schema ? getSchemaTargetId(spec.schema) : '');
+  if (!targetId) {
+    throw new Error('defineWebSurfacePlugin() requires either `targetId` or `schema.id`.');
+  }
+  const label = spec.label ?? spec.schema?.label ?? targetId;
+  const capabilities: EngineCapabilities = {
+    targetId,
+    label,
+    surfaceKind: 'dom',
+    interaction: {
+      hitTest: true,
+      drillIn: false,
+      geometryCadence: 'on-layout',
+      measurements: [],
+      dropPlacements: [],
+    },
+    clockModel: 'simulation',
+    supportsNodeRects: true,
+    supportsComputedProps: true,
+    supportsVariants: true,
+    supportsTimeline: false,
+    supportsScenes: false,
+    supportsDrivers: false,
+    supportsCues: false,
+    supportsRollSweep: false,
+    supportsCutout: false,
+    supportsMultiSurface: false,
+    supportsChildMounts: false,
+    supportsBundleExport: false,
+    ...spec.capabilities,
+  };
+
+  return {
+    targetId,
+    capabilities,
+    aiManifest: spec.schema ? synthesizeAiManifest(spec.schema) : undefined,
+    pcStyleSchema: spec.schema ? createSchemaPcStyleSchema(spec.schema) : undefined,
+    createHost(ctx: RenderEngineHostContext): StageHost {
+      const resolved = spec.resolveSurface(ctx);
+      return createWebSurfaceHost({
+        targetId,
+        surfaceUrl: resolved.surfaceUrl,
+        sessionId: resolved.sessionId,
+        bridgeToken: resolved.bridgeToken,
+        targetOrigin: resolved.targetOrigin,
+        sandbox: resolved.sandbox,
+        allow: resolved.allow,
+        onReady: spec.onReady,
+        onLog: spec.onLog,
+        onError: spec.onError,
+        onRequestExit: spec.onRequestExit,
+        onUpdateOutcome: spec.onUpdateOutcome,
+      });
+    },
   };
 }

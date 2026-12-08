@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   createCanvasBridgeEnvelope,
+  RenderEngineRegistry,
   type RendererFact,
   type StudioToSurfaceMessage,
   type SurfaceToStudioMessage,
@@ -10,6 +11,7 @@ import {
 import {
   buildIsolatedSurfaceUrl,
   createWebSurfaceHost,
+  defineWebSurfacePlugin,
   generateBridgeToken,
 } from '../src/index.ts';
 
@@ -349,6 +351,60 @@ test('createWebSurfaceHost enforces distinct-origin & token validation, replays 
     assert.equal((sameOriginEnv.container.children as unknown[]).length, 0);
     assert.ok(sameOriginFacts.some((f) => f.kind === 'loadFailed' && /Studio origin/.test(f.message)));
     sameOriginHost.dispose();
+  } finally {
+    (globalThis as Record<string, unknown>).window = prevWindow;
+  }
+});
+
+test('defineWebSurfacePlugin registers into RenderEngineRegistry cleanly with zero Studio awareness', () => {
+  const env = createMockSurfaceEnv();
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    location: { href: 'http://localhost:5185/', origin: 'http://localhost:5185' },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      let set = env.winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        env.winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      env.winListeners.get(type)?.delete(fn);
+    },
+  };
+
+  try {
+    const plugin = defineWebSurfacePlugin({
+      targetId: 'ext/vite-react',
+      label: 'Vite React App',
+      resolveSurface: () => ({
+        surfaceUrl: buildIsolatedSurfaceUrl({
+          apiBase: 'http://127.0.0.1:8659',
+          sessionId: 'sess-ext',
+          entryPath: 'app.pc',
+          surfaceId: 'vite-1',
+          mode: 'design',
+          parentOrigin: 'http://localhost:5185',
+          bridgeToken: 'tok-ext',
+        }),
+        sessionId: 'sess-ext',
+        bridgeToken: 'tok-ext',
+      }),
+    });
+
+    const registry = new RenderEngineRegistry();
+    registry.register(plugin);
+    assert.equal(registry.get('ext/vite-react')?.capabilities.surfaceKind, 'dom');
+    assert.equal(registry.get('ext/vite-react')?.capabilities.supportsNodeRects, true);
+
+    const host = registry.createHost('ext/vite-react');
+    assert.ok(host);
+    host.authoring?.attachSurfaceElement?.('main', env.container as unknown as HTMLElement);
+    const iframe = (env.container.children as Array<Record<string, unknown>>)[0]!;
+    assert.equal(iframe.tagName, 'iframe');
+    assert.match(String(iframe.src), /^http:\/\/dw-surface-vite-1\.localhost:8659\//);
+    host.dispose();
   } finally {
     (globalThis as Record<string, unknown>).window = prevWindow;
   }
