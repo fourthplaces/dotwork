@@ -1041,7 +1041,7 @@ Available tools (identical to Dotwork MCP):
 - "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing", "focusUser"?: boolean } — highlight a component/frame on canvas; pass `focusUser: true` when the user asks to show/locate/focus a component so Studio selects it and glides their camera directly onto it
 - "session_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
 - "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (note: `Expr` values use tagged objects like `{"kind":"string","value":"#f59e0b"}` or `{"kind":"number","value":0.5}`)
-- "project_write_pc": { "path": string, "content": string, "label"?: string } — write a complete, verified `.pc` file atomically in one step (preferred for concise `.pc` scenes and custom engines; ALWAYS start line 1 with `target <brief.target>` when `brief.target` is non-empty, since `dotwork_pc_read_component` omits file-level `target` directives; pair with `verify_pc_draft` first!)
+- "project_write_pc": { "path": string, "content": string, "label"?: string } — atomically verifies `.pc` against built-in + custom `engines/*/schema.json` off-screen AND publishes it live in ONE step (ALWAYS start line 1 with `target <brief.target>` when `brief.target` is non-empty, since `dotwork_pc_read_component` omits file-level `target` directives; preferred for concise `.pc` scenes and custom engines!)
 - "dotwork_pc_stream": { "path": string, "mode": "replace"|"append"|"commit"|"abort", "chunk"?: string } — stream or commit full Paperclip `.pc` component edits live
 - "session_observe": { "includeImage"?: boolean } — capture a fresh rendered canvas PNG
 - "dotwork_read_code": { "path": string } — read `behavior.js` or engine code
@@ -1062,7 +1062,7 @@ Available tools (identical to Dotwork MCP):
 2. Finish & reply to user:
 { "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
 
-Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`, and when the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. When `brief.doodleStrokes` is non-empty, the attached live canvas screenshot already composites the user's hand-drawn ink strokes directly over the scene — visually inspect BOTH the composited image and raw stroke coordinates to infer freely what they sketched (hand-drawn arrows, motion cues, circles/blooms, highlights, characters, or layout zones), and check `brief.pipelines` for any custom engine `promptGuide`, `styles`, and `stages`. For concise `.pc` scenes or custom engines (like `custom/watercolor`), verify your updated `.pc` text with `verify_pc_draft` and write it atomically with `project_write_pc` (faster and cleaner than multi-op AST JSON). Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, respect `focus.lockedParams`, and finish as soon as the request is satisfied with a warm `"done": true` reply explaining what you saw and updated. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."##;
+Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`, and when the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. When `brief.doodleStrokes` is non-empty, the attached live canvas screenshot already composites the user's hand-drawn ink strokes directly over the scene — visually inspect BOTH the composited image and raw stroke coordinates to infer freely what they sketched (hand-drawn arrows, motion cues, circles/blooms, highlights, characters, or layout zones), and check `brief.pipelines` for any custom engine `promptGuide`, `styles`, and `stages`. For concise `.pc` scenes or custom engines (like `custom/watercolor`), call `project_write_pc` directly (it automatically verifies off-screen against `schema.json` before publishing live, so you do NOT need a separate `verify_pc_draft` call first). Once `project_write_pc` succeeds (`ok: true`), immediately return `{"done": true, "reply": "..."}` explaining what you saw in the sketch and what you changed! Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, respect `focus.lockedParams`, and finish as soon as the request is satisfied with a warm `"done": true` reply explaining what you saw and updated. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."##;
 
         let turn_id = next_room_id("turn");
         // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered
@@ -1401,6 +1401,68 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                         })
                     }
                     Err(e) => Err(format!("Invalid set_patch args: {e}")),
+                }
+            } else if canonical_tool == "project_write_pc" {
+                let path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| brief.get("pcEntry").and_then(Value::as_str))
+                    .unwrap_or("scene.pc")
+                    .to_string();
+                let content = args
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "project_write_pc requires string `content`.".to_string());
+                match content {
+                    Err(e) => Err(e),
+                    Ok(src) => match self.dry_run_verify_pc_text(session_id, &path, src) {
+                        Err(e) => Err(e),
+                        Ok(check) if check.get("ok").and_then(Value::as_bool) != Some(true) => {
+                            Err(format!(
+                                "Off-screen schema check failed for `{path}`: {}",
+                                check.get("diagnostics").cloned().unwrap_or(Value::Null)
+                            ))
+                        }
+                        Ok(_) => {
+                            let mut write_args = args.clone();
+                            if let Some(obj) = write_args.as_object_mut() {
+                                obj.insert("sessionId".to_string(), json!(session_id));
+                                obj.insert("path".to_string(), json!(path.clone()));
+                            }
+                            match Box::pin(crate::mcp::dispatch_session_tool(
+                                self,
+                                &chat_ctx,
+                                "project_write_pc",
+                                write_args,
+                            ))
+                            .await
+                            {
+                                Ok(reply) => {
+                                    mutated_doc = true;
+                                    if !touched_pc.iter().any(|x| x == &path) {
+                                        touched_pc.push(path.clone());
+                                    }
+                                    let val = reply.first_json();
+                                    let png = reply.first_png_bytes();
+                                    let mut compact = match val {
+                                        Value::Object(mut m) => {
+                                            m.remove("snapshot");
+                                            m
+                                        }
+                                        _ => serde_json::Map::new(),
+                                    };
+                                    compact.insert("ok".to_string(), json!(true));
+                                    compact.insert("published".to_string(), json!(true));
+                                    compact.insert(
+                                        "nextStep".to_string(),
+                                        json!("Published live! Return {\"done\":true,\"reply\":\"...\"} now."),
+                                    );
+                                    Ok((Value::Object(compact), png))
+                                }
+                                Err(e) => Err(e),
+                            }
+                        }
+                    },
                 }
             } else if canonical_tool == "verify_pc_draft" {
                 let path = args
