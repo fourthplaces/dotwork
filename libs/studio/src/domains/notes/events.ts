@@ -80,6 +80,8 @@ export type NotesEvent =
       width?: number;
       docPath?: string;
     }
+  | { type: 'ui/doodleUndoRequested' }
+  | { type: 'ui/doodleClearRequested' }
   | {
       type: 'ui/messageSubmitted';
       projectId: string;

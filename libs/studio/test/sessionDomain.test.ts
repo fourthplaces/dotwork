@@ -365,6 +365,12 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
         onDoodleStrokeCommit: async (req: { kind: string }) => {
           calls.push(`commit:${req.kind}`);
         },
+        onDoodleEraseStroke: async (strokeId: string) => {
+          calls.push(`erase:${strokeId}`);
+        },
+        onDoodleClear: async () => {
+          calls.push('clear');
+        },
         onThreadUploadFile: async (req: { threadId: string; file: File }) => {
           calls.push(`upload:${req.threadId}:${req.file.name}`);
         },
@@ -374,6 +380,23 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
       },
     });
 
+    m.dispatch({
+      type: 'session/doodleStrokeUpserted',
+      stroke: {
+        id: 'st-2',
+        kind: 'stroke',
+        authorId: 'p:human',
+        authorName: 'Designer',
+        color: '#f472b6',
+        width: 3,
+        points: [
+          [1, 2],
+          [8, 9],
+        ],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      },
+    });
     m.dispatch({
       type: 'ui/doodleLiveStrokeUpdated',
       stroke: { strokeId: 's1', kind: 'stroke', color: '#6ee7b7', width: 3, points: [[0, 0]] },
@@ -387,6 +410,8 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
       ],
       docPath: 'scene.pc',
     });
+    m.dispatch({ type: 'ui/doodleUndoRequested' });
+    m.dispatch({ type: 'ui/doodleClearRequested' });
     m.dispatch({
       type: 'ui/threadFileUploadRequested',
       threadId: 'main',
@@ -398,6 +423,8 @@ describe('Studio session domain reducer (pure @fourthplaces/machine slice)', () 
     assert.deepEqual(calls, [
       'live:true',
       'commit:arrow',
+      'erase:st-2',
+      'clear',
       'upload:main:mood.png',
       'read:main:msg-9',
     ]);

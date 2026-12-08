@@ -273,6 +273,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const doodleColor = props.doodleColor || '#6ee7b7';
   const [localDoodlePts, setLocalDoodlePts] = useState<Array<[number, number]> | null>(null);
   const doodlePtsRef = useRef<Array<[number, number]>>([]);
+  const doodleWidthRef = useRef<number>(3);
   const doodleDrawingRef = useRef(false);
   const doodleSeqRef = useRef(0);
 
@@ -671,15 +672,20 @@ export function ToolsLayer(props: ToolsLayerProps) {
       props.transform,
     );
     const pt: [number, number] = [Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10];
+    const strokeWidth =
+      ev.pointerType === 'pen' && Number.isFinite(ev.pressure) && ev.pressure > 0
+        ? Math.round((1.6 + Math.min(1, ev.pressure) * 4.8) * 10) / 10
+        : 3;
     doodleDrawingRef.current = true;
     doodleSeqRef.current += 1;
     doodlePtsRef.current = [pt];
+    doodleWidthRef.current = strokeWidth;
     setLocalDoodlePts([pt]);
     props.onDoodleLiveStroke?.({
       strokeId: `live-${doodleSeqRef.current}`,
       kind: props.doodleMode === 'arrow' ? 'arrow' : 'stroke',
       color: doodleColor,
-      width: 3,
+      width: strokeWidth,
       points: [pt],
     });
   };
@@ -693,6 +699,10 @@ export function ToolsLayer(props: ToolsLayerProps) {
       props.transform,
     );
     const pt: [number, number] = [Math.round(worldPt.x * 10) / 10, Math.round(worldPt.y * 10) / 10];
+    if (ev.pointerType === 'pen' && Number.isFinite(ev.pressure) && ev.pressure > 0) {
+      const sampleW = 1.6 + Math.min(1, ev.pressure) * 4.8;
+      doodleWidthRef.current = Math.round((doodleWidthRef.current * 0.7 + sampleW * 0.3) * 10) / 10;
+    }
     const prev = doodlePtsRef.current[doodlePtsRef.current.length - 1];
     if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= 4) {
       doodlePtsRef.current = [...doodlePtsRef.current, pt];
@@ -701,7 +711,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
         strokeId: `live-${doodleSeqRef.current}`,
         kind: props.doodleMode === 'arrow' ? 'arrow' : 'stroke',
         color: doodleColor,
-        width: 3,
+        width: doodleWidthRef.current,
         points: doodlePtsRef.current,
       });
     }
@@ -712,7 +722,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
     ev.stopPropagation();
     doodleDrawingRef.current = false;
     const pts = doodlePtsRef.current;
+    const finalWidth = doodleWidthRef.current;
     doodlePtsRef.current = [];
+    doodleWidthRef.current = 3;
     setLocalDoodlePts(null);
     props.onDoodleLiveStroke?.(null);
     if (pts.length >= 2) {
@@ -721,7 +733,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
       props.onDoodleStrokeCommit?.({
         kind: props.doodleMode === 'arrow' ? 'arrow' : 'stroke',
         color: doodleColor,
-        width: 3,
+        width: finalWidth,
         points: pts,
       });
     }
@@ -737,7 +749,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
             kind: props.doodleMode === 'arrow' ? ('arrow' as const) : ('stroke' as const),
             authorName: 'You',
             color: doodleColor,
-            width: 3,
+            width: doodleWidthRef.current,
             points: localDoodlePts,
           },
         ]

@@ -74,6 +74,8 @@ export type RoomEngineDeps = {
     width?: number;
     document?: string;
   }) => Promise<void>;
+  onDoodleEraseStroke?: (strokeId: string) => Promise<void>;
+  onDoodleClear?: () => Promise<void>;
 };
 
 export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDeps> = (
@@ -275,6 +277,28 @@ export const roomEngine: EngineCreator<DotworkState, DotworkEvent, RoomEngineDep
               console.warn('[roomEngine] doodleStrokeCommit failed', err);
             }
           });
+        return;
+      }
+
+      if (event.type === 'ui/doodleUndoRequested' && deps.onDoodleEraseStroke) {
+        const strokes = getState().session.doodleStrokes;
+        const last = strokes[strokes.length - 1];
+        if (last) {
+          void deps.onDoodleEraseStroke(last.id).catch((err) => {
+            if (typeof console !== 'undefined' && console.warn) {
+              console.warn('[roomEngine] doodleEraseStroke failed', err);
+            }
+          });
+        }
+        return;
+      }
+
+      if (event.type === 'ui/doodleClearRequested' && deps.onDoodleClear) {
+        void deps.onDoodleClear().catch((err) => {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[roomEngine] doodleClear failed', err);
+          }
+        });
         return;
       }
 

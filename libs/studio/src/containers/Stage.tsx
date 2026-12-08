@@ -31,6 +31,7 @@ import {
   type StageFrameHeader,
 } from '@dotwork/ui';
 import { gesturePathToSvgD, simplifyGesturePath } from '../session/agentUi.ts';
+import { extractColorTokenSwatches } from '../session/pcExpr.ts';
 import {
   bareComponentName,
   findMountedArtifactEntry,
@@ -1431,6 +1432,12 @@ export function StageBottomBar(props: {
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
   const doodleMode = useDotwork((s) => s.session.doodleMode);
   const doodleColor = useDotwork((s) => s.session.doodleColor);
+  const doodleStrokeCount = useDotwork((s) => s.session.doodleStrokes.length);
+  const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const doodleTokenSwatches = useMemo(
+    () => extractColorTokenSwatches(pcInterface),
+    [pcInterface],
+  );
 
   if (previewMode) return null;
 
@@ -1452,7 +1459,10 @@ export function StageBottomBar(props: {
       placingComment={placingComment}
       doodleActive={doodleMode === 'stroke'}
       doodleColor={doodleColor}
+      doodleTokenSwatches={doodleTokenSwatches}
+      hasDoodleStrokes={doodleStrokeCount > 0}
       onDoodleColorChange={(color) => send({ type: 'ui/doodleColorChanged', color })}
+      onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
       sketchingPath={doodleMode === 'arrow' || sketchingPath}
       hasGesturePath={gesturePath.length >= 2}
       filmstripFrames={filmstripFrames}

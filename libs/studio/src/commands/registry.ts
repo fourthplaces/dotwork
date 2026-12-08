@@ -320,7 +320,11 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       category: 'Edit',
       shortcut: 'Mod+Z',
       when: 'workspace',
-      run: ({ dispatch }) => {
+      run: ({ state, dispatch }) => {
+        if (state.session.doodleMode !== 'off' && state.session.doodleStrokes.length > 0) {
+          dispatch({ type: 'ui/doodleUndoRequested' });
+          return true;
+        }
         dispatch({ type: 'ui/historyUndone' });
         return true;
       },

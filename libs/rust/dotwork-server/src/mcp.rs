@@ -1437,12 +1437,16 @@ pub async fn dispatch_session_tool(
                 }
             }
             let awareness = store.awareness(&sid).unwrap_or(obs.awareness);
+            let doodle_strokes = store
+                .list_channel_doodle_strokes(&sid, None)
+                .unwrap_or_default();
             let payload = json!({
                 "sessionId": sid,
                 "liveStudioAttached": obs.live_studio_attached,
                 "imageSource": image_source,
                 "focus": obs.focus,
                 "awareness": awareness,
+                "doodleStrokes": doodle_strokes,
                 "staging": obs.staging,
                 "activeDesign": obs.snapshot.get("activeDesign").cloned().unwrap_or(Value::Null),
                 "rev": obs.snapshot.get("rev").cloned().unwrap_or(Value::Null),

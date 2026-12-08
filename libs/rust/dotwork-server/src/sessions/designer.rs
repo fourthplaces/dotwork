@@ -236,6 +236,15 @@ impl SessionStore {
                 .collect()
         };
 
+        let doodle_strokes = self
+            .list_channel_doodle_strokes(session_id, None)
+            .unwrap_or_default();
+        let pipelines = self
+            .describe_session_pipelines(session_id)
+            .ok()
+            .and_then(|v| v.get("pipelines").cloned())
+            .unwrap_or_else(|| json!([]));
+
         let brief = json!({
             "sessionId": session_id,
             "title": obs.snapshot.get("title").cloned().unwrap_or(Value::Null),
@@ -252,6 +261,8 @@ impl SessionStore {
             "pcEntry": iface.as_ref().map(|i| &i.entry),
             "target": iface.as_ref().map(|i| &i.target),
             "registeredEngines": registered_engines_compact,
+            "pipelines": pipelines,
+            "doodleStrokes": doodle_strokes,
             "tokens": tokens_compact,
             "tokensByCategory": tokens_by_category,
             "components": components_compact,
@@ -1047,7 +1058,7 @@ Available tools (identical to Dotwork MCP):
 2. Finish & reply to user:
 { "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
 
-Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`, and when the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."#;
+Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`, and when the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. When `brief.doodleStrokes` is non-empty, the attached live canvas screenshot already composites the user's hand-drawn ink strokes directly over the scene — visually inspect BOTH the composited image and raw stroke coordinates to infer freely what they sketched (hand-drawn arrows, motion cues, circles/blooms, highlights, characters, or layout zones), and check `brief.pipelines` for any custom engine `promptGuide`, `styles`, and `stages`. Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, prefer surgical `dotwork_pc_mutate` over full rewrites, respect `focus.lockedParams`, and finish as soon as the request is satisfied. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."#;
 
         let turn_id = next_room_id("turn");
         // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered
@@ -1095,6 +1106,31 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                     mime_type: "image/png".to_string(),
                     data_base64: clean.to_string(),
                 });
+            }
+        }
+        let has_doodles = brief
+            .get("doodleStrokes")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        let live_attached = brief
+            .get("liveStudioAttached")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if live_attached && (current_images.is_empty() || has_doodles) {
+            let plan = CapturePlan::Single {
+                at_secs: None,
+                preview_patch: None,
+            };
+            if let Ok(cap) = self.capture_visual(session_id, &plan).await {
+                if let Some(png) = cap.contact_sheet_png {
+                    current_images.insert(
+                        0,
+                        crate::designer::VisionImageInput {
+                            mime_type: "image/png".to_string(),
+                            data_base64: B64.encode(png),
+                        },
+                    );
+                }
             }
         }
         if current_images.is_empty() {

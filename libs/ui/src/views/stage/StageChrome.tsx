@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { InspectorTokenSwatch } from '@dotwork/stage-protocol';
 import {
   IconComment,
   IconMinus,
@@ -32,7 +33,10 @@ export type StageChromeProps = {
   placingComment: boolean;
   doodleActive?: boolean;
   doodleColor?: string;
+  doodleTokenSwatches?: InspectorTokenSwatch[];
+  hasDoodleStrokes?: boolean;
   onDoodleColorChange?: (color: string) => void;
+  onClearDoodles?: () => void;
   sketchingPath?: boolean;
   hasGesturePath?: boolean;
   filmstripFrames?: StageFilmstripFrame[];
@@ -326,6 +330,41 @@ export function StageChrome(props: StageChromeProps) {
                   zIndex: 50,
                 }}
               >
+                {props.hasDoodleStrokes && props.onClearDoodles ? (
+                  <button
+                    type="button"
+                    data-testid="doodle-clear-btn"
+                    title="Clear all doodles (⌘Z undoes last stroke)"
+                    aria-label="Clear doodles"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onClearDoodles?.();
+                    }}
+                    style={{
+                      position: 'absolute',
+                      left: -86 - 10,
+                      top: -2 - 10,
+                      width: 20,
+                      height: 20,
+                      borderRadius: 999,
+                      padding: 0,
+                      background: 'rgba(15, 23, 42, 0.94)',
+                      color: '#fca5a5',
+                      border: '1.5px solid rgba(248, 113, 113, 0.55)',
+                      boxShadow: '0 4px 10px rgba(0,0,0,0.42)',
+                      cursor: 'pointer',
+                      pointerEvents: 'auto',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: 10,
+                      fontWeight: 600,
+                      lineHeight: 1,
+                    }}
+                  >
+                    ✕
+                  </button>
+                ) : null}
                 {[
                   { hex: '#6ee7b7', label: 'Emerald ink', dx: -68, dy: -22 },
                   { hex: '#7dd3fc', label: 'Sky ink', dx: -44, dy: -46 },
@@ -375,6 +414,10 @@ export function StageChrome(props: StageChromeProps) {
                     label: 'Doodle ink',
                     value: props.doodleColor || '#6ee7b7',
                     allowGradient: false,
+                    tokenSwatches:
+                      props.doodleTokenSwatches && props.doodleTokenSwatches.length > 0
+                        ? props.doodleTokenSwatches
+                        : undefined,
                     swatches: ['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6', '#f8fafc'],
                   }}
                   onChange={(_targetId, _controlId, nextColor) => {

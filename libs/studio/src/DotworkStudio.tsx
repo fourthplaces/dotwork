@@ -1094,6 +1094,14 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             if (!channelClientRef.current) return;
             await channelClientRef.current.doodleUpsertStroke(req);
           },
+          onDoodleEraseStroke: async (strokeId) => {
+            if (!channelClientRef.current) return;
+            await channelClientRef.current.doodleEraseStroke(strokeId);
+          },
+          onDoodleClear: async () => {
+            if (!channelClientRef.current) return;
+            await channelClientRef.current.doodleClear();
+          },
           // Inject session-backed Rust dotwork-server LLM Designer
           sessionStatus: async () => {
             if (!sessionClient) return { ready: false, provider: null, model: null };
