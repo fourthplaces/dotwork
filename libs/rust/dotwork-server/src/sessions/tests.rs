@@ -593,6 +593,29 @@ public component StatusBadge {
             .unwrap()
             .contains("public struct StatusBadge: View"));
 
+        let ios_app = store
+            .compile_pc_target(&sid, Some("badge.pc"), "swiftui-app", None)
+            .expect("compile swiftui-app");
+        assert_eq!(ios_app["target"], json!("swiftui-app"));
+        let app_files = ios_app["files"].as_array().unwrap();
+        assert_eq!(app_files.len(), 4);
+        assert_eq!(app_files[0]["filename"], json!("Package.swift"));
+        assert!(app_files[0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("swift-tools-version: 6.0"));
+        assert_eq!(app_files[1]["filename"], json!("Sources/Badge/BadgeApp.swift"));
+        assert!(app_files[1]["code"]
+            .as_str()
+            .unwrap()
+            .contains("@main\nstruct BadgeApp: App"));
+        assert_eq!(app_files[2]["filename"], json!("Sources/Badge/Views.swift"));
+        assert!(app_files[2]["code"]
+            .as_str()
+            .unwrap()
+            .contains("public struct StatusBadge: View"));
+        assert_eq!(app_files[3]["filename"], json!("README.md"));
+
         let compose = store
             .compile_pc_target(&sid, Some("badge.pc"), "compose", Some("com.dotwork.live"))
             .expect("compile compose");

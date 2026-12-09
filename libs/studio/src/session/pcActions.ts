@@ -62,10 +62,6 @@ export function createPcActions(deps: PcActionsDeps) {
         deps.syncSnapshot(snap);
         if (snap.idRemap) {
           deps.dispatch({ type: 'ui/scopeRemapped', idRemap: snap.idRemap });
-          const curSel = deps.getState().selection.entityId;
-          if (curSel && snap.idRemap[curSel]) {
-            deps.dispatch({ type: 'ui/entitySelected', entityId: snap.idRemap[curSel] });
-          }
         }
         deps.recordRecentEdit({ kind: 'dial', target: label ?? ops[ops.length - 1]!.op });
         const postSt = deps.getState();

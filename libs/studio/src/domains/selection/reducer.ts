@@ -316,11 +316,46 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
           break;
         }
       }
-      if (sel.selectedRef?.virtId && event.idRemap[sel.selectedRef.virtId]) {
-        sel.selectedRef = {
-          ...sel.selectedRef,
-          virtId: event.idRemap[sel.selectedRef.virtId],
-        };
+      const remapScopedId = (id: string | null | undefined): string | null => {
+        if (!id) return null;
+        if (event.idRemap[id]) return event.idRemap[id]!;
+        const scopeIdx = id.indexOf('::');
+        const prefix = scopeIdx >= 0 ? id.slice(0, scopeIdx + 2) : '';
+        const rest = scopeIdx >= 0 ? id.slice(scopeIdx + 2) : id;
+        const suffixMatch = rest.match(/(@\d+)$/);
+        const suffix = suffixMatch ? suffixMatch[1]! : '';
+        const base = suffix ? rest.slice(0, -suffix.length) : rest;
+        const mappedBase = event.idRemap[base];
+        return mappedBase ? `${prefix}${mappedBase}${suffix}` : null;
+      };
+      const remappedEntity = remapScopedId(sel.entityId);
+      if (remappedEntity) {
+        sel.entityId = remappedEntity;
+      }
+      const remappedFocused = remapScopedId(sel.focusedEntityId);
+      if (remappedFocused) {
+        sel.focusedEntityId = remappedFocused;
+      }
+      if (sel.selectedRef) {
+        const nextRuntimeId = remapScopedId(sel.selectedRef.runtimeId) ?? sel.selectedRef.runtimeId;
+        const nextVirtId = sel.selectedRef.virtId
+          ? (remapScopedId(sel.selectedRef.virtId) ?? sel.selectedRef.virtId)
+          : undefined;
+        const nextSourceId = sel.selectedRef.sourceId
+          ? (remapScopedId(sel.selectedRef.sourceId) ?? sel.selectedRef.sourceId)
+          : undefined;
+        if (
+          nextRuntimeId !== sel.selectedRef.runtimeId ||
+          nextVirtId !== sel.selectedRef.virtId ||
+          nextSourceId !== sel.selectedRef.sourceId
+        ) {
+          sel.selectedRef = {
+            ...sel.selectedRef,
+            runtimeId: nextRuntimeId,
+            ...(nextVirtId !== undefined ? { virtId: nextVirtId } : {}),
+            ...(nextSourceId !== undefined ? { sourceId: nextSourceId } : {}),
+          };
+        }
       }
       return;
     }

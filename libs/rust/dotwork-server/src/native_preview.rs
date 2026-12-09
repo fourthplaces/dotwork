@@ -4,11 +4,11 @@
 //! bounds instrumentation via `swiftc -Onone`, renders Retina PNG pixels via `ImageRenderer`,
 //! extracts exact SwiftUI layout `CGRect`s via `PreferenceKey`, and caches results by SHA-256.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use base64::engine::general_purpose::STANDARD as B64;
@@ -16,6 +16,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_BINARY_CACHE_ENTRIES: usize = 12;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +44,9 @@ pub struct NativePreviewDiagnostic {
 pub struct NativePreviewRequest {
     pub instrumented_swift: String,
     pub component: String,
+    /// Optional list of all previewable components in this `.pc` module so a single compiled
+    /// preview binary serves every screen/device/color-scheme with zero redundant `swiftc` builds.
+    pub available_components: Vec<String>,
     pub width: u32,
     pub height: u32,
     pub scale: f64,
@@ -208,19 +212,96 @@ fn cache_insert(key: String, val: NativePreviewResult) {
     }
 }
 
-fn build_harness_source(req: &NativePreviewRequest, png_path: &Path, rects_path: &Path) -> String {
-    let scheme_expr = if req.color_scheme == "light" {
-        ".light"
+#[cfg(target_os = "macos")]
+fn compile_flight_lock(module_key: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() > 64 {
+        guard.retain(|_, v| Arc::strong_count(v) > 1);
+    }
+    guard
+        .entry(module_key.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+#[cfg(target_os = "macos")]
+fn persistent_binary_cache_root() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        PathBuf::from(home).join("Library/Caches/Dotwork/native-preview-bins")
     } else {
-        ".dark"
+        std::env::temp_dir().join("dotwork-native-preview-bins")
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn persistent_binary_path(module_key: &str) -> PathBuf {
+    let short_key = &module_key[..24.min(module_key.len())];
+    persistent_binary_cache_root().join(format!("preview-{short_key}"))
+}
+
+#[cfg(target_os = "macos")]
+fn prune_persistent_binary_cache(root: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
     };
-    let bg_expr = if req.color_scheme == "light" {
-        "Color(red: 0.96, green: 0.97, blue: 0.99)"
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file() {
+                return None;
+            }
+            let name = p.file_name()?.to_str()?;
+            if !name.starts_with("preview-") || name.contains(".tmp-") {
+                return None;
+            }
+            let mtime = e
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((mtime, p))
+        })
+        .collect();
+    if entries.len() <= keep {
+        return;
+    }
+    entries.sort_by_key(|(t, _)| *t);
+    let to_remove = entries.len() - keep;
+    for (_, p) in entries.into_iter().take(to_remove) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn normalized_dispatch_components(req: &NativePreviewRequest) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for c in &req.available_components {
+        if is_valid_swift_ident(c) {
+            set.insert(c.clone());
+        }
+    }
+    if is_valid_swift_ident(&req.component) {
+        set.insert(req.component.clone());
+    }
+    set.into_iter().collect()
+}
+
+fn build_shared_harness_source(instrumented_swift: &str, components: &[String]) -> String {
+    let fallback = components
+        .first()
+        .map(String::as_str)
+        .unwrap_or("EmptyView");
+    let mut cases = String::new();
+    for comp in components {
+        cases.push_str(&format!("    case \"{comp}\": {comp}()\n"));
+    }
+    let default_expr = if fallback == "EmptyView" {
+        "EmptyView()".to_string()
     } else {
-        "Color(red: 0.04, green: 0.06, blue: 0.11)"
+        format!("{fallback}()")
     };
-    let png_esc = png_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-    let rects_esc = rects_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
     format!(
         r#"import AppKit
 import ImageIO
@@ -278,6 +359,13 @@ extension View {{
 
 {swift}
 
+@ViewBuilder
+private func _dwSelectView(_ name: String) -> some View {{
+    switch name {{
+{cases}    default: {default_expr}
+    }}
+}}
+
 @MainActor
 private final class _DWRectCollector {{
     var entries: [_DWRectEntry] = []
@@ -285,17 +373,33 @@ private final class _DWRectCollector {{
 
 @MainActor
 private func _dwRenderNativePreview() throws {{
+    let args = CommandLine.arguments
+    guard args.count >= 8 else {{
+        fputs("Usage: preview-runner <component> <width> <height> <scale> <colorScheme> <pngPath> <rectsPath>\n", stderr)
+        exit(1)
+    }}
+    let compName = args[1]
+    let width = CGFloat(Double(args[2]) ?? 393.0)
+    let height = CGFloat(Double(args[3]) ?? 852.0)
+    let scale = CGFloat(Double(args[4]) ?? 2.0)
+    let isLight = args[5].lowercased() == "light"
+    let pngPath = args[6]
+    let rectsPath = args[7]
+
+    let scheme: ColorScheme = isLight ? .light : .dark
+    let bg = isLight
+        ? Color(red: 0.96, green: 0.97, blue: 0.99)
+        : Color(red: 0.04, green: 0.06, blue: 0.11)
+
     let _ = NSApplication.shared
     let collector = _DWRectCollector()
-    let width = CGFloat({w})
-    let height = CGFloat({h})
-    let root = {comp}()
+    let root = _dwSelectView(compName)
         .progressViewStyle(_DWLinearProgressStyle())
         .frame(width: width, height: height, alignment: .topLeading)
-        .background({bg})
+        .background(bg)
         .clipped()
-        .preferredColorScheme({scheme})
-        .environment(\.colorScheme, {scheme})
+        .preferredColorScheme(scheme)
+        .environment(\.colorScheme, scheme)
         .coordinateSpace(name: "dw-stage")
         .onPreferenceChange(_DWRectPrefKey.self) {{ entries in
             collector.entries = entries
@@ -306,13 +410,13 @@ private func _dwRenderNativePreview() throws {{
     hosting.layoutSubtreeIfNeeded()
 
     let renderer = ImageRenderer(content: root)
-    renderer.scale = CGFloat({scale})
+    renderer.scale = scale
     guard let cgImage = renderer.cgImage else {{
         fputs("ImageRenderer produced nil CGImage\n", stderr)
         exit(2)
     }}
 
-    let pngURL = URL(fileURLWithPath: "{png_esc}")
+    let pngURL = URL(fileURLWithPath: pngPath)
     guard let dest = CGImageDestinationCreateWithURL(
         pngURL as CFURL,
         UTType.png.identifier as CFString,
@@ -357,7 +461,7 @@ private func _dwRenderNativePreview() throws {{
         "rects": rectDict,
     ]
     let jsonData = try JSONSerialization.data(withJSONObject: meta, options: [])
-    try jsonData.write(to: URL(fileURLWithPath: "{rects_esc}"))
+    try jsonData.write(to: URL(fileURLWithPath: rectsPath))
 }}
 
 do {{
@@ -369,15 +473,9 @@ do {{
     exit(5)
 }}
 "#,
-        swift = req.instrumented_swift,
-        w = req.width,
-        h = req.height,
-        comp = req.component,
-        bg = bg_expr,
-        scheme = scheme_expr,
-        scale = req.scale,
-        png_esc = png_esc,
-        rects_esc = rects_esc,
+        swift = instrumented_swift,
+        cases = cases,
+        default_expr = default_expr,
     )
 }
 
@@ -589,7 +687,7 @@ pub fn render_swiftui_native_preview(
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = build_harness_source;
+        let _ = (normalized_dispatch_components, build_shared_harness_source);
         return Err(NativePreviewError {
             error: "Native SwiftUI live preview requires macOS with the Apple Swift toolchain."
                 .to_string(),
@@ -600,60 +698,123 @@ pub fn render_swiftui_native_preview(
 
     #[cfg(target_os = "macos")]
     {
+        let dispatch_components = normalized_dispatch_components(&req);
+        let module_key = crate::dotproj::sha256_hex(
+            format!(
+                "v3-bin|{}|{}",
+                dispatch_components.join(","),
+                req.instrumented_swift
+            )
+            .as_bytes(),
+        );
+
+        // Compile ONE shared content-addressed preview binary per (source, components) module
+        // under ~/Library/Caches/Dotwork/native-preview-bins/ with single-flight deduplication
+        // and atomic rename so parallel multi-screen requests & server restarts incur 0 ms compile!
+        let cached_bin_path = persistent_binary_path(&module_key);
+        let (bin_path, compile_ms) = if cached_bin_path.is_file() {
+            (cached_bin_path, 0u64)
+        } else {
+            let flight = compile_flight_lock(&module_key);
+            let _flight_guard = flight.lock().unwrap_or_else(|e| e.into_inner());
+            if cached_bin_path.is_file() {
+                (cached_bin_path, 0u64)
+            } else {
+                let cache_root = persistent_binary_cache_root();
+                std::fs::create_dir_all(&cache_root).map_err(|e| NativePreviewError {
+                    error: format!("Failed to create native preview cache dir: {e}"),
+                    diagnostics: Vec::new(),
+                    unavailable: false,
+                })?;
+                let build_tmp = TempPreviewDir::create().map_err(|e| NativePreviewError {
+                    error: e,
+                    diagnostics: Vec::new(),
+                    unavailable: false,
+                })?;
+                let swift_path = build_tmp.path().join("Preview.swift");
+                let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let pid = std::process::id();
+                let staged_bin_path = cache_root.join(format!(
+                    "preview-{}.tmp-{pid}-{seq}",
+                    &module_key[..24.min(module_key.len())]
+                ));
+
+                let source =
+                    build_shared_harness_source(&req.instrumented_swift, &dispatch_components);
+                std::fs::write(&swift_path, source).map_err(|e| NativePreviewError {
+                    error: format!("Failed to write Swift preview source: {e}"),
+                    diagnostics: Vec::new(),
+                    unavailable: false,
+                })?;
+
+                let mut compile_cmd = Command::new("swiftc");
+                compile_cmd
+                    .arg("-Onone")
+                    .arg(&swift_path)
+                    .arg("-o")
+                    .arg(&staged_bin_path);
+                if std::env::var_os("DEVELOPER_DIR").is_none()
+                    && Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
+                {
+                    compile_cmd.env(
+                        "DEVELOPER_DIR",
+                        "/Applications/Xcode.app/Contents/Developer",
+                    );
+                }
+
+                let t_compile = Instant::now();
+                let compile_out = run_command_with_timeout(
+                    &mut compile_cmd,
+                    std::time::Duration::from_secs(45),
+                    "swiftc (is Xcode installed?)",
+                )
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(&staged_bin_path);
+                    NativePreviewError {
+                        error: e,
+                        diagnostics: Vec::new(),
+                        unavailable: true,
+                    }
+                })?;
+                let compile_ms = t_compile.elapsed().as_millis() as u64;
+
+                if !compile_out.status.success() {
+                    let _ = std::fs::remove_file(&staged_bin_path);
+                    let stderr = String::from_utf8_lossy(&compile_out.stderr);
+                    let diagnostics = parse_swiftc_diagnostics(&stderr);
+                    return Err(NativePreviewError {
+                        error: diagnostics
+                            .first()
+                            .map(|d| d.message.clone())
+                            .unwrap_or_else(|| "SwiftUI compilation failed.".to_string()),
+                        diagnostics,
+                        unavailable: false,
+                    });
+                }
+
+                // Atomic install so concurrent processes/restarts never observe a partial binary.
+                if let Err(e) = std::fs::rename(&staged_bin_path, &cached_bin_path) {
+                    let _ = std::fs::remove_file(&staged_bin_path);
+                    if !cached_bin_path.is_file() {
+                        return Err(NativePreviewError {
+                            error: format!("Failed to install SwiftUI preview binary: {e}"),
+                            diagnostics: Vec::new(),
+                            unavailable: false,
+                        });
+                    }
+                }
+                prune_persistent_binary_cache(&cache_root, MAX_BINARY_CACHE_ENTRIES);
+                (cached_bin_path, compile_ms)
+            }
+        };
+
         let tmp = TempPreviewDir::create().map_err(|e| NativePreviewError {
             error: e,
             diagnostics: Vec::new(),
             unavailable: false,
         })?;
-        let swift_path = tmp.path().join("Preview.swift");
-        let bin_path = tmp.path().join("preview-runner");
         let png_path = tmp.path().join("preview.png");
         let rects_path = tmp.path().join("rects.json");
-
-        let source = build_harness_source(&req, &png_path, &rects_path);
-        std::fs::write(&swift_path, source).map_err(|e| NativePreviewError {
-            error: format!("Failed to write Swift preview source: {e}"),
-            diagnostics: Vec::new(),
-            unavailable: false,
-        })?;
-
-        let mut compile_cmd = Command::new("swiftc");
-        compile_cmd
-            .arg("-Onone")
-            .arg(&swift_path)
-            .arg("-o")
-            .arg(&bin_path);
-        if std::env::var_os("DEVELOPER_DIR").is_none()
-            && Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
-        {
-            compile_cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
-        }
-
-        let t_compile = Instant::now();
-        let compile_out = run_command_with_timeout(
-            &mut compile_cmd,
-            std::time::Duration::from_secs(30),
-            "swiftc (is Xcode installed?)",
-        )
-        .map_err(|e| NativePreviewError {
-            error: e,
-            diagnostics: Vec::new(),
-            unavailable: true,
-        })?;
-        let compile_ms = t_compile.elapsed().as_millis() as u64;
-
-        if !compile_out.status.success() {
-            let stderr = String::from_utf8_lossy(&compile_out.stderr);
-            let diagnostics = parse_swiftc_diagnostics(&stderr);
-            return Err(NativePreviewError {
-                error: diagnostics
-                    .first()
-                    .map(|d| d.message.clone())
-                    .unwrap_or_else(|| "SwiftUI compilation failed.".to_string()),
-                diagnostics,
-                unavailable: false,
-            });
-        }
 
         let t_render = Instant::now();
         let mut run_cmd = if Path::new("/usr/bin/sandbox-exec").is_file() {
@@ -665,9 +826,17 @@ pub fn render_swiftui_native_preview(
         } else {
             Command::new(&bin_path)
         };
+        run_cmd
+            .arg(&req.component)
+            .arg(req.width.to_string())
+            .arg(req.height.to_string())
+            .arg(format!("{:.2}", req.scale))
+            .arg(&req.color_scheme)
+            .arg(&png_path)
+            .arg(&rects_path);
         let run_out = run_command_with_timeout(
             &mut run_cmd,
-            std::time::Duration::from_secs(15),
+            std::time::Duration::from_secs(25),
             "native SwiftUI preview binary",
         )
         .map_err(|e| NativePreviewError {
@@ -766,6 +935,13 @@ public component NativePreviewTestCard {
     ProgressView(value: 0.8, total: 1.0)
   }
 }
+
+public component NativePreviewSecondScreen {
+  render VStack {
+    style { padding: 20px; background: #111827 }
+    Text { style { fontSize: 18px; color: #52ffd8 } text "Second Screen" }
+  }
+}
 "#;
         let loader = paperclip::MemoryFileLoader::default().with_file("app.pc", pc_src);
         let graph = paperclip::PcGraph::load("app.pc", &loader).expect("load pc");
@@ -779,9 +955,14 @@ public component NativePreviewTestCard {
         )
         .expect("compile swiftui");
 
+        let shared_components = vec![
+            "NativePreviewTestCard".to_string(),
+            "NativePreviewSecondScreen".to_string(),
+        ];
         let req = NativePreviewRequest {
-            instrumented_swift: compiled.swift,
+            instrumented_swift: compiled.swift.clone(),
             component: "NativePreviewTestCard".to_string(),
+            available_components: shared_components.clone(),
             width: 393,
             height: 852,
             scale: 2.0,
@@ -803,5 +984,21 @@ public component NativePreviewTestCard {
         let second = render_swiftui_native_preview(req).expect("cached render");
         assert!(second.cached, "identical request must hit SHA-256 preview cache");
         assert_eq!(second.png_base64, first.png_base64);
+
+        // Rendering a 2nd screen & light scheme in the same `.pc` file reuses the exact same
+        // compiled Swift binary with 0 ms compile overhead!
+        let other_screen = render_swiftui_native_preview(NativePreviewRequest {
+            instrumented_swift: compiled.swift,
+            component: "NativePreviewSecondScreen".to_string(),
+            available_components: shared_components,
+            width: 393,
+            height: 852,
+            scale: 2.0,
+            color_scheme: "light".to_string(),
+        })
+        .expect("render 2nd screen from shared binary");
+        assert!(!other_screen.cached);
+        assert_eq!(other_screen.compile_ms, 0, "2nd screen must reuse compiled shared binary");
+        assert!(!other_screen.rects.is_empty());
     }
 }

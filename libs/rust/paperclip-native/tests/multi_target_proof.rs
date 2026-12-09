@@ -1402,3 +1402,76 @@ public component HostPage {
         other => panic!("expected MountedTarget, got {other:?}"),
     }
 }
+
+#[test]
+fn compile_swiftui_app_emits_buildable_swiftpm_ios_app_package() {
+    let pc = r#"
+target swiftui
+
+/** @frame(x: 0, y: 0, width: 393, height: 852) */
+public component HomeScreen {
+  render VStack {
+    style { width: 100%; height: 100%; padding: 20px; gap: 12px; background: #0b0e14 }
+    Text {
+      style { color: #f8fafc; fontSize: 26px; fontWeight: 700 }
+      text "My Fitness App"
+    }
+  }
+}
+
+/** @frame(x: 440, y: 0, width: 393, height: 852) */
+public component ActivityScreen {
+  render VStack {
+    style { width: 100%; height: 100%; padding: 20px; background: #0b0e14 }
+    Text {
+      style { color: #52ffd8; fontSize: 18px; fontWeight: 600 }
+      text "Activity"
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default().with_file("fitness-app/app.pc", pc);
+    let graph = PcGraph::load("fitness-app/app.pc", &loader).expect("load swiftui app pc");
+    let app = paperclip_native::compile_swiftui_app(&graph, "fitness-app/app.pc")
+        .expect("compile_swiftui_app");
+    assert_eq!(app.app_name, "FitnessApp");
+    assert_eq!(app.files.len(), 4);
+    assert_eq!(app.files[0].filename, "Package.swift");
+    assert_eq!(app.files[1].filename, "Sources/FitnessApp/FitnessApp.swift");
+    assert_eq!(app.files[2].filename, "Sources/FitnessApp/Views.swift");
+    assert_eq!(app.files[3].filename, "README.md");
+    assert!(app.files[1].code.contains("TabView {"));
+    assert!(app.files[1].code.contains("HomeScreen()"));
+    assert!(app.files[1].code.contains("ActivityScreen()"));
+
+    #[cfg(target_os = "macos")]
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "dotwork-swiftpm-app-proof-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        for f in &app.files {
+            let dest = dir.join(&f.filename);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&dest, &f.code).unwrap();
+        }
+        let mut cmd = std::process::Command::new("swift");
+        cmd.arg("build").current_dir(&dir);
+        if std::env::var_os("DEVELOPER_DIR").is_none()
+            && std::path::Path::new("/Applications/Xcode.app/Contents/Developer").is_dir()
+        {
+            cmd.env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer");
+        }
+        let out = cmd.output().expect("run swift build on exported SwiftUI app");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "exported SwiftUI App Package.swift failed `swift build`:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

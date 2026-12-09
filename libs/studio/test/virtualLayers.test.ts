@@ -335,3 +335,42 @@ test('buildStudioFocus resolves Paperclip pcTree selection with component, eleme
     sourceFile: 'examples/paperclip/crazy-motion.pc',
   });
 });
+
+test('ui/scopeRemapped preserves scoped Frame::id@N selection across setElementTag re-hashing', () => {
+  const st = structuredClone(initialState);
+  st.selection.entityId = 'Screen2::5a3999b1-0@1';
+  st.selection.focusedEntityId = 'Screen2::5a3999b1-0@1';
+  st.selection.selectedRef = {
+    targetId: 'swiftui',
+    surfaceId: 'main',
+    mountPath: [],
+    runtimeId: 'Screen2::5a3999b1-0@1',
+    virtId: '5a3999b1-0',
+    sourceId: '5a3999b1-0',
+  };
+  st.stage.rects = {
+    'Screen2::5a3999b1-0@1': { x: 10, y: 20, width: 120, height: 80 },
+  };
+  st.stage.nodeRects = {
+    'Screen2::5a3999b1-0@1': {
+      nodeId: 'Screen2::5a3999b1-0@1',
+      sourceId: '5a3999b1-0',
+      bounds: { x: 10, y: 20, width: 120, height: 80 },
+    },
+  };
+  const remapEv = {
+    type: 'ui/scopeRemapped',
+    idRemap: { '5a3999b1-0': '9f8e7d6c-0' },
+    id: 'e-remap',
+    at: '0',
+  } as never;
+  selectionReducer(st, remapEv);
+  stageReducer(st, remapEv);
+  assert.equal(st.selection.entityId, 'Screen2::9f8e7d6c-0@1');
+  assert.equal(st.selection.focusedEntityId, 'Screen2::9f8e7d6c-0@1');
+  assert.equal(st.selection.selectedRef?.runtimeId, 'Screen2::9f8e7d6c-0@1');
+  assert.equal(st.selection.selectedRef?.virtId, '9f8e7d6c-0');
+  assert.equal(st.selection.selectedRef?.sourceId, '9f8e7d6c-0');
+  assert.deepEqual(st.stage.rects['Screen2::9f8e7d6c-0@1'], { x: 10, y: 20, width: 120, height: 80 });
+  assert.equal(st.stage.nodeRects['Screen2::9f8e7d6c-0@1']?.sourceId, '9f8e7d6c-0');
+});

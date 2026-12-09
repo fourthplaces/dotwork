@@ -866,7 +866,7 @@ export class DotworkSessionClient {
 
   /** Compile an open session's `.pc` entry directly to React TSX/CSS/d.ts, SwiftUI, Jetpack Compose, or design tokens. */
   async compilePcTarget(
-    target: 'react' | 'swiftui' | 'compose' | 'tokens:json' | 'tokens:swift',
+    target: 'react' | 'swiftui' | 'swiftui-app' | 'compose' | 'tokens:json' | 'tokens:swift',
     options?: { entry?: string; packageName?: string },
   ): Promise<{
     ok: boolean;

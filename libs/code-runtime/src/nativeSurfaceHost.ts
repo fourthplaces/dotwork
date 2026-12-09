@@ -1490,7 +1490,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       stageWrap.style.alignItems = 'center';
       stageWrap.style.justifyContent = 'center';
       stageWrap.style.gap = '10px';
-      stageWrap.style.padding = shellHost ? '106px 20px 78px' : '66px 16px 76px';
+      stageWrap.style.padding = shellHost ? '122px 20px 78px' : '66px 16px 76px';
       stageWrap.style.boxSizing = 'border-box';
       stageWrap.style.overflow = 'hidden';
 

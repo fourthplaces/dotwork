@@ -1359,8 +1359,8 @@ export function renderLottieFrame(
     const label = `${doc.nm ?? 'Lottie'} · f${Math.round(frame)}/${Math.round(doc.op)} · ${doc.fr}fps`;
     ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
     const tw = typeof ctx.measureText === 'function' ? ctx.measureText(label).width : label.length * 6;
-    const px = compTransform.offsetX + 10;
-    const py = compTransform.offsetY + doc.h * compTransform.scaleY - 30;
+    const px = compTransform.offsetX + (doc.w * compTransform.scaleX - (tw + 16)) / 2;
+    const py = compTransform.offsetY + 60;
     ctx.fillStyle = 'rgba(10, 15, 30, 0.72)';
     if (typeof ctx.roundRect === 'function') {
       ctx.beginPath();

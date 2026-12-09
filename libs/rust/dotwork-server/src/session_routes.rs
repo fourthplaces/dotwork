@@ -2669,6 +2669,7 @@ async fn serve_native_preview(
     let req = crate::native_preview::NativePreviewRequest {
         instrumented_swift,
         component,
+        available_components: components.clone(),
         width,
         height,
         scale,

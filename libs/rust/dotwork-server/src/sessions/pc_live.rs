@@ -1657,6 +1657,26 @@ public component {comp_name} {{\n\
                     out.emitted_components,
                 )
             }
+            "swiftui-app" | "ios-app" | "xcode" => {
+                let app = dotwork_paperclip::paperclip_native::compile_swiftui_app(&graph, &entry)?;
+                let files: Vec<Value> = app
+                    .files
+                    .into_iter()
+                    .map(|f| {
+                        json!({
+                            "filename": f.filename,
+                            "language": f.language,
+                            "code": f.code,
+                        })
+                    })
+                    .collect();
+                (
+                    "swiftui-app".to_string(),
+                    files,
+                    app.emitted_types,
+                    app.emitted_components,
+                )
+            }
             "compose" | "kotlin" | "kt" => {
                 let opts = dotwork_paperclip::paperclip_native::ComposeOptions {
                     package: package
@@ -2956,6 +2976,11 @@ pub(super) fn compute_layer_tree_id_remap(
                 if o.kind == n.kind {
                     if o.virt_id != n.virt_id {
                         out.insert(o.virt_id.clone(), n.virt_id.clone());
+                    }
+                    if let (Some(os), Some(ns)) = (o.source_id.as_deref(), n.source_id.as_deref()) {
+                        if os != ns && !os.is_empty() && !ns.is_empty() {
+                            out.insert(os.to_string(), ns.to_string());
+                        }
                     }
                     // When an InstanceSlot transitions from Empty -> Filled, remap the slot
                     // itself to its first materialized child so CoW selection lands on editable content.

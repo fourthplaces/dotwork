@@ -460,6 +460,39 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       }
       return;
     }
+    case 'ui/scopeRemapped': {
+      const remapKey = (id: string): string => {
+        if (event.idRemap[id]) return event.idRemap[id]!;
+        const scopeIdx = id.indexOf('::');
+        const prefix = scopeIdx >= 0 ? id.slice(0, scopeIdx + 2) : '';
+        const rest = scopeIdx >= 0 ? id.slice(scopeIdx + 2) : id;
+        const suffixMatch = rest.match(/(@\d+)$/);
+        const suffix = suffixMatch ? suffixMatch[1]! : '';
+        const base = suffix ? rest.slice(0, -suffix.length) : rest;
+        const mappedBase = event.idRemap[base];
+        return mappedBase ? `${prefix}${mappedBase}${suffix}` : id;
+      };
+      if (st.rects && Object.keys(st.rects).length > 0) {
+        const nextRects: typeof st.rects = {};
+        for (const [k, box] of Object.entries(st.rects)) {
+          nextRects[remapKey(k)] = box;
+        }
+        st.rects = nextRects;
+      }
+      if (st.nodeRects && Object.keys(st.nodeRects).length > 0) {
+        const nextNodeRects: typeof st.nodeRects = {};
+        for (const [k, nr] of Object.entries(st.nodeRects)) {
+          const nk = remapKey(k);
+          const nextSrc = nr.sourceId ? remapKey(nr.sourceId) : nr.sourceId;
+          nextNodeRects[nk] =
+            nk === k && nextSrc === nr.sourceId
+              ? nr
+              : { ...nr, nodeId: nk, ...(nextSrc !== undefined ? { sourceId: nextSrc } : {}) };
+        }
+        st.nodeRects = nextNodeRects;
+      }
+      return;
+    }
     case 'ui/dockLensChanged': {
       const next = event.lens;
       st.activeDockLens = next;

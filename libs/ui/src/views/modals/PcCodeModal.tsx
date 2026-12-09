@@ -1,10 +1,12 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Modal } from '../../primitives/Modal.tsx';
 import { JsonPreBox, PillButton } from '../../studio-ui.dotproj/pc/modals.pc.tsx';
+import { packFilesToZip } from '../../utils/zip.ts';
 
 export type PcCodeTarget =
   | 'react'
   | 'swiftui'
+  | 'swiftui-app'
   | 'compose'
   | 'tokens:json'
   | 'tokens:swift';
@@ -21,6 +23,7 @@ export type PcCompiledFileView = {
 const TARGET_OPTIONS: ReadonlyArray<{ id: PcCodeTarget; label: string }> = [
   { id: 'react', label: 'React TSX' },
   { id: 'swiftui', label: 'SwiftUI (Swift 6)' },
+  { id: 'swiftui-app', label: 'iOS App (Xcode)' },
   { id: 'compose', label: 'Jetpack Compose' },
   { id: 'tokens:json', label: 'Tokens (JSON)' },
   { id: 'tokens:swift', label: 'Tokens (Swift)' },
@@ -159,7 +162,27 @@ export function PcCodeModal(props: {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = activeFile.filename;
+    a.download = activeFile.filename.split('/').pop() || activeFile.filename;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadProjectZip = () => {
+    if (props.files.length === 0) return;
+    const zipBytes = packFilesToZip(props.files);
+    const stem =
+      props.entry
+        .replace(/\.pc$/i, '')
+        .split('/')
+        .filter((s) => s && s !== 'app' && s !== 'index')
+        .pop() || 'dotwork-project';
+    const safeStem = stem.replace(/[^a-zA-Z0-9_-]+/g, '-');
+    const zipName = `${safeStem}-${props.target.replace(/[^a-zA-Z0-9_-]+/g, '-')}.zip`;
+    const blob = new Blob([zipBytes as BlobPart], { type: 'application/zip' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = zipName;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -324,7 +347,7 @@ export function PcCodeModal(props: {
             {copied ? 'Copied' : 'Copy'}
           </PillButton>
           <PillButton
-            tone="primary"
+            tone={props.files.length > 1 ? 'subtle' : 'primary'}
             disabled={!activeFile}
             root={{
               'data-testid': 'pc-code-download-btn',
@@ -333,6 +356,19 @@ export function PcCodeModal(props: {
           >
             Download
           </PillButton>
+          {props.files.length > 1 ? (
+            <PillButton
+              tone="primary"
+              disabled={props.loading}
+              root={{
+                'data-testid': 'pc-code-download-zip-btn',
+                title: 'Download all generated files as a ready-to-open project .zip archive',
+                onClick: handleDownloadProjectZip,
+              }}
+            >
+              Download Project (.zip)
+            </PillButton>
+          ) : null}
         </div>
       </div>
 

@@ -24,6 +24,6 @@ pub use engine::{
 };
 pub use schema::{compose_schema, swiftui_schema};
 pub use swift::{
-    compile_swiftui, compile_swiftui_with_options, swift_paperclip_runtime, SwiftUiOptions,
-    SwiftUiOutput,
+    compile_swiftui, compile_swiftui_app, compile_swiftui_with_options, swift_paperclip_runtime,
+    SwiftUiAppFile, SwiftUiAppOutput, SwiftUiOptions, SwiftUiOutput,
 };
