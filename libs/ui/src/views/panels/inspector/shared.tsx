@@ -52,10 +52,13 @@ export function mapLabelOrigin(provenance?: InspectorControlProvenance): LabelOr
   switch (provenance.kind) {
     case 'override':
     case 'variant':
+    case 'animated':
       return 'override';
     case 'token':
       return 'token';
     case 'mixin':
+    case 'inherited':
+    case 'computed':
       return 'inherited';
     default:
       return 'none';

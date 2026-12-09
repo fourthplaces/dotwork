@@ -185,6 +185,8 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.baseBook = null;
       st.entities = [];
       st.rects = {};
+      st.nodeRects = {};
+      st.instanceRects = {};
       st.colours = [];
       st.dotCount = 0;
       st.fps = 0;
@@ -333,6 +335,10 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     }
     case 'stage/rectsCaptured': {
       st.rects = event.rects;
+      return;
+    }
+    case 'stage/nodeRectsCaptured': {
+      st.nodeRects = event.nodeRects;
       return;
     }
     case 'stage/instanceRectsCaptured': {
@@ -788,6 +794,25 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
             resolvedTokens: next.resolvedTokens,
           }
         : null;
+      return;
+    }
+    case 'stage/computedSynced': {
+      if (
+        event.selectionRev !== undefined &&
+        event.selectionRev < st.computedSelectionRev
+      ) {
+        return;
+      }
+      if (event.selectionRev !== undefined) {
+        st.computedSelectionRev = event.selectionRev;
+      }
+      st.computedByVirtId = event.byNodeId;
+      return;
+    }
+    case 'ui/timelineSelected': {
+      st.timelinePlaying = false;
+      st.timelineTimeSeconds = 0;
+      st.selectedTimelineItem = null;
       return;
     }
     case 'stage/pcDiagnosticsSynced': {

@@ -13,6 +13,7 @@ import type {
   CanvasToolSpec,
   CapturedFrameResult,
   CompiledMountArtifact,
+  ComputedNodeState,
   DropActionSpec,
   DropSourceKind,
   EngineAiManifest,
@@ -29,6 +30,7 @@ import type {
   RendererFact,
   StageHost,
   SurfaceId,
+  TimelineChoice,
   TimelineLoopMode,
   VariantItem,
 } from '@dotwork/stage-protocol';
@@ -45,6 +47,7 @@ export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
   categoryLabel: 'HTML',
   pluralLabel: 'HTML',
   surfaceKind: 'dom',
+  rectSpace: 'world-px',
   defaultEntryFile: 'card.pc',
   defaultElementTag: 'div',
   clockModel: 'static',
@@ -156,6 +159,9 @@ export function createHtmlStageHost(
   let forcedVariants: Record<string, boolean> = {};
   let activeDocVariants = new Set<string>();
   let selectedNodeId: string | null = null;
+  let selectedNodeIds: string[] = [];
+  let lastSelectionRev: number | undefined = undefined;
+  const selectedTimelineByComponent = new Map<string, string>();
   let currentRenderMode: RenderMode = options?.renderMode ?? 'canvas';
   let timelineTimeSeconds = 0;
   let disposed = false;
@@ -172,31 +178,101 @@ export function createHtmlStageHost(
     return false;
   };
 
-  const resolveActiveTimeline = (forNodeId?: string | null): HtmlCompiledTimeline | null => {
-    const timelines = latestPayload?.timelines;
-    if (!timelines || timelines.length === 0) return null;
-    const timeDriven = timelines.filter(
-      (t) => t.driver === 'time' && Number.isFinite(t.durationSeconds) && t.durationSeconds > 0,
-    );
-    if (timeDriven.length === 0) return null;
-
+  /** Resolve a selected `virtId` (definition node, child, repeated instance, or slot) to `{ sourceId, componentName }`. */
+  const resolveSelectionContext = (
+    forNodeId?: string | null,
+  ): { virtId: string | null; sourceId: string | null; componentName: string | null } => {
     const targetNodeId = forNodeId !== undefined ? forNodeId : selectedNodeId;
-    if (targetNodeId) {
-      // 1. Direct keyframe nodeId match
-      const direct = timeDriven.find((t) =>
-        t.keyframes.some((kf) => kf.nodeId === targetNodeId),
-      );
-      if (direct) return direct;
-      // 2. Owning component subtree match (e.g. clicking any child of `StaggerDeck`)
-      const ownerComp = latestPayload?.components.find((c) =>
-        htmlNodeContainsId(c.root, targetNodeId),
-      );
-      if (ownerComp) {
-        const byComp = timeDriven.find((t) => t.componentName === ownerComp.name);
-        if (byComp) return byComp;
+    if (!targetNodeId) return { virtId: null, sourceId: null, componentName: null };
+
+    // 1. Live DOM metadata first (authoritative for repeated component instances & shadow children)
+    for (const s of surfaces.values()) {
+      const meta = s.resolveNodeMeta(targetNodeId);
+      if (meta) {
+        const ownerComp =
+          (meta.componentRefName
+            ? latestPayload?.components.find((c) => c.name === meta.componentRefName)
+            : null) ??
+          latestPayload?.components.find(
+            (c) =>
+              htmlNodeContainsId(c.root, meta.virtId) ||
+              htmlNodeContainsId(c.root, meta.sourceId),
+          ) ??
+          null;
+        return {
+          virtId: meta.virtId,
+          sourceId: meta.sourceId,
+          componentName: ownerComp?.name ?? meta.componentRefName ?? null,
+        };
       }
     }
-    return timeDriven[0] ?? null;
+
+    // 2. Fallback to compiled payload component trees (works before DOM attach / in headless tests)
+    const ownerComp = latestPayload?.components.find(
+      (c) => c.name === targetNodeId || htmlNodeContainsId(c.root, targetNodeId),
+    );
+    return {
+      virtId: targetNodeId,
+      sourceId: targetNodeId,
+      componentName: ownerComp?.name ?? null,
+    };
+  };
+
+  const resolveComponentTimelines = (forNodeId?: string | null): {
+    timelines: HtmlCompiledTimeline[];
+    sourceId: string | null;
+    componentName: string | null;
+  } => {
+    const all = latestPayload?.timelines;
+    if (!all || all.length === 0) return { timelines: [], sourceId: null, componentName: null };
+    const timeDriven = all.filter(
+      (t) => t.driver === 'time' && Number.isFinite(t.durationSeconds) && t.durationSeconds > 0,
+    );
+    if (timeDriven.length === 0) return { timelines: [], sourceId: null, componentName: null };
+
+    // Zero Phantom Selection: never fall back to `timeDriven[0]` when nothing is selected!
+    const ctx = resolveSelectionContext(forNodeId);
+    if (!ctx.virtId) return { timelines: [], sourceId: null, componentName: null };
+
+    if (ctx.componentName) {
+      const byComp = timeDriven.filter((t) => t.componentName === ctx.componentName);
+      if (byComp.length > 0) {
+        return { timelines: byComp, sourceId: ctx.sourceId, componentName: ctx.componentName };
+      }
+    }
+    if (ctx.sourceId) {
+      const direct = timeDriven.filter((t) =>
+        t.keyframes.some((kf) => kf.nodeId === ctx.sourceId || kf.nodeId === ctx.virtId),
+      );
+      if (direct.length > 0) {
+        return {
+          timelines: direct,
+          sourceId: ctx.sourceId,
+          componentName: direct[0]!.componentName,
+        };
+      }
+    }
+    return { timelines: [], sourceId: ctx.sourceId, componentName: ctx.componentName };
+  };
+
+  const resolveActiveTimeline = (forNodeId?: string | null): HtmlCompiledTimeline | null => {
+    const { timelines, sourceId, componentName } = resolveComponentTimelines(forNodeId);
+    if (timelines.length === 0) return null;
+
+    // 1. If a specific animated child is selected (e.g. `ringMid` -> `orbitMid`), prefer the blend animating it
+    //    unless the user explicitly chose a different blend on this component via `selectTimeline`.
+    const explicitId = componentName ? selectedTimelineByComponent.get(componentName) : undefined;
+    if (explicitId) {
+      const explicit = timelines.find((t) => t.id === explicitId);
+      if (explicit) return explicit;
+    }
+    if (sourceId) {
+      const direct = timelines.find((t) =>
+        t.keyframes.some((kf) => kf.nodeId === sourceId),
+      );
+      if (direct) return direct;
+    }
+    return timelines[0] ?? null;
   };
 
   const collectAllTimeKeyframeNames = (): Set<string> => {
@@ -210,19 +286,24 @@ export function createHtmlStageHost(
   };
 
   const syncSurfaceAnimations = (surface: HtmlPatchSurface) => {
-    const tl = resolveActiveTimeline();
-    if (!tl) return;
     const kfSet = collectAllTimeKeyframeNames();
+    if (kfSet.size === 0) return;
     if (currentRenderMode === 'preview') {
       surface.seekAnimations(null, kfSet);
-    } else {
-      const clamped = Math.max(0, Math.min(tl.durationSeconds, timelineTimeSeconds));
-      surface.seekAnimations(clamped, kfSet);
+      return;
     }
+    const tl = resolveActiveTimeline();
+    if (!tl) {
+      // Freeze all animations at rest (0s) in Design mode even when nothing is selected
+      surface.seekAnimations(0, kfSet);
+      return;
+    }
+    const clamped = Math.max(0, Math.min(tl.durationSeconds, timelineTimeSeconds));
+    surface.seekAnimations(clamped, new Set(tl.keyframeNames));
   };
 
   const syncAllSurfaceAnimations = (scheduleFollowup = false) => {
-    if (!resolveActiveTimeline()) return;
+    if (collectAllTimeKeyframeNames().size === 0) return;
     for (const s of surfaces.values()) {
       syncSurfaceAnimations(s);
     }
@@ -252,15 +333,42 @@ export function createHtmlStageHost(
     for (const fn of listeners) fn(fact);
   };
 
+  const emitComputedForIds = (
+    ids: readonly string[],
+    selectionRev?: number,
+    emitLegacySections = true,
+  ) => {
+    const byNodeId: Record<string, ComputedNodeState> = {};
+    let firstComputed: ComputedNodeState | null = null;
+    for (const id of ids) {
+      if (!id) continue;
+      for (const s of surfaces.values()) {
+        const { computed, sections } = s.inspectNode(id);
+        if (computed) {
+          const tagged: ComputedNodeState =
+            selectionRev !== undefined ? { ...computed, selectionRev } : computed;
+          byNodeId[id] = tagged;
+          if (!firstComputed) firstComputed = tagged;
+          if (emitLegacySections && ids.length === 1 && sections.length > 0) {
+            emit({ kind: 'inspectorUpdated', sections });
+          }
+          break;
+        }
+      }
+    }
+    emit({ kind: 'computedBatchUpdated', byNodeId, selectionRev });
+    if (firstComputed) {
+      emit({ kind: 'computedUpdated', state: firstComputed });
+    }
+  };
+
   const emitRectsForSurface = (surface: HtmlPatchSurface) => {
     const { nodeRects, boxes, instanceRects } = surface.measureNodeRects();
     emit({ kind: 'nodeRectsUpdated', rects: nodeRects });
     emit({ kind: 'instanceRectsUpdated', instanceRects });
     emit({ kind: 'rectsUpdated', rects: boxes });
-    if (selectedNodeId) {
-      const { computed, sections } = surface.inspectNode(selectedNodeId);
-      if (computed) emit({ kind: 'computedUpdated', state: computed });
-      if (sections.length > 0) emit({ kind: 'inspectorUpdated', sections });
+    if (selectedNodeIds.length > 0) {
+      emitComputedForIds(selectedNodeIds, lastSelectionRev, true);
     }
   };
 
@@ -322,7 +430,12 @@ export function createHtmlStageHost(
 
   const buildPlaytestSnapshot = (): PlaytestStateSnapshot | null => {
     if (!latestPayload) return null;
-    const variants = extractVariantsFromPayload(latestPayload, forcedVariants);
+    const selectedComponentName = resolveSelectionContext().componentName;
+    const variants = extractVariantsFromPayload(
+      latestPayload,
+      forcedVariants,
+      selectedComponentName,
+    );
     const timeline = buildTimelineSnapshot();
     return {
       scenes: [],
@@ -574,6 +687,28 @@ export function createHtmlStageHost(
         for (const s of surfaces.values()) {
           s.seekAnimations(timelineTimeSeconds, kfSet);
         }
+        if (selectedNodeIds.length > 0) {
+          emitComputedForIds(selectedNodeIds, lastSelectionRev, false);
+        }
+        break;
+      }
+      case 'selectTimeline': {
+        const compName = resolveSelectionContext().componentName;
+        if (compName && command.timelineId) {
+          const { timelines } = resolveComponentTimelines();
+          const chosen = timelines.find((t) => t.id === command.timelineId);
+          if (chosen) {
+            selectedTimelineByComponent.set(compName, chosen.id);
+            timelineTimeSeconds = 0;
+            if (currentRenderMode !== 'preview') {
+              const kfSet = new Set(chosen.keyframeNames);
+              for (const s of surfaces.values()) {
+                s.seekAnimations(0, kfSet);
+              }
+            }
+            emitPlaytest();
+          }
+        }
         break;
       }
       case 'setPlaying': {
@@ -588,12 +723,37 @@ export function createHtmlStageHost(
         }
         break;
       }
-      case 'inspectNode': {
+      case 'inspectNode':
+      case 'inspectNodes': {
         const prevTimelineId = resolveActiveTimeline()?.id ?? null;
-        selectedNodeId = command.nodeId || null;
+        const prevCompName = resolveSelectionContext().componentName;
+        const nextIds =
+          command.kind === 'inspectNodes'
+            ? command.nodeIds.filter(Boolean)
+            : command.nodeId
+              ? [command.nodeId]
+              : [];
+        selectedNodeIds = [...nextIds];
+        selectedNodeId = nextIds[0] ?? null;
+        lastSelectionRev = command.selectionRev;
+
+        const nextCtx = resolveSelectionContext();
+        // If user clicked a specific child directly animated by a named blend, clear any stale
+        // manual blend pin on that component so clicking `ringMid` auto-focuses `orbitMid`.
+        if (nextCtx.componentName && nextCtx.sourceId) {
+          const { timelines } = resolveComponentTimelines();
+          const directHit = timelines.find((t) =>
+            t.keyframes.some((kf) => kf.nodeId === nextCtx.sourceId),
+          );
+          if (directHit) {
+            selectedTimelineByComponent.delete(nextCtx.componentName);
+          }
+        }
+
         const nextTl = resolveActiveTimeline();
         const nextTimelineId = nextTl?.id ?? null;
-        if (nextTimelineId !== prevTimelineId) {
+        const nextCompName = nextCtx.componentName;
+        if (nextTimelineId !== prevTimelineId || nextCompName !== prevCompName) {
           timelineTimeSeconds = 0;
           if (nextTl && currentRenderMode !== 'preview') {
             const kfSet = new Set(nextTl.keyframeNames);
@@ -603,13 +763,7 @@ export function createHtmlStageHost(
           }
           emitPlaytest();
         }
-        if (command.nodeId) {
-          for (const s of surfaces.values()) {
-            const { computed, sections } = s.inspectNode(command.nodeId);
-            if (computed) emit({ kind: 'computedUpdated', state: computed });
-            if (sections.length > 0) emit({ kind: 'inspectorUpdated', sections });
-          }
-        }
+        emitComputedForIds(selectedNodeIds, command.selectionRev, true);
         break;
       }
       case 'setControl': {
@@ -685,12 +839,23 @@ export function createHtmlStageHost(
   const describeNodeCapabilities = (
     nodeId: string | null,
   ): Partial<NodeBarCapabilities> | null => {
+    const { timelines, sourceId } = resolveComponentTimelines(nodeId);
     const tl = resolveActiveTimeline(nodeId);
-    if (!tl) return null;
+    if (!tl) return { timeline: null };
+    const choices: TimelineChoice[] | undefined =
+      timelines.length > 1
+        ? timelines.map((t) => ({
+            id: t.id,
+            label: t.name ?? t.componentName,
+            durationSeconds: t.durationSeconds,
+          }))
+        : undefined;
     return {
       timeline: {
         scopeId: tl.id,
         scopeLabel: tl.name ? `${tl.componentName} · ${tl.name}` : tl.componentName,
+        ...(choices ? { choices } : {}),
+        ...(sourceId ? { activeSourceIds: [sourceId] } : {}),
         scrubbable: true,
         editableKeyframes: true,
         editableMarkers: true,
@@ -873,10 +1038,34 @@ function formatTriggerLabels(triggers: unknown): string[] {
 function extractVariantsFromPayload(
   payload: HtmlCssOutput,
   forcedVariants: Record<string, boolean>,
+  selectedComponentName: string | null = null,
 ): VariantItem[] {
+  const comps = payload.components ?? [];
+  // On multi-artboard files with empty selection (`selectedComponentName === null`), never leak
+  // artboard #1's component-local variants into the global Top Bar (Zero Phantom Selection).
+  if (!selectedComponentName && comps.length > 1) return [];
+
+  // Collect pose-only `blend`-driven variant states per component so triggerless animation beats
+  // (e.g. `outerHalf`, `totality`, `diamond`) stay in the Animation Bar and never pollute the Top Bar.
+  const blendStatesByComp = new Map<string, Set<string>>();
+  for (const tl of payload.timelines ?? []) {
+    let set = blendStatesByComp.get(tl.componentName);
+    if (!set) {
+      set = new Set<string>();
+      blendStatesByComp.set(tl.componentName, set);
+    }
+    for (const st of tl.stops ?? []) {
+      if (st.state && st.state !== '*' && st.state !== 'base') {
+        set.add(st.state);
+      }
+    }
+  }
+
   const out: VariantItem[] = [];
   const seen = new Set<string>();
-  for (const comp of payload.components ?? []) {
+  for (const comp of comps) {
+    if (selectedComponentName && comp.name !== selectedComponentName) continue;
+    const blendStates = blendStatesByComp.get(comp.name);
     for (const raw of comp.variants ?? []) {
       if (!raw || typeof raw !== 'object') continue;
       const decl = raw as Record<string, unknown>;
@@ -887,6 +1076,8 @@ function extractVariantsFromPayload(
       const triggers = formatTriggerLabels(kindObj['triggers']);
       if (kind === 'boolean' && typeof kindObj['name'] === 'string') {
         const name = kindObj['name'];
+        // Skip triggerless pose-only animation beats (they belong in the Animation Bar)
+        if (triggers.length === 0 && blendStates?.has(name)) continue;
         if (seen.has(`flag:${name}`)) continue;
         seen.add(`flag:${name}`);
         out.push({
@@ -906,6 +1097,7 @@ function extractVariantsFromPayload(
         const initial = typeof kindObj['initial'] === 'string' ? kindObj['initial'] : states[0] ?? '';
         const anyForced = states.some((st) => forcedVariants[st] === true);
         for (const st of states) {
+          if (triggers.length === 0 && blendStates?.has(st)) continue;
           if (seen.has(`group:${group}:${st}`)) continue;
           seen.add(`group:${group}:${st}`);
           out.push({

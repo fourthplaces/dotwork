@@ -29,10 +29,24 @@ export type BoxInsets = {
   left: number;
 };
 
+export type NodeRectRole = 'surface' | 'frame' | 'object' | 'text' | 'slot';
+
+export type SlotAnchorState = 'filled' | 'fallback' | 'empty';
+
 export type NodeRect = {
   nodeId: string;
   sourceId: string;
   bounds: Box;
+  /** Optional owning artboard/screen/surface identifier in multi-frame views. */
+  frameId?: string;
+  /** Optional human-readable label for hover/selection overlays. */
+  label?: string;
+  /** Semantic role used for deterministic hit-test priority (`object`/`text`/`slot` over `frame`/`surface`). */
+  role?: NodeRectRole;
+  /** Optional slot fill state when `role === 'slot'`. */
+  slotState?: SlotAnchorState;
+  /** True when `bounds` is a synthetic caret indicator for a 0x0 empty slot. */
+  isEmptySlotAnchor?: boolean;
   padding?: BoxInsets;
   margin?: BoxInsets;
   zOrder?: number;
@@ -57,12 +71,37 @@ export type RenderedNode = {
   children?: RenderedNode[];
 };
 
+export type ComputedTransform2D = {
+  x: number;
+  y: number;
+  rotateDeg: number;
+  scaleX: number;
+  scaleY: number;
+};
+
 export type ComputedNodeState = {
   nodeId: string;
   sourceId: string;
+  /** Semantic node kind (ensures slots never inherit their parent element's computed CSS). */
+  kind?: 'element' | 'component' | 'instance' | 'slot' | 'text' | 'mount' | 'runtime';
+  /** Slot fill state when `kind === 'slot'`. */
+  slotState?: SlotAnchorState;
+  /** True when hidden from layout (`display: none` or equivalent). */
+  layoutHidden?: boolean;
+  /** Normalized 2D transform decomposed from live renderer matrices. */
+  transform2d?: ComputedTransform2D;
+  /** Schema-keyed live computed property values in the target's native units. */
   properties: Record<string, unknown>;
   activeVariants?: string[];
   resolvedTokens?: Record<string, unknown>;
+  /** Monotonic selection revision fence for async native/worker hosts. */
+  selectionRev?: number;
+};
+
+export type TimelineChoice = {
+  id: string;
+  label: string;
+  durationSeconds: number;
 };
 
 export type ClockModel = 'static' | 'scrubbable' | 'simulation';
@@ -92,6 +131,10 @@ export type NodeTimelineCapability = {
   scopeId: string;
   /** Human-readable context label shown in the morphed Animation Bar (e.g. "Rocket Body"). */
   scopeLabel: string;
+  /** Available timelines on the active component/scope when 2+ named timelines exist. */
+  choices?: readonly TimelineChoice[];
+  /** Resolved AST source IDs of the currently selected node(s) for accurate keyframe highlighting. */
+  activeSourceIds?: readonly string[];
   /** Whether the owning scope exposes a bounded scrubbable playhead. */
   scrubbable: boolean;
   /** Whether keyframes can be added, retimed, updated, and deleted on this node/scope. */
@@ -689,6 +732,8 @@ export interface EnginePcStyleSchema {
     node: PcInspectedNode | PcEvaluatedNode;
     iface: PcGraphInterface | null;
     tokenSwatches: InspectorTokenSwatch[];
+    /** Live computed node state from the active StageHost (CSS cascade, layout, active playhead). */
+    computed?: ComputedNodeState | null;
   }) => InspectorSection[];
   /** Translate a structured style control edit into canonical Paperclip AST mutation ops. */
   buildMutations: (

@@ -1149,10 +1149,21 @@ export class HtmlPatchSurface {
     slotAnchors.forEach((anchor, idx) => {
       const bounds = computeSlotAnchorBox(anchor, this.doc, rootRect, scaleX, scaleY);
       if (bounds.width <= 0 && bounds.height <= 0) return;
+      const hasRealContent = anchor.nodesBetween.some((n) => n.nodeType !== 8);
+      const slotState =
+        anchor.state === 'filled' || anchor.state === 'fallback' || anchor.state === 'empty'
+          ? anchor.state
+          : hasRealContent
+            ? 'filled'
+            : 'empty';
       const rectEntry: NodeRect = {
         nodeId: anchor.virtId,
         sourceId: anchor.sourceId ?? anchor.virtId,
         bounds,
+        label: anchor.name,
+        role: 'slot',
+        slotState,
+        isEmptySlotAnchor: !hasRealContent,
         zOrder: elements.length + idx,
       };
       nodeRects[anchor.virtId] = rectEntry;
@@ -1219,44 +1230,167 @@ export class HtmlPatchSurface {
     return this.doc;
   }
 
+  /** Resolve live virtual-to-source provenance metadata for a DOM element or comment-anchor slot. */
+  resolveNodeMeta(nodeId: string): {
+    virtId: string;
+    sourceId: string;
+    componentRefName: string | null;
+    isSlot: boolean;
+  } | null {
+    if (!nodeId) return null;
+    const escId = cssEscapeAttr(nodeId);
+    const el =
+      typeof this.rootEl.querySelector === 'function'
+        ? ((this.rootEl.querySelector(`[data-pc-virt-id="${escId}"]`) ??
+            this.rootEl.querySelector(`[data-pc-node-id="${escId}"]`)) as HTMLElement | null)
+        : null;
+    if (el) {
+      const virtId = el.getAttribute('data-pc-virt-id') ?? nodeId;
+      const sourceId = el.getAttribute('data-pc-source-id') ?? virtId;
+      let componentRefName = el.getAttribute('data-pc-component-ref-name') ?? null;
+      if (!componentRefName && typeof el.closest === 'function') {
+        const anc = el.closest('[data-pc-component-ref-name]') as HTMLElement | null;
+        componentRefName = anc?.getAttribute('data-pc-component-ref-name') ?? null;
+      }
+      return { virtId, sourceId, componentRefName, isSlot: false };
+    }
+    const slotAnchor = this.listSlotAnchors().find((a) => a.virtId === nodeId);
+    if (slotAnchor) {
+      const ownerEl = slotAnchor.parentElement;
+      const componentRefName =
+        (typeof ownerEl?.closest === 'function'
+          ? (ownerEl.closest('[data-pc-component-ref-name]') as HTMLElement | null)?.getAttribute(
+              'data-pc-component-ref-name',
+            )
+          : null) ?? null;
+      return {
+        virtId: slotAnchor.virtId,
+        sourceId: slotAnchor.sourceId ?? slotAnchor.virtId,
+        componentRefName,
+        isSlot: true,
+      };
+    }
+    return null;
+  }
+
   inspectNode(nodeId: string): {
     computed: ComputedNodeState | null;
     sections: InspectorSection[];
   } {
-    let el =
+    const escId = cssEscapeAttr(nodeId);
+    const el =
       typeof this.rootEl.querySelector === 'function'
-        ? ((this.rootEl.querySelector(`[data-pc-virt-id="${nodeId}"]`) ??
-            this.rootEl.querySelector(`[data-pc-node-id="${nodeId}"]`)) as HTMLElement | null)
+        ? ((this.rootEl.querySelector(`[data-pc-virt-id="${escId}"]`) ??
+            this.rootEl.querySelector(`[data-pc-node-id="${escId}"]`)) as HTMLElement | null)
         : null;
     if (!el) {
       const slotAnchor = this.listSlotAnchors().find((a) => a.virtId === nodeId);
-      if (slotAnchor) el = slotAnchor.parentElement;
+      if (!slotAnchor) return { computed: null, sections: [] };
+      // Ephemeral slots must NEVER borrow `parentElement`'s CSS styles — report only slot bounds & state.
+      const rootRect =
+        typeof this.rootEl.getBoundingClientRect === 'function'
+          ? this.rootEl.getBoundingClientRect()
+          : { left: 0, top: 0, width: 1, height: 1 };
+      const scaleX = this.rootEl.offsetWidth > 0 ? rootRect.width / this.rootEl.offsetWidth : 1;
+      const scaleY = this.rootEl.offsetHeight > 0 ? rootRect.height / this.rootEl.offsetHeight : 1;
+      const box = computeSlotAnchorBox(
+        slotAnchor,
+        this.doc,
+        rootRect,
+        Number.isFinite(scaleX) && scaleX > 0 ? scaleX : 1,
+        Number.isFinite(scaleY) && scaleY > 0 ? scaleY : 1,
+      );
+      const hasRealContent = slotAnchor.nodesBetween.some((n) => n.nodeType !== 8);
+      const slotState =
+        slotAnchor.state === 'filled' || slotAnchor.state === 'fallback' || slotAnchor.state === 'empty'
+          ? slotAnchor.state
+          : hasRealContent
+            ? 'filled'
+            : 'empty';
+      return {
+        computed: {
+          nodeId,
+          sourceId: slotAnchor.sourceId ?? nodeId,
+          kind: 'slot',
+          slotState,
+          properties: {
+            width: `${roundCssPx(box.width)}px`,
+            height: `${roundCssPx(box.height)}px`,
+          },
+          activeVariants: Object.entries(this.forcedVariants)
+            .filter(([, on]) => on)
+            .map(([name]) => name),
+          resolvedTokens: { ...this.currentRootTokens },
+        },
+        sections: [],
+      };
     }
-    if (!el) return { computed: null, sections: [] };
 
     const sourceId = el.getAttribute('data-pc-source-id') ?? nodeId;
     const properties: Record<string, unknown> = {};
     const win = this.doc.defaultView;
-    const keys = [
-      'display',
-      'width',
-      'height',
-      'padding',
-      'margin',
-      'gap',
-      'color',
-      'backgroundColor',
-      'fontSize',
-      'fontFamily',
-      'borderRadius',
-      'opacity',
+    const cssPropPairs: ReadonlyArray<readonly [string, string]> = [
+      ['display', 'display'],
+      ['position', 'position'],
+      ['flex-direction', 'flexDirection'],
+      ['justify-content', 'justifyContent'],
+      ['align-items', 'alignItems'],
+      ['gap', 'gap'],
+      ['width', 'width'],
+      ['height', 'height'],
+      ['padding', 'padding'],
+      ['padding-top', 'paddingTop'],
+      ['padding-right', 'paddingRight'],
+      ['padding-bottom', 'paddingBottom'],
+      ['padding-left', 'paddingLeft'],
+      ['margin', 'margin'],
+      ['margin-top', 'marginTop'],
+      ['margin-right', 'marginRight'],
+      ['margin-bottom', 'marginBottom'],
+      ['margin-left', 'marginLeft'],
+      ['color', 'color'],
+      ['background-color', 'backgroundColor'],
+      ['background-image', 'backgroundImage'],
+      ['font-size', 'fontSize'],
+      ['font-family', 'fontFamily'],
+      ['font-weight', 'fontWeight'],
+      ['line-height', 'lineHeight'],
+      ['letter-spacing', 'letterSpacing'],
+      ['text-align', 'textAlign'],
+      ['border-radius', 'borderRadius'],
+      ['border-color', 'borderColor'],
+      ['border-width', 'borderWidth'],
+      ['box-shadow', 'boxShadow'],
+      ['overflow', 'overflow'],
+      ['opacity', 'opacity'],
+      ['transform', 'transform'],
     ];
+
+    let layoutHidden = false;
+    let transform2d: ComputedNodeState['transform2d'];
+
     if (win && typeof win.getComputedStyle === 'function') {
       const cs = win.getComputedStyle(el) as unknown as Record<string, string>;
-      for (const k of keys) {
-        if (cs[k] !== undefined && cs[k] !== '') {
-          properties[k] = cs[k];
+      layoutHidden = cs['display'] === 'none';
+      for (const [kebab, camel] of cssPropPairs) {
+        const raw = cs[camel] ?? cs[kebab];
+        if (raw === undefined || raw === '') continue;
+        if (kebab === 'background-image' && raw === 'none') continue;
+        if (kebab === 'box-shadow' && raw === 'none') continue;
+        if (kebab === 'transform') {
+          if (raw === 'none') continue;
+          const decomposed = decomposeCssMatrix2d(raw);
+          if (decomposed) transform2d = decomposed;
+          properties[kebab] = raw;
+          continue;
         }
+        properties[kebab] = normalizeComputedCssValue(raw);
+      }
+      // Surface background shorthand cleanly when a gradient (`background-image`) is active
+      if (typeof properties['background-image'] === 'string' && properties['background-image'] !== 'none') {
+        properties['background'] = properties['background-image'];
+      } else if (typeof properties['background-color'] === 'string') {
+        properties['background'] = properties['background-color'];
       }
     }
 
@@ -1267,6 +1401,9 @@ export class HtmlPatchSurface {
     const computed: ComputedNodeState = {
       nodeId,
       sourceId,
+      kind: el.getAttribute('data-pc-component-ref-name') ? 'instance' : 'element',
+      ...(layoutHidden ? { layoutHidden: true } : {}),
+      ...(transform2d ? { transform2d } : {}),
       properties,
       activeVariants,
       resolvedTokens: { ...this.currentRootTokens },
@@ -2001,4 +2138,45 @@ export class HtmlPatchSurface {
   private disposeChildMounts(): void {
     this.mountManager.disposeAll();
   }
+}
+
+function roundCssPx(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100) / 100;
+}
+
+function normalizeComputedCssValue(raw: string): string {
+  const trimmed = raw.trim();
+  // Round noisy subpixel px values (`142.3333282470703px` -> `142.33px`, `320.00px` -> `320px`)
+  return trimmed.replace(/(-?\d+\.\d{3,})px\b/g, (_match, numStr: string) => {
+    const num = Number(numStr);
+    return Number.isFinite(num) ? `${roundCssPx(num)}px` : _match;
+  });
+}
+
+function decomposeCssMatrix2d(
+  raw: string,
+): ComputedNodeState['transform2d'] | null {
+  const m = /^matrix\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^)]+)\s*\)$/.exec(
+    raw.trim(),
+  );
+  if (!m) return null;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  const tx = Number(m[5]);
+  const ty = Number(m[6]);
+  if (![a, b, c, d, tx, ty].every(Number.isFinite)) return null;
+  const scaleX = Math.hypot(a, b);
+  const det = a * d - b * c;
+  const scaleY = (det < 0 ? -1 : 1) * Math.hypot(c, d);
+  const rotateDeg = (Math.atan2(b, a) * 180) / Math.PI;
+  return {
+    x: roundCssPx(tx),
+    y: roundCssPx(ty),
+    rotateDeg: roundCssPx(rotateDeg),
+    scaleX: roundCssPx(scaleX),
+    scaleY: roundCssPx(scaleY),
+  };
 }

@@ -2044,6 +2044,37 @@
   font-weight: 600;
 }
 
+.dw-direct-chip--select {
+  padding: 0 6px 0 8px;
+  cursor: pointer;
+}
+
+.dw-timeline-choice-select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2.5 3.75L5 6.25L7.5 3.75' fill='none' stroke='%23d4c8ff' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-position: right 0 center;
+  background-size: 10px 10px;
+  background-repeat: no-repeat;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  height: 20px;
+  line-height: 20px;
+  margin: 0;
+  padding: 0 14px 0 0;
+  cursor: pointer;
+  outline: none;
+}
+
+.dw-timeline-choice-select option {
+  background: var(--dw-panel-strong, #14151a);
+  color: var(--dw-ink, #f4f2ec);
+}
+
 .dw-timeline-main {
   display: flex;
   align-items: center;

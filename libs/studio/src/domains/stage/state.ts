@@ -6,6 +6,7 @@ import type {
   InspectorSection,
   InstanceRect,
   LayerNode,
+  NodeRect,
   PersistedBoardSnapshot,
   PlaytestStateSnapshot,
   RenderedEntity,
@@ -112,6 +113,7 @@ export type StageState = {
   runtimePaintings: Record<string, Record<string, unknown>>;
   entities: RenderedEntity[];
   rects: Record<string, Box>;
+  nodeRects: Record<string, NodeRect>;
   instanceRects: Record<string, InstanceRect[]>;
   colours: Swatch[];
   overridesByProject: Record<string, ProjectOverrides>;
@@ -141,6 +143,10 @@ export type StageState = {
   pcEvaluatedNode: import('../../session/types.ts').PcEvaluatedNode | null;
   /** Tier 2 on-demand inspected node (`GET /pc/inspect`) keyed by canonical `virtId`. */
   pcInspectedNode: import('../../session/types.ts').PcInspectedNode | null;
+  /** Live rendered computed state per `virtId` from the active StageHost (`computedBatchUpdated`). */
+  computedByVirtId: Record<string, import('@dotwork/stage-protocol').ComputedNodeState>;
+  /** Monotonic selection revision fence protecting against out-of-order async native/worker host responses. */
+  computedSelectionRev: number;
   /** Live Paperclip evaluator & lint diagnostics (errors, warnings, token hints). */
   pcDiagnostics: import('../../session/types.ts').PcDiagnosticItem[];
   /** Active document-level global theme/mode variants (e.g. `['light']`, `['light', 'compact']`). */
@@ -178,6 +184,7 @@ export const initialStageState: StageState = {
   runtimePaintings: {},
   entities: [],
   rects: {},
+  nodeRects: {},
   instanceRects: {},
   colours: [],
   overridesByProject: {},
@@ -203,6 +210,8 @@ export const initialStageState: StageState = {
   pcInterface: null,
   pcEvaluatedNode: null,
   pcInspectedNode: null,
+  computedByVirtId: {},
+  computedSelectionRev: 0,
   pcDiagnostics: [],
   activeDocVariants: [],
   mountedArtifacts: {},

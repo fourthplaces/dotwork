@@ -237,12 +237,18 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
   let lastScopedVariantTarget: string | null = null;
   let lastScopedVariantKey = '';
   let lastInspectedNodeId: string | null | undefined = undefined;
+  let selectionRevSeq = 0;
 
   function syncInspectedNodeToHost(host: StageHost, state: DotworkState) {
     const nodeId = state.selection.entityId ?? null;
     if (nodeId === lastInspectedNodeId) return;
     lastInspectedNodeId = nodeId;
-    host.send({ kind: 'inspectNode', nodeId: nodeId ?? '' });
+    const selectionRev = ++selectionRevSeq;
+    host.send({
+      kind: 'inspectNodes',
+      nodeIds: nodeId ? [nodeId] : [],
+      selectionRev,
+    });
   }
 
   function syncScopedVariantsToHost(host: StageHost, state: DotworkState) {
@@ -408,6 +414,9 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         case 'rectsUpdated':
           dispatch({ type: 'stage/rectsCaptured', rects: fact.rects });
           return;
+        case 'nodeRectsUpdated':
+          dispatch({ type: 'stage/nodeRectsCaptured', nodeRects: fact.rects });
+          return;
         case 'instanceRectsUpdated':
           dispatch({ type: 'stage/instanceRectsCaptured', instanceRects: fact.instanceRects });
           return;
@@ -420,6 +429,20 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         case 'inspectorUpdated':
           dispatch({ type: 'stage/inspectorUpdated', sections: fact.sections });
+          return;
+        case 'computedBatchUpdated':
+          dispatch({
+            type: 'stage/computedSynced',
+            byNodeId: fact.byNodeId,
+            selectionRev: fact.selectionRev,
+          });
+          return;
+        case 'computedUpdated':
+          dispatch({
+            type: 'stage/computedSynced',
+            byNodeId: { [fact.state.nodeId]: fact.state },
+            selectionRev: fact.state.selectionRev,
+          });
           return;
         case 'boardSynced':
           dispatch({
@@ -880,6 +903,11 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
         }
         case 'ui/timelineEditRequested': {
           void host.applyTimelineEdit?.(event.command);
+          return;
+        }
+        case 'ui/timelineSelected': {
+          stopTimelineRaf();
+          host.send({ kind: 'selectTimeline', timelineId: event.timelineId });
           return;
         }
         case 'ui/docVariantToggled': {

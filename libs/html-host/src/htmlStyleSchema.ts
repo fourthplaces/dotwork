@@ -9,6 +9,7 @@
 // 100% target-agnostic.
 
 import type {
+  ComputedNodeState,
   EnginePcStyleSchema,
   InspectorControlProvenance,
   InspectorControlSpec,
@@ -313,10 +314,60 @@ function parseCssBorder(styles: Record<string, PcEvaluatedValue>): {
   };
 }
 
+const COMPUTED_INHERITED_PROPS = new Set([
+  'color',
+  'font-family',
+  'font-size',
+  'font-weight',
+  'line-height',
+  'letter-spacing',
+  'text-align',
+]);
+
+const COMPUTED_LAYOUT_PROPS = new Set(['width', 'height', 'opacity']);
+const computedValueOriginKind = new WeakMap<PcEvaluatedValue, 'inherited' | 'computed'>();
+
+/** Merge live renderer computed values for unauthored cascaded/layout properties without overriding authored declarations. */
+function mergeLiveComputedFallbacks(
+  authored: Record<string, PcEvaluatedValue>,
+  computed: ComputedNodeState | null | undefined,
+): Record<string, PcEvaluatedValue> {
+  if (!computed || computed.kind === 'slot' || !computed.properties) {
+    return authored;
+  }
+  const merged: Record<string, PcEvaluatedValue> = { ...authored };
+  for (const [rawKey, rawVal] of Object.entries(computed.properties)) {
+    if (rawVal === null || rawVal === undefined || rawVal === '') continue;
+    const kebab = camelToKebab(rawKey).toLowerCase();
+    if (kebab in merged) continue;
+    const isInherited = COMPUTED_INHERITED_PROPS.has(kebab);
+    const isLayout = COMPUTED_LAYOUT_PROPS.has(kebab);
+    if (!isInherited && !isLayout) continue;
+    const strVal = String(rawVal).trim();
+    if (!strVal || strVal === 'auto' || strVal === 'normal') continue;
+    if (kebab === 'opacity' && strVal === '1') continue;
+    if ((kebab === 'width' || kebab === 'height') && computed.layoutHidden) continue;
+    const synthetic: PcEvaluatedValue = {
+      value: strVal,
+      origin: { kind: 'propDefault', propName: kebab },
+    };
+    computedValueOriginKind.set(synthetic, isInherited ? 'inherited' : 'computed');
+    merged[kebab] = synthetic;
+  }
+  return merged;
+}
+
 function describeStyleProvenance(
   ev: PcEvaluatedValue | undefined,
 ): InspectorControlProvenance | undefined {
   if (!ev) return undefined;
+  const liveKind = computedValueOriginKind.get(ev);
+  if (liveKind === 'inherited') {
+    return { label: 'Inherited', kind: 'inherited', resettable: false };
+  }
+  if (liveKind === 'computed') {
+    return { label: 'Computed', kind: 'computed', resettable: false };
+  }
   const removable =
     ev.origin.kind === 'baseStyle' ||
     ev.origin.kind === 'variantStyle' ||
@@ -872,13 +923,14 @@ function buildTypographySection(
 export function buildHtmlStyleSections(
   node: PcInspectedNode | null,
   iface: PcGraphInterface | null,
+  computed?: ComputedNodeState | null,
 ): InspectorSection[] {
   if (!node || !node.sourceId) return [];
   // Shadow children inside a component instance are marked `isReadOnly: true` to protect the
   // defining component, while caller-side `override <path>` style edits/resets remain writable.
   if (node.isReadOnly && (!node.ownerInstanceSourceId || node.isFallbackPreview)) return [];
 
-  const styles = normalizeStyleLookup(node.styles ?? {});
+  const styles = mergeLiveComputedFallbacks(normalizeStyleLookup(node.styles ?? {}), computed);
   const targetId = node.sourceId;
   const chips = extractHtmlTokenChips(iface);
 
@@ -2215,10 +2267,10 @@ export function buildHtmlLiveCssPreview(
 /** Registered HTML/CSS Paperclip structured style schema mounted on `htmlEnginePlugin.pcStyleSchema`. */
 export const htmlPcStyleSchema: EnginePcStyleSchema = {
   ownsControl: isHtmlStyleControlId,
-  buildSections: ({ node, iface }) => {
+  buildSections: ({ node, iface, computed }) => {
     const inspected = node as PcInspectedNode | PcEvaluatedNode;
     if (!('virtId' in inspected)) return [];
-    return buildHtmlStyleSections(inspected, iface);
+    return buildHtmlStyleSections(inspected, iface, computed);
   },
   buildMutations: (controlId, value, ctx) =>
     buildHtmlStyleMutation(controlId, value, {

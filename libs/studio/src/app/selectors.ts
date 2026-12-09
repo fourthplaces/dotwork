@@ -3,6 +3,7 @@
 
 import {
   DEFAULT_STYLE_KNOBS,
+  isWorldPxRectSpace,
   normalizedBoxToStage,
 } from '@dotwork/particle-host/protocol';
 import type {
@@ -13,7 +14,6 @@ import type {
   RenderedEntity,
 } from '@dotwork/particle-host/protocol';
 import {
-  isDomSurfaceProject,
   resolvePeerSelectionBoxes,
   type ResolvedPeerSelection,
 } from '../session/peerSelection.ts';
@@ -126,15 +126,26 @@ function resolveSurfacePcBox(
 ): { entity: RenderedEntity; box: Box } | null {
   if (!targetId) return null;
   const proj = selectActiveProject(s);
-  const usesWorldPx =
-    isDomSurfaceProject(proj) || getEngineCapabilities(proj?.targetId)?.rectSpace === 'world-px';
+  const caps = getEngineCapabilities(proj?.targetId);
+  const usesWorldPx = isWorldPxRectSpace(caps ?? (proj ? { surfaceKind: proj.surfaceKind } : null));
   if (!usesWorldPx) return null;
   const pcNode = resolvePcNodeByRuntimeId(s.session.pcTree, targetId);
+  const runtimeId = s.selection.selectedRef?.runtimeId;
   const directBox =
+    (runtimeId &&
+    (s.selection.entityId === targetId ||
+      s.selection.selectedRef?.sourceId === targetId ||
+      s.selection.selectedRef?.virtId === targetId)
+      ? s.stage.nodeRects[runtimeId]?.bounds ?? s.stage.rects[runtimeId]
+      : undefined) ??
+    s.stage.nodeRects[targetId]?.bounds ??
     s.stage.rects[targetId] ??
     (pcNode
-      ? s.stage.rects[pcNode.virtId] ??
-        (pcNode.sourceId ? s.stage.rects[pcNode.sourceId] : undefined)
+      ? s.stage.nodeRects[pcNode.virtId]?.bounds ??
+        s.stage.rects[pcNode.virtId] ??
+        (pcNode.sourceId
+          ? s.stage.nodeRects[pcNode.sourceId]?.bounds ?? s.stage.rects[pcNode.sourceId]
+          : undefined)
       : undefined);
   if (!directBox) return null;
   const vLayer = !pcNode
@@ -203,8 +214,9 @@ export const selectPeerSelectionBoxes = (s: DotworkState): ResolvedPeerSelection
     rects: s.stage.rects,
     pcInterface: s.stage.pcInterface,
     entities: s.stage.entities,
-    isSurfaceEngine:
-      isDomSurfaceProject(proj) || getEngineCapabilities(proj?.targetId)?.rectSpace === 'world-px',
+    isSurfaceEngine: isWorldPxRectSpace(
+      getEngineCapabilities(proj?.targetId) ?? (proj ? { surfaceKind: proj.surfaceKind } : null),
+    ),
     stageSize: s.canvas.size,
     localActivePcPath: s.session.activePcPath,
   });
@@ -546,12 +558,20 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
   // Component props live in the Properties tab, so Design always exposes the consistent
   // Figma/Webflow style sections for every editable element and component instance.
   const styleSchema = getPcStyleSchema(activeStyleTarget);
+  const inspectedComputed = s.stage.pcInspectedNode
+    ? (s.stage.computedByVirtId[s.stage.pcInspectedNode.virtId] ??
+        (s.stage.pcInspectedNode.sourceId
+          ? s.stage.computedByVirtId[s.stage.pcInspectedNode.sourceId]
+          : undefined) ??
+        null)
+    : null;
   const engineStyleSections =
     !isVirtualLayerSelected && styleSchema && s.stage.pcInspectedNode
       ? styleSchema.buildSections({
           node: s.stage.pcInspectedNode,
           iface: s.stage.pcInterface,
           tokenSwatches,
+          computed: inspectedComputed,
         })
       : [];
 

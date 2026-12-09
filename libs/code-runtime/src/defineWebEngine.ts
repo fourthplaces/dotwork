@@ -6,33 +6,36 @@
 // - Inferred `EngineCapabilities` + auto-synthesized `aiManifest` + schema-driven Inspector
 // - Hot-reload state preservation via `snapshot()` / `restore(state)`!
 
-import type {
-  AuthoringHost,
-  Box,
-  CanvasToolSpec,
-  ClockModel,
-  DropActionSpec,
-  DropSourceKind,
-  EngineAiManifest,
-  EngineCapabilities,
-  EngineExportFormat,
-  EngineExportResult,
-  EngineSelectionManipulator,
-  GizmoSpec,
-  HitCandidate,
-  HitTestRequest,
-  HitTestResult,
-  InspectorControlValue,
-  InspectorSection,
-  LayerNode,
-  PcLayerNode,
-  PcMutationOp,
-  PlaytestStateSnapshot,
-  RenderEngineHostContext,
-  RenderEnginePlugin,
-  RendererCommand,
-  RendererFact,
-  SelectionManipulatorContext,
+import {
+  createStageGeometryChannel,
+  type AuthoringHost,
+  type Box,
+  type CanvasToolSpec,
+  type ClockModel,
+  type ComputedNodeState,
+  type DropActionSpec,
+  type DropSourceKind,
+  type EngineAiManifest,
+  type EngineCapabilities,
+  type EngineExportFormat,
+  type EngineExportResult,
+  type EngineSelectionManipulator,
+  type GizmoSpec,
+  type HitCandidate,
+  type HitTestRequest,
+  type HitTestResult,
+  type InspectorControlValue,
+  type InspectorSection,
+  type LayerNode,
+  type NodeRect,
+  type PcLayerNode,
+  type PcMutationOp,
+  type PlaytestStateSnapshot,
+  type RenderEngineHostContext,
+  type RenderEnginePlugin,
+  type RendererCommand,
+  type RendererFact,
+  type SelectionManipulatorContext,
   SelectionTransformGesture,
   SelectionTransformPlan,
   SignalBus,
@@ -296,6 +299,12 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
     scene: WebEngineScene,
     state: TState,
   ) => Record<string, unknown>;
+  /** Optional live computed properties keyed by selected node/virt ID in this engine's native schema units. */
+  getComputedProperties?: (
+    nodeIds: readonly string[],
+    scene: WebEngineScene,
+    state: TState,
+  ) => Record<string, ComputedNodeState>;
   /** Optional playtest snapshot exposing interactive cues, states, or markers as stage pills. */
   getPlaytestState?: (
     scene: WebEngineScene,
@@ -946,12 +955,61 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         emit({ kind: 'inspectorUpdated', sections });
       };
 
+      let geomRevision = 0;
+      const geometry = createStageGeometryChannel({
+        targetId,
+        space: 'world-px',
+        emit,
+      });
+
+      const commitBoundsToGeometry = (liveOnly: boolean) => {
+        if (disposed) return;
+        const vp = getViewport();
+        const nodes: NodeRect[] = [];
+        let z = 0;
+        if (spec.getNodeBounds) {
+          const raw = spec.getNodeBounds(scene, state, vp);
+          for (const [id, box] of Object.entries(raw)) {
+            const node = findWebEngineNode(scene.nodes, id);
+            const virtualLayer =
+              !node && cachedLayers.length > 0
+                ? cachedLayers.find((l) => l.id === id) ?? null
+                : null;
+            const displayLabel = node?.name
+              ? `${node.tag} ${node.name}`
+              : (node?.tag ?? virtualLayer?.name ?? id);
+            nodes.push({
+              nodeId: id,
+              sourceId: node?.sourceId ?? id,
+              label: displayLabel,
+              role: 'object',
+              bounds: box,
+              zOrder: z++,
+            });
+          }
+        } else if (vp.width > 0 && vp.height > 0) {
+          const primary = scene.nodes[0];
+          const surfId = primary?.sourceId ?? targetId;
+          nodes.push({
+            nodeId: surfId,
+            sourceId: surfId,
+            label: primary?.name ?? spec.label ?? targetId,
+            role: 'surface',
+            bounds: { x: 0, y: 0, width: vp.width, height: vp.height },
+            zOrder: 0,
+          });
+        }
+        geometry.commit({
+          revision: ++geomRevision,
+          epoch: geometry.getEpoch(),
+          nodes,
+          liveOnly,
+        });
+      };
+
       const emitRects = () => {
         if (disposed) return;
-        if (spec.getNodeBounds) {
-          const rects = spec.getNodeBounds(scene, state, getViewport());
-          emit({ kind: 'rectsUpdated', rects });
-        }
+        commitBoundsToGeometry(false);
         emitLayers();
         emitPlaytest();
         emitInspectorForSelection();
@@ -1042,6 +1100,9 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           rafId = 0;
           if (disposed || !canvas) return;
           renderOneFrame(nowMs, undefined, true);
+          if (spec.getNodeBounds && geometry.hasObservers()) {
+            commitBoundsToGeometry(true);
+          }
           scheduleFrame();
         });
       };
@@ -1080,63 +1141,18 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
         scheduleFrame();
       };
 
-      const interaction: StageInteractionHost | undefined = spec.getNodeBounds
-        ? {
-            async hitTest(request: HitTestRequest): Promise<HitTestResult> {
-              const bounds = spec.getNodeBounds!(scene, state, getViewport());
-              const hits: Array<{ id: string; box: Box; area: number }> = [];
-              for (const [id, box] of Object.entries(bounds)) {
-                if (box.width <= 0 || box.height <= 0) continue;
-                if (boxContains(box, request.point.x, request.point.y)) {
-                  hits.push({ id, box, area: boxArea(box) });
-                }
-              }
-              // Root -> deepest (largest -> smallest area)
-              hits.sort((a, b) => b.area - a.area);
-              const path: HitCandidate[] = hits.map(({ id, box }) => {
-                const node = findWebEngineNode(scene.nodes, id);
-                const virtualLayer =
-                  !node && spec.getLayers
-                    ? (cachedLayers.find((l) => l.id === id) ??
-                      spec.getLayers(scene, state, getViewport()).find((l) => l.id === id) ??
-                      null)
-                    : null;
-                const displayLabel = node?.name
-                  ? `${node.tag} ${node.name}`
-                  : (node?.tag ?? virtualLayer?.name ?? id);
-                return {
-                  ref: {
-                    targetId,
-                    surfaceId: request.surfaceId,
-                    mountPath: [],
-                    runtimeId: id,
-                    virtId: id,
-                    sourceId: node?.sourceId ?? id,
-                  },
-                  label: displayLabel,
-                  role: 'object',
-                  selectable: true,
-                  drillable: false,
-                  overlays: [
-                    {
-                      id: `hit:${id}`,
-                      shape: { kind: 'rect', box },
-                      tone: request.intent === 'hover' ? 'hover' : 'selection',
-                      label: displayLabel,
-                    },
-                  ],
-                };
-              });
-              const target = path.length > 0 ? path[path.length - 1]! : null;
-              return {
-                requestId: request.requestId,
-                revision,
-                target,
-                path,
-              };
-            },
+      const interaction: StageInteractionHost = {
+        async hitTest(request: HitTestRequest): Promise<HitTestResult> {
+          if (spec.getNodeBounds) {
+            commitBoundsToGeometry(true);
           }
-        : undefined;
+          const res = geometry.hitTest(request);
+          return { ...res, revision };
+        },
+        observeSelection(refs, listener) {
+          return geometry.observeSelection(refs, listener);
+        },
+      };
 
       const authoring: AuthoringHost = {
         attachCanvasElement(_canvasId: SurfaceId, el: HTMLCanvasElement | null) {
@@ -1359,6 +1375,22 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
             renderOneFrame(nowMs, targetTime);
             emitRects();
             emitPlaytest(true);
+          } else if (command.kind === 'inspectNode' || command.kind === 'inspectNodes') {
+            if (spec.getComputedProperties) {
+              const ids =
+                command.kind === 'inspectNodes'
+                  ? command.nodeIds
+                  : command.nodeId
+                    ? [command.nodeId]
+                    : [];
+              const byNodeId =
+                ids.length > 0 ? spec.getComputedProperties(ids, scene, state) : {};
+              emit({
+                kind: 'computedBatchUpdated',
+                byNodeId,
+                selectionRev: command.selectionRev,
+              });
+            }
           } else if (command.kind === 'captureFrames') {
             const frames: string[] = [];
             const prevScrub = scrubTimeSeconds;
@@ -1464,6 +1496,7 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           : undefined,
         dispose() {
           disposed = true;
+          geometry.dispose();
           const idx = hostAccessors.indexOf(hostAccessor);
           if (idx >= 0) hostAccessors.splice(idx, 1);
           try {

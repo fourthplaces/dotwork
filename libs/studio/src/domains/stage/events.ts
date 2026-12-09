@@ -2,10 +2,12 @@ import type {
   BoardCanvasItem,
   Box,
   CompiledMountArtifact,
+  ComputedNodeState,
   InspectorControlValue,
   InspectorSection,
   InstanceRect,
   LayerNode,
+  NodeRect,
   PersistedBoardSnapshot,
   PlaytestStateSnapshot,
   RenderedEntity,
@@ -24,6 +26,7 @@ export type StageEvent =
   | { type: 'ui/autoKeyToggled'; enabled?: boolean }
   | { type: 'ui/timelineItemSelected'; item: SelectedTimelineItem | null }
   | { type: 'ui/timelineEditRequested'; command: TimelineEditCommand }
+  | { type: 'ui/timelineSelected'; timelineId: string }
   | { type: 'ui/entityVisibilityToggled'; entityId: string }
   | { type: 'ui/entityDeleted'; entityId: string }
   | {
@@ -75,6 +78,7 @@ export type StageEvent =
   | { type: 'stage/loadProgress'; detail: string; value: number }
   | { type: 'stage/loadFailed'; said: string }
   | { type: 'stage/rectsCaptured'; rects: Record<string, Box> }
+  | { type: 'stage/nodeRectsCaptured'; nodeRects: Record<string, NodeRect> }
   | { type: 'stage/instanceRectsCaptured'; instanceRects: Record<string, InstanceRect[]> }
   | { type: 'stage/playtestSynced'; playtest: PlaytestStateSnapshot }
   | { type: 'stage/inspectorUpdated'; sections: InspectorSection[] }
@@ -103,6 +107,7 @@ export type StageEvent =
   | { type: 'ui/pcComponentInserted'; componentName: string }
   | { type: 'stage/pcInterfaceSynced'; pcInterface: import('../../session/types.ts').PcGraphInterface | null }
   | { type: 'stage/pcInspectedSynced'; pcInspectedNode: import('../../session/types.ts').PcInspectedNode | null }
+  | { type: 'stage/computedSynced'; byNodeId: Record<string, ComputedNodeState>; selectionRev?: number }
   | { type: 'stage/pcDiagnosticsSynced'; diagnostics: import('../../session/types.ts').PcDiagnosticItem[] }
   | { type: 'stage/mountedArtifactsSynced'; artifacts: Record<string, CompiledMountArtifact>; merge?: boolean }
   | { type: 'ui/docVariantToggled'; name: string; exclusivePeers?: string[] }

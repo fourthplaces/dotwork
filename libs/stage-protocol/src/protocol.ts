@@ -554,7 +554,9 @@ export type RendererCommand =
       targetId?: string | null;
       variants: Record<string, boolean>;
     }
-  | { kind: 'inspectNode'; nodeId: string }
+  | { kind: 'inspectNode'; nodeId: string; selectionRev?: number }
+  | { kind: 'inspectNodes'; nodeIds: readonly string[]; selectionRev?: number }
+  | { kind: 'selectTimeline'; timelineId: string }
   | { kind: 'dispose' };
 
 /** Typed past-tense facts emitted by any StageHost (and its optional AuthoringHost). */
@@ -588,6 +590,7 @@ export type RendererFact =
   | { kind: 'historySynced'; canUndo: boolean; canRedo: boolean }
   | { kind: 'nodeRectsUpdated'; rects: Record<string, NodeRect> }
   | { kind: 'computedUpdated'; state: ComputedNodeState }
+  | { kind: 'computedBatchUpdated'; byNodeId: Record<string, ComputedNodeState>; selectionRev?: number }
   | { kind: 'nodesSynced'; nodes: RenderedNode[] }
   | { kind: 'gizmosUpdated'; nodeId: string; gizmos: GizmoSpec[] }
   | { kind: 'editsEmitted'; edits: AuthoringEdit[] }
@@ -750,7 +753,7 @@ export type InspectorControlValue =
 
 export type InspectorControlProvenance = {
   label: string;
-  kind: 'token' | 'variant' | 'mixin' | 'override' | 'prop' | 'default';
+  kind: 'token' | 'variant' | 'mixin' | 'override' | 'prop' | 'default' | 'computed' | 'inherited' | 'animated';
   resettable?: boolean;
 };
 

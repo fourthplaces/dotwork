@@ -121,6 +121,8 @@ export type StageChromeProps = {
       | null,
   ) => void;
   onTimelineEdit?: (command: TimelineEditCommand) => void;
+  /** Switch between multiple named timelines on the active component/scope (e.g. parallel blends). */
+  onSelectTimeline?: (timelineId: string) => void;
 };
 
 export function StageChrome(props: StageChromeProps) {
@@ -777,9 +779,29 @@ export function StageChrome(props: StageChromeProps) {
                   : currentLoopMode === 'once'
                     ? '→ Once'
                     : '↻ Loop';
-              const nodeKeyframes = (props.timeline.keyframes ?? []).filter(
-                (kf) => !props.selectedNodeId || kf.nodeId === props.selectedNodeId,
-              );
+              const allKeyframes = props.timeline.keyframes ?? [];
+              const activeSourceSet = new Set<string>([
+                ...(props.timelineCapability?.activeSourceIds ?? []),
+                ...(props.selectedNodeId ? [props.selectedNodeId] : []),
+              ]);
+              const directKeyframes =
+                activeSourceSet.size > 0
+                  ? allKeyframes.filter((kf) => activeSourceSet.has(kf.nodeId))
+                  : allKeyframes;
+              // When the selected node is a component root whose *children* animate (e.g. `OrigamiPortal`,
+              // `QuantumGyroscope`), fall back to deduped beat keyframes across the active blend so every
+              // beat diamond remains visible and editable on the ruler.
+              const nodeKeyframes = (() => {
+                if (directKeyframes.length > 0) return directKeyframes;
+                const deduped: typeof allKeyframes = [];
+                for (const kf of allKeyframes) {
+                  if (!deduped.some((existing) => Math.abs(existing.timeSeconds - kf.timeSeconds) < 0.005)) {
+                    deduped.push(kf);
+                  }
+                }
+                return deduped;
+              })();
+              const timelineChoices = props.timelineCapability?.choices ?? [];
               const frameTol = props.timeline.fps ? 0.5 / props.timeline.fps : 0.025;
               const kfAtPlayhead = nodeKeyframes.find(
                 (kf) => Math.abs(kf.timeSeconds - activeTimelineTime) <= frameTol,
@@ -798,10 +820,32 @@ export function StageChrome(props: StageChromeProps) {
                 >
                   <div className="dw-timeline-top">
                     <div className="dw-timeline-top-left">
-                      <span className="dw-direct-chip" title={`Timeline scope: ${scopeLabel}`}>
-                        <IconDockLens icon="animate" />
-                        <span>{scopeLabel}</span>
-                      </span>
+                      {timelineChoices.length > 1 && props.onSelectTimeline ? (
+                        <label
+                          className="dw-direct-chip dw-direct-chip--select"
+                          title={`Switch animation track (${scopeLabel})`}
+                        >
+                          <IconDockLens icon="animate" />
+                          <select
+                            className="dw-timeline-choice-select"
+                            aria-label="Active animation track"
+                            data-testid="timeline-choice-select"
+                            value={scopeId}
+                            onChange={(e) => props.onSelectTimeline?.(e.target.value)}
+                          >
+                            {timelineChoices.map((ch) => (
+                              <option key={ch.id} value={ch.id}>
+                                {ch.label} ({ch.durationSeconds.toFixed(1)}s)
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ) : (
+                        <span className="dw-direct-chip" title={`Timeline scope: ${scopeLabel}`}>
+                          <IconDockLens icon="animate" />
+                          <span>{scopeLabel}</span>
+                        </span>
+                      )}
                       {markers.length > 0 ? (
                         <div className="dw-timeline-marker-chips" role="group" aria-label="Scene markers">
                           {markers.map((marker) => {

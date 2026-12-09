@@ -1201,7 +1201,13 @@ test('HtmlStageHost publishes blend time timelines, scrubs matching WAAPI CSSAni
   host.subscribe((f) => facts.push(f as { kind: string; playtest?: { timeline?: unknown } }));
   host.authoring?.attachSurfaceElement?.('main', container);
 
-  // 1. Playtest snapshot reports the compiled timeline (deduping closing 100% `*` marker chip)
+  // 1. Zero Phantom Selection: with nothing selected, timeline is strictly null (never grabs artboard #1)
+  const emptyPlaytest = [...facts].reverse().find((f) => f.kind === 'playtestSynced')?.playtest;
+  assert.equal(emptyPlaytest?.timeline ?? null, null, 'empty selection must not fabricate a phantom timeline');
+  assert.equal(host.describeNodeCapabilities?.(null)?.timeline ?? null, null);
+
+  // Selecting `'root'` activates LaunchCard's compiled timeline (deduping closing 100% `*` marker chip)
+  host.send({ kind: 'inspectNodes', nodeIds: ['root'], selectionRev: 1 });
   const latestPlaytest = [...facts].reverse().find((f) => f.kind === 'playtestSynced')?.playtest;
   const tl = latestPlaytest?.timeline as {
     durationSeconds: number;
@@ -1209,7 +1215,7 @@ test('HtmlStageHost publishes blend time timelines, scrubs matching WAAPI CSSAni
     markers: Array<{ label: string; timeSeconds: number }>;
     keyframes: Array<{ id: string }>;
   };
-  assert.ok(tl, 'expected timeline snapshot on playtestSynced');
+  assert.ok(tl, 'expected timeline snapshot on playtestSynced after selecting root');
   assert.equal(tl.durationSeconds, 2.4);
   assert.equal(tl.loopMode, 'loop');
   assert.deepEqual(
@@ -1218,10 +1224,11 @@ test('HtmlStageHost publishes blend time timelines, scrubs matching WAAPI CSSAni
   );
   assert.equal(tl.keyframes.length, 2);
 
-  // 2. Per-node capabilities expose scrubbable timeline ONLY when blend time exists
+  // 2. Per-node capabilities expose scrubbable timeline & resolved activeSourceIds
   const nodeCaps = host.describeNodeCapabilities?.('root');
   assert.equal(nodeCaps?.timeline?.scrubbable, true);
   assert.equal(nodeCaps?.timeline?.scopeLabel, 'LaunchCard');
+  assert.deepEqual(nodeCaps?.timeline?.activeSourceIds, ['root']);
 
   // 3. `seek` pauses and scrubs matching CSSAnimations to exact milliseconds, ignoring unrelated ones
   host.send({ kind: 'seek', timeSeconds: 1.488 });
@@ -1286,15 +1293,46 @@ test('HtmlStageHost publishes blend time timelines, scrubs matching WAAPI CSSAni
         ],
         keyframes: [{ id: 'kf-deck-1', nodeId: 'deck-row1', timeSeconds: 1.6, properties: ['transform'] }],
       },
+      {
+        id: 'blend-StaggerDeck-1',
+        name: 'glow',
+        componentName: 'StaggerDeck',
+        rootClass: '_pc_StaggerDeck',
+        driver: 'time',
+        durationSeconds: 3.0,
+        loopMode: 'loop',
+        easing: 'ease-in-out',
+        keyframeNames: ['pc_blend_StaggerDeck_glow_0'],
+        stops: [
+          { id: 'stop-1-0-base', label: 'base', percent: 0, timeSeconds: 0, state: '*' },
+          { id: 'stop-1-1-bright', label: 'bright', percent: 100, timeSeconds: 3.0, state: 'bright' },
+        ],
+        keyframes: [{ id: 'kf-deck-2', nodeId: 'deck-root', timeSeconds: 3.0, properties: ['opacity'] }],
+      },
     ],
   };
   host.send({ kind: 'applyPayload', payload: multiPayload });
-  assert.equal(host.describeNodeCapabilities?.('deck-row1')?.timeline?.scopeLabel, 'StaggerDeck · wave');
-  host.send({ kind: 'inspectNode', nodeId: 'deck-root' });
+  const deckCaps = host.describeNodeCapabilities?.('deck-row1');
+  assert.equal(deckCaps?.timeline?.scopeLabel, 'StaggerDeck · wave');
+  assert.equal(deckCaps?.timeline?.choices?.length, 2, 'multi-blend component must expose timeline choices');
+  host.send({ kind: 'inspectNodes', nodeIds: ['deck-root'], selectionRev: 2 });
+  host.send({ kind: 'selectTimeline', timelineId: 'blend-StaggerDeck-0' });
   const afterSelectPlaytest = [...facts].reverse().find((f) => f.kind === 'playtestSynced')?.playtest;
   const deckTl = afterSelectPlaytest?.timeline as { durationSeconds: number; loopMode: string };
   assert.equal(deckTl.durationSeconds, 1.6);
   assert.equal(deckTl.loopMode, 'pingpong');
+
+  // Switch explicitly to the second named blend (`glow`)
+  host.send({ kind: 'selectTimeline', timelineId: 'blend-StaggerDeck-1' });
+  const afterGlowPlaytest = [...facts].reverse().find((f) => f.kind === 'playtestSynced')?.playtest;
+  const glowTl = afterGlowPlaytest?.timeline as { durationSeconds: number; loopMode: string };
+  assert.equal(glowTl.durationSeconds, 3.0);
+  assert.equal(glowTl.loopMode, 'loop');
+
+  // Clearing selection drops timeline back to null (Zero Phantom Selection)
+  host.send({ kind: 'inspectNodes', nodeIds: [], selectionRev: 3 });
+  const afterClearPlaytest = [...facts].reverse().find((f) => f.kind === 'playtestSynced')?.playtest;
+  assert.equal(afterClearPlaytest?.timeline ?? null, null);
 
   host.dispose();
 });
