@@ -807,6 +807,7 @@ fn run_compile_pc_native(
             package: kotlin_package
                 .unwrap_or("paperclip.generated")
                 .to_string(),
+            ..Default::default()
         };
         match paperclip_native::compile_compose_with_options(graph, &opts) {
             Ok(out) => {

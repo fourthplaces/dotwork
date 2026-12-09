@@ -1749,6 +1749,75 @@ impl<'a> CssLowerCtx<'a> {
                     }
                 }
 
+                if !el.overrides.is_empty() {
+                    let resolved_ov = paperclip::resolve_instance_overrides(
+                        self.graph,
+                        &target_file,
+                        target_comp,
+                        &el.overrides,
+                    );
+                    if !resolved_ov.root_variants.is_empty() {
+                        let acts = paperclip::resolve_variant_activations(
+                            target_comp,
+                            &resolved_ov.root_variants,
+                        );
+                        for (vn, is_on) in acts.bool_variants {
+                            variants.insert(vn, is_on);
+                        }
+                        for (grp, st) in acts.exclusive_variants {
+                            let val = Value::String(st.clone());
+                            params.insert(grp.clone(), val.clone());
+                            bindings.insert(grp, BindingSource::Literal { value: val });
+                            variants.insert(st, true);
+                        }
+                    }
+                    let root_field = target_comp
+                        .render
+                        .as_ref()
+                        .and_then(|r| r.name.as_deref());
+                    let mut apply_mount_override = |k: &str, v: &Expr| {
+                        let token_ref = match v {
+                            Expr::Var(rp) | Expr::Reference(rp) => {
+                                self.graph.resolve_token_canonical(file, rp).map(|(_, id, _)| id)
+                            }
+                            _ => None,
+                        };
+                        let resolved = self.graph.resolve_expr(file, v);
+                        let resolved_val = expr_to_json_value(&resolved);
+                        params.insert(k.to_string(), resolved_val.clone());
+                        if let Some(canonical_id) = token_ref {
+                            bindings.insert(
+                                k.to_string(),
+                                BindingSource::Token {
+                                    id: canonical_id,
+                                    fallback: resolved_val,
+                                },
+                            );
+                        } else {
+                            bindings.insert(
+                                k.to_string(),
+                                BindingSource::Literal {
+                                    value: resolved_val,
+                                },
+                            );
+                        }
+                    };
+                    if let Some(rf) = root_field {
+                        if let Some(rov) = resolved_ov.elements.get(rf) {
+                            for (k, v) in &rov.attrs {
+                                apply_mount_override(k, v);
+                            }
+                            for sb in &rov.styles {
+                                if sb.variant_combos.is_empty() {
+                                    for (k, v) in self.graph.flatten_style_block(file, sb) {
+                                        apply_mount_override(&k, &v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 return HtmlNode::MountedTarget {
                     virt_id,
                     source_id: el.id.clone(),
@@ -3961,11 +4030,55 @@ enum NamedTargetKind {
 struct ComponentReactMeta {
     slots: BTreeSet<String>,
     named_nodes: BTreeMap<String, NamedTargetKind>,
+    source_id_to_prop: BTreeMap<String, String>,
 }
 
 fn collect_component_react_meta(node: &HtmlNode, meta: &mut ComponentReactMeta) {
+    let mut raw: Vec<(Vec<String>, String, NamedTargetKind)> = Vec::new();
+    let mut path: Vec<String> = Vec::new();
+    collect_component_react_meta_raw(node, &mut path, &mut meta.slots, &mut raw);
+
+    let mut leaf_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (p, _, _) in &raw {
+        if let Some(leaf) = p.last() {
+            *leaf_counts.entry(leaf.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let mut used_fields: BTreeSet<String> = BTreeSet::new();
+    for (name_path, source_id, kind) in raw {
+        let leaf = name_path.last().cloned().unwrap_or_default();
+        let candidate = if leaf_counts.get(&leaf).copied().unwrap_or(0) <= 1 {
+            leaf.clone()
+        } else {
+            let trimmed: &[String] =
+                if name_path.len() > 2 && name_path.first().map(String::as_str) == Some("root") {
+                    &name_path[1..]
+                } else {
+                    &name_path
+                };
+            trimmed.join("_")
+        };
+        let mut field_name = candidate;
+        let mut suffix = 2usize;
+        while !used_fields.insert(field_name.clone()) {
+            field_name = format!("{leaf}_{suffix}");
+            suffix += 1;
+        }
+        meta.named_nodes.insert(field_name.clone(), kind);
+        meta.source_id_to_prop.insert(source_id, field_name);
+    }
+}
+
+fn collect_component_react_meta_raw(
+    node: &HtmlNode,
+    path: &mut Vec<String>,
+    slots: &mut BTreeSet<String>,
+    out: &mut Vec<(Vec<String>, String, NamedTargetKind)>,
+) {
     match node {
         HtmlNode::Element {
+            source_id,
             tag,
             name,
             react_instance,
@@ -3973,34 +4086,52 @@ fn collect_component_react_meta(node: &HtmlNode, meta: &mut ComponentReactMeta) 
             ..
         } => {
             if let Some(call) = react_instance {
-                if let Some(ref inst_name) = call.instance_name {
+                let pushed = if let Some(ref inst_name) = call.instance_name {
+                    path.push(inst_name.clone());
                     let qualified = match &call.import_namespace {
                         Some(ns) => format!("{ns}.{}", call.component_name),
                         None => call.component_name.clone(),
                     };
-                    meta.named_nodes
-                        .entry(inst_name.clone())
-                        .or_insert_with(|| NamedTargetKind::ComponentRef(qualified));
-                }
+                    out.push((
+                        path.clone(),
+                        source_id.clone(),
+                        NamedTargetKind::ComponentRef(qualified),
+                    ));
+                    true
+                } else {
+                    false
+                };
                 for slot_children in call.slots.values() {
                     for ch in slot_children {
-                        collect_component_react_meta(ch, meta);
+                        collect_component_react_meta_raw(ch, path, slots, out);
                     }
+                }
+                if pushed {
+                    path.pop();
                 }
                 // Stop descent into inlined child component internals
                 return;
             }
-            if let Some(ref el_name) = name {
-                meta.named_nodes
-                    .entry(el_name.clone())
-                    .or_insert_with(|| NamedTargetKind::HtmlTag(tag.clone()));
-            }
+            let pushed = if let Some(ref el_name) = name {
+                path.push(el_name.clone());
+                out.push((
+                    path.clone(),
+                    source_id.clone(),
+                    NamedTargetKind::HtmlTag(tag.clone()),
+                ));
+                true
+            } else {
+                false
+            };
             for ch in children {
-                collect_component_react_meta(ch, meta);
+                collect_component_react_meta_raw(ch, path, slots, out);
+            }
+            if pushed {
+                path.pop();
             }
         }
         HtmlNode::SlotStart { name, .. } => {
-            meta.slots.insert(name.clone());
+            slots.insert(name.clone());
         }
         HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } | HtmlNode::MountedTarget { .. } => {}
     }
@@ -4932,7 +5063,7 @@ pub fn emit_react_tsx_with_options(
             2,
             true,
             !comp.dynamic_css_vars.is_empty(),
-            &meta.named_nodes,
+            &meta,
             &required_props,
             opts,
         );
@@ -5179,13 +5310,15 @@ fn write_jsx_node(
     indent_lvl: usize,
     is_root: bool,
     has_dynamic_vars: bool,
-    named_nodes: &BTreeMap<String, NamedTargetKind>,
+    meta: &ComponentReactMeta,
     required_props: &BTreeSet<String>,
     opts: &ReactCodegenOptions,
 ) {
+    let named_nodes = &meta.named_nodes;
     let pad = "  ".repeat(indent_lvl);
     match node {
         HtmlNode::Element {
+            source_id,
             tag,
             class_name,
             name,
@@ -5228,9 +5361,11 @@ fn write_jsx_node(
                 for (vname, is_on) in &call.bool_variants {
                     out.push_str(&format!(" {vname}={{{is_on}}}"));
                 }
-                let exposed_inst_name = call
-                    .instance_name
-                    .as_deref()
+                let exposed_inst_name = meta
+                    .source_id_to_prop
+                    .get(source_id)
+                    .map(String::as_str)
+                    .or(call.instance_name.as_deref())
                     .filter(|n| named_nodes.contains_key(*n));
                 for (part_name, part_ov) in &call.part_overrides {
                     if part_ov.is_empty() {
@@ -5250,7 +5385,7 @@ fn write_jsx_node(
                         continue;
                     }
                     out.push_str(&format!(" {slot_name}={{<>"));
-                    write_jsx_children(out, slot_nodes, 0, named_nodes, required_props, opts);
+                    write_jsx_children(out, slot_nodes, 0, meta, required_props, opts);
                     out.push_str("</>}");
                 }
                 if let Some(inst_name) = exposed_inst_name {
@@ -5270,7 +5405,7 @@ fn write_jsx_node(
                             out,
                             default_children,
                             indent_lvl + 1,
-                            named_nodes,
+                            meta,
                             required_props,
                             opts,
                         );
@@ -5282,8 +5417,11 @@ fn write_jsx_node(
                 return;
             }
 
-            let exposed_name = name
-                .as_deref()
+            let exposed_name = meta
+                .source_id_to_prop
+                .get(source_id)
+                .map(String::as_str)
+                .or(name.as_deref())
                 .filter(|n| named_nodes.contains_key(*n));
 
             let jsx_tag = if let Some(el_name) = exposed_name {
@@ -5338,12 +5476,12 @@ fn write_jsx_node(
                 out.push_str(&format!(
                     "{pad}  {{props.{el_name}?.children !== undefined ? props.{el_name}.children : (<>\n"
                 ));
-                write_jsx_children(out, children, indent_lvl + 2, named_nodes, required_props, opts);
+                write_jsx_children(out, children, indent_lvl + 2, meta, required_props, opts);
                 out.push_str(&format!("{pad}  </>)}}\n"));
                 out.push_str(&format!("{pad}</{jsx_tag}>\n"));
             } else {
                 out.push_str(">\n");
-                write_jsx_children(out, children, indent_lvl + 1, named_nodes, required_props, opts);
+                write_jsx_children(out, children, indent_lvl + 1, meta, required_props, opts);
                 out.push_str(&format!("{pad}</{jsx_tag}>\n"));
             }
         }
@@ -5480,7 +5618,7 @@ fn write_jsx_children(
     out: &mut String,
     children: &[HtmlNode],
     indent_lvl: usize,
-    named_nodes: &BTreeMap<String, NamedTargetKind>,
+    meta: &ComponentReactMeta,
     required_props: &BTreeSet<String>,
     opts: &ReactCodegenOptions,
 ) {
@@ -5507,7 +5645,7 @@ fn write_jsx_children(
                 } else {
                     out.push_str(&format!("{pad}{{props.{name} ?? (\n"));
                     out.push_str(&format!("{pad}  <>\n"));
-                    write_jsx_children(out, inner, indent_lvl + 2, named_nodes, required_props, opts);
+                    write_jsx_children(out, inner, indent_lvl + 2, meta, required_props, opts);
                     out.push_str(&format!("{pad}  </>\n"));
                     out.push_str(&format!("{pad})}}\n"));
                 }
@@ -5523,7 +5661,7 @@ fn write_jsx_children(
                     indent_lvl,
                     false,
                     false,
-                    named_nodes,
+                    meta,
                     required_props,
                     opts,
                 );

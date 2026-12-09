@@ -508,6 +508,7 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
                                 .and_then(Value::as_str)
                                 .unwrap_or("paperclip.generated")
                                 .to_string(),
+                            ..Default::default()
                         };
                         let compiled =
                             paperclip_native::compile_compose_with_options(&graph, &opts)?;

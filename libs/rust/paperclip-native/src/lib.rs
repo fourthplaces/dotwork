@@ -15,9 +15,15 @@ pub mod schema;
 pub mod swift;
 mod typography;
 
-pub use compose::{compile_compose, compile_compose_with_options, ComposeOptions, ComposeOutput};
+pub use compose::{
+    compile_compose, compile_compose_with_options, compose_paperclip_runtime, ComposeOptions,
+    ComposeOutput,
+};
 pub use engine::{
     compose_capabilities, swiftui_capabilities, ComposeTargetEngine, SwiftUiTargetEngine,
 };
 pub use schema::{compose_schema, swiftui_schema};
-pub use swift::{compile_swiftui, compile_swiftui_with_options, SwiftUiOptions, SwiftUiOutput};
+pub use swift::{
+    compile_swiftui, compile_swiftui_with_options, swift_paperclip_runtime, SwiftUiOptions,
+    SwiftUiOutput,
+};

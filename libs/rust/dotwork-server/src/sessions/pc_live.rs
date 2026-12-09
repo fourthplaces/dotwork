@@ -1663,6 +1663,7 @@ public component {comp_name} {{\n\
                         .filter(|p| !p.trim().is_empty())
                         .unwrap_or("paperclip.generated")
                         .to_string(),
+                    ..Default::default()
                 };
                 let out =
                     dotwork_paperclip::paperclip_native::compile_compose_with_options(&graph, &opts)?;

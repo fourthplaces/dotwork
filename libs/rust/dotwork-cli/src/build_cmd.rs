@@ -712,6 +712,7 @@ fn run_build_once(
                         .package
                         .clone()
                         .unwrap_or_else(|| "paperclip.generated".to_string()),
+                    ..Default::default()
                 };
                 match compile_compose_with_options(graph, &opts) {
                     Ok(out) => {

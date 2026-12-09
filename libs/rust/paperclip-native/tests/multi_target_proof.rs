@@ -768,6 +768,7 @@ public component AppScreen {
         &graph,
         &paperclip_native::ComposeOptions {
             package: "com.mothership.app".to_string(),
+            ..Default::default()
         },
     )
     .expect("compile compose with external kotlin package");
@@ -830,6 +831,7 @@ public component InjectionCard {
         &graph,
         &paperclip_native::ComposeOptions {
             package: "com.example\nimport java.lang.Runtime".to_string(),
+            ..Default::default()
         },
     );
     assert!(bad_pkg.is_err(), "expected invalid Kotlin package to fail");
@@ -1095,8 +1097,9 @@ export function Consumer() {
             && swift_out.swift.contains("active: true")
             && swift_out.swift.contains("size: .lg")
             && swift_out.swift.contains("text: \"99+\"")
-            && swift_out.swift.contains(".paperclipOverride(overrides.heading, activeVariants: _pcActiveVariants)"),
-        "expected full SwiftUI 3-hop overrides in generated code:\n{}",
+            && swift_out.swift.contains(".foregroundStyle(PaperclipStylePatch.resolve(overrides.heading, activeVariants: _pcActiveVariants).color ??")
+            && swift_out.swift.contains(".paperclipOverride(overrides.heading, activeVariants: _pcActiveVariants, skip: [.color, .fontSize])"),
+        "expected inline replacement + skip-mask SwiftUI 3-hop overrides in generated code:\n{}",
         swift_out.swift
     );
 
@@ -1139,8 +1142,263 @@ export function Consumer() {
             && kt_out.kotlin.contains("active = true")
             && kt_out.kotlin.contains("size = BadgeSize.LG")
             && kt_out.kotlin.contains("text = \"99+\"")
-            && kt_out.kotlin.contains(".paperclipOverride(overrides.heading, _pcActiveVariants)"),
-        "expected full Compose 3-hop overrides in generated code:\n{}",
+            && kt_out.kotlin.contains("val active = overrides.active ?: active")
+            && kt_out.kotlin.contains("val size = overrides.size ?: size")
+            && kt_out.kotlin.contains(".background(PaperclipStylePatch.resolve(overrides.pill, _pcActiveVariants).background ?:")
+            && kt_out.kotlin.contains("skipBackground = true"),
+        "expected inline replacement + effective variant Compose 3-hop overrides in generated code:\n{}",
         kt_out.kotlin
     );
+}
+
+#[test]
+fn multi_file_shared_runtime_duplicate_leaf_names_and_cross_target_mount_overrides() {
+    // 1. Multi-file Swift module + Compose package with `emit_runtime_shim: false` + shared runtime file
+    let kit_pc = r##"
+target any
+
+public component KitPill {
+  prop label = "OK"
+  variant active
+  render span pill {
+    style {
+      padding: 6px
+      background: #1e293b
+      color: #f8fafc
+    }
+    style variant active {
+      background: #0ea5e9
+    }
+    text label
+  }
+}
+"##;
+    let app_pc = r##"
+target any
+
+import "./kit.pc" as kit
+
+public component AppBanner {
+  render div root {
+    style {
+      padding: 12px
+      background: #0f172a
+    }
+    kit.KitPill status(label: "Live") {
+      override pill {
+        variant active
+        text "Online"
+        style {
+          background: #10b981
+        }
+      }
+    }
+  }
+}
+"##;
+    let loader1 = MemoryFileLoader::default().with_file("kit.pc", kit_pc);
+    let g_kit = PcGraph::load("kit.pc", &loader1).expect("load kit");
+    let loader2 = MemoryFileLoader::default()
+        .with_file("kit.pc", kit_pc)
+        .with_file("app.pc", app_pc);
+    let mut g_app = PcGraph::load("app.pc", &loader2).expect("load app");
+    // Mark `kit.pc` as already emitted in the same module so `app.pc` references `KitPill` without duplicating it.
+    let swift_opts = paperclip_native::SwiftUiOptions {
+        emit_previews: false,
+        emit_runtime_shim: false,
+        ..Default::default()
+    };
+    let runtime_swift = paperclip_native::swift_paperclip_runtime();
+    let kit_swift = paperclip_native::compile_swiftui_with_options(&g_kit, &swift_opts).expect("kit swift");
+    assert!(
+        !kit_swift.swift.contains("struct PaperclipStylePatch"),
+        "emit_runtime_shim: false must omit inline PaperclipStylePatch"
+    );
+    // Simulate a second file in the same Swift module (`kit.pc` + `standalone_card.pc` + `PaperclipRuntime.swift`)
+    let card_pc = r##"
+target any
+public component InfoCard {
+  render div box {
+    style { padding: 10px; background: #111827; color: #ffffff }
+    text "Hello"
+  }
+}
+"##;
+    let loader3 = MemoryFileLoader::default().with_file("card.pc", card_pc);
+    let g_card = PcGraph::load("card.pc", &loader3).expect("load card");
+    let card_swift = paperclip_native::compile_swiftui_with_options(&g_card, &swift_opts).expect("card swift");
+    assert!(!card_swift.swift.contains("struct PaperclipStylePatch"));
+
+    #[cfg(target_os = "macos")]
+    {
+        let tmp_dir = std::env::temp_dir().join("paperclip_multifile_swift_module_check");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let f_rt = tmp_dir.join("PaperclipRuntime.swift");
+        let f_kit = tmp_dir.join("Kit.swift");
+        let f_card = tmp_dir.join("Card.swift");
+        std::fs::write(&f_rt, &runtime_swift).unwrap();
+        std::fs::write(&f_kit, &kit_swift.swift).unwrap();
+        std::fs::write(&f_card, &card_swift.swift).unwrap();
+        let output = std::process::Command::new("swiftc")
+            .args([
+                "-typecheck",
+                "-parse-as-library",
+                f_rt.to_str().unwrap(),
+                f_kit.to_str().unwrap(),
+                f_card.to_str().unwrap(),
+            ])
+            .output()
+            .expect("invoke multi-file swiftc");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        if !output.status.success() {
+            panic!(
+                "Multi-file Swift 6 module typecheck FAILED!\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    // Shared Compose runtime omits duplicates cleanly when `emit_runtime_shim: false`
+    let kt_opts = paperclip_native::ComposeOptions {
+        package: "com.acme.ui".to_string(),
+        emit_runtime_shim: false,
+    };
+    let kt_runtime = paperclip_native::compose_paperclip_runtime("com.acme.ui");
+    let kt_kit = paperclip_native::compile_compose_with_options(&g_kit, &kt_opts).expect("kit kt");
+    let kt_card = paperclip_native::compile_compose_with_options(&g_card, &kt_opts).expect("card kt");
+    assert!(kt_runtime.contains("data class PaperclipStylePatch("));
+    assert!(!kt_kit.kotlin.contains("data class PaperclipStylePatch("));
+    assert!(!kt_card.kotlin.contains("data class PaperclipStylePatch("));
+    let _ = &mut g_app;
+
+    // 2. Duplicate leaf names (`header.title` + `footer.title`) align 1:1 in React TSX + pass strict `tsc`
+    let dup_pc = r#"
+target html
+
+public component SplitCard {
+  render div root {
+    div header {
+      h3 title { text "Top" }
+    }
+    div footer {
+      span title { text "Bottom" }
+    }
+  }
+}
+
+public component SplitPage {
+  render div page {
+    SplitCard card() {
+      override header.title { text "Overridden Top" }
+      override footer.title { text "Overridden Bottom" }
+    }
+  }
+}
+"#;
+    let dup_loader = MemoryFileLoader::default().with_file("split.pc", dup_pc);
+    let dup_graph = PcGraph::load("split.pc", &dup_loader).expect("load split");
+    let dup_html = lower_html_css(&dup_graph).expect("lower split");
+    let dup_tsx = emit_react_tsx(&dup_html, "./split.pc.css");
+    assert!(
+        dup_tsx.contains("header_title?:")
+            && dup_tsx.contains("footer_title?:")
+            && dup_tsx.contains("header_title={{ ...{ children: \"Overridden Top\" }")
+            && dup_tsx.contains("footer_title={{ ...{ children: \"Overridden Bottom\" }"),
+        "expected disambiguated duplicate leaf props in React TSX:\n{dup_tsx}"
+    );
+    let ws = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let tsc_bin = ws.join("node_modules/.bin/tsc");
+    let react_types = ws.join("libs/ui/node_modules/@types/react");
+    if tsc_bin.exists() && react_types.exists() {
+        let tmp_dir = ws.join("libs/rust/target/tmp-dup-leaf-tsc");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        std::fs::write(tmp_dir.join("split.pc.css"), &dup_html.css).unwrap();
+        std::fs::write(tmp_dir.join("split.pc.tsx"), &dup_tsx).unwrap();
+        std::fs::write(tmp_dir.join("css.d.ts"), "declare module \"*.css\";\n").unwrap();
+        let rt = react_types.to_string_lossy();
+        let tsconfig = format!(
+            r#"{{
+  "compilerOptions": {{
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "paths": {{
+      "react": ["{rt}/index.d.ts"],
+      "react/jsx-runtime": ["{rt}/jsx-runtime.d.ts"]
+    }}
+  }},
+  "include": ["split.pc.tsx", "css.d.ts"]
+}}"#
+        );
+        std::fs::write(tmp_dir.join("tsconfig.json"), tsconfig).unwrap();
+        let tsc_out = std::process::Command::new(&tsc_bin)
+            .args(["-p", tmp_dir.join("tsconfig.json").to_str().unwrap()])
+            .output()
+            .expect("run tsc on duplicate leaf props");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        if !tsc_out.status.success() {
+            panic!(
+                "Strict `tsc` FAILED on disambiguated duplicate leaf props!\n{}\n{}",
+                String::from_utf8_lossy(&tsc_out.stdout),
+                dup_tsx
+            );
+        }
+    }
+
+    // 3. Cross-target `<Mount>` forwards `override root { variant storm; lines: 200 }` into `MountedTarget`
+    let skin_pc = r#"
+target dotwork/skin
+public component Currents {
+  prop lines = 64
+  variant mood = calm | storm
+  render Skin root(temporal: "continuous") {
+    Pass mainPass(kind: "wgsl", entry: "currents.wgsl")
+  }
+}
+"#;
+    let host_pc = r#"
+target html
+import "./currents.pc" as currents
+public component HostPage {
+  render div stage {
+    currents.Currents backdrop(lines: 80) {
+      override root {
+        variant storm
+        lines: 200
+      }
+    }
+  }
+}
+"#;
+    let mount_loader = MemoryFileLoader::default()
+        .with_file("currents.pc", skin_pc)
+        .with_file("host.pc", host_pc);
+    let mount_graph = PcGraph::load("host.pc", &mount_loader).expect("load mount override graph");
+    let mount_html = lower_html_css(&mount_graph).expect("lower mount override html");
+    let mounted = match &mount_html.components[0].root {
+        paperclip_html::HtmlNode::Element { children, .. } => &children[0],
+        other => panic!("expected element root, got {other:?}"),
+    };
+    match mounted {
+        paperclip_html::HtmlNode::MountedTarget { params, variants, .. } => {
+            assert_eq!(params.get("lines"), Some(&serde_json::json!(200)));
+            assert_eq!(params.get("mood"), Some(&serde_json::json!("storm")));
+            assert_eq!(variants.get("storm"), Some(&true));
+        }
+        other => panic!("expected MountedTarget, got {other:?}"),
+    }
 }

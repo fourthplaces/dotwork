@@ -127,6 +127,7 @@ impl PaperclipTargetEngine for SwiftUiTargetEngine {
             &SwiftUiOptions {
                 instrument_bounds: true,
                 emit_previews: false,
+                ..Default::default()
             },
         )?;
         let mut nodes = Vec::new();

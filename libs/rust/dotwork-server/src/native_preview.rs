@@ -760,6 +760,7 @@ public component NativePreviewTestCard {
             &paperclip_native::SwiftUiOptions {
                 instrument_bounds: true,
                 emit_previews: false,
+                ..Default::default()
             },
         )
         .expect("compile swiftui");
