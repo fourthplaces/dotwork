@@ -1359,6 +1359,10 @@ export interface NativeSurfacePluginSpec {
   presets?: readonly NativeDevicePreset[];
   /** Declarative element primitive names supplied by this target engine. */
   primitives?: SurfacePrimitivesDescriptor;
+  /** Optional explicit canvas tools override (when omitted, synthesized strictly from `primitives`). */
+  canvasTools?: readonly CanvasToolSpec[];
+  /** Optional explicit canvas gesture mutation handler override. */
+  buildToolGestureOps?: RenderEnginePlugin['buildToolGestureOps'];
   /** Resolve snapshot/stream URL builders for each mounted host instance. */
   resolvePreview: (ctx: RenderEngineHostContext) => {
     buildPreviewUrl: NativeSurfaceHostOptions['buildPreviewUrl'];
@@ -1474,6 +1478,33 @@ export const NATIVE_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
   { id: 'text', label: 'Text', icon: 'text', shortcut: 'T', cursor: 'text' },
   { id: 'image', label: 'Icon', icon: 'icon', shortcut: 'I', cursor: 'copy' },
 ];
+
+/**
+ * Synthesize only the canvas creation tools genuinely backed by a surface's declared `primitives`.
+ * Non-UI stream surfaces (e.g. 3D/game/shader viewports that omit `primitives`) get `undefined`
+ * so Studio hides UI layout tools automatically.
+ */
+export function buildCanvasToolsFromPrimitives(
+  primitives?: SurfacePrimitivesDescriptor,
+): readonly CanvasToolSpec[] | undefined {
+  if (!primitives) return undefined;
+  const tools: CanvasToolSpec[] = [
+    { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
+  ];
+  if (primitives.stack?.trim()) {
+    tools.push({ id: 'frame', label: 'Card', icon: 'card', shortcut: 'F', cursor: 'crosshair' });
+  }
+  if (primitives.row?.trim()) {
+    tools.push({ id: 'box', label: 'Row', icon: 'row', shortcut: 'R', cursor: 'crosshair' });
+  }
+  if (primitives.text?.trim()) {
+    tools.push({ id: 'text', label: 'Text', icon: 'text', shortcut: 'T', cursor: 'text' });
+  }
+  if (primitives.icon?.trim()) {
+    tools.push({ id: 'image', label: 'Icon', icon: 'icon', shortcut: 'I', cursor: 'copy' });
+  }
+  return tools.length > 1 ? tools : undefined;
+}
 
 export function buildNativeToolGestureOps(
   gesture: CanvasToolGesture,
@@ -1671,7 +1702,13 @@ export function buildNativeToolGestureOps(
  */
 export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): RenderEnginePlugin {
   const label = spec.label ?? spec.targetId;
-  const primitives: SurfacePrimitivesDescriptor = spec.primitives ?? DEFAULT_SURFACE_PRIMITIVES;
+  const declaredPrimitives = spec.primitives;
+  const derivedTools = spec.canvasTools ?? buildCanvasToolsFromPrimitives(declaredPrimitives);
+  const derivedGestureHandler =
+    spec.buildToolGestureOps ??
+    (declaredPrimitives
+      ? (gesture, context) => buildNativeToolGestureOps(gesture, context, declaredPrimitives)
+      : undefined);
   let activeLogicalScale = { x: 1, y: 1 };
   const capabilities: EngineCapabilities = {
     targetId: spec.targetId,
@@ -1679,7 +1716,7 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
     categoryLabel: spec.categoryLabel ?? 'Native',
     pluralLabel: spec.pluralLabel ?? 'Views',
     surfaceKind: 'dom',
-    defaultElementTag: primitives.stack,
+    ...(declaredPrimitives?.stack ? { defaultElementTag: declaredPrimitives.stack } : {}),
     interaction: {
       hitTest: true,
       drillIn: false,
@@ -1707,10 +1744,14 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
     targetId: spec.targetId,
     capabilities,
     selectionManipulator: createNativeSelectionManipulator(() => activeLogicalScale),
-    buildStarterPage: (compName: string) =>
-      `target ${spec.targetId}\n\npublic component ${compName} {\n  render ${primitives.stack} {\n    style {\n      width: 100%\n      height: 100%\n      padding: 20px\n      gap: 14px\n      background: #0b0e14\n    }\n    ${primitives.text} {\n      style {\n        color: #f8fafc\n        fontSize: 26px\n        fontWeight: 700\n      }\n      text "${compName}"\n    }\n  }\n}\n`,
-    canvasTools: NATIVE_CANVAS_TOOLS,
-    buildToolGestureOps: (gesture, context) => buildNativeToolGestureOps(gesture, context, primitives),
+    ...(declaredPrimitives
+      ? {
+          buildStarterPage: (compName: string) =>
+            `target ${spec.targetId}\n\npublic component ${compName} {\n  render ${declaredPrimitives.stack} {\n    style {\n      width: 100%\n      height: 100%\n      padding: 20px\n      gap: 14px\n      background: #0b0e14\n    }\n    ${declaredPrimitives.text} {\n      style {\n        color: #f8fafc\n        fontSize: 26px\n        fontWeight: 700\n      }\n      text "${compName}"\n    }\n  }\n}\n`,
+        }
+      : {}),
+    ...(derivedTools ? { canvasTools: derivedTools } : {}),
+    ...(derivedGestureHandler ? { buildToolGestureOps: derivedGestureHandler } : {}),
     createHost(ctx: RenderEngineHostContext): StageHost {
       const resolved = spec.resolvePreview(ctx);
       return createNativeSurfaceHost({

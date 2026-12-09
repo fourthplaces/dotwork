@@ -242,7 +242,6 @@ export function IconCanvasTool({ icon }: { icon?: string }) {
       );
     case 'card':
     case 'stack':
-    case 'vstack':
       return (
         <svg {...base}>
           <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" />
@@ -250,7 +249,6 @@ export function IconCanvasTool({ icon }: { icon?: string }) {
         </svg>
       );
     case 'row':
-    case 'hstack':
       return (
         <svg {...base}>
           <rect x="2.5" y="3.2" width="11" height="9.6" rx="2.2" />

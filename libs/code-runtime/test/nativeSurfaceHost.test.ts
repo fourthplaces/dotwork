@@ -644,4 +644,29 @@ test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed meas
     value: { kind: string; value: number; unit: string };
   };
   assert.deepEqual(widthOp.value, { kind: 'measurement', value: 100, unit: '%' });
+
+  // Non-UI stream surfaces (omitting `primitives`, e.g. 3D/game/video engines) must NOT inherit Card/Row/Text/Icon tools.
+  const nonUiPlugin = createStreamSurfacePluginFromDescriptor(
+    { targetId: 'godot-3d', label: 'Godot 3D Viewport' },
+    '/api/dotwork/sessions/s2',
+    'scene.pc',
+  );
+  assert.equal(nonUiPlugin.canvasTools, undefined);
+  assert.equal(nonUiPlugin.buildToolGestureOps, undefined);
+  assert.equal(nonUiPlugin.buildStarterPage, undefined);
+
+  // Partial primitives (no `icon`) only expose the genuinely backed tools.
+  const noIconPlugin = createStreamSurfacePluginFromDescriptor(
+    {
+      targetId: 'compose',
+      label: 'Compose',
+      primitives: { stack: 'Column', row: 'Row', text: 'Text' },
+    },
+    '/api/dotwork/sessions/s3',
+    'app.pc',
+  );
+  assert.deepEqual(
+    noIconPlugin.canvasTools?.map((t) => t.id),
+    ['select', 'frame', 'box', 'text'],
+  );
 });
