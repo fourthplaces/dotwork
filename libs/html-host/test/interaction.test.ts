@@ -638,3 +638,145 @@ test('HtmlInteractionHost: instance-first selection stops at component boundary 
 
   host.dispose();
 });
+
+test('HtmlInteractionHost passes hits through transparent scroll overlays and pointer-events:none scrims to background <Mount> while keeping foreground cards selectable', async () => {
+  const doc = new FakeDoc();
+  const stylesByEl = new WeakMap<object, Record<string, string>>();
+  (doc as unknown as { defaultView: unknown }).defaultView = {
+    getComputedStyle: (el: object) => ({
+      zIndex: '0',
+      pointerEvents: 'auto',
+      backgroundColor: 'rgba(0, 0, 0, 0)',
+      backgroundImage: 'none',
+      boxShadow: 'none',
+      backdropFilter: 'none',
+      borderTopWidth: '0px',
+      borderRightWidth: '0px',
+      borderBottomWidth: '0px',
+      borderLeftWidth: '0px',
+      ...(stylesByEl.get(el) ?? {}),
+    }),
+  };
+
+  const container = doc.createElement('div');
+  const registry = new RenderEngineRegistry().register(htmlEnginePlugin);
+  const host = createHtmlStageHost({ registry }, { useShadowDom: false });
+  host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+
+  const payload: HtmlCssOutput = {
+    css: '',
+    rules: [],
+    keyframes: [],
+    components: [
+      {
+        name: 'VoyageSite',
+        isPublic: true,
+        variants: [],
+        rootClass: 'shell',
+        root: {
+          kind: 'element',
+          sourceId: 'shell',
+          virtId: 'shell',
+          tag: 'section',
+          className: 'shell',
+          children: [
+            {
+              kind: 'element',
+              sourceId: 'backdrop',
+              virtId: 'backdrop',
+              tag: 'div',
+              className: 'backdrop',
+              children: [
+                {
+                  kind: 'mountedTarget',
+                  virtId: 'mount_ship',
+                  sourceId: 'mount_ship',
+                  target: 'dotwork/brushwork',
+                  componentName: 'TheBoatAndTheGull',
+                  sourceFile: 'brushwork.pc',
+                  className: 'ship',
+                },
+                {
+                  kind: 'element',
+                  sourceId: 'scrim',
+                  virtId: 'scrim',
+                  tag: 'div',
+                  className: 'scrim',
+                  children: [],
+                },
+              ],
+            },
+            {
+              kind: 'element',
+              sourceId: 'scroller',
+              virtId: 'scroller',
+              tag: 'div',
+              className: 'scroller',
+              children: [
+                {
+                  kind: 'element',
+                  sourceId: 'ch0',
+                  virtId: 'ch0',
+                  tag: 'section',
+                  className: 'ch0',
+                  children: [
+                    {
+                      kind: 'element',
+                      sourceId: 'hero_card',
+                      virtId: 'hero_card',
+                      tag: 'div',
+                      className: 'hero-card',
+                      children: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    frames: [],
+  };
+  host.send({ kind: 'applyPayload', payload });
+
+  const rootEl = container.querySelector('[data-pc-stage-root="true"]')!;
+  rootEl.offsetWidth = 1200;
+  rootEl.offsetHeight = 760;
+  rootEl.rect = { left: 0, top: 0, width: 1200, height: 760, right: 1200, bottom: 760 };
+  const setBox = (sel: string, rect: { left: number; top: number; width: number; height: number }, style?: Record<string, string>) => {
+    const el = rootEl.querySelector(sel)!;
+    el.rect = { ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height };
+    if (style) stylesByEl.set(el, style);
+    return el;
+  };
+
+  setBox('[data-pc-source-id="shell"]', { left: 0, top: 0, width: 1200, height: 760 }, { backgroundColor: 'rgb(29, 34, 48)' });
+  setBox('[data-pc-source-id="backdrop"]', { left: 0, top: 0, width: 1200, height: 760 }, { zIndex: '1' });
+  setBox('[data-pc-source-id="mount_ship"]', { left: 0, top: 0, width: 1200, height: 760 }, { zIndex: '1' });
+  setBox('[data-pc-source-id="scrim"]', { left: 0, top: 0, width: 1200, height: 760 }, { zIndex: '1', pointerEvents: 'none', backgroundImage: 'linear-gradient(black, transparent)' });
+  setBox('[data-pc-source-id="scroller"]', { left: 0, top: 0, width: 1200, height: 760 }, { zIndex: '2' });
+  setBox('[data-pc-source-id="ch0"]', { left: 0, top: 0, width: 1200, height: 760 }, { zIndex: '2' });
+  setBox('[data-pc-source-id="hero_card"]', { left: 56, top: 440, width: 460, height: 240 }, { zIndex: '2', backgroundColor: 'rgba(16, 20, 32, 0.65)', borderTopWidth: '1px' });
+
+  // 1. Clicking open ocean passes cleanly through transparent `ch0` / `scroller` & `pointer-events: none` `scrim` to `<Mount>`!
+  const hitOcean = await host.interaction!.hitTest({
+    requestId: 20,
+    surfaceId: 'main',
+    point: { x: 800, y: 300 },
+    intent: 'select',
+  });
+  assert.equal(hitOcean.target?.role, 'mount');
+  assert.equal(hitOcean.target?.ref.sourceId, 'mount_ship');
+
+  // 2. Clicking the opaque frosted glass hero card selects `hero_card` — background mount never hijacks foreground UI!
+  const hitCard = await host.interaction!.hitTest({
+    requestId: 21,
+    surfaceId: 'main',
+    point: { x: 200, y: 540 },
+    intent: 'select',
+  });
+  assert.equal(hitCard.target?.ref.sourceId, 'hero_card');
+
+  host.dispose();
+});

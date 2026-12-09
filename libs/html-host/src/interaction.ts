@@ -704,8 +704,60 @@ export function createHtmlInteractionHost(opts: {
             ),
       );
 
-      // 3. Check if the TOPMOST hit candidate IS a `<Mount>` (or inside a `<Mount>`'s DOM subtree).
-      //    Lower z-index sibling mounts behind foreground HTML chrome must NEVER hijack foreground hits!
+      // 3. Check if the TOPMOST hit candidate IS a `<Mount>` (or inside a `<Mount>`'s DOM subtree),
+      //    OR sits solely beneath non-blocking pass-through overlays (`pointer-events: none` scrims
+      //    or visually transparent empty layout wrappers like full-bleed scroll sections).
+      //    Visually painted foreground chrome (cards, headers, buttons, text) ALWAYS wins!
+      const isTransparentColor = (raw: string | undefined | null): boolean => {
+        if (!raw) return true;
+        const c = raw.trim().toLowerCase();
+        if (c === '' || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return true;
+        const m = /^(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(c);
+        return Boolean(m && Number.parseFloat(m[1]!) === 0);
+      };
+      const isNonBlockingOverlay = (el: HTMLElement): boolean => {
+        if (el.getAttribute('data-pc-mount-target') !== null) return false;
+        const tag = (el.tagName || '').toLowerCase();
+        if (
+          tag === 'img' ||
+          tag === 'svg' ||
+          tag === 'canvas' ||
+          tag === 'video' ||
+          tag === 'button' ||
+          tag === 'a' ||
+          tag === 'input' ||
+          tag === 'textarea' ||
+          tag === 'select' ||
+          tag === 'label' ||
+          tag === 'p' ||
+          tag === 'span' ||
+          tag === 'h1' ||
+          tag === 'h2' ||
+          tag === 'h3' ||
+          tag === 'h4' ||
+          tag === 'h5' ||
+          tag === 'h6'
+        ) {
+          return false;
+        }
+        const cs = win?.getComputedStyle?.(el);
+        if (!cs) return false;
+        if (cs.pointerEvents === 'none') return true;
+        for (const ch of Array.from(el.childNodes ?? [])) {
+          if (ch.nodeType === 3 && (ch.textContent ?? '').trim().length > 0) {
+            return false;
+          }
+        }
+        if (!isTransparentColor(cs.backgroundColor)) return false;
+        if (cs.backgroundImage && cs.backgroundImage !== 'none') return false;
+        if (cs.boxShadow && cs.boxShadow !== 'none') return false;
+        const bf = (cs as CSSStyleDeclaration & { backdropFilter?: string }).backdropFilter;
+        if (bf && bf !== 'none') return false;
+        const bw = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth];
+        if (bw.some((w) => w && w !== '0px')) return false;
+        return true;
+      };
+
       const topEntry = combined[combined.length - 1]!;
       let mountIdx = -1;
       for (let i = combined.length - 1; i >= 0; i--) {
@@ -715,6 +767,27 @@ export function createHtmlInteractionHost(opts: {
         if (topEntry.kind === 'el' && isAncestor(candidateEntry.el, topEntry.el)) {
           mountIdx = i;
           break;
+        }
+        if (request.intent !== 'deep-select') {
+          let blockedByForeground = false;
+          for (let j = i + 1; j < combined.length; j++) {
+            const above = combined[j]!;
+            if (above.kind !== 'el') {
+              blockedByForeground = true;
+              break;
+            }
+            if (isAncestor(above.el, candidateEntry.el) || isAncestor(candidateEntry.el, above.el)) {
+              continue;
+            }
+            if (!isNonBlockingOverlay(above.el)) {
+              blockedByForeground = true;
+              break;
+            }
+          }
+          if (!blockedByForeground) {
+            mountIdx = i;
+            break;
+          }
         }
       }
       if (mountIdx >= 0) {

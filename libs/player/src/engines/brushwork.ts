@@ -167,7 +167,10 @@ export const createEngine: CreateEngine = async (ctx) => {
         }
         mounted = size;
         if (storyboardProgress !== null) {
-          if (loaded) host.send({ kind: 'setDriver', driver: 'storyboard', value: storyboardProgress });
+          if (loaded) {
+            host.send({ kind: 'setDriver', driver: 'storyboard', value: storyboardProgress });
+            host.send({ kind: 'seek', timeSeconds: clock.ambient_secs });
+          }
           return { animate: !clock.calm };
         }
         const tick = Math.round(base + (clock.ambient_secs - ambientAtBase) * 60);

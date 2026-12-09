@@ -560,15 +560,38 @@ export function createRendererCore(
   }
 
   let storyboardActive = false;
+  let storyboardScrubTick = 0;
   let storyboardTotalTicks = 0;
   let storyboardBookRef: CompiledBook | null = null;
+  let storyboardAmbientShow: ShowHandle | null = null;
+  let storyboardAmbientPage = -1;
+  let storyboardAmbientTick = 0;
+
+  function disposeStoryboardAmbientShow() {
+    if (storyboardAmbientShow) {
+      try {
+        storyboardAmbientShow.letGo();
+      } catch {
+        // ignore
+      }
+      storyboardAmbientShow = null;
+      storyboardAmbientPage = -1;
+    }
+  }
+
+  function isStoryboardMidTransition(): boolean {
+    if (!storyboardActive || !show || typeof show.turning !== 'function') return false;
+    return Boolean(show.turning(storyboardScrubTick));
+  }
 
   function exitStoryboardMode(resumeLoop = false) {
     if (!storyboardActive) return;
     storyboardActive = false;
+    storyboardScrubTick = 0;
     storyboardBookRef = null;
     storyboardTotalTicks = 0;
-    tick = 0;
+    disposeStoryboardAmbientShow();
+    tick = storyboardAmbientTick;
     if (compiled) {
       if (show) {
         try {
@@ -595,6 +618,7 @@ export function createRendererCore(
   function scrubStoryboardProgress(progress: number) {
     if (!compiled) return;
     if (!storyboardActive || storyboardBookRef !== compiled) {
+      disposeStoryboardAmbientShow();
       if (show) {
         try {
           show.letGo();
@@ -614,18 +638,22 @@ export function createRendererCore(
       storyboardActive = true;
       applyStyle();
       applyHighlight();
-      stopLoop();
     }
-    tick = storyboardTickForProgress(progress, storyboardTotalTicks);
-    const nextPage = typeof show?.page === 'function' ? show.page(tick) : sceneIndex;
+    storyboardScrubTick = storyboardTickForProgress(progress, storyboardTotalTicks);
+    const nextPage = typeof show?.page === 'function' ? show.page(storyboardScrubTick) : sceneIndex;
     if (Number.isInteger(nextPage) && nextPage >= 0 && nextPage < compiled.count) {
       sceneIndex = nextPage;
     }
     paintCurrent();
+    if (isStoryboardMidTransition()) {
+      stopLoop();
+    } else if (playing && !calm) {
+      scheduleFrame();
+    }
   }
 
   function scheduleFrame() {
-    if (disposed || !playing || storyboardActive || !show) return;
+    if (disposed || !playing || (storyboardActive && isStoryboardMidTransition()) || !show) return;
     if (rafHandle !== null) return;
     const raf = globalThis.requestAnimationFrame;
     if (typeof raf === 'function') {
@@ -643,12 +671,35 @@ export function createRendererCore(
 
   function paintCurrent() {
     if (!show || disposed) return 0;
-    const rawOut = show.at(tick);
+    let activeShow: ShowHandle = show;
+    let renderTick = tick;
+    if (storyboardActive && compiled) {
+      const turning = typeof show.turning === 'function' ? show.turning(storyboardScrubTick) : null;
+      if (turning) {
+        activeShow = show;
+        renderTick = storyboardScrubTick;
+      } else {
+        const settledPage = typeof show.page === 'function' ? show.page(storyboardScrubTick) : sceneIndex;
+        const clampedPage = Math.max(0, Math.min(settledPage, compiled.count - 1));
+        if (!storyboardAmbientShow || storyboardAmbientPage !== clampedPage) {
+          disposeStoryboardAmbientShow();
+          storyboardAmbientShow = createShow(compiled, {
+            page: clampedPage,
+            ...(useGpuCard ? { strokes: painter.strokes } : {}),
+          }) as ShowHandle;
+          applyShowDefaults(storyboardAmbientShow);
+          storyboardAmbientPage = clampedPage;
+        }
+        activeShow = storyboardAmbientShow;
+        renderTick = storyboardAmbientTick;
+      }
+    }
+    const rawOut = activeShow.at(renderTick);
     const out =
       compiled && behaviorBridge.hasActiveTransforms()
         ? behaviorBridge.applyToFrame(rawOut, compiled, compiled.picture(sceneIndex)?.entity)
         : rawOut;
-    painter.setClock?.(tick / 60);
+    painter.setClock?.(renderTick / 60);
     painter.paint(out);
     return Number(out?.n ?? out?.count ?? 0);
   }
@@ -656,14 +707,19 @@ export function createRendererCore(
   function onFrame(nowMs: number) {
     rafHandle = null;
     if (disposed || !playing || !show) return;
+    if (storyboardActive && isStoryboardMidTransition()) return;
     if (lastFrameMs > 0) {
       const dt = Math.max(1, nowMs - lastFrameMs);
       fpsAvg = fpsAvg * 0.9 + (1000 / dt) * 0.1;
     }
     lastFrameMs = nowMs;
-    tick += 1;
+    if (storyboardActive) {
+      storyboardAmbientTick += 1;
+    } else {
+      tick += 1;
+    }
     const dotCount = paintCurrent();
-    onTick?.(tick);
+    onTick?.(storyboardActive ? storyboardAmbientTick : tick);
     statsCounter += 1;
     if (statsCounter % 30 === 0) {
       emit({ kind: 'statsSampled', fps: Math.round(fpsAvg), dotCount });
@@ -975,7 +1031,11 @@ export function createRendererCore(
         }
         return;
       case 'seek':
-        tick = Math.max(0, Math.round(cmd.timeSeconds * 60));
+        if (storyboardActive) {
+          storyboardAmbientTick = Math.max(0, Math.round(cmd.timeSeconds * 60));
+        } else {
+          tick = Math.max(0, Math.round(cmd.timeSeconds * 60));
+        }
         paintCurrent();
         return;
       case 'captureFrames':
@@ -1202,6 +1262,7 @@ export function createRendererCore(
       case 'dispose':
         disposed = true;
         stopLoop();
+        disposeStoryboardAmbientShow();
         if (show) {
           try {
             show.letGo();

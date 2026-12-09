@@ -562,8 +562,12 @@ export function createMainStageHost(
   let tick = 0;
   let playbackSpeed = 1;
   let storyboardActive = false;
+  let storyboardScrubTick = 0;
   let storyboardTotalTicks = 0;
   let storyboardBookRef: CompiledBook | null = null;
+  let storyboardAmbientShow: ShowHandle | null = null;
+  let storyboardAmbientPage = -1;
+  let storyboardAmbientTick = 0;
   let compileSeq = 0;
   let lastCompileSig = '';
   let disposed = false;
@@ -887,7 +891,40 @@ export function createMainStageHost(
         },
       });
     }
-    const rawOut = slot.show.at(tick);
+    let activeShow: ShowHandle = slot.show;
+    let renderTick = tick;
+    if (storyboardActive && slot.id === activeSurfaceId && compiled) {
+      const turning =
+        typeof slot.show.turning === 'function' ? slot.show.turning(storyboardScrubTick) : null;
+      if (turning) {
+        // Mid-transition: scrub 1:1 forward/backward with scroll progress
+        activeShow = slot.show;
+        renderTick = storyboardScrubTick;
+      } else {
+        // Settled on a chapter: keep ambient ocean waves, clouds, boat sway & wingbeats alive at 60fps
+        const settledPage =
+          typeof slot.show.page === 'function' ? slot.show.page(storyboardScrubTick) : slot.sceneIndex;
+        const clampedPage = Math.max(0, Math.min(settledPage, compiled.count - 1));
+        if (!storyboardAmbientShow || storyboardAmbientPage !== clampedPage) {
+          if (storyboardAmbientShow) {
+            try {
+              storyboardAmbientShow.letGo();
+            } catch {
+              // ignore
+            }
+          }
+          storyboardAmbientShow = createShow(compiled, {
+            page: clampedPage,
+            ...(useGpuCard ? { strokes: slot.painter.strokes } : {}),
+          }) as ShowHandle;
+          applyShowDefaultsToSlot(storyboardAmbientShow);
+          storyboardAmbientPage = clampedPage;
+        }
+        activeShow = storyboardAmbientShow;
+        renderTick = storyboardAmbientTick;
+      }
+    }
+    const rawOut = activeShow.at(renderTick);
     const shouldWarp = (Boolean(options.behaviorRunner) || behaviorBridge.hasActiveTransforms()) && Boolean(compiled);
     if (shouldWarp && book && !options.behaviorRunner) {
       behaviorBridge.setScene(book, slot.sceneIndex);
@@ -896,7 +933,7 @@ export function createMainStageHost(
       shouldWarp && compiled
         ? behaviorBridge.applyToFrame(rawOut, compiled, compiled.picture(slot.sceneIndex)?.entity)
         : rawOut;
-    slot.painter.setClock?.(tick / 60);
+    slot.painter.setClock?.(renderTick / 60);
     slot.painter.paint(out);
     return Number(out?.n ?? out?.count ?? 0);
   }
@@ -917,12 +954,26 @@ export function createMainStageHost(
     }
   }
 
+  function disposeStoryboardAmbientShow() {
+    if (storyboardAmbientShow) {
+      try {
+        storyboardAmbientShow.letGo();
+      } catch {
+        // ignore
+      }
+      storyboardAmbientShow = null;
+      storyboardAmbientPage = -1;
+    }
+  }
+
   function exitStoryboardMode(resumeLoop = false) {
     if (!storyboardActive) return;
     storyboardActive = false;
+    storyboardScrubTick = 0;
     storyboardBookRef = null;
     storyboardTotalTicks = 0;
-    tick = 0;
+    disposeStoryboardAmbientShow();
+    tick = storyboardAmbientTick;
     if (compiled) {
       for (const s of surfaces.values()) {
         if (s.canvas) mountCompiledOntoSurface(s);
@@ -935,10 +986,18 @@ export function createMainStageHost(
     }
   }
 
+  function isStoryboardMidTransition(): boolean {
+    if (!storyboardActive) return false;
+    const slot = getActiveSurface();
+    if (!slot?.show || typeof slot.show.turning !== 'function') return false;
+    return Boolean(slot.show.turning(storyboardScrubTick));
+  }
+
   function scrubStoryboardProgress(progress: number) {
     const slot = getActiveSurface();
     if (!slot || !compiled || !slot.painter) return;
     if (!storyboardActive || storyboardBookRef !== compiled) {
+      disposeStoryboardAmbientShow();
       if (slot.show) {
         try {
           slot.show.letGo();
@@ -959,31 +1018,51 @@ export function createMainStageHost(
       storyboardActive = true;
       applyStyleToSurface(slot);
       applyHighlightToSurface(slot);
-      stopLoop();
     }
-    tick = storyboardTickForProgress(progress, storyboardTotalTicks);
-    const nextPage = typeof slot.show?.page === 'function' ? slot.show.page(tick) : slot.sceneIndex;
+    storyboardScrubTick = storyboardTickForProgress(progress, storyboardTotalTicks);
+    const nextPage =
+      typeof slot.show?.page === 'function' ? slot.show.page(storyboardScrubTick) : slot.sceneIndex;
     if (Number.isInteger(nextPage) && nextPage >= 0 && nextPage < compiled.count) {
       slot.sceneIndex = nextPage;
       slot.activeVariantId = sceneKeyFor(nextPage);
     }
     paintAllSurfaces();
+    if (isStoryboardMidTransition()) {
+      stopLoop();
+    } else if (playing && !calm) {
+      scheduleFrame();
+    }
   }
 
   function scheduleFrame() {
-    if (disposed || !playing || calm || storyboardActive || !compiled || surfaces.size === 0 || rafHandle !== null) return;
+    if (
+      disposed ||
+      !playing ||
+      calm ||
+      (storyboardActive && isStoryboardMidTransition()) ||
+      !compiled ||
+      surfaces.size === 0 ||
+      rafHandle !== null
+    ) {
+      return;
+    }
     rafHandle = globalThis.requestAnimationFrame?.(onFrame) ?? null;
   }
 
   function onFrame(nowMs: number) {
     rafHandle = null;
     if (disposed || !playing || calm || !compiled) return;
+    if (storyboardActive && isStoryboardMidTransition()) return;
     if (lastFrameMs > 0) {
       const dt = Math.max(1, nowMs - lastFrameMs);
       fpsAvg = fpsAvg * 0.9 + (1000 / dt) * 0.1;
     }
     lastFrameMs = nowMs;
-    tick += playbackSpeed;
+    if (storyboardActive) {
+      storyboardAmbientTick += playbackSpeed;
+    } else {
+      tick += playbackSpeed;
+    }
     try {
       const dotCount = paintAllSurfaces();
       statsCounter += 1;
@@ -2251,7 +2330,11 @@ export function createMainStageHost(
         }
         return;
       case 'seek':
-        tick = Math.max(0, Math.round(cmd.timeSeconds * 60));
+        if (storyboardActive) {
+          storyboardAmbientTick = Math.max(0, Math.round(cmd.timeSeconds * 60));
+        } else {
+          tick = Math.max(0, Math.round(cmd.timeSeconds * 60));
+        }
         paintAllSurfaces();
         return;
       case 'goToScene': {
@@ -2543,8 +2626,11 @@ export function createMainStageHost(
       case 'resetSim': {
         if (!compiled) return;
         storyboardActive = false;
+        storyboardScrubTick = 0;
         storyboardBookRef = null;
         storyboardTotalTicks = 0;
+        storyboardAmbientTick = 0;
+        disposeStoryboardAmbientShow();
         tick = 0;
         driverValues = { scroll: 0 };
         cueLookOverrides = null;
@@ -2622,6 +2708,7 @@ export function createMainStageHost(
     if (disposed) return;
     disposed = true;
     stopLoop();
+    disposeStoryboardAmbientShow();
     for (const s of surfaces.values()) detachSurfacePainter(s);
     surfaces.clear();
     pendingElements.clear();

@@ -28,6 +28,7 @@ export interface CompiledBook {
 export interface ShowHandle {
   at(tick: number): CompiledFrame;
   page?(tick: number): number;
+  turning?(tick: number): unknown;
   set(key: string, value: unknown): void;
   tap?(page: number | string | Record<string, unknown>, tick: number, manner?: unknown): unknown;
   letGo(): void;

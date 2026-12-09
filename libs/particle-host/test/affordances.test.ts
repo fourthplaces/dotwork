@@ -276,6 +276,11 @@ test('buildStoryboardTimeline scrubs deterministically forward, mid-morph, and b
 
   assert.equal(timeline.show.page?.(t0), 0);
   assert.equal(timeline.show.page?.(tEnd), 1);
+  // Two-clock boundary: settled chapters (0% and 100%) are NOT turning (ambient 60fps waves alive),
+  // while mid-transition (45%) IS turning (1:1 reversible scroll scrubbing).
+  assert.equal(Boolean(timeline.show.turning?.(t0)), false);
+  assert.equal(Boolean(timeline.show.turning?.(tMid)), true);
+  assert.equal(Boolean(timeline.show.turning?.(tEnd)), false);
 
   const frameStart1 = timeline.show.at(t0);
   const frameMid1 = timeline.show.at(tMid);

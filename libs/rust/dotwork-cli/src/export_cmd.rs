@@ -6,9 +6,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use dotwork_compiler::code_bundler::{bundle_code_entry, BundleTarget};
 use dotwork_compiler::export::{
     bundle_for_book, bundle_from_module_dir, bundle_from_skin_source_with_remix,
     compile as compile_bundle, typescript, web_player, write_atomic, Artwork, BuildOptions,
@@ -356,6 +358,472 @@ fn execute_react_export(args: &ExportArgs) -> Result<Value, String> {
     }))
 }
 
+struct HtmlWebExportInput {
+    pc_path: PathBuf,
+    project_root: PathBuf,
+    title_default: String,
+    existing_paintings: serde_json::Map<String, Value>,
+}
+
+fn load_dotproj_paintings(project_root: &Path) -> serde_json::Map<String, Value> {
+    let mut paintings = serde_json::Map::new();
+    if let Ok(bytes) = std::fs::read(project_root.join("assets").join("book.json")) {
+        if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+            if let Some(map) = val.get("paintings").and_then(Value::as_object) {
+                for (k, v) in map {
+                    paintings.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    let paintings_dir = project_root.join("assets").join("paintings");
+    if let Ok(entries) = std::fs::read_dir(paintings_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(OsStr::to_str) != Some("json") {
+                continue;
+            }
+            if let Some(stem) = p.file_stem().and_then(OsStr::to_str) {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                        paintings.insert(stem.to_string(), val);
+                    }
+                }
+            }
+        }
+    }
+    paintings
+}
+
+fn collect_code_dir_files(dir: &Path, prefix: &str, out: &mut BTreeMap<String, String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if p.is_dir() {
+            collect_code_dir_files(&p, &rel, out);
+        } else if matches!(
+            p.extension().and_then(OsStr::to_str),
+            Some("ts" | "tsx" | "js" | "mjs" | "jsx")
+        ) {
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                out.insert(rel, text);
+            }
+        }
+    }
+}
+
+fn resolve_html_web_export_input(input_path: &Path) -> Option<HtmlWebExportInput> {
+    if input_path.is_dir() && input_path.join("project.json").is_file() {
+        let raw = std::fs::read_to_string(input_path.join("project.json")).ok()?;
+        let val = serde_json::from_str::<Value>(&raw).ok()?;
+        let entries = val.get("pcEntries").and_then(Value::as_array)?;
+        let active = entries
+            .iter()
+            .find(|e| e.get("active").and_then(Value::as_bool) == Some(true))
+            .or_else(|| entries.first())?;
+        if active.get("target").and_then(Value::as_str) != Some("html") {
+            return None;
+        }
+        let rel = active.get("path").and_then(Value::as_str)?;
+        let pc_path = input_path.join("pc").join(rel.trim_start_matches("pc/"));
+        if !pc_path.is_file() {
+            return None;
+        }
+        let title_default = val
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Dotwork App")
+            .to_string();
+        let existing_paintings = load_dotproj_paintings(input_path);
+        return Some(HtmlWebExportInput {
+            pc_path,
+            project_root: input_path.to_path_buf(),
+            title_default,
+            existing_paintings,
+        });
+    }
+
+    if input_path.is_file() && input_path.extension().and_then(OsStr::to_str) == Some("pc") {
+        let graph = paperclip::PcGraph::load_fs(input_path).ok()?;
+        let target = graph.entry_doc().ok()?.effective_target().to_string();
+        if target != "html" {
+            return None;
+        }
+        let project_root = input_path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let title_default = input_path
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .unwrap_or("Dotwork App")
+            .to_string();
+        return Some(HtmlWebExportInput {
+            pc_path: input_path.to_path_buf(),
+            project_root,
+            title_default,
+            existing_paintings: serde_json::Map::new(),
+        });
+    }
+
+    None
+}
+
+fn escape_export_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn is_void_html_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr"
+    )
+}
+
+fn render_export_html_node(
+    out: &mut String,
+    node: &paperclip_html::HtmlNode,
+    bundle_by_mount: &BTreeMap<(String, String), String>,
+) {
+    match node {
+        paperclip_html::HtmlNode::Element {
+            tag,
+            class_name,
+            attrs,
+            children,
+            source_id,
+            virt_id,
+            ..
+        } => {
+            let safe_tag = if tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !tag.is_empty() {
+                tag.as_str()
+            } else {
+                "div"
+            };
+            out.push('<');
+            out.push_str(safe_tag);
+            if !class_name.is_empty() {
+                out.push_str(&format!(" class=\"{}\"", escape_export_html(class_name)));
+            }
+            if !virt_id.is_empty() {
+                out.push_str(&format!(" data-pc-virt-id=\"{}\"", escape_export_html(virt_id)));
+            }
+            if !source_id.is_empty() {
+                out.push_str(&format!(" data-pc-source-id=\"{}\"", escape_export_html(source_id)));
+            }
+            for (k, v) in attrs {
+                let lower = k.to_ascii_lowercase();
+                if lower.starts_with("on") || lower == "srcdoc" {
+                    continue;
+                }
+                out.push_str(&format!(" {k}=\"{}\"", escape_export_html(v)));
+            }
+            out.push('>');
+            if !is_void_html_tag(safe_tag) {
+                for ch in children {
+                    render_export_html_node(out, ch, bundle_by_mount);
+                }
+                out.push_str(&format!("</{safe_tag}>"));
+            }
+        }
+        paperclip_html::HtmlNode::Text { value, class_name, .. } => {
+            if let Some(cls) = class_name.as_deref().filter(|s| !s.is_empty()) {
+                out.push_str(&format!(
+                    "<span class=\"{}\">{}</span>",
+                    escape_export_html(cls),
+                    escape_export_html(value)
+                ));
+            } else {
+                out.push_str(&escape_export_html(value));
+            }
+        }
+        paperclip_html::HtmlNode::SlotStart { name, .. } => {
+            out.push_str(&format!("<!-- pc-slot:{} -->", escape_export_html(name)));
+        }
+        paperclip_html::HtmlNode::SlotEnd { .. } => {}
+        paperclip_html::HtmlNode::MountedTarget {
+            virt_id,
+            source_id,
+            target,
+            component_name,
+            source_file,
+            class_name,
+            params,
+            ..
+        } => {
+            let bundle_src = bundle_by_mount
+                .get(&(source_file.clone(), component_name.clone()))
+                .cloned()
+                .unwrap_or_default();
+            out.push_str("<dotwork-canvas");
+            if !class_name.is_empty() {
+                out.push_str(&format!(" class=\"{}\"", escape_export_html(class_name)));
+            }
+            if !bundle_src.is_empty() {
+                out.push_str(&format!(" src=\"./{}\"", escape_export_html(&bundle_src)));
+            }
+            out.push_str(&format!(
+                " data-pc-mount=\"{}\" data-pc-target=\"{}\" data-pc-virt-id=\"{}\" data-pc-source-id=\"{}\"",
+                escape_export_html(component_name),
+                escape_export_html(target),
+                escape_export_html(virt_id),
+                escape_export_html(source_id),
+            ));
+            if let Some(scene) = params.get("scene").and_then(Value::as_str) {
+                out.push_str(&format!(" scene=\"{}\"", escape_export_html(scene)));
+            }
+            out.push_str("></dotwork-canvas>");
+        }
+    }
+}
+
+fn execute_html_web_export(args: &ExportArgs, input: HtmlWebExportInput) -> Result<Value, String> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let player_path = discover_player_js(args.player_js.as_deref(), &cwd)?;
+    let player_js = std::fs::read(&player_path)
+        .map_err(|e| format!("failed to read {}: {e}", player_path.display()))?;
+
+    let graph = paperclip::PcGraph::load_fs(&input.pc_path)
+        .map_err(|e| format!("failed to load {}: {e}", input.pc_path.display()))?;
+    let lowered = paperclip_html::lower_html_css(&graph)
+        .map_err(|e| format!("failed to lower {}: {e}", input.pc_path.display()))?;
+
+    std::fs::create_dir_all(&args.to)
+        .map_err(|e| format!("create output dir {}: {e}", args.to.display()))?;
+
+    let mut written_files: Vec<String> = Vec::new();
+    let mut compiled_bundles: Vec<String> = Vec::new();
+    let mut bundle_by_mount: BTreeMap<(String, String), String> = BTreeMap::new();
+
+    // 1. Copy dotwork-player.js
+    write_atomic(&args.to.join("dotwork-player.js"), &player_js)
+        .map_err(|e| format!("write dotwork-player.js: {e}"))?;
+    written_files.push("dotwork-player.js".to_string());
+
+    // 2. Compile every mounted cross-target child (.pc) into a standalone `.dotwork` bundle
+    let mut mounts = Vec::new();
+    for comp in &lowered.components {
+        collect_html_mounted_files(&comp.root, &mut mounts);
+    }
+    for (_, frame_node) in &lowered.frames {
+        collect_html_mounted_files(frame_node, &mut mounts);
+    }
+    let build_opts = BuildOptions {
+        platforms: vec![Platform::Web],
+        ..BuildOptions::default()
+    };
+    for (source_file, component_name) in mounts {
+        let child_path = PathBuf::from(&source_file);
+        if !child_path.is_file() {
+            continue;
+        }
+        let child_stem = sanitize_artwork_stem(
+            child_path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or(&component_name),
+        );
+        let bundle_file = format!("{child_stem}.dotwork");
+        bundle_by_mount.insert((source_file.clone(), component_name.clone()), bundle_file.clone());
+        if compiled_bundles.contains(&bundle_file) {
+            continue;
+        }
+        let child_graph = paperclip::PcGraph::load_fs(&child_path)
+            .map_err(|e| format!("failed to load mounted {}: {e}", child_path.display()))?;
+        let child_target = child_graph
+            .entry_doc()
+            .map(|d| d.effective_target().to_string())
+            .unwrap_or_default();
+        let packed = if child_target == "dotwork/brushwork" {
+            let lowered_book = dotwork_paperclip::lower_book_with_paintings(
+                &child_graph,
+                None,
+                &input.existing_paintings,
+            )
+            .map_err(|e| format!("failed to lower mounted {}: {e}", child_path.display()))?;
+            bundle_for_book(&lowered_book, &child_stem, &build_opts)
+                .map_err(|e| format!("brushwork bundle build failed: {e}"))?
+        } else {
+            load_or_compile_bundle(
+                &child_path,
+                vec![Platform::Web],
+                args.spices.as_deref(),
+                &args.remix,
+            )?
+        };
+        let bundle_container =
+            if matches!(args.container, Container::Auto) && child_target == "dotwork/brushwork" {
+                Container::Zip
+            } else {
+                args.container
+            };
+        packed
+            .write_file(&args.to.join(&bundle_file), bundle_container)
+            .map_err(|e| format!("write {bundle_file}: {e}"))?;
+        compiled_bundles.push(bundle_file.clone());
+        written_files.push(bundle_file);
+    }
+
+    // 3. Bundle all `script(target: "web")` backing modules via in-process `oxc`
+    let mut code_files = BTreeMap::new();
+    collect_code_dir_files(&input.project_root.join("code"), "", &mut code_files);
+    if let Some(pc_dir) = input.pc_path.parent() {
+        if pc_dir != input.project_root {
+            collect_code_dir_files(&pc_dir.join("code"), "", &mut code_files);
+        }
+    }
+    let mut exported_scripts: Vec<(String, String)> = Vec::new();
+    for comp in &lowered.components {
+        for script in &comp.scripts {
+            if script.target != "web" {
+                continue;
+            }
+            let clean = script
+                .src
+                .trim()
+                .trim_start_matches("./")
+                .trim_start_matches("code/");
+            let bundled = bundle_code_entry(&code_files, clean, BundleTarget::WebEsm);
+            if !bundled.ok {
+                let msg = bundled
+                    .diagnostics
+                    .first()
+                    .map(|d| d.message.as_str())
+                    .unwrap_or("unknown bundling error");
+                return Err(format!("failed to bundle web script \"{}\": {msg}", script.src));
+            }
+            let stem = sanitize_artwork_stem(
+                Path::new(clean)
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or("app-script"),
+            );
+            let out_rel = format!("code/{stem}.js");
+            let out_path = args.to.join(&out_rel);
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create code dir {}: {e}", parent.display()))?;
+            }
+            write_atomic(&out_path, bundled.js.as_bytes())
+                .map_err(|e| format!("write {out_rel}: {e}"))?;
+            written_files.push(out_rel.clone());
+            exported_scripts.push((comp.name.clone(), out_rel));
+        }
+    }
+
+    // 4. Write styles.css
+    let css = format!(
+        "html, body, #dw-app {{ margin: 0; padding: 0; width: 100%; height: 100%; }}\n\
+         dotwork-canvas {{ display: block; width: 100%; height: 100%; }}\n\n{}",
+        lowered.css
+    );
+    write_atomic(&args.to.join("styles.css"), css.as_bytes())
+        .map_err(|e| format!("write styles.css: {e}"))?;
+    written_files.push("styles.css".to_string());
+
+    // 5. Render body HTML
+    let mut body_html = String::new();
+    if !lowered.frames.is_empty() {
+        for (_, node) in &lowered.frames {
+            render_export_html_node(&mut body_html, node, &bundle_by_mount);
+        }
+    } else if let Some(comp) = lowered.components.first() {
+        render_export_html_node(&mut body_html, &comp.root, &bundle_by_mount);
+    }
+
+    // 6. Write app.js (zero inline JS in index.html!) connecting backing scripts to `<dotwork-canvas>`
+    let mut app_js = String::from(
+        "import './dotwork-player.js';\n\n\
+         function dispatchMountControl(target, control) {\n\
+           const mounts = Array.from(document.querySelectorAll('dotwork-canvas'));\n\
+           const el = typeof target === 'string'\n\
+             ? mounts.find((m) => target === '*' || m.getAttribute('data-pc-mount') === target || m.getAttribute('data-pc-virt-id') === target || m.id === target)\n\
+             : target;\n\
+           if (!el) return false;\n\
+           switch (control?.kind) {\n\
+             case 'scene': el.goToScene?.(control.id, control.request ?? null); return true;\n\
+             case 'driver': el.setDriver?.(control.id, Number(control.value)); return true;\n\
+             case 'param': el.setParam?.(control.id, control.value); return true;\n\
+             case 'role': el.setRole?.(control.role, control.colour ?? control.color); return true;\n\
+             case 'cue': el.fireCue?.(control.id); return true;\n\
+             case 'playing': el.getPlayer?.()?.setCalm?.(!control.playing); return true;\n\
+             case 'calm': el.getPlayer?.()?.setCalm?.(Boolean(control.calm)); return true;\n\
+             default: return false;\n\
+           }\n\
+         }\n\n",
+    );
+    for (idx, (_, rel_js)) in exported_scripts.iter().enumerate() {
+        app_js.push_str(&format!("import * as mod{idx} from './{rel_js}';\n"));
+    }
+    if !exported_scripts.is_empty() {
+        app_js.push_str("\nconst rootEl = document.getElementById('dw-app') || document.body;\n");
+        for idx in 0..exported_scripts.len() {
+            app_js.push_str(&format!(
+                "if (typeof mod{idx}.mount === 'function') {{\n\
+                   const inst = mod{idx}.mount({{\n\
+                     el: rootEl,\n\
+                     renderMode: 'export',\n\
+                     mountSlot: () => () => {{}},\n\
+                     emit: () => {{}},\n\
+                     setVariant: () => {{}},\n\
+                     getSiblingRects: () => [],\n\
+                     controlMount: dispatchMountControl,\n\
+                   }}, {{}}, {{}});\n\
+                   if (inst && typeof inst.update === 'function') inst.update({{}}, {{}}, 'export');\n\
+                 }}\n"
+            ));
+        }
+    }
+    write_atomic(&args.to.join("app.js"), app_js.as_bytes())
+        .map_err(|e| format!("write app.js: {e}"))?;
+    written_files.push("app.js".to_string());
+
+    // 7. Write index.html
+    let title = args.title.clone().unwrap_or(input.title_default);
+    let index_html = format!(
+        "<!doctype html>\n\
+         <html lang=\"en\">\n\
+           <head>\n\
+             <meta charset=\"utf-8\" />\n\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n\
+             <title>{}</title>\n\
+             <link rel=\"stylesheet\" href=\"./styles.css\" />\n\
+           </head>\n\
+           <body>\n\
+             <div id=\"dw-app\">{}</div>\n\
+             <script type=\"module\" src=\"./app.js\"></script>\n\
+           </body>\n\
+         </html>\n",
+        escape_export_html(&title),
+        body_html
+    );
+    write_atomic(&args.to.join("index.html"), index_html.as_bytes())
+        .map_err(|e| format!("write index.html: {e}"))?;
+    written_files.push("index.html".to_string());
+
+    Ok(json!({
+        "ok": true,
+        "target": "web",
+        "mode": "html-spa",
+        "to": args.to.display().to_string(),
+        "title": title,
+        "files": written_files,
+        "bundles": compiled_bundles,
+        "scripts": exported_scripts.into_iter().map(|(_, p)| p).collect::<Vec<_>>(),
+        "playerSource": player_path.display().to_string(),
+    }))
+}
+
 pub fn execute_export(args: &ExportArgs) -> Result<Value, String> {
     if args.target == "react" {
         return execute_react_export(args);
@@ -367,7 +835,12 @@ pub fn execute_export(args: &ExportArgs) -> Result<Value, String> {
         ));
     }
     if args.inputs.is_empty() {
-        return Err("Export needs at least one input (.dotwork, skin folder, module folder, or .pc).".to_string());
+        return Err("Export needs at least one input (.dotwork, skin folder, module folder, .dotproj, or .pc).".to_string());
+    }
+    if args.inputs.len() == 1 {
+        if let Some(html_input) = resolve_html_web_export_input(&args.inputs[0]) {
+            return execute_html_web_export(args, html_input);
+        }
     }
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -622,5 +1095,48 @@ pub fn run_export_cli(arguments: &[String]) -> u8 {
             eprintln!("Export failed: {err}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod html_web_export_tests {
+    use super::*;
+
+    #[test]
+    fn html_spa_web_export_bundles_mounted_brushwork_and_web_scripts() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..");
+        let app_pc = repo_root.join("examples/paperclip/scroll-stage/app.pc");
+        let player_js = repo_root.join("libs/player/dist/dotwork-player.js");
+        if !app_pc.is_file() || !player_js.is_file() {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let args = ExportArgs {
+            inputs: vec![app_pc],
+            target: "web".to_string(),
+            to: tmp.path().to_path_buf(),
+            title: Some("Scroll Stage Export Test".to_string()),
+            name: None,
+            player_js: Some(player_js),
+            spices: None,
+            container: Container::Auto,
+            remix: Remix::default(),
+        };
+        let summary = execute_export(&args).expect("html spa export succeeds");
+        assert_eq!(summary["ok"], true);
+        assert_eq!(summary["mode"], "html-spa");
+        assert!(tmp.path().join("index.html").is_file());
+        assert!(tmp.path().join("styles.css").is_file());
+        assert!(tmp.path().join("app.js").is_file());
+        assert!(tmp.path().join("dotwork-player.js").is_file());
+        assert!(tmp.path().join("groove-bot.dotwork").is_file());
+        assert!(tmp.path().join("code/scroll-stage.js").is_file());
+        let html = std::fs::read_to_string(tmp.path().join("index.html")).unwrap();
+        assert!(html.contains("<dotwork-canvas"));
+        assert!(html.contains("src=\"./groove-bot.dotwork\""));
+        assert!(html.contains("<script type=\"module\" src=\"./app.js\"></script>"));
     }
 }
