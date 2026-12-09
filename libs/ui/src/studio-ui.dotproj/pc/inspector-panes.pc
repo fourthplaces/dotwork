@@ -31,7 +31,7 @@ public component InspectorLegoKitCanvas {
         justifyContent: space-between
         padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.border }
-        background: rgba(255, 255, 255, 0.02)
+        background: theme.tintSubtle
       }
       span heading {
         style {
@@ -296,7 +296,7 @@ public component BrushworkPropertiesCanvas {
         justifyContent: space-between
         padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.border }
-        background: rgba(255, 255, 255, 0.02)
+        background: theme.tintSubtle
       }
       span heading {
         style {
@@ -563,7 +563,7 @@ public component RenderModulePropertiesCanvas {
         justifyContent: space-between
         padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.border }
-        background: rgba(255, 255, 255, 0.02)
+        background: theme.tintSubtle
       }
       span heading {
         style {
@@ -807,7 +807,7 @@ public component HtmlPropertiesCanvas {
         justifyContent: space-between
         padding: { x: theme.space04, y: theme.space03 }
         borderBottom: { width: 1px, style: solid, color: theme.border }
-        background: rgba(255, 255, 255, 0.02)
+        background: theme.tintSubtle
       }
       span heading {
         style {

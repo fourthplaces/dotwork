@@ -76,12 +76,12 @@ public component StageToolBtn {
       height: 26px
     }
     style variant hovered {
-      background: rgba(236, 235, 230, 0.09)
+      background: theme.tintHover
       color: theme.ink
     }
     style variant active {
-      background: theme.ink
-      color: theme.bg
+      background: theme.ivory
+      color: theme.ivoryInk
     }
     style variant disabled {
       opacity: 0.28
@@ -150,11 +150,11 @@ public component StageModeBtn {
     }
     style variant hovered {
       color: theme.ink
-      background: rgba(236, 235, 230, 0.09)
+      background: theme.tintHover
     }
     style variant active {
-      background: theme.ink
-      color: theme.bg
+      background: theme.ivory
+      color: theme.ivoryInk
       font: { weight: 600 }
     }
 
@@ -207,12 +207,12 @@ public component PipelineStageBtn {
     }
     style variant hovered {
       color: theme.ink
-      background: rgba(255, 255, 255, 0.06)
+      background: theme.tintHover
     }
     style variant active {
-      color: theme.bg
-      background: theme.ink
-      border: { width: 1px, style: solid, color: theme.ink }
+      color: theme.ivoryInk
+      background: theme.ivory
+      border: { width: 1px, style: solid, color: theme.ivory }
     }
     style variant disabled {
       opacity: 0.35

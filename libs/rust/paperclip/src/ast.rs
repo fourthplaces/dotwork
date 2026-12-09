@@ -89,6 +89,41 @@ pub struct DocAnnotation {
     pub args: Vec<CallArg>,
 }
 
+impl DocAnnotation {
+    /// Parse `(x, y, width, height)` from a `@frame(...)` annotation (supports both named
+    /// `x: 0, y: 0, width: 393, height: 852` and positional `0, 0, 393, 852` arguments).
+    pub fn frame_bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        if self.name != "frame" || self.args.is_empty() {
+            return None;
+        }
+        let mut x = None;
+        let mut y = None;
+        let mut w = None;
+        let mut h = None;
+        for (idx, arg) in self.args.iter().enumerate() {
+            let val = arg.value.as_f64()?;
+            if !val.is_finite() {
+                return None;
+            }
+            match arg.name.as_deref() {
+                Some("x") => x = Some(val),
+                Some("y") => y = Some(val),
+                Some("width") => w = Some(val),
+                Some("height") => h = Some(val),
+                None => match idx {
+                    0 => x = Some(val),
+                    1 => y = Some(val),
+                    2 => w = Some(val),
+                    3 => h = Some(val),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        Some((x?, y?, w?, h?))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocComment {
@@ -101,6 +136,10 @@ pub struct DocComment {
 impl DocComment {
     pub fn annotation(&self, name: &str) -> Option<&DocAnnotation> {
         self.annotations.iter().find(|a| a.name == name)
+    }
+
+    pub fn frame_bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        self.annotation("frame")?.frame_bounds()
     }
 
     pub fn string_annotation(&self, name: &str) -> Option<String> {

@@ -64,6 +64,14 @@ pub enum MutationOp {
         property: String,
         path: Vec<String>,
     },
+    /// Swap an element's tag identifier in-place (e.g. `VStack` <-> `HStack` <-> `ZStack` or
+    /// `Column` <-> `Row` <-> `Box`), preserving all children, styles, args, and overrides.
+    /// Exact inverse is `SetElementTag` with the previous tag.
+    SetElementTag {
+        #[serde(alias = "elementId")]
+        element_id: String,
+        tag: String,
+    },
     /// Set or insert a named argument on an element (`at`, `size`, `depth`, `kind`, `move`, etc.),
     /// optionally patching a nested sub-path inside a composite arg (e.g. `turn.angle`, `curve.loops`).
     SetElementArg {
@@ -532,6 +540,12 @@ impl MutationOp {
                 segs.extend(path.iter().cloned());
                 segs
             }
+            MutationOp::SetElementTag { element_id, .. } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(element_id.split('/').map(str::to_string));
+                segs.push("tag".to_string());
+                segs
+            }
             MutationOp::SetElementArg {
                 element_id,
                 arg,
@@ -961,6 +975,28 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 property: property.clone(),
                 path: path.clone(),
                 value: removed,
+            })
+        }
+        MutationOp::SetElementTag { element_id, tag } => {
+            let next_tag = tag.trim();
+            if next_tag.is_empty()
+                || !next_tag
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                return None;
+            }
+            let el = find_element_mut(doc, element_id)?;
+            if el.tag == next_tag {
+                return Some(MutationOp::SetElementTag {
+                    element_id: element_id.clone(),
+                    tag: el.tag.clone(),
+                });
+            }
+            let prev_tag = std::mem::replace(&mut el.tag, next_tag.to_string());
+            Some(MutationOp::SetElementTag {
+                element_id: element_id.clone(),
+                tag: prev_tag,
             })
         }
         MutationOp::SetElementArg {
@@ -2539,28 +2575,7 @@ fn make_frame_annotation(x: f64, y: f64, width: f64, height: f64) -> DocAnnotati
 }
 
 fn extract_frame_bounds(ann: &DocAnnotation) -> Option<(f64, f64, f64, f64)> {
-    let mut x = None;
-    let mut y = None;
-    let mut w = None;
-    let mut h = None;
-    for (idx, arg) in ann.args.iter().enumerate() {
-        let val = arg.value.as_f64()?;
-        match arg.name.as_deref() {
-            Some("x") => x = Some(val),
-            Some("y") => y = Some(val),
-            Some("width") => w = Some(val),
-            Some("height") => h = Some(val),
-            None => match idx {
-                0 => x = Some(val),
-                1 => y = Some(val),
-                2 => w = Some(val),
-                3 => h = Some(val),
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    Some((x?, y?, w?, h?))
+    ann.frame_bounds()
 }
 
 fn find_frame_doc_slot_mut<'a>(
@@ -4045,6 +4060,52 @@ HeroCard()
         apply_mutation_with_inverse(&mut doc, &inv_var_style).expect("undo var style");
         apply_mutation_with_inverse(&mut doc, &inv_style).expect("undo style");
         assert!(doc.frames[0].overrides.is_empty(), "empty override must be pruned");
+        assert_eq!(serialize_document(&doc), original);
+    }
+
+    #[test]
+    fn set_element_tag_swaps_container_layout_and_roundtrips_inverse() {
+        let src = r#"target swiftui
+
+public component Card {
+  render VStack {
+    style {
+      padding: 16px
+      gap: 8px
+    }
+    Text {
+      text "Hello"
+    }
+  }
+}
+"#;
+        let mut doc = parse_document(src, "card.pc").expect("parse");
+        let original = serialize_document(&doc);
+        let root_id = doc.components[0].render.as_ref().unwrap().id.clone();
+        let inv = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetElementTag {
+                element_id: root_id.clone(),
+                tag: "HStack".to_string(),
+            },
+        )
+        .expect("setElementTag");
+        let swapped = serialize_document(&doc);
+        assert!(swapped.contains("render HStack {"), "{swapped}");
+        assert!(swapped.contains("padding: 16px"), "{swapped}");
+        assert!(swapped.contains("text \"Hello\""), "{swapped}");
+
+        // Reject invalid / empty tag identifiers cleanly.
+        assert!(apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetElementTag {
+                element_id: root_id,
+                tag: "bad tag!".to_string(),
+            },
+        )
+        .is_none());
+
+        apply_mutation_with_inverse(&mut doc, &inv).expect("undo setElementTag");
         assert_eq!(serialize_document(&doc), original);
     }
 }

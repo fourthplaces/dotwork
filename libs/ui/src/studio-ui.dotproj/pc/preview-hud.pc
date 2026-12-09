@@ -75,7 +75,7 @@ public component PreviewSep {
     style {
       width: 1px
       height: 14px
-      background: rgba(255, 255, 255, 0.11)
+      background: theme.border
       flexShrink: 0
     }
   }
@@ -100,7 +100,7 @@ public component PreviewIconBtn {
       transition: background 100ms ease, color 100ms ease
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.1)
+      background: theme.tintHover
       color: theme.ink
     }
     slot children {
@@ -121,7 +121,7 @@ public component PreviewCanvasTrigger {
       padding: { x: theme.space03, y: 0 }
       radius: theme.radiusPill
       border: none
-      background: rgba(255, 255, 255, 0.06)
+      background: theme.tintSubtle
       color: theme.ink
       font: { family: inherit, size: theme.textXs, weight: 500 }
       cursor: pointer
@@ -129,7 +129,7 @@ public component PreviewCanvasTrigger {
       transition: background 100ms ease
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.12)
+      background: theme.tintHover
     }
 
     slot index
@@ -155,7 +155,7 @@ public component PreviewViewportGroup {
       gap: theme.space01
       padding: theme.space01
       radius: theme.radiusPill
-      background: rgba(255, 255, 255, 0.05)
+      background: theme.tintSubtle
     }
     slot children {
       PreviewViewportPill(active: true) {
@@ -190,7 +190,7 @@ public component PreviewViewportPill {
       color: theme.ink
     }
     style variant active {
-      background: rgba(255, 255, 255, 0.14)
+      background: theme.tintActive
       color: theme.ink
     }
     slot children {
@@ -210,15 +210,15 @@ public component PreviewExitBtn {
       height: 24px
       padding: { x: 9px, y: 0 }
       radius: theme.radiusPill
-      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.14) }
-      background: rgba(255, 255, 255, 0.08)
+      border: { width: 1px, style: solid, color: theme.borderStrong }
+      background: theme.tintSubtle
       color: theme.ink
       font: { family: inherit, size: 11px, weight: 530 }
       cursor: pointer
       transition: background 100ms ease
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.16)
+      background: theme.tintHover
     }
     slot children {
       text "Edit"
@@ -247,7 +247,7 @@ public component PreviewLaunchBtn {
     style variant hovered {
       background: rgba(110, 231, 183, 0.22)
       border: { width: 1px, style: solid, color: rgba(110, 231, 183, 0.48) }
-      color: #ecfdf5
+      color: theme.canvasGreen
     }
     slot icon
     slot children {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { postContext, readEmbedTarget } from '../src/embedTarget.ts';
+import { postContext, readEmbedTarget, subscribeHostFocus } from '../src/embedTarget.ts';
 
 test('a plain page keeps chat and talks to the default server', () => {
   const t = readEmbedTarget('?session=s1', 'http://127.0.0.1:1420', '/embed.html');
@@ -62,4 +62,62 @@ test('selections reach the named handler and a parent frame with explicit origin
   const alone = { parent: undefined } as unknown as Window;
   (alone as unknown as { parent: Window }).parent = alone;
   postContext(readEmbedTarget('', 'http://127.0.0.1:8651', '/'), 'x', null, alone);
+});
+
+test('tauri://localhost is accepted as a trusted parentOrigin and subscribeHostFocus enforces source and origin', () => {
+  const t = readEmbedTarget(
+    '?embed=mothership&session=node-3&parentOrigin=tauri%3A%2F%2Flocalhost',
+    'http://127.0.0.1:8651',
+    '/studio/',
+  );
+  assert.equal(t.parentOrigin, 'tauri://localhost');
+  assert.equal(t.explicitParentOrigin, true);
+
+  // Reject bogus tauri origins (non-localhost host or port)
+  const bogusTauri = readEmbedTarget(
+    '?embed=mothership&parentOrigin=tauri%3A%2F%2Fevil.example',
+    'x',
+    '/',
+  );
+  assert.equal(bogusTauri.parentOrigin, null);
+
+  const listeners = new Set<(ev: MessageEvent) => void>();
+  const parent = {
+    postMessage: () => {},
+  };
+  const win = {
+    parent,
+    location: { origin: 'http://127.0.0.1:8651' },
+    document: { referrer: '' },
+    addEventListener: (_type: string, fn: (ev: MessageEvent) => void) => listeners.add(fn),
+    removeEventListener: (_type: string, fn: (ev: MessageEvent) => void) => listeners.delete(fn),
+  } as unknown as Window;
+
+  const received: string[] = [];
+  const unsub = subscribeHostFocus(t, (uri) => received.push(uri), win);
+
+  // Valid message from parent + tauri://localhost succeeds
+  for (const fn of listeners) {
+    fn({
+      source: parent,
+      origin: 'tauri://localhost',
+      data: { type: 'fourthplaces:focus', uri: 'dotwork://session/node-3?node=HeroCard' },
+    } as unknown as MessageEvent);
+    // Wrong origin is dropped
+    fn({
+      source: parent,
+      origin: 'https://evil.example',
+      data: { type: 'fourthplaces:focus', uri: 'dotwork://session/node-3?node=Evil' },
+    } as unknown as MessageEvent);
+    // Wrong source is dropped
+    fn({
+      source: {},
+      origin: 'tauri://localhost',
+      data: { type: 'fourthplaces:focus', uri: 'dotwork://session/node-3?node=Spoof' },
+    } as unknown as MessageEvent);
+  }
+
+  assert.deepEqual(received, ['dotwork://session/node-3?node=HeroCard']);
+  unsub();
+  assert.equal(listeners.size, 0);
 });

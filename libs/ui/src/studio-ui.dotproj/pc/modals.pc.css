@@ -55,7 +55,7 @@
 
 ._pc_PillButton_button_1cc96edc_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-border, #24242c);
   color: var(--dw-ink, #f3f2ed);
   cursor: pointer;
@@ -75,9 +75,9 @@
 }
 
 ._pc_PillButton_button_1cc96edc_0.v-primary {
-  background: var(--dw-ink, #f3f2ed);
-  border: 1px solid var(--dw-ink, #f3f2ed);
-  color: var(--dw-bg, #0a0a0d);
+  background: var(--dw-ivory, #f2f0e8);
+  border: 1px solid var(--dw-ivory, #f2f0e8);
+  color: var(--dw-ivoryInk, #101217);
   font-weight: 550;
 }
 
@@ -114,19 +114,19 @@
 }
 
 ._pc_IconCircleBtn_button_ad5e5676_0.v-active {
-  background: var(--dw-ink, #f3f2ed);
-  border: 1px solid var(--dw-ink, #f3f2ed);
-  color: var(--dw-bg, #0a0a0d);
+  background: var(--dw-ivory, #f2f0e8);
+  border: 1px solid var(--dw-ivory, #f2f0e8);
+  color: var(--dw-ivoryInk, #101217);
 }
 
 ._pc_IconCircleBtn_button_ad5e5676_0.v-ivory {
-  background: var(--dw-ink, #f3f2ed);
-  border: 1px solid var(--dw-ink, #f3f2ed);
-  color: var(--dw-bg, #0a0a0d);
+  background: var(--dw-ivory, #f2f0e8);
+  border: 1px solid var(--dw-ivory, #f2f0e8);
+  color: var(--dw-ivoryInk, #101217);
 }
 
 ._pc_IconCircleBtn_button_ad5e5676_0.v-ivory.v-hovered {
-  color: var(--dw-bg, #0a0a0d);
+  color: var(--dw-ivoryInk, #101217);
   opacity: 0.9;
 }
 
@@ -137,7 +137,7 @@
 
 ._pc_ShortcutRow_div_25e66fe8_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   color: var(--dw-prose, #d4d3ce);
   display: flex;
   font-size: var(--dw-textXs, 11.5px);
@@ -164,7 +164,7 @@
 }
 
 ._pc_ShortcutRow_kbd_89bc500a_0 {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-ink, #f3f2ed);
   flex-shrink: 0;
@@ -175,7 +175,7 @@
 }
 
 ._pc_JsonPreBox_pre_81658cda_0 {
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--dw-surface, #121216);
   border: 1px solid var(--dw-border, #24242c);
   color: var(--dw-prose, #d4d3ce);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

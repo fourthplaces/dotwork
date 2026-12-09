@@ -294,7 +294,7 @@
   padding: 0 5px;
   border-radius: 4px;
   border: 1px solid rgba(96, 149, 255, 0.7);
-  background: rgba(10, 10, 12, 0.9);
+  background: var(--dw-panel);
   color: var(--dw-ink);
   font-size: 12px;
   font-family: inherit;
@@ -325,8 +325,8 @@
   height: 27px;
   padding: 0 8px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--dw-border-strong);
+  background: var(--dw-surface);
   color: var(--dw-ink);
   font-size: 12px;
   font-family: inherit;
@@ -346,7 +346,7 @@
 .dw-layer-popover-btn {
   padding: 4px 9px;
   border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--dw-border-strong);
   background: transparent;
   color: var(--dw-prose);
   font-size: 11px;
@@ -355,14 +355,14 @@
 }
 
 .dw-layer-popover-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--dw-tint-hover);
   color: var(--dw-ink);
 }
 
 .dw-layer-popover-btn--primary {
   border-color: rgba(192, 132, 252, 0.45);
-  background: rgba(192, 132, 252, 0.18);
-  color: #f3e8ff;
+  background: rgba(192, 132, 252, 0.16);
+  color: var(--dw-component-ink);
 }
 
 .dw-layer-popover-btn--primary:hover {
@@ -563,7 +563,7 @@
 
 .dw-entity-eye:hover {
   color: var(--dw-ink);
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--dw-tint-hover);
 }
 
 .dw-entity-del:hover {
@@ -595,7 +595,7 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  border: 1.5px solid #14161c;
+  border: 1.5px solid var(--dw-panel);
   margin-left: -5px;
 }
 
@@ -641,7 +641,7 @@
 .dw-chat-source-card {
   border-radius: 12px;
   border: 1px solid var(--dw-border);
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--dw-tint-subtle);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -661,8 +661,8 @@
 .dw-chat-source-media {
   border-radius: 8px;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.25);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--dw-panel-strong);
+  border: 1px solid var(--dw-border);
 }
 
 .dw-chat-source-img {
@@ -695,8 +695,8 @@
   max-width: 92%;
   padding: 10px 13px;
   border-radius: 12px 12px 4px 12px;
-  background: rgba(236, 235, 230, 0.105);
-  border: 1px solid rgba(236, 235, 230, 0.14);
+  background: var(--dw-surface);
+  border: 1px solid var(--dw-border-strong);
   color: var(--dw-ink);
   font-size: 13px;
   line-height: 1.5;
@@ -734,7 +734,7 @@
   padding: 7px 10px;
   border-radius: 7px;
   border: 1px solid var(--dw-border);
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--dw-tint-subtle);
   font-size: 12px;
   color: var(--dw-prose);
   overflow: hidden;
@@ -783,7 +783,7 @@
 
 .dw-prose-strong {
   font-weight: 600;
-  color: #ffffff;
+  color: var(--dw-ink);
 }
 
 .dw-prose-code {
@@ -791,9 +791,9 @@
   font-size: 11.5px;
   padding: 1px 5px;
   border-radius: 5px;
-  background: rgba(240, 239, 233, 0.08);
-  border: 1px solid rgba(240, 239, 233, 0.08);
-  color: #f3dc9e;
+  background: var(--dw-tint-hover);
+  border: 1px solid var(--dw-border);
+  color: var(--dw-ink);
 }
 
 .dw-prose-list {
@@ -896,7 +896,7 @@
   gap: 5px;
   margin: 5px 0 2px 2px;
   padding-left: 11px;
-  border-left: 1px solid rgba(240, 239, 233, 0.11);
+  border-left: 1px solid var(--dw-border-strong);
 }
 
 .dw-activity-timeline--live {
@@ -1038,7 +1038,7 @@
 .dw-quick-reply-chip {
   appearance: none;
   border: 1px solid var(--dw-border-strong);
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--dw-tint-subtle);
   color: var(--dw-ink);
   font: inherit;
   font-size: 11.5px;
@@ -1051,7 +1051,7 @@
 }
 
 .dw-quick-reply-chip:hover:not(:disabled) {
-  background: rgba(236, 235, 230, 0.14);
+  background: var(--dw-tint-active);
   border-color: var(--dw-ivory);
   transform: translateY(-0.5px);
 }
@@ -1067,7 +1067,7 @@
   padding: 10px;
   border-radius: 12px;
   border: 1px solid var(--dw-border-strong);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--dw-tint-subtle);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1119,7 +1119,7 @@
   padding: 8px 10px;
   border-radius: 9px;
   border: 1px solid var(--dw-border);
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--dw-tint-subtle);
   color: var(--dw-ink);
   font: inherit;
   cursor: pointer;
@@ -1127,12 +1127,12 @@
 }
 
 .dw-live-option-btn:hover {
-  background: rgba(236, 235, 230, 0.08);
+  background: var(--dw-tint-hover);
   border-color: var(--dw-border-strong);
 }
 
 .dw-live-option-btn--active {
-  background: rgba(236, 235, 230, 0.14);
+  background: var(--dw-tint-active);
   border-color: var(--dw-ivory);
 }
 
@@ -1146,14 +1146,14 @@
   justify-content: center;
   font-size: 10.5px;
   font-weight: 600;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--dw-tint-hover);
   color: var(--dw-ink);
   margin-top: 1px;
 }
 
 .dw-live-option-btn--active .dw-live-option-badge {
   background: var(--dw-ivory);
-  color: #161614;
+  color: var(--dw-ivory-ink);
 }
 
 .dw-live-option-copy {
@@ -1198,7 +1198,7 @@
   border: 0;
   border-radius: 999px;
   background: var(--dw-ivory);
-  color: #161614;
+  color: var(--dw-ivory-ink);
   font: inherit;
   font-size: 11.5px;
   font-weight: 600;
@@ -1224,7 +1224,7 @@
   cursor: pointer;
   border-radius: 9px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--dw-tint-subtle);
   border: 1px solid var(--dw-border);
   display: flex;
   flex-direction: column;
@@ -1233,13 +1233,13 @@
 
 .dw-choice-card:hover {
   border-color: var(--dw-border-strong);
-  background: rgba(255, 255, 255, 0.055);
+  background: var(--dw-tint-hover);
 }
 
 .dw-choice-card--selected {
   border-color: var(--dw-ivory);
-  background: rgba(236, 235, 230, 0.09);
-  box-shadow: 0 0 0 1px rgba(236, 235, 230, 0.25);
+  background: var(--dw-tint-active);
+  box-shadow: 0 0 0 1px var(--dw-tint-border);
 }
 
 .dw-choice-thumb {
@@ -1247,7 +1247,7 @@
   aspect-ratio: 16 / 10;
   object-fit: cover;
   display: block;
-  background: #14161c;
+  background: var(--dw-panel-strong);
 }
 
 .dw-choice-foot {
@@ -1262,7 +1262,7 @@
   height: 18px;
   flex-shrink: 0;
   border-radius: 5px;
-  background: rgba(236, 235, 230, 0.1);
+  background: var(--dw-tint-hover);
   color: var(--dw-prose);
   font-family: var(--dw-font-mono);
   font-size: 10px;
@@ -1352,10 +1352,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(11, 12, 15, 0.72);
+  background: var(--dw-glass);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(236, 235, 230, 0.2);
+  border: 1px solid var(--dw-border-strong);
   color: var(--dw-ink);
   opacity: 0;
   transition: opacity 130ms ease, background 130ms ease, border-color 130ms ease;
@@ -1368,7 +1368,7 @@
 }
 
 .dw-expand-btn:hover {
-  background: rgba(11, 12, 15, 0.92);
+  background: var(--dw-panel);
   border-color: var(--dw-ivory);
 }
 
@@ -1455,14 +1455,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(17, 19, 24, 0.84);
+  background: var(--dw-glass);
   border: 1px solid var(--dw-border-strong);
   color: var(--dw-ink);
   transition: background 120ms ease, border-color 120ms ease;
 }
 
 .dw-lightbox-nav:hover {
-  background: rgba(25, 28, 36, 0.96);
+  background: var(--dw-panel);
   border-color: var(--dw-ivory);
 }
 
@@ -1482,19 +1482,19 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: rgba(255, 255, 255, 0.012);
+  background: transparent;
   transition: background 140ms ease;
 }
 
 .dw-composer--drag {
-  background: rgba(236, 235, 230, 0.08);
+  background: var(--dw-tint-hover);
 }
 
 .dw-composer-card {
   display: flex;
   flex-direction: column;
-  background: rgba(255, 255, 255, 0.038);
-  border: 1px solid rgba(240, 239, 233, 0.11);
+  background: var(--dw-surface);
+  border: 1px solid var(--dw-border-strong);
   border-radius: 13px;
   padding: 4px 4px 6px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
@@ -1502,11 +1502,9 @@
 }
 
 .dw-composer-card:focus-within {
-  border-color: rgba(240, 239, 233, 0.28);
-  background: rgba(255, 255, 255, 0.052);
-  box-shadow:
-    0 0 0 3px rgba(240, 239, 233, 0.045),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  border-color: var(--dw-accent-border-strong);
+  background: var(--dw-panel);
+  box-shadow: 0 0 0 3px var(--dw-accent-soft);
 }
 
 .dw-composer-hint {
@@ -1714,7 +1712,7 @@
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--dw-border-strong);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--dw-tint-subtle);
   color: var(--dw-ink);
   font-size: 11px;
   font-weight: 500;
@@ -1724,7 +1722,7 @@
 }
 
 .dw-chat-rerender-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--dw-tint-hover);
 }
 
 .dw-chat-rerender-btn:disabled {
@@ -1736,8 +1734,8 @@
 /* ── Multi-step Chat Agent tool pills & structural variation badges ── */
 .dw-agent-steps {
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--dw-border);
+  background: var(--dw-tint-subtle);
   padding: 5px 8px;
   font-size: 11.5px;
 }
@@ -1824,9 +1822,9 @@
   font-family: var(--dw-font-mono);
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(232, 196, 122, 0.12);
-  border: 1px solid rgba(232, 196, 122, 0.25);
-  color: #e8c47a;
+  background: rgba(232, 196, 122, 0.14);
+  border: 1px solid rgba(232, 196, 122, 0.3);
+  color: var(--dw-warnInk);
 }
 
 .dw-gesture-path-chip {
@@ -1838,7 +1836,7 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  color: #f6e0a8;
+  color: var(--dw-warnInk);
   background: rgba(232, 196, 122, 0.14);
   border: 1px solid rgba(232, 196, 122, 0.34);
   align-self: flex-start;
@@ -1848,7 +1846,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #e8c47a;
+  background: var(--dw-warnInk);
   box-shadow: 0 0 8px rgba(232, 196, 122, 0.8);
 }
 
@@ -1866,7 +1864,7 @@
   font-weight: 500;
   text-align: center;
   color: var(--dw-prose);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tint-subtle);
   border: 1px solid var(--dw-border);
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;

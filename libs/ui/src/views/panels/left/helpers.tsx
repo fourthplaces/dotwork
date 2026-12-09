@@ -67,6 +67,8 @@ export function LayerKindIcon(props: {
   color?: string | null;
   isFrame?: boolean;
   isActiveScene?: boolean;
+  hasChildren?: boolean;
+  tagType?: string | null;
 }) {
   if (props.isFrame) {
     return (
@@ -125,11 +127,42 @@ export function LayerKindIcon(props: {
           </svg>
         </span>
       );
-    case 'element':
+    case 'element': {
       if (props.color) {
         return (
           <span className="dw-layer-icon dw-layer-icon--entity" aria-hidden="true">
             <span className="dw-entity-swatch" style={{ background: props.color }} />
+          </span>
+        );
+      }
+      const tag = (props.tagType ?? '').trim().toLowerCase();
+      if (tag === 'img' || tag === 'image' || tag === 'svg' || tag === 'icon' || tag === 'video' || tag === 'canvas') {
+        return (
+          <span className="dw-layer-icon dw-layer-icon--element" aria-hidden="true">
+            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2.4" y="2.8" width="11.2" height="10.4" rx="2" />
+              <circle cx="6" cy="6.2" r="1" fill="currentColor" stroke="none" />
+              <path d="M3.2 11.4l2.9-3 2.1 2 1.8-1.8 2.8 2.8" />
+            </svg>
+          </span>
+        );
+      }
+      if (tag === 'spacer' || tag === 'divider' || tag === 'hr') {
+        return (
+          <span className="dw-layer-icon dw-layer-icon--element" aria-hidden="true">
+            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2.5 8h11M5 5.6L2.5 8 5 10.4M11 5.6L13.5 8 11 10.4" />
+            </svg>
+          </span>
+        );
+      }
+      if (props.hasChildren) {
+        return (
+          <span className="dw-layer-icon dw-layer-icon--element" aria-hidden="true">
+            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" />
+              <path d="M5 6.2h6M5 9.8h4" opacity="0.65" />
+            </svg>
           </span>
         );
       }
@@ -140,6 +173,7 @@ export function LayerKindIcon(props: {
           </svg>
         </span>
       );
+    }
     case 'text':
       return (
         <span className="dw-layer-icon dw-layer-icon--text" aria-hidden="true">

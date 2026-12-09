@@ -1383,6 +1383,8 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                               kind={layer.kind}
                               color={layer.color}
                               isActiveScene={isActiveScene}
+                              hasChildren={layer.hasChildren}
+                              tagType={layer.tagType ?? layer.name}
                             />
                           }
                           extra={

@@ -179,10 +179,27 @@ export type EngineExportResult = {
   bytes?: Uint8Array;
 };
 
+export type CanvasToolIcon =
+  | 'select'
+  | 'frame'
+  | 'card'
+  | 'row'
+  | 'box'
+  | 'text'
+  | 'image'
+  | 'icon'
+  | 'brush'
+  | 'flow'
+  | 'emitter'
+  | 'hand'
+  | 'roll'
+  | 'shape'
+  | 'pen';
+
 export type CanvasToolSpec = {
   id: string;
   label: string;
-  icon?: string;
+  icon?: CanvasToolIcon | (string & {});
   shortcut?: string;
   cursor?: string;
 };

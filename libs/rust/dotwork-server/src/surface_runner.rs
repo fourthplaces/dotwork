@@ -99,6 +99,8 @@ fn default_preset_corner_radius() -> u32 {
 pub struct SurfacePrimitivesDescriptor {
     pub stack: String,
     pub row: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<String>,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,

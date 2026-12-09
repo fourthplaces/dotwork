@@ -6,6 +6,7 @@ import {
   DiagnosticRow,
   DiagnosticsBadge,
   DiagnosticsPopover,
+  IconHistory,
   InspectorNoticeActionBtn,
   InspectorNoticeCard,
   PcCodeModal,
@@ -498,15 +499,18 @@ export function StageTopBar(props: {
                 <button
                   type="button"
                   className={`dw-zoom-pct${historyOpen ? ' dw-tool-btn--active' : ''}`}
-                  title="Revision history"
+                  title={`Revision history (step ${historyCursor} of ${historyTotal})`}
+                  aria-label={`Revision history: step ${historyCursor} of ${historyTotal}`}
                   data-testid="history-toggle"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   onClick={() => {
                     setOpenPeerId(null);
                     setStateMenuOpen(false);
                     setHistoryOpen((o) => !o);
                   }}
                 >
-                  {historyCursor}/{historyTotal}
+                  <IconHistory />
+                  <span>{historyCursor}/{historyTotal}</span>
                 </button>
                 {historyOpen ? (
                   <div

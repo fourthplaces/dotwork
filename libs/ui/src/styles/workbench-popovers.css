@@ -696,11 +696,15 @@
   z-index: calc(var(--z-panels) + 6);
   border-radius: 9px;
   border: 1px solid var(--dw-border-strong);
-  background: var(--dw-panel-strong);
+  background: var(--dw-glass);
   box-shadow: 0 16px 42px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.04);
   backdrop-filter: blur(18px);
   overflow: hidden;
   animation: dw-dropdown-in 110ms ease-out;
+}
+
+[data-pc-variant~="light"] .dw-states-menu {
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
 }
 
 @keyframes dw-dropdown-in {
@@ -966,7 +970,7 @@
 }
 
 .dw-var-mini:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--dw-tint-hover);
   color: var(--dw-ink);
 }
 
@@ -986,8 +990,8 @@
   gap: 6px;
   padding: 4px 8px;
   border-radius: 6px;
-  background: rgba(236, 235, 230, 0.10);
-  border: 1px solid rgba(236, 235, 230, 0.22);
+  background: var(--dw-tint-active);
+  border: 1px solid var(--dw-tint-border);
   color: var(--dw-ivory);
   font-size: 11px;
   font-weight: 530;
@@ -1014,7 +1018,7 @@
 }
 
 .dw-var-combo-clear:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--dw-tint-hover);
   color: var(--dw-ivory);
 }
 
@@ -1030,7 +1034,7 @@
   align-items: center;
   border-radius: 6px;
   border: 1px solid var(--dw-border);
-  background: rgba(236, 235, 230, 0.04);
+  background: var(--dw-tint-subtle);
   overflow: hidden;
 }
 

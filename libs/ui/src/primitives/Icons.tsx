@@ -209,3 +209,160 @@ export function IconSearch() {
     </svg>
   );
 }
+
+export function IconHistory() {
+  return (
+    <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-icon="history">
+      <path d="M2.6 8a5.4 5.4 0 1 0 1.4-3.6L2.6 5.8" />
+      <path d="M2.6 2.9v2.9h2.9" />
+      <path d="M8 5.2V8l2 1.3" />
+    </svg>
+  );
+}
+
+/** Semantic monochrome stroke icons for declarative engine `CanvasToolSpec` toolbar buttons. */
+export function IconCanvasTool({ icon }: { icon?: string }) {
+  const key = (icon ?? '').trim().toLowerCase();
+  const base = {
+    width: 15,
+    height: 15,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.4,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true as const,
+    'data-icon': `tool-${key || 'generic'}`,
+  };
+
+  switch (key) {
+    case 'select':
+    case 'pointer':
+      return (
+        <svg {...base}>
+          <path d="M3.5 2.4l8.8 5.2-3.9.9-1.9 3.6-3-9.7z" />
+        </svg>
+      );
+    case 'frame':
+      return (
+        <svg {...base}>
+          <path d="M5 2v12M11 2v12M2 5h12M2 11h12" />
+        </svg>
+      );
+    case 'card':
+    case 'stack':
+      return (
+        <svg {...base}>
+          <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" />
+          <path d="M5 6.2h6M5 9.6h4" />
+        </svg>
+      );
+    case 'row':
+      return (
+        <svg {...base}>
+          <rect x="2.5" y="3.2" width="11" height="9.6" rx="2.2" />
+          <path d="M8 3.2v9.6" />
+        </svg>
+      );
+    case 'box':
+    case 'rect':
+    case 'rectangle':
+      return (
+        <svg {...base}>
+          <rect x="2.7" y="3.2" width="10.6" height="9.6" rx="1.8" />
+        </svg>
+      );
+    case 'text':
+    case 'type':
+      return (
+        <svg {...base}>
+          <path d="M3.5 4.2V3h9v1.2M8 3v10M5.8 13h4.4" />
+        </svg>
+      );
+    case 'image':
+    case 'photo':
+      return (
+        <svg {...base}>
+          <rect x="2.4" y="2.8" width="11.2" height="10.4" rx="2" />
+          <circle cx="6" cy="6.2" r="1" fill="currentColor" stroke="none" />
+          <path d="M3.2 11.4l2.9-3 2.1 2 1.8-1.8 2.8 2.8" />
+        </svg>
+      );
+    case 'icon':
+    case 'symbol':
+      return (
+        <svg {...base}>
+          <rect x="2.6" y="2.6" width="4.4" height="4.4" rx="1.2" />
+          <circle cx="11.2" cy="4.8" r="2.2" />
+          <path d="M4.8 9.2l2.3 4.2H2.5l2.3-4.2z" />
+          <rect x="9" y="9" width="4.4" height="4.4" rx="1.2" />
+        </svg>
+      );
+    case 'brush':
+    case 'paint':
+      return (
+        <svg {...base}>
+          <path d="M12.6 2.6a1.5 1.5 0 0 1 0 2.1L7.3 10l-2.1-2.1 5.3-5.3a1.5 1.5 0 0 1 2.1 0z" />
+          <path d="M5.2 7.9c-1.4.4-2.1 1.5-2.2 3.1-.1.8-.5 1.3-1 1.6 1.5.5 3.6.3 4.7-.8.6-.6.9-1.2.6-1.8" />
+        </svg>
+      );
+    case 'flow':
+    case 'flow-guide':
+      return (
+        <svg {...base}>
+          <path d="M2.2 11.2c2-3.8 4.4-5.4 7-4.2 1.6.7 2.8.2 4.3-2.2" />
+          <path d="M10.7 4.4l2.9.2-.3 2.9" />
+          <path d="M2.5 6.8c1.4-1.5 2.8-2 4.4-1.5" opacity="0.55" />
+        </svg>
+      );
+    case 'emitter':
+    case 'particles':
+      return (
+        <svg {...base}>
+          <circle cx="8" cy="8" r="2.1" />
+          <path d="M8 2.2v1.8M8 12v1.8M2.2 8H4M12 8h1.8M3.9 3.9l1.3 1.3M10.8 10.8l1.3 1.3M12.1 3.9l-1.3 1.3M5.2 10.8l-1.3 1.3" />
+        </svg>
+      );
+    case 'hand':
+    case 'pan':
+      return (
+        <svg {...base}>
+          <path d="M6.2 8.2V3.8a.9.9 0 0 1 1.8 0v3.4M8 4.2a.9.9 0 0 1 1.8 0v3.3M9.8 5.2a.9.9 0 0 1 1.8 0v3.7a4 4 0 0 1-4 4H7a3.5 3.5 0 0 1-3.1-1.9L2.8 8.7a.9.9 0 0 1 1.5-.9L6.2 9.4" />
+        </svg>
+      );
+    case 'roll':
+      return (
+        <svg {...base}>
+          <rect x="2.8" y="2.8" width="10.4" height="10.4" rx="2.2" />
+          <circle cx="5.8" cy="5.8" r="0.9" fill="currentColor" stroke="none" />
+          <circle cx="10.2" cy="5.8" r="0.9" fill="currentColor" stroke="none" />
+          <circle cx="8" cy="8" r="0.9" fill="currentColor" stroke="none" />
+          <circle cx="5.8" cy="10.2" r="0.9" fill="currentColor" stroke="none" />
+          <circle cx="10.2" cy="10.2" r="0.9" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'shape':
+      return (
+        <svg {...base}>
+          <circle cx="6.3" cy="6.3" r="3.3" />
+          <rect x="7" y="7" width="6.2" height="6.2" rx="1.2" />
+        </svg>
+      );
+    case 'pen':
+    case 'path':
+      return (
+        <svg {...base}>
+          <path d="M11.6 2.4l2 2-3.4 3.4-2-2 3.4-3.4zM8.2 5.8L3.4 12.6l6.8-4.8" />
+          <circle cx="6.2" cy="9.8" r="0.8" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    default:
+      return (
+        <svg {...base}>
+          <rect x="3" y="3" width="10" height="10" rx="2.4" />
+          <path d="M8 5.6v4.8M5.6 8h4.8" />
+        </svg>
+      );
+  }
+}

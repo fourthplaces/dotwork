@@ -1,6 +1,6 @@
 ._pc_RoomThreadBar_div_93e262d2_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   display: flex;
   gap: var(--dw-space04, 12px);
@@ -33,7 +33,7 @@
 
 ._pc_RoomActionBtn_button_394f3e36_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-ink, #f3f2ed);
   cursor: pointer;
@@ -50,8 +50,8 @@
 }
 
 ._pc_RoomActionBtn_button_394f3e36_0.v-hovered, ._pc_RoomActionBtn_button_394f3e36_0:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.28);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
+  border-color: var(--dw-tintBorder, rgba(255, 255, 255, 0.18));
   color: var(--dw-ink, #f3f2ed);
 }
 
@@ -91,7 +91,7 @@
 
 ._pc_ChatAgentBubble_div_a1010477_0 {
   align-self: flex-start;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-ink, #f3f2ed);
   display: flex;
@@ -111,7 +111,7 @@
 
 ._pc_QuickReplyChip_button_4a16847c_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-prose, #d4d3ce);
   cursor: pointer;
@@ -462,7 +462,7 @@
 
 ._pc_DiagnosticsBadge_button_b90f8130_0.v-hovered, ._pc_DiagnosticsBadge_button_b90f8130_0:hover {
   background: var(--dw-surfaceHover, #1c1c22);
-  border-color: rgba(255, 255, 255, 0.3);
+  border-color: var(--dw-tintBorder, rgba(255, 255, 255, 0.18));
   color: var(--dw-ink, #f3f2ed);
 }
 
@@ -474,7 +474,7 @@
 ._pc_DiagnosticsBadge_button_b90f8130_0.v-warn {
   background: rgba(251, 191, 36, 0.1);
   border-color: rgba(251, 191, 36, 0.42);
-  color: #fde68a;
+  color: var(--dw-warnInk, #fbbf24);
 }
 
 ._pc_DiagnosticsBadge_button_b90f8130_0.v-error {
@@ -494,7 +494,7 @@
 ._pc_DiagnosticsPopover_div_18f45ba9_0 {
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
-  background: rgba(14, 14, 18, 0.96);
+  background: var(--dw-glass, rgba(16, 16, 20, 0.9));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-ink, #f3f2ed);
   display: flex;
@@ -506,6 +506,10 @@
   border-radius: 12px;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65);
   width: 340px;
+}
+
+:host([data-pc-variant~="light"]) ._pc_DiagnosticsPopover_div_18f45ba9_0, [data-pc-variant~="light"] ._pc_DiagnosticsPopover_div_18f45ba9_0 {
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
 }
 
 ._pc_DiagnosticsPopover_div_dca13e3e_0 {
@@ -529,7 +533,7 @@
 }
 
 ._pc_DiagnosticRow_div_755a526b_0 {
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-border, #24242c);
   display: flex;
   flex-direction: column;
@@ -540,7 +544,7 @@
 }
 
 ._pc_DiagnosticRow_div_755a526b_0.v-hovered, ._pc_DiagnosticRow_div_755a526b_0:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
   border-color: var(--dw-borderStrong, #343440);
 }
 
@@ -714,7 +718,7 @@
 
 ._pc_RoomAttachmentChip_div_ac9b89f0_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   display: inline-flex;
   gap: var(--dw-space02, 4px);
@@ -811,7 +815,7 @@
 
 ._pc_RoomPromptOptionBtn_button_12c03e6f_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-ink, #f3f2ed);
   cursor: pointer;
@@ -828,7 +832,7 @@
 }
 
 ._pc_RoomPromptOptionBtn_button_12c03e6f_0.v-hovered, ._pc_RoomPromptOptionBtn_button_12c03e6f_0:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
   border-color: rgba(125, 211, 252, 0.45);
 }
 
@@ -858,7 +862,7 @@
 
 ._pc_RoomGalleryCard_button_2d481b7c_0 {
   align-items: stretch;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-ink, #f3f2ed);
   cursor: pointer;
@@ -874,7 +878,7 @@
 }
 
 ._pc_RoomGalleryCard_button_2d481b7c_0.v-hovered, ._pc_RoomGalleryCard_button_2d481b7c_0:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
   border-color: rgba(125, 211, 252, 0.42);
 }
 
@@ -907,7 +911,7 @@
 
 ._pc_RoomReactionPill_button_9a267b88_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-ink, #f3f2ed);
   cursor: pointer;
@@ -922,8 +926,8 @@
 }
 
 ._pc_RoomReactionPill_button_9a267b88_0.v-hovered, ._pc_RoomReactionPill_button_9a267b88_0:hover {
-  background: rgba(255, 255, 255, 0.11);
-  border-color: rgba(255, 255, 255, 0.3);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
+  border-color: var(--dw-tintBorder, rgba(255, 255, 255, 0.18));
 }
 
 ._pc_RoomReactionPill_span_53de6958_0 {

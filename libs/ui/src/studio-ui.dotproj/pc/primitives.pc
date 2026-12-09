@@ -17,8 +17,8 @@ public component BadgePill {
       padding: { x: 7px, y: 2px }
       radius: theme.radiusSm
       font: { size: theme.text2xs, weight: 500 }
-      background: rgba(255, 255, 255, 0.06)
-      color: theme.faint
+      background: theme.tintHover
+      color: theme.muted
       flexShrink: 0
       lineHeight: 1.3
     }
@@ -110,19 +110,19 @@ public component MenuRow {
       transition: background 90ms ease, color 90ms ease
     }
     style variant hovered {
-      background: rgba(236, 235, 230, 0.09)
+      background: theme.tintHover
       color: theme.ink
     }
     style variant active {
-      background: rgba(110, 231, 183, 0.12)
-      color: #ecfdf5
+      background: rgba(110, 231, 183, 0.14)
+      color: theme.canvasGreen
     }
     style variant danger {
       color: theme.dangerInk
     }
     style variant danger + hovered {
-      background: rgba(255, 92, 92, 0.14)
-      color: #fecaca
+      background: theme.dangerBg
+      color: theme.dangerInk
     }
 
     slot icon
@@ -196,6 +196,10 @@ public component Panel {
       color: theme.ink
       font: { family: "'Geist', -apple-system, BlinkMacSystemFont, 'Inter', sans-serif", size: theme.textSm }
       overflow: hidden
+    }
+    style variant theme.light {
+      border: { width: 1px, style: solid, color: theme.border }
+      shadow: { x: 0, y: 4px, blur: 20px, color: rgba(15, 23, 42, 0.08) }
     }
     style variant left extends sidebarRail
     style variant right extends sidebarRail

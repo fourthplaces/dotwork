@@ -462,7 +462,7 @@
   padding: 0 8px;
   border-radius: 999px;
   border: 1px solid var(--dw-border-strong);
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--dw-tint-hover);
   color: var(--dw-ink);
   font-size: 10px;
   font-weight: 600;
@@ -470,7 +470,7 @@
 }
 
 .dw-follow-banner-stop:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--dw-tint-active);
 }
 
 /* Non-destructive AI Variations Approval Tray (shown only when MCP/AI stages proposals) */
@@ -486,7 +486,7 @@
   max-width: min(760px, calc(100vw - 48px));
   padding: 5px 7px 5px 11px;
   border-radius: 11px;
-  background: var(--dw-panel-strong);
+  background: var(--dw-glass);
   backdrop-filter: blur(24px) saturate(1.15);
   -webkit-backdrop-filter: blur(24px) saturate(1.15);
   border: 1px solid var(--dw-border-strong);
@@ -517,7 +517,7 @@
   padding: 0 9px;
   border-radius: 7px;
   border: 1px solid transparent;
-  background: rgba(236, 235, 230, 0.05);
+  background: var(--dw-tint-subtle);
   color: var(--dw-prose);
   font-family: var(--dw-font-sans);
   font-size: 11.5px;
@@ -527,12 +527,12 @@
 }
 
 .dw-staging-chip:hover {
-  background: rgba(236, 235, 230, 0.11);
+  background: var(--dw-tint-hover);
   color: var(--dw-ink);
 }
 
 .dw-staging-chip--active {
-  background: rgba(236, 235, 230, 0.15);
+  background: var(--dw-tint-active);
   border-color: var(--dw-ivory);
   color: var(--dw-ink);
 }
@@ -1370,7 +1370,7 @@
   position: relative;
   height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--dw-tint-hover);
   overflow: hidden;
 }
 
@@ -1401,8 +1401,8 @@
   margin-bottom: 8px;
   padding: 8px 10px;
   border-radius: 12px;
-  background: rgba(20, 21, 24, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--dw-glass);
+  border: 1px solid var(--dw-border-strong);
   backdrop-filter: blur(14px);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   max-width: min(560px, 86vw);
@@ -1426,8 +1426,8 @@
   font-size: 11px;
   padding: 2px 7px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--dw-tint-subtle);
+  border: 1px solid var(--dw-border);
   color: var(--dw-prose);
   cursor: pointer;
 }
@@ -2312,6 +2312,15 @@
   border-color: rgba(217, 119, 6, 0.45);
   background: rgba(251, 191, 36, 0.14);
   color: var(--dw-ink);
+}
+
+[data-pc-variant~="light"] .dw-morph-island,
+[data-pc-variant~="light"] .dw-timeline-pill,
+[data-pc-variant~="light"] .dw-top-state-menu,
+[data-pc-variant~="light"] .dw-peer-popover,
+[data-pc-variant~="light"] .dw-staging-tray,
+[data-pc-variant~="light"] .dw-filmstrip-popover {
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.11), 0 1px 3px rgba(15, 23, 42, 0.06);
 }
 
 @media (prefers-reduced-motion: reduce) {

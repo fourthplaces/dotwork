@@ -6,13 +6,60 @@
 
 use std::collections::BTreeMap;
 
-use paperclip::ast::{ChildNode, ElementNode};
+use paperclip::ast::{ChildNode, DocComment, ElementNode};
 use paperclip::engine::{
     ClockModel, EngineCapabilities, EngineCompileOutput, EngineInteractionCapabilities,
     EngineModeSpec, EngineSurfaceKind, PaperclipTargetEngine, RenderedNode,
 };
 use paperclip::{PcGraph, TargetSchema};
-use serde_json::json;
+use serde_json::{json, Value};
+
+fn extract_native_frames(graph: &PcGraph, previewable_components: &[String]) -> Vec<Value> {
+    let Ok(entry_doc) = graph.entry_doc() else {
+        return Vec::new();
+    };
+    let mut frames = Vec::new();
+    for comp in &entry_doc.components {
+        if !previewable_components.is_empty()
+            && !previewable_components.iter().any(|name| name == &comp.name)
+        {
+            continue;
+        }
+        let bounds = comp
+            .doc
+            .as_ref()
+            .and_then(DocComment::frame_bounds)
+            .or_else(|| {
+                comp.render
+                    .as_ref()
+                    .and_then(|r| r.doc.as_ref())
+                    .and_then(DocComment::frame_bounds)
+            });
+        let Some((x, y, width, height)) = bounds else {
+            continue;
+        };
+        if width <= 0.0 || height <= 0.0 {
+            continue;
+        }
+        let label = comp
+            .doc
+            .as_ref()
+            .and_then(|d| d.string_annotation("label"))
+            .unwrap_or_else(|| comp.name.clone());
+        let root_id = comp.render.as_ref().map(|r| r.id.clone());
+        frames.push(json!({
+            "id": comp.id,
+            "rootId": root_id,
+            "component": comp.name,
+            "label": label,
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+        }));
+    }
+    frames
+}
 
 use crate::compose::compile_compose;
 use crate::schema::{compose_schema, swiftui_schema};
@@ -143,6 +190,7 @@ impl PaperclipTargetEngine for SwiftUiTargetEngine {
             .last()
             .cloned()
             .or_else(|| compiled.emitted_components.last().cloned());
+        let frames = extract_native_frames(graph, &compiled.previewable_components);
         Ok(EngineCompileOutput {
             target_id: "swiftui".to_string(),
             capabilities: swiftui_capabilities(),
@@ -154,6 +202,7 @@ impl PaperclipTargetEngine for SwiftUiTargetEngine {
                 "previewableComponents": compiled.previewable_components,
                 "emittedTypes": compiled.emitted_types,
                 "defaultComponent": default_component,
+                "frames": frames,
             }),
             mounted_artifacts: BTreeMap::new(),
         })
@@ -235,6 +284,7 @@ impl PaperclipTargetEngine for ComposeTargetEngine {
             }
         }
         let default_component = compiled.emitted_components.last().cloned();
+        let frames = extract_native_frames(graph, &compiled.emitted_components);
         Ok(EngineCompileOutput {
             target_id: "compose".to_string(),
             capabilities: compose_capabilities(),
@@ -245,6 +295,7 @@ impl PaperclipTargetEngine for ComposeTargetEngine {
                 "previewableComponents": compiled.emitted_components,
                 "emittedTypes": compiled.emitted_types,
                 "defaultComponent": default_component,
+                "frames": frames,
             }),
             mounted_artifacts: BTreeMap::new(),
         })
@@ -315,5 +366,65 @@ public component PulseCard {
         assert!(!swift.contains(".dwTrackRect("), "production swift must stay uninstrumented");
         assert!(inst.contains(".dwTrackRect("), "instrumented swift must include bounds tracking");
         assert_eq!(out.payload["defaultComponent"].as_str(), Some("PulseCard"));
+    }
+
+    #[test]
+    fn native_engines_extract_explicit_frame_annotations_for_multi_screen_canvas() {
+        let swift_src = r#"
+target swiftui
+
+/** @frame(x: 0, y: 0, width: 393, height: 852) */
+public component HomeScreen {
+  render VStack {
+    Text { text "Home" }
+  }
+}
+
+/** @frame(x: 440, y: 0, width: 393, height: 852) */
+public component SettingsScreen {
+  render VStack {
+    Text { text "Settings" }
+  }
+}
+
+public component HelperRow {
+  prop label: string
+  render HStack {
+    Text { text label }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("app.pc", swift_src);
+        let graph = PcGraph::load("app.pc", &loader).expect("parse swiftui frames");
+        let out = SwiftUiTargetEngine.compile(&graph).expect("compile swiftui frames");
+        let frames = out.payload["frames"].as_array().expect("frames array");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["component"].as_str(), Some("HomeScreen"));
+        assert_eq!(frames[0]["x"].as_f64(), Some(0.0));
+        assert_eq!(frames[0]["width"].as_f64(), Some(393.0));
+        assert!(frames[0]["rootId"].as_str().is_some());
+        assert_eq!(frames[1]["component"].as_str(), Some("SettingsScreen"));
+        assert_eq!(frames[1]["x"].as_f64(), Some(440.0));
+
+        let compose_src = r#"
+target compose
+
+/** @frame(x: 20, y: 40, width: 412, height: 915) */
+public component FeedScreen {
+  render Column {
+    Text { text "Feed" }
+  }
+}
+"#;
+        let cloader = MemoryFileLoader::default().with_file("app.pc", compose_src);
+        let cgraph = PcGraph::load("app.pc", &cloader).expect("parse compose frames");
+        let cout = ComposeTargetEngine.compile(&cgraph).expect("compile compose frames");
+        let cframes = cout.payload["frames"].as_array().expect("compose frames array");
+        assert_eq!(cframes.len(), 1);
+        assert_eq!(cframes[0]["component"].as_str(), Some("FeedScreen"));
+        assert_eq!(cframes[0]["x"].as_f64(), Some(20.0));
+        assert_eq!(cframes[0]["y"].as_f64(), Some(40.0));
+        assert_eq!(cframes[0]["width"].as_f64(), Some(412.0));
+        assert_eq!(cframes[0]["height"].as_f64(), Some(915.0));
     }
 }

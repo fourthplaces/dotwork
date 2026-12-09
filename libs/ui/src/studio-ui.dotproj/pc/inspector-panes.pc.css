@@ -11,7 +11,7 @@
 
 ._pc_InspectorLegoKitCanvas_div_c838d4e2_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border-bottom: 1px solid var(--dw-border, #24242c);
   display: flex;
   justify-content: space-between;
@@ -65,7 +65,7 @@
 
 ._pc_BrushworkPropertiesCanvas_div_3a30e724_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border-bottom: 1px solid var(--dw-border, #24242c);
   display: flex;
   justify-content: space-between;
@@ -115,7 +115,7 @@
 
 ._pc_RenderModulePropertiesCanvas_div_56ef7a75_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border-bottom: 1px solid var(--dw-border, #24242c);
   display: flex;
   justify-content: space-between;
@@ -165,7 +165,7 @@
 
 ._pc_HtmlPropertiesCanvas_div_d380a6d9_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border-bottom: 1px solid var(--dw-border, #24242c);
   display: flex;
   justify-content: space-between;

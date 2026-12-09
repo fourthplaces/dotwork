@@ -97,7 +97,7 @@
 
 ._pc_ProjectCard_div_0337d440_0 {
   aspect-ratio: 16 / 10;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border-bottom: 1px solid var(--dw-border, #24242c);
   overflow: hidden;
   position: relative;
@@ -164,12 +164,12 @@
 }
 
 ._pc_PaletteTile_button_160d7774_0.v-hovered {
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-ink, #f3f2ed);
 }
 
 ._pc_PaletteTile_div_256cc55d_0 {
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  border: 1px solid var(--dw-tintBorder, rgba(255, 255, 255, 0.18));
   height: 28px;
   border-radius: var(--dw-radiusPill, 999px);
   width: 28px;

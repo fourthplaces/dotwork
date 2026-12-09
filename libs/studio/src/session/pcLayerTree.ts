@@ -429,13 +429,55 @@ function projectNodes(
       ? (mountedArtifact.capabilities.categoryLabel ?? mountedArtifact.targetId)
       : null;
 
+    // Collapse single-child text wrapper elements (`Text { text label }`, `p { text "Hi" }`)
+    // into one clean `text` row so Layers never displays redundant stacked `□ Text -> T {label}` pairs.
+    const singleTextChild =
+      node.kind === 'element' &&
+      mountedChildNodes.length === 0 &&
+      children.length === 1 &&
+      children[0]!.kind === 'text' &&
+      (children[0]!.children?.length ?? 0) === 0
+        ? children[0]!
+        : null;
+    const effectiveChildren = singleTextChild ? [] : children;
+    const isSelectedIncludingCollapsedText =
+      isSelected ||
+      Boolean(
+        singleTextChild &&
+          options.selectedEntityId &&
+          (options.selectedEntityId === singleTextChild.virtId ||
+            (singleTextChild.sourceId && options.selectedEntityId === singleTextChild.sourceId)),
+      );
+    const isFocusedIncludingCollapsedText =
+      isFocused ||
+      Boolean(
+        singleTextChild &&
+          options.focusedEntityId &&
+          (options.focusedEntityId === singleTextChild.virtId ||
+            (singleTextChild.sourceId && options.focusedEntityId === singleTextChild.sourceId)),
+      );
+    const lowerLabel = node.label.trim().toLowerCase();
+    const isGenericTagLabel =
+      (Boolean(node.tagType) && lowerLabel === node.tagType!.toLowerCase()) ||
+      (!node.tagType &&
+        (lowerLabel === 'text' ||
+          lowerLabel === 'p' ||
+          lowerLabel === 'span' ||
+          lowerLabel === 'label' ||
+          /^h[1-6]$/.test(lowerLabel)));
+    const collapsedTextName = singleTextChild
+      ? isGenericTagLabel
+        ? singleTextChild.label
+        : `${node.label} · ${singleTextChild.label}`
+      : node.label;
+
     out.push({
       id,
       virtId: node.virtId,
       sourceId: node.sourceId ?? undefined,
       parentId: startParentId,
-      name: node.label,
-      kind: node.kind,
+      name: collapsedTextName,
+      kind: singleTextChild ? 'text' : node.kind,
       tagType: displayTagType,
       badge: isActiveScene
         ? 'Active'
@@ -458,10 +500,10 @@ function projectNodes(
       isPublic: Boolean(node.isPublic),
       color: matched?.color ?? null,
       indent: startIndent,
-      hasChildren: children.length > 0 || mountedChildNodes.length > 0,
+      hasChildren: effectiveChildren.length > 0 || mountedChildNodes.length > 0,
       hidden: matched?.hidden ?? false,
-      selected: isSelected,
-      focused: isFocused,
+      selected: isSelectedIncludingCollapsedText,
+      focused: isFocusedIncludingCollapsedText,
       toggleable: Boolean(matched),
       focusable: Boolean(matched),
       deletable:
@@ -469,9 +511,9 @@ function projectNodes(
         (node.kind !== 'insert' || (node.slotState === 'filled' && Boolean(node.sourceId))),
     });
 
-    if (children.length > 0) {
+    if (effectiveChildren.length > 0) {
       projectNodes(
-        children,
+        effectiveChildren,
         startIndent + 1,
         id,
         options,

@@ -126,6 +126,7 @@ export function App(props: {
               directPromptFocusNonce={props.directPromptFocusNonce}
               selectedCanvasToolId={selectedCanvasToolId}
               onSelectCanvasTool={setSelectedCanvasToolId}
+              canMutateCanvas={Boolean(props.onPcLayerMutate)}
             />
           }
           stage={

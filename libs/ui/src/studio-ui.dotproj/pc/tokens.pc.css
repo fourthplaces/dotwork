@@ -7,6 +7,10 @@
   --dw-surfaceHover: #1c1c22;
   --dw-glass: rgba(16, 16, 20, 0.9);
   --dw-panelGlass: rgba(15, 16, 21, 0.72);
+  --dw-tintSubtle: rgba(255, 255, 255, 0.035);
+  --dw-tintHover: rgba(255, 255, 255, 0.08);
+  --dw-tintActive: rgba(255, 255, 255, 0.13);
+  --dw-tintBorder: rgba(255, 255, 255, 0.18);
   --dw-border: #24242c;
   --dw-borderStrong: #343440;
   --dw-ink: #f3f2ed;
@@ -58,23 +62,27 @@
 }
 
 :root[data-pc-variant~="light"], :host([data-pc-variant~="light"]), [data-pc-variant~="light"] {
-  --dw-bg: #f4f5f7;
+  --dw-bg: #f0f1f4;
   --dw-panel: #ffffff;
-  --dw-panelStrong: #eef0f4;
-  --dw-panelHover: rgba(17, 18, 22, 0.055);
-  --dw-surface: #ffffff;
-  --dw-surfaceHover: #eef0f4;
-  --dw-glass: rgba(255, 255, 255, 0.92);
-  --dw-panelGlass: rgba(255, 255, 255, 0.74);
-  --dw-border: #e2e5ec;
-  --dw-borderStrong: #cbd1dc;
-  --dw-ink: #111216;
-  --dw-inkDim: rgba(17, 18, 22, 0.58);
-  --dw-prose: #2c2f38;
-  --dw-muted: #5d6270;
-  --dw-faint: #757b8a;
-  --dw-ivory: #111216;
-  --dw-ivoryInk: #f4f5f7;
+  --dw-panelStrong: #f5f6f8;
+  --dw-panelHover: rgba(15, 23, 42, 0.05);
+  --dw-surface: #f6f7f9;
+  --dw-surfaceHover: #ebedf2;
+  --dw-glass: rgba(255, 255, 255, 0.97);
+  --dw-panelGlass: rgba(255, 255, 255, 0.96);
+  --dw-tintSubtle: rgba(15, 23, 42, 0.035);
+  --dw-tintHover: rgba(15, 23, 42, 0.065);
+  --dw-tintActive: rgba(15, 23, 42, 0.11);
+  --dw-tintBorder: rgba(15, 23, 42, 0.16);
+  --dw-border: rgba(15, 23, 42, 0.09);
+  --dw-borderStrong: rgba(15, 23, 42, 0.16);
+  --dw-ink: #0f172a;
+  --dw-inkDim: rgba(15, 23, 42, 0.56);
+  --dw-prose: #334155;
+  --dw-muted: #64748b;
+  --dw-faint: #94a3b8;
+  --dw-ivory: #0f172a;
+  --dw-ivoryInk: #ffffff;
   --dw-componentInk: #6d28d9;
   --dw-instanceInk: #7c3aed;
   --dw-slotBlue: #2563eb;

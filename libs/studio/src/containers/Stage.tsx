@@ -69,6 +69,53 @@ function formatProviderBadge(raw?: string | null): string {
   return 'Local Vision';
 }
 
+/**
+ * Single source of truth for resolving the active target plugin and its actionable canvas tools.
+ * Shared by both `Stage` (gesture & shortcut dispatch) and `StageBottomBar` (toolbar icons)
+ * so canvas affordances never drift or expose dead tools for read-only / non-drawing engines.
+ */
+function resolveActiveCanvasToolContext(opts: {
+  scopeStack: ReadonlyArray<{ targetId: string; readOnly?: boolean }>;
+  pcTarget?: string | null;
+  projectTargetId?: string | null;
+  engineRegistry?: RenderEngineRegistry;
+  canMutateCanvas: boolean;
+  selectedCanvasToolId?: string;
+}) {
+  const activeScope =
+    opts.scopeStack.length > 1 ? opts.scopeStack[opts.scopeStack.length - 1] ?? null : null;
+  const activePageTargetId =
+    opts.pcTarget && opts.pcTarget !== 'any' ? opts.pcTarget : null;
+  const activeScopeTargetId =
+    (activeScope ? activeScope.targetId : null) ??
+    activePageTargetId ??
+    opts.projectTargetId ??
+    null;
+  const activePlugin = activeScopeTargetId
+    ? opts.engineRegistry?.get(activeScopeTargetId) ?? null
+    : null;
+  const activeCanvasTools =
+    !activeScope?.readOnly &&
+    opts.canMutateCanvas &&
+    activePlugin?.buildToolGestureOps &&
+    activePlugin.canvasTools &&
+    activePlugin.canvasTools.length > 1
+      ? activePlugin.canvasTools
+      : undefined;
+  const resolvedCanvasToolId = activeCanvasTools?.some(
+    (t) => t.id === opts.selectedCanvasToolId,
+  )
+    ? opts.selectedCanvasToolId
+    : activeCanvasTools?.[0]?.id;
+  return {
+    activeScope,
+    activeScopeTargetId,
+    activePlugin,
+    activeCanvasTools,
+    resolvedCanvasToolId,
+  };
+}
+
 export function Stage(props: {
   onCanvasMount: (canvas: HTMLCanvasElement | null) => void;
   onSurfaceMount?: (el: HTMLElement | null) => void;
@@ -209,21 +256,21 @@ export function Stage(props: {
   const dispatchCanvasTool = (event: CanvasToolEvent) =>
     setCanvasToolState((prev) => transitionCanvasToolState(prev, event));
 
-  const activeScopeTargetId =
-    (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
-    project?.targetId ??
-    null;
-  const activeCanvasTools = activeScopeTargetId
-    ? props.engineRegistry?.get(activeScopeTargetId)?.canvasTools
-    : undefined;
-  const resolvedCanvasToolId = activeCanvasTools?.some((t) => t.id === selectedCanvasToolId)
-    ? selectedCanvasToolId
-    : activeCanvasTools?.[0]?.id;
+  const {
+    activeScopeTargetId,
+    activePlugin,
+    activeCanvasTools,
+    resolvedCanvasToolId,
+  } = resolveActiveCanvasToolContext({
+    scopeStack,
+    pcTarget: pcTree?.target,
+    projectTargetId: project?.targetId,
+    engineRegistry: props.engineRegistry,
+    canMutateCanvas: Boolean(props.onPcLayerMutate),
+    selectedCanvasToolId,
+  });
 
   const isSurfaceEngine = isDomSurfaceProject(project);
-  const activePlugin = activeScopeTargetId
-    ? props.engineRegistry?.get(activeScopeTargetId) ?? null
-    : null;
   const rootPlugin = project?.targetId
     ? props.engineRegistry?.get(project.targetId) ?? null
     : null;
@@ -1652,6 +1699,7 @@ export function StageBottomBar(props: {
   directPromptFocusNonce?: number;
   selectedCanvasToolId?: string;
   onSelectCanvasTool?: (toolId: string) => void;
+  canMutateCanvas?: boolean;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -1703,20 +1751,19 @@ export function StageBottomBar(props: {
     return null;
   }, [activeSceneIndex, entities, pcTree, runtimeLayers, selectedEntityId]);
 
-  const activeScopeTargetId =
-    (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
-    project?.targetId ??
-    null;
-  const activePlugin = activeScopeTargetId
-    ? props.engineRegistry?.get(activeScopeTargetId) ?? null
-    : null;
+  const {
+    activePlugin,
+    activeCanvasTools,
+    resolvedCanvasToolId,
+  } = resolveActiveCanvasToolContext({
+    scopeStack,
+    pcTarget: pcTree?.target,
+    projectTargetId: project?.targetId,
+    engineRegistry: props.engineRegistry,
+    canMutateCanvas: props.canMutateCanvas ?? true,
+    selectedCanvasToolId: props.selectedCanvasToolId,
+  });
   const activeCaps = activePlugin?.capabilities ?? null;
-  const activeCanvasTools = activePlugin?.canvasTools;
-  const resolvedCanvasToolId = activeCanvasTools?.some(
-    (t) => t.id === props.selectedCanvasToolId,
-  )
-    ? props.selectedCanvasToolId
-    : activeCanvasTools?.[0]?.id;
   const setSelectedCanvasToolId = props.onSelectCanvasTool;
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');

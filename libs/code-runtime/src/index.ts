@@ -57,14 +57,18 @@ export {
   type WebSurfacePluginSpec,
 } from './webSurfaceHost.ts';
 export {
+  computeNativeFramesLayout,
   createNativeSelectionManipulator,
   createNativeSurfaceHost,
   createStreamSurfacePluginFromDescriptor,
   defineNativeSurfacePlugin,
   defineStreamSurfacePlugin,
   NATIVE_DEVICE_PRESETS,
+  parseNativeArtboardFrames,
   projectNativeRectsToContainer,
+  type NativeArtboardFrame,
   type NativeDevicePreset,
+  type NativeFramesViewportState,
   type NativePreviewDiagnostic,
   type NativePreviewPayload,
   type NativePreviewResponse,

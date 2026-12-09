@@ -97,7 +97,7 @@ public component PillButton {
       border: { width: 1px, style: solid, color: theme.border }
       font: { family: inherit, size: theme.textSm, weight: 500 }
       color: theme.ink
-      background: rgba(255, 255, 255, 0.04)
+      background: theme.tintSubtle
       cursor: pointer
       transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease
     }
@@ -105,9 +105,9 @@ public component PillButton {
       border: { width: 1px, style: solid, color: theme.ink }
     }
     style variant primary {
-      background: theme.ink
-      color: theme.bg
-      border: { width: 1px, style: solid, color: theme.ink }
+      background: theme.ivory
+      color: theme.ivoryInk
+      border: { width: 1px, style: solid, color: theme.ivory }
       font: { weight: 550 }
     }
     style variant disabled {
@@ -153,18 +153,18 @@ public component IconCircleBtn {
       color: theme.ink
     }
     style variant active {
-      background: theme.ink
-      color: theme.bg
-      border: { width: 1px, style: solid, color: theme.ink }
+      background: theme.ivory
+      color: theme.ivoryInk
+      border: { width: 1px, style: solid, color: theme.ivory }
     }
     style variant ivory {
-      background: theme.ink
-      color: theme.bg
-      border: { width: 1px, style: solid, color: theme.ink }
+      background: theme.ivory
+      color: theme.ivoryInk
+      border: { width: 1px, style: solid, color: theme.ivory }
     }
     style variant ivory + hovered {
       opacity: 0.9
-      color: theme.bg
+      color: theme.ivoryInk
     }
     style variant disabled {
       opacity: 0.28
@@ -186,7 +186,7 @@ public component ShortcutRow {
       gap: theme.space04
       padding: { x: theme.space04, y: theme.space03 }
       radius: 7px
-      background: rgba(255, 255, 255, 0.025)
+      background: theme.tintSubtle
       font: { size: theme.textXs }
       color: theme.prose
     }
@@ -222,7 +222,7 @@ public component ShortcutRow {
         padding: { x: 6px, y: theme.space01 }
         radius: theme.radiusSm
         border: { width: 1px, style: solid, color: theme.borderStrong }
-        background: rgba(255, 255, 255, 0.05)
+        background: theme.tintSubtle
         color: theme.ink
         font: { size: 10.5px, weight: 500 }
         flexShrink: 0
@@ -240,7 +240,7 @@ public component JsonPreBox {
       margin: { top: theme.space02, right: 0, bottom: 0, left: 0 }
       padding: theme.space04
       radius: theme.radiusMd
-      background: rgba(0, 0, 0, 0.45)
+      background: theme.surface
       border: { width: 1px, style: solid, color: theme.border }
       font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 11px, lineHeight: 1.5 }
       color: theme.prose

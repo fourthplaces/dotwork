@@ -9,7 +9,7 @@
 
 ._pc_SidebarTabBar_div_fc7be859_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   display: inline-flex;
   gap: var(--dw-space02, 4px);
   padding: var(--dw-space02, 4px);
@@ -38,7 +38,7 @@
 }
 
 ._pc_SidebarTab_button_f58cfcd2_0.v-active {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--dw-tintActive, rgba(255, 255, 255, 0.13));
   color: var(--dw-ink, #f3f2ed);
   font-weight: 550;
 }
@@ -229,8 +229,8 @@
 }
 
 ._pc_ComponentDefRow_div_df8d618e_0.v-hovered, ._pc_ComponentDefRow_div_df8d618e_0:hover {
-  background: rgba(236, 235, 230, 0.06);
-  color: #f3e8ff;
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
+  color: var(--dw-componentInk, #e9d5ff);
 }
 
 ._pc_ComponentDefRow_span_334495f9_0 {
@@ -276,22 +276,17 @@
 }
 
 ._pc_RowIconAction_button_4457a94c_0.v-hovered, ._pc_RowIconAction_button_4457a94c_0:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: var(--dw-ink, #f3f2ed);
-}
-
-:host([data-pc-variant~="light"]) ._pc_RowIconAction_button_4457a94c_0.v-hovered, :host([data-pc-variant~="light"]) ._pc_RowIconAction_button_4457a94c_0:hover, [data-pc-variant~="light"] ._pc_RowIconAction_button_4457a94c_0.v-hovered, [data-pc-variant~="light"] ._pc_RowIconAction_button_4457a94c_0:hover {
-  background: rgba(15, 23, 42, 0.08);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
   color: var(--dw-ink, #f3f2ed);
 }
 
 ._pc_RowIconAction_button_4457a94c_0.v-slot {
-  color: #93c5fd;
+  color: var(--dw-slotText, #bfdbfe);
 }
 
 ._pc_RowIconAction_button_4457a94c_0.v-slot.v-hovered, ._pc_RowIconAction_button_4457a94c_0.v-slot:hover {
-  background: rgba(96, 149, 255, 0.2);
-  color: #eff6ff;
+  background: rgba(96, 149, 255, 0.18);
+  color: var(--dw-slotBlue, #6095ff);
 }
 
 ._pc_RowIconAction_button_4457a94c_0.v-danger.v-hovered, ._pc_RowIconAction_button_4457a94c_0.v-danger:hover {
