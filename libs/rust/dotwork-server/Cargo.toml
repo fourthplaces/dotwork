@@ -36,7 +36,7 @@ base64 = "0.22"
 parking_lot = "0.12"
 sha2 = "0.10"
 live-view = { git = "https://github.com/fourthplaces/shared.git", rev = "bafa6992bbd6830dfd2e73c3e812b96ea5913ca0" }
-collab-guard = { git = "https://github.com/fourthplaces/shared.git", rev = "da0f1e0694e01f6d8a193e418fe313766314f9d8", features = ["revocation"] }
+collab-guard = { git = "https://github.com/fourthplaces/shared.git", rev = "b25ec5cc667e005e69faa37dde660ead914c5fec", features = ["revocation"] }
 surface-stream = { git = "https://github.com/fourthplaces/shared.git", rev = "2b3e9780eda99b78310e6b20385c649924156c58" }
 zip = { version = "2.6", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
