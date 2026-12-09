@@ -904,11 +904,11 @@ test('HtmlPatchSurface exposes controlMount to backing scripts and fills viewpor
         targetId: 'dotwork/brushwork',
         capabilities: mockBrushworkCaps,
         interface: {
+          targetId: 'dotwork/brushwork',
+          componentName: 'TheBoatAndTheGull',
           params: [],
           variants: [],
           scenes: [],
-          cues: [],
-          drivers: [],
           sizing: { mode: 'responsive' },
         },
         payload: { scenes: [] },
