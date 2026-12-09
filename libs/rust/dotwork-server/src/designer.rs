@@ -65,6 +65,7 @@ pub struct VisionImageInput {
 
 pub type DesignerFuture<'a> = Pin<Box<dyn Future<Output = Result<DesignerTurnOutput, String>> + Send + 'a>>;
 pub type VisionJsonFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
+pub type VisionTextFuture<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
 pub type GenerateImageFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>;
 pub type TokenDeltaCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -95,6 +96,23 @@ pub trait DesignerProvider: Send + Sync {
         _on_delta: TokenDeltaCallback,
     ) -> VisionJsonFuture<'a> {
         self.vision_json(system_prompt, user_prompt, images)
+    }
+
+    /// Raw-text streaming variant supporting hybrid Fast Lane (`@edit`/`@append` + raw ```pc) AND
+    /// JSON tool calls on the exact same stream without forcing JSON-only MIME types.
+    fn vision_text_stream<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        images: &'a [VisionImageInput],
+        on_delta: TokenDeltaCallback,
+    ) -> VisionTextFuture<'a> {
+        Box::pin(async move {
+            let v = self
+                .vision_json_stream(system_prompt, user_prompt, images, on_delta)
+                .await?;
+            serde_json::to_string(&v).map_err(|e| e.to_string())
+        })
     }
 
     /// Generic image-conditioned illustration generator (e.g. turning rough doodles/sketches into
@@ -530,9 +548,26 @@ impl DesignerProvider for LlmDesignerProvider {
                 return Err("No AI agent or API key available.".to_string());
             }
             let raw_text = self
-                .call_text_provider_stream(&cfg, system_prompt, user_prompt, images, on_delta)
+                .call_text_provider_stream(&cfg, system_prompt, user_prompt, images, on_delta, true)
                 .await?;
             extract_json_value(&raw_text)
+        })
+    }
+
+    fn vision_text_stream<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        images: &'a [VisionImageInput],
+        on_delta: TokenDeltaCallback,
+    ) -> VisionTextFuture<'a> {
+        Box::pin(async move {
+            let cfg = self.resolve();
+            if !cfg.is_ready() {
+                return Err("No AI agent or API key available.".to_string());
+            }
+            self.call_text_provider_stream(&cfg, system_prompt, user_prompt, images, on_delta, false)
+                .await
         })
     }
 
@@ -635,9 +670,13 @@ impl LlmDesignerProvider {
         prompt: &str,
         images: &[VisionImageInput],
         on_delta: TokenDeltaCallback,
+        json_only: bool,
     ) -> Result<String, String> {
         match cfg.provider.as_str() {
-            "gemini" => self.call_gemini_stream(cfg, system, prompt, images, on_delta).await,
+            "gemini" => {
+                self.call_gemini_stream(cfg, system, prompt, images, on_delta, json_only)
+                    .await
+            }
             "anthropic" => {
                 self.call_anthropic_stream(cfg, system, prompt, images, on_delta)
                     .await
@@ -789,6 +828,7 @@ impl LlmDesignerProvider {
         prompt: &str,
         images: &[VisionImageInput],
         on_delta: TokenDeltaCallback,
+        json_only: bool,
     ) -> Result<String, String> {
         let mut parts = vec![json!({ "text": prompt })];
         for img in images.iter().take(4) {
@@ -803,6 +843,11 @@ impl LlmDesignerProvider {
             "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse",
             cfg.model
         );
+        let gen_cfg = if json_only {
+            json!({ "responseMimeType": "application/json", "temperature": 0.35 })
+        } else {
+            json!({ "temperature": 0.35 })
+        };
         let mut resp = self
             .http
             .post(&url)
@@ -810,7 +855,7 @@ impl LlmDesignerProvider {
             .json(&json!({
                 "system_instruction": { "parts": [{ "text": system }] },
                 "contents": [{ "role": "user", "parts": parts }],
-                "generationConfig": { "responseMimeType": "application/json", "temperature": 0.35 }
+                "generationConfig": gen_cfg
             }))
             .send()
             .await
@@ -1692,7 +1737,7 @@ async fn call_apple_foundation_raw(system: &str, prompt: &str) -> Result<String,
     }
 }
 
-fn extract_json_value(raw: &str) -> Result<Value, String> {
+pub(crate) fn extract_json_value(raw: &str) -> Result<Value, String> {
     let trimmed = raw.trim();
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
         return Ok(v);

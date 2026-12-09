@@ -134,7 +134,7 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
           const pinCoords = { x: anchor.localUv[0], y: anchor.localUv[1] };
           const isComponentAnchor = 'component' in anchor;
           const entityId = isComponentAnchor
-            ? anchor.instancePath || anchor.component || null
+            ? anchor.component || anchor.instancePath || null
             : anchor.entityId ?? null;
           projected.push({
             id: thread.id,
@@ -436,6 +436,35 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       ns.attachments = [];
       return;
     }
+    case 'notes/chatDeltaReceived': {
+      const pid = draft.workspace.openProjectId;
+      if (!pid || !event.text.trim()) return;
+      // Attach live streaming text onto the latest non-seed, non-pin chat message for this project.
+      let targetNote: NoteItem | null = null;
+      for (let i = ns.items.length - 1; i >= 0; i -= 1) {
+        const candidate = ns.items[i];
+        if (candidate && candidate.projectId === pid && !candidate.isSeed && !candidate.pin) {
+          targetNote = candidate;
+          break;
+        }
+      }
+      if (!targetNote) return;
+      const streamReplyId = `stream-${event.turnId}`;
+      const existing = targetNote.replies.find((r) => r.id === streamReplyId);
+      if (existing) {
+        existing.text = event.text;
+        existing.streaming = event.streaming;
+      } else {
+        targetNote.replies.push({
+          id: streamReplyId,
+          author: 'designer',
+          text: event.text,
+          at: event.at,
+          streaming: event.streaming,
+        });
+      }
+      return;
+    }
     case 'designer/turnFinished': {
       const note = ns.items.find(
         (n) => n.id === event.noteId || n.clientNoteId === event.noteId,
@@ -446,10 +475,16 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
           (r) =>
             r.author === 'designer' &&
             (r.id === event.reply.id ||
+              r.id.startsWith('stream-') ||
               (incomingText.length > 0 && r.text.trim() === incomingText) ||
               (note.isRoomBacked && note.replies.length === 1)),
         );
         if (existingReply) {
+          if (existingReply.id.startsWith('stream-')) {
+            existingReply.id = event.reply.id;
+            existingReply.text = event.reply.text;
+            existingReply.streaming = false;
+          }
           if (!existingReply.agentSteps?.length && event.reply.agentSteps?.length) {
             existingReply.agentSteps = event.reply.agentSteps;
           }
