@@ -64,6 +64,14 @@ pub enum MutationOp {
         property: String,
         path: Vec<String>,
     },
+    /// Swap an element's tag identifier in-place (e.g. `VStack` <-> `HStack` <-> `ZStack` or
+    /// `Column` <-> `Row` <-> `Box`), preserving all children, styles, args, and overrides.
+    /// Exact inverse is `SetElementTag` with the previous tag.
+    SetElementTag {
+        #[serde(alias = "elementId")]
+        element_id: String,
+        tag: String,
+    },
     /// Set or insert a named argument on an element (`at`, `size`, `depth`, `kind`, `move`, etc.),
     /// optionally patching a nested sub-path inside a composite arg (e.g. `turn.angle`, `curve.loops`).
     SetElementArg {
@@ -434,6 +442,12 @@ impl MutationOp {
                 segs.push(combo_key(variant_combo));
                 segs.push(property.clone());
                 segs.extend(path.iter().cloned());
+                segs
+            }
+            MutationOp::SetElementTag { element_id, .. } => {
+                let mut segs = vec!["el".to_string()];
+                segs.extend(element_id.split('/').map(str::to_string));
+                segs.push("tag".to_string());
                 segs
             }
             MutationOp::SetElementArg {
@@ -865,6 +879,28 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 property: property.clone(),
                 path: path.clone(),
                 value: removed,
+            })
+        }
+        MutationOp::SetElementTag { element_id, tag } => {
+            let next_tag = tag.trim();
+            if next_tag.is_empty()
+                || !next_tag
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                return None;
+            }
+            let el = find_element_mut(doc, element_id)?;
+            if el.tag == next_tag {
+                return Some(MutationOp::SetElementTag {
+                    element_id: element_id.clone(),
+                    tag: el.tag.clone(),
+                });
+            }
+            let prev_tag = std::mem::replace(&mut el.tag, next_tag.to_string());
+            Some(MutationOp::SetElementTag {
+                element_id: element_id.clone(),
+                tag: prev_tag,
             })
         }
         MutationOp::SetElementArg {
@@ -3635,6 +3671,52 @@ public component Hero {
 
         apply_mutation_with_inverse(&mut doc, &inv_apply_new).expect("undo apply new");
         apply_mutation_with_inverse(&mut doc, &inv_new_style).expect("undo add style mixin");
+        assert_eq!(serialize_document(&doc), original);
+    }
+
+    #[test]
+    fn set_element_tag_swaps_container_layout_and_roundtrips_inverse() {
+        let src = r#"target swiftui
+
+public component Card {
+  render VStack {
+    style {
+      padding: 16px
+      gap: 8px
+    }
+    Text {
+      text "Hello"
+    }
+  }
+}
+"#;
+        let mut doc = parse_document(src, "card.pc").expect("parse");
+        let original = serialize_document(&doc);
+        let root_id = doc.components[0].render.as_ref().unwrap().id.clone();
+        let inv = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetElementTag {
+                element_id: root_id.clone(),
+                tag: "HStack".to_string(),
+            },
+        )
+        .expect("setElementTag");
+        let swapped = serialize_document(&doc);
+        assert!(swapped.contains("render HStack {"), "{swapped}");
+        assert!(swapped.contains("padding: 16px"), "{swapped}");
+        assert!(swapped.contains("text \"Hello\""), "{swapped}");
+
+        // Reject invalid / empty tag identifiers cleanly.
+        assert!(apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetElementTag {
+                element_id: root_id,
+                tag: "bad tag!".to_string(),
+            },
+        )
+        .is_none());
+
+        apply_mutation_with_inverse(&mut doc, &inv).expect("undo setElementTag");
         assert_eq!(serialize_document(&doc), original);
     }
 }

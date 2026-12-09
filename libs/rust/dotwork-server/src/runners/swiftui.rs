@@ -68,6 +68,7 @@ impl SurfaceRunnerBackend for SwiftUiRunnerBackend {
             primitives: Some(SurfacePrimitivesDescriptor {
                 stack: "VStack".to_string(),
                 row: "HStack".to_string(),
+                overlay: Some("ZStack".to_string()),
                 text: "Text".to_string(),
                 icon: Some("Image".to_string()),
                 icon_arg_name: Some("systemName".to_string()),

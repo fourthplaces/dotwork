@@ -17,10 +17,13 @@ import type {
   CanvasToolGesture,
   CanvasToolSpec,
   EngineCapabilities,
+  EnginePcStyleSchema,
   EngineSelectionManipulator,
   HitCandidate,
   HitTestRequest,
   HitTestResult,
+  InspectorControlValue,
+  InspectorSection,
   PcLayerNode,
   PcLayerTree,
   PcMutationOp,
@@ -1354,6 +1357,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 export interface SurfacePrimitivesDescriptor {
   stack: string;
   row: string;
+  overlay?: string;
   text: string;
   icon?: string;
   iconArgName?: string;
@@ -1493,15 +1497,14 @@ export function createNativeSelectionManipulator(
 
 export const NATIVE_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
   { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
-  { id: 'frame', label: 'Frame', icon: 'frame', shortcut: 'F', cursor: 'crosshair' },
+  { id: 'frame', label: 'Container', icon: 'box', shortcut: 'F', cursor: 'crosshair' },
   { id: 'text', label: 'Text', icon: 'text', shortcut: 'T', cursor: 'text' },
-  { id: 'image', label: 'Image', icon: 'image', shortcut: 'I', cursor: 'copy' },
 ];
 
 /**
- * Synthesize only the canonical Figma-standard canvas tools backed by a surface's declared `primitives`.
- * Non-UI stream surfaces (e.g. 3D/game/shader viewports that omit `primitives`) get `undefined`
- * so Studio hides UI layout tools automatically.
+ * Synthesize only the two universal UI primitives (`Container` + `Text`, alongside `Select`)
+ * when backed by a surface's declared `primitives`. Non-UI stream surfaces (e.g. 3D/game/shader
+ * viewports that omit `primitives`) get `undefined` so Studio hides UI layout tools automatically.
  */
 export function buildCanvasToolsFromPrimitives(
   primitives?: SurfacePrimitivesDescriptor,
@@ -1511,15 +1514,77 @@ export function buildCanvasToolsFromPrimitives(
     { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
   ];
   if (primitives.stack?.trim()) {
-    tools.push({ id: 'frame', label: 'Frame', icon: 'frame', shortcut: 'F', cursor: 'crosshair' });
+    tools.push({ id: 'frame', label: 'Container', icon: 'box', shortcut: 'F', cursor: 'crosshair' });
   }
   if (primitives.text?.trim()) {
     tools.push({ id: 'text', label: 'Text', icon: 'text', shortcut: 'T', cursor: 'text' });
   }
-  if (primitives.icon?.trim()) {
-    tools.push({ id: 'image', label: 'Image', icon: 'image', shortcut: 'I', cursor: 'copy' });
-  }
   return tools.length > 1 ? tools : undefined;
+}
+
+const NATIVE_LAYOUT_CONTROL_ID = 'native.layout.direction';
+
+/**
+ * Generic Design-tab Container Layout switcher driven strictly by `SurfacePrimitivesDescriptor`
+ * (`stack` / `row` / optional `overlay`). Clicking Vertical / Horizontal / Overlay emits a
+ * reversible `setElementTag` AST op so designers think in one Container primitive while generated
+ * code stays 100% idiomatic native (`VStack`/`HStack`/`ZStack`, `Column`/`Row`/`Box`, etc.).
+ */
+export function createNativeContainerStyleSchema(
+  primitives: SurfacePrimitivesDescriptor,
+): EnginePcStyleSchema {
+  const options: Array<{ value: string; label: string }> = [];
+  if (primitives.stack?.trim()) {
+    options.push({ value: primitives.stack.trim(), label: 'Vertical' });
+  }
+  if (primitives.row?.trim() && primitives.row.trim() !== primitives.stack?.trim()) {
+    options.push({ value: primitives.row.trim(), label: 'Horizontal' });
+  }
+  if (
+    primitives.overlay?.trim() &&
+    !options.some((o) => o.value === primitives.overlay!.trim())
+  ) {
+    options.push({ value: primitives.overlay.trim(), label: 'Overlay' });
+  }
+  const allowedTags = new Set(options.map((o) => o.value));
+
+  return {
+    ownsControl: (controlId: string) => controlId === NATIVE_LAYOUT_CONTROL_ID,
+    buildSections: ({ node }): InspectorSection[] => {
+      if (options.length < 2) return [];
+      const tag = typeof node.tag === 'string' ? node.tag.trim() : '';
+      if (!tag || !allowedTags.has(tag)) return [];
+      if ('isReadOnly' in node && node.isReadOnly) return [];
+      return [
+        {
+          id: 'native.layout',
+          title: 'Layout',
+          scope: 'entity',
+          tab: 'design',
+          replacesRawStyles: false,
+          controls: [
+            {
+              kind: 'pills',
+              id: NATIVE_LAYOUT_CONTROL_ID,
+              label: 'Direction',
+              value: tag,
+              options,
+            },
+          ],
+        },
+      ];
+    },
+    buildMutations: (controlId: string, value: InspectorControlValue, { elementId }): PcMutationOp[] => {
+      if (controlId !== NATIVE_LAYOUT_CONTROL_ID || typeof value !== 'string') return [];
+      const nextTag = value.trim();
+      if (!allowedTags.has(nextTag)) return [];
+      return [{ op: 'setElementTag', elementId, tag: nextTag }];
+    },
+    buildResetMutations: (controlId: string, { elementId }): PcMutationOp[] => {
+      if (controlId !== NATIVE_LAYOUT_CONTROL_ID || !primitives.stack?.trim()) return [];
+      return [{ op: 'setElementTag', elementId, tag: primitives.stack.trim() }];
+    },
+  };
 }
 
 export function buildNativeToolGestureOps(
@@ -1759,6 +1824,9 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
   return {
     targetId: spec.targetId,
     capabilities,
+    ...(declaredPrimitives
+      ? { pcStyleSchema: createNativeContainerStyleSchema(declaredPrimitives) }
+      : {}),
     selectionManipulator: createNativeSelectionManipulator(() => activeLogicalScale),
     ...(declaredPrimitives
       ? {

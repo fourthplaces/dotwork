@@ -78,9 +78,8 @@ export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
 
 export const HTML_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
   { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
-  { id: 'frame', label: 'Frame', icon: 'frame', shortcut: 'F', cursor: 'crosshair' },
+  { id: 'frame', label: 'Container', icon: 'box', shortcut: 'F', cursor: 'crosshair' },
   { id: 'text', label: 'Text', icon: 'text', shortcut: 'T', cursor: 'text' },
-  { id: 'image', label: 'Image', icon: 'image', shortcut: 'I', cursor: 'copy' },
 ];
 
 export function htmlDropActions(kind: DropSourceKind): DropActionSpec[] {

@@ -655,18 +655,51 @@ test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed meas
   assert.equal(nonUiPlugin.buildToolGestureOps, undefined);
   assert.equal(nonUiPlugin.buildStarterPage, undefined);
 
-  // Partial primitives (no `icon`) only expose the genuinely backed tools.
-  const noIconPlugin = createStreamSurfacePluginFromDescriptor(
+  // Partial primitives (stack + row + overlay + text) expose universal Select / Container / Text
+  // AND a Design-tab Layout switcher (`Vertical` / `Horizontal` / `Overlay`) that emits `setElementTag`.
+  const composePlugin = createStreamSurfacePluginFromDescriptor(
     {
       targetId: 'compose',
       label: 'Compose',
-      primitives: { stack: 'Column', row: 'Row', text: 'Text' },
+      primitives: { stack: 'Column', row: 'Row', overlay: 'Box', text: 'Text' },
     },
     '/api/dotwork/sessions/s3',
     'app.pc',
   );
   assert.deepEqual(
-    noIconPlugin.canvasTools?.map((t) => t.id),
-    ['select', 'frame', 'text'],
+    composePlugin.canvasTools?.map((t) => ({ id: t.id, label: t.label, icon: t.icon })),
+    [
+      { id: 'select', label: 'Select', icon: 'select' },
+      { id: 'frame', label: 'Container', icon: 'box' },
+      { id: 'text', label: 'Text', icon: 'text' },
+    ],
   );
+  assert.ok(composePlugin.pcStyleSchema, 'stream UI plugin exposes container layout pcStyleSchema');
+  const layoutSections = composePlugin.pcStyleSchema!.buildSections({
+    node: {
+      sourceId: 'el:Main:col1',
+      tag: 'Column',
+      args: {},
+      styles: {},
+    } as never,
+    iface: null,
+    tokenSwatches: [],
+  });
+  assert.equal(layoutSections.length, 1);
+  assert.equal(layoutSections[0]!.title, 'Layout');
+  assert.equal(layoutSections[0]!.tab, 'design');
+  const dirCtrl = layoutSections[0]!.controls[0]!;
+  assert.equal(dirCtrl.kind, 'pills');
+  assert.equal(dirCtrl.value, 'Column');
+  const swapOps = composePlugin.pcStyleSchema!.buildMutations(dirCtrl.id, 'Row', {
+    elementId: 'el:Main:col1',
+  });
+  assert.deepEqual(swapOps, [{ op: 'setElementTag', elementId: 'el:Main:col1', tag: 'Row' }]);
+  // Non-container element (e.g. Text) does NOT show container Layout switcher.
+  const textSections = composePlugin.pcStyleSchema!.buildSections({
+    node: { sourceId: 'el:Main:txt1', tag: 'Text', args: {}, styles: {} } as never,
+    iface: null,
+    tokenSwatches: [],
+  });
+  assert.equal(textSections.length, 0);
 });

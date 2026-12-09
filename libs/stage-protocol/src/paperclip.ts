@@ -328,6 +328,7 @@ export type PcMutationOp =
   | { op: 'setPropDefault'; component: string; prop: string; value: PcExpr }
   | { op: 'setPropDefaultSubKey'; component: string; prop: string; path: string[]; value: PcExpr }
   | { op: 'clearPropDefault'; component: string; prop: string }
+  | { op: 'setElementTag'; elementId: string; tag: string }
   | { op: 'setElementArg'; elementId: string; arg: string; path?: string[]; value: PcExpr }
   | { op: 'removeElementArg'; elementId: string; arg: string; path?: string[] }
   | {
