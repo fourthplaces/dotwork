@@ -22,3 +22,20 @@ dist-embed/
 **/*.dotproj/conversations/
 **/*.dotproj/room/
 **/*.dotproj/preview.png
+
+# Paperclip generated code
+*.pc.tsx
+*.pc.ts
+*.pc.jsx
+*.pc.js
+*.pc.css
+*.pc.d.ts
+*.d.pc.ts
+*.pc.html
+examples/swiftui-*/GeneratedCompose/
+examples/swiftui-*/Sources/*/Generated/
+
+# Generated runtime, WASM & exported code artifacts
+libs/rust/dotwork-server/assets/surface-runtime.js
+libs/render-host/wasm/pkg-player/
+libs/swift/Examples/DotworkIOSDemo/Sources/CurrentsArt.swift

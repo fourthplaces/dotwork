@@ -25,24 +25,29 @@ jobs:
           node-version: "22"
           cache: "pnpm"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@wasm-pack
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: libs/rust -> target
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
-      - name: Architecture walls, spec checks & regression tests
+      - name: Architecture walls, spec checks & generated runtime
         run: |
           node scripts/check-walls.mjs
           pnpm test:walls
           node scripts/generate-engine-spec.mjs --check
-          node scripts/build-surface-runtime.mjs --check
+          node scripts/build-surface-runtime.mjs
       - name: Rust workspace tests
         run: cargo test --manifest-path libs/rust/Cargo.toml --workspace
-      - name: Build paperclip CLI binaries for pc:check
-        run: cargo build --manifest-path libs/rust/Cargo.toml -p paperclip-html --bin pc-react
-      - name: Paperclip codegen check, TypeScript & JS tests
+      - name: Build WASM player & Paperclip outputs
         run: |
-          pnpm pc:check
+          bash scripts/build-rust-wasm.sh
+          cargo build --manifest-path libs/rust/Cargo.toml -p paperclip-html --bin pc-react
+          pnpm pc:build
+      - name: TypeScript & JS tests
+        run: |
           pnpm typecheck:dotwork
           pnpm test
       - name: Build player, web designer & desktop web bundles
@@ -64,15 +69,20 @@ jobs:
           cache: "pnpm"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          target: aarch64-apple-darwin
+          targets: aarch64-apple-darwin, wasm32-unknown-unknown
+      - uses: taiki-e/install-action@wasm-pack
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             libs/rust -> target
             designers/dotwork-desktop/src-tauri -> target
-      - name: Install JS dependencies & build desktop web dist
+      - name: Install JS dependencies & build generated web/WASM/Paperclip artifacts
         run: |
           pnpm install --frozen-lockfile
+          node scripts/build-surface-runtime.mjs
+          bash scripts/build-rust-wasm.sh
+          cargo build --manifest-path libs/rust/Cargo.toml -p paperclip-html --bin pc-react
+          pnpm pc:build
           pnpm --filter @dotwork/desktop build:embed
           pnpm --filter @dotwork/desktop build
       - name: Check Tauri desktop Rust crate

@@ -134,7 +134,7 @@ export const notesReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
           const pinCoords = { x: anchor.localUv[0], y: anchor.localUv[1] };
           const isComponentAnchor = 'component' in anchor;
           const entityId = isComponentAnchor
-            ? anchor.component || anchor.instancePath || null
+            ? anchor.instancePath || anchor.component || null
             : anchor.entityId ?? null;
           projected.push({
             id: thread.id,
