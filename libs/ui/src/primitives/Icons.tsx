@@ -210,6 +210,16 @@ export function IconSearch() {
   );
 }
 
+export function IconHistory() {
+  return (
+    <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-icon="history">
+      <path d="M2.6 8a5.4 5.4 0 1 0 1.4-3.6L2.6 5.8" />
+      <path d="M2.6 2.9v2.9h2.9" />
+      <path d="M8 5.2V8l2 1.3" />
+    </svg>
+  );
+}
+
 /** Semantic monochrome stroke icons for declarative engine `CanvasToolSpec` toolbar buttons. */
 export function IconCanvasTool({ icon }: { icon?: string }) {
   const key = (icon ?? '').trim().toLowerCase();
@@ -283,7 +293,10 @@ export function IconCanvasTool({ icon }: { icon?: string }) {
     case 'symbol':
       return (
         <svg {...base}>
-          <path d="M8 2.2l1.4 4.1 4.1 1.4-4.1 1.4L8 13.2 6.6 9.1 2.5 7.7l4.1-1.4L8 2.2z" />
+          <rect x="2.6" y="2.6" width="4.4" height="4.4" rx="1.2" />
+          <circle cx="11.2" cy="4.8" r="2.2" />
+          <path d="M4.8 9.2l2.3 4.2H2.5l2.3-4.2z" />
+          <rect x="9" y="9" width="4.4" height="4.4" rx="1.2" />
         </svg>
       );
     case 'brush':

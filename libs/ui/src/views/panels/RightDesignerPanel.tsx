@@ -631,10 +631,25 @@ export function RightDesignerPanel(props: RightDesignerPanelProps) {
                     <circle cx="12" cy="12" r="9" />
                     <path d="M12 8v4l2.5 2.5" />
                   </svg>
-                  <span style={{ fontWeight: 560, color: 'var(--dw-ink, var(--dw-prose))' }}>No visual styles</span>
-                  <span style={{ fontSize: 11, opacity: 0.72, maxWidth: 210, lineHeight: 1.45 }}>
-                    No visual style controls for this selection. Check Properties for inputs and parameters.
+                  <span style={{ fontWeight: 560, color: 'var(--dw-ink, var(--dw-prose))' }}>
+                    {propertiesSections.length > 0 ? 'Component properties available' : 'No visual styles'}
                   </span>
+                  <span style={{ fontSize: 11, opacity: 0.72, maxWidth: 210, lineHeight: 1.45 }}>
+                    {propertiesSections.length > 0
+                      ? 'This selection exposes component inputs rather than direct visual styles.'
+                      : 'Select a layer on the canvas or in Layers to edit its visual styles.'}
+                  </span>
+                  {propertiesSections.length > 0 ? (
+                    <button
+                      type="button"
+                      className="dw-notice-btn"
+                      data-testid="design-empty-open-properties"
+                      style={{ marginTop: 8 }}
+                      onClick={() => props.onSelectTab('properties')}
+                    >
+                      Open Properties
+                    </button>
+                  ) : null}
                 </InspectorEmptyState>
               ) : null}
               {props.dialsFooter}

@@ -14,7 +14,7 @@ export { IconButton, type IconButtonProps } from './primitives/IconButton.tsx';
 export { SegmentedControl, type SegmentedOption } from './primitives/SegmentedControl.tsx';
 export { MotesSpinner } from './primitives/MotesSpinner.tsx';
 export { Modal } from './primitives/Modal.tsx';
-export { IconMinus, IconPlus } from './primitives/Icons.tsx';
+export { IconHistory, IconMinus, IconPlus } from './primitives/Icons.tsx';
 export { StatusToast } from './primitives/StatusToast.tsx';
 
 export { StageShell, type StageWheelPayload } from './views/stage/StageShell.tsx';

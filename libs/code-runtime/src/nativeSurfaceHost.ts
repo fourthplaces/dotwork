@@ -393,6 +393,23 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     streamDecoder?.reset();
   };
 
+  const setStatusBadge = (
+    shortText: string,
+    detail: string,
+    tone: 'live' | 'busy' | 'error' | 'idle' = 'idle',
+  ) => {
+    if (!statusEl) return;
+    statusEl.textContent = shortText;
+    statusEl.title = detail;
+    statusEl.setAttribute('data-native-telemetry', detail);
+    statusEl.style.color =
+      tone === 'live'
+        ? '#52ffd8'
+        : tone === 'error'
+          ? '#fb7185'
+          : '#94a3b8';
+  };
+
   const handleStreamJson = (msg: Record<string, unknown>) => {
     if (disposed) return;
     const type = msg.type;
@@ -424,9 +441,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       if (canvasEl && typeof msg.component === 'string') {
         canvasEl.setAttribute('data-native-component', msg.component);
       }
-      if (statusEl) {
-        statusEl.textContent = `${displayLabel} · ${device.label} · Live 60fps`;
-      }
+      setStatusBadge('● Live', `${displayLabel} · ${device.label} · Live 60fps`, 'live');
     } else if (type === 'rects') {
       if (typeof msg.width === 'number' && msg.width > 0) latestLogicalWidth = msg.width;
       if (typeof msg.height === 'number' && msg.height > 0) latestLogicalHeight = msg.height;
@@ -459,13 +474,11 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         lastClientState = next;
       }
     } else if (type === 'stats') {
-      if (statusEl) {
-        const idle = msg.idle === true;
-        const capMs = typeof msg.avgCaptureMs === 'number' ? msg.avgCaptureMs : 0;
-        const modeTag = idle ? 'Live · Idle PNG' : 'Live · 60fps H.264';
-        const perf = capMs > 0 ? ` · ${capMs.toFixed(1)} ms` : '';
-        statusEl.textContent = `${displayLabel} · ${device.label} · ${modeTag}${perf}`;
-      }
+      const idle = msg.idle === true;
+      const capMs = typeof msg.avgCaptureMs === 'number' ? msg.avgCaptureMs : 0;
+      const modeTag = idle ? 'Live · Idle PNG' : 'Live · 60fps H.264';
+      const perf = capMs > 0 ? ` · ${capMs.toFixed(1)} ms` : '';
+      setStatusBadge('● Live', `${displayLabel} · ${device.label} · ${modeTag}${perf}`, 'live');
     }
   };
 
@@ -482,11 +495,13 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       // new runner compiles and connects; atomic paint occurs on its first 0x02 PNG frame.
       setVisualMode(true);
     }
-    if (statusEl) {
-      statusEl.textContent = isHotReload
+    setStatusBadge(
+      isHotReload ? 'Updating…' : 'Starting…',
+      isHotReload
         ? `${displayLabel} · hot-reloading…`
-        : `${displayLabel} · starting live runner…`;
-    }
+        : `${displayLabel} · starting live runner…`,
+      'busy',
+    );
     const rawUrl = options.buildStreamUrl({
       pcPath: activePcPath,
       component: selectedComponent,
@@ -629,7 +644,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         const msg = body.error || `Native preview failed (HTTP ${resp.status})`;
         const diags = Array.isArray(body.diagnostics) ? body.diagnostics : [];
         setErrorView(msg, diags);
-        if (statusEl) statusEl.textContent = `${displayLabel} · error`;
+        setStatusBadge('Error', `${displayLabel} · error`, 'error');
         options.onError?.(msg, diags);
         return;
       }
@@ -656,18 +671,16 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         imgEl.setAttribute('data-native-scheme', body.preview.colorScheme);
         imgEl.src = `data:image/png;base64,${body.preview.pngBase64}`;
       }
-      if (statusEl) {
-        const totalMs = (body.preview.compileMs ?? 0) + (body.preview.renderMs ?? 0);
-        const timing = body.preview.cached ? 'cached' : `${totalMs} ms`;
-        statusEl.textContent = `${displayLabel} · ${device.label} · ${timing}`;
-      }
+      const totalMs = (body.preview.compileMs ?? 0) + (body.preview.renderMs ?? 0);
+      const timing = body.preview.cached ? 'cached' : `${totalMs} ms`;
+      setStatusBadge('Ready', `${displayLabel} · ${device.label} · ${timing}`, 'live');
       syncProjectedRects();
     } catch (err) {
       if (disposed || gen !== renderGen) return;
       if (err instanceof Error && err.name === 'AbortError') return;
       const msg = err instanceof Error ? err.message : String(err);
       setErrorView(msg, []);
-      if (statusEl) statusEl.textContent = `${displayLabel} · error`;
+      setStatusBadge('Error', `${displayLabel} · error`, 'error');
       options.onError?.(msg, []);
     }
   };
@@ -741,7 +754,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       stageWrap.style.alignItems = 'center';
       stageWrap.style.justifyContent = 'center';
       stageWrap.style.gap = '10px';
-      stageWrap.style.padding = '76px 24px 64px';
+      stageWrap.style.padding = '66px 16px 76px';
       stageWrap.style.boxSizing = 'border-box';
       stageWrap.style.overflow = 'hidden';
 
@@ -750,13 +763,14 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       bar.style.flexShrink = '0';
       bar.style.display = 'flex';
       bar.style.alignItems = 'center';
-      bar.style.flexWrap = 'nowrap';
-      bar.style.whiteSpace = 'nowrap';
-      bar.style.gap = '6px';
-      bar.style.padding = '4px 10px';
-      bar.style.borderRadius = '999px';
-      bar.style.background = 'rgba(15, 23, 42, 0.92)';
-      bar.style.border = '1px solid rgba(148, 163, 184, 0.24)';
+      bar.style.justifyContent = 'center';
+      bar.style.flexWrap = 'wrap';
+      bar.style.maxWidth = '100%';
+      bar.style.gap = '4px';
+      bar.style.padding = '3px 8px';
+      bar.style.borderRadius = '16px';
+      bar.style.background = 'rgba(15, 23, 42, 0.88)';
+      bar.style.border = '1px solid rgba(148, 163, 184, 0.2)';
       bar.style.color = '#e2e8f0';
       bar.style.fontFamily = 'ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif';
       bar.style.fontSize = '11px';
@@ -877,6 +891,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       compSelect.style.border = '1px solid rgba(148, 163, 184, 0.28)';
       compSelect.style.borderRadius = '999px';
       compSelect.style.padding = '2px 8px';
+      compSelect.style.height = '24px';
+      compSelect.style.lineHeight = '18px';
+      compSelect.style.whiteSpace = 'nowrap';
       compSelect.style.fontSize = '11px';
       compSelect.addEventListener('change', () => {
         selectedComponent = compSelect.value || undefined;
@@ -895,8 +912,11 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       statusSpan.setAttribute('data-native-status', 'true');
       statusSpan.style.color = '#94a3b8';
       statusSpan.style.paddingLeft = '4px';
+      statusSpan.style.fontWeight = '600';
+      statusSpan.style.fontSize = '10.5px';
       statusSpan.style.whiteSpace = 'nowrap';
-      statusSpan.textContent = `${displayLabel} · ready`;
+      statusSpan.textContent = 'Ready';
+      statusSpan.title = `${displayLabel} · ready`;
       statusEl = statusSpan;
       bar.appendChild(statusSpan);
 
@@ -1151,9 +1171,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       multiDeviceCards = builtCards;
       syncDeviceFrameChrome();
 
+      stageWrap.appendChild(bar);
       stageWrap.appendChild(bezel);
       stageWrap.appendChild(gallery);
-      stageWrap.appendChild(bar);
       stageWrap.appendChild(errBox);
       container.appendChild(stageWrap);
 
