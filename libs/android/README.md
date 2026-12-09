@@ -1,38 +1,46 @@
 # Dotwork Android Player (`libs/android/`)
 
-Pure-native **Kotlin + Jetpack Compose + OpenGL ES 3.0 + Rust JNI** player for `.dotwork` bundles — zero WebView, zero duplicated simulation math, and zero duplicated shaders.
+Pure-native **Kotlin + Jetpack Compose + OpenGL ES 3.0 + Rust JNI** player for **all three** `.dotwork` runtime classes (`skin`, `brushwork`, and `portable-gpu`) — 1:1 architectural parity with Apple's SwiftUI + Metal SDK (`libs/swift/`), with zero WebView, zero duplicated simulation math, and zero duplicated shaders.
 
 ## Write Once, Target Anywhere Architecture
 
-| Layer | Single Source of Truth | Android Consumption |
+| Bundle Kind | Single Source of Truth | Android Native Execution |
 |---|---|---|
-| **Brushwork Simulation** | `libs/rust/dotwork-runtime/src/brushwork.rs` | Linked via `dotwork-player-ffi` (`libdotwork_player_ffi.a`) + thin 150-line `dotwork_jni.c` |
-| **GPU Shaders** | `libs/rust/dotwork-compiler/src/shader/brushwork_strokes.wgsl` + `brushwork_present.wgsl` | Precompiled by Rust + Naga into `glslEs300Vs` / `glslEs300Fs` inside every `.dotwork` bundle |
-| **UI Composition** | `.pc` (`target compose`) | `DotworkView(bundleName = "brushwork", params = mapOf(...))` |
+| **`dotwork/skin`** | `dotwork-runtime` `Player` + WGSL → Naga `glslEs300` | `DotworkNativeSession` (zero-alloc `dotwork_player_eval_frame_into` arena) → `DotworkSkinGlesRenderer` (multi-pass GLES 3.0, `glBindBufferRange`, `RGBA16F` ping-pong feedback, decoded slot textures) |
+| **`dotwork/brushwork`** | `dotwork-runtime::brushwork::BrushworkEngine` + WGSL → Naga `glslEs300Vs`/`Fs` | `DotworkNativeBrushwork` (zero-alloc Rust step + touch wind-wake) → `DotworkBrushworkGlesRenderer` → shared `DotworkPortableGpuGlesRenderer` |
+| **`portable-gpu`** (`custom/*`) | Custom WGSL passes → Naga `glslEs300Vs`/`Fs` | `DotworkPortableGpuGlesRenderer` (instanced `glDrawArraysInstanced`, `RGBA16F` feedback, `loadOp`, blend modes, Naga UBO & sampler reflection) |
+| **UI Composition** | `.pc` (`target compose`) | Unified `DotworkView(bundleName = "...", params = mapOf(...))` |
 
 ## Building the Rust Native Libraries for Android
 
-Install `cargo-ndk` (or configure your Android NDK toolchain) and run:
+Install `cargo-ndk` (with Android NDK configured) and run:
 
 ```bash
 bash scripts/build-android-ffi.sh
 ```
 
-This compiles `libs/rust/dotwork-player-ffi` into `libs/android/src/main/jniLibs/<abi>/libdotwork_player_ffi.a` for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, matching the exact `dotwork_player_ffi.h` C ABI shared with Apple Metal (`libs/swift/`).
+This builds `libs/rust/dotwork-player-ffi` into `libs/android/src/main/jniLibs/<abi>/libdotwork_player_ffi.a` for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, sharing the exact `dotwork_player_ffi.h` C ABI header used by Apple Metal.
 
 ## Usage in Jetpack Compose
 
-Place your exported `.dotwork` bundle in `app/src/main/assets/brushwork.dotwork`, then mount it anywhere in Compose:
+Place any exported `.dotwork` bundle in `app/src/main/assets/`, then mount it anywhere in Compose:
 
 ```kotlin
 import com.dotwork.player.DotworkView
 
-@Composable
-fun VoyageScreen(scrollProgress: Float) {
-    DotworkView(
-        bundleName = "brushwork",
-        storyboard = scrollProgress,
-        modifier = Modifier.fillMaxSize(),
-    )
-}
+// Multi-pass GPU shader skin
+DotworkView(
+    bundleName = "currents",
+    params = mapOf("wake" to 0.72),
+    roles = mapOf("ink" to "#c9a3ea"),
+    drivers = mapOf("scroll" to scrollProgress.toDouble()),
+    modifier = Modifier.fillMaxSize(),
+)
+
+// Painterly Brushwork storybook with touch wind-wake + scroll scrubbing
+DotworkView(
+    bundleName = "brushwork",
+    storyboard = scrollProgress,
+    modifier = Modifier.fillMaxSize(),
+)
 ```

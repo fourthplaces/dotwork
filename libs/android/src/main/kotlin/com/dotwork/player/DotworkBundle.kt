@@ -25,6 +25,8 @@ data class DotworkPortableGpuPass(
     val blend: String,
     val loadOp: String,
     val isFinalPresent: Boolean,
+    val feedback: Boolean,
+    val scale: Double,
     val glslEs300Vs: String,
     val glslEs300Fs: String,
     val glslVertexUboBlocks: List<String>,
@@ -35,27 +37,43 @@ data class DotworkPortableGpuPass(
 )
 
 data class DotworkPortableGpuSpec(
+    val id: String,
+    val title: String,
     val maxInstances: Int,
     val strideBytes: Int,
     val fixedStepSecs: Double,
+    val seed: Int,
     val passes: List<DotworkPortableGpuPass>,
+    val scriptSource: String,
 )
 
 /**
  * Pure-data `.dotwork` bundle reader for Android (supports both JSON and ZIP containers).
  *
- * Extracts the canonical Brushwork `book.json` payload (evaluated by the shared Rust engine via JNI)
- * and the single-source Naga-compiled OpenGL ES 3.00 shaders (`glslEs300Vs` / `glslEs300Fs`) —
- * zero runtime shader translation, zero WebView.
+ * Supports all three canonical Dotwork runtime classes:
+ * - `SKIN` (`dotwork/skin`): multi-pass shader skins driven by Rust `DotworkNativeSession` + Naga GLSL ES 3.00
+ * - `BRUSHWORK` (`dotwork/brushwork`): painterly storybooks driven by Rust `DotworkNativeBrushwork` + Naga GLSL ES 3.00
+ * - `PORTABLE_GPU` (`custom/*` portable-gpu): custom multi-pass instanced GPU engines + Naga GLSL ES 3.00
+ *
+ * Zero runtime shader translation, zero WebView, zero third-party JSON/ZIP dependencies.
  */
 class DotworkBundle private constructor(
     val kind: DotworkBundleKind,
     val title: String,
+    val bundleJsonBytes: ByteArray,
     val brushworkBookJson: ByteArray?,
     val portableGpuSpec: DotworkPortableGpuSpec?,
+    private val entries: Map<String, ByteArray>,
 ) {
+    val allAssetKeys: List<String>
+        get() = entries.keys.sorted()
+
+    fun assetData(key: String): ByteArray? =
+        entries[key] ?: entries["assets/$key"]
+
     companion object {
         private const val MAX_ENTRY_BYTES = 64 * 1024 * 1024
+        private const val MAX_TOTAL_BYTES = 256 * 1024 * 1024
 
         fun fromAsset(context: Context, bundleName: String): DotworkBundle {
             val assetPath = if (bundleName.endsWith(".dotwork")) bundleName else "$bundleName.dotwork"
@@ -83,7 +101,7 @@ class DotworkBundle private constructor(
                 readStringList(root.optJSONArray("requiredCapabilities"))
 
             val pgObj = root.optJSONObject("portableGpu")
-            val portableSpec = pgObj?.let { parsePortableGpuSpec(it) }
+            val portableSpec = pgObj?.let { parsePortableGpuSpec(root, it, entries) }
 
             val isBrushwork = kindStr == "brushwork" ||
                 runtimeClass == "brushwork" ||
@@ -92,7 +110,8 @@ class DotworkBundle private constructor(
 
             val kind = when {
                 isBrushwork -> DotworkBundleKind.BRUSHWORK
-                runtimeClass == "portable-gpu" || caps.contains("portable-gpu") -> DotworkBundleKind.PORTABLE_GPU
+                (runtimeClass == "portable-gpu" || caps.contains("portable-gpu")) && portableSpec != null ->
+                    DotworkBundleKind.PORTABLE_GPU
                 else -> DotworkBundleKind.SKIN
             }
 
@@ -112,8 +131,10 @@ class DotworkBundle private constructor(
             return DotworkBundle(
                 kind = kind,
                 title = title,
+                bundleJsonBytes = manifestBytes,
                 brushworkBookJson = bookBytes,
                 portableGpuSpec = portableSpec,
+                entries = entries,
             )
         }
 
@@ -125,13 +146,15 @@ class DotworkBundle private constructor(
                 bytes[3] == 0x04.toByte()
 
         private fun readZipEntries(bytes: ByteArray, out: MutableMap<String, ByteArray>) {
+            var totalBytes = 0L
             ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
                 while (true) {
                     val entry = zis.nextEntry ?: break
                     val name = entry.name
                     if (!entry.isDirectory && isSafePath(name)) {
                         val data = zis.readBytes()
-                        if (data.size <= MAX_ENTRY_BYTES) {
+                        if (data.size <= MAX_ENTRY_BYTES && totalBytes + data.size <= MAX_TOTAL_BYTES) {
+                            totalBytes += data.size
                             out[name] = data
                         }
                     }
@@ -147,7 +170,11 @@ class DotworkBundle private constructor(
             return path.split("/").none { it.isEmpty() || it == "." || it == ".." }
         }
 
-        private fun parsePortableGpuSpec(pg: JSONObject): DotworkPortableGpuSpec? {
+        private fun parsePortableGpuSpec(
+            root: JSONObject,
+            pg: JSONObject,
+            entries: Map<String, ByteArray>,
+        ): DotworkPortableGpuSpec? {
             val rawPasses = pg.optJSONArray("passes") ?: return null
             if (rawPasses.length() == 0) return null
             val defaultStride = pg.optInt("strideBytes", 32)
@@ -169,12 +196,16 @@ class DotworkBundle private constructor(
                         )
                     }
                 }
+                val hasFeedback = p.optBoolean("feedback", false) ||
+                    (p.has("feedbackFormat") && !p.isNull("feedbackFormat"))
                 passes.add(
                     DotworkPortableGpuPass(
                         id = p.getString("id"),
                         blend = p.optString("blend", "none"),
                         loadOp = p.optString("loadOp", "clear"),
                         isFinalPresent = p.optBoolean("isFinalPresent", false),
+                        feedback = hasFeedback,
+                        scale = p.optDouble("scale", 1.0).coerceIn(0.125, 2.0),
                         glslEs300Vs = p.getString("glslEs300Vs"),
                         glslEs300Fs = p.getString("glslEs300Fs"),
                         glslVertexUboBlocks = readStringList(p.optJSONArray("glslVertexUboBlocks")),
@@ -185,11 +216,31 @@ class DotworkBundle private constructor(
                     ),
                 )
             }
+            var scriptSource = ""
+            val scripts = root.optJSONArray("scripts")
+            if (scripts != null) {
+                for (i in 0 until scripts.length()) {
+                    val s = scripts.optJSONObject(i) ?: continue
+                    if (s.optString("role") == "gpu-engine") {
+                        scriptSource = s.optString("source", "")
+                        break
+                    }
+                }
+            }
+            if (scriptSource.isEmpty()) {
+                entries["engine.js"]?.let { scriptSource = String(it, StandardCharsets.UTF_8) }
+            }
+            val id = root.optString("id", "custom/engine")
+            val title = root.optString("title", "").ifEmpty { id }
             return DotworkPortableGpuSpec(
+                id = id,
+                title = title,
                 maxInstances = pg.optInt("maxInstances", 65_536),
                 strideBytes = defaultStride,
                 fixedStepSecs = pg.optDouble("fixedStepSecs", 1.0 / 60.0),
+                seed = pg.optInt("seed", 42),
                 passes = passes,
+                scriptSource = scriptSource,
             )
         }
 

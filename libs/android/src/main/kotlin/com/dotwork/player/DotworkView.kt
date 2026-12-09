@@ -7,26 +7,32 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 
 /**
- * Declarative Jetpack Compose view for any `.dotwork` bundle, backed by native OpenGL ES 3.0
- * and Dotwork's single-source Rust simulation engine (`dotwork-runtime` via JNI).
+ * Declarative Jetpack Compose view for ANY `.dotwork` bundle (`skin`, `brushwork`, or `portable-gpu`),
+ * backed by native OpenGL ES 3.0 and Dotwork's single-source Rust engine (`dotwork-runtime` via JNI).
  *
- * Matches the exact call signature emitted by `paperclip-native` (`target compose`):
+ * Matches the exact call signature emitted by `paperclip-native` (`target compose`) and provides
+ * 1:1 runtime parity with Apple's SwiftUI + Metal `DotworkView`:
  * ```kotlin
- * DotworkView(bundleName = "brushwork")
- * DotworkView(bundleName = "brushwork", params = mapOf("storyboard" to scrollProgress))
+ * DotworkView(bundleName = "currents", params = mapOf("wake" to 0.7))
+ * DotworkView(bundleName = "brushwork", storyboard = scrollProgress)
  * ```
  */
 @Composable
 fun DotworkView(
     bundleName: String,
     params: Map<String, Any?> = emptyMap(),
+    roles: Map<String, String> = emptyMap(),
+    drivers: Map<String, Double> = emptyMap(),
     sceneId: String? = null,
     storyboard: Float? = null,
+    cue: Pair<String, Int>? = null,
     playing: Boolean = true,
     calm: Boolean = false,
+    portableGpuFrameProvider: DotworkPortableGpuFrameProvider? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -36,10 +42,14 @@ fun DotworkView(
     DotworkView(
         bundle = bundle,
         params = params,
+        roles = roles,
+        drivers = drivers,
         sceneId = sceneId,
         storyboard = storyboard,
+        cue = cue,
         playing = playing,
         calm = calm,
+        portableGpuFrameProvider = portableGpuFrameProvider,
         modifier = modifier,
     )
 }
@@ -48,11 +58,122 @@ fun DotworkView(
 fun DotworkView(
     bundle: DotworkBundle,
     params: Map<String, Any?> = emptyMap(),
+    roles: Map<String, String> = emptyMap(),
+    drivers: Map<String, Double> = emptyMap(),
     sceneId: String? = null,
     storyboard: Float? = null,
+    cue: Pair<String, Int>? = null,
     playing: Boolean = true,
     calm: Boolean = false,
+    portableGpuFrameProvider: DotworkPortableGpuFrameProvider? = null,
     modifier: Modifier = Modifier,
+) {
+    when (bundle.kind) {
+        DotworkBundleKind.SKIN -> {
+            DotworkSkinView(
+                bundle = bundle,
+                params = params,
+                roles = roles,
+                drivers = drivers,
+                sceneId = sceneId,
+                cue = cue,
+                playing = playing,
+                calm = calm,
+                modifier = modifier,
+            )
+        }
+        DotworkBundleKind.BRUSHWORK -> {
+            DotworkBrushworkView(
+                bundle = bundle,
+                params = params,
+                sceneId = sceneId,
+                storyboard = storyboard,
+                playing = playing,
+                calm = calm,
+                modifier = modifier,
+            )
+        }
+        DotworkBundleKind.PORTABLE_GPU -> {
+            val spec = bundle.portableGpuSpec
+            if (spec != null) {
+                DotworkPortableGpuView(
+                    spec = spec,
+                    playing = playing,
+                    frameProvider = portableGpuFrameProvider,
+                    modifier = modifier,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DotworkSkinView(
+    bundle: DotworkBundle,
+    params: Map<String, Any?>,
+    roles: Map<String, String>,
+    drivers: Map<String, Double>,
+    sceneId: String?,
+    cue: Pair<String, Int>?,
+    playing: Boolean,
+    calm: Boolean,
+    modifier: Modifier,
+) {
+    val density = LocalDensity.current.density
+    val renderer = remember(bundle, density) { DotworkSkinGlesRenderer(bundle, displayDensity = density) }
+
+    DisposableEffect(renderer) {
+        onDispose { renderer.release() }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            GLSurfaceView(ctx).apply {
+                setEGLContextClientVersion(3)
+                preserveEGLContextOnPause = true
+                setRenderer(renderer)
+                renderMode = if (playing) {
+                    GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                } else {
+                    GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                }
+            }
+        },
+        update = { view ->
+            renderer.applyConfig(
+                params = params,
+                roles = roles,
+                drivers = drivers,
+                sceneId = sceneId,
+                cue = cue,
+                playing = playing,
+                calm = calm,
+            )
+            val targetMode = if (playing) {
+                GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            } else {
+                GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            }
+            if (view.renderMode != targetMode) {
+                view.renderMode = targetMode
+            }
+            if (!playing) {
+                view.requestRender()
+            }
+        },
+    )
+}
+
+@Composable
+private fun DotworkBrushworkView(
+    bundle: DotworkBundle,
+    params: Map<String, Any?>,
+    sceneId: String?,
+    storyboard: Float?,
+    playing: Boolean,
+    calm: Boolean,
+    modifier: Modifier,
 ) {
     val renderer = remember(bundle) { DotworkBrushworkGlesRenderer(bundle) }
 
@@ -61,9 +182,7 @@ fun DotworkView(
     val resolvedCalm = calm || (params["calm"] as? Boolean == true)
 
     DisposableEffect(renderer) {
-        onDispose {
-            renderer.release()
-        }
+        onDispose { renderer.release() }
     }
 
     AndroidView(
@@ -104,6 +223,52 @@ fun DotworkView(
             renderer.storyboard = resolvedStoryboard
             renderer.playing = playing
             renderer.calm = resolvedCalm
+            val targetMode = if (playing) {
+                GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            } else {
+                GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            }
+            if (view.renderMode != targetMode) {
+                view.renderMode = targetMode
+            }
+            if (!playing) {
+                view.requestRender()
+            }
+        },
+    )
+}
+
+@Composable
+private fun DotworkPortableGpuView(
+    spec: DotworkPortableGpuSpec,
+    playing: Boolean,
+    frameProvider: DotworkPortableGpuFrameProvider?,
+    modifier: Modifier,
+) {
+    val renderer = remember(spec, frameProvider) {
+        DotworkPortableGpuGlesRenderer(spec, frameProvider = frameProvider)
+    }
+
+    DisposableEffect(renderer) {
+        onDispose { renderer.release() }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            GLSurfaceView(ctx).apply {
+                setEGLContextClientVersion(3)
+                preserveEGLContextOnPause = true
+                setRenderer(renderer)
+                renderMode = if (playing) {
+                    GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                } else {
+                    GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                }
+            }
+        },
+        update = { view ->
+            renderer.playing = playing
             val targetMode = if (playing) {
                 GLSurfaceView.RENDERMODE_CONTINUOUSLY
             } else {
