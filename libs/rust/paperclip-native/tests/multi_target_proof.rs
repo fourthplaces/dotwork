@@ -834,3 +834,313 @@ public component InjectionCard {
     );
     assert!(bad_pkg.is_err(), "expected invalid Kotlin package to fail");
 }
+
+#[test]
+fn universal_overrides_compile_across_eval_html_react_swiftui_and_compose_and_pass_real_compilers() {
+    let pc = r##"
+target html
+
+public component Badge {
+  prop label = "0"
+  variant active
+  variant size = sm | md | lg
+
+  render span pill {
+    style {
+      padding: 4px 8px
+      borderRadius: 999px
+      background: #1e293b
+      color: #f8fafc
+    }
+    style variant active {
+      background: #0ea5e9
+    }
+    style variant lg {
+      fontSize: 16px
+    }
+    text label
+  }
+}
+
+public component Header {
+  prop title = "Header"
+
+  render div bar {
+    style {
+      display: flex
+      flexDirection: row
+      gap: 8px
+    }
+    h2 heading {
+      style {
+        fontSize: 18px
+        color: #f8fafc
+      }
+      text title
+    }
+    Badge badge()
+  }
+}
+
+public component Card {
+  prop title = "Card"
+  variant hovered
+
+  render article root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 12px
+      padding: 16px
+      borderRadius: 12px
+      background: #0f172a
+    }
+    Header top(title: title)
+    div body {
+      slot children {
+        p fallbackCopy {
+          text "Default body"
+        }
+      }
+    }
+  }
+}
+
+public component Dashboard {
+  render div stage {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 16px
+    }
+    Card featured(title: "Quarterly Report") {
+      override top.heading {
+        text "Override Title"
+        aria-label: "Featured heading"
+        style {
+          color: #ff4488
+        }
+        style variant hovered {
+          opacity: 0.85
+        }
+      }
+      override top.badge {
+        variant active
+        variant lg
+      }
+      override top.badge.pill {
+        text "99+"
+        style {
+          background: #334155
+        }
+      }
+    }
+  }
+}
+"##;
+    let loader = MemoryFileLoader::default().with_file("universal_overrides.pc", pc);
+    let graph = PcGraph::load("universal_overrides.pc", &loader).expect("load universal overrides");
+
+    // 1. Target-agnostic `paperclip::eval` resolves 3-hop nested overrides accurately
+    let eval_dash = paperclip::evaluate_component(
+        &graph,
+        Some("universal_overrides.pc"),
+        "Dashboard",
+        &paperclip::EvalContext::default(),
+    )
+    .expect("eval Dashboard");
+    fn find_by_name<'a>(
+        n: &'a paperclip::EvaluatedNode,
+        target: &str,
+    ) -> Option<&'a paperclip::EvaluatedNode> {
+        if n.name.as_deref() == Some(target) {
+            return Some(n);
+        }
+        for c in &n.children {
+            if let Some(found) = find_by_name(c, target) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    let eval_heading = find_by_name(&eval_dash, "heading").expect("heading in eval tree");
+    assert_eq!(
+        eval_heading.text.as_ref().map(|t| &t.value),
+        Some(&serde_json::json!("Override Title")),
+        "3-hop text override must evaluate in paperclip core"
+    );
+    assert_eq!(
+        eval_heading.styles.get("color").map(|s| &s.value),
+        Some(&serde_json::json!("#ff4488")),
+        "3-hop style override must evaluate in paperclip core"
+    );
+    let eval_pill = find_by_name(&eval_dash, "pill").expect("pill in eval tree");
+    assert_eq!(
+        eval_pill.text.as_ref().map(|t| &t.value),
+        Some(&serde_json::json!("99+")),
+        "3-hop deeply nested text override must evaluate in paperclip core"
+    );
+
+    // 2. HTML/CSS + React TSX codegen preserves ALL overrides (styles, variant styles, text, attrs, boolean + exclusive variants)
+    let html_out = lower_html_css(&graph).expect("compile html/css");
+    let tsx = emit_react_tsx(&html_out, "./universal_overrides.pc.css");
+    assert!(
+        html_out.css.contains("#ff4488") && html_out.css.contains("opacity: 0.85"),
+        "expected base + variant override CSS:\n{}",
+        html_out.css
+    );
+    assert!(
+        tsx.contains("children: \"Override Title\"")
+            && tsx.contains("\"aria-label\": \"Featured heading\""),
+        "expected React TSX attr + text overrides on nested heading:\n{tsx}"
+    );
+    assert!(
+        tsx.contains("active: true")
+            && tsx.contains("size: \"lg\"")
+            && tsx.contains("children: \"99+\""),
+        "expected React TSX 3-hop nested boolean/exclusive variant + text overrides:\n{tsx}"
+    );
+    assert!(
+        tsx.contains("props.heading?.children !== undefined ? props.heading.children"),
+        "expected named element children override guard in React TSX:\n{tsx}"
+    );
+
+    // 2b. Prove REAL strict `tsc --noEmit` compilation on the emitted React TSX + 3-hop runtime override consumer!
+    let ws = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let tsc_bin = ws.join("node_modules/.bin/tsc");
+    let react_types = ws.join("libs/ui/node_modules/@types/react");
+    if tsc_bin.exists() && react_types.exists() {
+        let tmp_dir = ws.join("libs/rust/target/tmp-universal-overrides-tsc");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create tmp tsc dir");
+        std::fs::write(tmp_dir.join("universal_overrides.pc.css"), &html_out.css).unwrap();
+        std::fs::write(tmp_dir.join("universal_overrides.pc.tsx"), &tsx).unwrap();
+        std::fs::write(tmp_dir.join("css.d.ts"), "declare module \"*.css\";\n").unwrap();
+        let consumer_tsx = r#"import { Card, Dashboard } from "./universal_overrides.pc.tsx";
+
+export function Consumer() {
+  return (
+    <div>
+      <Dashboard />
+      <Card
+        title="Runtime"
+        hovered
+        top={{
+          heading: { children: "Runtime Heading", "aria-label": "Runtime label" },
+          badge: { active: true, size: "lg", pill: { children: "42" } },
+        }}
+      />
+    </div>
+  );
+}
+"#;
+        std::fs::write(tmp_dir.join("consumer.tsx"), consumer_tsx).unwrap();
+        let rt = react_types.to_string_lossy();
+        let tsconfig = format!(
+            r#"{{
+  "compilerOptions": {{
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "paths": {{
+      "react": ["{rt}/index.d.ts"],
+      "react/jsx-runtime": ["{rt}/jsx-runtime.d.ts"]
+    }}
+  }},
+  "include": ["universal_overrides.pc.tsx", "consumer.tsx", "css.d.ts"]
+}}"#
+        );
+        std::fs::write(tmp_dir.join("tsconfig.json"), tsconfig).unwrap();
+        let tsc_out = std::process::Command::new(&tsc_bin)
+            .args(["-p", tmp_dir.join("tsconfig.json").to_str().unwrap()])
+            .output()
+            .expect("run tsc");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        if !tsc_out.status.success() {
+            panic!(
+                "REAL strict `tsc --noEmit` FAILED on universal override React TSX!\n--- stdout ---\n{}\n--- stderr ---\n{}\n--- generated tsx ---\n{}",
+                String::from_utf8_lossy(&tsc_out.stdout),
+                String::from_utf8_lossy(&tsc_out.stderr),
+                tsx
+            );
+        }
+    }
+
+    // 3. SwiftUI (Swift 6) codegen emits typed `*Overrides` + `PaperclipPartOverride` + real `swiftc -typecheck`
+    let swift_out = compile_swiftui(&graph).expect("compile swiftui");
+    assert!(
+        swift_out.swift.contains("public struct PaperclipStylePatch: Sendable")
+            && swift_out.swift.contains("public struct PaperclipPartOverride: Sendable")
+            && swift_out.swift.contains("public struct CardOverrides: Sendable")
+            && swift_out.swift.contains("public struct HeaderOverrides: Sendable")
+            && swift_out.swift.contains("public struct BadgeOverrides: Sendable"),
+        "expected typed SwiftUI override structs:\n{}",
+        swift_out.swift
+    );
+    assert!(
+        swift_out.swift.contains("text: \"Override Title\"")
+            && swift_out.swift.contains("variantStyles: [\"hovered\": PaperclipStylePatch(opacity: 0.85)]")
+            && swift_out.swift.contains("active: true")
+            && swift_out.swift.contains("size: .lg")
+            && swift_out.swift.contains("text: \"99+\"")
+            && swift_out.swift.contains(".paperclipOverride(overrides.heading, activeVariants: _pcActiveVariants)"),
+        "expected full SwiftUI 3-hop overrides in generated code:\n{}",
+        swift_out.swift
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        let swift_with_host = format!(
+            "{}\nstruct UniversalOverrideHost: View {{\n    var body: some View {{\n        VStack {{\n            Dashboard()\n            Card(\n                title: \"Runtime\",\n                hovered: true,\n                overrides: CardOverrides(\n                    top: HeaderOverrides(\n                        heading: PaperclipPartOverride(text: \"Runtime Override\", style: PaperclipStylePatch(color: .red)),\n                        badge: BadgeOverrides(pill: PaperclipPartOverride(text: \"7\"), active: true, size: .lg)\n                    )\n                )\n            )\n        }}\n    }}\n}}\n",
+            swift_out.swift
+        );
+        let tmp = std::env::temp_dir().join("paperclip_universal_overrides_check.swift");
+        std::fs::write(&tmp, &swift_with_host).expect("write temp swift");
+        let output = std::process::Command::new("swiftc")
+            .args(["-typecheck", "-parse-as-library", tmp.to_str().unwrap()])
+            .output()
+            .expect("invoke swiftc");
+        let _ = std::fs::remove_file(&tmp);
+        if !output.status.success() {
+            panic!(
+                "REAL Swift 6 + SwiftUI `swiftc -typecheck` FAILED on universal overrides!\n--- stderr ---\n{}\n--- generated swift ---\n{}",
+                String::from_utf8_lossy(&output.stderr),
+                swift_with_host
+            );
+        }
+    }
+
+    // 4. Jetpack Compose (Kotlin) codegen emits typed `*Overrides` + `PaperclipPartOverride` + `Modifier.paperclipOverride`
+    let kt_out = compile_compose(&graph).expect("compile compose");
+    assert!(
+        kt_out.kotlin.contains("data class PaperclipStylePatch(")
+            && kt_out.kotlin.contains("data class PaperclipPartOverride(")
+            && kt_out.kotlin.contains("data class CardOverrides(")
+            && kt_out.kotlin.contains("data class HeaderOverrides(")
+            && kt_out.kotlin.contains("data class BadgeOverrides("),
+        "expected typed Compose override data classes:\n{}",
+        kt_out.kotlin
+    );
+    assert!(
+        kt_out.kotlin.contains("text = \"Override Title\"")
+            && kt_out.kotlin.contains("variantStyles = mapOf(\"hovered\" to PaperclipStylePatch(opacity = 0.85f))")
+            && kt_out.kotlin.contains("active = true")
+            && kt_out.kotlin.contains("size = BadgeSize.LG")
+            && kt_out.kotlin.contains("text = \"99+\"")
+            && kt_out.kotlin.contains(".paperclipOverride(overrides.heading, _pcActiveVariants)"),
+        "expected full Compose 3-hop overrides in generated code:\n{}",
+        kt_out.kotlin
+    );
+}

@@ -60,6 +60,37 @@ pub struct LoweredScript {
     pub name: Option<String>,
 }
 
+/// Structured per-part override metadata emitted onto React component calls
+/// so `override path.to.part { text ...; attr: ...; variant ... }` compiles
+/// losslessly into typed React props (including N-hop nested components).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactPartOverride {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<String, Expr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<Expr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub class_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bool_variants: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exclusive_variants: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub nested: BTreeMap<String, ReactPartOverride>,
+}
+
+impl ReactPartOverride {
+    pub fn is_empty(&self) -> bool {
+        self.attrs.is_empty()
+            && self.text.is_none()
+            && self.class_names.is_empty()
+            && self.bool_variants.is_empty()
+            && self.exclusive_variants.is_empty()
+            && self.nested.is_empty()
+    }
+}
+
 /// Preserved component instantiation metadata for React/framework codegen while
 /// `HtmlNode::Element` still carries the flattened DOM for live Shadow DOM preview & diffing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,6 +112,8 @@ pub struct ReactComponentCall {
     pub bool_variants: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slots: BTreeMap<String, Vec<HtmlNode>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub part_overrides: BTreeMap<String, ReactPartOverride>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2053,6 +2086,32 @@ impl<'a> CssLowerCtx<'a> {
                             );
                             static_expr_args.insert(k.clone(), resolved_ts);
                         }
+                        let resolved_ov = paperclip::resolve_instance_overrides(
+                            self.graph,
+                            &target_file,
+                            target_comp,
+                            &el.overrides,
+                        );
+                        // Root-level `override root { variant ... }` activates variants on the call itself.
+                        if !resolved_ov.root_variants.is_empty() {
+                            let root_acts = paperclip::resolve_variant_activations(
+                                target_comp,
+                                &resolved_ov.root_variants,
+                            );
+                            for (vn, on) in root_acts.bool_variants {
+                                bool_variants.insert(vn, on);
+                            }
+                            for (grp, st) in root_acts.exclusive_variants {
+                                static_args.insert(grp.clone(), st.clone());
+                                static_expr_args.insert(grp, Expr::Str(st));
+                            }
+                        }
+                        let part_overrides = build_react_part_overrides(
+                            self.graph,
+                            file,
+                            self.token_prefix,
+                            &resolved_ov,
+                        );
                         *react_instance = Some(ReactComponentCall {
                             component_name: target_comp.name.clone(),
                             import_namespace,
@@ -2066,6 +2125,7 @@ impl<'a> CssLowerCtx<'a> {
                                 .into_iter()
                                 .map(|(k, (_, nodes))| (k, nodes))
                                 .collect(),
+                            part_overrides,
                         });
                     }
                 }
@@ -4984,6 +5044,134 @@ pub fn emit_react_dts_with_import_ext(
     out
 }
 
+fn build_react_part_overrides(
+    graph: &PcGraph,
+    caller_file: &str,
+    token_prefix: Option<&str>,
+    resolved: &paperclip::ResolvedInstanceOverrides,
+) -> BTreeMap<String, ReactPartOverride> {
+    let mut out = BTreeMap::new();
+    for (field_name, node_ov) in &resolved.elements {
+        let mut part = ReactPartOverride::default();
+        for (k, v) in &node_ov.attrs {
+            part.attrs.insert(
+                k.clone(),
+                resolve_expr_preserving_token_vars(graph, caller_file, v, token_prefix),
+            );
+        }
+        if let Some(ref txt) = node_ov.text {
+            part.text = Some(resolve_expr_preserving_token_vars(
+                graph,
+                caller_file,
+                txt,
+                token_prefix,
+            ));
+        }
+        for vname in &node_ov.variants {
+            let cls = format!("v-{}", sanitize_ident(vname));
+            if !part.class_names.contains(&cls) {
+                part.class_names.push(cls);
+            }
+        }
+        if !part.is_empty() {
+            out.insert(field_name.clone(), part);
+        }
+    }
+    for (field_name, child_ov) in &resolved.children {
+        let mut part = ReactPartOverride::default();
+        for (k, v) in &child_ov.direct.attrs {
+            part.attrs.insert(
+                k.clone(),
+                resolve_expr_preserving_token_vars(graph, caller_file, v, token_prefix),
+            );
+        }
+        if let Some(ref txt) = child_ov.direct.text {
+            part.text = Some(resolve_expr_preserving_token_vars(
+                graph,
+                caller_file,
+                txt,
+                token_prefix,
+            ));
+        }
+        if !child_ov.direct.variants.is_empty() {
+            if let Some((_, child_comp)) = graph.resolve_component(
+                &child_ov.target_file,
+                None,
+                &child_ov.target_component,
+            ) {
+                let acts =
+                    paperclip::resolve_variant_activations(child_comp, &child_ov.direct.variants);
+                part.bool_variants = acts.bool_variants;
+                part.exclusive_variants = acts.exclusive_variants;
+                for raw in acts.raw_variants {
+                    let cls = format!("v-{}", sanitize_ident(&raw));
+                    if !part.class_names.contains(&cls) {
+                        part.class_names.push(cls);
+                    }
+                }
+            } else {
+                for raw in &child_ov.direct.variants {
+                    let cls = format!("v-{}", sanitize_ident(raw));
+                    if !part.class_names.contains(&cls) {
+                        part.class_names.push(cls);
+                    }
+                }
+            }
+        }
+        part.nested =
+            build_react_part_overrides(graph, caller_file, token_prefix, &child_ov.nested);
+        if !part.is_empty() {
+            out.insert(field_name.clone(), part);
+        }
+    }
+    out
+}
+
+fn ts_object_key(key: &str) -> String {
+    let valid_ident = !key.is_empty()
+        && key
+            .chars()
+            .enumerate()
+            .all(|(i, c)| c == '_' || c == '$' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()));
+    if valid_ident {
+        key.to_string()
+    } else {
+        serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""))
+    }
+}
+
+fn react_part_override_to_ts(part: &ReactPartOverride) -> String {
+    let mut entries = Vec::new();
+    for (k, v) in &part.attrs {
+        entries.push(format!("{}: {}", ts_object_key(k), expr_to_ts_literal(v)));
+    }
+    for (vn, on) in &part.bool_variants {
+        entries.push(format!("{}: {on}", ts_object_key(vn)));
+    }
+    for (grp, st) in &part.exclusive_variants {
+        let lit = serde_json::to_string(st).unwrap_or_else(|_| format!("\"{st}\""));
+        entries.push(format!("{}: {lit}", ts_object_key(grp)));
+    }
+    if !part.class_names.is_empty() {
+        let cls = serde_json::to_string(&part.class_names.join(" "))
+            .unwrap_or_else(|_| "\"\"".to_string());
+        entries.push(format!("className: {cls}"));
+    }
+    if let Some(ref txt) = part.text {
+        entries.push(format!("children: {}", expr_to_ts_literal(txt)));
+    }
+    for (sub_name, sub_ov) in &part.nested {
+        if !sub_ov.is_empty() {
+            entries.push(format!(
+                "{}: {}",
+                ts_object_key(sub_name),
+                react_part_override_to_ts(sub_ov)
+            ));
+        }
+    }
+    format!("{{ {} }}", entries.join(", "))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_jsx_node(
     out: &mut String,
@@ -5040,6 +5228,23 @@ fn write_jsx_node(
                 for (vname, is_on) in &call.bool_variants {
                     out.push_str(&format!(" {vname}={{{is_on}}}"));
                 }
+                let exposed_inst_name = call
+                    .instance_name
+                    .as_deref()
+                    .filter(|n| named_nodes.contains_key(*n));
+                for (part_name, part_ov) in &call.part_overrides {
+                    if part_ov.is_empty() {
+                        continue;
+                    }
+                    let ts_obj = react_part_override_to_ts(part_ov);
+                    if let Some(inst_name) = exposed_inst_name {
+                        out.push_str(&format!(
+                            " {part_name}={{{{ ...{ts_obj}, ...(props.{inst_name} as Record<string, Record<string, unknown>> | undefined)?.{part_name} }}}}"
+                        ));
+                    } else {
+                        out.push_str(&format!(" {part_name}={{{ts_obj}}}"));
+                    }
+                }
                 for (slot_name, slot_nodes) in &call.slots {
                     if slot_name == "children" || slot_nodes.is_empty() {
                         continue;
@@ -5048,13 +5253,14 @@ fn write_jsx_node(
                     write_jsx_children(out, slot_nodes, 0, named_nodes, required_props, opts);
                     out.push_str("</>}");
                 }
-                if let Some(inst_name) = call
-                    .instance_name
-                    .as_deref()
-                    .filter(|n| named_nodes.contains_key(*n))
-                {
+                if let Some(inst_name) = exposed_inst_name {
+                    let mut omit_list = vec!["\"as\"".to_string(), "\"className\"".to_string()];
+                    for part_name in call.part_overrides.keys() {
+                        omit_list.push(format!("\"{part_name}\""));
+                    }
                     out.push_str(&format!(
-                        " {{..._omit(props.{inst_name} as Record<string, unknown> | undefined, [\"as\", \"className\"])}} className={{props.{inst_name}?.className}}"
+                        " {{..._omit(props.{inst_name} as Record<string, unknown> | undefined, [{}])}} className={{props.{inst_name}?.className}}",
+                        omit_list.join(", ")
                     ));
                 }
                 if let Some(default_children) = call.slots.get("children") {
@@ -5099,10 +5305,11 @@ fn write_jsx_node(
                 }
             }
             if let Some(el_name) = exposed_name {
-                let omit_keys = if is_root {
-                    "[\"as\", \"className\", \"style\"]"
-                } else {
-                    "[\"as\", \"className\"]"
+                let omit_keys = match (is_root, !children.is_empty()) {
+                    (true, true) => "[\"as\", \"className\", \"style\", \"children\"]",
+                    (true, false) => "[\"as\", \"className\", \"style\"]",
+                    (false, true) => "[\"as\", \"className\", \"children\"]",
+                    (false, false) => "[\"as\", \"className\"]",
                 };
                 out.push_str(&format!(
                     " {{..._omit(props.{el_name} as Record<string, unknown> | undefined, {omit_keys})}}"
@@ -5126,6 +5333,14 @@ fn write_jsx_node(
             }
             if children.is_empty() {
                 out.push_str(" />\n");
+            } else if let Some(el_name) = exposed_name {
+                out.push_str(">\n");
+                out.push_str(&format!(
+                    "{pad}  {{props.{el_name}?.children !== undefined ? props.{el_name}.children : (<>\n"
+                ));
+                write_jsx_children(out, children, indent_lvl + 2, named_nodes, required_props, opts);
+                out.push_str(&format!("{pad}  </>)}}\n"));
+                out.push_str(&format!("{pad}</{jsx_tag}>\n"));
             } else {
                 out.push_str(">\n");
                 write_jsx_children(out, children, indent_lvl + 1, named_nodes, required_props, opts);

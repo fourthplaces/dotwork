@@ -75,6 +75,32 @@ struct StyleModifierTarget<'a> {
     el: &'a ElementNode,
     indent: usize,
     prop_types: &'a BTreeMap<String, (Option<TypeExpr>, String)>,
+    override_surface: &'a SwiftOverrideSurface,
+}
+
+#[derive(Default)]
+struct SwiftOverrideSurface {
+    /// Element `id` -> Swift field name inside `Overrides` (`PaperclipPartOverride?`).
+    element_parts: BTreeMap<String, String>,
+    /// Ordered `(field_name, element_id)` for deterministic emission.
+    ordered_elements: Vec<String>,
+    /// Child component call `id` -> `(field_name, swift_target_type_name)`.
+    component_parts: BTreeMap<String, (String, String)>,
+    /// Ordered `(field_name, swift_target_type_name)` for deterministic emission.
+    ordered_components: Vec<(String, String)>,
+    /// Manual boolean variant name -> field name in `Overrides`.
+    bool_variants: BTreeMap<String, String>,
+    /// Exclusive variant group name -> `(field_name_in_overrides, swift_enum_name)`.
+    exclusive_variants: BTreeMap<String, (String, String)>,
+}
+
+impl SwiftOverrideSurface {
+    fn is_empty(&self) -> bool {
+        self.ordered_elements.is_empty()
+            && self.ordered_components.is_empty()
+            && self.bool_variants.is_empty()
+            && self.exclusive_variants.is_empty()
+    }
 }
 
 struct SwiftCtx<'a> {
@@ -90,6 +116,7 @@ struct SwiftCtx<'a> {
     /// name so the struct skips storing the redundant literal tag field (it exposes a computed `var`).
     union_arms: BTreeMap<(String, String), LoweredUnionArm>,
     uses_simd: bool,
+    uses_overrides: std::cell::Cell<bool>,
 }
 
 impl<'a> SwiftCtx<'a> {
@@ -103,6 +130,7 @@ impl<'a> SwiftCtx<'a> {
             previewable_components: Vec::new(),
             union_arms: BTreeMap::new(),
             uses_simd: false,
+            uses_overrides: std::cell::Cell::new(false),
         }
     }
 
@@ -258,6 +286,10 @@ impl<'a> SwiftCtx<'a> {
             out.push_str(&format!("import {ext_mod}\n"));
         }
         out.push('\n');
+        if self.uses_overrides.get() {
+            out.push_str(SWIFT_OVERRIDES_SHIM);
+            out.push('\n');
+        }
         out.push_str(&body);
 
         Ok(SwiftUiOutput {
@@ -470,6 +502,35 @@ impl<'a> SwiftCtx<'a> {
         let name = sanitize_swift_type_name(&comp.name);
         let slots = collect_element_slots(render);
         let has_slot = !slots.is_empty();
+        let override_surface = self.build_override_surface(file, comp);
+        let has_overrides = !override_surface.is_empty();
+        if has_overrides {
+            self.uses_overrides.set(true);
+        }
+
+        // For generic slot components (`struct Name<Content: View>`), emit exclusive variant enums at
+        // top level so top-level `NameOverrides` can reference them without generic arguments.
+        if has_slot {
+            for v in &comp.variants {
+                if let VariantKind::Exclusive { group, states, .. } = &v.kind {
+                    let top_enum = format!("{name}{}", sanitize_swift_type_name(group));
+                    out.push_str(&format!(
+                        "{vis}enum {top_enum}: String, CaseIterable, Equatable, Sendable {{\n"
+                    ));
+                    for st in states {
+                        out.push_str(&format!(
+                            "    case {} = \"{st}\"\n",
+                            swift_case_ident(st)
+                        ));
+                    }
+                    out.push_str("}\n\n");
+                }
+            }
+        }
+
+        if has_overrides {
+            self.emit_swift_overrides_struct(vis, &name, has_slot, &override_surface, out);
+        }
 
         if has_slot {
             out.push_str(&format!("{vis}struct {name}<Content: View>: View {{\n"));
@@ -523,7 +584,14 @@ impl<'a> SwiftCtx<'a> {
                     let vname = escape_swift_ident(name);
                     out.push_str(&format!("    {vis}var {vname}: Bool\n"));
                     init_params.push(format!("{vname}: Bool = false"));
-                    init_assigns.push(format!("        self.{vname} = {vname}"));
+                    if let Some(ov_field) = override_surface.bool_variants.get(name) {
+                        init_assigns.push(format!(
+                            "        self.{vname} = overrides.{} ?? {vname}",
+                            escape_swift_ident(ov_field)
+                        ));
+                    } else {
+                        init_assigns.push(format!("        self.{vname} = {vname}"));
+                    }
                 }
                 VariantKind::Exclusive {
                     group,
@@ -533,16 +601,22 @@ impl<'a> SwiftCtx<'a> {
                 } => {
                     let enum_name = sanitize_swift_type_name(group);
                     let gname = escape_swift_ident(group);
-                    out.push_str(&format!(
-                        "\n    {vis}enum {enum_name}: String, CaseIterable, Equatable, Sendable {{\n"
-                    ));
-                    for st in states {
+                    if has_slot {
                         out.push_str(&format!(
-                            "        case {} = \"{st}\"\n",
-                            swift_case_ident(st)
+                            "\n    {vis}typealias {enum_name} = {name}{enum_name}\n"
                         ));
+                    } else {
+                        out.push_str(&format!(
+                            "\n    {vis}enum {enum_name}: String, CaseIterable, Equatable, Sendable {{\n"
+                        ));
+                        for st in states {
+                            out.push_str(&format!(
+                                "        case {} = \"{st}\"\n",
+                                swift_case_ident(st)
+                            ));
+                        }
+                        out.push_str("    }\n");
                     }
-                    out.push_str("    }\n");
                     out.push_str(&format!("    {vis}var {gname}: {enum_name}\n"));
                     let init_case = swift_case_ident(
                         if initial.is_empty() {
@@ -552,9 +626,22 @@ impl<'a> SwiftCtx<'a> {
                         },
                     );
                     init_params.push(format!("{gname}: {enum_name} = .{init_case}"));
-                    init_assigns.push(format!("        self.{gname} = {gname}"));
+                    if let Some((ov_field, _)) = override_surface.exclusive_variants.get(group) {
+                        init_assigns.push(format!(
+                            "        self.{gname} = overrides.{} ?? {gname}",
+                            escape_swift_ident(ov_field)
+                        ));
+                    } else {
+                        init_assigns.push(format!("        self.{gname} = {gname}"));
+                    }
                 }
             }
+        }
+
+        if has_overrides {
+            out.push_str(&format!("    {vis}var overrides: {name}Overrides\n"));
+            init_params.push(format!("overrides: {name}Overrides = .init()"));
+            init_assigns.push("        self.overrides = overrides".to_string());
         }
 
         if has_slot {
@@ -579,9 +666,31 @@ impl<'a> SwiftCtx<'a> {
             ));
         }
 
+        if has_overrides {
+            out.push_str("\n    private var _pcActiveVariants: Set<String> {\n");
+            out.push_str("        var set = Set<String>()\n");
+            for v in &comp.variants {
+                match &v.kind {
+                    VariantKind::Boolean { name, .. } => {
+                        let vname = escape_swift_ident(name);
+                        out.push_str(&format!(
+                            "        if {vname} {{ set.insert(\"{}\") }}\n",
+                            escape_swift_str(name)
+                        ));
+                    }
+                    VariantKind::Exclusive { group, .. } => {
+                        let gname = escape_swift_ident(group);
+                        out.push_str(&format!("        set.insert({gname}.rawValue)\n"));
+                    }
+                }
+            }
+            out.push_str("        return set\n");
+            out.push_str("    }\n");
+        }
+
         // Body
         out.push_str(&format!("\n    {vis}var body: some View {{\n"));
-        self.emit_element_view(file, comp, render, 2, &prop_types, out);
+        self.emit_element_view(file, comp, render, 2, &prop_types, &override_surface, out);
         out.push_str("    }\n");
         out.push_str("}\n\n");
 
@@ -592,7 +701,7 @@ impl<'a> SwiftCtx<'a> {
                 .take(init_params.len().saturating_sub(1))
                 .cloned()
                 .collect();
-            let forward_args: Vec<String> = comp
+            let mut forward_args: Vec<String> = comp
                 .all_props()
                 .into_iter()
                 .map(|(_, p)| {
@@ -615,12 +724,18 @@ impl<'a> SwiftCtx<'a> {
                     None
                 }))
                 .collect();
+            if has_overrides {
+                forward_args.push("overrides: overrides".to_string());
+            }
 
             out.push_str(&format!("{vis}extension {name} where Content == AnyView {{\n"));
             out.push_str(&format!(
                 "    init(\n        {}\n    ) {{\n",
                 no_slot_params.join(",\n        ")
             ));
+            if has_overrides {
+                out.push_str("        let _pcActiveVariants: Set<String> = []\n");
+            }
             out.push_str(&format!(
                 "        self.init({}) {{\n            AnyView(\n",
                 forward_args.join(", ")
@@ -631,7 +746,16 @@ impl<'a> SwiftCtx<'a> {
                 } else {
                     out.push_str("                Group {\n");
                     for child in first_slot.fallback {
-                        self.emit_child_view(file, comp, child, 5, &prop_types, out);
+                        self.emit_child_view(
+                            file,
+                            comp,
+                            child,
+                            5,
+                            &prop_types,
+                            &override_surface,
+                            None,
+                            out,
+                        );
                     }
                     out.push_str("                }\n");
                 }
@@ -652,6 +776,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_child_view(
         &self,
         file: &str,
@@ -659,15 +784,19 @@ impl<'a> SwiftCtx<'a> {
         child: &ChildNode,
         indent: usize,
         prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        override_surface: &SwiftOverrideSurface,
+        parent_override_field: Option<&str>,
         out: &mut String,
     ) {
         let pad = "    ".repeat(indent);
         match child {
-            ChildNode::Element(el) => self.emit_element_view(file, comp, el, indent, prop_types, out),
+            ChildNode::Element(el) => {
+                self.emit_element_view(file, comp, el, indent, prop_types, override_surface, out)
+            }
             ChildNode::Text {
                 id, value, styles, ..
             } => {
-                let text_expr = match value {
+                let raw_text_expr = match value {
                     Expr::Keyword(name) if comp.all_props().iter().any(|(_, p)| p.name == *name) => {
                         escape_swift_ident(name)
                     }
@@ -676,6 +805,11 @@ impl<'a> SwiftCtx<'a> {
                     }
                     Expr::Str(s) => format!("\"{}\"", escape_swift_str(s)),
                     other => format!("\"{}\"", escape_swift_str(&format_expr(other))),
+                };
+                let text_expr = if let Some(field) = parent_override_field {
+                    format!("overrides.{}?.text ?? ({raw_text_expr})", escape_swift_ident(field))
+                } else {
+                    raw_text_expr
                 };
                 out.push_str(&format!("{pad}Text({text_expr})"));
                 let typo = extract_typography(self.graph, file, styles);
@@ -692,6 +826,7 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_element_view(
         &self,
         file: &str,
@@ -699,6 +834,7 @@ impl<'a> SwiftCtx<'a> {
         el: &ElementNode,
         indent: usize,
         prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        override_surface: &SwiftOverrideSurface,
         out: &mut String,
     ) {
         let pad = "    ".repeat(indent);
@@ -723,13 +859,20 @@ impl<'a> SwiftCtx<'a> {
                     }
                     let safe_stem = escape_swift_str(bundle_stem);
                     if entries.is_empty() {
-                        out.push_str(&format!("{pad}DotworkView(bundle: .module(\"{safe_stem}\"))\n"));
+                        out.push_str(&format!("{pad}DotworkView(bundle: .module(\"{safe_stem}\"))"));
                     } else {
                         out.push_str(&format!(
-                            "{pad}DotworkView(bundle: .module(\"{safe_stem}\"), params: [{}])\n",
+                            "{pad}DotworkView(bundle: .module(\"{safe_stem}\"), params: [{}])",
                             entries.join(", ")
                         ));
                     }
+                    if let Some(field) = override_surface.element_parts.get(&el.id) {
+                        out.push_str(&format!(
+                            "\n{pad}.paperclipOverride(overrides.{}, activeVariants: _pcActiveVariants)",
+                            escape_swift_ident(field)
+                        ));
+                    }
+                    out.push('\n');
                     return;
                 }
             }
@@ -768,7 +911,42 @@ impl<'a> SwiftCtx<'a> {
                     }
                 }
             }
-            let _ = target_file;
+            let target_surface = self.build_override_surface(&target_file, target_comp);
+            if !target_surface.is_empty() {
+                let resolved_ov = paperclip::resolve_instance_overrides(
+                    self.graph,
+                    &target_file,
+                    target_comp,
+                    &el.overrides,
+                );
+                let static_ov = if !resolved_ov.is_empty() {
+                    self.swift_overrides_expr(
+                        file,
+                        &target_file,
+                        target_comp,
+                        &resolved_ov,
+                        prop_types,
+                    )
+                } else {
+                    None
+                };
+                let forwarded_field = override_surface
+                    .component_parts
+                    .get(&el.id)
+                    .map(|(f, _)| escape_swift_ident(f));
+                match (static_ov, forwarded_field) {
+                    (Some(st), Some(fwd)) => {
+                        call_args.push(format!("overrides: ({st}).merged(with: overrides.{fwd})"));
+                    }
+                    (Some(st), None) => {
+                        call_args.push(format!("overrides: {st}"));
+                    }
+                    (None, Some(fwd)) => {
+                        call_args.push(format!("overrides: overrides.{fwd} ?? .init()"));
+                    }
+                    (None, None) => {}
+                }
+            }
             out.push_str(&format!("{pad}{target_name}({})", call_args.join(", ")));
             if self.options.instrument_bounds && !el.id.is_empty() {
                 out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
@@ -803,6 +981,7 @@ impl<'a> SwiftCtx<'a> {
                         el,
                         indent,
                         prop_types,
+                        override_surface,
                     },
                     out,
                 );
@@ -849,6 +1028,7 @@ impl<'a> SwiftCtx<'a> {
                         el,
                         indent,
                         prop_types,
+                        override_surface,
                     },
                     out,
                 );
@@ -898,6 +1078,7 @@ impl<'a> SwiftCtx<'a> {
                         el,
                         indent,
                         prop_types,
+                        override_surface,
                     },
                     out,
                 );
@@ -950,6 +1131,7 @@ impl<'a> SwiftCtx<'a> {
                         el,
                         indent,
                         prop_types,
+                        override_surface,
                     },
                     out,
                 );
@@ -963,6 +1145,7 @@ impl<'a> SwiftCtx<'a> {
         }
 
         // Check if this element switches on a discriminated union prop via derived variant styles!
+        let this_override_field = override_surface.element_parts.get(&el.id).map(String::as_str);
         if let Some((union_prop, disc_info)) = self.find_union_switch_for_element(file, comp, el) {
             let prop_ident = escape_swift_ident(&union_prop);
             out.push_str(&format!("{pad}switch {prop_ident} {{\n"));
@@ -975,7 +1158,16 @@ impl<'a> SwiftCtx<'a> {
                         "{pad}    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: _{prop_ident}.gap), count: max(1, _{prop_ident}.columns)), spacing: _{prop_ident}.gap) {{\n"
                     ));
                     for c in &el.children {
-                        self.emit_child_view(file, comp, c, indent + 2, prop_types, out);
+                        self.emit_child_view(
+                            file,
+                            comp,
+                            c,
+                            indent + 2,
+                            prop_types,
+                            override_surface,
+                            this_override_field,
+                            out,
+                        );
                     }
                     out.push_str(&format!("{pad}    }}\n"));
                 } else {
@@ -983,13 +1175,31 @@ impl<'a> SwiftCtx<'a> {
                         "{pad}    Group {{\n{pad}        if _{prop_ident}.direction == .row {{\n{pad}            HStack(spacing: _{prop_ident}.gap) {{\n"
                     ));
                     for c in &el.children {
-                        self.emit_child_view(file, comp, c, indent + 4, prop_types, out);
+                        self.emit_child_view(
+                            file,
+                            comp,
+                            c,
+                            indent + 4,
+                            prop_types,
+                            override_surface,
+                            this_override_field,
+                            out,
+                        );
                     }
                     out.push_str(&format!(
                         "{pad}            }}\n{pad}        }} else {{\n{pad}            VStack(alignment: .leading, spacing: _{prop_ident}.gap) {{\n"
                     ));
                     for c in &el.children {
-                        self.emit_child_view(file, comp, c, indent + 4, prop_types, out);
+                        self.emit_child_view(
+                            file,
+                            comp,
+                            c,
+                            indent + 4,
+                            prop_types,
+                            override_surface,
+                            this_override_field,
+                            out,
+                        );
                     }
                     out.push_str(&format!("{pad}            }}\n{pad}        }}\n{pad}    }}\n"));
                 }
@@ -1059,7 +1269,16 @@ impl<'a> SwiftCtx<'a> {
             out.push_str(&format!("{pad}    EmptyView()\n"));
         } else {
             for c in &el.children {
-                self.emit_child_view(file, comp, c, indent + 1, prop_types, out);
+                self.emit_child_view(
+                    file,
+                    comp,
+                    c,
+                    indent + 1,
+                    prop_types,
+                    override_surface,
+                    this_override_field,
+                    out,
+                );
             }
         }
         out.push_str(&format!("{pad}}}"));
@@ -1072,6 +1291,7 @@ impl<'a> SwiftCtx<'a> {
                 el,
                 indent,
                 prop_types,
+                override_surface,
             },
             out,
         );
@@ -1088,6 +1308,7 @@ impl<'a> SwiftCtx<'a> {
             el,
             indent,
             prop_types,
+            override_surface,
         } = target;
         let pad = "    ".repeat(indent);
 
@@ -1254,6 +1475,405 @@ impl<'a> SwiftCtx<'a> {
             prop_types,
         ) {
             out.push_str(&format!("\n{pad}.opacity({op_s})"));
+        }
+
+        if let Some(field) = override_surface.element_parts.get(&el.id) {
+            out.push_str(&format!(
+                "\n{pad}.paperclipOverride(overrides.{}, activeVariants: _pcActiveVariants)",
+                escape_swift_ident(field)
+            ));
+        }
+    }
+
+    fn build_override_surface(&self, file: &str, comp: &ComponentDecl) -> SwiftOverrideSurface {
+        let mut surface = SwiftOverrideSurface::default();
+        let mut used_fields = BTreeSet::new();
+
+        for part in paperclip::collect_overridable_parts(self.graph, file, comp) {
+            let field = swift_camel_ident(&part.field_name);
+            match part.kind {
+                paperclip::OverridablePartKind::Element { .. } => {
+                    if used_fields.insert(field.clone()) {
+                        surface.element_parts.insert(part.element_id, field.clone());
+                        surface.ordered_elements.push(field);
+                    }
+                }
+                paperclip::OverridablePartKind::Component {
+                    target_file,
+                    target_component,
+                    ..
+                } => {
+                    let is_native_comp = self
+                        .graph
+                        .documents
+                        .get(&target_file)
+                        .map(|d| matches!(d.effective_target(), "any" | "swiftui" | "html" | "compose"))
+                        .unwrap_or(false);
+                    if is_native_comp {
+                        let target_has_ov = self
+                            .graph
+                            .resolve_component(&target_file, None, &target_component)
+                            .map(|(_, tc)| {
+                                !paperclip::collect_overridable_parts(self.graph, &target_file, tc)
+                                    .is_empty()
+                                    || tc.variants.iter().any(|v| !is_prop_derived_variant(tc, v))
+                            })
+                            .unwrap_or(false);
+                        if target_has_ov && used_fields.insert(field.clone()) {
+                            let target_ty = sanitize_swift_type_name(&target_component);
+                            surface
+                                .component_parts
+                                .insert(part.element_id, (field.clone(), target_ty.clone()));
+                            surface.ordered_components.push((field, target_ty));
+                        }
+                    } else if used_fields.insert(field.clone()) {
+                        surface.element_parts.insert(part.element_id, field.clone());
+                        surface.ordered_elements.push(field);
+                    }
+                }
+            }
+        }
+
+        for v in &comp.variants {
+            if is_prop_derived_variant(comp, v) {
+                continue;
+            }
+            match &v.kind {
+                VariantKind::Boolean { name, .. } => {
+                    let mut field = swift_camel_ident(name);
+                    if !used_fields.insert(field.clone()) {
+                        field = format!("variant{}", sanitize_swift_type_name(name));
+                        used_fields.insert(field.clone());
+                    }
+                    surface.bool_variants.insert(name.clone(), field);
+                }
+                VariantKind::Exclusive { group, .. } => {
+                    let enum_name = sanitize_swift_type_name(group);
+                    let mut field = swift_camel_ident(group);
+                    if !used_fields.insert(field.clone()) {
+                        field = format!("variant{}", sanitize_swift_type_name(group));
+                        used_fields.insert(field.clone());
+                    }
+                    surface
+                        .exclusive_variants
+                        .insert(group.clone(), (field, enum_name));
+                }
+            }
+        }
+
+        surface
+    }
+
+    fn emit_swift_overrides_struct(
+        &self,
+        vis: &str,
+        comp_name: &str,
+        has_slot: bool,
+        surface: &SwiftOverrideSurface,
+        out: &mut String,
+    ) {
+        out.push_str(&format!("{vis}struct {comp_name}Overrides: Sendable {{\n"));
+        let mut init_params = Vec::new();
+        let mut init_assigns = Vec::new();
+        let mut merge_args = Vec::new();
+
+        for field in &surface.ordered_elements {
+            let ident = escape_swift_ident(field);
+            out.push_str(&format!("    {vis}var {ident}: PaperclipPartOverride?\n"));
+            init_params.push(format!("{ident}: PaperclipPartOverride? = nil"));
+            init_assigns.push(format!("        self.{ident} = {ident}"));
+            merge_args.push(format!(
+                "{ident}: PaperclipPartOverride.merge(self.{ident}, with: other.{ident})"
+            ));
+        }
+        for (field, target_ty) in &surface.ordered_components {
+            let ident = escape_swift_ident(field);
+            out.push_str(&format!("    {vis}var {ident}: {target_ty}Overrides?\n"));
+            init_params.push(format!("{ident}: {target_ty}Overrides? = nil"));
+            init_assigns.push(format!("        self.{ident} = {ident}"));
+            merge_args.push(format!(
+                "{ident}: self.{ident}?.merged(with: other.{ident}) ?? other.{ident}"
+            ));
+        }
+        for field in surface.bool_variants.values() {
+            let ident = escape_swift_ident(field);
+            out.push_str(&format!("    {vis}var {ident}: Bool?\n"));
+            init_params.push(format!("{ident}: Bool? = nil"));
+            init_assigns.push(format!("        self.{ident} = {ident}"));
+            merge_args.push(format!("{ident}: other.{ident} ?? self.{ident}"));
+        }
+        for (field, enum_ty) in surface.exclusive_variants.values() {
+            let ident = escape_swift_ident(field);
+            let qual_enum = if has_slot {
+                format!("{comp_name}{enum_ty}")
+            } else {
+                format!("{comp_name}.{enum_ty}")
+            };
+            out.push_str(&format!("    {vis}var {ident}: {qual_enum}?\n"));
+            init_params.push(format!("{ident}: {qual_enum}? = nil"));
+            init_assigns.push(format!("        self.{ident} = {ident}"));
+            merge_args.push(format!("{ident}: other.{ident} ?? self.{ident}"));
+        }
+
+        out.push_str(&format!(
+            "\n    {vis}init(\n        {}\n    ) {{\n{}\n    }}\n",
+            init_params.join(",\n        "),
+            init_assigns.join("\n")
+        ));
+        out.push_str(&format!(
+            "\n    {vis}func merged(with other: {comp_name}Overrides?) -> {comp_name}Overrides {{\n        guard let other else {{ return self }}\n        return {comp_name}Overrides(\n            {}\n        )\n    }}\n",
+            merge_args.join(",\n            ")
+        ));
+        out.push_str("}\n\n");
+    }
+
+    fn swift_overrides_expr(
+        &self,
+        caller_file: &str,
+        target_file: &str,
+        target_comp: &ComponentDecl,
+        resolved: &paperclip::ResolvedInstanceOverrides,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+    ) -> Option<String> {
+        let surface = self.build_override_surface(target_file, target_comp);
+        if surface.is_empty() {
+            return None;
+        }
+        let target_ty = sanitize_swift_type_name(&target_comp.name);
+        let mut args = Vec::new();
+
+        for (field_raw, node_ov) in &resolved.elements {
+            let field = swift_camel_ident(field_raw);
+            if !surface.ordered_elements.contains(&field) {
+                continue;
+            }
+            if let Some(part_expr) =
+                self.swift_part_override_expr(caller_file, target_comp, node_ov, prop_types)
+            {
+                args.push(format!("{}: {part_expr}", escape_swift_ident(&field)));
+            }
+        }
+
+        for (field_raw, child_ov) in &resolved.children {
+            let field = swift_camel_ident(field_raw);
+            if let Some((_, child_comp)) = self.graph.resolve_component(
+                &child_ov.target_file,
+                None,
+                &child_ov.target_component,
+            ) {
+                let mut child_resolved = (*child_ov.nested).clone();
+                for v in &child_ov.direct.variants {
+                    if !child_resolved.root_variants.contains(v) {
+                        child_resolved.root_variants.push(v.clone());
+                    }
+                }
+                // Direct text/style/attr on a named child component maps onto its root element part if named.
+                if let Some(root_name) = child_comp.render.as_ref().and_then(|r| r.name.as_deref()) {
+                    if !child_ov.direct.styles.is_empty()
+                        || !child_ov.direct.attrs.is_empty()
+                        || child_ov.direct.text.is_some()
+                    {
+                        let entry = child_resolved
+                            .elements
+                            .entry(root_name.to_string())
+                            .or_default();
+                        entry.styles.extend(child_ov.direct.styles.clone());
+                        for (k, v) in &child_ov.direct.attrs {
+                            entry.attrs.insert(k.clone(), v.clone());
+                        }
+                        if child_ov.direct.text.is_some() && entry.text.is_none() {
+                            entry.text = child_ov.direct.text.clone();
+                        }
+                    }
+                }
+                if let Some(child_expr) = self.swift_overrides_expr(
+                    caller_file,
+                    &child_ov.target_file,
+                    child_comp,
+                    &child_resolved,
+                    prop_types,
+                ) {
+                    args.push(format!("{}: {child_expr}", escape_swift_ident(&field)));
+                }
+            }
+        }
+
+        if !resolved.root_variants.is_empty() {
+            let acts =
+                paperclip::resolve_variant_activations(target_comp, &resolved.root_variants);
+            for (vname, is_on) in acts.bool_variants {
+                if let Some(vfield) = surface.bool_variants.get(&vname) {
+                    args.push(format!("{}: {is_on}", escape_swift_ident(vfield)));
+                }
+            }
+            for (group, state) in acts.exclusive_variants {
+                if let Some((gfield, _)) = surface.exclusive_variants.get(&group) {
+                    args.push(format!(
+                        "{}: .{}",
+                        escape_swift_ident(gfield),
+                        swift_case_ident(&state)
+                    ));
+                }
+            }
+        }
+
+        if args.is_empty() {
+            None
+        } else {
+            Some(format!("{target_ty}Overrides({})", args.join(", ")))
+        }
+    }
+
+    fn swift_part_override_expr(
+        &self,
+        caller_file: &str,
+        comp: &ComponentDecl,
+        node_ov: &paperclip::ResolvedNodeOverride,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+    ) -> Option<String> {
+        let mut args = Vec::new();
+        if let Some(ref txt) = node_ov.text {
+            let txt_expr = self.swift_expr_for_type(caller_file, txt, None);
+            args.push(format!("text: {txt_expr}"));
+        }
+
+        let mut base_decls: BTreeMap<String, Expr> = BTreeMap::new();
+        let mut variant_decls: BTreeMap<String, BTreeMap<String, Expr>> = BTreeMap::new();
+        for sb in &node_ov.styles {
+            if sb.variant_combos.is_empty() {
+                for d in &sb.declarations {
+                    base_decls.insert(d.name.clone(), d.value.clone());
+                }
+            } else {
+                for combo in &sb.variant_combos {
+                    let key = combo.join("+");
+                    let entry = variant_decls.entry(key).or_default();
+                    for d in &sb.declarations {
+                        entry.insert(d.name.clone(), d.value.clone());
+                    }
+                }
+            }
+        }
+
+        if let Some(patch) = self.swift_style_patch_expr(caller_file, comp, &base_decls, prop_types)
+        {
+            args.push(format!("style: {patch}"));
+        }
+
+        if !variant_decls.is_empty() {
+            let mut entries = Vec::new();
+            for (combo, decls) in &variant_decls {
+                if let Some(patch) =
+                    self.swift_style_patch_expr(caller_file, comp, decls, prop_types)
+                {
+                    entries.push(format!("\"{}\": {patch}", escape_swift_str(combo)));
+                }
+            }
+            if !entries.is_empty() {
+                args.push(format!("variantStyles: [{}]", entries.join(", ")));
+            }
+        }
+
+        if !node_ov.attrs.is_empty() {
+            let mut entries = Vec::new();
+            for (k, v) in &node_ov.attrs {
+                let resolved = self.graph.resolve_expr(caller_file, v);
+                let val_str = match &resolved {
+                    Expr::Str(s) => s.clone(),
+                    other => format_expr(other),
+                };
+                entries.push(format!(
+                    "\"{}\": \"{}\"",
+                    escape_swift_str(k),
+                    escape_swift_str(&val_str)
+                ));
+            }
+            args.push(format!("attrs: [{}]", entries.join(", ")));
+        }
+
+        if args.is_empty() {
+            None
+        } else {
+            Some(format!("PaperclipPartOverride({})", args.join(", ")))
+        }
+    }
+
+    fn swift_style_patch_expr(
+        &self,
+        caller_file: &str,
+        comp: &ComponentDecl,
+        decls: &BTreeMap<String, Expr>,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+    ) -> Option<String> {
+        let mut fields = Vec::new();
+        if let Some(v) = decls.get("color") {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Color, prop_types);
+            fields.push(format!("color: {expr}"));
+        }
+        if let Some(v) = decls
+            .get("background")
+            .or_else(|| decls.get("backgroundColor"))
+            .or_else(|| decls.get("background-color"))
+        {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Color, prop_types);
+            fields.push(format!("background: {expr}"));
+        }
+        if let Some(v) = decls.get("opacity") {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Number, prop_types);
+            fields.push(format!("opacity: {expr}"));
+        }
+        if let Some(v) = decls
+            .get("fontSize")
+            .or_else(|| decls.get("font-size"))
+        {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Length, prop_types);
+            fields.push(format!("fontSize: {expr}"));
+        }
+        if let Some(v) = decls
+            .get("borderRadius")
+            .or_else(|| decls.get("border-radius"))
+        {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Length, prop_types);
+            fields.push(format!("cornerRadius: {expr}"));
+        }
+        if let Some(v) = decls.get("padding") {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Insets, prop_types);
+            fields.push(format!("padding: {expr}"));
+        }
+        if let Some(v) = decls.get("width") {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Length, prop_types);
+            fields.push(format!("width: {expr}"));
+        }
+        if let Some(v) = decls.get("height") {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Length, prop_types);
+            fields.push(format!("height: {expr}"));
+        }
+        if let Some(v) = decls
+            .get("borderColor")
+            .or_else(|| decls.get("border-color"))
+        {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Color, prop_types);
+            fields.push(format!("borderColor: {expr}"));
+        }
+        if let Some(v) = decls
+            .get("borderWidth")
+            .or_else(|| decls.get("border-width"))
+        {
+            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Length, prop_types);
+            fields.push(format!("borderWidth: {expr}"));
+        }
+        if decls
+            .get("display")
+            .and_then(|v| v.as_str_like())
+            .is_some_and(|s| s == "none")
+        {
+            fields.push("hidden: true".to_string());
+        }
+
+        if fields.is_empty() {
+            None
+        } else {
+            Some(format!("PaperclipStylePatch({})", fields.join(", ")))
         }
     }
 
@@ -2101,3 +2721,232 @@ fn escape_swift_str(s: &str) -> String {
     }
     out
 }
+
+const SWIFT_OVERRIDES_SHIM: &str = r#"// Paperclip Universal Override Adapter (SwiftUI)
+public struct PaperclipStylePatch: Sendable {
+    public var color: Color?
+    public var background: Color?
+    public var opacity: Double?
+    public var fontSize: CGFloat?
+    public var cornerRadius: CGFloat?
+    public var padding: EdgeInsets?
+    public var width: CGFloat?
+    public var height: CGFloat?
+    public var borderColor: Color?
+    public var borderWidth: CGFloat?
+    public var hidden: Bool?
+
+    public init(
+        color: Color? = nil,
+        background: Color? = nil,
+        opacity: Double? = nil,
+        fontSize: CGFloat? = nil,
+        cornerRadius: CGFloat? = nil,
+        padding: EdgeInsets? = nil,
+        width: CGFloat? = nil,
+        height: CGFloat? = nil,
+        borderColor: Color? = nil,
+        borderWidth: CGFloat? = nil,
+        hidden: Bool? = nil
+    ) {
+        self.color = color
+        self.background = background
+        self.opacity = opacity
+        self.fontSize = fontSize
+        self.cornerRadius = cornerRadius
+        self.padding = padding
+        self.width = width
+        self.height = height
+        self.borderColor = borderColor
+        self.borderWidth = borderWidth
+        self.hidden = hidden
+    }
+
+    public func merged(with other: PaperclipStylePatch) -> PaperclipStylePatch {
+        PaperclipStylePatch(
+            color: other.color ?? color,
+            background: other.background ?? background,
+            opacity: other.opacity ?? opacity,
+            fontSize: other.fontSize ?? fontSize,
+            cornerRadius: other.cornerRadius ?? cornerRadius,
+            padding: other.padding ?? padding,
+            width: other.width ?? width,
+            height: other.height ?? height,
+            borderColor: other.borderColor ?? borderColor,
+            borderWidth: other.borderWidth ?? borderWidth,
+            hidden: other.hidden ?? hidden
+        )
+    }
+}
+
+public struct PaperclipPartOverride: Sendable {
+    public var text: String?
+    public var style: PaperclipStylePatch
+    public var variantStyles: [String: PaperclipStylePatch]
+    public var attrs: [String: String]
+
+    public init(
+        text: String? = nil,
+        style: PaperclipStylePatch = .init(),
+        variantStyles: [String: PaperclipStylePatch] = [:],
+        attrs: [String: String] = [:]
+    ) {
+        self.text = text
+        self.style = style
+        self.variantStyles = variantStyles
+        self.attrs = attrs
+    }
+
+    public static func merge(
+        _ base: PaperclipPartOverride?,
+        with other: PaperclipPartOverride?
+    ) -> PaperclipPartOverride? {
+        guard let base else { return other }
+        guard let other else { return base }
+        var mergedVariants = base.variantStyles
+        for (k, v) in other.variantStyles {
+            mergedVariants[k] = mergedVariants[k]?.merged(with: v) ?? v
+        }
+        var mergedAttrs = base.attrs
+        for (k, v) in other.attrs {
+            mergedAttrs[k] = v
+        }
+        return PaperclipPartOverride(
+            text: other.text ?? base.text,
+            style: base.style.merged(with: other.style),
+            variantStyles: mergedVariants,
+            attrs: mergedAttrs
+        )
+    }
+
+    public func resolvedStyle(activeVariants: Set<String>) -> PaperclipStylePatch {
+        var patch = style
+        for combo in variantStyles.keys.sorted() {
+            if let vPatch = variantStyles[combo] {
+                let parts = combo.split(separator: "+").map(String.init)
+                if !parts.isEmpty && parts.allSatisfy({ activeVariants.contains($0) }) {
+                    patch = patch.merged(with: vPatch)
+                }
+            }
+        }
+        return patch
+    }
+}
+
+private struct PaperclipStylePatchModifier: ViewModifier {
+    let patch: PaperclipStylePatch
+    let attrs: [String: String]
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if patch.hidden == true {
+            EmptyView()
+        } else {
+            content
+                .modifier(PaperclipOptPadding(insets: patch.padding))
+                .modifier(PaperclipOptFrame(width: patch.width, height: patch.height))
+                .modifier(PaperclipOptFont(size: patch.fontSize))
+                .modifier(PaperclipOptColor(color: patch.color))
+                .modifier(PaperclipOptBackground(color: patch.background, radius: patch.cornerRadius))
+                .modifier(PaperclipOptBorder(color: patch.borderColor, width: patch.borderWidth, radius: patch.cornerRadius))
+                .modifier(PaperclipOptOpacity(opacity: patch.opacity))
+                .modifier(PaperclipOptAttrs(attrs: attrs))
+        }
+    }
+}
+
+private struct PaperclipOptPadding: ViewModifier {
+    let insets: EdgeInsets?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let insets { content.padding(insets) } else { content }
+    }
+}
+
+private struct PaperclipOptFrame: ViewModifier {
+    let width: CGFloat?
+    let height: CGFloat?
+    @ViewBuilder func body(content: Content) -> some View {
+        if width != nil || height != nil { content.frame(width: width, height: height) } else { content }
+    }
+}
+
+private struct PaperclipOptFont: ViewModifier {
+    let size: CGFloat?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let size { content.font(.system(size: size)) } else { content }
+    }
+}
+
+private struct PaperclipOptColor: ViewModifier {
+    let color: Color?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let color { content.foregroundStyle(color) } else { content }
+    }
+}
+
+private struct PaperclipOptBackground: ViewModifier {
+    let color: Color?
+    let radius: CGFloat?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let color, let radius {
+            content.background(color).clipShape(RoundedRectangle(cornerRadius: radius))
+        } else if let color {
+            content.background(color)
+        } else if let radius {
+            content.clipShape(RoundedRectangle(cornerRadius: radius))
+        } else {
+            content
+        }
+    }
+}
+
+private struct PaperclipOptBorder: ViewModifier {
+    let color: Color?
+    let width: CGFloat?
+    let radius: CGFloat?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let color {
+            content.overlay(RoundedRectangle(cornerRadius: radius ?? 0).stroke(color, lineWidth: width ?? 1))
+        } else {
+            content
+        }
+    }
+}
+
+private struct PaperclipOptOpacity: ViewModifier {
+    let opacity: Double?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let opacity { content.opacity(opacity) } else { content }
+    }
+}
+
+private struct PaperclipOptAttrs: ViewModifier {
+    let attrs: [String: String]
+    @ViewBuilder func body(content: Content) -> some View {
+        if let label = attrs["aria-label"] ?? attrs["accessibilityLabel"] {
+            content.accessibilityLabel(Text(label))
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func paperclipOverride(
+        _ override: PaperclipPartOverride?,
+        activeVariants: Set<String>
+    ) -> some View {
+        if let override {
+            modifier(
+                PaperclipStylePatchModifier(
+                    patch: override.resolvedStyle(activeVariants: activeVariants),
+                    attrs: override.attrs
+                )
+            )
+        } else {
+            self
+        }
+    }
+}
+"#;

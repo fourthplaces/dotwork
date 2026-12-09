@@ -528,10 +528,10 @@ fn lower_scene_instance(
     }
 
     // Determine the emitted entity key:
-    // - No prop overrides -> share the canonical entity (`canonical_ent_id`) across all scenes.
-    // - With prop overrides -> deduplicate by `(canonical_ent_id, evaluated_props_fingerprint)`
+    // - No prop or `override` specializations -> share the canonical entity (`canonical_ent_id`) across all scenes.
+    // - With prop or `override` specializations -> deduplicate by `(canonical_ent_id, fingerprint)`
     //   so identical specializations across scenes keep identical dot identity for morphing!
-    let emitted_ent_id = if prop_overrides.is_empty() {
+    let emitted_ent_id = if prop_overrides.is_empty() && inst.overrides.is_empty() {
         let has_explicit_id = resolved_comp
             .as_ref()
             .and_then(|(_, c)| c.doc.as_ref().and_then(|d| d.string_annotation("id")))
@@ -547,7 +547,14 @@ fn lower_scene_instance(
                 if let Some(ref r) = comp.render {
                     ctx.entity_source_ids.insert(ent_id.clone(), r.id.clone());
                 }
-                lower_entity_component_with_props(graph, comp_file, comp, &prop_overrides)
+                lower_entity_component_with_props(
+                    graph,
+                    comp_file,
+                    comp,
+                    &prop_overrides,
+                    file,
+                    &inst.overrides,
+                )
             } else {
                 let mut ent = BookEntity::default();
                 let mut kind = inst.tag.clone();
@@ -611,7 +618,7 @@ fn lower_scene_instance(
         }
         ent_id
     } else if let Some((ref comp_file, comp)) = resolved_comp {
-        // Compute deterministic fingerprint of effective resolved props
+        // Compute deterministic fingerprint of effective resolved props + instance `override` blocks
         let mut effective_json = BTreeMap::new();
         for (ns, p) in comp.all_props() {
             let qname = match ns {
@@ -626,6 +633,42 @@ fn lower_scene_instance(
                 let resolved = eval_expr_with_props(graph, comp_file, e, &empty_props);
                 effective_json.insert(qname, expr_to_json_value(&resolved));
             }
+        }
+        if !inst.overrides.is_empty() {
+            let ov_fp: Vec<Value> = inst
+                .overrides
+                .iter()
+                .map(|ov| {
+                    let mut m = Map::new();
+                    m.insert("path".to_string(), Value::String(ov.path.join(".")));
+                    m.insert(
+                        "variants".to_string(),
+                        Value::Array(ov.variants.iter().map(|v| Value::String(v.clone())).collect()),
+                    );
+                    let mut attrs = Map::new();
+                    for (k, v) in &ov.attrs {
+                        let ev = eval_expr_with_props(graph, file, v, &empty_props);
+                        attrs.insert(k.clone(), expr_to_json_value(&ev));
+                    }
+                    m.insert("attrs".to_string(), Value::Object(attrs));
+                    let mut styles = Vec::new();
+                    for sb in &ov.styles {
+                        let mut sm = Map::new();
+                        let combos: Vec<String> =
+                            sb.variant_combos.iter().map(|c| c.join("+")).collect();
+                        sm.insert("v".to_string(), Value::String(combos.join(",")));
+                        let mut decls = Map::new();
+                        for (k, v) in eval_style_block_with_props(graph, file, sb, &empty_props) {
+                            decls.insert(k, expr_to_json_value(&v));
+                        }
+                        sm.insert("d".to_string(), Value::Object(decls));
+                        styles.push(Value::Object(sm));
+                    }
+                    m.insert("styles".to_string(), Value::Array(styles));
+                    Value::Object(m)
+                })
+                .collect();
+            effective_json.insert("__overrides".to_string(), Value::Array(ov_fp));
         }
         let fingerprint =
             serde_json::to_string(&effective_json).unwrap_or_else(|_| hold_id.clone());
@@ -647,7 +690,14 @@ fn lower_scene_instance(
                 ctx.entity_source_ids
                     .insert(candidate.clone(), r.id.clone());
             }
-            let entity = lower_entity_component_with_props(graph, comp_file, comp, &prop_overrides);
+            let entity = lower_entity_component_with_props(
+                graph,
+                comp_file,
+                comp,
+                &prop_overrides,
+                file,
+                &inst.overrides,
+            );
             let idx = ctx.entities.len();
             ctx.entities.push((candidate.clone(), entity));
             ctx.entity_index.insert(candidate.clone(), idx);
@@ -684,7 +734,8 @@ fn lower_scene_instance(
                 transition_props.push((k.clone(), expr_to_json_value(&resolved)));
             }
             other => {
-                // Classic Paperclip boolean variant flag (`Her her(gliding: true)`) -> sets `as`
+                // Classic Paperclip boolean variant flag (`Her her(gliding: true)`) or exclusive
+                // variant group (`Ship hero(form: "damaged")`) -> sets `as`
                 // (and legacy `form` only for `kind:` entities like `voyage.pc`)
                 if matches!(resolved, Expr::Bool(true)) {
                     let is_bool_variant = resolved_comp.as_ref().is_some_and(|(_, comp)| {
@@ -699,6 +750,25 @@ fn lower_scene_instance(
                         }
                         hold.unknown
                             .insert("as".to_string(), Value::String(other.to_string()));
+                        continue;
+                    }
+                } else if let Some(chosen_state) = resolved.as_str_like() {
+                    let is_exclusive_variant = resolved_comp.as_ref().is_some_and(|(_, comp)| {
+                        comp.variants.iter().any(|var| {
+                            matches!(
+                                &var.kind,
+                                VariantKind::Exclusive { group, states, .. }
+                                if group == other && states.iter().any(|s| s == chosen_state)
+                            )
+                        })
+                    });
+                    if is_exclusive_variant {
+                        if is_legacy_kind_entity {
+                            hold.unknown
+                                .insert("form".to_string(), Value::String(chosen_state.to_string()));
+                        }
+                        hold.unknown
+                            .insert("as".to_string(), Value::String(chosen_state.to_string()));
                         continue;
                     }
                 }
@@ -725,6 +795,36 @@ fn lower_scene_instance(
                         hold.unknown
                             .insert(other.to_string(), expr_to_json_value(&v));
                     }
+                }
+            }
+        }
+    }
+
+    // Honor `override root { variant stormy }` variant activation on the hold when no explicit form arg was passed.
+    if !inst.overrides.is_empty() && !hold.unknown.contains_key("as") {
+        if let Some((ref comp_file, comp)) = resolved_comp {
+            let resolved_ov = paperclip::resolve_instance_overrides(
+                graph,
+                comp_file,
+                comp,
+                &inst.overrides,
+            );
+            if !resolved_ov.root_variants.is_empty() {
+                let acts =
+                    paperclip::resolve_variant_activations(comp, &resolved_ov.root_variants);
+                let chosen = acts
+                    .exclusive_variants
+                    .values()
+                    .next()
+                    .cloned()
+                    .or_else(|| acts.bool_variants.keys().next().cloned());
+                if let Some(form_name) = chosen {
+                    if is_legacy_kind_entity {
+                        hold.unknown
+                            .insert("form".to_string(), Value::String(form_name.clone()));
+                    }
+                    hold.unknown
+                        .insert("as".to_string(), Value::String(form_name));
                 }
             }
         }
@@ -824,6 +924,8 @@ fn lower_entity_component_with_props(
     file: &str,
     comp: &ComponentDecl,
     prop_overrides: &BTreeMap<String, Expr>,
+    caller_file: &str,
+    inst_overrides: &[OverrideNode],
 ) -> BookEntity {
     let mut ent = BookEntity::default();
     let mut transition_props: Vec<(String, Value)> = Vec::new();
@@ -832,6 +934,18 @@ fn lower_entity_component_with_props(
         .as_ref()
         .is_some_and(|r| r.args.iter().any(|(k, _)| k == "kind"));
     let is_thread_elem = comp.render.as_ref().is_some_and(|r| r.tag == "Thread");
+
+    // Resolve instance-scoped `override <path> { ... }` blocks by AST element id.
+    let mut overrides_by_el_id: BTreeMap<String, paperclip::ResolvedNodeOverride> = BTreeMap::new();
+    if !inst_overrides.is_empty() {
+        let parts = paperclip::collect_overridable_parts(graph, file, comp);
+        let resolved_ov = paperclip::resolve_instance_overrides(graph, file, comp, inst_overrides);
+        for part in parts {
+            if let Some(node_ov) = resolved_ov.elements.get(&part.field_name) {
+                overrides_by_el_id.insert(part.element_id, node_ov.clone());
+            }
+        }
+    }
 
     // Build effective prop bindings (`comp.all_props()` defaults overlaid with instance overrides).
     let mut prop_bindings: BTreeMap<String, Expr> = BTreeMap::new();
@@ -864,33 +978,52 @@ fn lower_entity_component_with_props(
     if let Some(ref render) = comp.render {
         let mut base_form = Map::new();
         let mut base_thread = Map::new();
+        let root_ov = overrides_by_el_id.get(&render.id);
 
         // Root element args (`label`, `dots`, or legacy `kind`, `painting`, `source`)
-        for (k, v) in &render.args {
-            let resolved = eval_expr_with_props(graph, file, v, &prop_bindings);
+        let mut apply_root_arg = |k: &str, resolved: &Expr| {
             if k == "painting" {
-                let pval = resolve_painting_expr(&resolved);
+                let pval = resolve_painting_expr(resolved);
                 if is_legacy_kind {
-                    ent.unknown.insert(k.clone(), pval);
+                    ent.unknown.insert(k.to_string(), pval);
                 } else {
-                    base_form.insert(k.clone(), pval);
+                    base_form.insert(k.to_string(), pval);
                 }
             } else if k == "palette" || k == "tint" {
-                let pval = expand_palette_value(expr_to_json_value(&resolved));
+                let pval = expand_palette_value(expr_to_json_value(resolved));
                 if is_legacy_kind {
                     ent.unknown.insert("palette".to_string(), pval);
                 } else {
                     base_form.insert("palette".to_string(), pval);
                 }
             } else {
-                ent.unknown.insert(k.clone(), expr_to_json_value(&resolved));
+                ent.unknown.insert(k.to_string(), expr_to_json_value(resolved));
+            }
+        };
+        for (k, v) in &render.args {
+            let resolved = eval_expr_with_props(graph, file, v, &prop_bindings);
+            apply_root_arg(k, &resolved);
+        }
+        if let Some(rov) = root_ov {
+            for (k, v) in &rov.attrs {
+                let resolved = eval_expr_with_props(graph, caller_file, v, &empty_props);
+                apply_root_arg(k, &resolved);
+            }
+        }
+
+        let mut root_styles: Vec<(&str, &StyleBlock, bool)> =
+            render.styles.iter().map(|s| (file, s, true)).collect();
+        if let Some(rov) = root_ov {
+            for s in &rov.styles {
+                root_styles.push((caller_file, s, false));
             }
         }
 
         // Base style -> entity properties + base form (or Thread) properties
-        for style in &render.styles {
+        for (style_file, style, use_comp_props) in &root_styles {
             if style.variant_combos.is_empty() {
-                for (k, v) in eval_style_block_with_props(graph, file, style, &prop_bindings) {
+                let bindings_ref = if *use_comp_props { &prop_bindings } else { &empty_props };
+                for (k, v) in eval_style_block_with_props(graph, style_file, style, bindings_ref) {
                     if matches!(k.as_str(), "enter" | "exit" | "change") {
                         transition_props.push((k, expr_to_json_value(&v)));
                     } else if is_thread_elem && is_thread_prop_key(&k) {
@@ -953,13 +1086,20 @@ fn lower_entity_component_with_props(
                             Map::new()
                         };
                         let mut touched_thread = false;
-                        for style in &render.styles {
+                        for (style_file, style, use_comp_props) in &root_styles {
                             if style
                                 .variant_combos
                                 .iter()
                                 .any(|c| c.len() == 1 && c[0] == *st)
                             {
-                                for (k, v) in eval_style_block_with_props(graph, file, style, &prop_bindings) {
+                                let bindings_ref =
+                                    if *use_comp_props { &prop_bindings } else { &empty_props };
+                                for (k, v) in eval_style_block_with_props(
+                                    graph,
+                                    style_file,
+                                    style,
+                                    bindings_ref,
+                                ) {
                                     if is_thread_elem && is_thread_prop_key(&k) {
                                         let val = if k == "palette" {
                                             expand_palette_value(expr_to_json_value(&v))
@@ -999,13 +1139,17 @@ fn lower_entity_component_with_props(
                         Map::new()
                     };
                     let mut touched_thread = false;
-                    for style in &render.styles {
+                    for (style_file, style, use_comp_props) in &root_styles {
                         if style
                             .variant_combos
                             .iter()
                             .any(|c| c.len() == 1 && c[0] == *name)
                         {
-                            for (k, v) in eval_style_block_with_props(graph, file, style, &prop_bindings) {
+                            let bindings_ref =
+                                if *use_comp_props { &prop_bindings } else { &empty_props };
+                            for (k, v) in
+                                eval_style_block_with_props(graph, style_file, style, bindings_ref)
+                            {
                                 if is_thread_elem && is_thread_prop_key(&k) {
                                     let val = if k == "palette" {
                                         expand_palette_value(expr_to_json_value(&v))
@@ -1046,6 +1190,7 @@ fn lower_entity_component_with_props(
 
         for ch in &render.children {
             if let ChildNode::Element(ch_el) = ch {
+                let ch_ov = overrides_by_el_id.get(&ch_el.id);
                 let mut arg_obj = Map::new();
                 if is_legacy_kind {
                     if let Some(ref el_name) = ch_el.name {
@@ -1058,6 +1203,19 @@ fn lower_entity_component_with_props(
                         expr_to_json_value(&eval_expr_with_props(graph, file, v, &prop_bindings)),
                     );
                 }
+                if let Some(cov) = ch_ov {
+                    for (k, v) in &cov.attrs {
+                        arg_obj.insert(
+                            k.clone(),
+                            expr_to_json_value(&eval_expr_with_props(
+                                graph,
+                                caller_file,
+                                v,
+                                &empty_props,
+                            )),
+                        );
+                    }
+                }
 
                 // Collect nested `Joint` children on `Bone`/`Swing`
                 let mut joints = Vec::new();
@@ -1065,6 +1223,7 @@ fn lower_entity_component_with_props(
                     for jnode in &ch_el.children {
                         if let ChildNode::Element(j_el) = jnode {
                             if j_el.tag == "Joint" {
+                                let j_ov = overrides_by_el_id.get(&j_el.id);
                                 let mut jobj = Map::new();
                                 for (jk, jv) in &j_el.args {
                                     jobj.insert(
@@ -1077,11 +1236,36 @@ fn lower_entity_component_with_props(
                                         )),
                                     );
                                 }
+                                if let Some(jov) = j_ov {
+                                    for (jk, jv) in &jov.attrs {
+                                        jobj.insert(
+                                            jk.clone(),
+                                            expr_to_json_value(&eval_expr_with_props(
+                                                graph,
+                                                caller_file,
+                                                jv,
+                                                &empty_props,
+                                            )),
+                                        );
+                                    }
+                                }
                                 for js in &j_el.styles {
                                     for (jk, jv) in
                                         eval_style_block_with_props(graph, file, js, &prop_bindings)
                                     {
                                         jobj.insert(jk, expr_to_json_value(&jv));
+                                    }
+                                }
+                                if let Some(jov) = j_ov {
+                                    for js in &jov.styles {
+                                        for (jk, jv) in eval_style_block_with_props(
+                                            graph,
+                                            caller_file,
+                                            js,
+                                            &empty_props,
+                                        ) {
+                                            jobj.insert(jk, expr_to_json_value(&jv));
+                                        }
                                     }
                                 }
                                 joints.push(Value::Object(jobj));
@@ -1094,17 +1278,27 @@ fn lower_entity_component_with_props(
                     arg_obj.remove("id");
                 }
 
-                let has_base_style = ch_el.styles.iter().any(|s| s.variant_combos.is_empty());
-                let variant_styles: Vec<&StyleBlock> = ch_el
-                    .styles
+                let mut ch_styles: Vec<(&str, &StyleBlock, bool)> =
+                    ch_el.styles.iter().map(|s| (file, s, true)).collect();
+                if let Some(cov) = ch_ov {
+                    for s in &cov.styles {
+                        ch_styles.push((caller_file, s, false));
+                    }
+                }
+
+                let has_base_style = ch_styles.iter().any(|(_, s, _)| s.variant_combos.is_empty());
+                let variant_styles: Vec<(&str, &StyleBlock, bool)> = ch_styles
                     .iter()
-                    .filter(|s| !s.variant_combos.is_empty())
+                    .copied()
+                    .filter(|(_, s, _)| !s.variant_combos.is_empty())
                     .collect();
 
                 let mut base_obj = arg_obj.clone();
-                for s in &ch_el.styles {
+                for (sf, s, use_comp_props) in &ch_styles {
                     if s.variant_combos.is_empty() {
-                        for (k, v) in eval_style_block_with_props(graph, file, s, &prop_bindings) {
+                        let bindings_ref =
+                            if *use_comp_props { &prop_bindings } else { &empty_props };
+                        for (k, v) in eval_style_block_with_props(graph, sf, s, bindings_ref) {
                             base_obj.insert(k, expr_to_json_value(&v));
                         }
                     }
@@ -1116,11 +1310,11 @@ fn lower_entity_component_with_props(
                         if include_in_base {
                             base_flows.push(Value::Object(base_obj.clone()));
                         }
-                        for vs in &variant_styles {
+                        for (sf, vs, use_comp_props) in &variant_styles {
                             let mut vobj = base_obj.clone();
-                            for (k, v) in
-                                eval_style_block_with_props(graph, file, vs, &prop_bindings)
-                            {
+                            let bindings_ref =
+                                if *use_comp_props { &prop_bindings } else { &empty_props };
+                            for (k, v) in eval_style_block_with_props(graph, sf, vs, bindings_ref) {
                                 vobj.insert(k, expr_to_json_value(&v));
                             }
                             for combo in &vs.variant_combos {
@@ -1137,11 +1331,11 @@ fn lower_entity_component_with_props(
                         if include_in_base {
                             base_arrows.push(Value::Object(base_obj.clone()));
                         }
-                        for vs in &variant_styles {
+                        for (sf, vs, use_comp_props) in &variant_styles {
                             let mut vobj = base_obj.clone();
-                            for (k, v) in
-                                eval_style_block_with_props(graph, file, vs, &prop_bindings)
-                            {
+                            let bindings_ref =
+                                if *use_comp_props { &prop_bindings } else { &empty_props };
+                            for (k, v) in eval_style_block_with_props(graph, sf, vs, bindings_ref) {
                                 vobj.insert(k, expr_to_json_value(&v));
                             }
                             for combo in &vs.variant_combos {
@@ -1158,11 +1352,11 @@ fn lower_entity_component_with_props(
                         if include_in_base {
                             base_swings.push(Value::Object(base_obj.clone()));
                         }
-                        for vs in &variant_styles {
+                        for (sf, vs, use_comp_props) in &variant_styles {
                             let mut vobj = base_obj.clone();
-                            for (k, v) in
-                                eval_style_block_with_props(graph, file, vs, &prop_bindings)
-                            {
+                            let bindings_ref =
+                                if *use_comp_props { &prop_bindings } else { &empty_props };
+                            for (k, v) in eval_style_block_with_props(graph, sf, vs, bindings_ref) {
                                 vobj.insert(k, expr_to_json_value(&v));
                             }
                             for combo in &vs.variant_combos {

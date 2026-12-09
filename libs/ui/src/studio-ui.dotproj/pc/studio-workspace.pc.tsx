@@ -57,23 +57,35 @@ const _StudioWorkspace = React.forwardRef<HTMLElement, BaseStudioWorkspaceProps>
   const _topChromeTag = (props.topChrome?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_StudioWorkspace_div_1c528d1d_0", props.previewMode ? "v-previewMode" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <_stageLayerTag {..._omit(props.stageLayer as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_b9ec7734_0", props.stageLayer?.className].filter(Boolean).join(" ")}>
-        {props.stage}
-      </_stageLayerTag>
-      <_hudLayerTag {..._omit(props.hudLayer as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_87ff4e99_0", props.hudLayer?.className].filter(Boolean).join(" ")}>
-        {props.leftPanel}
-        <_centerHudTag {..._omit(props.centerHud as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_66603da3_0", props.centerHud?.className].filter(Boolean).join(" ")}>
-          <_topChromeTag {..._omit(props.topChrome as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_f23930e7_0", props.topChrome?.className].filter(Boolean).join(" ")}>
-            {props.topBar}
-          </_topChromeTag>
-          <_bottomChromeTag {..._omit(props.bottomChrome as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioWorkspace_div_460c5dab_0", props.bottomChrome?.className].filter(Boolean).join(" ")}>
-            {props.bottomDock}
-          </_bottomChromeTag>
-        </_centerHudTag>
-        {props.rightPanel}
-      </_hudLayerTag>
-      {props.overlays}
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        <_stageLayerTag {..._omit(props.stageLayer as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_StudioWorkspace_div_b9ec7734_0", props.stageLayer?.className].filter(Boolean).join(" ")}>
+          {props.stageLayer?.children !== undefined ? props.stageLayer.children : (<>
+            {props.stage}
+          </>)}
+        </_stageLayerTag>
+        <_hudLayerTag {..._omit(props.hudLayer as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_StudioWorkspace_div_87ff4e99_0", props.hudLayer?.className].filter(Boolean).join(" ")}>
+          {props.hudLayer?.children !== undefined ? props.hudLayer.children : (<>
+            {props.leftPanel}
+            <_centerHudTag {..._omit(props.centerHud as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_StudioWorkspace_div_66603da3_0", props.centerHud?.className].filter(Boolean).join(" ")}>
+              {props.centerHud?.children !== undefined ? props.centerHud.children : (<>
+                <_topChromeTag {..._omit(props.topChrome as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_StudioWorkspace_div_f23930e7_0", props.topChrome?.className].filter(Boolean).join(" ")}>
+                  {props.topChrome?.children !== undefined ? props.topChrome.children : (<>
+                    {props.topBar}
+                  </>)}
+                </_topChromeTag>
+                <_bottomChromeTag {..._omit(props.bottomChrome as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_StudioWorkspace_div_460c5dab_0", props.bottomChrome?.className].filter(Boolean).join(" ")}>
+                  {props.bottomChrome?.children !== undefined ? props.bottomChrome.children : (<>
+                    {props.bottomDock}
+                  </>)}
+                </_bottomChromeTag>
+              </>)}
+            </_centerHudTag>
+            {props.rightPanel}
+          </>)}
+        </_hudLayerTag>
+        {props.overlays}
+      </>)}
     </_rootTag>
   );
 });
@@ -93,21 +105,23 @@ const _StudioPreviewArtboard = React.forwardRef<HTMLElement, BaseStudioPreviewAr
   const _previewHudWrapTag = (props.previewHudWrap?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_StudioPreviewArtboard_StudioWorkspace_6cebb0ae_0", props.$$scopeClassName, props.className].filter(Boolean).join(" ");
   return (
-    <StudioWorkspace $$scopeClassName="_pc_inst_6cebb0ae_0" previewMode={true} overlays={<><_previewHudWrapTag {..._omit(props.previewHudWrap as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StudioPreviewArtboard_div_d59a33c6_0", props.previewHudWrap?.className].filter(Boolean).join(" ")}>
-  <preview.PreviewHudBar $$scopeClassName="_pc_inst_c2cdf543_0">
-    <preview.PreviewViewportGroup $$scopeClassName="_pc_inst_fc780880_0">
-      <preview.PreviewViewportPill $$scopeClassName="_pc_inst_733d58f2_0" active={true}>
-        Desktop
-      </preview.PreviewViewportPill>
-      <preview.PreviewViewportPill $$scopeClassName="_pc_inst_733d58f2_1">
-        Mobile
-      </preview.PreviewViewportPill>
-    </preview.PreviewViewportGroup>
-    <preview.PreviewSep $$scopeClassName="_pc_inst_98011f95_0" />
-    <preview.PreviewExitBtn $$scopeClassName="_pc_inst_3c54a959_0">
-      Exit Preview
-    </preview.PreviewExitBtn>
-  </preview.PreviewHudBar>
+    <StudioWorkspace $$scopeClassName="_pc_inst_6cebb0ae_0" previewMode={true} overlays={<><_previewHudWrapTag {..._omit(props.previewHudWrap as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_StudioPreviewArtboard_div_d59a33c6_0", props.previewHudWrap?.className].filter(Boolean).join(" ")}>
+  {props.previewHudWrap?.children !== undefined ? props.previewHudWrap.children : (<>
+    <preview.PreviewHudBar $$scopeClassName="_pc_inst_c2cdf543_0">
+      <preview.PreviewViewportGroup $$scopeClassName="_pc_inst_fc780880_0">
+        <preview.PreviewViewportPill $$scopeClassName="_pc_inst_733d58f2_0" active={true}>
+          Desktop
+        </preview.PreviewViewportPill>
+        <preview.PreviewViewportPill $$scopeClassName="_pc_inst_733d58f2_1">
+          Mobile
+        </preview.PreviewViewportPill>
+      </preview.PreviewViewportGroup>
+      <preview.PreviewSep $$scopeClassName="_pc_inst_98011f95_0" />
+      <preview.PreviewExitBtn $$scopeClassName="_pc_inst_3c54a959_0">
+        Exit Preview
+      </preview.PreviewExitBtn>
+    </preview.PreviewHudBar>
+  </>)}
 </_previewHudWrapTag>
 </>} />
   );

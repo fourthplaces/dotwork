@@ -29,13 +29,19 @@ const _StatusToast = React.forwardRef<HTMLElement, BaseStatusToastProps>(functio
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_StatusToast_div_ccd5e021_0", `v-${props.kind ?? "info"}`, props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <_messageTag {..._omit(props.message as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StatusToast_span_a2583600_0", props.message?.className].filter(Boolean).join(" ")}>
-        {props.text ?? "Saved"}
-      </_messageTag>
-      <_dismissBtnTag type="button" {..._omit(props.dismissBtn as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_StatusToast_button_b87f5ca1_0", props.dismissBtn?.className].filter(Boolean).join(" ")}>
-        Dismiss
-      </_dismissBtnTag>
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        <_messageTag {..._omit(props.message as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_StatusToast_span_a2583600_0", props.message?.className].filter(Boolean).join(" ")}>
+          {props.message?.children !== undefined ? props.message.children : (<>
+            {props.text ?? "Saved"}
+          </>)}
+        </_messageTag>
+        <_dismissBtnTag type="button" {..._omit(props.dismissBtn as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_StatusToast_button_b87f5ca1_0", props.dismissBtn?.className].filter(Boolean).join(" ")}>
+          {props.dismissBtn?.children !== undefined ? props.dismissBtn.children : (<>
+            Dismiss
+          </>)}
+        </_dismissBtnTag>
+      </>)}
     </_rootTag>
   );
 });

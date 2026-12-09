@@ -23,8 +23,10 @@ const _StageToolbarPill = React.forwardRef<HTMLElement, BaseStageToolbarPillProp
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_StageToolbarPill_div_a20c4d0d_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });
@@ -48,8 +50,10 @@ const _StageToolBtn = React.forwardRef<HTMLElement, BaseStageToolBtnProps>(funct
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
   const rootClasses = ["_pc_StageToolBtn_button_32006044_0", props.active ? "v-active" : "", props.compact ? "v-compact" : "", props.disabled ? "v-disabled" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });
@@ -88,8 +92,10 @@ const _StagePresenceGroup = React.forwardRef<HTMLElement, BaseStagePresenceGroup
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_StagePresenceGroup_div_7dcef1dd_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });
@@ -109,8 +115,10 @@ const _StageModeSegmented = React.forwardRef<HTMLElement, BaseStageModeSegmented
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_StageModeSegmented_div_74eb61ec_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });
@@ -132,8 +140,10 @@ const _StageModeBtn = React.forwardRef<HTMLElement, BaseStageModeBtnProps>(funct
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
   const rootClasses = ["_pc_StageModeBtn_button_869db6d1_0", props.active ? "v-active" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });
@@ -153,8 +163,10 @@ const _PipelinePillBar = React.forwardRef<HTMLElement, BasePipelinePillBarProps>
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_PipelinePillBar_div_5847c2c1_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });
@@ -177,8 +189,10 @@ const _PipelineStageBtn = React.forwardRef<HTMLElement, BasePipelineStageBtnProp
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
   const rootClasses = ["_pc_PipelineStageBtn_button_db2caca4_0", props.active ? "v-active" : "", props.disabled ? "v-disabled" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });

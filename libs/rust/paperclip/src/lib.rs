@@ -24,6 +24,7 @@ pub mod live;
 pub mod lower;
 pub mod mutate;
 pub mod outline;
+pub mod overrides;
 pub mod parser;
 pub mod resolver;
 pub mod schema;
@@ -61,6 +62,11 @@ pub use eval::{
     eval_derived_variants, eval_expr_with_props, eval_math_expr, eval_prop_triggers,
     evaluate_component, evaluate_node_by_id, resolve_expr_member_path, shaded_palette_hex,
     EvalContext, EvaluatedNode, EvaluatedValue, PropertyOrigin,
+};
+pub use overrides::{
+    collect_overridable_parts, resolve_instance_overrides, resolve_variant_activations,
+    strip_prefix_for_part, OverridablePart, OverridablePartKind, ResolvedChildComponentOverride,
+    ResolvedInstanceOverrides, ResolvedNodeOverride, ResolvedVariantActivations,
 };
 pub use expand::{
     collect_declared_slots, make_virt_id, partition_instance_slots, resolve_instance_component,

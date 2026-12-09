@@ -62,6 +62,25 @@ pub fn compile_compose_with_options(
     ctx.compile()
 }
 
+#[derive(Default)]
+struct ComposeOverrideSurface {
+    element_parts: BTreeMap<String, String>,
+    ordered_elements: Vec<String>,
+    component_parts: BTreeMap<String, (String, String)>,
+    ordered_components: Vec<(String, String)>,
+    bool_variants: BTreeMap<String, String>,
+    exclusive_variants: BTreeMap<String, (String, String)>,
+}
+
+impl ComposeOverrideSurface {
+    fn is_empty(&self) -> bool {
+        self.ordered_elements.is_empty()
+            && self.ordered_components.is_empty()
+            && self.bool_variants.is_empty()
+            && self.exclusive_variants.is_empty()
+    }
+}
+
 struct ComposeCtx<'a> {
     graph: &'a PcGraph,
     options: &'a ComposeOptions,
@@ -72,6 +91,7 @@ struct ComposeCtx<'a> {
     union_arm_membership: BTreeMap<(String, String), LoweredUnionArm>,
     /// Exact optional Compose imports recorded during emission (never substring-sniffed).
     extra_imports: RefCell<BTreeSet<&'static str>>,
+    uses_overrides: std::cell::Cell<bool>,
 }
 
 impl<'a> ComposeCtx<'a> {
@@ -84,6 +104,7 @@ impl<'a> ComposeCtx<'a> {
             emitted_components: Vec::new(),
             union_arm_membership: BTreeMap::new(),
             extra_imports: RefCell::new(BTreeSet::new()),
+            uses_overrides: std::cell::Cell::new(false),
         }
     }
 
@@ -233,6 +254,10 @@ impl<'a> ComposeCtx<'a> {
         }
         out.push_str("import androidx.compose.ui.unit.Dp\n");
         out.push_str("import androidx.compose.ui.unit.dp\n\n");
+        if self.uses_overrides.get() {
+            out.push_str(COMPOSE_OVERRIDES_SHIM);
+            out.push('\n');
+        }
         out.push_str(&body);
 
         Ok(ComposeOutput {
@@ -377,6 +402,12 @@ impl<'a> ComposeCtx<'a> {
         };
         let name = pascal_case(&comp.name);
         let has_slot = !collect_element_slots(render).is_empty();
+        let override_surface = self.build_override_surface(file, comp);
+        let has_overrides = !override_surface.is_empty();
+        if has_overrides {
+            self.uses_overrides.set(true);
+            self.require_import("androidx.compose.ui.unit.TextUnit");
+        }
 
         let mut params: Vec<String> = Vec::new();
         for (_, p) in comp.all_props() {
@@ -414,6 +445,10 @@ impl<'a> ComposeCtx<'a> {
             }
         }
 
+        if has_overrides {
+            self.emit_compose_overrides_class(&name, &override_surface, out);
+        }
+
         for v in &comp.variants {
             if !is_prop_derived_variant(comp, v) {
                 match &v.kind {
@@ -438,6 +473,9 @@ impl<'a> ComposeCtx<'a> {
                 }
             }
         }
+        if has_overrides {
+            params.push(format!("    overrides: {name}Overrides = {name}Overrides()"));
+        }
         params.push("    modifier: Modifier = Modifier".to_string());
         if has_slot {
             params.push("    content: @Composable () -> Unit = {}".to_string());
@@ -459,8 +497,38 @@ impl<'a> ComposeCtx<'a> {
             }
         }
 
+        if has_overrides {
+            out.push_str("    val _pcActiveVariants = buildSet<String> {\n");
+            for v in &comp.variants {
+                match &v.kind {
+                    VariantKind::Boolean { name: vname, .. } => {
+                        let cond = if let Some(ov_field) = override_surface.bool_variants.get(vname) {
+                            format!("(overrides.{ov_field} ?: {vname})")
+                        } else {
+                            vname.clone()
+                        };
+                        out.push_str(&format!(
+                            "        if ({cond}) add(\"{}\")\n",
+                            escape_kotlin_str(vname)
+                        ));
+                    }
+                    VariantKind::Exclusive { group, .. } => {
+                        let expr = if let Some((ov_field, _)) =
+                            override_surface.exclusive_variants.get(group)
+                        {
+                            format!("(overrides.{ov_field} ?: {group})")
+                        } else {
+                            group.clone()
+                        };
+                        out.push_str(&format!("        add({expr}.name.lowercase())\n"));
+                    }
+                }
+            }
+            out.push_str("    }\n");
+        }
+
         let root_typo = ResolvedTypography::default();
-        self.emit_element(file, comp, render, 1, &root_typo, out);
+        self.emit_element(file, comp, render, 1, &root_typo, &override_surface, out);
         out.push_str("}\n\n");
 
         let can_zero_arg_preview = comp
@@ -477,6 +545,7 @@ impl<'a> ComposeCtx<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_element(
         &self,
         file: &str,
@@ -484,6 +553,7 @@ impl<'a> ComposeCtx<'a> {
         el: &ElementNode,
         indent: usize,
         parent_typo: &ResolvedTypography<'_>,
+        override_surface: &ComposeOverrideSurface,
         out: &mut String,
     ) {
         let pad = "    ".repeat(indent);
@@ -550,9 +620,41 @@ impl<'a> ComposeCtx<'a> {
                     }
                 }
             }
+            let target_surface = self.build_override_surface(&target_file, target_comp);
+            if !target_surface.is_empty() {
+                let resolved_ov = paperclip::resolve_instance_overrides(
+                    self.graph,
+                    &target_file,
+                    target_comp,
+                    &el.overrides,
+                );
+                let static_ov = if !resolved_ov.is_empty() {
+                    self.kotlin_overrides_expr(file, &target_file, target_comp, &resolved_ov)
+                } else {
+                    None
+                };
+                let forwarded_field = override_surface
+                    .component_parts
+                    .get(&el.id)
+                    .map(|(f, _)| f.as_str());
+                match (static_ov, forwarded_field) {
+                    (Some(st), Some(fwd)) => {
+                        call_args.push(format!("overrides = ({st}).merged(overrides.{fwd})"));
+                    }
+                    (Some(st), None) => {
+                        call_args.push(format!("overrides = {st}"));
+                    }
+                    (None, Some(fwd)) => {
+                        call_args.push(format!("overrides = overrides.{fwd} ?: {target_name}Overrides()"));
+                    }
+                    (None, None) => {}
+                }
+            }
             out.push_str(&format!("{pad}{target_name}({})\n", call_args.join(", ")));
             return;
         }
+
+        let this_override_field = override_surface.element_parts.get(&el.id).map(String::as_str);
 
         // Discriminated union narrowing (`when (layout) { is FlexLayout -> ...; is GridLayout -> ... }`)
         if let Some((union_prop, arm_types)) = self.find_union_arms_for_element(file, comp, el) {
@@ -569,7 +671,16 @@ impl<'a> ComposeCtx<'a> {
                     "{pad}        {container}({arrangement} = Arrangement.spacedBy({union_prop}.gap)) {{\n"
                 ));
                 for c in &el.children {
-                    self.emit_child(file, comp, c, indent + 3, &merged_typo, out);
+                    self.emit_child(
+                        file,
+                        comp,
+                        c,
+                        indent + 3,
+                        &merged_typo,
+                        override_surface,
+                        this_override_field,
+                        out,
+                    );
                 }
                 out.push_str(&format!("{pad}        }}\n{pad}    }}\n"));
             }
@@ -632,14 +743,29 @@ impl<'a> ComposeCtx<'a> {
         if let Some(op) = self.kotlin_layered_style_expr(file, comp, el, &["opacity"], PrimitiveType::Number, "1f") {
             mod_chain.push_str(&format!(".alpha({op})"));
         }
+        if let Some(field) = this_override_field {
+            mod_chain.push_str(&format!(
+                ".paperclipOverride(overrides.{field}, _pcActiveVariants)"
+            ));
+        }
 
         out.push_str(&format!("{pad}{container}(modifier = {mod_chain}) {{\n"));
         for c in &el.children {
-            self.emit_child(file, comp, c, indent + 1, &merged_typo, out);
+            self.emit_child(
+                file,
+                comp,
+                c,
+                indent + 1,
+                &merged_typo,
+                override_surface,
+                this_override_field,
+                out,
+            );
         }
         out.push_str(&format!("{pad}}}\n"));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_child(
         &self,
         file: &str,
@@ -647,11 +773,15 @@ impl<'a> ComposeCtx<'a> {
         child: &ChildNode,
         indent: usize,
         parent_typo: &ResolvedTypography<'_>,
+        override_surface: &ComposeOverrideSurface,
+        parent_override_field: Option<&str>,
         out: &mut String,
     ) {
         let pad = "    ".repeat(indent);
         match child {
-            ChildNode::Element(el) => self.emit_element(file, comp, el, indent, parent_typo, out),
+            ChildNode::Element(el) => {
+                self.emit_element(file, comp, el, indent, parent_typo, override_surface, out)
+            }
             ChildNode::Text { value, styles, .. } => {
                 let text_typo =
                     parent_typo.merged_with(&extract_typography(self.graph, file, styles));
@@ -701,17 +831,41 @@ impl<'a> ComposeCtx<'a> {
                     }
                 }
 
-                let mut text_args = vec![format!("text = {expr_s}")];
+                let effective_text = if let Some(field) = parent_override_field {
+                    format!("overrides.{field}?.text ?: ({expr_s})")
+                } else {
+                    expr_s
+                };
+                let mut text_args = vec![format!("text = {effective_text}")];
                 let mut style_args: Vec<String> = Vec::new();
                 if let Some(ref c) = text_typo.color {
+                    let base_c = self.kotlin_style_val(&c.file, comp, c.expr, PrimitiveType::Color);
+                    if let Some(field) = parent_override_field {
+                        style_args.push(format!(
+                            "color = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.color ?: {base_c}"
+                        ));
+                    } else {
+                        style_args.push(format!("color = {base_c}"));
+                    }
+                } else if let Some(field) = parent_override_field {
                     style_args.push(format!(
-                        "color = {}",
-                        self.kotlin_style_val(&c.file, comp, c.expr, PrimitiveType::Color)
+                        "color = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.color ?: Color.Unspecified"
                     ));
                 }
                 if let Some(sz) = text_typo.font_size_pt {
                     self.require_import("androidx.compose.ui.unit.sp");
-                    style_args.push(format!("fontSize = {}.sp", format_num(sz)));
+                    let base_sz = format!("{}.sp", format_num(sz));
+                    if let Some(field) = parent_override_field {
+                        style_args.push(format!(
+                            "fontSize = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.fontSize ?: {base_sz}"
+                        ));
+                    } else {
+                        style_args.push(format!("fontSize = {base_sz}"));
+                    }
+                } else if let Some(field) = parent_override_field {
+                    style_args.push(format!(
+                        "fontSize = overrides.{field}?.resolvedStyle(_pcActiveVariants)?.fontSize ?: TextUnit.Unspecified"
+                    ));
                 }
                 if let Some(w) = text_typo.font_weight {
                     self.require_import("androidx.compose.ui.text.font.FontWeight");
@@ -775,6 +929,364 @@ impl<'a> ComposeCtx<'a> {
             }
             ChildNode::Slot { .. } => out.push_str(&format!("{pad}content()\n")),
             ChildNode::Insert { .. } => {}
+        }
+    }
+
+    fn build_override_surface(&self, file: &str, comp: &ComponentDecl) -> ComposeOverrideSurface {
+        let mut surface = ComposeOverrideSurface::default();
+        let mut used_fields = BTreeSet::new();
+
+        for part in paperclip::collect_overridable_parts(self.graph, file, comp) {
+            let field = kt_camel_ident(&part.field_name);
+            match part.kind {
+                paperclip::OverridablePartKind::Element { .. } => {
+                    if used_fields.insert(field.clone()) {
+                        surface.element_parts.insert(part.element_id, field.clone());
+                        surface.ordered_elements.push(field);
+                    }
+                }
+                paperclip::OverridablePartKind::Component {
+                    target_file,
+                    target_component,
+                    ..
+                } => {
+                    let is_native_comp = self
+                        .graph
+                        .documents
+                        .get(&target_file)
+                        .map(|d| matches!(d.effective_target(), "any" | "compose" | "html" | "swiftui"))
+                        .unwrap_or(false);
+                    if is_native_comp {
+                        let target_has_ov = self
+                            .graph
+                            .resolve_component(&target_file, None, &target_component)
+                            .map(|(_, tc)| {
+                                !paperclip::collect_overridable_parts(self.graph, &target_file, tc)
+                                    .is_empty()
+                                    || tc.variants.iter().any(|v| !is_prop_derived_variant(tc, v))
+                            })
+                            .unwrap_or(false);
+                        if target_has_ov && used_fields.insert(field.clone()) {
+                            let target_ty = pascal_case(&target_component);
+                            surface
+                                .component_parts
+                                .insert(part.element_id, (field.clone(), target_ty.clone()));
+                            surface.ordered_components.push((field, target_ty));
+                        }
+                    } else if used_fields.insert(field.clone()) {
+                        surface.element_parts.insert(part.element_id, field.clone());
+                        surface.ordered_elements.push(field);
+                    }
+                }
+            }
+        }
+
+        let comp_pascal = pascal_case(&comp.name);
+        for v in &comp.variants {
+            if is_prop_derived_variant(comp, v) {
+                continue;
+            }
+            match &v.kind {
+                VariantKind::Boolean { name, .. } => {
+                    let mut field = kt_camel_ident(name);
+                    if !used_fields.insert(field.clone()) {
+                        field = format!("variant{}", pascal_case(name));
+                        used_fields.insert(field.clone());
+                    }
+                    surface.bool_variants.insert(name.clone(), field);
+                }
+                VariantKind::Exclusive { group, .. } => {
+                    let enum_name = format!("{comp_pascal}{}", pascal_case(group));
+                    let mut field = kt_camel_ident(group);
+                    if !used_fields.insert(field.clone()) {
+                        field = format!("variant{}", pascal_case(group));
+                        used_fields.insert(field.clone());
+                    }
+                    surface
+                        .exclusive_variants
+                        .insert(group.clone(), (field, enum_name));
+                }
+            }
+        }
+
+        surface
+    }
+
+    fn emit_compose_overrides_class(
+        &self,
+        comp_name: &str,
+        surface: &ComposeOverrideSurface,
+        out: &mut String,
+    ) {
+        let mut fields = Vec::new();
+        let mut merge_args = Vec::new();
+        for field in &surface.ordered_elements {
+            fields.push(format!("    val {field}: PaperclipPartOverride? = null"));
+            merge_args.push(format!(
+                "{field} = PaperclipPartOverride.merge(this.{field}, other.{field})"
+            ));
+        }
+        for (field, target_ty) in &surface.ordered_components {
+            fields.push(format!("    val {field}: {target_ty}Overrides? = null"));
+            merge_args.push(format!(
+                "{field} = this.{field}?.merged(other.{field}) ?: other.{field}"
+            ));
+        }
+        for field in surface.bool_variants.values() {
+            fields.push(format!("    val {field}: Boolean? = null"));
+            merge_args.push(format!("{field} = other.{field} ?: this.{field}"));
+        }
+        for (field, enum_ty) in surface.exclusive_variants.values() {
+            fields.push(format!("    val {field}: {enum_ty}? = null"));
+            merge_args.push(format!("{field} = other.{field} ?: this.{field}"));
+        }
+
+        out.push_str(&format!(
+            "data class {comp_name}Overrides(\n{}\n) {{\n    fun merged(other: {comp_name}Overrides?): {comp_name}Overrides =\n        if (other == null) this else {comp_name}Overrides(\n            {}\n        )\n}}\n\n",
+            fields.join(",\n"),
+            merge_args.join(",\n            ")
+        ));
+    }
+
+    fn kotlin_overrides_expr(
+        &self,
+        caller_file: &str,
+        target_file: &str,
+        target_comp: &ComponentDecl,
+        resolved: &paperclip::ResolvedInstanceOverrides,
+    ) -> Option<String> {
+        let surface = self.build_override_surface(target_file, target_comp);
+        if surface.is_empty() {
+            return None;
+        }
+        let target_ty = pascal_case(&target_comp.name);
+        let mut args = Vec::new();
+
+        for (field_raw, node_ov) in &resolved.elements {
+            let field = kt_camel_ident(field_raw);
+            if !surface.ordered_elements.contains(&field) {
+                continue;
+            }
+            if let Some(part_expr) =
+                self.kotlin_part_override_expr(caller_file, target_comp, node_ov)
+            {
+                args.push(format!("{field} = {part_expr}"));
+            }
+        }
+
+        for (field_raw, child_ov) in &resolved.children {
+            let field = kt_camel_ident(field_raw);
+            if let Some((_, child_comp)) = self.graph.resolve_component(
+                &child_ov.target_file,
+                None,
+                &child_ov.target_component,
+            ) {
+                let mut child_resolved = (*child_ov.nested).clone();
+                for v in &child_ov.direct.variants {
+                    if !child_resolved.root_variants.contains(v) {
+                        child_resolved.root_variants.push(v.clone());
+                    }
+                }
+                if let Some(root_name) = child_comp.render.as_ref().and_then(|r| r.name.as_deref()) {
+                    if !child_ov.direct.styles.is_empty()
+                        || !child_ov.direct.attrs.is_empty()
+                        || child_ov.direct.text.is_some()
+                    {
+                        let entry = child_resolved
+                            .elements
+                            .entry(root_name.to_string())
+                            .or_default();
+                        entry.styles.extend(child_ov.direct.styles.clone());
+                        for (k, v) in &child_ov.direct.attrs {
+                            entry.attrs.insert(k.clone(), v.clone());
+                        }
+                        if child_ov.direct.text.is_some() && entry.text.is_none() {
+                            entry.text = child_ov.direct.text.clone();
+                        }
+                    }
+                }
+                if let Some(child_expr) = self.kotlin_overrides_expr(
+                    caller_file,
+                    &child_ov.target_file,
+                    child_comp,
+                    &child_resolved,
+                ) {
+                    args.push(format!("{field} = {child_expr}"));
+                }
+            }
+        }
+
+        if !resolved.root_variants.is_empty() {
+            let acts =
+                paperclip::resolve_variant_activations(target_comp, &resolved.root_variants);
+            for (vname, is_on) in acts.bool_variants {
+                if let Some(vfield) = surface.bool_variants.get(&vname) {
+                    args.push(format!("{vfield} = {is_on}"));
+                }
+            }
+            for (group, state) in acts.exclusive_variants {
+                if let Some((gfield, enum_ty)) = surface.exclusive_variants.get(&group) {
+                    let entry = state.to_ascii_uppercase().replace('-', "_");
+                    args.push(format!("{gfield} = {enum_ty}.{entry}"));
+                }
+            }
+        }
+
+        if args.is_empty() {
+            None
+        } else {
+            Some(format!("{target_ty}Overrides({})", args.join(", ")))
+        }
+    }
+
+    fn kotlin_part_override_expr(
+        &self,
+        caller_file: &str,
+        comp: &ComponentDecl,
+        node_ov: &paperclip::ResolvedNodeOverride,
+    ) -> Option<String> {
+        let mut args = Vec::new();
+        if let Some(ref txt) = node_ov.text {
+            let txt_expr = self.kotlin_expr(caller_file, txt, None);
+            args.push(format!("text = {txt_expr}"));
+        }
+
+        let mut base_decls: BTreeMap<String, Expr> = BTreeMap::new();
+        let mut variant_decls: BTreeMap<String, BTreeMap<String, Expr>> = BTreeMap::new();
+        for sb in &node_ov.styles {
+            if sb.variant_combos.is_empty() {
+                for d in &sb.declarations {
+                    base_decls.insert(d.name.clone(), d.value.clone());
+                }
+            } else {
+                for combo in &sb.variant_combos {
+                    let key = combo.join("+");
+                    let entry = variant_decls.entry(key).or_default();
+                    for d in &sb.declarations {
+                        entry.insert(d.name.clone(), d.value.clone());
+                    }
+                }
+            }
+        }
+
+        if let Some(patch) = self.kotlin_style_patch_expr(caller_file, comp, &base_decls) {
+            args.push(format!("style = {patch}"));
+        }
+
+        if !variant_decls.is_empty() {
+            let mut entries = Vec::new();
+            for (combo, decls) in &variant_decls {
+                if let Some(patch) = self.kotlin_style_patch_expr(caller_file, comp, decls) {
+                    entries.push(format!("\"{}\" to {patch}", escape_kotlin_str(combo)));
+                }
+            }
+            if !entries.is_empty() {
+                args.push(format!("variantStyles = mapOf({})", entries.join(", ")));
+            }
+        }
+
+        if !node_ov.attrs.is_empty() {
+            let mut entries = Vec::new();
+            for (k, v) in &node_ov.attrs {
+                let resolved = self.graph.resolve_expr(caller_file, v);
+                let val_str = match &resolved {
+                    Expr::Str(s) => s.clone(),
+                    other => format_expr(other),
+                };
+                entries.push(format!(
+                    "\"{}\" to \"{}\"",
+                    escape_kotlin_str(k),
+                    escape_kotlin_str(&val_str)
+                ));
+            }
+            args.push(format!("attrs = mapOf({})", entries.join(", ")));
+        }
+
+        if args.is_empty() {
+            None
+        } else {
+            Some(format!("PaperclipPartOverride({})", args.join(", ")))
+        }
+    }
+
+    fn kotlin_style_patch_expr(
+        &self,
+        caller_file: &str,
+        comp: &ComponentDecl,
+        decls: &BTreeMap<String, Expr>,
+    ) -> Option<String> {
+        let mut fields = Vec::new();
+        if let Some(v) = decls.get("color") {
+            let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Color);
+            fields.push(format!("color = {expr}"));
+        }
+        if let Some(v) = decls
+            .get("background")
+            .or_else(|| decls.get("backgroundColor"))
+            .or_else(|| decls.get("background-color"))
+        {
+            let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Color);
+            fields.push(format!("background = {expr}"));
+        }
+        if let Some(v) = decls.get("opacity") {
+            let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Number);
+            fields.push(format!("opacity = {expr}"));
+        }
+        if let Some(v) = decls
+            .get("fontSize")
+            .or_else(|| decls.get("font-size"))
+        {
+            self.require_import("androidx.compose.ui.unit.sp");
+            let resolved = self.graph.resolve_expr(caller_file, v);
+            if let Some(n) = resolved.as_f64() {
+                fields.push(format!("fontSize = {}.sp", format_num(n)));
+            }
+        }
+        if let Some(v) = decls
+            .get("borderRadius")
+            .or_else(|| decls.get("border-radius"))
+        {
+            let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Length);
+            fields.push(format!("cornerRadius = {expr}"));
+        }
+        if let Some(v) = decls.get("padding") {
+            let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Insets);
+            fields.push(format!("padding = {expr}"));
+        }
+        if let Some(v) = decls.get("width") {
+            let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Length);
+            fields.push(format!("width = {expr}"));
+        }
+        if let Some(v) = decls.get("height") {
+            let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Length);
+            fields.push(format!("height = {expr}"));
+        }
+        if let Some(v) = decls
+            .get("borderColor")
+            .or_else(|| decls.get("border-color"))
+        {
+            let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Color);
+            fields.push(format!("borderColor = {expr}"));
+        }
+        if let Some(v) = decls
+            .get("borderWidth")
+            .or_else(|| decls.get("border-width"))
+        {
+            let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Length);
+            fields.push(format!("borderWidth = {expr}"));
+        }
+        if decls
+            .get("display")
+            .and_then(|v| v.as_str_like())
+            .is_some_and(|s| s == "none")
+        {
+            fields.push("hidden = true".to_string());
+        }
+
+        if fields.is_empty() {
+            None
+        } else {
+            Some(format!("PaperclipStylePatch({})", fields.join(", ")))
         }
     }
 
@@ -1299,3 +1811,91 @@ fn kt_camel_ident(s: &str) -> String {
     }
     out
 }
+
+const COMPOSE_OVERRIDES_SHIM: &str = r#"// Paperclip Universal Override Adapter (Jetpack Compose)
+data class PaperclipStylePatch(
+    val color: Color? = null,
+    val background: Color? = null,
+    val opacity: Float? = null,
+    val fontSize: TextUnit? = null,
+    val cornerRadius: Dp? = null,
+    val padding: PaddingValues? = null,
+    val width: Dp? = null,
+    val height: Dp? = null,
+    val borderColor: Color? = null,
+    val borderWidth: Dp? = null,
+    val hidden: Boolean? = null,
+) {
+    fun merged(other: PaperclipStylePatch): PaperclipStylePatch = PaperclipStylePatch(
+        color = other.color ?: color,
+        background = other.background ?: background,
+        opacity = other.opacity ?: opacity,
+        fontSize = other.fontSize ?: fontSize,
+        cornerRadius = other.cornerRadius ?: cornerRadius,
+        padding = other.padding ?: padding,
+        width = other.width ?: width,
+        height = other.height ?: height,
+        borderColor = other.borderColor ?: borderColor,
+        borderWidth = other.borderWidth ?: borderWidth,
+        hidden = other.hidden ?: hidden,
+    )
+}
+
+data class PaperclipPartOverride(
+    val text: String? = null,
+    val style: PaperclipStylePatch = PaperclipStylePatch(),
+    val variantStyles: Map<String, PaperclipStylePatch> = emptyMap(),
+    val attrs: Map<String, String> = emptyMap(),
+) {
+    fun resolvedStyle(activeVariants: Set<String>): PaperclipStylePatch {
+        var patch = style
+        for ((combo, vPatch) in variantStyles) {
+            val parts = combo.split("+").filter { it.isNotEmpty() }
+            if (parts.isNotEmpty() && parts.all { activeVariants.contains(it) }) {
+                patch = patch.merged(vPatch)
+            }
+        }
+        return patch
+    }
+
+    companion object {
+        fun merge(
+            base: PaperclipPartOverride?,
+            other: PaperclipPartOverride?,
+        ): PaperclipPartOverride? = when {
+            base == null -> other
+            other == null -> base
+            else -> {
+                val mergedVariants = base.variantStyles.toMutableMap()
+                for ((k, v) in other.variantStyles) {
+                    mergedVariants[k] = mergedVariants[k]?.merged(v) ?: v
+                }
+                PaperclipPartOverride(
+                    text = other.text ?: base.text,
+                    style = base.style.merged(other.style),
+                    variantStyles = mergedVariants,
+                    attrs = base.attrs + other.attrs,
+                )
+            }
+        }
+    }
+}
+
+private fun Modifier.paperclipOverride(
+    override: PaperclipPartOverride?,
+    activeVariants: Set<String>,
+): Modifier {
+    if (override == null) return this
+    val patch = override.resolvedStyle(activeVariants)
+    if (patch.hidden == true) return this.size(0.dp)
+    var m = this
+    patch.width?.let { m = m.width(it) }
+    patch.height?.let { m = m.height(it) }
+    patch.cornerRadius?.let { m = m.clip(RoundedCornerShape(it)) }
+    patch.background?.let { m = m.background(it) }
+    patch.borderColor?.let { bc -> m = m.border(patch.borderWidth ?: 1.dp, bc) }
+    patch.padding?.let { m = m.padding(it) }
+    patch.opacity?.let { m = m.alpha(it) }
+    return m
+}
+"#;

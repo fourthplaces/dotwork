@@ -1076,3 +1076,149 @@ public component FindingLight {
     assert_eq!(eval_node.args["tint"].value, serde_json::json!("#e8846b"));
     assert_eq!(eval_node.args["tint"].token_ref.as_deref(), Some("theme.coral"));
 }
+
+#[test]
+fn brushwork_and_skin_instance_overrides_lower_and_dedupe_cleanly() {
+    let book_pc = r##"
+target dotwork/brushwork
+
+public component Ship {
+  variant stormy
+
+  render Form hull(dots: 300) {
+    style {
+      painting: { kind: "boat", colour: #336699 }
+      palette: #336699
+    }
+    style variant stormy {
+      palette: #102030
+    }
+    Flow wake(far: 0.12) {
+      style {
+        speed: 0.4
+      }
+    }
+  }
+}
+
+public component Voyage {
+  render Book {
+    Scene harbour {
+      Ship hero_a(at: [0.3, 0.5], size: 0.4) {
+        override hull {
+          variant stormy
+          dots: 650
+          style {
+            palette: #224466
+          }
+        }
+        override wake {
+          far: 0.28
+          style {
+            speed: 0.9
+          }
+        }
+      }
+      Ship hero_c(at: [0.7, 0.5], size: 0.4) {
+        override hull {
+          dots: 420
+        }
+      }
+    }
+    Scene open_sea {
+      Ship hero_b(at: [0.5, 0.5], size: 0.45) {
+        override hull {
+          variant stormy
+          dots: 650
+          style {
+            palette: #224466
+          }
+        }
+        override wake {
+          far: 0.28
+          style {
+            speed: 0.9
+          }
+        }
+      }
+    }
+  }
+}
+"##;
+    let loader = MemoryFileLoader::default().with_file("voyage_ov.pc", book_pc);
+    let graph = PcGraph::load("voyage_ov.pc", &loader).expect("load brushwork overrides");
+    let book = dotwork_paperclip::lower_book(&graph, Some("Voyage")).expect("lower book");
+
+    let hold_a = book.scenes[0].hold("hero_a").expect("hero_a hold");
+    let hold_b = book.scenes[1].hold("hero_b").expect("hero_b hold");
+    let hold_c = book.scenes[0].hold("hero_c").expect("hero_c hold");
+
+    // `override hull { variant stormy }` sets active form `as: "stormy"` on the hold!
+    assert_eq!(hold_a.unknown.get("as"), Some(&serde_json::json!("stormy")));
+    assert_eq!(hold_b.unknown.get("as"), Some(&serde_json::json!("stormy")));
+    assert_eq!(hold_c.unknown.get("as"), Some(&serde_json::json!("main")));
+
+    // Identical override specs across Scene 1 and Scene 2 share the exact same entity ID (`hero_a`) for smooth morphing!
+    assert_eq!(
+        hold_b.unknown.get("of"),
+        Some(&serde_json::json!("hero_a")),
+        "identical Brushwork overrides across scenes must deduplicate entity identity"
+    );
+
+    let ent_a = book.entity("hero_a").expect("hero_a specialized entity");
+    assert_eq!(ent_a.unknown["dots"], serde_json::json!(650));
+    assert_eq!(
+        ent_a.unknown["forms"]["main"]["flows"][0]["far"],
+        serde_json::json!(0.28)
+    );
+    assert_eq!(
+        ent_a.unknown["forms"]["main"]["flows"][0]["speed"],
+        serde_json::json!(0.9)
+    );
+
+    let ent_c = book.entity("hero_c").expect("hero_c specialized entity");
+    assert_eq!(ent_c.unknown["dots"], serde_json::json!(420));
+
+    // Also verify `dotwork/skin` instance overrides via `lower_skin_with_overrides`
+    let skin_pc = r#"
+target dotwork/skin
+
+public component Currents {
+  prop lines = 64
+  variant mood = calm | storm
+
+  render Skin root(temporal: "continuous") {
+    style variant calm {
+      lines: 64
+    }
+    style variant storm {
+      lines: 180
+    }
+    Pass mainPass(kind: "wgsl", entry: "currents.wgsl")
+  }
+}
+
+Currents() {
+  override root {
+    variant storm
+    lines: 128
+  }
+  override mainPass {
+    entry: "storm_currents.wgsl"
+  }
+}
+"#;
+    let skin_loader = MemoryFileLoader::default().with_file("currents_ov.pc", skin_pc);
+    let skin_graph = PcGraph::load("currents_ov.pc", &skin_loader).expect("load skin overrides");
+    let inst_overrides = &skin_graph.entry_doc().unwrap().frames[0].overrides;
+    let skin = dotwork_paperclip::lower_skin_with_overrides(
+        &skin_graph,
+        Some("Currents"),
+        "currents_ov.pc",
+        inst_overrides,
+    )
+    .expect("lower skin with overrides");
+    assert_eq!(skin.params[0].default, serde_json::json!(128));
+    assert_eq!(skin.layers[0].initial.as_deref(), Some("storm"));
+    assert_eq!(skin.passes[0].entry.as_deref(), Some("storm_currents.wgsl"));
+}

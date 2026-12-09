@@ -23,6 +23,17 @@ const AMBIENT_DRIVERS: &[&str] = &["aspect", "pointer.x", "pointer.y", "pointer.
 /// Lower a `target dotwork/skin` `.pc` graph into a validated canonical `dotwork.skin/v1` [`Skin`].
 /// If `component_name` is `None`, lowers the first public component (or first component).
 pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin, String> {
+    lower_skin_with_overrides(graph, component_name, &graph.entry, &[])
+}
+
+/// Lower a `target dotwork/skin` `.pc` graph with instance-scoped Paperclip `override` blocks
+/// applied to root params/variants/layers and named child `Slot` / `Pass` elements.
+pub fn lower_skin_with_overrides(
+    graph: &PcGraph,
+    component_name: Option<&str>,
+    caller_file: &str,
+    inst_overrides: &[OverrideNode],
+) -> Result<Skin, String> {
     let doc = graph.entry_doc()?;
     let target = doc.effective_target();
     if target != "dotwork/skin" {
@@ -146,16 +157,78 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
         skin.params.push(param);
     }
 
-    // 3. Slots and Passes from `render Skin { ... }` children
+    // 2b. Resolve instance-scoped `override` blocks by element id
+    let mut overrides_by_el_id: BTreeMap<String, paperclip::ResolvedNodeOverride> = BTreeMap::new();
+    let mut root_override_variants: Vec<String> = Vec::new();
+    if !inst_overrides.is_empty() {
+        let parts = paperclip::collect_overridable_parts(graph, &graph.entry, comp);
+        let resolved_ov =
+            paperclip::resolve_instance_overrides(graph, &graph.entry, comp, inst_overrides);
+        root_override_variants = resolved_ov.root_variants.clone();
+        for part in parts {
+            if let Some(node_ov) = resolved_ov.elements.get(&part.field_name) {
+                overrides_by_el_id.insert(part.element_id, node_ov.clone());
+            }
+        }
+    }
+    let root_ov = overrides_by_el_id.get(&render.id);
+    if let Some(rov) = root_ov {
+        let mut apply_param_override = |k: &str, val: Value| {
+            let canonical = prop_key_map.get(k).cloned().unwrap_or_else(|| k.to_string());
+            if let Some(param) = skin.params.iter_mut().find(|p| p.id == canonical) {
+                param.default = val;
+            }
+        };
+        for (k, v) in &rov.attrs {
+            let ev = graph.resolve_expr(caller_file, v);
+            apply_param_override(k, expr_to_json_value(&ev));
+        }
+        for sb in &rov.styles {
+            if sb.variant_combos.is_empty() {
+                for (k, v) in graph.flatten_style_block(caller_file, sb) {
+                    apply_param_override(&k, expr_to_json_value(&v));
+                }
+            }
+        }
+    }
+
+    // 3. Slots and Passes from `render Skin { ... }` children (honoring named `override` blocks)
     let mut caps = BTreeSet::new();
     for child in &render.children {
         if let ChildNode::Element(el) = child {
-            match el.tag.as_str() {
+            let effective_el_owned;
+            let eff_el = if let Some(ch_ov) = overrides_by_el_id.get(&el.id) {
+                let mut cloned = el.clone();
+                for (k, v) in &ch_ov.attrs {
+                    let ev = graph.resolve_expr(caller_file, v);
+                    if let Some(existing) = cloned.args.iter_mut().find(|(ak, _)| ak == k) {
+                        existing.1 = ev;
+                    } else {
+                        cloned.args.push((k.clone(), ev));
+                    }
+                }
+                for sb in &ch_ov.styles {
+                    if sb.variant_combos.is_empty() {
+                        for (k, v) in graph.flatten_style_block(caller_file, sb) {
+                            if let Some(existing) = cloned.args.iter_mut().find(|(ak, _)| ak == &k) {
+                                existing.1 = v;
+                            } else {
+                                cloned.args.push((k, v));
+                            }
+                        }
+                    }
+                }
+                effective_el_owned = cloned;
+                &effective_el_owned
+            } else {
+                el
+            };
+            match eff_el.tag.as_str() {
                 "Slot" => {
-                    skin.slots.push(lower_slot(graph, &graph.entry, el)?);
+                    skin.slots.push(lower_slot(graph, &graph.entry, eff_el)?);
                 }
                 "Pass" => {
-                    let (pass, edges) = lower_pass(graph, &graph.entry, el)?;
+                    let (pass, edges) = lower_pass(graph, &graph.entry, eff_el)?;
                     match pass.kind {
                         PassKind::Wgsl => {
                             caps.insert("wgsl");
@@ -186,11 +259,21 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
     }
 
     // 4. Collect single-variant AND multi-variant combo style declarations on root `Skin` element
-    //    (resolving namespaced keys like `flow.lines` -> `lines`)
+    //    (resolving namespaced keys like `flow.lines` -> `lines`), plus root instance `override` styles.
     let mut variant_values: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
     let mut combo_values: Vec<(Vec<String>, BTreeMap<String, Value>)> = Vec::new();
-    for style in &render.styles {
-        let flat = graph.flatten_style_block(&graph.entry, style);
+    let mut all_root_styles: Vec<(&str, &StyleBlock)> = render
+        .styles
+        .iter()
+        .map(|s| (graph.entry.as_str(), s))
+        .collect();
+    if let Some(rov) = root_ov {
+        for s in &rov.styles {
+            all_root_styles.push((caller_file, s));
+        }
+    }
+    for (style_file, style) in &all_root_styles {
+        let flat = graph.flatten_style_block(style_file, style);
         for and_group in &style.variant_combos {
             if and_group.len() == 1 {
                 let vname = &and_group[0];
@@ -211,6 +294,7 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
             }
         }
     }
+    let root_variant_acts = paperclip::resolve_variant_activations(comp, &root_override_variants);
 
     // 5. Exclusive variants -> Layers + States; Boolean variants -> States (if triggered/transitioned) or Scenes
     let mut state_to_layer: BTreeMap<String, String> = BTreeMap::new();
@@ -248,11 +332,16 @@ pub fn lower_skin(graph: &PcGraph, component_name: Option<&str>) -> Result<Skin,
                         extra: Map::new(),
                     });
                 }
+                let effective_initial = root_variant_acts
+                    .exclusive_variants
+                    .get(group)
+                    .cloned()
+                    .unwrap_or_else(|| initial.clone());
                 skin.layers.push(Layer {
                     id: group.clone(),
                     label: None,
                     owns: owned_dials.into_iter().collect(),
-                    initial: Some(initial.clone()),
+                    initial: Some(effective_initial),
                     blend: None,
                     extra: Map::new(),
                 });

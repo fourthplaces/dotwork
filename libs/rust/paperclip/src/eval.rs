@@ -386,14 +386,31 @@ fn eval_element(
                 for vname in &override_variants {
                     child_active_variants.insert(vname.clone());
                 }
-                // Combine own overrides with any nested overrides relative to this instance
+                // Combine own overrides with any nested overrides forwarded from callers
+                // (caller overrides come last so outer call sites win over inner defaults).
+                let mut combined_overrides = el.overrides.clone();
+                for ov in overrides {
+                    if let Some(tail) = crate::overrides::strip_prefix_for_part(&ov.path, &cur_path) {
+                        if !tail.is_empty() {
+                            combined_overrides.push(OverrideNode {
+                                id: ov.id.clone(),
+                                path: tail,
+                                styles: ov.styles.clone(),
+                                attrs: ov.attrs.clone(),
+                                variants: ov.variants.clone(),
+                                text: ov.text.clone(),
+                                span: ov.span,
+                            });
+                        }
+                    }
+                }
                 let child_node = eval_element(
                     graph,
                     &target_file,
                     target_root,
                     &child_active_variants,
                     &child_bindings,
-                    &el.overrides,
+                    &combined_overrides,
                     &[],
                     resolved_tokens,
                     depth + 1,

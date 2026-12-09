@@ -38,13 +38,17 @@ const _DesktopWindow = React.forwardRef<HTMLElement, BaseDesktopWindowProps>(fun
   const _trafficSpacerTag = (props.trafficSpacer?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_DesktopWindow_div_2237e0bb_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.tabBar}
-      {props.popovers}
-      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopWindow_div_e33cd598_0", props.body?.className].filter(Boolean).join(" ")}>
-        {props.workspace}
-      </_bodyTag>
-      {props.overlays}
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.tabBar}
+        {props.popovers}
+        <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_DesktopWindow_div_e33cd598_0", props.body?.className].filter(Boolean).join(" ")}>
+          {props.body?.children !== undefined ? props.body.children : (<>
+            {props.workspace}
+          </>)}
+        </_bodyTag>
+        {props.overlays}
+      </>)}
     </_rootTag>
   );
 });
@@ -86,18 +90,24 @@ const _DesktopHomeArtboard = React.forwardRef<HTMLElement, BaseDesktopHomeArtboa
   const _homeWrapTag = (props.homeWrap?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_DesktopHomeArtboard_DesktopWindow_1df92e01_0", props.$$scopeClassName, props.className].filter(Boolean).join(" ");
   return (
-    <DesktopWindow $$scopeClassName="_pc_inst_1df92e01_0" workspace={<><_homeWrapTag {..._omit(props.homeWrap as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopHomeArtboard_div_d023ae36_0", props.homeWrap?.className].filter(Boolean).join(" ")}>
-  <_homeTitleTag {..._omit(props.homeTitle as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopHomeArtboard_div_4862b67c_0", props.homeTitle?.className].filter(Boolean).join(" ")}>
-    Dotwork Projects
-  </_homeTitleTag>
-  <_homeGridTag {..._omit(props.homeGrid as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_DesktopHomeArtboard_div_496651b2_0", props.homeGrid?.className].filter(Boolean).join(" ")}>
-    <gallery.ProjectCard $$scopeClassName="_pc_inst_38de909f_0" title={<>Dotwork Studio UI
+    <DesktopWindow $$scopeClassName="_pc_inst_1df92e01_0" workspace={<><_homeWrapTag {..._omit(props.homeWrap as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_DesktopHomeArtboard_div_d023ae36_0", props.homeWrap?.className].filter(Boolean).join(" ")}>
+  {props.homeWrap?.children !== undefined ? props.homeWrap.children : (<>
+    <_homeTitleTag {..._omit(props.homeTitle as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_DesktopHomeArtboard_div_4862b67c_0", props.homeTitle?.className].filter(Boolean).join(" ")}>
+      {props.homeTitle?.children !== undefined ? props.homeTitle.children : (<>
+        Dotwork Projects
+      </>)}
+    </_homeTitleTag>
+    <_homeGridTag {..._omit(props.homeGrid as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_DesktopHomeArtboard_div_496651b2_0", props.homeGrid?.className].filter(Boolean).join(" ")}>
+      {props.homeGrid?.children !== undefined ? props.homeGrid.children : (<>
+        <gallery.ProjectCard $$scopeClassName="_pc_inst_38de909f_0" title={<>Dotwork Studio UI
 </>} />
-    <gallery.ProjectCard $$scopeClassName="_pc_inst_38de909f_1" title={<>Twin Orbs
+        <gallery.ProjectCard $$scopeClassName="_pc_inst_38de909f_1" title={<>Twin Orbs
 </>} />
-    <gallery.ProjectCard $$scopeClassName="_pc_inst_38de909f_2" title={<>Landing Hero
+        <gallery.ProjectCard $$scopeClassName="_pc_inst_38de909f_2" title={<>Landing Hero
 </>} />
-  </_homeGridTag>
+      </>)}
+    </_homeGridTag>
+  </>)}
 </_homeWrapTag>
 </>} />
   );

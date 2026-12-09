@@ -23,8 +23,10 @@ const _HomeLibraryShell = React.forwardRef<HTMLElement, BaseHomeLibraryShellProp
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_HomeLibraryShell_div_b6e20c8a_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });
@@ -46,13 +48,15 @@ const _HomeLibraryHead = React.forwardRef<HTMLElement, BaseHomeLibraryHeadProps>
   const _rootTag = (props.root?.as ?? "header") as React.ElementType;
   const rootClasses = ["_pc_HomeLibraryHead_header_a3275fce_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <h1 className="_pc_HomeLibraryHead_h1_d4d6cef0_0">
-        {props.title}
-      </h1>
-      <div className="_pc_HomeLibraryHead_div_aee1053d_0">
-        {props.actions}
-      </div>
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        <h1 className="_pc_HomeLibraryHead_h1_d4d6cef0_0">
+          {props.title}
+        </h1>
+        <div className="_pc_HomeLibraryHead_div_aee1053d_0">
+          {props.actions}
+        </div>
+      </>)}
     </_rootTag>
   );
 });
@@ -72,8 +76,10 @@ const _FilterPillGroup = React.forwardRef<HTMLElement, BaseFilterPillGroupProps>
   const _rootTag = (props.root?.as ?? "div") as React.ElementType;
   const rootClasses = ["_pc_FilterPillGroup_div_6cfc6480_0", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });
@@ -96,8 +102,10 @@ const _FilterPillBtn = React.forwardRef<HTMLElement, BaseFilterPillBtnProps>(fun
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
   const rootClasses = ["_pc_FilterPillBtn_button_f2e6d14c_0", props.active ? "v-active" : "", props.disabled ? "v-disabled" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      {props.children}
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        {props.children}
+      </>)}
     </_rootTag>
   );
 });
@@ -129,24 +137,30 @@ const _ProjectCard = React.forwardRef<HTMLElement, BaseProjectCardProps>(functio
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
   const rootClasses = ["_pc_ProjectCard_button_aa14759c_0", props.opening ? "v-opening" : "", props.sketch ? "v-sketch" : "", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <div className="_pc_ProjectCard_div_0337d440_0">
-        {props.media}
-        <_badgeSlotTag {..._omit(props.badgeSlot as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ProjectCard_div_ad208cb4_0", props.badgeSlot?.className].filter(Boolean).join(" ")}>
-          {props.badge}
-        </_badgeSlotTag>
-      </div>
-      <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className"])} className={["_pc_ProjectCard_div_5684fb28_0", props.body?.className].filter(Boolean).join(" ")}>
-        <span className="_pc_ProjectCard_span_5f7a3eaa_0">
-          {props.title}
-        </span>
-        <span className="_pc_ProjectCard_span_a5976558_0">
-          {props.subtitle}
-        </span>
-        <div className="_pc_ProjectCard_div_a85abec2_0">
-          {props.tags}
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        <div className="_pc_ProjectCard_div_0337d440_0">
+          {props.media}
+          <_badgeSlotTag {..._omit(props.badgeSlot as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_ProjectCard_div_ad208cb4_0", props.badgeSlot?.className].filter(Boolean).join(" ")}>
+            {props.badgeSlot?.children !== undefined ? props.badgeSlot.children : (<>
+              {props.badge}
+            </>)}
+          </_badgeSlotTag>
         </div>
-      </_bodyTag>
+        <_bodyTag {..._omit(props.body as Record<string, unknown> | undefined, ["as", "className", "children"])} className={["_pc_ProjectCard_div_5684fb28_0", props.body?.className].filter(Boolean).join(" ")}>
+          {props.body?.children !== undefined ? props.body.children : (<>
+            <span className="_pc_ProjectCard_span_5f7a3eaa_0">
+              {props.title}
+            </span>
+            <span className="_pc_ProjectCard_span_a5976558_0">
+              {props.subtitle}
+            </span>
+            <div className="_pc_ProjectCard_div_a85abec2_0">
+              {props.tags}
+            </div>
+          </>)}
+        </_bodyTag>
+      </>)}
     </_rootTag>
   );
 });
@@ -169,13 +183,15 @@ const _PaletteTile = React.forwardRef<HTMLElement, BasePaletteTileProps>(functio
   const _rootTag = (props.root?.as ?? "button") as React.ElementType;
   const rootClasses = ["_pc_PaletteTile_button_160d7774_0", props.hovered ? "v-hovered" : "", props.$$scopeClassName, props.className, props.root?.className].filter(Boolean).join(" ");
   return (
-    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
-      <div className="_pc_PaletteTile_div_256cc55d_0">
-        {props.swatch}
-      </div>
-      <span className="_pc_PaletteTile_span_aa63e494_0">
-        {props.label}
-      </span>
+    <_rootTag ref={ref as React.Ref<never>} type="button" {..._omit(props.root as Record<string, unknown> | undefined, ["as", "className", "style", "children"])} className={rootClasses} style={{ ...props.root?.style, ...props.style }}>
+      {props.root?.children !== undefined ? props.root.children : (<>
+        <div className="_pc_PaletteTile_div_256cc55d_0">
+          {props.swatch}
+        </div>
+        <span className="_pc_PaletteTile_span_aa63e494_0">
+          {props.label}
+        </span>
+      </>)}
     </_rootTag>
   );
 });

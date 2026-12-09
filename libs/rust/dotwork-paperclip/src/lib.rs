@@ -35,6 +35,6 @@ pub use scaffold::{
 };
 pub use schema::{brushwork_target_schema, dotwork_schema_registry, skin_target_schema};
 pub use skin::{
-    lower_skin, prepare_virtual_skin_entries, skin_from_module_json, skin_to_pc,
-    skin_to_pc_with_theme,
+    lower_skin, lower_skin_with_overrides, prepare_virtual_skin_entries, skin_from_module_json,
+    skin_to_pc, skin_to_pc_with_theme,
 };
