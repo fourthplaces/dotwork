@@ -1953,10 +1953,12 @@ async fn mcp_rpc(
     };
 
     let effective_mcp_sid = issued_sid.as_deref().or(incoming_sid.as_deref());
-    let reply = mcp::handle_rpc_with_session(
+    let verified_proxy = crate::channel_routes::resolve_verified_proxy_principal(&headers);
+    let reply = mcp::handle_rpc_with_proxy(
         store,
         session_client_name.as_deref(),
         effective_mcp_sid,
+        verified_proxy.as_ref(),
         val,
     )
     .await;
@@ -2569,6 +2571,7 @@ async fn serve_surface_stream(
     State(store): State<Arc<SessionStore>>,
     Path((id, path)): Path<(String, String)>,
     Query(query): Query<NativePreviewQuery>,
+    headers: HeaderMap,
 ) -> Response {
     let compiled = match store.compile_pc_engine(&id, &path) {
         Ok(c) => c,
@@ -2585,6 +2588,9 @@ async fn serve_surface_stream(
         crate::native_preview::clamp_dimensions(query.width, query.height, query.scale);
     let color_scheme =
         crate::native_preview::normalize_color_scheme(query.color_scheme.as_deref());
+    let client_identity = crate::channel_routes::resolve_verified_proxy_principal(&headers)
+        .map(crate::surface_runner::RunnerClientIdentity::from_proxy)
+        .unwrap_or_default();
     let launch = crate::surface_runner::SurfaceRunnerLaunch {
         target_id,
         compiled_payload: payload,
@@ -2594,6 +2600,7 @@ async fn serve_surface_stream(
         height,
         scale,
         color_scheme,
+        client_identity,
     };
     crate::surface_runner::handle_surface_stream_request(ws.ok(), launch).await
 }

@@ -1123,6 +1123,16 @@ pub async fn handle_rpc_with_session(
     mcp_session_id: Option<&str>,
     body: Value,
 ) -> Value {
+    handle_rpc_with_proxy(store, session_client_name, mcp_session_id, None, body).await
+}
+
+pub async fn handle_rpc_with_proxy(
+    store: Arc<SessionStore>,
+    session_client_name: Option<&str>,
+    mcp_session_id: Option<&str>,
+    verified_proxy: Option<&collab_guard::ProxyPrincipal>,
+    body: Value,
+) -> Value {
     let arg_hint = body
         .get("params")
         .and_then(|p| p.get("arguments"))
@@ -1143,7 +1153,10 @@ pub async fn handle_rpc_with_session(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("mcp-http");
-    let ctx = CallContext::mcp_agent(client_hint, client_hint, conn, ToolPolicy::Owner);
+    let mut ctx = CallContext::mcp_agent(client_hint, client_hint, conn, ToolPolicy::Owner);
+    if let Some(proxy) = verified_proxy {
+        ctx = ctx.with_proxy_principal(proxy);
+    }
     handle_rpc_with_context(store, ctx, body).await
 }
 
@@ -1488,11 +1501,13 @@ pub async fn dispatch_session_tool(
                 focus_url = fu;
                 deep_link = dl;
                 let mcp_key = conn_id.unwrap_or(&mcp_agent_id);
-                if let Ok(ch_sid) = store.ensure_mcp_channel_session(
+                if let Ok(ch_sid) = store.ensure_mcp_channel_session_for(
                     &sid,
                     mcp_key,
                     &mcp_client_name,
                     crate::channel::ChannelPolicy::Owner,
+                    ctx.principal_kind,
+                    ctx.on_behalf_of.as_deref(),
                 ) {
                     let intent = if focus_user {
                         crate::channel::PointerIntent::Show
@@ -1550,11 +1565,13 @@ pub async fn dispatch_session_tool(
             let thread_id = args.get("threadId").and_then(Value::as_str);
             let ttl_ms = args.get("ttlMs").and_then(Value::as_u64);
             let mcp_key = conn_id.unwrap_or(&mcp_agent_id);
-            let ch_sid = store.ensure_mcp_channel_session(
+            let ch_sid = store.ensure_mcp_channel_session_for(
                 &sid,
                 mcp_key,
                 &mcp_client_name,
                 crate::channel::ChannelPolicy::Owner,
+                ctx.principal_kind,
+                ctx.on_behalf_of.as_deref(),
             )?;
             let res = store.set_channel_pointer(
                 &sid,
@@ -1969,18 +1986,22 @@ pub async fn dispatch_session_tool(
                 }
                 crate::room::ToolPolicy::Commenter => crate::channel::ChannelPolicy::Commenter,
             };
-            let _ = store.ensure_mcp_channel_session(
+            let _ = store.ensure_mcp_channel_session_for(
                 &sid,
                 &ctx.connection_id,
                 &ctx.actor.name,
                 channel_policy,
+                ctx.principal_kind,
+                ctx.on_behalf_of.as_deref(),
             );
             if tx_group_id.is_some() || thread_id.is_some() {
-                let ch_sess = store.ensure_mcp_channel_session(
+                let ch_sess = store.ensure_mcp_channel_session_for(
                     &sid,
                     &ctx.connection_id,
                     &ctx.actor.name,
                     channel_policy,
+                    ctx.principal_kind,
+                    ctx.on_behalf_of.as_deref(),
                 )?;
                 let out = store.reconcile_channel_batch(
                     &sid,

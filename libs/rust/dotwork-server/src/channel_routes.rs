@@ -148,8 +148,10 @@ pub async fn workspace_channel_ws(
             .into_response();
     }
 
-    // Derive transport-level Principal strictly from server-verified capability grant
-    // (never trusted from WS JSON frames or untrusted query-string policy/principal params).
+    // Derive transport-level Principal strictly from server-verified capability grant or
+    // signed `X-Fourthplaces-Principal` proxy header (never trusted from WS JSON frames or
+    // untrusted query-string policy/principal params).
+    let verified_proxy = resolve_verified_proxy_principal(&headers);
     let principal = if let Some(grant_tok) = query
         .grant
         .as_deref()
@@ -169,12 +171,102 @@ pub async fn workspace_channel_ws(
                     .into_response();
             }
         }
+    } else if let Some(ref proxy) = verified_proxy {
+        principal_from_proxy(proxy)
     } else {
         Principal::local_owner("p:local-owner")
     };
+    let attested_label = verified_proxy.as_ref().map(|p| p.label.clone());
+    let attested_palette_slot = verified_proxy.as_ref().and_then(|p| p.palette_slot);
     let grace_ms = query.grace_ms.unwrap_or(DEFAULT_SUSPEND_GRACE_MS);
 
-    ws.on_upgrade(move |socket| drive_workspace_channel(socket, store, workspace_id, principal, grace_ms))
+    ws.on_upgrade(move |socket| {
+        drive_workspace_channel(
+            socket,
+            store,
+            workspace_id,
+            principal,
+            attested_label,
+            attested_palette_slot,
+            grace_ms,
+        )
+    })
+}
+
+/// Canonicalizes a principal ID into Dotwork's local-owner convention (`"local"` -> `"p:local-owner"`).
+pub fn dotwork_principal_id(raw: &str) -> String {
+    if collab_guard::is_local_owner_id(raw) {
+        "p:local-owner".to_string()
+    } else {
+        raw.trim().to_string()
+    }
+}
+
+/// Fail-closed verification of `X-Fourthplaces-Principal` against `FOURTHPLACES_PROXY_SECRET`.
+/// When standalone (`FOURTHPLACES_PROXY_SECRET` unset), ALWAYS returns `None` and ignores headers.
+pub fn resolve_verified_proxy_principal(
+    headers: &HeaderMap,
+) -> Option<collab_guard::ProxyPrincipal> {
+    let secret = collab_guard::proxy_secret_from_env()?;
+    let raw = headers
+        .get(collab_guard::PROXY_IDENTITY_HEADER)
+        .and_then(|v| v.to_str().ok())?;
+    let now_ms = crate::observe::now_epoch_ms();
+    collab_guard::verify_proxy_identity(
+        &secret,
+        raw,
+        None,
+        now_ms,
+        collab_guard::DEFAULT_PROXY_IDENTITY_MAX_AGE_MS,
+    )
+    .ok()
+}
+
+/// Maps a verified [`collab_guard::ProxyPrincipal`] (Omono-aligned `Human | PersonalAgent | ServiceAgent`)
+/// onto Dotwork's transport-level [`Principal`].
+pub fn principal_from_proxy(proxy: &collab_guard::ProxyPrincipal) -> Principal {
+    use crate::channel::PrincipalBadge;
+    use collab_guard::{PrincipalKind, ProxyRole};
+
+    let pid = dotwork_principal_id(&proxy.principal_id);
+    match proxy.kind {
+        PrincipalKind::Human => match proxy.role {
+            ProxyRole::Owner => Principal::local_owner(pid),
+            ProxyRole::Collaborator => Principal {
+                id: pid,
+                policy: ChannelPolicy::Editor,
+                on_behalf_of: None,
+                badge: PrincipalBadge::Guest,
+            },
+            ProxyRole::Viewer | ProxyRole::Agent => Principal {
+                id: pid,
+                policy: ChannelPolicy::Viewer,
+                on_behalf_of: None,
+                badge: PrincipalBadge::Guest,
+            },
+        },
+        PrincipalKind::PersonalAgent => {
+            let obo = proxy
+                .on_behalf_of
+                .as_deref()
+                .map(dotwork_principal_id)
+                .unwrap_or_else(|| "p:local-owner".to_string());
+            let policy = match proxy.role {
+                ProxyRole::Viewer => ChannelPolicy::Viewer,
+                _ => ChannelPolicy::Editor,
+            };
+            Principal::delegated(pid, obo, policy)
+        }
+        PrincipalKind::ServiceAgent => Principal {
+            id: pid,
+            policy: match proxy.role {
+                ProxyRole::Viewer => ChannelPolicy::Viewer,
+                _ => ChannelPolicy::Editor,
+            },
+            on_behalf_of: None,
+            badge: PrincipalBadge::Delegated,
+        },
+    }
 }
 
 async fn drive_workspace_channel(
@@ -182,6 +274,8 @@ async fn drive_workspace_channel(
     store: Arc<SessionStore>,
     workspace_id: String,
     principal: Principal,
+    attested_label: Option<String>,
+    attested_palette_slot: Option<u8>,
     grace_ms: u64,
 ) {
     // 1. Await initial `Hello` handshake frame.
@@ -214,6 +308,12 @@ async fn drive_workspace_channel(
                         if req.workspace_id.is_empty() {
                             req.workspace_id = workspace_id.clone();
                         }
+                        if let Some(ref label) = attested_label {
+                            if !label.trim().is_empty() {
+                                req.profile.name = label.clone();
+                            }
+                        }
+                        req.profile.attested_palette_slot = attested_palette_slot;
                         break req;
                     }
                     Err(e) => {

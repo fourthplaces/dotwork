@@ -116,6 +116,8 @@ pub struct CallContext {
     pub connection_id: String,
     pub policy: ToolPolicy,
     pub expected_rev: Option<u64>,
+    pub principal_kind: collab_guard::PrincipalKind,
+    pub on_behalf_of: Option<String>,
 }
 
 impl CallContext {
@@ -125,6 +127,8 @@ impl CallContext {
             connection_id: "local-studio".to_string(),
             policy: ToolPolicy::Owner,
             expected_rev: None,
+            principal_kind: collab_guard::PrincipalKind::Human,
+            on_behalf_of: None,
         }
     }
 
@@ -135,6 +139,8 @@ impl CallContext {
             connection_id: format!("chat-turn:{turn}"),
             policy,
             expected_rev: None,
+            principal_kind: collab_guard::PrincipalKind::PersonalAgent,
+            on_behalf_of: Some("p:local-owner".to_string()),
         }
     }
 
@@ -151,7 +157,47 @@ impl CallContext {
             connection_id: connection_id.into(),
             policy,
             expected_rev: None,
+            principal_kind: collab_guard::PrincipalKind::PersonalAgent,
+            on_behalf_of: Some("p:local-owner".to_string()),
         }
+    }
+
+    /// Applies a verified [`collab_guard::ProxyPrincipal`] to this MCP/transport context so
+    /// requester-scoped steering (`session_point`) and tool policies honor `PrincipalKind` + `on_behalf_of`.
+    pub fn with_proxy_principal(mut self, proxy: &collab_guard::ProxyPrincipal) -> Self {
+        use collab_guard::{PrincipalKind, ProxyRole};
+        match proxy.kind {
+            PrincipalKind::Human => {
+                // An MCP agent proxied inside a specific human's session acts on behalf of that human.
+                self.principal_kind = PrincipalKind::PersonalAgent;
+                self.on_behalf_of = Some(crate::channel_routes::dotwork_principal_id(&proxy.principal_id));
+                self.policy = match proxy.role {
+                    ProxyRole::Owner => ToolPolicy::Owner,
+                    ProxyRole::Collaborator => ToolPolicy::Editor,
+                    ProxyRole::Viewer | ProxyRole::Agent => ToolPolicy::Commenter,
+                };
+            }
+            PrincipalKind::PersonalAgent => {
+                self.principal_kind = PrincipalKind::PersonalAgent;
+                self.on_behalf_of = proxy
+                    .on_behalf_of
+                    .as_deref()
+                    .map(crate::channel_routes::dotwork_principal_id);
+                self.policy = match proxy.role {
+                    ProxyRole::Viewer => ToolPolicy::Commenter,
+                    _ => ToolPolicy::ScopedAgent,
+                };
+            }
+            PrincipalKind::ServiceAgent => {
+                self.principal_kind = PrincipalKind::ServiceAgent;
+                self.on_behalf_of = None;
+                self.policy = match proxy.role {
+                    ProxyRole::Viewer => ToolPolicy::Commenter,
+                    _ => ToolPolicy::ScopedAgent,
+                };
+            }
+        }
+        self
     }
 }
 

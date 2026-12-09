@@ -312,6 +312,23 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let userChoseViewMode = false;
   let multiRenderGen = 0;
   let statusEl: HTMLElement | null = null;
+  let batonPillEl: HTMLElement | null = null;
+  let batonLabelEl: HTMLElement | null = null;
+  let batonSelfSessionId: string | null = null;
+  let batonSelfPrincipalId: string | null = null;
+  let batonOtherDriverLabel: string | null = null;
+
+  const syncBatonChrome = () => {
+    if (!batonPillEl || !batonLabelEl) return;
+    if (batonOtherDriverLabel) {
+      batonLabelEl.textContent = `${batonOtherDriverLabel} driving`;
+      batonPillEl.style.display = 'inline-flex';
+      if (canvasEl) canvasEl.style.cursor = 'default';
+    } else {
+      batonPillEl.style.display = 'none';
+      if (canvasEl) canvasEl.style.cursor = 'pointer';
+    }
+  };
   let errorEl: HTMLElement | null = null;
   let componentSelectEl: HTMLSelectElement | null = null;
   let resizeObserver: ResizeObserver | null = null;
@@ -1013,6 +1030,23 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       const modeTag = idle ? 'Live · Idle PNG' : 'Live · 60fps H.264';
       const perf = capMs > 0 ? ` · ${capMs.toFixed(1)} ms` : '';
       setStatusBadge('● Live', `${displayLabel} · ${device.label} · ${modeTag}${perf}`, 'live');
+    } else if (type === 'baton') {
+      if (typeof msg.selfSessionId === 'string' && msg.selfSessionId) {
+        batonSelfSessionId = msg.selfSessionId;
+      }
+      if (typeof msg.selfPrincipalId === 'string' && msg.selfPrincipalId) {
+        batonSelfPrincipalId = msg.selfPrincipalId;
+      }
+      const rawBaton = msg.baton as
+        | { holder?: { sessionId?: string; principalId?: string; label?: string } | null }
+        | undefined;
+      const holder = rawBaton?.holder ?? null;
+      const isMe =
+        !holder ||
+        (batonSelfSessionId !== null && holder.sessionId === batonSelfSessionId) ||
+        (batonSelfPrincipalId !== null && holder.principalId === batonSelfPrincipalId);
+      batonOtherDriverLabel = !isMe && holder?.label ? holder.label : null;
+      syncBatonChrome();
     }
   };
 
@@ -1570,6 +1604,43 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       statusEl = statusSpan;
       bar.appendChild(statusSpan);
 
+      // Quiet single-driver Live runner baton pill: hidden when solo or when you hold the wheel;
+      // appears only when another teammate/agent currently drives this shared native runner.
+      const batonWrap = doc.createElement('span');
+      batonWrap.setAttribute('data-native-baton', 'true');
+      batonWrap.style.display = 'none';
+      batonWrap.style.alignItems = 'center';
+      batonWrap.style.gap = '6px';
+      batonWrap.style.marginLeft = '4px';
+
+      const batonLbl = doc.createElement('span');
+      batonLbl.style.color = '#C67D3B';
+      batonLbl.style.fontSize = '10.5px';
+      batonLbl.style.fontWeight = '600';
+      batonLbl.style.whiteSpace = 'nowrap';
+      batonWrap.appendChild(batonLbl);
+
+      const takeControlBtn = doc.createElement('button');
+      takeControlBtn.type = 'button';
+      takeControlBtn.textContent = 'Take control';
+      takeControlBtn.style.border = '1px solid rgba(198, 125, 59, 0.45)';
+      takeControlBtn.style.borderRadius = '999px';
+      takeControlBtn.style.padding = '2px 8px';
+      takeControlBtn.style.cursor = 'pointer';
+      takeControlBtn.style.background = 'rgba(198, 125, 59, 0.14)';
+      takeControlBtn.style.color = '#f8fafc';
+      takeControlBtn.style.fontSize = '10.5px';
+      takeControlBtn.style.fontWeight = '600';
+      takeControlBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        sendStreamJson({ type: 'baton_claim' });
+      });
+      batonWrap.appendChild(takeControlBtn);
+      batonPillEl = batonWrap;
+      batonLabelEl = batonLbl;
+      bar.appendChild(batonWrap);
+      syncBatonChrome();
+
       const bezel = doc.createElement('div');
       bezel.setAttribute('data-dotwork-native-bezel', 'true');
       bezel.style.position = 'relative';
@@ -1600,7 +1671,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       canvas.style.touchAction = 'none';
 
       canvas.addEventListener('pointerdown', (ev) => {
-        if (!wsConnected) return;
+        if (!wsConnected || batonOtherDriverLabel) return;
         const pt = mapPointerToLogical(ev);
         if (!pt) return;
         isPointerDown = true;

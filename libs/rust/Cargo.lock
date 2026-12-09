@@ -428,10 +428,11 @@ dependencies = [
 [[package]]
 name = "collab-guard"
 version = "0.1.0"
-source = "git+https://github.com/fourthplaces/shared.git?rev=78d132dfa8b0297ad46acbd68cde7b37443107f7#78d132dfa8b0297ad46acbd68cde7b37443107f7"
+source = "git+https://github.com/fourthplaces/shared.git?rev=70b071b5e791118235535c88406ecc2a515ad33e#70b071b5e791118235535c88406ecc2a515ad33e"
 dependencies = [
  "getrandom 0.2.17",
  "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokio",

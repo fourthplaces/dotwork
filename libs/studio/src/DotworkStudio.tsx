@@ -219,6 +219,8 @@ export interface DotworkStudioHandle {
   executeCommand(commandId: string): boolean;
   /** Lists all registered Studio commands with active-context flags & formatted shortcuts. */
   listCommands(): CommandListEntry[];
+  /** Engages or clears Follow Mode on a collaborator matching `principalId` (or session `id`). */
+  followPrincipal(principalId: string | null): void;
 }
 
 export interface DotworkStudioProps {
@@ -283,6 +285,8 @@ export interface DotworkStudioProps {
   /** Called when the person selects (or clears) something on the canvas, so a host can show it
    *  to its agent. `data` is `null` when the selection is cleared. */
   onSelectionContext?: (context: StudioSelectionContext) => void;
+  /** Called when internal Follow Mode starts, switches target, or breaks free (`null`). */
+  onFollowChange?: (targetPrincipalId: string | null) => void;
 }
 
 /** What the person has selected on the canvas, as a host shows it to its agent. */
@@ -324,6 +328,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       onRightTabChange,
       hideChat = false,
       onSelectionContext,
+      onFollowChange,
       enableSelfHostHmr = false,
     } = props;
 
@@ -588,6 +593,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
     onRightTabChangeRef.current = onRightTabChange;
     const onSelectionContextRef = useRef(onSelectionContext);
     onSelectionContextRef.current = onSelectionContext;
+    const onFollowChangeRef = useRef(onFollowChange);
+    onFollowChangeRef.current = onFollowChange;
     const lastMutatedRevRef = useRef<number>(0);
     const notifySessionMutated = useCallback(
       (snap: StudioSessionSnapshot, reason: 'resynthesized' | 'restored' | 'turn') => {
@@ -1517,6 +1524,30 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         listCommands(): CommandListEntry[] {
           return commandRegistry.list(machine.getState(), isMacPlatform);
         },
+        followPrincipal(principalId: string | null): void {
+          const wanted = principalId?.trim() || null;
+          if (!wanted) {
+            machine.dispatch({ type: 'session/followPeerToggled', peerId: null });
+            return;
+          }
+          const st = machine.getState();
+          const isLocalAlias = (id: string | undefined) =>
+            id === 'local' || id === 'p:local-owner';
+          const hit = st.session.collaborators.find((c) => {
+            const cPid = (c as { principalId?: string }).principalId;
+            return (
+              c.id === wanted ||
+              cPid === wanted ||
+              (isLocalAlias(wanted) && (isLocalAlias(cPid) || isLocalAlias(c.id)))
+            );
+          });
+          if (hit) {
+            machine.dispatch({
+              type: 'session/followModeUpdated',
+              mode: { kind: 'peer', peerId: hit.id, paused: false },
+            });
+          }
+        },
       }),
       [
         centerSelectedInCanvas,
@@ -1862,6 +1893,16 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       attentionHandleRef.current = ctrl;
       let prevCollab = machine.getState().session.collaborators;
       let prevRects = machine.getState().stage.rects;
+      let prevFollowKey: string | null = null;
+      const resolveFollowPrincipal = (st: ReturnType<typeof machine.getState>): string | null => {
+        const fm = st.session.followMode;
+        if (fm.kind === 'off' || fm.paused) return null;
+        const peerId = fm.kind === 'peer' ? fm.peerId : fm.activePeerId;
+        if (!peerId) return null;
+        const peer = st.session.collaborators.find((c) => c.id === peerId);
+        const pid = (peer as { principalId?: string } | undefined)?.principalId ?? peerId;
+        return pid === 'p:local-owner' ? 'local' : pid;
+      };
       const unsub = machine.subscribe(() => {
         const st = machine.getState();
         if (st.session.collaborators !== prevCollab) {
@@ -1871,6 +1912,11 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         if (st.stage.rects !== prevRects) {
           prevRects = st.stage.rects;
           ctrl.onRectsCaptured();
+        }
+        const nextFollow = resolveFollowPrincipal(st);
+        if (nextFollow !== prevFollowKey) {
+          prevFollowKey = nextFollow;
+          onFollowChangeRef.current?.(nextFollow);
         }
       });
       return () => {

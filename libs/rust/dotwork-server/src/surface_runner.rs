@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use collab_guard::{BatonHolder, BatonSnapshot, ControlBaton, PrincipalKind};
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -25,13 +27,67 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::Semaphore;
+use tokio::sync::{broadcast, Semaphore};
 use tokio_tungstenite::tungstenite::Message as TungWsMsg;
 
 const MAX_ACTIVE_RUNNERS: usize = 4;
 const MAX_CONCURRENT_STREAM_WS: usize = 32;
 const READY_TIMEOUT_SECS: u64 = 12;
 const IDLE_REAP_TTL: Duration = Duration::from_secs(180);
+
+static NEXT_RUNNER_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Transport-attested caller identity for a Live Surface Runner client (used to arbitrate
+/// single-framebuffer `ControlBaton` ownership so multiple viewers never thrash `resize`/input).
+#[derive(Debug, Clone)]
+pub struct RunnerClientIdentity {
+    pub principal_id: String,
+    pub label: String,
+    pub kind: PrincipalKind,
+    pub on_behalf_of: Option<String>,
+    pub palette_slot: Option<u8>,
+}
+
+impl Default for RunnerClientIdentity {
+    fn default() -> Self {
+        Self {
+            principal_id: "p:local-owner".to_string(),
+            label: "Designer".to_string(),
+            kind: PrincipalKind::Human,
+            on_behalf_of: None,
+            palette_slot: Some(0),
+        }
+    }
+}
+
+impl RunnerClientIdentity {
+    pub fn from_proxy(proxy: collab_guard::ProxyPrincipal) -> Self {
+        Self {
+            principal_id: crate::channel_routes::dotwork_principal_id(&proxy.principal_id),
+            label: proxy.label,
+            kind: proxy.kind,
+            on_behalf_of: proxy
+                .on_behalf_of
+                .as_deref()
+                .map(crate::channel_routes::dotwork_principal_id),
+            palette_slot: proxy.palette_slot,
+        }
+    }
+
+    fn to_baton_holder(&self, session_id: String, now_ms: u64) -> BatonHolder {
+        BatonHolder {
+            session_id,
+            principal_id: self.principal_id.clone(),
+            label: self.label.clone(),
+            kind: self.kind,
+            on_behalf_of: self.on_behalf_of.clone(),
+            palette_slot: self.palette_slot,
+            activity_label: Some("Live preview".to_string()),
+            claimed_at_ms: now_ms,
+            last_input_at_ms: now_ms,
+        }
+    }
+}
 
 /// Input passed by `dotwork-server` to a target-specific [`SurfaceRunnerBackend`].
 #[derive(Debug, Clone)]
@@ -44,6 +100,7 @@ pub struct SurfaceRunnerLaunch {
     pub height: u32,
     pub scale: f64,
     pub color_scheme: String,
+    pub client_identity: RunnerClientIdentity,
 }
 
 /// Prepared executable command returned by a [`SurfaceRunnerBackend`].
@@ -132,6 +189,44 @@ pub trait SurfaceRunnerBackend: Send + Sync {
     fn prepare(&self, req: &SurfaceRunnerLaunch) -> Result<PreparedRunner, SurfaceRunnerError>;
 }
 
+/// Shared single-framebuffer control baton & live broadcast channel for one active runner.
+struct RunnerBaton {
+    baton: Mutex<ControlBaton>,
+    tx: broadcast::Sender<String>,
+}
+
+impl RunnerBaton {
+    fn new() -> Arc<Self> {
+        let (tx, _rx) = broadcast::channel(32);
+        Arc::new(Self {
+            baton: Mutex::new(ControlBaton::default()),
+            tx,
+        })
+    }
+
+    fn snapshot_wire(snapshot: &BatonSnapshot) -> String {
+        json!({ "type": "baton", "baton": snapshot }).to_string()
+    }
+
+    fn broadcast(&self, snapshot: &BatonSnapshot) {
+        let _ = self.tx.send(Self::snapshot_wire(snapshot));
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<String> {
+        self.tx.subscribe()
+    }
+}
+
+fn is_mutating_runner_message(text: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    matches!(
+        val.get("type").and_then(Value::as_str),
+        Some("resize" | "colorScheme" | "component" | "pointer" | "key" | "wheel" | "touch")
+    )
+}
+
 struct ActiveRunner {
     cache_key: String,
     port: u16,
@@ -139,6 +234,7 @@ struct ActiveRunner {
     last_used: Instant,
     active_clients: usize,
     idle_since: Option<Instant>,
+    baton: Arc<RunnerBaton>,
 }
 
 impl ActiveRunner {
@@ -215,7 +311,10 @@ impl RunnerBroker {
         reaped
     }
 
-    async fn ensure_running(&self, prepared: PreparedRunner) -> Result<u16, SurfaceRunnerError> {
+    async fn ensure_running(
+        &self,
+        prepared: PreparedRunner,
+    ) -> Result<(u16, Arc<RunnerBaton>), SurfaceRunnerError> {
         // 1. Check if an identical live runner is already running.
         {
             let mut guard = self.runners.lock();
@@ -223,9 +322,10 @@ impl RunnerBroker {
                 if let Some(mut entry) = guard.remove(pos) {
                     if entry.is_alive() {
                         let port = entry.port;
+                        let baton = entry.baton.clone();
                         entry.last_used = Instant::now();
                         guard.push_back(entry);
-                        return Ok(port);
+                        return Ok((port, baton));
                     }
                     entry.kill_now();
                 }
@@ -311,6 +411,7 @@ impl RunnerBroker {
             while let Ok(Some(_)) = reader.next_line().await {}
         });
 
+        let baton = RunnerBaton::new();
         // Register in LRU pool and evict oldest if over cap.
         {
             let mut guard = self.runners.lock();
@@ -326,10 +427,11 @@ impl RunnerBroker {
                 last_used: Instant::now(),
                 active_clients: 0,
                 idle_since: Some(Instant::now()),
+                baton: baton.clone(),
             });
         }
 
-        Ok(bound_port)
+        Ok((bound_port, baton))
     }
 }
 
@@ -663,8 +765,8 @@ pub async fn handle_surface_stream_request(
             .into_response();
     };
 
-    let port = match broker().ensure_running(prepared).await {
-        Ok(p) => p,
+    let (port, runner_baton) = match broker().ensure_running(prepared).await {
+        Ok(res) => res,
         Err(err) => {
             return (
                 StatusCode::BAD_GATEWAY,
@@ -683,12 +785,15 @@ pub async fn handle_surface_stream_request(
     let initial_scale = req.scale;
     let initial_scheme = req.color_scheme;
     let initial_component = req.component;
+    let client_identity = req.client_identity;
 
     ws.max_message_size(16 * 1024 * 1024)
         .on_upgrade(move |socket| async move {
             proxy_bidirectional(
                 socket,
                 port,
+                runner_baton,
+                client_identity,
                 initial_width,
                 initial_height,
                 initial_scale,
@@ -700,9 +805,12 @@ pub async fn handle_surface_stream_request(
         .into_response()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn proxy_bidirectional(
     client_ws: WebSocket,
     runner_port: u16,
+    runner_baton: Arc<RunnerBaton>,
+    client_identity: RunnerClientIdentity,
     width: u32,
     height: u32,
     scale: f64,
@@ -712,82 +820,210 @@ async fn proxy_bidirectional(
     let Ok(_permit) = broker().ws_slots.clone().try_acquire_owned() else {
         return;
     };
-    struct ClientLease(u16);
+    let client_sid = format!(
+        "runner-client-{}",
+        NEXT_RUNNER_CLIENT_ID.fetch_add(1, Ordering::Relaxed)
+    );
+    struct ClientLease {
+        port: u16,
+        sid: String,
+        baton: Arc<RunnerBaton>,
+    }
     impl Drop for ClientLease {
         fn drop(&mut self) {
-            broker().mark_client_disconnected(self.0);
+            if let Some(transfer) = self.baton.baton.lock().on_disconnect(&self.sid) {
+                self.baton.broadcast(&transfer.snapshot);
+            }
+            broker().mark_client_disconnected(self.port);
         }
     }
     broker().mark_client_connected(runner_port);
-    let _client_lease = ClientLease(runner_port);
+    let _client_lease = ClientLease {
+        port: runner_port,
+        sid: client_sid.clone(),
+        baton: runner_baton.clone(),
+    };
 
     let upstream_url = format!("ws://127.0.0.1:{runner_port}/");
     let Ok((mut upstream_ws, _)) = tokio_tungstenite::connect_async(&upstream_url).await else {
         return;
     };
 
-    // Push initial viewport, appearance, and optional component selection immediately.
-    let init_resize = json!({
-        "type": "resize",
-        "width": width,
-        "height": height,
-        "scale": scale,
-    })
-    .to_string();
-    let _ = upstream_ws.send(TungWsMsg::Text(init_resize.into())).await;
+    let mut baton_rx = runner_baton.subscribe();
 
-    let init_scheme = json!({
-        "type": "colorScheme",
-        "value": color_scheme,
-    })
-    .to_string();
-    let _ = upstream_ws.send(TungWsMsg::Text(init_scheme.into())).await;
-
-    if let Some(comp) = component.filter(|c| !c.trim().is_empty()) {
-        let init_comp = json!({
-            "type": "component",
-            "name": comp,
+    // Auto-claim baton on connect ONLY if idle or already held by the same principal (e.g. solo
+    // Mac -> iPad handoff). A second distinct teammate connects as a live watcher without
+    // thrashing the active driver's viewport resize or stealing pointer input.
+    let (initial_snapshot, drives_initially) = {
+        let now_ms = crate::observe::now_epoch_ms();
+        let mut guard = runner_baton.baton.lock();
+        if guard.can_drive_immediately(&client_sid, &client_identity.principal_id) {
+            let transfer = guard.claim(
+                client_identity.to_baton_holder(client_sid.clone(), now_ms),
+                now_ms,
+            );
+            (transfer.snapshot, true)
+        } else {
+            (guard.snapshot(), false)
+        }
+    };
+    if drives_initially {
+        runner_baton.broadcast(&initial_snapshot);
+        // Push initial viewport, appearance, and optional component selection strictly for driver.
+        let init_resize = json!({
+            "type": "resize",
+            "width": width,
+            "height": height,
+            "scale": scale,
         })
         .to_string();
-        let _ = upstream_ws.send(TungWsMsg::Text(init_comp.into())).await;
+        let _ = upstream_ws.send(TungWsMsg::Text(init_resize.into())).await;
+
+        let init_scheme = json!({
+            "type": "colorScheme",
+            "value": color_scheme,
+        })
+        .to_string();
+        let _ = upstream_ws.send(TungWsMsg::Text(init_scheme.into())).await;
+
+        if let Some(comp) = component.filter(|c| !c.trim().is_empty()) {
+            let init_comp = json!({
+                "type": "component",
+                "name": comp,
+            })
+            .to_string();
+            let _ = upstream_ws.send(TungWsMsg::Text(init_comp.into())).await;
+        }
     }
 
     let (mut client_tx, mut client_rx) = client_ws.split();
     let (mut up_tx, mut up_rx) = upstream_ws.split();
 
+    // Always push current baton snapshot + self identity to this client immediately on connect
+    // so the Live preview UI knows with 100% certainty whether it holds the wheel vs. a teammate.
+    let initial_baton_wire = json!({
+        "type": "baton",
+        "selfSessionId": client_sid,
+        "selfPrincipalId": client_identity.principal_id,
+        "baton": initial_snapshot,
+    })
+    .to_string();
+    let _ = client_tx
+        .send(AxumWsMsg::Text(initial_baton_wire.into()))
+        .await;
+
+    let c2u_baton = runner_baton.clone();
+    let c2u_sid = client_sid.clone();
+    let c2u_ident = client_identity.clone();
     let c2u = tokio::spawn(async move {
         while let Some(Ok(msg)) = client_rx.next().await {
-            let mapped = match msg {
-                AxumWsMsg::Text(t) => TungWsMsg::Text(t.to_string().into()),
-                AxumWsMsg::Binary(b) => TungWsMsg::Binary(b.to_vec().into()),
-                AxumWsMsg::Ping(p) => TungWsMsg::Ping(p.to_vec().into()),
-                AxumWsMsg::Pong(p) => TungWsMsg::Pong(p.to_vec().into()),
+            match msg {
+                AxumWsMsg::Text(t) => {
+                    let text = t.to_string();
+                    if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                        match val.get("type").and_then(Value::as_str) {
+                            Some("baton_claim") => {
+                                let now_ms = crate::observe::now_epoch_ms();
+                                let transfer = c2u_baton.baton.lock().claim(
+                                    c2u_ident.to_baton_holder(c2u_sid.clone(), now_ms),
+                                    now_ms,
+                                );
+                                c2u_baton.broadcast(&transfer.snapshot);
+                                continue;
+                            }
+                            Some("baton_release") => {
+                                let released = c2u_baton.baton.lock().release(&c2u_sid);
+                                if let Some(transfer) = released {
+                                    c2u_baton.broadcast(&transfer.snapshot);
+                                }
+                                continue;
+                            }
+                            Some("baton_handback") => {
+                                let now_ms = crate::observe::now_epoch_ms();
+                                let handed = c2u_baton.baton.lock().handback(&c2u_sid, now_ms);
+                                if let Some(transfer) = handed {
+                                    c2u_baton.broadcast(&transfer.snapshot);
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if is_mutating_runner_message(&text) {
+                        let now_ms = crate::observe::now_epoch_ms();
+                        let allowed = {
+                            let mut guard = c2u_baton.baton.lock();
+                            if guard.touch_input(&c2u_sid, now_ms) {
+                                true
+                            } else if guard.can_drive_immediately(&c2u_sid, &c2u_ident.principal_id) {
+                                let transfer = guard.claim(
+                                    c2u_ident.to_baton_holder(c2u_sid.clone(), now_ms),
+                                    now_ms,
+                                );
+                                c2u_baton.broadcast(&transfer.snapshot);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if !allowed {
+                            continue;
+                        }
+                    }
+                    if up_tx.send(TungWsMsg::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                AxumWsMsg::Binary(b) => {
+                    if up_tx.send(TungWsMsg::Binary(b.to_vec().into())).await.is_err() {
+                        break;
+                    }
+                }
+                AxumWsMsg::Ping(p) => {
+                    if up_tx.send(TungWsMsg::Ping(p.to_vec().into())).await.is_err() {
+                        break;
+                    }
+                }
+                AxumWsMsg::Pong(p) => {
+                    if up_tx.send(TungWsMsg::Pong(p.to_vec().into())).await.is_err() {
+                        break;
+                    }
+                }
                 AxumWsMsg::Close(_) => {
                     let _ = up_tx.send(TungWsMsg::Close(None)).await;
                     break;
                 }
-            };
-            if up_tx.send(mapped).await.is_err() {
-                break;
             }
         }
     });
 
     let u2c = tokio::spawn(async move {
-        while let Some(Ok(msg)) = up_rx.next().await {
-            let mapped = match msg {
-                TungWsMsg::Text(t) => AxumWsMsg::Text(t.to_string().into()),
-                TungWsMsg::Binary(b) => AxumWsMsg::Binary(b.to_vec().into()),
-                TungWsMsg::Ping(p) => AxumWsMsg::Ping(p.to_vec().into()),
-                TungWsMsg::Pong(p) => AxumWsMsg::Pong(p.to_vec().into()),
-                TungWsMsg::Close(_) => {
-                    let _ = client_tx.send(AxumWsMsg::Close(None)).await;
-                    break;
+        loop {
+            tokio::select! {
+                Ok(baton_wire) = baton_rx.recv() => {
+                    if client_tx.send(AxumWsMsg::Text(baton_wire.into())).await.is_err() {
+                        break;
+                    }
                 }
-                TungWsMsg::Frame(_) => continue,
-            };
-            if client_tx.send(mapped).await.is_err() {
-                break;
+                maybe_msg = up_rx.next() => {
+                    let Some(Ok(msg)) = maybe_msg else {
+                        break;
+                    };
+                    let mapped = match msg {
+                        TungWsMsg::Text(t) => AxumWsMsg::Text(t.to_string().into()),
+                        TungWsMsg::Binary(b) => AxumWsMsg::Binary(b.to_vec().into()),
+                        TungWsMsg::Ping(p) => AxumWsMsg::Ping(p.to_vec().into()),
+                        TungWsMsg::Pong(p) => AxumWsMsg::Pong(p.to_vec().into()),
+                        TungWsMsg::Close(_) => {
+                            let _ = client_tx.send(AxumWsMsg::Close(None)).await;
+                            break;
+                        }
+                        TungWsMsg::Frame(_) => continue,
+                    };
+                    if client_tx.send(mapped).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
@@ -812,6 +1048,7 @@ mod tests {
             height: 915,
             scale: 2.0,
             color_scheme: "dark".to_string(),
+            client_identity: RunnerClientIdentity::default(),
         }
     }
 
@@ -889,6 +1126,7 @@ mod tests {
                 last_used: Instant::now(),
                 active_clients: 1,
                 idle_since: None,
+                baton: RunnerBaton::new(),
             });
             guard.push_back(ActiveRunner {
                 cache_key: "idle".to_string(),
@@ -897,6 +1135,7 @@ mod tests {
                 last_used: Instant::now(),
                 active_clients: 0,
                 idle_since: Some(Instant::now() - Duration::from_secs(10)),
+                baton: RunnerBaton::new(),
             });
         }
 
@@ -910,6 +1149,36 @@ mod tests {
         let reaped2 = broker.reap_idle_with_ttl(Duration::from_secs(0));
         assert_eq!(reaped2, 1);
         assert!(broker.runners.lock().is_empty());
+    }
+
+    #[test]
+    fn runner_baton_gates_mutating_frames_and_maps_proxy_identities() {
+        assert!(is_mutating_runner_message(r#"{"type":"resize","width":400,"height":800}"#));
+        assert!(is_mutating_runner_message(r#"{"type":"pointer","x":10,"y":20}"#));
+        assert!(!is_mutating_runner_message(r#"{"type":"ping"}"#));
+
+        let rb = RunnerBaton::new();
+        let craig = RunnerClientIdentity::default();
+        let alex = RunnerClientIdentity::from_proxy(collab_guard::ProxyPrincipal::human(
+            "grant:g_alex",
+            "Alex",
+            collab_guard::ProxyRole::Collaborator,
+            "surf_1",
+            1_000,
+        ));
+
+        {
+            let mut g = rb.baton.lock();
+            assert!(g.can_drive_immediately("c1", &craig.principal_id));
+            g.claim(craig.to_baton_holder("c1".into(), 1_000), 1_000);
+            // Alex connects while Craig drives -> cannot steal input without explicit claim!
+            assert!(!g.can_drive_immediately("c2", &alex.principal_id));
+            assert!(!g.touch_input("c2", 1_100));
+            assert!(g.touch_input("c1", 1_100));
+            // Craig disconnects -> Alex can now drive immediately.
+            g.on_disconnect("c1");
+            assert!(g.can_drive_immediately("c2", &alex.principal_id));
+        }
     }
 }
 

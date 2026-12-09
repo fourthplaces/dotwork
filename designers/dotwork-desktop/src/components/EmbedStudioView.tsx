@@ -8,14 +8,25 @@ import {
   type SurfaceRunnerDescriptor,
 } from '@dotwork/code-runtime';
 import { isSafeRelativeEnginePath, type RenderEnginePlugin } from '@dotwork/stage-protocol';
-import { dispatchStudioDeepLink, DotworkStudio, type StudioSessionSnapshot } from '@dotwork/studio';
+import {
+  dispatchStudioDeepLink,
+  DotworkStudio,
+  type DotworkStudioHandle,
+  type StudioSessionSnapshot,
+} from '@dotwork/studio';
 import {
   COMPACT_CANVAS_BREAKPOINT_PX,
   DEFAULT_SERVER_BASE,
   parseEmbedParams,
   type EmbedParams,
 } from '../embedParams';
-import { postContext, readEmbedTarget, subscribeHostFocus } from '../embedTarget';
+import {
+  postContext,
+  postSurfacePort,
+  readEmbedTarget,
+  SURFACE_PORT_VERSION,
+  subscribeSurfacePortHost,
+} from '../embedTarget';
 import { buildRegistryForSession, resolveTargetId, toStudioProject } from '../machine/registry';
 import type { OpenedTab } from '../machine/types';
 
@@ -361,29 +372,91 @@ export function EmbedStudioView(): React.ReactElement {
     document.title = `${title} • Dotwork`;
   }, [resolved]);
 
+  const studioRef = useRef<DotworkStudioHandle | null>(null);
   const pendingHostFocusRef = useRef<string | null>(null);
+  const pendingHostFollowRef = useRef<string | null | undefined>(undefined);
   const resolvedSessionIdRef = useRef<string | null>(null);
   resolvedSessionIdRef.current = resolved?.sessionId ?? null;
 
+  // Advertise collaborative capabilities over SurfacePort v1 as soon as the session mounts.
   useEffect(() => {
-    return subscribeHostFocus(target, (uri) => {
-      const sid = resolvedSessionIdRef.current;
-      if (sid) {
-        dispatchStudioDeepLink(uri, sid);
-      } else {
-        pendingHostFocusRef.current = uri;
+    if (!resolved?.sessionId) return;
+    postSurfacePort(target, {
+      type: 'capabilities',
+      v: SURFACE_PORT_VERSION,
+      coedit: 'shared',
+      supportsFollow: true,
+      supportsFocus: true,
+    });
+  }, [resolved?.sessionId, target]);
+
+  // Track active user engagement (pointerdown/focus -> engaged, window blur -> disengaged)
+  // so host canvases hand off board cursors into card-header presence without double cursors.
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof window === 'undefined') return;
+    let engaged = false;
+    const setEngaged = (next: boolean) => {
+      if (engaged === next) return;
+      engaged = next;
+      postSurfacePort(target, {
+        type: 'engagement',
+        v: SURFACE_PORT_VERSION,
+        engaged: next,
+      });
+    };
+    const onPointerDown = () => setEngaged(true);
+    const onFocusIn = () => setEngaged(true);
+    const onWindowBlur = () => setEngaged(false);
+    el.addEventListener('pointerdown', onPointerDown, true);
+    el.addEventListener('focusin', onFocusIn, true);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      el.removeEventListener('pointerdown', onPointerDown, true);
+      el.removeEventListener('focusin', onFocusIn, true);
+      window.removeEventListener('blur', onWindowBlur);
+      if (engaged) {
+        postSurfacePort(target, {
+          type: 'engagement',
+          v: SURFACE_PORT_VERSION,
+          engaged: false,
+        });
       }
+    };
+  }, [resolved?.sessionId, target]);
+
+  useEffect(() => {
+    return subscribeSurfacePortHost(target, {
+      onFocus: (uri) => {
+        const sid = resolvedSessionIdRef.current;
+        if (sid) {
+          dispatchStudioDeepLink(uri, sid);
+        } else {
+          pendingHostFocusRef.current = uri;
+        }
+      },
+      onFollow: (targetPrincipalId) => {
+        if (studioRef.current) {
+          studioRef.current.followPrincipal(targetPrincipalId);
+        } else {
+          pendingHostFollowRef.current = targetPrincipalId;
+        }
+      },
     });
   }, [target]);
 
   useEffect(() => {
     const sid = resolved?.sessionId;
-    const queued = pendingHostFocusRef.current;
-    if (!sid || !queued) return;
+    if (!sid) return;
+    const queuedFocus = pendingHostFocusRef.current;
+    const queuedFollow = pendingHostFollowRef.current;
     pendingHostFocusRef.current = null;
+    pendingHostFollowRef.current = undefined;
+    if (!queuedFocus && queuedFollow === undefined) return;
     // Defer one tick so `<DotworkStudio />`'s WebAttentionAdapter mounts its listener first.
     const timer = window.setTimeout(() => {
-      dispatchStudioDeepLink(queued, sid);
+      if (queuedFocus) dispatchStudioDeepLink(queuedFocus, sid);
+      if (queuedFollow !== undefined) studioRef.current?.followPrincipal(queuedFollow);
     }, 50);
     return () => window.clearTimeout(timer);
   }, [resolved?.sessionId]);
@@ -446,6 +519,7 @@ export function EmbedStudioView(): React.ReactElement {
         style={{ display: 'flex', height: '100%' }}
       >
         <DotworkStudio
+          ref={studioRef}
           key={resolved.sessionId}
           project={studioConfig.project}
           sessionId={resolved.sessionId}
@@ -457,7 +531,23 @@ export function EmbedStudioView(): React.ReactElement {
           engines={studioConfig.engines}
           activeEngineId={studioConfig.activeEngineId}
           enableSelfHostHmr={isStudioSelfHostPath(studioConfig.tab.path)}
-          onSelectionContext={(ctx) => postContext(target, ctx.label, ctx.data)}
+          onSelectionContext={(ctx) => {
+            postContext(target, ctx.label, ctx.data);
+            postSurfacePort(target, {
+              type: 'activity',
+              v: SURFACE_PORT_VERSION,
+              ...(ctx.label ? { summary: ctx.label } : {}),
+              ...(ctx.data?.entityId ? { targetId: ctx.data.entityId } : {}),
+              ...(ctx.data ? { selectionData: ctx.data as Record<string, unknown> } : {}),
+            });
+          }}
+          onFollowChange={(targetPrincipalId) => {
+            postSurfacePort(target, {
+              type: 'following',
+              v: SURFACE_PORT_VERSION,
+              targetPrincipalId,
+            });
+          }}
         />
       </div>
     );
