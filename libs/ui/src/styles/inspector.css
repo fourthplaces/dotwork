@@ -179,6 +179,179 @@
   background: var(--dw-ivory-ink);
 }
 
+/* Multi-selection batch & AI action card in Right Panel */
+.dw-multi-select {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dw-space04, 12px);
+  padding: 12px 14px;
+}
+
+.dw-multi-select-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dw-space03, 8px);
+}
+
+.dw-multi-select-count {
+  font-size: var(--dw-textSm, 12px);
+  font-weight: 600;
+  color: var(--dw-ink);
+}
+
+.dw-multi-select-clear {
+  padding: 3px 8px;
+  border-radius: var(--dw-radiusSm, 5px);
+  border: 1px solid var(--dw-border);
+  background: transparent;
+  color: var(--dw-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.dw-multi-select-clear:hover {
+  background: var(--dw-tintHover);
+  border-color: var(--dw-borderStrong);
+  color: var(--dw-ink);
+}
+
+.dw-multi-select-clear:focus-visible,
+.dw-multi-select-chip-label:focus-visible,
+.dw-multi-select-chip-remove:focus-visible,
+.dw-multi-select-ai-btn:focus-visible,
+.dw-multi-select-btn:focus-visible {
+  outline: 2px solid var(--dw-accent);
+  outline-offset: 1px;
+}
+
+.dw-multi-select-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dw-multi-select-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--dw-radiusPill, 999px);
+  background: var(--dw-tintSubtle);
+  border: 1px solid var(--dw-border);
+  font-size: 11px;
+  color: var(--dw-ink);
+  max-width: 100%;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.dw-multi-select-chip:hover {
+  background: var(--dw-tintHover);
+  border-color: var(--dw-borderStrong);
+}
+
+.dw-multi-select-chip-label {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dw-multi-select-chip-badge {
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dw-muted);
+  flex-shrink: 0;
+}
+
+.dw-multi-select-chip-remove {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  color: var(--dw-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: color 0.12s ease;
+}
+
+.dw-multi-select-chip-remove:hover {
+  color: var(--dw-ink);
+}
+
+.dw-multi-select-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dw-multi-select-ai-btn {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--dw-radiusMd, 8px);
+  border: 1px solid var(--dw-accentBorder);
+  background: var(--dw-accentSoft);
+  color: var(--dw-ink);
+  font-size: var(--dw-textSm, 12px);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.dw-multi-select-ai-btn:hover {
+  background: var(--dw-accentSoftHover);
+  border-color: var(--dw-accentBorderStrong);
+}
+
+.dw-multi-select-batch-row {
+  display: flex;
+  gap: 6px;
+}
+
+.dw-multi-select-btn {
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: var(--dw-radiusRow, 7px);
+  border: 1px solid var(--dw-border);
+  background: var(--dw-tintSubtle);
+  color: var(--dw-ink);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.dw-multi-select-btn:hover {
+  background: var(--dw-tintHover);
+  border-color: var(--dw-borderStrong);
+}
+
+.dw-multi-select-btn--danger {
+  border-color: color-mix(in srgb, var(--dw-danger) 42%, transparent);
+  background: var(--dw-dangerBg);
+  color: var(--dw-dangerInk);
+}
+
+.dw-multi-select-btn--danger:hover {
+  border-color: var(--dw-danger);
+  background: color-mix(in srgb, var(--dw-danger) 24%, transparent);
+}
+
+.dw-multi-select-hint {
+  font-size: 11px;
+  color: var(--dw-muted);
+  line-height: 1.45;
+}
+
 /* Narrow-screen & splitscreen responsive layout */
 @media (max-width: 900px) {
   :root {

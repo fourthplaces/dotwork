@@ -302,7 +302,7 @@ pub enum FastLaneTarget {
     Full,
 }
 
-/// Incremental parse result of a raw Fast Lane LLM response.
+/// Incremental parse result of a raw Fast Lane LLM response (first block + trailing reply).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FastLaneParse {
     pub path: String,
@@ -313,6 +313,28 @@ pub struct FastLaneParse {
     pub code_complete: bool,
     /// Plain-text user reply streaming *after* the closing ``` fence.
     pub reply: String,
+}
+
+/// One `@edit` / `@append` block inside a single- or multi-block Fast Lane response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FastLaneBlock {
+    pub path: String,
+    pub target: FastLaneTarget,
+    /// Raw `.pc` code accumulated inside this block's fenced body so far.
+    pub code: String,
+    /// True once this block's closing ``` fence has arrived.
+    pub code_complete: bool,
+}
+
+/// Incremental parse result of a single- or multi-block raw Fast Lane LLM response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FastLaneMultiParse {
+    pub blocks: Vec<FastLaneBlock>,
+    /// Plain-text user reply streaming *after* the final closing ``` fence.
+    /// Held empty while a trailing incomplete line could be the start of another `@edit`/`@append`.
+    pub reply: String,
+    /// True once every block has a closing ``` fence and we are not mid-header on another directive.
+    pub all_complete: bool,
 }
 
 /// Format a `.pc` source slice with 1-indexed line numbers (`142 |   render div {`) so the LLM
@@ -399,19 +421,136 @@ fn split_line_prefix(line: &str) -> Option<&str> {
     Some(after_pipe)
 }
 
-/// Detect and incrementally parse a Fast Lane raw `.pc` response (`@edit ...` or `@append ...`).
-/// Returns `None` if the buffer does not start with a Fast Lane directive (e.g. JSON tool call).
-pub fn parse_fast_lane(raw: &str, default_path: Option<&str>) -> Option<FastLaneParse> {
+/// Returns `true` if a trailing incomplete line could be the beginning of another `@edit` or
+/// `@append` directive (e.g. `"@"`, `"@e"`, `"@ed"`, `"@ap"`), so we never flash partial
+/// directives into the live `chat_delta` stream.
+fn is_partial_fast_lane_directive(trimmed: &str) -> bool {
+    if !trimmed.starts_with('@') {
+        return false;
+    }
+    "@edit".starts_with(trimmed)
+        || "@append".starts_with(trimmed)
+        || trimmed.starts_with("@edit ")
+        || trimmed.starts_with("@append ")
+}
+
+/// Detect and incrementally parse a single- or multi-block Fast Lane raw `.pc` response
+/// (`@edit ...` / `@append ...` + ```pc ... ``` repeated 1+ times, followed by a concise reply).
+/// Returns `None` if the buffer does not start with a valid Fast Lane directive (e.g. JSON tool call).
+pub fn parse_fast_lane_blocks(
+    raw: &str,
+    default_path: Option<&str>,
+) -> Option<FastLaneMultiParse> {
     let trimmed_start = raw.trim_start_matches(|c: char| c.is_ascii_whitespace());
     if !trimmed_start.starts_with("@edit") && !trimmed_start.starts_with("@append") {
         return None;
     }
-    let first_nl = trimmed_start.find('\n')?;
-    let header_line = trimmed_start[..first_nl].trim();
-    let (path, target) = parse_fast_lane_header(header_line, default_path)?;
 
-    let rest = &trimmed_start[first_nl + 1..];
-    // Find opening ``` fence line.
+    let mut blocks: Vec<FastLaneBlock> = Vec::new();
+    let mut cursor = 0usize;
+    let mut reply = String::new();
+    let mut all_complete = true;
+
+    while cursor < trimmed_start.len() {
+        // Advance past blank / whitespace-only lines between blocks.
+        let mut ws_advance = 0usize;
+        for line in trimmed_start[cursor..].split_inclusive('\n') {
+            if line.trim().is_empty() {
+                ws_advance += line.len();
+            } else {
+                break;
+            }
+        }
+        cursor += ws_advance;
+        if cursor >= trimmed_start.len() {
+            break;
+        }
+
+        let remaining = &trimmed_start[cursor..];
+        let (first_line, after_first_line) = match remaining.find('\n') {
+            Some(nl) => (&remaining[..nl], Some(cursor + nl + 1)),
+            None => (remaining, None),
+        };
+        let header_trimmed = first_line.trim();
+
+        if blocks.is_empty() {
+            // First directive must have a newline + valid header to activate Fast Lane.
+            let next_pos = after_first_line?;
+            let (path, target) = parse_fast_lane_header(header_trimmed, default_path)?;
+            cursor = next_pos;
+            let (block, next_cursor) =
+                parse_single_fast_lane_body(trimmed_start, cursor, path, target)?;
+            let done = block.code_complete;
+            blocks.push(block);
+            if !done {
+                all_complete = false;
+                break;
+            }
+            cursor = next_cursor;
+            continue;
+        }
+
+        // Subsequent lines after a completed block: either another `@edit`/`@append` block,
+        // a still-streaming partial directive prefix, or the final plain-text user reply.
+        if header_trimmed.starts_with("@edit") || header_trimmed.starts_with("@append") {
+            let Some(next_pos) = after_first_line else {
+                // Header line is still streaming tokens — hold off on emitting `reply`.
+                all_complete = false;
+                break;
+            };
+            let Some((path, target)) = parse_fast_lane_header(header_trimmed, default_path) else {
+                // Malformed directive header; stop cleanly without leaking it into chat_delta.
+                all_complete = false;
+                break;
+            };
+            cursor = next_pos;
+            let Some((block, next_cursor)) =
+                parse_single_fast_lane_body(trimmed_start, cursor, path, target)
+            else {
+                all_complete = false;
+                break;
+            };
+            let done = block.code_complete;
+            blocks.push(block);
+            if !done {
+                all_complete = false;
+                break;
+            }
+            cursor = next_cursor;
+            continue;
+        }
+
+        if after_first_line.is_none() && is_partial_fast_lane_directive(header_trimmed) {
+            all_complete = false;
+            break;
+        }
+
+        // Everything remaining is the concise user reply after the final closing fence.
+        reply = remaining.trim().to_string();
+        break;
+    }
+
+    if blocks.is_empty() {
+        return None;
+    }
+
+    Some(FastLaneMultiParse {
+        blocks,
+        reply,
+        all_complete,
+    })
+}
+
+/// Parse one fenced ```` ```pc ... ``` ```` body starting at `start_offset` inside `src`.
+/// Returns `Some((block, next_cursor_after_closing_fence))` or `None` if unexpected non-fence
+/// text appeared immediately after the directive header.
+fn parse_single_fast_lane_body(
+    src: &str,
+    start_offset: usize,
+    path: String,
+    target: FastLaneTarget,
+) -> Option<(FastLaneBlock, usize)> {
+    let rest = &src[start_offset..];
     let mut offset = 0usize;
     let mut code_start: Option<usize> = None;
     for line in rest.split_inclusive('\n') {
@@ -423,44 +562,45 @@ pub fn parse_fast_lane(raw: &str, default_path: Option<&str>) -> Option<FastLane
             break;
         }
         if !trimmed.is_empty() {
-            // Unexpected non-fence text right after directive; wait or reject cleanly.
             return None;
         }
         offset += line.len();
     }
 
     let Some(c_start) = code_start else {
-        return Some(FastLaneParse {
-            path,
-            target,
-            code: String::new(),
-            code_complete: false,
-            reply: String::new(),
-        });
+        return Some((
+            FastLaneBlock {
+                path,
+                target,
+                code: String::new(),
+                code_complete: false,
+            },
+            src.len(),
+        ));
     };
 
     let after_open = &rest[c_start..];
-    // Scan line-by-line for the closing ``` fence.
     let mut scan = 0usize;
     for line in after_open.split_inclusive('\n') {
         if line.trim() == "```" {
             let raw_code = &after_open[..scan];
             let code = strip_accidental_line_numbers(raw_code);
-            let reply_start = scan + line.len();
-            let reply = after_open[reply_start..].trim().to_string();
-            return Some(FastLaneParse {
-                path,
-                target,
-                code,
-                code_complete: true,
-                reply,
-            });
+            let next_cursor = start_offset + c_start + scan + line.len();
+            return Some((
+                FastLaneBlock {
+                    path,
+                    target,
+                    code,
+                    code_complete: true,
+                },
+                next_cursor,
+            ));
         }
         scan += line.len();
     }
 
     // Still streaming inside the ```pc block.
-    // Drop a trailing partial `` ` `` / `` `` `` line that might be the closing fence starting.
+    // Drop a trailing partial `` ` `` / `` `` `` / `` ``` `` line that might be the closing fence.
     let raw_code = if let Some(last_nl) = after_open.rfind('\n') {
         let tail = after_open[last_nl + 1..].trim();
         if tail == "`" || tail == "``" || tail == "```" {
@@ -472,12 +612,28 @@ pub fn parse_fast_lane(raw: &str, default_path: Option<&str>) -> Option<FastLane
         after_open
     };
 
+    Some((
+        FastLaneBlock {
+            path,
+            target,
+            code: strip_accidental_line_numbers(raw_code),
+            code_complete: false,
+        },
+        src.len(),
+    ))
+}
+
+/// Detect and incrementally parse a single-block Fast Lane raw `.pc` response (`@edit ...` or
+/// `@append ...`). Wrapper over [`parse_fast_lane_blocks`] returning the first block + reply.
+pub fn parse_fast_lane(raw: &str, default_path: Option<&str>) -> Option<FastLaneParse> {
+    let multi = parse_fast_lane_blocks(raw, default_path)?;
+    let first = multi.blocks.into_iter().next()?;
     Some(FastLaneParse {
-        path,
-        target,
-        code: strip_accidental_line_numbers(raw_code),
-        code_complete: false,
-        reply: String::new(),
+        path: first.path,
+        target: first.target,
+        code: first.code,
+        code_complete: first.code_complete,
+        reply: multi.reply,
     })
 }
 
@@ -626,6 +782,126 @@ pub fn apply_fast_lane_to_source(
                 Ok(splice_midfile_partial_patch_at(base, s_byte, e_byte, code))
             }
         }
+    }
+}
+
+/// Apply 1 or more sequential Fast Lane blocks targeting the **same** `.pc` file onto `base_file`.
+///
+/// Key guarantees that make multi-selection batch edits rock-solid:
+/// 1. **`@edit component <Name>` blocks** resolve their `(line_start, line_end)` dynamically
+///    against the *current* working source via `resolve_component_range(&working, comp_name)`, so
+///    editing Component A never shifts or corrupts Component B's byte offsets.
+/// 2. **`@edit lines <start>-<end>` blocks** are authored against the original `base_file` line
+///    numbers shown in `brief.selectedComponents`. Each completed edit records its original line
+///    range and net newline delta so subsequent `lines` blocks below it automatically shift by the
+///    exact cumulative line delta (and overlapping `lines` ranges are rejected cleanly).
+/// 3. **Live streaming continuity:** While the final block is still streaming tokens, all earlier
+///    completed blocks stay visible on the canvas even before the last block finishes its first
+///    complete line.
+pub fn apply_fast_lane_blocks_to_source<F>(
+    blocks: &[&FastLaneBlock],
+    base_file: Option<&str>,
+    mut resolve_component_range: F,
+) -> Result<Option<String>, String>
+where
+    F: FnMut(&str, &str) -> Option<(usize, usize)>,
+{
+    if blocks.is_empty() {
+        return Ok(None);
+    }
+
+    let mut working: Option<String> = base_file.map(str::to_string);
+    let mut applied_any = false;
+    // Completed range edits recorded in original `base_file` 1-based line coordinates:
+    // `(orig_start, orig_end, net_newline_delta)`.
+    let mut range_deltas: Vec<(usize, usize, isize)> = Vec::new();
+
+    for block in blocks {
+        if block.code.trim().is_empty() {
+            continue;
+        }
+        let orig_comp_range = match (&block.target, base_file) {
+            (FastLaneTarget::Component(comp), Some(orig)) => resolve_component_range(orig, comp),
+            _ => None,
+        };
+        let working_comp_range = match (&block.target, working.as_deref()) {
+            (FastLaneTarget::Component(comp), Some(cur)) => resolve_component_range(cur, comp),
+            _ => None,
+        };
+
+        let effective_target = match &block.target {
+            FastLaneTarget::Lines { start, end } => {
+                for &(prev_s, prev_e, _) in &range_deltas {
+                    if *start <= prev_e && prev_s <= *end {
+                        return Err(format!(
+                            "Overlapping @edit ranges: lines {start}-{end} intersects earlier edit lines {prev_s}-{prev_e}."
+                        ));
+                    }
+                }
+                let shift: isize = range_deltas
+                    .iter()
+                    .filter(|&&(_, prev_e, _)| prev_e < *start)
+                    .map(|&(_, _, delta)| delta)
+                    .sum();
+                let adj_start = (*start as isize + shift).max(1) as usize;
+                let adj_end = (*end as isize + shift).max(adj_start as isize) as usize;
+                FastLaneTarget::Lines {
+                    start: adj_start,
+                    end: adj_end,
+                }
+            }
+            other => other.clone(),
+        };
+
+        let prev_newlines = working
+            .as_deref()
+            .map(|s| s.bytes().filter(|&b| b == b'\n').count())
+            .unwrap_or(0);
+
+        let single = FastLaneParse {
+            path: block.path.clone(),
+            target: effective_target,
+            code: block.code.clone(),
+            code_complete: block.code_complete,
+            reply: String::new(),
+        };
+
+        match apply_fast_lane_to_source(&single, working.as_deref(), working_comp_range)? {
+            Some(next_src) => {
+                if block.code_complete {
+                    let next_newlines = next_src.bytes().filter(|&b| b == b'\n').count();
+                    let delta = next_newlines as isize - prev_newlines as isize;
+                    match &block.target {
+                        FastLaneTarget::Lines { start, end } => {
+                            range_deltas.push((*start, *end, delta));
+                        }
+                        FastLaneTarget::Component(_) => {
+                            if let Some((os, oe)) = orig_comp_range {
+                                range_deltas.push((os, oe, delta));
+                            }
+                        }
+                        FastLaneTarget::Full => {
+                            range_deltas.clear();
+                        }
+                        FastLaneTarget::Append => {}
+                    }
+                }
+                working = Some(next_src);
+                applied_any = true;
+            }
+            None => {
+                // Streaming last block hasn't produced a spliceable line yet — keep earlier blocks!
+                if !block.code_complete {
+                    break;
+                }
+            }
+        }
+    }
+
+    if applied_any {
+        Ok(working)
+    } else {
+        Ok(None)
     }
 }
 
@@ -912,5 +1188,114 @@ public component Sibling {
         assert!(comp_out.contains("public component B"));
         let doc4 = paperclip::parse_document(&comp_out, "a.pc").expect("strict parse component edit");
         assert_eq!(doc4.components.len(), 2);
+    }
+
+    #[test]
+    fn fast_lane_multi_block_edits_multiple_components_and_shifts_line_ranges() {
+        let base = r#"target html
+
+/**
+ * @frame(x: 0, y: 0, width: 240, height: 240)
+ */
+public component Alpha {
+  render div a {
+    style {
+      color: #111111
+    }
+  }
+}
+
+/**
+ * @frame(x: 320, y: 0, width: 240, height: 240)
+ */
+public component Beta {
+  render div b {
+    style {
+      color: #222222
+    }
+  }
+}
+"#;
+        let resolve_comp = |src: &str, name: &str| -> Option<(usize, usize)> {
+            let doc = paperclip::parse_document(src, "scene.pc").ok()?;
+            let comp = doc.components.iter().find(|c| c.name == name)?;
+            let start = src[..comp.span.start.min(src.len())]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count()
+                + 1;
+            let end = src[..comp.span.end.min(src.len())]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count()
+                + 1;
+            Some((start, end))
+        };
+
+        // 1. Mid-stream between Block 1 and Block 2: partial `@ed` must NOT leak into `reply`!
+        let mid_directive = "@edit scene.pc component Alpha\n```pc\npublic component Alpha {\n  variant pulse\n  render div a {\n    style {\n      color: #ff00aa\n    }\n  }\n}\n```\n\n@ed";
+        let p_mid = parse_fast_lane_blocks(mid_directive, None).expect("parse mid directive");
+        assert_eq!(p_mid.blocks.len(), 1);
+        assert!(!p_mid.all_complete);
+        assert!(p_mid.reply.is_empty(), "partial @ed must never leak as chat reply");
+
+        // 2. Mid-stream inside Block 2: Alpha is already updated AND Beta streams live!
+        let streaming_b2 = "@edit scene.pc component Alpha\n```pc\npublic component Alpha {\n  variant pulse\n  variant glow\n  render div a {\n    style {\n      color: #ff00aa\n      transform: scale(1.05)\n    }\n  }\n}\n```\n\n@edit scene.pc component Beta\n```pc\npublic component Beta {\n  render div b {\n    style {\n      color: #00ffcc\n      opac";
+        let p_stream = parse_fast_lane_blocks(streaming_b2, None).expect("parse streaming block 2");
+        assert_eq!(p_stream.blocks.len(), 2);
+        assert!(p_stream.blocks[0].code_complete);
+        assert!(!p_stream.blocks[1].code_complete);
+        assert!(!p_stream.all_complete);
+        assert!(p_stream.reply.is_empty());
+
+        let refs: Vec<&FastLaneBlock> = p_stream.blocks.iter().collect();
+        let streamed_src = apply_fast_lane_blocks_to_source(&refs, Some(base), resolve_comp)
+            .unwrap()
+            .expect("multi-block live projection");
+        assert!(streamed_src.contains("color: #ff00aa"));
+        assert!(streamed_src.contains("color: #00ffcc"));
+        assert!(!streamed_src.contains("opac"));
+        assert!(streamed_src.contains("@frame(x: 0, y: 0, width: 240, height: 240)"));
+        assert!(streamed_src.contains("@frame(x: 320, y: 0, width: 240, height: 240)"));
+        let (doc_stream, _) = paperclip::parse_document_streaming(&streamed_src, "scene.pc").unwrap();
+        assert_eq!(doc_stream.components.len(), 2);
+
+        // 3. Completed multi-block component edit + concise reply
+        let complete = "@edit scene.pc component Alpha\n```pc\npublic component Alpha {\n  variant pulse\n  render div a {\n    style {\n      color: #ff00aa\n    }\n  }\n}\n```\n\n@edit scene.pc component Beta\n```pc\npublic component Beta {\n  render div b {\n    style {\n      color: #00ffcc\n    }\n  }\n}\n```\nUpdated both Alpha and Beta.";
+        let p_done = parse_fast_lane_blocks(complete, None).expect("parse complete multi-block");
+        assert_eq!(p_done.blocks.len(), 2);
+        assert!(p_done.all_complete);
+        assert_eq!(p_done.reply, "Updated both Alpha and Beta.");
+        let refs_done: Vec<&FastLaneBlock> = p_done.blocks.iter().collect();
+        let final_src = apply_fast_lane_blocks_to_source(&refs_done, Some(base), resolve_comp)
+            .unwrap()
+            .expect("final multi-block apply");
+        let doc_done = paperclip::parse_document(&final_src, "scene.pc").expect("strict parse");
+        assert_eq!(doc_done.components.len(), 2);
+        assert!(final_src.contains("color: #ff00aa"));
+        assert!(final_src.contains("color: #00ffcc"));
+
+        // 4. Multi-block `@edit lines` where Block 1 inserts 3 extra lines ABOVE Block 2:
+        //    Block 2's original line numbers (19-21) must shift automatically without corruption!
+        let line_edits = "@edit scene.pc lines 8-10\n```pc\n    style {\n      color: #aa00ff\n      opacity: 0.9\n      border-radius: 12px\n      padding: 8px\n    }\n```\n\n@edit scene.pc lines 19-21\n```pc\n    style {\n      color: #00aaff\n    }\n```\nRecolored both style blocks.";
+        let p_lines = parse_fast_lane_blocks(line_edits, None).expect("parse multi-line edits");
+        assert!(p_lines.all_complete);
+        let line_refs: Vec<&FastLaneBlock> = p_lines.blocks.iter().collect();
+        let shifted_src = apply_fast_lane_blocks_to_source(&line_refs, Some(base), resolve_comp)
+            .unwrap()
+            .expect("shifted multi-line edit");
+        assert!(shifted_src.contains("color: #aa00ff"));
+        assert!(shifted_src.contains("padding: 8px"));
+        assert!(shifted_src.contains("color: #00aaff"));
+        assert!(!shifted_src.contains("#222222"));
+        let doc_lines = paperclip::parse_document(&shifted_src, "scene.pc").expect("strict parse shifted lines");
+        assert_eq!(doc_lines.components.len(), 2);
+
+        // 5. Overlapping `@edit lines` ranges return a clear error
+        let overlap = "@edit scene.pc lines 8-10\n```pc\n    style {}\n```\n\n@edit scene.pc lines 9-12\n```pc\n    style {}\n```\n";
+        let p_ov = parse_fast_lane_blocks(overlap, None).unwrap();
+        let ov_refs: Vec<&FastLaneBlock> = p_ov.blocks.iter().collect();
+        let err = apply_fast_lane_blocks_to_source(&ov_refs, Some(base), resolve_comp).unwrap_err();
+        assert!(err.contains("Overlapping @edit ranges"));
     }
 }

@@ -1429,7 +1429,8 @@ Paperclip motion DSL cheat sheet (zero-JS HTML/SwiftUI motion):
 - Style each pose on the target element: `style variant wiggleLeft { transform: rotate(-7deg) scale(1.04, 0.96) }`
 - Animate with named parallel `blend time` blocks: `blend time wiggle { duration: 0.9s; loop: infinite; 0% -> *; 30% -> wiggleLeft with easeInOut; 70% -> wiggleRight with easeInOut; 100% -> * }`
 - Reuse existing tokens from `brief.tokens` (`var(tokenName)` or `motion.springBounce` / `midnight.accent`).
-- FAST-PATH RULE: When `brief.selectedComponent` or `brief.activePc` (`head`/`tail` or `numberedSource`) already shows the syntax/lines you need, emit FORMAT A immediately on Step 0 — do NOT waste a turn reading!
+- MULTI-EDIT SUPPORT: When editing multiple selected items/components (e.g. from `brief.selectedComponents`), emit multiple `@edit` / `@append` blocks back-to-back in ONE response, followed by a single concise reply after the final ```!
+- FAST-PATH RULE: When `brief.selectedComponent`, `brief.selectedComponents`, or `brief.activePc` (`head`/`tail` or `numberedSource`) already shows the syntax/lines you need, emit FORMAT A immediately on Step 0 — do NOT waste a turn reading!
 
 ### FORMAT B — TOOL LANE (STRICT JSON ONLY, no markdown fences)
 Use when locating unknown components, reading another component/file, pointing/highlighting, adjusting live knobs, painting assets, asking structured prompts, or replying without editing:
@@ -1765,7 +1766,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 .and_then(Value::as_str)
                 .map(str::to_string);
             let live_stream_id = format!("agent:{turn_id}:s{step_idx}");
-            let mut streamed_path: Option<String> = None;
+            let mut streamed_paths: Vec<String> = Vec::new();
             let mut stream_preview_frames: usize = 0;
             let mut last_chat_delta_sent = String::new();
 
@@ -1795,10 +1796,8 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 let mut last_thought_emit: Option<std::time::Instant> = None;
                 let mut last_chat_emit: Option<std::time::Instant> = None;
                 let mut last_thought_sent = String::new();
-                let mut last_projected_pc = String::new();
+                let mut last_projected_by_path: BTreeMap<String, String> = BTreeMap::new();
                 let mut base_file_cache: BTreeMap<String, String> = BTreeMap::new();
-                let mut comp_range_cache: BTreeMap<(String, String), (usize, usize)> =
-                    BTreeMap::new();
 
                 let load_base = |target_path: &str, cache: &mut BTreeMap<String, String>| -> Option<String> {
                     if let Some(cached) = cache.get(target_path) {
@@ -1839,92 +1838,108 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
 
                             let now = std::time::Instant::now();
 
-                            // --- FAST LANE: raw `@edit` / `@append` + ```pc streaming ---
-                            if let Some(fl) = crate::pc_stream_projector::parse_fast_lane(
+                            // --- FAST LANE: single- or multi-block `@edit` / `@append` + ```pc streaming ---
+                            if let Some(fl) = crate::pc_stream_projector::parse_fast_lane_blocks(
                                 &raw_stream_buf,
                                 default_pc_entry.as_deref(),
                             ) {
-                                if last_thought_sent.is_empty() {
-                                    let label = match &fl.target {
+                                if let Some(active_block) = fl.blocks.last() {
+                                    let block_count = fl.blocks.len();
+                                    let label = match &active_block.target {
                                         crate::pc_stream_projector::FastLaneTarget::Component(c) => {
-                                            format!("Streaming edits to {c}…")
-                                        }
-                                        crate::pc_stream_projector::FastLaneTarget::Append => {
-                                            format!("Streaming new artboard into {}…", fl.path)
-                                        }
-                                        _ => format!("Streaming live patch to {}…", fl.path),
-                                    };
-                                    last_thought_sent = label.clone();
-                                    self.set_agent_activity_connection(
-                                        session_id,
-                                        &chat_ctx.actor.id,
-                                        Some(&chat_ctx.connection_id),
-                                        &chat_ctx.actor.name,
-                                        ParticipantActivity {
-                                            status: ActivityStatus::Proposing,
-                                            label: Some(label),
-                                            target_scope: target_scope.clone(),
-                                        },
-                                        Some(90_000),
-                                    );
-                                }
-
-                                // Stream raw `.pc` lines directly into Studio's Shadow DOM at ~25fps!
-                                if !fl.code.is_empty()
-                                    && last_pc_emit.is_none_or(|t| {
-                                        now.duration_since(t) >= std::time::Duration::from_millis(40)
-                                    })
-                                {
-                                    let base = load_base(&fl.path, &mut base_file_cache);
-                                    let comp_range = match (&fl.target, base.as_deref()) {
-                                        (
-                                            crate::pc_stream_projector::FastLaneTarget::Component(c),
-                                            Some(base_src),
-                                        ) => {
-                                            let key = (fl.path.clone(), c.clone());
-                                            if let Some(&cached) = comp_range_cache.get(&key) {
-                                                Some(cached)
-                                            } else if let Some(r) =
-                                                component_line_range_in_source(&fl.path, base_src, c)
-                                            {
-                                                comp_range_cache.insert(key, r);
-                                                Some(r)
+                                            if block_count > 1 {
+                                                format!("Streaming edits to {c} (#{block_count})…")
                                             } else {
-                                                None
+                                                format!("Streaming edits to {c}…")
                                             }
                                         }
-                                        _ => None,
+                                        crate::pc_stream_projector::FastLaneTarget::Append => {
+                                            format!("Streaming new artboard into {}…", active_block.path)
+                                        }
+                                        _ => {
+                                            if block_count > 1 {
+                                                format!("Streaming live patch #{block_count} to {}…", active_block.path)
+                                            } else {
+                                                format!("Streaming live patch to {}…", active_block.path)
+                                            }
+                                        }
                                     };
-                                    if let Ok(Some(projected_src)) =
-                                        crate::pc_stream_projector::apply_fast_lane_to_source(
-                                            &fl,
-                                            base.as_deref(),
-                                            comp_range,
-                                        )
-                                    {
-                                        if projected_src != last_projected_pc {
-                                            last_pc_emit = Some(now);
-                                            if let Ok(ack) = self.stream_pc_preview_chunk(
-                                                session_id,
-                                                &fl.path,
-                                                &projected_src,
-                                                chat_ctx.actor.clone(),
-                                                &live_stream_id,
-                                            ) {
-                                                streamed_path = Some(fl.path.clone());
-                                                if ack.get("applied").and_then(Value::as_bool)
-                                                    == Some(true)
-                                                {
-                                                    last_projected_pc = projected_src;
-                                                    stream_preview_frames += 1;
+                                    if label != last_thought_sent {
+                                        last_thought_sent = label.clone();
+                                        self.set_agent_activity_connection(
+                                            session_id,
+                                            &chat_ctx.actor.id,
+                                            Some(&chat_ctx.connection_id),
+                                            &chat_ctx.actor.name,
+                                            ParticipantActivity {
+                                                status: ActivityStatus::Proposing,
+                                                label: Some(label),
+                                                target_scope: target_scope.clone(),
+                                            },
+                                            Some(90_000),
+                                        );
+                                    }
+
+                                    // Stream raw `.pc` lines directly into Studio's Shadow DOM at ~25fps!
+                                    if last_pc_emit.is_none_or(|t| {
+                                        now.duration_since(t) >= std::time::Duration::from_millis(40)
+                                    }) {
+                                        let active_clean = active_block
+                                            .path
+                                            .trim_start_matches('/')
+                                            .trim_start_matches("pc/");
+                                        let file_blocks: Vec<&crate::pc_stream_projector::FastLaneBlock> =
+                                            fl.blocks
+                                                .iter()
+                                                .filter(|b| {
+                                                    b.path
+                                                        .trim_start_matches('/')
+                                                        .trim_start_matches("pc/")
+                                                        == active_clean
+                                                })
+                                                .collect();
+                                        let base = load_base(active_clean, &mut base_file_cache);
+                                        if let Ok(Some(projected_src)) =
+                                            crate::pc_stream_projector::apply_fast_lane_blocks_to_source(
+                                                &file_blocks,
+                                                base.as_deref(),
+                                                |src, comp| {
+                                                    component_line_range_in_source(active_clean, src, comp)
+                                                },
+                                            )
+                                        {
+                                            if last_projected_by_path.get(active_clean).map(String::as_str)
+                                                != Some(projected_src.as_str())
+                                            {
+                                                last_pc_emit = Some(now);
+                                                if let Ok(ack) = self.stream_pc_preview_chunk(
+                                                    session_id,
+                                                    active_clean,
+                                                    &projected_src,
+                                                    chat_ctx.actor.clone(),
+                                                    &live_stream_id,
+                                                ) {
+                                                    if !streamed_paths.iter().any(|p| p == active_clean) {
+                                                        streamed_paths.push(active_clean.to_string());
+                                                    }
+                                                    if ack.get("applied").and_then(Value::as_bool)
+                                                        == Some(true)
+                                                    {
+                                                        last_projected_by_path.insert(
+                                                            active_clean.to_string(),
+                                                            projected_src,
+                                                        );
+                                                        stream_preview_frames += 1;
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
 
-                                // Stream plain reply text live into Studio's Chat bubble once ``` closes!
-                                if fl.code_complete
+                                // Stream plain reply text live into Studio's Chat bubble ONLY once
+                                // all `@edit`/`@append` blocks are complete and we aren't mid-directive!
+                                if fl.all_complete
                                     && !fl.reply.is_empty()
                                     && fl.reply != last_chat_delta_sent
                                     && last_chat_emit.is_none_or(|t| {
@@ -2029,7 +2044,9 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                 );
                                 if let Some(proj) = projected {
                                     if let Some(ref proj_path) = proj.path {
-                                        if proj.pc_source != last_projected_pc {
+                                        if last_projected_by_path.get(proj_path).map(String::as_str)
+                                            != Some(proj.pc_source.as_str())
+                                        {
                                             last_pc_emit = Some(now);
                                             if let Ok(ack) = self.stream_pc_preview_chunk(
                                                 session_id,
@@ -2038,11 +2055,16 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                                 chat_ctx.actor.clone(),
                                                 &live_stream_id,
                                             ) {
-                                                streamed_path = Some(proj_path.clone());
+                                                if !streamed_paths.iter().any(|p| p == proj_path) {
+                                                    streamed_paths.push(proj_path.clone());
+                                                }
                                                 if ack.get("applied").and_then(Value::as_bool)
                                                     == Some(true)
                                                 {
-                                                    last_projected_pc = proj.pc_source;
+                                                    last_projected_by_path.insert(
+                                                        proj_path.clone(),
+                                                        proj.pc_source,
+                                                    );
                                                     stream_preview_frames += 1;
                                                 }
                                             }
@@ -2055,8 +2077,8 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 }
             };
 
-            if turn_cancelled.load(Ordering::SeqCst) || raw_text_opt.is_none() {
-                if let Some(sp) = streamed_path.take() {
+            let abort_streamed_previews = |paths: &mut Vec<String>| {
+                for sp in paths.drain(..) {
                     let _ = self.stream_pc_chunk_with_options(
                         session_id,
                         &sp,
@@ -2068,24 +2090,17 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                         false,
                     );
                 }
+            };
+
+            if turn_cancelled.load(Ordering::SeqCst) || raw_text_opt.is_none() {
+                abort_streamed_previews(&mut streamed_paths);
                 final_reply = Some("Stopped — ready for your next direction.".to_string());
                 break;
             }
             let raw_text = match raw_text_opt.unwrap() {
                 Ok(v) => v,
                 Err(e) => {
-                    if let Some(sp) = streamed_path.take() {
-                        let _ = self.stream_pc_chunk_with_options(
-                            session_id,
-                            &sp,
-                            "abort",
-                            "",
-                            chat_ctx.actor.clone(),
-                            Some(&live_stream_id),
-                            None,
-                            false,
-                        );
-                    }
+                    abort_streamed_previews(&mut streamed_paths);
                     self.remove_presence_connection(
                         session_id,
                         &chat_ctx.actor.id,
@@ -2102,123 +2117,158 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 }
             };
 
-            // --- FAST LANE COMMIT SEAM (`@edit` / `@append` + raw ```pc) ---
-            if let Some(fl) = crate::pc_stream_projector::parse_fast_lane(
+            // --- FAST LANE COMMIT SEAM (single- or multi-block `@edit` / `@append` + raw ```pc) ---
+            if let Some(fl) = crate::pc_stream_projector::parse_fast_lane_blocks(
                 &raw_text,
                 default_pc_entry.as_deref(),
             ) {
-                let clean_rel = fl
-                    .path
-                    .trim_start_matches('/')
-                    .trim_start_matches("pc/")
-                    .to_string();
-                let base_text: Option<String> = [
-                    format!("pc/{clean_rel}"),
-                    fl.path.clone(),
-                    clean_rel.clone(),
-                ]
-                .iter()
-                .find_map(|cand| {
-                    self.read_workspace_doc(session_id, cand)
-                        .ok()
-                        .flatten()
-                        .and_then(|(_, b)| String::from_utf8(b).ok())
-                });
-                let comp_range = match (&fl.target, base_text.as_deref()) {
-                    (
-                        crate::pc_stream_projector::FastLaneTarget::Component(c),
-                        Some(base_src),
-                    ) => component_line_range_in_source(&clean_rel, base_src, c),
-                    _ => None,
-                };
+                let block_count = fl.blocks.len();
+                let mut file_order: Vec<String> = Vec::new();
+                let mut blocks_by_file: BTreeMap<String, Vec<&crate::pc_stream_projector::FastLaneBlock>> =
+                    BTreeMap::new();
+                for b in &fl.blocks {
+                    let clean_rel = b
+                        .path
+                        .trim_start_matches('/')
+                        .trim_start_matches("pc/")
+                        .to_string();
+                    if !blocks_by_file.contains_key(&clean_rel) {
+                        file_order.push(clean_rel.clone());
+                    }
+                    blocks_by_file.entry(clean_rel).or_default().push(b);
+                }
 
-                let fl_res: Result<Value, String> = if !fl.code_complete || fl.code.trim().is_empty()
+                let fl_res: Result<Value, String> = if !fl.all_complete
+                    || fl.blocks.iter().any(|b| !b.code_complete || b.code.trim().is_empty())
                 {
-                    Err("Fast Lane ```pc block was incomplete or empty.".to_string())
+                    Err("One or more Fast Lane ```pc blocks were incomplete or empty.".to_string())
                 } else {
-                    match crate::pc_stream_projector::apply_fast_lane_to_source(
-                        &fl,
-                        base_text.as_deref(),
-                        comp_range,
-                    ) {
-                        Err(e) => Err(e),
-                        Ok(None) => Err("Fast Lane edit produced no content.".to_string()),
-                        Ok(Some(final_source)) => {
-                            match self.dry_run_verify_pc_text(session_id, &clean_rel, &final_source)
-                            {
-                                Err(e) => Err(e),
-                                Ok(check)
-                                    if check.get("ok").and_then(Value::as_bool) != Some(true) =>
+                    // Phase 1: Apply all blocks per file and off-screen validate EVERY touched file
+                    // BEFORE committing any file (atomic all-or-nothing validation).
+                    let mut verified_files: Vec<(String, String)> = Vec::new();
+                    let mut validation_err: Option<String> = None;
+
+                    for clean_rel in &file_order {
+                        let base_text: Option<String> = [
+                            format!("pc/{clean_rel}"),
+                            clean_rel.clone(),
+                        ]
+                        .iter()
+                        .find_map(|cand| {
+                            self.read_workspace_doc(session_id, cand)
+                                .ok()
+                                .flatten()
+                                .and_then(|(_, b)| String::from_utf8(b).ok())
+                        });
+                        let file_blocks = &blocks_by_file[clean_rel];
+                        match crate::pc_stream_projector::apply_fast_lane_blocks_to_source(
+                            file_blocks,
+                            base_text.as_deref(),
+                            |src, comp| component_line_range_in_source(clean_rel, src, comp),
+                        ) {
+                            Err(e) => {
+                                validation_err = Some(e);
+                                break;
+                            }
+                            Ok(None) => {
+                                validation_err =
+                                    Some(format!("Fast Lane edit for `{clean_rel}` produced no content."));
+                                break;
+                            }
+                            Ok(Some(final_source)) => {
+                                match self.dry_run_verify_pc_text(session_id, clean_rel, &final_source)
                                 {
-                                    Err(format!(
-                                        "Off-screen schema check failed for `{clean_rel}`: {}",
-                                        check.get("diagnostics").cloned().unwrap_or(Value::Null)
-                                    ))
-                                }
-                                Ok(_) => {
-                                    if streamed_path.take().is_some() {
-                                        self.clear_streaming_preview(session_id, &live_stream_id);
+                                    Err(e) => {
+                                        validation_err = Some(e);
+                                        break;
                                     }
-                                    let write_args = json!({
-                                        "sessionId": session_id,
-                                        "path": clean_rel,
-                                        "content": final_source,
-                                        "label": format!("Chat: {}", truncate_label(prompt, 36)),
-                                    });
-                                    match Box::pin(crate::mcp::dispatch_session_tool(
-                                        self,
-                                        &chat_ctx,
-                                        "project_write_pc",
-                                        write_args,
-                                    ))
-                                    .await
+                                    Ok(check)
+                                        if check.get("ok").and_then(Value::as_bool) != Some(true) =>
                                     {
-                                        Ok(reply) => {
-                                            if !touched_pc.iter().any(|x| x == &clean_rel) {
-                                                touched_pc.push(clean_rel.clone());
-                                            }
-                                            let mut compact = match reply.first_json() {
-                                                Value::Object(mut m) => {
-                                                    m.remove("snapshot");
-                                                    m
-                                                }
-                                                _ => serde_json::Map::new(),
-                                            };
-                                            compact.insert("ok".to_string(), json!(true));
-                                            compact.insert("fastLane".to_string(), json!(true));
-                                            Ok(Value::Object(compact))
-                                        }
-                                        Err(e) => Err(e),
+                                        validation_err = Some(format!(
+                                            "Off-screen schema check failed for `{clean_rel}`: {}",
+                                            check.get("diagnostics").cloned().unwrap_or(Value::Null)
+                                        ));
+                                        break;
+                                    }
+                                    Ok(_) => {
+                                        verified_files.push((clean_rel.clone(), final_source));
                                     }
                                 }
                             }
                         }
                     }
+
+                    if let Some(err) = validation_err {
+                        Err(err)
+                    } else {
+                        // Phase 2: All touched files verified — clear previews and commit!
+                        if !streamed_paths.is_empty() {
+                            streamed_paths.clear();
+                            self.clear_streaming_preview(session_id, &live_stream_id);
+                        }
+                        let mut last_compact = serde_json::Map::new();
+                        let mut commit_err: Option<String> = None;
+                        for (clean_rel, final_source) in verified_files {
+                            let write_args = json!({
+                                "sessionId": session_id,
+                                "path": clean_rel,
+                                "content": final_source,
+                                "label": format!("Chat: {}", truncate_label(prompt, 36)),
+                            });
+                            match Box::pin(crate::mcp::dispatch_session_tool(
+                                self,
+                                &chat_ctx,
+                                "project_write_pc",
+                                write_args,
+                            ))
+                            .await
+                            {
+                                Ok(reply) => {
+                                    if !touched_pc.iter().any(|x| x == &clean_rel) {
+                                        touched_pc.push(clean_rel.clone());
+                                    }
+                                    if let Value::Object(mut m) = reply.first_json() {
+                                        m.remove("snapshot");
+                                        last_compact = m;
+                                    }
+                                }
+                                Err(e) => {
+                                    commit_err = Some(e);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(err) = commit_err {
+                            Err(err)
+                        } else {
+                            last_compact.insert("ok".to_string(), json!(true));
+                            last_compact.insert("fastLane".to_string(), json!(true));
+                            last_compact.insert("blocksCount".to_string(), json!(block_count));
+                            last_compact.insert("files".to_string(), json!(file_order));
+                            Ok(Value::Object(last_compact))
+                        }
+                    }
                 };
 
-                if let Some(sp) = streamed_path.take() {
-                    let _ = self.stream_pc_chunk_with_options(
-                        session_id,
-                        &sp,
-                        "abort",
-                        "",
-                        chat_ctx.actor.clone(),
-                        Some(&live_stream_id),
-                        None,
-                        false,
-                    );
-                }
+                abort_streamed_previews(&mut streamed_paths);
 
                 let (ok, result_val) = match fl_res {
                     Ok(v) => (true, v),
                     Err(e) => (false, json!({ "error": e })),
                 };
+                let thought_summary = if block_count == 1 {
+                    format!("{:?} {}", fl.blocks[0].target, file_order[0])
+                } else {
+                    format!("{block_count} edits across {}", file_order.join(", "))
+                };
                 let step_record = json!({
                     "step": step_idx + 1,
                     "action": "fast_edit",
                     "tool": "fast_edit",
-                    "thought": format!("{:?} {}", fl.target, clean_rel),
+                    "thought": thought_summary,
                     "ok": ok,
+                    "blocksCount": block_count,
                     "streamPreviewFrames": stream_preview_frames,
                     "result": result_val,
                 });
@@ -2233,7 +2283,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
 
                 if ok {
                     let reply_str = if fl.reply.is_empty() {
-                        format!("Updated `{clean_rel}`.")
+                        format!("Updated {}.", file_order.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", "))
                     } else {
                         fl.reply
                     };
@@ -2267,18 +2317,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 Ok(v) => v,
                 Err(_) => {
                     // Plain natural-language answer without an edit or JSON wrapper — treat cleanly as done!
-                    if let Some(sp) = streamed_path.take() {
-                        let _ = self.stream_pc_chunk_with_options(
-                            session_id,
-                            &sp,
-                            "abort",
-                            "",
-                            chat_ctx.actor.clone(),
-                            Some(&live_stream_id),
-                            None,
-                            false,
-                        );
-                    }
+                    abort_streamed_previews(&mut streamed_paths);
                     let trimmed = raw_text.trim();
                     final_reply = Some(if trimmed.is_empty() {
                         "Done.".to_string()
@@ -2299,18 +2338,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                     .is_some_and(|a| a.eq_ignore_ascii_case("done"));
 
             if is_done {
-                if let Some(sp) = streamed_path.take() {
-                    let _ = self.stream_pc_chunk_with_options(
-                        session_id,
-                        &sp,
-                        "abort",
-                        "",
-                        chat_ctx.actor.clone(),
-                        Some(&live_stream_id),
-                        None,
-                        false,
-                    );
-                }
+                abort_streamed_previews(&mut streamed_paths);
                 // If a mid-turn steering update arrived while the model was finalizing,
                 // absorb it and take one more step instead of silently dropping it!
                 let mut late_steered = false;
@@ -2356,18 +2384,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                 .to_string();
 
             if action.is_empty() {
-                if let Some(sp) = streamed_path.take() {
-                    let _ = self.stream_pc_chunk_with_options(
-                        session_id,
-                        &sp,
-                        "abort",
-                        "",
-                        chat_ctx.actor.clone(),
-                        Some(&live_stream_id),
-                        None,
-                        false,
-                    );
-                }
+                abort_streamed_previews(&mut streamed_paths);
                 final_reply = decision
                     .get("reply")
                     .and_then(Value::as_str)
@@ -2479,7 +2496,8 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                             ))
                         }
                         Ok(_) => {
-                            if streamed_path.take().is_some() {
+                            if !streamed_paths.is_empty() {
+                                streamed_paths.clear();
                                 self.clear_streaming_preview(session_id, &live_stream_id);
                             }
                             let mut write_args = args.clone();
@@ -2816,7 +2834,8 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
                                         ))
                                     }
                                     Ok(_) => {
-                                        if streamed_path.take().is_some() {
+                                        if !streamed_paths.is_empty() {
+                                            streamed_paths.clear();
                                             self.clear_streaming_preview(session_id, &live_stream_id);
                                         }
                                         let write_args = json!({
@@ -2926,18 +2945,7 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
 
             // If we opened an ephemeral live-stream preview during this step and the commit did
             // not consume it (e.g. off-screen validation failed), abort cleanly back to baseline!
-            if let Some(sp) = streamed_path.take() {
-                let _ = self.stream_pc_chunk_with_options(
-                    session_id,
-                    &sp,
-                    "abort",
-                    "",
-                    chat_ctx.actor.clone(),
-                    Some(&live_stream_id),
-                    None,
-                    false,
-                );
-            }
+            abort_streamed_previews(&mut streamed_paths);
 
             let (ok, result_val) = match step_result {
                 Ok((val, maybe_png)) => {

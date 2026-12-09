@@ -128,6 +128,11 @@ export {
 } from './views/panels/RightDesignerPanel.tsx';
 export { InspectorView, type InspectorViewProps } from './views/panels/InspectorView.tsx';
 export {
+  MultiSelectionPanel,
+  type MultiSelectionItem,
+  type MultiSelectionPanelProps,
+} from './views/panels/MultiSelectionPanel.tsx';
+export {
   ColorPickerControl,
   type ColorPickerControlProps,
   type SaveColorTokenRequest,
