@@ -1522,7 +1522,7 @@ export function buildCanvasToolsFromPrimitives(
   return tools.length > 1 ? tools : undefined;
 }
 
-const NATIVE_LAYOUT_CONTROL_ID = 'native.layout.direction';
+const NATIVE_LAYOUT_CONTROL_ID = 'pc.layout.direction';
 
 /**
  * Generic Design-tab Container Layout switcher driven strictly by `SurfacePrimitivesDescriptor`

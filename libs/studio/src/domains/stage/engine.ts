@@ -5,6 +5,7 @@ import type { EngineCreator } from '@fourthplaces/machine';
 import type { InspectorControlValue, PcMutationOp, StageHost } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
+import { findStyleSchemaForControl } from '../../app/inspector.ts';
 import { publishStageTelemetry, resetStageTelemetry } from '../../app/telemetryBus.ts';
 import {
   selectActiveProject,
@@ -715,7 +716,11 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.authoring?.activateCanvasLayer?.(event.canvasId, event.layerId);
           return;
         case 'ui/inspectorControlChanged': {
-          if (event.controlId.startsWith('pc.') || event.controlId.startsWith('schemaArg.')) {
+          if (
+            event.controlId.startsWith('pc.') ||
+            event.controlId.startsWith('schemaArg.') ||
+            Boolean(findStyleSchemaForControl(event.controlId))
+          ) {
             // Lane 1 (0ms synchronous): stream live prop/arg/style preview straight into the active engine host.
             host.authoring?.previewControl?.(event.controlId, event.value, event.targetId);
             // Lane 2 (async coalesced): persist clean `.pc` AST mutation tagged with optimistic sequence fence.
@@ -738,13 +743,21 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           return;
         }
         case 'ui/inspectorControlReset': {
-          if (event.controlId.startsWith('pc.') || event.controlId.startsWith('schemaArg.')) {
+          if (
+            event.controlId.startsWith('pc.') ||
+            event.controlId.startsWith('schemaArg.') ||
+            Boolean(findStyleSchemaForControl(event.controlId))
+          ) {
             void deps.onPcControlReset?.(event.targetId, event.controlId);
           }
           return;
         }
         case 'ui/pcComponentInserted': {
           void deps.onPcComponentInsert?.(event.componentName);
+          return;
+        }
+        case 'ui/timelineEditRequested': {
+          void host.applyTimelineEdit?.(event.command);
           return;
         }
         case 'ui/docVariantToggled': {
