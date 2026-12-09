@@ -290,3 +290,48 @@ test('T45: nested virtual layers deduplicate IDs, exclusive compVariants toggle 
   stageReducer(switchState, { type: 'ui/sceneTapped', sceneIndex: 1, id: 'e8', at: '0' } as never);
   assert.deepEqual(switchState.stage.runtimeLayers, []);
 });
+
+test('buildStudioFocus resolves Paperclip pcTree selection with component, element name, sourceId, and file for AI turns', () => {
+  const state = structuredClone(initialState);
+  state.selection.entityId = 'bbbeaf95';
+  state.session.pcTree = {
+    entry: 'examples/paperclip/crazy-motion.pc',
+    target: 'html',
+    revision: 1,
+    nodes: [
+      {
+        virtId: '59952500',
+        sourceId: 'comp_blob',
+        kind: 'component',
+        label: 'LiquidMorphBlob',
+        tagType: 'article',
+        children: [
+          {
+            virtId: 'bbbeaf95',
+            sourceId: 'bbbeaf95',
+            kind: 'element',
+            label: 'blob',
+            tagType: 'div',
+            children: [],
+          },
+        ],
+      },
+    ],
+  } as never;
+
+  const focus = buildStudioFocus(state, [], {
+    activePcPath: 'examples/paperclip/crazy-motion.pc',
+  });
+  assert.equal(focus.selectedEntityId, 'bbbeaf95');
+  assert.equal(focus.selectedLayerId, 'bbbeaf95');
+  assert.equal(focus.selectedLayerName, 'LiquidMorphBlob · blob');
+  assert.deepEqual(focus.selectedLayerMeta, {
+    virtId: 'bbbeaf95',
+    sourceId: 'bbbeaf95',
+    name: 'blob',
+    tag: 'div',
+    kind: 'element',
+    ownerComponentName: 'LiquidMorphBlob',
+    sourceFile: 'examples/paperclip/crazy-motion.pc',
+  });
+});

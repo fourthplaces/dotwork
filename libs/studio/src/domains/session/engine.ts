@@ -101,21 +101,30 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
       .catch((err) => logSessionWarn('listPcFiles failed', err));
   };
 
-  // 4. Debounced Studio -> Server eyes & presence sync
+  // 4. Studio -> Server eyes & presence sync (debounced on high-frequency churn, immediate on selection/message)
+  const flushPresenceSync = (forcePreview = false) => {
+    if (disposed || !deps.buildFocusContext) return;
+    if (syncTimer) {
+      clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+    const st = getState();
+    const focus = deps.buildFocusContext(st);
+    const now = Date.now();
+    const wantPreview = forcePreview || now - lastPreviewAt > 2500;
+    const png = wantPreview ? (deps.capturePresencePng?.(st) ?? null) : null;
+    if (png) lastPreviewAt = now;
+    void client
+      .syncContext(focus, png)
+      .catch((err) => logSessionWarn('syncContext failed', err));
+  };
+
   const schedulePresenceSync = (forcePreview = false) => {
     if (disposed || !deps.buildFocusContext) return;
     if (syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(() => {
-      if (disposed || !deps.buildFocusContext) return;
-      const st = getState();
-      const focus = deps.buildFocusContext(st);
-      const now = Date.now();
-      const wantPreview = forcePreview || now - lastPreviewAt > 2500;
-      const png = wantPreview ? (deps.capturePresencePng?.(st) ?? null) : null;
-      if (png) lastPreviewAt = now;
-      void client
-        .syncContext(focus, png)
-        .catch((err) => logSessionWarn('syncContext failed', err));
+      syncTimer = null;
+      flushPresenceSync(forcePreview);
     }, 160);
   };
 
@@ -163,6 +172,12 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
         case 'session/followPeerToggled':
           syncFollowMode(state);
           break;
+        case 'ui/entitySelected':
+        case 'ui/nodeRefSelected':
+        case 'ui/messageSubmitted':
+        case 'ui/pinSubmitted':
+          flushPresenceSync(event.type === 'ui/messageSubmitted' || event.type === 'ui/pinSubmitted');
+          return;
         default:
           break;
       }

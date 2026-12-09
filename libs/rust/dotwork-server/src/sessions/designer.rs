@@ -12,8 +12,24 @@ impl SessionStore {
         max_chars: Option<usize>,
     ) -> Result<(Value, Option<Vec<u8>>), String> {
         let obs = self.observe(session_id)?;
+        let meta_source_id = obs
+            .focus
+            .selected_layer_meta
+            .as_ref()
+            .and_then(|m| m.get("sourceId"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let meta_owner_comp = obs
+            .focus
+            .selected_layer_meta
+            .as_ref()
+            .and_then(|m| m.get("ownerComponentName"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let auto_focus = focus_override
             .map(str::to_string)
+            .or(meta_source_id)
+            .or(meta_owner_comp)
             .or_else(|| obs.focus.selected_entity_id.clone())
             .or_else(|| obs.focus.selected_layer_name.clone());
 
@@ -1242,10 +1258,53 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                 ""
             };
 
+            let selection_section = brief
+                .get("focus")
+                .and_then(|f| {
+                    let name = f.get("selectedLayerName").and_then(Value::as_str);
+                    let ent = f.get("selectedEntityId").and_then(Value::as_str);
+                    let meta = f.get("selectedLayerMeta");
+                    let source_id = meta.and_then(|m| m.get("sourceId")).and_then(Value::as_str);
+                    let comp = meta.and_then(|m| m.get("ownerComponentName")).and_then(Value::as_str);
+                    let file = meta
+                        .and_then(|m| m.get("sourceFile"))
+                        .and_then(Value::as_str)
+                        .or_else(|| f.get("activePcPath").and_then(Value::as_str));
+                    if name.is_none() && ent.is_none() {
+                        return None;
+                    }
+                    let mut parts: Vec<String> = Vec::new();
+                    if let Some(n) = name {
+                        parts.push(n.to_string());
+                    } else if let Some(e) = ent {
+                        parts.push(e.to_string());
+                    }
+                    if let Some(c) = comp {
+                        parts.push(format!("component={c}"));
+                    }
+                    if let Some(sid) = source_id {
+                        parts.push(format!("sourceId=#{sid}"));
+                    }
+                    if let Some(e) = ent {
+                        if source_id != Some(e) {
+                            parts.push(format!("virtId={e}"));
+                        }
+                    }
+                    if let Some(fp) = file {
+                        parts.push(format!("file={fp}"));
+                    }
+                    Some(format!(
+                        "\n\nCURRENTLY SELECTED BY USER (when the user says \"this\" / refers to their selection, target this exact node): {}",
+                        parts.join(", ")
+                    ))
+                })
+                .unwrap_or_default();
+
             let user_prompt = format!(
-                "RECENT THREAD HISTORY:\n{}\n\nUSER REQUEST:\n{}{}{}\n\nSESSION BRIEF:\n{}\n\nPREVIOUS STEPS ({}/{}):\n{}\n\nReturn strict JSON for the next tool call or `{{\"done\":true,\"reply\":\"...\"}}`.",
+                "RECENT THREAD HISTORY:\n{}\n\nUSER REQUEST:\n{}{}{}{}\n\nSESSION BRIEF:\n{}\n\nPREVIOUS STEPS ({}/{}):\n{}\n\nReturn strict JSON for the next tool call or `{{\"done\":true,\"reply\":\"...\"}}`.",
                 serde_json::to_string(&recent_history).unwrap_or_else(|_| "[]".to_string()),
                 prompt,
+                selection_section,
                 steering_section,
                 image_guide,
                 serde_json::to_string(&brief).unwrap_or_default(),

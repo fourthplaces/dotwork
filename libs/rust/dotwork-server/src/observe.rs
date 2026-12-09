@@ -54,6 +54,9 @@ pub struct StudioFocus {
     pub selected_layer_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_layer_name: Option<String>,
+    /// Structured metadata for the selected node/layer (`virtId`, `sourceId`, `ownerComponentName`, `sourceFile`, `tag`, `slotInfo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_layer_meta: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_entity_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

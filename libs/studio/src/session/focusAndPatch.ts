@@ -1,9 +1,9 @@
 import type { PlaytestStateSnapshot, StageHost } from '@dotwork/stage-protocol';
 import type { DotworkState } from '../app/state.ts';
-import { selectInspectorSections } from '../app/selectors.ts';
+import { selectInspectorSections, selectNodeDisplayLabel } from '../app/selectors.ts';
 import { getStageTelemetrySnapshot } from '../app/telemetryBus.ts';
+import { resolvePcNodeByRuntimeId } from './pcLayerTree.ts';
 import { captureLivePcScreenMap } from './pcSelfHostHmr.ts';
-import { readThreadAnchorTarget } from './roomAnchors.ts';
 import {
   filterDoodleStrokesForDoc,
   type DesignerPatch,
@@ -121,6 +121,62 @@ export function buildStudioFocus(
     });
   }
 
+  // Resolve Paperclip (HTML / SwiftUI / Compose / schema-driven) selected node so the server,
+  // MCP tools (`session_brief` / `session_observe`), and AI Designer always know the exact
+  // component, element name, tag, `sourceId`, `virtId`, and file for what the user selected.
+  if (!selectedLayerName && s.selection.entityId) {
+    const selId = s.selection.entityId;
+    const pcNode = resolvePcNodeByRuntimeId(s.session.pcTree, selId, s.stage.sceneIndex);
+    const inspected =
+      s.stage.pcInspectedNode &&
+      (s.stage.pcInspectedNode.virtId === selId ||
+        s.stage.pcInspectedNode.sourceId === selId ||
+        (pcNode && s.stage.pcInspectedNode.virtId === pcNode.virtId))
+        ? s.stage.pcInspectedNode
+        : null;
+    const displayLabel = selectNodeDisplayLabel(s, selId);
+
+    // Find owning top-level component in `pcTree` so inner children (e.g. `div blob`) carry their
+    // enclosing component (`LiquidMorphBlob`) cleanly for both humans and AI agents.
+    let ownerComponentName: string | null = null;
+    if (s.session.pcTree && pcNode) {
+      const containsVirt = (
+        node: NonNullable<DotworkState['session']['pcTree']>['nodes'][number],
+        targetVirt: string,
+      ): boolean => {
+        if (node.virtId === targetVirt) return true;
+        return (node.children ?? []).some((ch) => containsVirt(ch, targetVirt));
+      };
+      const ownerComp = s.session.pcTree.nodes.find(
+        (n) => n.kind === 'component' && containsVirt(n, pcNode.virtId),
+      );
+      if (ownerComp?.label) ownerComponentName = ownerComp.label;
+    }
+
+    const sourceId = pcNode?.sourceId ?? inspected?.sourceId ?? selId;
+    selectedLayerId = sourceId;
+    selectedLayerName =
+      ownerComponentName && displayLabel && displayLabel !== ownerComponentName
+        ? `${ownerComponentName} · ${displayLabel}`
+        : (displayLabel ?? selId);
+    selectedLayerMeta = {
+      virtId: pcNode?.virtId ?? selId,
+      sourceId,
+      ...(displayLabel ? { name: displayLabel } : {}),
+      ...(pcNode?.tagType || inspected?.tag ? { tag: pcNode?.tagType ?? inspected?.tag } : {}),
+      ...(pcNode?.kind || inspected?.kind ? { kind: pcNode?.kind ?? inspected?.kind } : {}),
+      ...(ownerComponentName ? { ownerComponentName } : {}),
+      ...(pcNode?.componentRef || inspected?.componentRef
+        ? { componentRef: pcNode?.componentRef ?? inspected?.componentRef }
+        : {}),
+      ...(inspected?.sourceFile || extras?.activePcPath
+        ? { sourceFile: inspected?.sourceFile ?? extras?.activePcPath }
+        : {}),
+      ...(inspected?.isReadOnly ? { isReadOnly: true } : {}),
+      ...(inspected?.slotInfo ? { slotInfo: inspected.slotInfo } : {}),
+    };
+  }
+
   const lockedParams: string[] = [];
   const controls: Array<Record<string, unknown>> = [];
   for (const sec of selectInspectorSections(s)) {
@@ -158,44 +214,9 @@ export function buildStudioFocus(
     playback: {
       playing: s.stage.playing,
     },
-    pin: (() => {
-      if (s.selection.draftPin) {
-        const dp = s.selection.draftPin;
-        return {
-          status: 'draft',
-          x: dp.x,
-          y: dp.y,
-          ...(dp.worldX != null && dp.worldY != null ? { worldX: dp.worldX, worldY: dp.worldY } : {}),
-          ...(dp.entityId ? { entityId: dp.entityId } : {}),
-          ...(dp.entityName ? { entityName: dp.entityName } : {}),
-          ...(dp.sourceId ? { sourceId: dp.sourceId } : {}),
-          ...(dp.sourceFile ? { sourceFile: dp.sourceFile } : {}),
-          ...(dp.targetBox ? { rect: dp.targetBox } : {}),
-        };
-      }
-      if (s.selection.pinId) {
-        const activePin = s.notes.items.find((n) => n.id === s.selection.pinId);
-        if (activePin?.pin) {
-          const anchorTarget = readThreadAnchorTarget(activePin.anchor);
-          const entityId = activePin.entityId ?? anchorTarget?.entityId ?? null;
-          const rect = entityId ? s.stage.rects[entityId] ?? null : null;
-          return {
-            status: 'active',
-            id: activePin.id,
-            x: activePin.pin.x,
-            y: activePin.pin.y,
-            text: activePin.text,
-            ...(entityId ? { entityId } : {}),
-            ...(anchorTarget?.elementLabel ? { entityName: anchorTarget.elementLabel } : {}),
-            ...(anchorTarget?.sourceId ? { sourceId: anchorTarget.sourceId } : {}),
-            ...(anchorTarget?.sourceFile ? { sourceFile: anchorTarget.sourceFile } : {}),
-            ...(anchorTarget?.component ? { component: anchorTarget.component } : {}),
-            ...(rect ? { rect } : {}),
-          };
-        }
-      }
-      return null;
-    })(),
+    pin: s.selection.draftPin
+      ? { x: s.selection.draftPin.x, y: s.selection.draftPin.y }
+      : null,
     ...(extras?.cursor ? { cursor: extras.cursor } : {}),
     lockedParams,
     layers,
