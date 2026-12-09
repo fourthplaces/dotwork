@@ -554,5 +554,37 @@ describe('Room HTML pin anchoring & thread projection', () => {
     m.dispatch({ type: 'ui/entitySelected', entityId: null });
     m.dispatch({ type: 'ui/pinSelected', pinId: 'pin-synced-1' });
     assert.equal(m.getState().selection.entityId, 'el-heading');
+
+    // 5. Preview mode commenting uses identity transform (1:1 viewport px) & Esc cancels commenting without exiting Preview
+    m.dispatch({ type: 'ui/previewToggled', active: true });
+    m.dispatch({ type: 'ui/commentModeToggled' });
+    assert.equal(m.getState().workspace.previewMode, true);
+    assert.equal(m.getState().canvas.placingComment, true);
+    m.dispatch({ type: 'ui/escapePressed' });
+    assert.equal(m.getState().canvas.placingComment, false);
+    assert.equal(m.getState().workspace.previewMode, true, 'first Esc cancels Comment Mode without exiting Preview');
+
+    m.dispatch({ type: 'ui/commentModeToggled' });
+    m.dispatch({
+      type: 'ui/canvasClicked',
+      point: { x: 320, y: 180 },
+      altKey: false,
+      hitTarget: {
+        ref: {
+          targetId: 'html',
+          surfaceId: 'main',
+          mountPath: [],
+          runtimeId: 'el-heading',
+          virtId: 'el-heading',
+          sourceId: 'src-heading',
+          sourceFile: 'site.pc',
+        },
+        label: 'h2.heading',
+        box: { x: 200, y: 120, width: 240, height: 80 },
+      },
+    });
+    assert.equal(m.getState().selection.draftPin?.worldX, 320);
+    assert.equal(m.getState().selection.draftPin?.worldY, 180);
+    assert.equal(m.getState().selection.draftPin?.entityId, 'el-heading');
   });
 });

@@ -810,8 +810,9 @@ export function Stage(props: {
         ) : undefined
       }
       toolsLayer={
-        previewMode ||
-        (canvases.length > 0 &&
+        (previewMode && !placingComment && !draftPin && pinItems.length === 0) ||
+        (!previewMode &&
+          canvases.length > 0 &&
           !canvasMenu &&
           !placingComment &&
           !draftPin &&
@@ -825,8 +826,9 @@ export function Stage(props: {
           !highlighted) ? null : (
           <ToolsLayer
             stageSize={stageSize}
-            transform={transform}
+            transform={effectiveTransform}
             placingComment={placingComment}
+            previewCommentOnly={previewMode}
             interaction={canvases.length === 0 ? props.stageHost?.interaction ?? null : null}
             selectedRef={selectedRef}
             frameHeaders={frameHeaders}
@@ -1531,6 +1533,8 @@ export function Stage(props: {
             canvases={previewCanvases}
             activeSceneIndex={activeSceneIndex}
             viewport={previewViewport}
+            placingComment={placingComment}
+            onToggleComment={() => send({ type: 'ui/commentModeToggled' })}
             onSelectCanvas={(sceneIndex) => send({ type: 'ui/sceneTapped', sceneIndex })}
             onRestart={() => {
               if (previewCanvases.length > 0) {

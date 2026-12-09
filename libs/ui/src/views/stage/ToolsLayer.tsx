@@ -54,6 +54,8 @@ export type ToolsLayerProps = {
   stageSize: Size;
   transform: Transform;
   placingComment: boolean;
+  /** Preview-only comment overlay mode: passes pointer input through to Preview unless placing a comment pin. */
+  previewCommentOnly?: boolean;
   selected: { id: string; label: string; box: Box; rotationDeg?: number } | null;
   highlighted: { id: string; label: string; box: Box } | null;
   /** Optional sibling boxes in world coordinates for magnetic edge & center smart-guide snapping. */
@@ -200,6 +202,32 @@ export type ToolsLayerProps = {
 export function ToolsLayer(props: ToolsLayerProps) {
   const [inlineDraft, setInlineDraft] = useState('');
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+  const [previewOffset, setPreviewOffset] = useState<Point>({ x: 0, y: 0 });
+
+  const syncPreviewOffset = () => {
+    if (!props.previewCommentOnly) return { x: props.transform.x, y: props.transform.y, z: props.transform.z };
+    const toolsEl = toolsRef.current;
+    const renderEl = toolsEl?.parentElement?.querySelector('.dw-render-layer') as HTMLElement | null;
+    if (!toolsEl || !renderEl) return { x: 0, y: 0, z: 1 };
+    const tr = toolsEl.getBoundingClientRect();
+    const rr = renderEl.getBoundingClientRect();
+    const next = { x: Math.round(rr.left - tr.left), y: Math.round(rr.top - tr.top) };
+    setPreviewOffset((prev) => (prev.x === next.x && prev.y === next.y ? prev : next));
+    return { x: next.x, y: next.y, z: 1 };
+  };
+
+  useEffect(() => {
+    if (!props.previewCommentOnly) return;
+    syncPreviewOffset();
+    const onResize = () => syncPreviewOffset();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [props.previewCommentOnly, props.placingComment, props.stageSize.width, props.stageSize.height]);
+
+  const activeTransform: Transform = props.previewCommentOnly
+    ? { x: previewOffset.x, y: previewOffset.y, z: 1 }
+    : props.transform;
 
   useEffect(() => {
     if (!props.inlineTextEdit) return;
@@ -314,7 +342,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
     if (!props.interaction?.hitTest || (!hoverAllowed && !props.placingComment) || draggingFrame) {
       return;
     }
-    const surfacePt = toSurfacePoint(screenPt, props.transform);
+    const xf = props.previewCommentOnly ? syncPreviewOffset() : props.transform;
+    const surfacePt = toSurfacePoint(screenPt, xf);
     const reqId = ++hoverReqSeqRef.current;
     const isComment = props.placingComment;
     void props.interaction
@@ -392,7 +421,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
       setHoverOverlays([]);
       props.onCommentHover?.(null);
       if (props.interaction?.hitTest) {
-        const surfacePt = toSurfacePoint(screenPt, props.transform);
+        const xf = props.previewCommentOnly ? syncPreviewOffset() : props.transform;
+        const surfacePt = toSurfacePoint(screenPt, xf);
         const reqId = ++clickReqSeqRef.current;
         const intent = ev.metaKey || ev.ctrlKey ? 'deep-select' : 'select';
         void props.interaction
@@ -407,8 +437,11 @@ export function ToolsLayer(props: ToolsLayerProps) {
             if (res.requestId !== clickReqSeqRef.current) return;
             const rectOv = res.target?.overlays.find((ov) => ov.shape.kind === 'rect');
             const box = rectOv && rectOv.shape.kind === 'rect' ? rectOv.shape.box : null;
+            const clickPt = props.previewCommentOnly
+              ? { x: surfacePt.x, y: surfacePt.y }
+              : screenPt;
             props.onCanvasClick(
-              screenPt,
+              clickPt,
               ev.altKey,
               res.target
                 ? {
@@ -858,7 +891,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
   ];
 
   const draftPinTargetOverlays: OverlayPrimitive[] =
-    props.draftPin?.targetBox && observedOverlays.length === 0
+    props.draftPin?.targetBox && (props.previewCommentOnly || observedOverlays.length === 0)
       ? [
           {
             id: 'draft-pin-target',
@@ -869,16 +902,61 @@ export function ToolsLayer(props: ToolsLayerProps) {
         ]
       : [];
 
-  const combinedOverlays: OverlayPrimitive[] = [
-    ...observedOverlays,
-    ...draftPinTargetOverlays,
-    ...hoverOverlays,
-    ...measureOverlays,
-    ...(dropTarget?.overlays ?? []),
-  ];
+  const combinedOverlays: OverlayPrimitive[] = props.previewCommentOnly
+    ? [...draftPinTargetOverlays, ...hoverOverlays]
+    : [
+        ...observedOverlays,
+        ...draftPinTargetOverlays,
+        ...hoverOverlays,
+        ...measureOverlays,
+        ...(dropTarget?.overlays ?? []),
+      ];
+
+  if (props.previewCommentOnly) {
+    return (
+      <div
+        ref={toolsRef}
+        className={`dw-tools-layer${props.placingComment ? ' dw-tools-layer--interactive dw-tools-layer--comment' : ''}`}
+        data-testid="tools-layer"
+        onMouseMove={props.placingComment ? handlePointerMove : undefined}
+        onMouseLeave={props.placingComment ? handlePointerLeave : undefined}
+        onClick={props.placingComment ? handleClick : undefined}
+      >
+        <OverlayRenderer
+          overlays={combinedOverlays}
+          transform={activeTransform}
+          stageSize={props.stageSize}
+        />
+        <PinOverlayLayer
+          stageSize={props.stageSize}
+          transform={activeTransform}
+          pins={props.pins}
+          draftPin={props.draftPin}
+          selectedTargetLabel={props.selectedTargetLabel ?? props.selected?.label ?? null}
+          activeSketchCount={0}
+          doodleColor={doodleColor}
+          onPinClick={props.onPinClick}
+          onPinReply={props.onPinReply}
+          onPinToggleResolve={props.onPinToggleResolve}
+          onPinClose={props.onPinClose}
+          onPinCancelActive={props.onPinCancelActive}
+          onPinRevertTx={props.onPinRevertTx}
+          onPinTypingChange={props.onPinTypingChange}
+          onPinAnswerPrompt={props.onPinAnswerPrompt}
+          onPinSelectGallery={props.onPinSelectGallery}
+          onPinReact={props.onPinReact}
+          onPinUploadFile={props.onPinUploadFile}
+          resolveBlobUrl={props.resolveBlobUrl}
+          onDraftPinSubmit={props.onDraftPinSubmit}
+          onDraftPinDismiss={props.onDraftPinDismiss}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
+      ref={toolsRef}
       className={`dw-tools-layer${props.interaction || isActiveDrawTool || isDoodleActive ? ' dw-tools-layer--interactive' : ''}${props.placingComment ? ' dw-tools-layer--comment' : ''}`}
       data-testid="tools-layer"
       style={

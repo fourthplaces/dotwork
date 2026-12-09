@@ -155,8 +155,16 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                 className="dw-pin-popover"
                 style={{
                   position: 'absolute',
-                  left: `${px + 14}px`,
-                  top: `${py + 14}px`,
+                  left: `${
+                    px + 14 + 316 > props.stageSize.width - 12
+                      ? Math.max(12, px - 330)
+                      : Math.max(12, px + 14)
+                  }px`,
+                  top: `${
+                    py + 14 + 240 > props.stageSize.height - 12
+                      ? Math.max(12, props.stageSize.height - 252)
+                      : Math.max(12, py + 14)
+                  }px`,
                   width: 316,
                   pointerEvents: 'auto',
                   zIndex: 30,
@@ -232,22 +240,25 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
         );
       })}
 
-      {props.draftPin ? (
+      {props.draftPin ? (() => {
+        const dx =
+          props.draftPin.worldX != null
+            ? props.draftPin.worldX * props.transform.z + props.transform.x
+            : props.draftPin.x * props.stageSize.width * props.transform.z + props.transform.x;
+        const dy =
+          props.draftPin.worldY != null
+            ? props.draftPin.worldY * props.transform.z + props.transform.y
+            : props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y;
+        const flipX = dx + 296 > props.stageSize.width - 12;
+        const flipY = dy + 190 > props.stageSize.height - 12;
+        return (
         <CanvasPinComposer
           className="dw-pin-bubble"
           style={{
             position: 'absolute',
-            left: `${
-              props.draftPin.worldX != null
-                ? props.draftPin.worldX * props.transform.z + props.transform.x
-                : props.draftPin.x * props.stageSize.width * props.transform.z + props.transform.x
-            }px`,
-            top: `${
-              props.draftPin.worldY != null
-                ? props.draftPin.worldY * props.transform.z + props.transform.y
-                : props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y
-            }px`,
-            transform: 'translate(10px, 10px)',
+            left: `${dx}px`,
+            top: `${dy}px`,
+            transform: `translate(${flipX ? 'calc(-100% - 10px)' : '10px'}, ${flipY ? 'calc(-100% - 10px)' : '10px'})`,
             pointerEvents: 'auto',
             zIndex: 28,
           }}
@@ -316,6 +327,12 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                 placeholder="Describe a note or change here…"
                 onChange={(e) => setPinText(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    props.onDraftPinDismiss();
+                    return;
+                  }
                   if (e.key === 'Enter' && !e.shiftKey && pinText.trim()) {
                     e.preventDefault();
                     props.onDraftPinSubmit(pinText.trim(), false);
@@ -348,7 +365,8 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
             </>
           }
         />
-      ) : null}
+        );
+      })() : null}
     </>
   );
 }

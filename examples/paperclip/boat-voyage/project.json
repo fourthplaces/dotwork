@@ -1,0 +1,31 @@
+{
+  "format": "dotwork.project",
+  "version": 1,
+  "id": "boat-voyage-site",
+  "title": "The Boat & The Gull — Scroll Stage",
+  "engine": "html",
+  "designs": [],
+  "pcEntries": [
+    {
+      "id": "site",
+      "path": "site.pc",
+      "target": "html",
+      "label": "Voyage Website",
+      "active": true
+    },
+    {
+      "id": "brushwork",
+      "path": "brushwork.pc",
+      "target": "dotwork/brushwork",
+      "label": "Boat & Ocean Stage",
+      "active": false
+    },
+    {
+      "id": "theme",
+      "path": "theme.pc",
+      "target": "any",
+      "label": "Theme Tokens",
+      "active": false
+    }
+  ]
+}

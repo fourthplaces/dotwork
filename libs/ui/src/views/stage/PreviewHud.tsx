@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconCheck } from '../../primitives/Icons.tsx';
+import { IconCheck, IconComment } from '../../primitives/Icons.tsx';
 import { BadgePill, MenuRow, PopoverSurface } from '../../studio-ui.dotproj/pc/primitives.pc.tsx';
 import {
   PreviewCanvasTrigger,
@@ -24,6 +24,8 @@ export type PreviewHudProps = {
   canvases: PreviewCanvasOption[];
   activeSceneIndex: number;
   viewport: PreviewViewportOption;
+  placingComment?: boolean;
+  onToggleComment?: () => void;
   onSelectCanvas: (sceneIndex: number) => void;
   onRestart?: () => void;
   onChangeViewport: (viewport: PreviewViewportOption) => void;
@@ -46,7 +48,7 @@ export function PreviewHud(props: PreviewHudProps) {
       setDimmed(false);
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        if (!menuOpen) setDimmed(true);
+        if (!menuOpen && !props.placingComment) setDimmed(true);
       }, 2800);
     };
     arm();
@@ -55,7 +57,7 @@ export function PreviewHud(props: PreviewHudProps) {
       window.removeEventListener('pointermove', arm);
       if (timer) clearTimeout(timer);
     };
-  }, [menuOpen]);
+  }, [menuOpen, props.placingComment]);
 
   // Close Canvas switcher dropdown on outside click
   useEffect(() => {
@@ -240,18 +242,47 @@ export function PreviewHud(props: PreviewHudProps) {
         </>
       }
       controls={
-        props.onRestart ? (
-          <PreviewIconBtn
-            root={{
-              title: 'Restart Preview',
-              'aria-label': 'Restart Preview',
-              'data-testid': 'preview-restart',
-              onClick: props.onRestart,
-            }}
-          >
-            ↺
-          </PreviewIconBtn>
-        ) : null
+        <>
+          {props.onToggleComment ? (
+            <PreviewViewportPill
+              active={Boolean(props.placingComment)}
+              root={{
+                title: props.placingComment
+                  ? 'Click any element to drop a comment pin (Esc to cancel)'
+                  : 'Comment on an element in Preview',
+                'aria-label': 'Comment on Preview',
+                'aria-pressed': Boolean(props.placingComment),
+                'data-testid': 'preview-comment-btn',
+                onClick: props.onToggleComment,
+                style: props.placingComment
+                  ? {
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      color: '#6ee7b7',
+                      background: 'rgba(110, 231, 183, 0.16)',
+                      borderColor: 'rgba(110, 231, 183, 0.36)',
+                    }
+                  : { display: 'inline-flex', alignItems: 'center', gap: 5 },
+              }}
+            >
+              <IconComment />
+              <span>{props.placingComment ? 'Pinning…' : 'Comment'}</span>
+            </PreviewViewportPill>
+          ) : null}
+          {props.onRestart ? (
+            <PreviewIconBtn
+              root={{
+                title: 'Restart Preview',
+                'aria-label': 'Restart Preview',
+                'data-testid': 'preview-restart',
+                onClick: props.onRestart,
+              }}
+            >
+              ↺
+            </PreviewIconBtn>
+          ) : null}
+        </>
       }
       exit={
         <>

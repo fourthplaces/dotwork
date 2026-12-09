@@ -1,0 +1,9 @@
+target any
+
+public namespace palette {
+  token ink = #f6f1e6
+  token deep = #1d2230
+  token accent = #c85a3a
+  token warm = #4e7a9e
+  token far = #e8c47a
+}

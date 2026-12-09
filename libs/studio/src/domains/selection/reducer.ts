@@ -421,7 +421,10 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/canvasClicked': {
-      const stagePoint = getScaledPoint(event.point, draft.canvas.transform);
+      const activeTransform = draft.workspace.previewMode
+        ? { x: 0, y: 0, z: 1 }
+        : draft.canvas.transform;
+      const stagePoint = getScaledPoint(event.point, activeTransform);
       const nx = Math.max(0.03, Math.min(0.97, stagePoint.x / Math.max(1, draft.canvas.size.width)));
       const ny = Math.max(0.08, Math.min(0.92, stagePoint.y / Math.max(1, draft.canvas.size.height)));
       const hit = hitTestEntity(draft, event.point);
