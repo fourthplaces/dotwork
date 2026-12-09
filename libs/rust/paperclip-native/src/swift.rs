@@ -694,14 +694,16 @@ impl<'a> SwiftCtx<'a> {
 
         if has_overrides {
             out.push_str("\n    private var _pcActiveVariants: Set<String> {\n");
-            if comp.variants.is_empty() {
+            let active_variant_items: Vec<&VariantDecl> = comp
+                .variants
+                .iter()
+                .filter(|v| !is_blend_driven_variant(comp, v))
+                .collect();
+            if active_variant_items.is_empty() {
                 out.push_str("        return []\n");
             } else {
                 out.push_str("        var set = Set<String>()\n");
-                for v in &comp.variants {
-                    if is_blend_driven_variant(comp, v) {
-                        continue;
-                    }
+                for v in active_variant_items {
                     match &v.kind {
                         VariantKind::Boolean { name, .. } => {
                             let vname = escape_swift_ident(name);
@@ -721,6 +723,12 @@ impl<'a> SwiftCtx<'a> {
             out.push_str("    }\n");
         }
 
+        if motion_plan.uses_prop_eval {
+            out.push_str(
+                "\n    private static func _pcEvalStops(_ t: Double, _ stops: [(Double, Double)]) -> Double {\n        let u = min(max(t, 0.0), 1.0)\n        guard let first = stops.first else { return 0.0 }\n        if u <= first.0 { return first.1 }\n        for idx in 1..<stops.count {\n            let prev = stops[idx - 1]\n            let cur = stops[idx]\n            if u <= cur.0 {\n                let span = max(cur.0 - prev.0, 0.0001)\n                return prev.1 + (cur.1 - prev.1) * ((u - prev.0) / span)\n            }\n        }\n        return stops.last?.1 ?? first.1\n    }\n",
+            );
+        }
+
         if let Some(ref anim) = motion_plan.time_animator {
             out.push_str("\n    private struct _PcKeyframes: Sendable {\n");
             for field in &anim.fields {
@@ -737,16 +745,31 @@ impl<'a> SwiftCtx<'a> {
         // Body
         out.push_str(&format!("\n    {vis}var body: some View {{\n"));
         if let Some(ref anim) = motion_plan.time_animator {
-            let repeat_expr = match (&anim.when_variant, anim.loop_mode.as_str()) {
-                (Some(wv), "once") => format!("!_pcReduceMotion && {}", escape_swift_ident(wv)),
-                (Some(wv), _) => format!("!_pcReduceMotion && {}", escape_swift_ident(wv)),
-                (None, "once") => "false".to_string(),
-                (None, _) => "!_pcReduceMotion".to_string(),
-            };
             out.push_str("        if #available(iOS 17.0, macOS 14.0, *) {\n");
-            out.push_str(&format!(
-                "            KeyframeAnimator(initialValue: _PcKeyframes(), repeating: {repeat_expr}) {{ _kf in\n"
-            ));
+            match (&anim.when_variant, anim.loop_mode.as_str()) {
+                (Some(wv), "once") => {
+                    let trig = escape_swift_ident(wv);
+                    out.push_str(&format!(
+                        "            KeyframeAnimator(initialValue: _PcKeyframes(), trigger: _pcReduceMotion ? false : {trig}) {{ _kf in\n"
+                    ));
+                }
+                (Some(wv), _) => {
+                    let trig = escape_swift_ident(wv);
+                    out.push_str(&format!(
+                        "            KeyframeAnimator(initialValue: _PcKeyframes(), repeating: !_pcReduceMotion && {trig}) {{ _kf in\n"
+                    ));
+                }
+                (None, "once") => {
+                    out.push_str(
+                        "            KeyframeAnimator(initialValue: _PcKeyframes(), repeating: false) { _kf in\n",
+                    );
+                }
+                (None, _) => {
+                    out.push_str(
+                        "            KeyframeAnimator(initialValue: _PcKeyframes(), repeating: !_pcReduceMotion) { _kf in\n",
+                    );
+                }
+            }
             *self.current_motion.borrow_mut() = Some(motion_plan.clone());
             self.emit_element_view(file, comp, render, 4, &prop_types, &override_surface, out);
             *self.current_motion.borrow_mut() = None;
@@ -3267,6 +3290,7 @@ struct SwiftMotionPlan {
     time_animator: Option<SwiftTimeAnimator>,
     element_bindings: BTreeMap<String, SwiftElementMotionBinding>,
     transition_modifiers: Vec<String>,
+    uses_prop_eval: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3508,39 +3532,32 @@ impl<'a> SwiftCtx<'a> {
                     .collect();
                 parsed_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
                 if parsed_stops.len() >= 2 {
-                    let t_expr = format!("min(max(Double({p_ident}), 0.0), 1.0)");
+                    let arg_expr = format!("Double({p_ident})");
                     for el in &owned_els {
-                        let start_p = self.extract_swift_stop_pose(file, el, &parsed_stops[0].1);
-                        let end_p = self.extract_swift_stop_pose(
-                            file,
-                            el,
-                            &parsed_stops[parsed_stops.len() - 1].1,
-                        );
+                        let poses: Vec<(f64, SwiftStopPose)> = parsed_stops
+                            .iter()
+                            .map(|(f, st)| (*f, self.extract_swift_stop_pose(file, el, st)))
+                            .collect();
                         let entry = plan.element_bindings.entry(el.id.clone()).or_default();
-                        if end_p.opacity.is_some() {
-                            let a = start_p.opacity.unwrap_or(1.0);
-                            let b = end_p.opacity.unwrap_or(a);
-                            entry.opacity = Some(swift_lerp_expr(a, b, &t_expr, false));
+                        if let Some(e) = swift_piecewise_prop_expr(&poses, 1.0, &arg_expr, false, |p| p.opacity) {
+                            entry.opacity = Some(e);
+                            plan.uses_prop_eval = true;
                         }
-                        if end_p.scale.is_some() {
-                            let a = start_p.scale.unwrap_or(1.0);
-                            let b = end_p.scale.unwrap_or(a);
-                            entry.scale = Some(swift_lerp_expr(a, b, &t_expr, true));
+                        if let Some(e) = swift_piecewise_prop_expr(&poses, 1.0, &arg_expr, true, |p| p.scale) {
+                            entry.scale = Some(e);
+                            plan.uses_prop_eval = true;
                         }
-                        if end_p.rotation.is_some() {
-                            let a = start_p.rotation.unwrap_or(0.0);
-                            let b = end_p.rotation.unwrap_or(a);
-                            entry.rotation = Some(swift_lerp_expr(a, b, &t_expr, false));
+                        if let Some(e) = swift_piecewise_prop_expr(&poses, 0.0, &arg_expr, false, |p| p.rotation) {
+                            entry.rotation = Some(e);
+                            plan.uses_prop_eval = true;
                         }
-                        if end_p.offset_x.is_some() {
-                            let a = start_p.offset_x.unwrap_or(0.0);
-                            let b = end_p.offset_x.unwrap_or(a);
-                            entry.offset_x = Some(swift_lerp_expr(a, b, &t_expr, true));
+                        if let Some(e) = swift_piecewise_prop_expr(&poses, 0.0, &arg_expr, true, |p| p.offset_x) {
+                            entry.offset_x = Some(e);
+                            plan.uses_prop_eval = true;
                         }
-                        if end_p.offset_y.is_some() {
-                            let a = start_p.offset_y.unwrap_or(0.0);
-                            let b = end_p.offset_y.unwrap_or(a);
-                            entry.offset_y = Some(swift_lerp_expr(a, b, &t_expr, true));
+                        if let Some(e) = swift_piecewise_prop_expr(&poses, 0.0, &arg_expr, true, |p| p.offset_y) {
+                            entry.offset_y = Some(e);
+                            plan.uses_prop_eval = true;
                         }
                     }
                 }
@@ -3569,6 +3586,8 @@ impl<'a> SwiftCtx<'a> {
                             let s = other.as_str_like().unwrap_or("infinite").to_lowercase();
                             if matches!(s.as_str(), "once" | "none" | "1") {
                                 loop_mode = "once".to_string();
+                            } else if matches!(s.as_str(), "pingpong" | "alternate" | "bounce") {
+                                loop_mode = "pingpong".to_string();
                             }
                         }
                     },
@@ -3627,6 +3646,8 @@ impl<'a> SwiftCtx<'a> {
                         .and_then(extract)
                         .unwrap_or(default_val);
                     let mut segments = Vec::new();
+                    let mut forward_points: Vec<(f64, f64, Option<Expr>)> =
+                        vec![(parsed_stops.first().map(|(f, _, _)| *f).unwrap_or(0.0), base_val, None)];
                     let mut prev_frac = parsed_stops.first().map(|(f, _, _)| *f).unwrap_or(0.0);
                     let mut prev_state = parsed_stops
                         .first()
@@ -3650,8 +3671,23 @@ impl<'a> SwiftCtx<'a> {
                                 curve.as_ref(),
                             ),
                         });
+                        forward_points.push((*frac, target_val, curve));
                         prev_frac = *frac;
                         prev_state = st.as_str();
+                    }
+                    if loop_mode == "pingpong" && forward_points.len() >= 2 {
+                        for win in forward_points.windows(2).rev() {
+                            let (f_start, v_start, _) = &win[0];
+                            let (f_end, _, curve) = &win[1];
+                            let seg_dur = ((*f_end - *f_start) * duration_secs).max(0.01);
+                            segments.push(SwiftKeyframeSegment {
+                                swift_keyframe_expr: swift_keyframe_call(
+                                    *v_start,
+                                    seg_dur,
+                                    curve.as_ref(),
+                                ),
+                            });
+                        }
                     }
                     if segments.is_empty() {
                         return None;
@@ -3720,18 +3756,39 @@ fn format_swift_float(v: f64) -> String {
     }
 }
 
-fn swift_lerp_expr(a: f64, b: f64, t_expr: &str, as_cgfloat: bool) -> String {
-    let core = format!(
-        "({} + ({} - {}) * ({t_expr}))",
-        format_swift_float(a),
-        format_swift_float(b),
-        format_swift_float(a)
-    );
-    if as_cgfloat {
-        format!("CGFloat({core})")
-    } else {
-        core
+fn swift_piecewise_prop_expr(
+    poses: &[(f64, SwiftStopPose)],
+    default_val: f64,
+    arg_expr: &str,
+    as_cgfloat: bool,
+    extract: fn(&SwiftStopPose) -> Option<f64>,
+) -> Option<String> {
+    let has_any = poses.iter().skip(1).any(|(_, p)| extract(p).is_some());
+    if !has_any {
+        return None;
     }
+    let mut pts: Vec<(f64, f64)> = Vec::new();
+    let base_v = poses.first().and_then(|(_, p)| extract(p)).unwrap_or(default_val);
+    pts.push((poses.first().map(|(f, _)| *f).unwrap_or(0.0), base_v));
+    for (frac, pose) in poses.iter().skip(1) {
+        if let Some(v) = extract(pose) {
+            pts.push((*frac, v));
+        }
+    }
+    if pts.len() < 2 {
+        return None;
+    }
+    let stops_lit = pts
+        .iter()
+        .map(|(f, v)| format!("({}, {})", format_swift_float(*f), format_swift_float(*v)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let call = format!("Self._pcEvalStops({arg_expr}, [{stops_lit}])");
+    Some(if as_cgfloat {
+        format!("CGFloat({call})")
+    } else {
+        call
+    })
 }
 
 fn parse_transform_into_swift_pose(expr: &Expr, pose: &mut SwiftStopPose) {
@@ -3922,10 +3979,12 @@ public component OrbitalCard {
 
 public component GaugeBar {
   prop progress = 0.4
+  variant mid
   variant full
 
   blend progress {
     0 -> *
+    0.5 -> mid
     1 -> full
   }
 
@@ -3936,9 +3995,60 @@ public component GaugeBar {
       opacity: 0.3
       scale: 0.9
     }
+    style variant mid {
+      opacity: 0.75
+      scale: 1.0
+    }
     style variant full {
       opacity: 1.0
       scale: 1.05
+    }
+  }
+}
+
+public component TriggerPulse {
+  variant launched
+  variant pop
+
+  blend time burst {
+    when: launched
+    duration: 0.8s
+    loop: once
+    0% -> *
+    50% -> pop with easeOut
+    100% -> *
+  }
+
+  render Circle dot {
+    style {
+      width: 24px
+      height: 24px
+      scale: 1.0
+    }
+    style variant pop {
+      scale: 1.35
+    }
+  }
+}
+
+public component PingPongBadge {
+  variant glow
+
+  blend time sway {
+    duration: 1.2s
+    loop: pingpong
+    0% -> *
+    100% -> glow with easeInOut
+  }
+
+  render Capsule pill {
+    style {
+      width: 80px
+      height: 28px
+      opacity: 0.6
+    }
+    style variant glow {
+      opacity: 1.0
     }
   }
 }
@@ -3978,8 +4088,20 @@ public component GaugeBar {
             "missing inherited SwiftUI spring animation:\n{swift}"
         );
 
-        // 4. `blend progress` -> zero-runtime inline lerp!
-        assert!(swift.contains("min(max(Double(progress), 0.0), 1.0)"), "missing prop scrub lerp:\n{swift}");
+        // 4. Multi-stop `blend progress` -> Self._pcEvalStops piecewise lerp; `when: + once` -> trigger overload; `pingpong` -> mirrored return track!
+        assert!(
+            swift.contains("Self._pcEvalStops(Double(progress), [(0.0, 0.3), (0.5, 0.75), (1.0, 1.0)])"),
+            "missing 3-stop piecewise prop interpolation:\n{swift}"
+        );
+        assert!(
+            swift.contains("KeyframeAnimator(initialValue: _PcKeyframes(), trigger: _pcReduceMotion ? false : launched)"),
+            "missing native one-shot trigger overload for `when: + loop: once`:\n{swift}"
+        );
+        assert!(
+            swift.contains("CubicKeyframe(1.0, duration: 1.2)")
+                && swift.contains("CubicKeyframe(0.6, duration: 1.2)"),
+            "missing mirrored return leg for `loop: pingpong`:\n{swift}"
+        );
 
         // 5. Real Apple `swiftc -typecheck` verification on macOS when Xcode SDK is available!
         #[cfg(target_os = "macos")]

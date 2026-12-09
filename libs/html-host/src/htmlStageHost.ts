@@ -163,19 +163,56 @@ export function createHtmlStageHost(
   let pendingTimelineSyncRaf: number | null = null;
   let documentRevision = 0;
 
-  const resolveActiveTimeline = (): HtmlCompiledTimeline | null => {
+  const htmlNodeContainsId = (node: HtmlCssOutput['components'][number]['root'], id: string): boolean => {
+    if ('sourceId' in node && node.sourceId === id) return true;
+    if ('virtId' in node && node.virtId === id) return true;
+    if (node.kind === 'element' && node.children) {
+      return node.children.some((ch) => htmlNodeContainsId(ch, id));
+    }
+    return false;
+  };
+
+  const resolveActiveTimeline = (forNodeId?: string | null): HtmlCompiledTimeline | null => {
     const timelines = latestPayload?.timelines;
     if (!timelines || timelines.length === 0) return null;
-    const timeDriven = timelines.find(
+    const timeDriven = timelines.filter(
       (t) => t.driver === 'time' && Number.isFinite(t.durationSeconds) && t.durationSeconds > 0,
     );
-    return timeDriven ?? null;
+    if (timeDriven.length === 0) return null;
+
+    const targetNodeId = forNodeId !== undefined ? forNodeId : selectedNodeId;
+    if (targetNodeId) {
+      // 1. Direct keyframe nodeId match
+      const direct = timeDriven.find((t) =>
+        t.keyframes.some((kf) => kf.nodeId === targetNodeId),
+      );
+      if (direct) return direct;
+      // 2. Owning component subtree match (e.g. clicking any child of `StaggerDeck`)
+      const ownerComp = latestPayload?.components.find((c) =>
+        htmlNodeContainsId(c.root, targetNodeId),
+      );
+      if (ownerComp) {
+        const byComp = timeDriven.find((t) => t.componentName === ownerComp.name);
+        if (byComp) return byComp;
+      }
+    }
+    return timeDriven[0] ?? null;
+  };
+
+  const collectAllTimeKeyframeNames = (): Set<string> => {
+    const names = new Set<string>();
+    for (const tl of latestPayload?.timelines ?? []) {
+      if (tl.driver === 'time') {
+        for (const k of tl.keyframeNames) names.add(k);
+      }
+    }
+    return names;
   };
 
   const syncSurfaceAnimations = (surface: HtmlPatchSurface) => {
     const tl = resolveActiveTimeline();
     if (!tl) return;
-    const kfSet = new Set(tl.keyframeNames);
+    const kfSet = collectAllTimeKeyframeNames();
     if (currentRenderMode === 'preview') {
       surface.seekAnimations(null, kfSet);
     } else {
@@ -552,7 +589,14 @@ export function createHtmlStageHost(
         break;
       }
       case 'inspectNode': {
+        const prevTimelineId = resolveActiveTimeline()?.id ?? null;
         selectedNodeId = command.nodeId;
+        const nextTimelineId = resolveActiveTimeline()?.id ?? null;
+        if (nextTimelineId !== prevTimelineId) {
+          timelineTimeSeconds = 0;
+          syncAllSurfaceAnimations(false);
+          emitPlaytest();
+        }
         for (const s of surfaces.values()) {
           const { computed, sections } = s.inspectNode(command.nodeId);
           if (computed) emit({ kind: 'computedUpdated', state: computed });
@@ -631,9 +675,9 @@ export function createHtmlStageHost(
   };
 
   const describeNodeCapabilities = (
-    _nodeId: string | null,
+    nodeId: string | null,
   ): Partial<NodeBarCapabilities> | null => {
-    const tl = resolveActiveTimeline();
+    const tl = resolveActiveTimeline(nodeId);
     if (!tl) return null;
     return {
       timeline: {

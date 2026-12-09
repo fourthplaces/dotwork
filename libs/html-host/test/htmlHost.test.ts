@@ -1241,5 +1241,60 @@ test('HtmlStageHost publishes blend time timelines, scrubs matching WAAPI CSSAni
   assert.equal(trackedRoot.paused, true);
   assert.equal(trackedRoot.currentTime, 1488);
 
+  // 5. Selection-aware timeline switching across multi-component canvases
+  const multiPayload: HtmlCssOutput = {
+    ...payloadWithTimeline,
+    components: [
+      ...payloadWithTimeline.components,
+      {
+        name: 'StaggerDeck',
+        isPublic: true,
+        variants: [],
+        rootClass: '_pc_StaggerDeck',
+        root: {
+          kind: 'element',
+          sourceId: 'deck-root',
+          tag: 'section',
+          className: '_pc_StaggerDeck',
+          children: [
+            {
+              kind: 'element',
+              sourceId: 'deck-row1',
+              tag: 'div',
+              className: '_pc_row1',
+              children: [],
+            },
+          ],
+        },
+      },
+    ],
+    timelines: [
+      ...(payloadWithTimeline.timelines ?? []),
+      {
+        id: 'blend-StaggerDeck-0',
+        name: 'wave',
+        componentName: 'StaggerDeck',
+        rootClass: '_pc_StaggerDeck',
+        driver: 'time',
+        durationSeconds: 1.6,
+        loopMode: 'pingpong',
+        easing: 'ease-in-out',
+        keyframeNames: ['pc_blend_StaggerDeck_row1_1_0'],
+        stops: [
+          { id: 'stop-0-0-base', label: 'base', percent: 0, timeSeconds: 0, state: '*' },
+          { id: 'stop-0-1-risen', label: 'risen', percent: 100, timeSeconds: 1.6, state: 'risen' },
+        ],
+        keyframes: [{ id: 'kf-deck-1', nodeId: 'deck-row1', timeSeconds: 1.6, properties: ['transform'] }],
+      },
+    ],
+  };
+  host.send({ kind: 'applyPayload', payload: multiPayload });
+  assert.equal(host.describeNodeCapabilities?.('deck-row1')?.timeline?.scopeLabel, 'StaggerDeck · wave');
+  host.send({ kind: 'inspectNode', nodeId: 'deck-root' });
+  const afterSelectPlaytest = [...facts].reverse().find((f) => f.kind === 'playtestSynced')?.playtest;
+  const deckTl = afterSelectPlaytest?.timeline as { durationSeconds: number; loopMode: string };
+  assert.equal(deckTl.durationSeconds, 1.6);
+  assert.equal(deckTl.loopMode, 'pingpong');
+
   host.dispose();
 });

@@ -487,9 +487,17 @@ export type PcMutationOp =
       component: string;
       blendIndex: number;
       stopIndex?: number | null;
+      insertAt?: number | null;
       at: PcExpr;
       state: string;
       easing?: PcExpr | null;
+    }
+  | {
+      op: 'retimeBlendStop';
+      component: string;
+      blendIndex: number;
+      stopIndex: number;
+      at: PcExpr;
     }
   | {
       op: 'removeBlendStop';

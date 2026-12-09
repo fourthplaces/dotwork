@@ -201,6 +201,15 @@ export function StageChrome(props: StageChromeProps) {
   })();
 
   const directOpen = activeLens === 'direct';
+  const markerDragRef = useRef<{
+    pointerId: number;
+    markerId: string;
+    startX: number;
+    wellLeft: number;
+    wellWidth: number;
+    moved: boolean;
+    lastTime: number;
+  } | null>(null);
 
   const selectLens = (lensId: string | null) => {
     const next = lensId && lensId === activeLens ? null : lensId;
@@ -979,34 +988,54 @@ export function StageChrome(props: StageChromeProps) {
                               if (!well) return;
                               const rect = well.getBoundingClientRect();
                               if (rect.width <= 0) return;
-                              const startX = e.clientX;
-                              let moved = false;
-                              let lastTime = marker.timeSeconds;
-                              const onMove = (ev: PointerEvent) => {
-                                if (!moved && Math.abs(ev.clientX - startX) < 3) return;
-                                moved = true;
-                                const frac = Math.max(
-                                  0,
-                                  Math.min(1, (ev.clientX - rect.left) / rect.width),
-                                );
-                                lastTime = frac * timelineDur;
-                                props.onSeekTimeline?.(lastTime);
+                              markerDragRef.current = {
+                                pointerId: e.pointerId,
+                                markerId: marker.id,
+                                startX: e.clientX,
+                                wellLeft: rect.left,
+                                wellWidth: rect.width,
+                                moved: false,
+                                lastTime: marker.timeSeconds,
                               };
-                              const onUp = () => {
-                                window.removeEventListener('pointermove', onMove);
-                                window.removeEventListener('pointerup', onUp);
-                                if (moved) {
-                                  props.onTimelineEdit?.({
-                                    kind: 'retimeMarker',
-                                    scopeId,
-                                    markerId: marker.id,
-                                    timeSeconds: lastTime,
-                                    phase: 'commit',
-                                  });
-                                }
-                              };
-                              window.addEventListener('pointermove', onMove);
-                              window.addEventListener('pointerup', onUp);
+                              e.currentTarget.setPointerCapture?.(e.pointerId);
+                            }}
+                            onPointerMove={(e) => {
+                              const drag = markerDragRef.current;
+                              if (!drag || drag.pointerId !== e.pointerId || drag.markerId !== marker.id) {
+                                return;
+                              }
+                              if (!drag.moved && Math.abs(e.clientX - drag.startX) < 3) return;
+                              drag.moved = true;
+                              const frac = Math.max(
+                                0,
+                                Math.min(1, (e.clientX - drag.wellLeft) / drag.wellWidth),
+                              );
+                              drag.lastTime = frac * timelineDur;
+                              props.onSeekTimeline?.(drag.lastTime);
+                            }}
+                            onPointerUp={(e) => {
+                              const drag = markerDragRef.current;
+                              if (!drag || drag.pointerId !== e.pointerId || drag.markerId !== marker.id) {
+                                return;
+                              }
+                              markerDragRef.current = null;
+                              e.currentTarget.releasePointerCapture?.(e.pointerId);
+                              if (drag.moved) {
+                                props.onTimelineEdit?.({
+                                  kind: 'retimeMarker',
+                                  scopeId,
+                                  markerId: marker.id,
+                                  timeSeconds: drag.lastTime,
+                                  phase: 'commit',
+                                });
+                              }
+                            }}
+                            onPointerCancel={(e) => {
+                              const drag = markerDragRef.current;
+                              if (drag && drag.pointerId === e.pointerId) {
+                                markerDragRef.current = null;
+                                e.currentTarget.releasePointerCapture?.(e.pointerId);
+                              }
                             }}
                             onClick={() => {
                               props.onSelectTimelineItem?.({

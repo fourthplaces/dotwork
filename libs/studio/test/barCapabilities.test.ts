@@ -218,12 +218,11 @@ test('translateTimelineEditToPcOp maps blend edits to algebraic PcMutationOps an
   );
   assert.deepEqual(retime?.ops, [
     {
-      op: 'upsertBlendStop',
+      op: 'retimeBlendStop',
       component: 'LaunchCard',
       blendIndex: 0,
       stopIndex: 1,
       at: { kind: 'measurement', value: { value: 75, unit: '%' } },
-      state: 'peak',
     },
   ]);
 

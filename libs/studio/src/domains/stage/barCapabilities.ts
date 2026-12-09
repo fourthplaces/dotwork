@@ -245,20 +245,18 @@ export function translateTimelineEditToPcOp(
       const stopIndex = Number(m[1]);
       const rawLabel = m[2]!;
       const marker = timeline?.markers?.find((item) => item.id === command.markerId);
-      const state = (marker?.label ?? rawLabel) === 'base' ? '*' : (marker?.label ?? rawLabel);
       const pct = toPct(command.timeSeconds);
       return {
         ops: [
           {
-            op: 'upsertBlendStop',
+            op: 'retimeBlendStop',
             component,
             blendIndex,
             stopIndex,
             at: { kind: 'measurement', value: { value: pct, unit: '%' } },
-            state,
           },
         ],
-        label: `Retime ${marker?.label ?? state} to ${pct}%`,
+        label: `Retime ${marker?.label ?? rawLabel} to ${pct}%`,
       };
     }
     case 'addKeyframe': {
