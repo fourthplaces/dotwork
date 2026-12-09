@@ -121,6 +121,7 @@ export type ThreadAnchor =
       component: string;
       sourceIdHint?: string | null;
       instancePath?: string | null;
+      elementLabel?: string | null;
       localUv: [number, number];
       worldFallback: [number, number];
       orphaned?: boolean;
@@ -128,6 +129,7 @@ export type ThreadAnchor =
   | {
       surface: 'stage';
       entityId?: string | null;
+      elementLabel?: string | null;
       localUv: [number, number];
     };
 

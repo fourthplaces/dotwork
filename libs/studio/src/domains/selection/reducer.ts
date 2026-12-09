@@ -11,6 +11,7 @@ import type { DotworkEvent } from '../../app/events.ts';
 import type { EditingScope } from './state.ts';
 import { isDomSurfaceProject, resolveTargetSelectionBox } from '../../session/peerSelection.ts';
 import { resolvePcNodeByRuntimeId } from '../../session/pcLayerTree.ts';
+import { readThreadAnchorTarget } from '../../session/roomAnchors.ts';
 import type { PcLayerNode, PcLayerTree } from '../../session/types.ts';
 
 function containsPcNode(node: PcLayerNode, targetId: string): boolean {
@@ -403,8 +404,9 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       sel.draftPin = null;
       if (event.pinId) {
         const pin = draft.notes.items.find((n) => n.id === event.pinId);
-        if (pin?.entityId) {
-          sel.entityId = pin.entityId;
+        const targetId = pin?.entityId ?? readThreadAnchorTarget(pin?.anchor)?.entityId ?? null;
+        if (targetId) {
+          sel.entityId = targetId;
           sel.selectedRef = null;
         }
       }
@@ -425,13 +427,31 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       const hit = hitTestEntity(draft, event.point);
 
       if (draft.canvas.placingComment) {
-        const entityId = sel.entityId || hit?.id || null;
+        const hitTarget = event.hitTarget ?? null;
+        const selectedVirtualLayer =
+          sel.entityId && draft.stage.runtimeLayers.some((l) => l.id === sel.entityId)
+            ? sel.entityId
+            : null;
+        const entityId =
+          hitTarget?.ref?.virtId ??
+          hitTarget?.ref?.runtimeId ??
+          hitTarget?.entityId ??
+          hit?.id ??
+          (event.hitTarget === undefined ? selectedVirtualLayer : null);
+        const pcNode = entityId
+          ? resolvePcNodeByRuntimeId(draft.session.pcTree, entityId, draft.stage.sceneIndex)
+          : null;
         const entityName = entityId
-          ? draft.stage.entities.find((e) => e.id === entityId)?.name ??
+          ? hitTarget?.label ??
+            draft.stage.entities.find((e) => e.id === entityId)?.name ??
             draft.stage.runtimeLayers.find((l) => l.id === entityId)?.name ??
-            resolvePcNodeByRuntimeId(draft.session.pcTree, entityId, draft.stage.sceneIndex)?.label ??
+            pcNode?.label ??
             entityId
           : null;
+        const sourceId = hitTarget?.ref?.sourceId ?? pcNode?.sourceId ?? null;
+        const sourceFile = hitTarget?.ref?.sourceFile ?? pcNode?.sourceFile ?? null;
+        const targetBox =
+          hitTarget?.box ?? (entityId ? draft.stage.rects[entityId] ?? null : null);
         sel.draftPin = {
           x: nx,
           y: ny,
@@ -439,7 +459,16 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
           worldY: stagePoint.y,
           entityId,
           entityName,
+          sourceId,
+          sourceFile,
+          targetRef: hitTarget?.ref ?? null,
+          targetBox,
         };
+        // Immediately select the clicked element so it stays highlighted on stage while composing
+        // and StudioFocus / AI observe reflect the exact element the comment is attached to.
+        sel.entityId = entityId;
+        sel.selectedRef = hitTarget?.ref ?? null;
+        sel.hoveredEntityId = null;
         sel.pinId = null;
         return;
       }

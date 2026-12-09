@@ -44,6 +44,12 @@ export type StageFrameHeader = {
   selected?: boolean;
 };
 
+export type CanvasClickTarget = {
+  ref?: NodeRef | null;
+  label?: string | null;
+  box?: Box | null;
+};
+
 export type ToolsLayerProps = {
   stageSize: Size;
   transform: Transform;
@@ -85,7 +91,9 @@ export type ToolsLayerProps = {
   }>;
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
-  onCanvasClick: (point: Point, altKey: boolean) => void;
+  onCanvasClick: (point: Point, altKey: boolean, hitTarget?: CanvasClickTarget | null) => void;
+  /** Optional fallback hover probe when placing a comment on a canvas without `interaction.hitTest`. */
+  onCommentHover?: (point: Point | null) => void;
   /** Invoked when `interaction.hitTest` resolves a click / double-click / Cmd-click target. */
   onSelectRef?: (ref: NodeRef | null, label?: string) => void;
   /** Invoked when a frame header strip is clicked. */
@@ -303,16 +311,19 @@ export function ToolsLayer(props: ToolsLayerProps) {
     !props.toolMode || props.toolMode === 'idle' || props.toolMode === 'selecting';
 
   const runHoverHitTest = (screenPt: Point) => {
-    if (!props.interaction?.hitTest || props.placingComment || !hoverAllowed || draggingFrame) return;
+    if (!props.interaction?.hitTest || (!hoverAllowed && !props.placingComment) || draggingFrame) {
+      return;
+    }
     const surfacePt = toSurfacePoint(screenPt, props.transform);
     const reqId = ++hoverReqSeqRef.current;
+    const isComment = props.placingComment;
     void props.interaction
       .hitTest({
         requestId: reqId,
         surfaceId: 'main',
         point: surfacePt,
-        intent: 'hover',
-        currentSelection: props.selectedRef ?? null,
+        intent: isComment ? 'select' : 'hover',
+        currentSelection: isComment ? null : (props.selectedRef ?? null),
       })
       .then((res) => {
         if (res.requestId !== hoverReqSeqRef.current) return;
@@ -321,9 +332,22 @@ export function ToolsLayer(props: ToolsLayerProps) {
           setHoverOverlays([]);
           return;
         }
-        // Avoid duplicating the exact same box when hovering the already-selected node
-        if (props.selectedRef && res.target.ref.runtimeId === props.selectedRef.runtimeId) {
+        // In regular select mode, avoid duplicating the exact same box on the already-selected node.
+        // In Comment mode, always show the emerald target outline + element label pill so the user
+        // clearly sees which element the comment will attach to!
+        if (!isComment && props.selectedRef && res.target.ref.runtimeId === props.selectedRef.runtimeId) {
           setHoverOverlays([]);
+          return;
+        }
+        if (isComment) {
+          const chipLabel = res.target.label ?? res.target.ref.runtimeId;
+          setHoverOverlays(
+            res.target.overlays.map((ov, idx) => ({
+              ...ov,
+              tone: 'slot' as const,
+              label: idx === 0 ? `◇ ${chipLabel}` : undefined,
+            })),
+          );
           return;
         }
         setHoverOverlays(
@@ -333,14 +357,20 @@ export function ToolsLayer(props: ToolsLayerProps) {
   };
 
   const handlePointerMove = (ev: ReactMouseEvent<HTMLDivElement>) => {
-    if (!props.interaction?.hitTest || props.placingComment) return;
     const rect = ev.currentTarget.getBoundingClientRect();
-    pendingMovePtRef.current = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    const pt = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    if (!props.interaction?.hitTest) {
+      if (props.placingComment) {
+        props.onCommentHover?.(pt);
+      }
+      return;
+    }
+    pendingMovePtRef.current = pt;
     if (hoverRafRef.current !== null) return;
     hoverRafRef.current = requestAnimationFrame(() => {
       hoverRafRef.current = null;
-      const pt = pendingMovePtRef.current;
-      if (pt) runHoverHitTest(pt);
+      const latest = pendingMovePtRef.current;
+      if (latest) runHoverHitTest(latest);
     });
   };
 
@@ -349,13 +379,53 @@ export function ToolsLayer(props: ToolsLayerProps) {
     hoverRefCurrent.current = null;
     setHoverOverlays([]);
     setMeasureOverlays([]);
+    if (props.placingComment) {
+      props.onCommentHover?.(null);
+    }
   };
 
   const handleClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
     const rect = ev.currentTarget.getBoundingClientRect();
     const screenPt: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
 
-    if (props.placingComment || !props.interaction?.hitTest || !props.onSelectRef) {
+    if (props.placingComment) {
+      setHoverOverlays([]);
+      props.onCommentHover?.(null);
+      if (props.interaction?.hitTest) {
+        const surfacePt = toSurfacePoint(screenPt, props.transform);
+        const reqId = ++clickReqSeqRef.current;
+        const intent = ev.metaKey || ev.ctrlKey ? 'deep-select' : 'select';
+        void props.interaction
+          .hitTest({
+            requestId: reqId,
+            surfaceId: 'main',
+            point: surfacePt,
+            intent,
+            currentSelection: null,
+          })
+          .then((res) => {
+            if (res.requestId !== clickReqSeqRef.current) return;
+            const rectOv = res.target?.overlays.find((ov) => ov.shape.kind === 'rect');
+            const box = rectOv && rectOv.shape.kind === 'rect' ? rectOv.shape.box : null;
+            props.onCanvasClick(
+              screenPt,
+              ev.altKey,
+              res.target
+                ? {
+                    ref: res.target.ref,
+                    label: res.target.label ?? null,
+                    box,
+                  }
+                : null,
+            );
+          });
+        return;
+      }
+      props.onCanvasClick(screenPt, ev.altKey);
+      return;
+    }
+
+    if (!props.interaction?.hitTest || !props.onSelectRef) {
       props.onCanvasClick(screenPt, ev.altKey);
       return;
     }
@@ -787,8 +857,21 @@ export function ToolsLayer(props: ToolsLayerProps) {
       : []),
   ];
 
+  const draftPinTargetOverlays: OverlayPrimitive[] =
+    props.draftPin?.targetBox && observedOverlays.length === 0
+      ? [
+          {
+            id: 'draft-pin-target',
+            tone: 'slot',
+            shape: { kind: 'rect', box: props.draftPin.targetBox },
+            label: props.draftPin.entityName ? `◇ ${props.draftPin.entityName}` : undefined,
+          },
+        ]
+      : [];
+
   const combinedOverlays: OverlayPrimitive[] = [
     ...observedOverlays,
+    ...draftPinTargetOverlays,
     ...hoverOverlays,
     ...measureOverlays,
     ...(dropTarget?.overlays ?? []),

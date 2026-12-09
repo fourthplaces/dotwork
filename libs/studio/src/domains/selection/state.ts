@@ -1,4 +1,4 @@
-import type { NodeRef, PcEvaluatedValue } from '@dotwork/stage-protocol';
+import type { Box, NodeRef, PcEvaluatedValue } from '@dotwork/stage-protocol';
 
 export type DraftPin = {
   /** Normalized [0..1] stage coordinates (Particle/WGSL stages). */
@@ -9,6 +9,10 @@ export type DraftPin = {
   worldY?: number;
   entityId: string | null;
   entityName: string | null;
+  sourceId?: string | null;
+  sourceFile?: string | null;
+  targetRef?: NodeRef | null;
+  targetBox?: Box | null;
 };
 
 export type EditingScopeKind = 'document' | 'mount' | 'component';

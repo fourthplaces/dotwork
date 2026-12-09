@@ -384,4 +384,175 @@ describe('Room HTML pin anchoring & thread projection', () => {
     assert.equal(m.getState().notes.items[2]?.replies[0]?.id, 'msg-105');
     assert.deepEqual(m.getState().notes.items[2]?.replies[0]?.agentSteps, steps);
   });
+
+  it('attaches comment pins to hit-tested elements, tracks element movement, and exposes full element context to AI', async () => {
+    // 1. Element-level anchor tracks the exact element box (not just outer frame)
+    const pcInterface = {
+      entry: 'site.pc',
+      target: 'html',
+      components: [
+        { name: 'VoyageSite', file: 'site.pc', rootSourceId: 'site-root', public: true, props: [], variants: [] },
+      ],
+    } as any;
+    const pcTree = [
+      {
+        virtId: 'frame:0',
+        sourceId: 'site-root',
+        sourceFile: 'site.pc',
+        kind: 'component',
+        label: 'VoyageSite',
+        children: [
+          {
+            virtId: 'el-heading',
+            sourceId: 'src-heading',
+            sourceFile: 'site.pc',
+            kind: 'element',
+            label: 'h2.heading',
+            children: [],
+          },
+        ],
+      },
+    ] as any;
+    const anchor = buildHtmlPinAnchor({
+      worldX: 250,
+      worldY: 160,
+      entityId: 'el-heading',
+      rects: {
+        'frame:0': { x: 0, y: 0, width: 1200, height: 900 },
+        'el-heading': { x: 200, y: 120, width: 200, height: 80 },
+      },
+      pcInterface,
+      sourceId: 'src-heading',
+      sourceFile: 'site.pc',
+      elementLabel: 'h2.heading',
+      targetBox: { x: 200, y: 120, width: 200, height: 80 },
+      pcTree,
+    });
+    assert.equal(anchor.instancePath, 'el-heading');
+    assert.equal(anchor.sourceIdHint, 'src-heading');
+    assert.equal(anchor.component, 'VoyageSite');
+    assert.equal(anchor.elementLabel, 'h2.heading');
+    assert.deepEqual(anchor.localUv, [0.25, 0.5]);
+
+    // When `el-heading` shifts down to y=300, the pin follows `el-heading` (not stale frame coords)
+    const moved = resolveHtmlPinWorldPosition({
+      anchor,
+      rects: {
+        'frame:0': { x: 0, y: 0, width: 1200, height: 900 },
+        'el-heading': { x: 200, y: 300, width: 200, height: 80 },
+      },
+      pcInterface,
+    });
+    assert.equal(moved.worldX, 250);
+    assert.equal(moved.worldY, 340);
+
+    // 2. Clicking in comment mode attaches to the hit-tested element (ignoring stale prior selection)
+    //    and immediately exposes rich element metadata in `buildStudioFocus().pin`
+    const { buildStudioFocus } = await import('../src/session/focusAndPatch.ts');
+    const { designerEngine } = await import('../src/domains/designer/engine.ts');
+    const capturedPrompts: string[] = [];
+    const m = createMachine<
+      DotworkState,
+      DotworkEvent,
+      import('../src/domains/designer/engine.ts').DesignerEngineDeps
+    >({
+      reducer: rootReducer,
+      engines: [designerEngine],
+      initialState,
+      deps: {
+        getStageHost: () => null,
+        sessionTurn: async (prompt: string) => {
+          capturedPrompts.push(prompt);
+          return { reply: 'Updated heading.', provider: 'test', model: 'test' };
+        },
+      },
+    });
+    m.dispatch({ type: 'ui/entitySelected', entityId: 'stale-old-element' });
+    m.dispatch({ type: 'ui/commentModeToggled' });
+    m.dispatch({
+      type: 'ui/canvasClicked',
+      point: { x: 250, y: 160 },
+      altKey: false,
+      hitTarget: {
+        ref: {
+          targetId: 'html',
+          surfaceId: 'main',
+          mountPath: [],
+          runtimeId: 'el-heading',
+          virtId: 'el-heading',
+          sourceId: 'src-heading',
+          sourceFile: 'site.pc',
+        },
+        label: 'h2.heading',
+        box: { x: 200, y: 120, width: 200, height: 80 },
+      },
+    });
+
+    const stAfterClick = m.getState();
+    assert.equal(stAfterClick.selection.draftPin?.entityId, 'el-heading');
+    assert.equal(stAfterClick.selection.draftPin?.entityName, 'h2.heading');
+    assert.equal(stAfterClick.selection.draftPin?.sourceId, 'src-heading');
+    assert.equal(stAfterClick.selection.entityId, 'el-heading');
+
+    const focus = buildStudioFocus(stAfterClick) as any;
+    assert.equal(focus.pin?.entityId, 'el-heading');
+    assert.equal(focus.pin?.entityName, 'h2.heading');
+    assert.equal(focus.pin?.sourceId, 'src-heading');
+    assert.equal(focus.pin?.sourceFile, 'site.pc');
+
+    // 3. Submitting the pin sends the exact element context to the AI designer turn
+    m.dispatch({
+      type: 'ui/pinSubmitted',
+      projectId: 'p1',
+      text: 'Make this heading warmer gold',
+      isRule: false,
+      x: 0.25,
+      y: 0.5,
+      worldX: 250,
+      worldY: 160,
+      anchor,
+      entityId: 'el-heading',
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(capturedPrompts.length, 1);
+    assert.ok(
+      capturedPrompts[0]!.includes('element: "h2.heading"') &&
+        capturedPrompts[0]!.includes('id: "el-heading"') &&
+        capturedPrompts[0]!.includes('sourceId: "src-heading"') &&
+        capturedPrompts[0]!.includes('component: "VoyageSite"') &&
+        capturedPrompts[0]!.includes('Make this heading warmer gold'),
+      `expected structured element context in AI prompt, got: ${capturedPrompts[0]}`,
+    );
+
+    // 4. Room sync & re-selecting the saved pin keep selection locked on `el-heading` (not `VoyageSite`)
+    m.dispatch({
+      type: 'notes/roomSynced',
+      projectId: 'p1',
+      threads: [
+        {
+          id: 'pin-synced-1',
+          version: 1,
+          status: 'open',
+          anchor,
+          createdBy: { id: 'human:craig', kind: 'human', name: 'Craig' },
+          createdAtMs: 1000,
+          updatedAtMs: 1000,
+        },
+      ],
+      messages: [
+        {
+          id: 'm-synced-1',
+          threadId: 'pin-synced-1',
+          actor: { id: 'human:craig', kind: 'human', name: 'Craig' },
+          text: 'Make this heading warmer gold',
+          atMs: 1000,
+        },
+      ],
+    });
+    const syncedPin = m.getState().notes.items.find((n) => n.id === 'pin-synced-1');
+    assert.equal(syncedPin?.entityId, 'el-heading');
+    m.dispatch({ type: 'ui/entitySelected', entityId: null });
+    m.dispatch({ type: 'ui/pinSelected', pinId: 'pin-synced-1' });
+    assert.equal(m.getState().selection.entityId, 'el-heading');
+  });
 });

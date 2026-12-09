@@ -6,6 +6,7 @@ import { makeShadedPalette, type StageHost } from '@dotwork/particle-host/protoc
 import type { DotworkState } from '../../app/state.ts';
 import type { DotworkEvent } from '../../app/events.ts';
 import { selectActiveOverrides, selectActiveProject, selectEntityRows, selectScopedNotes } from '../../app/selectors.ts';
+import { readThreadAnchorTarget } from '../../session/roomAnchors.ts';
 import { coalesceNextQueuedBatch } from './queue.ts';
 import type { QueuedMessageAttachment } from './state.ts';
 
@@ -264,6 +265,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
     entityId: string | null;
     pinId: string | null;
     text: string;
+    anchor?: import('../../session/types.ts').ThreadAnchor | null;
     attachments?: QueuedMessageAttachment[];
   };
 
@@ -368,7 +370,40 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
       const preFrames = await captureMotionFrames(`${callId}-pre`, [0]);
 
       if (deps.sessionTurn) {
-        const res = await deps.sessionTurn(event.text, preFrames);
+        // Attach structured element context when the user submitted/replied on a pinned comment
+        // so the AI Designer knows the exact clicked element, sourceId, file, and component.
+        const pinNote = event.pinId
+          ? state.notes.items.find((n) => n.id === event.pinId) ?? null
+          : null;
+        const pinAnchor = event.anchor ?? pinNote?.anchor ?? null;
+        const anchorTarget = readThreadAnchorTarget(pinAnchor);
+        const resolvedEntityId =
+          event.entityId ?? pinNote?.entityId ?? anchorTarget?.entityId ?? null;
+        const resolvedLabel =
+          anchorTarget?.elementLabel ??
+          targetEnt?.name ??
+          (resolvedEntityId
+            ? state.stage.entities.find((e) => e.id === resolvedEntityId)?.name ??
+              state.stage.runtimeLayers.find((l) => l.id === resolvedEntityId)?.name ??
+              null
+            : null);
+        const contextParts: string[] = [];
+        if (resolvedLabel) contextParts.push(`element: "${resolvedLabel}"`);
+        if (resolvedEntityId) contextParts.push(`id: "${resolvedEntityId}"`);
+        if (anchorTarget?.sourceId) contextParts.push(`sourceId: "${anchorTarget.sourceId}"`);
+        if (anchorTarget?.component) contextParts.push(`component: "${anchorTarget.component}"`);
+        if (anchorTarget?.sourceFile) contextParts.push(`file: "${anchorTarget.sourceFile}"`);
+        if (anchorTarget?.localUv) {
+          contextParts.push(
+            `localUv: [${anchorTarget.localUv[0]}, ${anchorTarget.localUv[1]}]`,
+          );
+        }
+        const promptForAi =
+          event.pinId && contextParts.length > 0
+            ? `[Pinned comment target — ${contextParts.join(', ')}]\n\n${event.text}`
+            : event.text;
+
+        const res = await deps.sessionTurn(promptForAi, preFrames);
         if (cancelledCallIds.has(callId)) return;
         const host = deps.getStageHost();
         if (host && res.patch) {
@@ -693,6 +728,7 @@ export const designerEngine: EngineCreator<DotworkState, DotworkEvent, DesignerE
           entityId: event.entityId,
           pinId,
           text: event.text,
+          anchor: event.anchor ?? null,
           attachments: [],
         });
         return;

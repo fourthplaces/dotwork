@@ -3,7 +3,7 @@
 // and artboard drags, and falls back gracefully to `worldFallback` when an anchor is orphaned.
 
 import type { Box } from '@dotwork/stage-protocol';
-import type { PcGraphInterface, ThreadAnchor } from './types.ts';
+import type { PcGraphInterface, PcLayerNode, ThreadAnchor } from './types.ts';
 
 type HtmlAnchor = Extract<ThreadAnchor, { surface: 'html' }>;
 
@@ -13,9 +13,34 @@ function entryComponentsOf(pcInterface: PcGraphInterface | null) {
   );
 }
 
+/** Find the enclosing top-level component name for a nested `entityId` inside `pcTree`. */
+function findEnclosingComponent(
+  nodes: readonly PcLayerNode[] | null | undefined,
+  entityId: string,
+  enclosingComponent = '',
+): { component: string; sourceId: string | null; sourceFile: string | null; label: string | null } | null {
+  if (!nodes) return null;
+  for (const node of nodes) {
+    const nextComp = node.kind === 'component' ? node.label : enclosingComponent;
+    if (node.virtId === entityId || node.sourceId === entityId) {
+      return {
+        component: nextComp,
+        sourceId: node.sourceId ?? null,
+        sourceFile: node.sourceFile ?? null,
+        label: node.label ?? null,
+      };
+    }
+    if (node.children && node.children.length > 0) {
+      const found = findEnclosingComponent(node.children, entityId, nextComp);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 /**
  * Build a durable surface-typed `ThreadAnchor` when a user drops a pin at `(worldX, worldY)`
- * on an infinite Paperclip HTML canvas.
+ * on an infinite Paperclip HTML canvas, anchoring directly to the clicked element when available.
  */
 export function buildHtmlPinAnchor(params: {
   worldX: number;
@@ -23,14 +48,33 @@ export function buildHtmlPinAnchor(params: {
   entityId: string | null;
   rects: Record<string, Box>;
   pcInterface: PcGraphInterface | null;
+  sourceId?: string | null;
+  sourceFile?: string | null;
+  elementLabel?: string | null;
+  targetBox?: Box | null;
+  pcTree?: readonly PcLayerNode[] | null;
 }): HtmlAnchor {
-  const { worldX, worldY, entityId, rects, pcInterface } = params;
+  const {
+    worldX,
+    worldY,
+    entityId,
+    rects,
+    pcInterface,
+    sourceId,
+    sourceFile,
+    elementLabel,
+    targetBox,
+    pcTree,
+  } = params;
   const entryComps = entryComponentsOf(pcInterface);
   const entryFile = pcInterface?.entry ?? '';
 
-  // 1. Pick the clicked entity rect if valid, otherwise find the smallest artboard frame containing the point.
-  let matchedKey: string | null = entityId && rects[entityId] ? entityId : null;
-  if (!matchedKey) {
+  // 1. Prefer the exact clicked element (from live hitTest or measured rects), otherwise fall back
+  //    to the smallest artboard frame containing the point.
+  let matchedKey: string | null = entityId ?? null;
+  let anchorBox: Box | null =
+    targetBox ?? (entityId && rects[entityId] ? rects[entityId]! : null);
+  if (!anchorBox) {
     let bestArea = Number.POSITIVE_INFINITY;
     for (const [key, box] of Object.entries(rects)) {
       if (!/^frame:\d+$/.test(key)) continue;
@@ -43,30 +87,49 @@ export function buildHtmlPinAnchor(params: {
         const area = Math.max(1, box.width * box.height);
         if (area < bestArea) {
           bestArea = area;
-          matchedKey = key;
+          if (!matchedKey) matchedKey = key;
+          anchorBox = box;
         }
       }
     }
   }
 
   let component = '';
-  let file = entryFile;
-  let sourceIdHint: string | null = null;
+  let file = sourceFile || entryFile;
+  let sourceIdHint: string | null = sourceId ?? null;
+  let resolvedLabel: string | null = elementLabel ?? null;
   let localUv: [number, number] = [0.5, 0.5];
 
-  if (matchedKey && rects[matchedKey]) {
-    const box = rects[matchedKey]!;
-    const u = box.width > 0 ? Math.max(0, Math.min(1, (worldX - box.x) / box.width)) : 0.5;
-    const v = box.height > 0 ? Math.max(0, Math.min(1, (worldY - box.y) / box.height)) : 0.5;
+  if (anchorBox) {
+    const u =
+      anchorBox.width > 0
+        ? Math.max(0, Math.min(1, (worldX - anchorBox.x) / anchorBox.width))
+        : 0.5;
+    const v =
+      anchorBox.height > 0
+        ? Math.max(0, Math.min(1, (worldY - anchorBox.y) / anchorBox.height))
+        : 0.5;
     localUv = [Number(u.toFixed(4)), Number(v.toFixed(4))];
+  }
 
+  if (matchedKey) {
     const frameMatch = /^frame:(\d+)/.exec(matchedKey);
     if (frameMatch) {
       const comp = entryComps[Number(frameMatch[1])];
       if (comp) {
         component = comp.name;
-        file = comp.file || entryFile;
-        sourceIdHint = comp.rootSourceId ?? null;
+        if (!sourceFile) file = comp.file || entryFile;
+        if (!sourceIdHint) sourceIdHint = comp.rootSourceId ?? null;
+        if (!resolvedLabel) resolvedLabel = comp.name;
+      }
+    }
+    if ((!component || !sourceIdHint || !resolvedLabel) && pcTree) {
+      const treeHit = findEnclosingComponent(pcTree, matchedKey);
+      if (treeHit) {
+        if (!component && treeHit.component) component = treeHit.component;
+        if (!sourceIdHint && treeHit.sourceId) sourceIdHint = treeHit.sourceId;
+        if (!sourceFile && treeHit.sourceFile) file = treeHit.sourceFile;
+        if (!resolvedLabel && treeHit.label) resolvedLabel = treeHit.label;
       }
     }
   }
@@ -77,6 +140,7 @@ export function buildHtmlPinAnchor(params: {
     component,
     sourceIdHint,
     instancePath: matchedKey,
+    ...(resolvedLabel ? { elementLabel: resolvedLabel } : {}),
     localUv,
     worldFallback: [Math.round(worldX * 10) / 10, Math.round(worldY * 10) / 10],
     orphaned: false,
@@ -97,7 +161,13 @@ export function resolveHtmlPinWorldPosition(params: {
 
   let box: Box | null = null;
   if (!anchor.orphaned) {
-    if (anchor.component) {
+    // 1. Prefer the exact anchored element's live bounding box (`instancePath` = element virtId/runtimeId)
+    //    so element-attached pins stay glued to that specific element as layout shifts.
+    if (anchor.instancePath && rects[anchor.instancePath]) {
+      box = rects[anchor.instancePath]!;
+    }
+    // 2. Otherwise fall back to the enclosing component's top-level artboard frame box.
+    if (!box && anchor.component) {
       const idx = entryComps.findIndex(
         (c) =>
           c.name === anchor.component ||
@@ -106,9 +176,6 @@ export function resolveHtmlPinWorldPosition(params: {
       if (idx >= 0 && rects[`frame:${idx}`]) {
         box = rects[`frame:${idx}`]!;
       }
-    }
-    if (!box && anchor.instancePath && rects[anchor.instancePath]) {
-      box = rects[anchor.instancePath]!;
     }
   }
 
@@ -124,5 +191,39 @@ export function resolveHtmlPinWorldPosition(params: {
     worldX: anchor.worldFallback[0],
     worldY: anchor.worldFallback[1],
     orphaned: Boolean(anchor.orphaned) || Boolean(anchor.component),
+  };
+}
+
+export interface ThreadAnchorTarget {
+  entityId: string | null;
+  elementLabel: string | null;
+  sourceId: string | null;
+  sourceFile: string | null;
+  component: string | null;
+  localUv: [number, number] | null;
+}
+
+/** Target-agnostic projection of a Room `ThreadAnchor` to its attached element metadata. */
+export function readThreadAnchorTarget(
+  anchor?: ThreadAnchor | null,
+): ThreadAnchorTarget | null {
+  if (!anchor) return null;
+  if ('file' in anchor) {
+    return {
+      entityId: anchor.instancePath ?? null,
+      elementLabel: anchor.elementLabel ?? null,
+      sourceId: anchor.sourceIdHint ?? null,
+      sourceFile: anchor.file || null,
+      component: anchor.component || null,
+      localUv: anchor.localUv ?? null,
+    };
+  }
+  return {
+    entityId: anchor.entityId ?? null,
+    elementLabel: anchor.elementLabel ?? null,
+    sourceId: null,
+    sourceFile: null,
+    component: null,
+    localUv: anchor.localUv ?? null,
   };
 }

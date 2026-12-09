@@ -3,6 +3,7 @@ import type { DotworkState } from '../app/state.ts';
 import { selectInspectorSections } from '../app/selectors.ts';
 import { getStageTelemetrySnapshot } from '../app/telemetryBus.ts';
 import { captureLivePcScreenMap } from './pcSelfHostHmr.ts';
+import { readThreadAnchorTarget } from './roomAnchors.ts';
 import {
   filterDoodleStrokesForDoc,
   type DesignerPatch,
@@ -157,9 +158,44 @@ export function buildStudioFocus(
     playback: {
       playing: s.stage.playing,
     },
-    pin: s.selection.draftPin
-      ? { x: s.selection.draftPin.x, y: s.selection.draftPin.y }
-      : null,
+    pin: (() => {
+      if (s.selection.draftPin) {
+        const dp = s.selection.draftPin;
+        return {
+          status: 'draft',
+          x: dp.x,
+          y: dp.y,
+          ...(dp.worldX != null && dp.worldY != null ? { worldX: dp.worldX, worldY: dp.worldY } : {}),
+          ...(dp.entityId ? { entityId: dp.entityId } : {}),
+          ...(dp.entityName ? { entityName: dp.entityName } : {}),
+          ...(dp.sourceId ? { sourceId: dp.sourceId } : {}),
+          ...(dp.sourceFile ? { sourceFile: dp.sourceFile } : {}),
+          ...(dp.targetBox ? { rect: dp.targetBox } : {}),
+        };
+      }
+      if (s.selection.pinId) {
+        const activePin = s.notes.items.find((n) => n.id === s.selection.pinId);
+        if (activePin?.pin) {
+          const anchorTarget = readThreadAnchorTarget(activePin.anchor);
+          const entityId = activePin.entityId ?? anchorTarget?.entityId ?? null;
+          const rect = entityId ? s.stage.rects[entityId] ?? null : null;
+          return {
+            status: 'active',
+            id: activePin.id,
+            x: activePin.pin.x,
+            y: activePin.pin.y,
+            text: activePin.text,
+            ...(entityId ? { entityId } : {}),
+            ...(anchorTarget?.elementLabel ? { entityName: anchorTarget.elementLabel } : {}),
+            ...(anchorTarget?.sourceId ? { sourceId: anchorTarget.sourceId } : {}),
+            ...(anchorTarget?.sourceFile ? { sourceFile: anchorTarget.sourceFile } : {}),
+            ...(anchorTarget?.component ? { component: anchorTarget.component } : {}),
+            ...(rect ? { rect } : {}),
+          };
+        }
+      }
+      return null;
+    })(),
     ...(extras?.cursor ? { cursor: extras.cursor } : {}),
     lockedParams,
     layers,

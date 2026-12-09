@@ -39,7 +39,11 @@ import {
   splitPcLayerTree,
 } from '../session/pcLayerTree.ts';
 import { isDomSurfaceProject, peerNameColor } from '../session/peerSelection.ts';
-import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
+import {
+  buildHtmlPinAnchor,
+  readThreadAnchorTarget,
+  resolveHtmlPinWorldPosition,
+} from '../session/roomAnchors.ts';
 import { filterDoodleStrokesForDoc, type PcMutationOp } from '../session/types.ts';
 import { useDotwork, useSend, useStageTelemetry } from '../app/hooks.ts';
 import {
@@ -532,6 +536,18 @@ export function Stage(props: {
       reactions: r.reactions,
     }));
 
+    const anchorTarget = readThreadAnchorTarget(n.anchor);
+    const pinTargetId = n.entityId ?? anchorTarget?.entityId ?? null;
+    const pinEntityName =
+      anchorTarget?.elementLabel ??
+      (pinTargetId
+        ? entityRows.find((e) => e.id === pinTargetId)?.name ??
+          resolvePcNodeByRuntimeId(pcTree, pinTargetId, activeSceneIndex)?.label ??
+          null
+        : null) ??
+      anchorTarget?.component ??
+      null;
+
     const basePin = {
       id: n.id,
       index: idx + 1,
@@ -551,6 +567,7 @@ export function Stage(props: {
         .filter((name): name is string => Boolean(name)),
       active: activePinId === n.id,
       label: n.text,
+      entityName: pinEntityName,
     };
 
     if (n.anchor && 'component' in n.anchor) {
@@ -848,10 +865,38 @@ export function Stage(props: {
                       ? { worldX: draftPin.worldX, worldY: draftPin.worldY }
                       : {}),
                     entityName: draftPin.entityName,
+                    targetBox: draftPin.targetBox ?? null,
                   }
                 : null
             }
-            onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
+            onCanvasClick={(point, altKey, hitTarget) =>
+              send({ type: 'ui/canvasClicked', point, altKey, hitTarget })
+            }
+            onCommentHover={(point) => {
+              if (!point) {
+                send({ type: 'ui/entityHovered', entityId: null });
+                return;
+              }
+              const wx = (point.x - transform.x) / Math.max(0.01, transform.z);
+              const wy = (point.y - transform.y) / Math.max(0.01, transform.z);
+              let bestId: string | null = null;
+              let bestArea = Number.POSITIVE_INFINITY;
+              for (const [id, box] of Object.entries(stageRects)) {
+                if (
+                  wx >= box.x &&
+                  wx <= box.x + box.width &&
+                  wy >= box.y &&
+                  wy <= box.y + box.height
+                ) {
+                  const area = Math.max(1, box.width * box.height);
+                  if (area < bestArea) {
+                    bestArea = area;
+                    bestId = id;
+                  }
+                }
+              }
+              send({ type: 'ui/entityHovered', entityId: bestId });
+            }}
             toolMode={inlineTextEdit ? 'textEditing' : canvasToolState.mode}
             onToolEvent={dispatchCanvasTool}
             activeCanvasToolId={resolvedCanvasToolId}
@@ -1450,10 +1495,16 @@ export function Stage(props: {
                       entityId: draftPin.entityId,
                       rects: stageRects,
                       pcInterface,
+                      sourceId: draftPin.sourceId,
+                      sourceFile: draftPin.sourceFile,
+                      elementLabel: draftPin.entityName,
+                      targetBox: draftPin.targetBox,
+                      pcTree: pcTree?.nodes ?? null,
                     })
                   : {
                       surface: 'stage' as const,
                       entityId: draftPin.entityId,
+                      ...(draftPin.entityName ? { elementLabel: draftPin.entityName } : {}),
                       localUv: [draftPin.x, draftPin.y] as [number, number],
                     };
               send({

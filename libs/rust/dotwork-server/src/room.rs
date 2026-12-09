@@ -172,6 +172,8 @@ pub enum ThreadAnchor {
         source_id_hint: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        element_label: Option<String>,
         /// Normalized `[u, v]` inside the anchored element/artboard bounding box (`0..=1`).
         local_uv: [f64; 2],
         /// Fallback infinite-canvas world coordinates `[x, y]` if the target node is deleted.
@@ -184,6 +186,8 @@ pub enum ThreadAnchor {
     Stage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entity_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        element_label: Option<String>,
         local_uv: [f64; 2],
     },
 }
@@ -1326,6 +1330,7 @@ mod tests {
                 component: "HomeGalleryCanvas".to_string(),
                 source_id_hint: Some("abc-1".to_string()),
                 instance_path: Some("frame:4".to_string()),
+                element_label: None,
                 local_uv: [0.5, 0.25],
                 world_fallback: [320.0, 540.0],
                 orphaned: false,

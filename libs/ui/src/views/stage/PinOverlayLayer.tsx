@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Size, Transform } from '@dotwork/stage-protocol';
+import type { Box, Size, Transform } from '@dotwork/stage-protocol';
 import {
   CanvasPinActivityPill,
   CanvasPinComposer,
@@ -31,6 +31,8 @@ export type StagePinItem = {
   seenBy?: string[];
   active: boolean;
   label: string;
+  /** Human-readable attached element / entity name shown in the comment popover header. */
+  entityName?: string | null;
 };
 
 export type StageDraftPin = {
@@ -39,6 +41,7 @@ export type StageDraftPin = {
   worldX?: number;
   worldY?: number;
   entityName: string | null;
+  targetBox?: Box | null;
 };
 
 export type PinOverlayLayerProps = {
@@ -115,6 +118,7 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
               root={{
                 'data-testid': `stage-pin-marker-${pin.id}`,
                 title: badgeTitle,
+                onPointerDown: (e) => e.stopPropagation(),
                 onClick: (e) => {
                   e.stopPropagation();
                   props.onPinClick(pin.id);
@@ -166,9 +170,33 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                 }}
                 header={
                   <>
-                    <span>
-                      Comment #{pin.index}
-                      {pin.orphaned ? ' · detached' : ''}
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <span>
+                        Comment #{pin.index}
+                        {pin.orphaned ? ' · detached' : ''}
+                      </span>
+                      {pin.entityName ? (
+                        <span
+                          data-testid={`stage-pin-target-chip-${pin.id}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            padding: '1px 6px',
+                            borderRadius: 999,
+                            background: 'rgba(110, 231, 183, 0.14)',
+                            border: '1px solid rgba(110, 231, 183, 0.3)',
+                            color: '#a7f3d0',
+                            fontSize: 10,
+                            fontWeight: 550,
+                            maxWidth: 150,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          ◇ {pin.entityName}
+                        </span>
+                      ) : null}
                     </span>
                     <button
                       type="button"
@@ -251,6 +279,7 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
             role: 'dialog',
             'aria-label': 'Canvas comment bubble',
             onClick: (e) => e.stopPropagation(),
+            onPointerDown: (e) => e.stopPropagation(),
           }}
           header={
             <>
@@ -350,7 +379,9 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                 tone="primary"
                 root={{
                   disabled: !pinText.trim(),
-                  onClick: () => {
+                  onPointerDown: (e) => e.stopPropagation(),
+                  onClick: (e) => {
+                    e.stopPropagation();
                     if (!pinText.trim()) return;
                     props.onDraftPinSubmit(pinText.trim(), false);
                     setPinText('');

@@ -1,9 +1,21 @@
-import type { Box, Point, Size } from '@dotwork/stage-protocol';
+import type { Box, NodeRef, Point, Size } from '@dotwork/stage-protocol';
 import type { PendingCanvasFit } from './state.ts';
+
+export type CanvasClickHitTarget = {
+  ref?: NodeRef | null;
+  entityId?: string | null;
+  label?: string | null;
+  box?: Box | null;
+};
 
 export type CanvasEvent =
   | { type: 'ui/canvasResized'; size: Size; viewportWidth?: number }
-  | { type: 'ui/canvasClicked'; point: Point; altKey: boolean }
+  | {
+      type: 'ui/canvasClicked';
+      point: Point;
+      altKey: boolean;
+      hitTarget?: CanvasClickHitTarget | null;
+    }
   | {
       type: 'ui/canvasPanned';
       delta: Point;
