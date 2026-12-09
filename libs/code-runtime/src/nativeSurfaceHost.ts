@@ -1493,14 +1493,13 @@ export function createNativeSelectionManipulator(
 
 export const NATIVE_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
   { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
-  { id: 'frame', label: 'Card', icon: 'card', shortcut: 'F', cursor: 'crosshair' },
-  { id: 'box', label: 'Row', icon: 'row', shortcut: 'R', cursor: 'crosshair' },
+  { id: 'frame', label: 'Frame', icon: 'frame', shortcut: 'F', cursor: 'crosshair' },
   { id: 'text', label: 'Text', icon: 'text', shortcut: 'T', cursor: 'text' },
-  { id: 'image', label: 'Icon', icon: 'icon', shortcut: 'I', cursor: 'copy' },
+  { id: 'image', label: 'Image', icon: 'image', shortcut: 'I', cursor: 'copy' },
 ];
 
 /**
- * Synthesize only the canvas creation tools genuinely backed by a surface's declared `primitives`.
+ * Synthesize only the canonical Figma-standard canvas tools backed by a surface's declared `primitives`.
  * Non-UI stream surfaces (e.g. 3D/game/shader viewports that omit `primitives`) get `undefined`
  * so Studio hides UI layout tools automatically.
  */
@@ -1512,16 +1511,13 @@ export function buildCanvasToolsFromPrimitives(
     { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
   ];
   if (primitives.stack?.trim()) {
-    tools.push({ id: 'frame', label: 'Card', icon: 'card', shortcut: 'F', cursor: 'crosshair' });
-  }
-  if (primitives.row?.trim()) {
-    tools.push({ id: 'box', label: 'Row', icon: 'row', shortcut: 'R', cursor: 'crosshair' });
+    tools.push({ id: 'frame', label: 'Frame', icon: 'frame', shortcut: 'F', cursor: 'crosshair' });
   }
   if (primitives.text?.trim()) {
     tools.push({ id: 'text', label: 'Text', icon: 'text', shortcut: 'T', cursor: 'text' });
   }
   if (primitives.icon?.trim()) {
-    tools.push({ id: 'image', label: 'Icon', icon: 'icon', shortcut: 'I', cursor: 'copy' });
+    tools.push({ id: 'image', label: 'Image', icon: 'image', shortcut: 'I', cursor: 'copy' });
   }
   return tools.length > 1 ? tools : undefined;
 }

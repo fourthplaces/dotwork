@@ -667,6 +667,6 @@ test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed meas
   );
   assert.deepEqual(
     noIconPlugin.canvasTools?.map((t) => t.id),
-    ['select', 'frame', 'box', 'text'],
+    ['select', 'frame', 'text'],
   );
 });

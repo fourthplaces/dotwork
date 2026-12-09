@@ -80,7 +80,6 @@ export const HTML_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
   { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
   { id: 'frame', label: 'Frame', icon: 'frame', shortcut: 'F', cursor: 'crosshair' },
   { id: 'text', label: 'Text', icon: 'text', shortcut: 'T', cursor: 'text' },
-  { id: 'box', label: 'Box', icon: 'box', shortcut: 'R', cursor: 'crosshair' },
   { id: 'image', label: 'Image', icon: 'image', shortcut: 'I', cursor: 'copy' },
 ];
 
