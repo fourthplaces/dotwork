@@ -210,8 +210,23 @@ pub fn splice_midfile_partial_patch(
         return None;
     }
     let start = base_file.find(old_text)?;
+    splice_midfile_partial_patch_at(base_file, start, start + old_text.len(), partial_new)
+}
+
+/// Byte-range variant of [`splice_midfile_partial_patch`] used by Fast Lane `@edit lines` and
+/// `@edit component` (immune to duplicate-substring ambiguity!).
+pub fn splice_midfile_partial_patch_at(
+    base_file: &str,
+    start: usize,
+    end: usize,
+    partial_new: &str,
+) -> Option<String> {
+    if start > end || end > base_file.len() {
+        return None;
+    }
     let prefix = &base_file[..start];
-    let suffix = &base_file[start + old_text.len()..];
+    let old_text = &base_file[start..end];
+    let suffix = &base_file[end..];
 
     // Prefer completed lines so half-typed CSS property names or keywords never bleed into `suffix`.
     let safe_slice = if let Some(last_nl) = partial_new.rfind('\n') {
@@ -268,6 +283,350 @@ pub fn splice_midfile_partial_patch(
     out.push_str(&repaired);
     out.push_str(suffix);
     Some(out)
+}
+
+// =============================================================================
+// Fast Lane Raw `.pc` Streaming Protocol (`@edit` / `@append` + ```pc ... ```)
+// =============================================================================
+
+/// Target addressed by a Fast Lane raw-code streaming header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FastLaneTarget {
+    /// Replace an entire component block by name (`@edit <path> component <Name>`).
+    Component(String),
+    /// Replace a 1-indexed inclusive line range (`@edit <path> lines <start>-<end>`).
+    Lines { start: usize, end: usize },
+    /// Append new `.pc` content to the end of the file (`@append <path>`).
+    Append,
+    /// Replace the entire file (`@edit <path> full`).
+    Full,
+}
+
+/// Incremental parse result of a raw Fast Lane LLM response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FastLaneParse {
+    pub path: String,
+    pub target: FastLaneTarget,
+    /// Raw `.pc` code accumulated inside the fenced block so far (empty until opening fence).
+    pub code: String,
+    /// True once the closing ``` fence has arrived.
+    pub code_complete: bool,
+    /// Plain-text user reply streaming *after* the closing ``` fence.
+    pub reply: String,
+}
+
+/// Format a `.pc` source slice with 1-indexed line numbers (`142 |   render div {`) so the LLM
+/// can emit zero-echo `@edit <file> lines <start>-<end>` ranges accurately.
+pub fn format_numbered_pc_lines(source: &str, start_line_1based: usize) -> String {
+    let mut out = String::with_capacity(source.len() + source.lines().count() * 8);
+    for (idx, line) in source.lines().enumerate() {
+        let ln = start_line_1based + idx;
+        out.push_str(&format!("{ln} | {line}\n"));
+    }
+    out
+}
+
+/// Return byte range `(start_byte, end_byte)` in `base_file` for a 1-indexed inclusive line range
+/// `(start_line..=end_line)`, including the trailing newline of `end_line` if present.
+pub fn line_range_byte_span(
+    base_file: &str,
+    start_line: usize,
+    end_line: usize,
+) -> Result<(usize, usize), String> {
+    if start_line == 0 || end_line < start_line {
+        return Err(format!(
+            "Invalid 1-indexed line range {start_line}-{end_line}."
+        ));
+    }
+    let mut line_starts: Vec<usize> = vec![0];
+    for (idx, b) in base_file.bytes().enumerate() {
+        if b == b'\n' && idx + 1 < base_file.len() {
+            line_starts.push(idx + 1);
+        }
+    }
+    let total_lines = line_starts.len();
+    if start_line > total_lines {
+        return Err(format!(
+            "startLine {start_line} exceeds file length ({total_lines} lines)."
+        ));
+    }
+    let clamped_end = end_line.min(total_lines);
+    let start_byte = line_starts[start_line - 1];
+    let end_byte = if clamped_end < total_lines {
+        line_starts[clamped_end]
+    } else {
+        base_file.len()
+    };
+    Ok((start_byte, end_byte))
+}
+
+/// Strip accidental `142 | ` line-number prefixes if the model copied them from a numbered slice.
+pub fn strip_accidental_line_numbers(code: &str) -> String {
+    let non_empty: Vec<&str> = code.lines().filter(|l| !l.trim().is_empty()).collect();
+    if non_empty.is_empty() {
+        return code.to_string();
+    }
+    let numbered_count = non_empty.iter().filter(|l| split_line_prefix(l).is_some()).count();
+    if numbered_count * 2 < non_empty.len() {
+        return code.to_string();
+    }
+    let had_trailing_nl = code.ends_with('\n');
+    let mut out = String::with_capacity(code.len());
+    for (idx, line) in code.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if let Some(rest) = split_line_prefix(line) {
+            out.push_str(rest);
+        } else {
+            out.push_str(line);
+        }
+    }
+    if had_trailing_nl {
+        out.push('\n');
+    }
+    out
+}
+
+fn split_line_prefix(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let digit_end = trimmed.find(|c: char| !c.is_ascii_digit())?;
+    if digit_end == 0 {
+        return None;
+    }
+    let after_digits = &trimmed[digit_end..];
+    let after_pipe = after_digits.strip_prefix(" | ").or_else(|| after_digits.strip_prefix(" |"))?;
+    Some(after_pipe)
+}
+
+/// Detect and incrementally parse a Fast Lane raw `.pc` response (`@edit ...` or `@append ...`).
+/// Returns `None` if the buffer does not start with a Fast Lane directive (e.g. JSON tool call).
+pub fn parse_fast_lane(raw: &str, default_path: Option<&str>) -> Option<FastLaneParse> {
+    let trimmed_start = raw.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    if !trimmed_start.starts_with("@edit") && !trimmed_start.starts_with("@append") {
+        return None;
+    }
+    let first_nl = trimmed_start.find('\n')?;
+    let header_line = trimmed_start[..first_nl].trim();
+    let (path, target) = parse_fast_lane_header(header_line, default_path)?;
+
+    let rest = &trimmed_start[first_nl + 1..];
+    // Find opening ``` fence line.
+    let mut offset = 0usize;
+    let mut code_start: Option<usize> = None;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            if line.ends_with('\n') {
+                code_start = Some(offset + line.len());
+            }
+            break;
+        }
+        if !trimmed.is_empty() {
+            // Unexpected non-fence text right after directive; wait or reject cleanly.
+            return None;
+        }
+        offset += line.len();
+    }
+
+    let Some(c_start) = code_start else {
+        return Some(FastLaneParse {
+            path,
+            target,
+            code: String::new(),
+            code_complete: false,
+            reply: String::new(),
+        });
+    };
+
+    let after_open = &rest[c_start..];
+    // Scan line-by-line for the closing ``` fence.
+    let mut scan = 0usize;
+    for line in after_open.split_inclusive('\n') {
+        if line.trim() == "```" {
+            let raw_code = &after_open[..scan];
+            let code = strip_accidental_line_numbers(raw_code);
+            let reply_start = scan + line.len();
+            let reply = after_open[reply_start..].trim().to_string();
+            return Some(FastLaneParse {
+                path,
+                target,
+                code,
+                code_complete: true,
+                reply,
+            });
+        }
+        scan += line.len();
+    }
+
+    // Still streaming inside the ```pc block.
+    // Drop a trailing partial `` ` `` / `` `` `` line that might be the closing fence starting.
+    let raw_code = if let Some(last_nl) = after_open.rfind('\n') {
+        let tail = after_open[last_nl + 1..].trim();
+        if tail == "`" || tail == "``" || tail == "```" {
+            &after_open[..=last_nl]
+        } else {
+            after_open
+        }
+    } else {
+        after_open
+    };
+
+    Some(FastLaneParse {
+        path,
+        target,
+        code: strip_accidental_line_numbers(raw_code),
+        code_complete: false,
+        reply: String::new(),
+    })
+}
+
+fn parse_fast_lane_header(
+    header: &str,
+    default_path: Option<&str>,
+) -> Option<(String, FastLaneTarget)> {
+    let tokens: Vec<&str> = header.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    match tokens[0] {
+        "@append" => {
+            let path = tokens
+                .get(1)
+                .copied()
+                .or(default_path)
+                .map(|p| p.trim_matches('"').trim_matches('\'').to_string())?;
+            if path.is_empty() {
+                return None;
+            }
+            Some((path, FastLaneTarget::Append))
+        }
+        "@edit" => {
+            let path = tokens
+                .get(1)?
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
+            let mode = tokens.get(2).copied().unwrap_or("full");
+            match mode {
+                "component" => {
+                    let comp = tokens.get(3)?.trim_matches('"').trim_matches('\'').to_string();
+                    if comp.is_empty() {
+                        return None;
+                    }
+                    Some((path, FastLaneTarget::Component(comp)))
+                }
+                "lines" | "line" => {
+                    let spec = tokens.get(3)?;
+                    let (a, b) = if let Some((l, r)) = spec.split_once('-').or_else(|| spec.split_once(':')) {
+                        (l.trim_start_matches('L').parse::<usize>().ok()?, r.trim_start_matches('L').parse::<usize>().ok()?)
+                    } else {
+                        let single = spec.trim_start_matches('L').parse::<usize>().ok()?;
+                        (single, single)
+                    };
+                    Some((path, FastLaneTarget::Lines { start: a, end: b }))
+                }
+                "full" => Some((path, FastLaneTarget::Full)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Apply a Fast Lane parse (either streaming mid-fence or final) onto `base_file`, returning the
+/// full `.pc` document ready for live preview streaming or off-screen commit validation.
+///
+/// For `FastLaneTarget::Component`, pass `component_line_range` (`(line_start, line_end)`, 1-based
+/// inclusive from `ComponentSlice`) so splicing uses exact line byte offsets — immune to CRLF or
+/// duplicate-substring quirks — and automatically preserves any leading `/** @frame(...) */` doc
+/// comment if the model omitted it when rewriting the component.
+pub fn apply_fast_lane_to_source(
+    parsed: &FastLaneParse,
+    base_file: Option<&str>,
+    component_line_range: Option<(usize, usize)>,
+) -> Result<Option<String>, String> {
+    let code = parsed.code.as_str();
+    if code.trim().is_empty() {
+        return Ok(None);
+    }
+
+    match &parsed.target {
+        FastLaneTarget::Full => Ok(Some(code.to_string())),
+        FastLaneTarget::Append => {
+            let base = base_file.unwrap_or("");
+            if parsed.code_complete {
+                let sep = if base.trim().is_empty() { "" } else { "\n\n" };
+                Ok(Some(format!("{}{sep}{}\n", base.trim_end(), code.trim())))
+            } else {
+                // Streaming append at EOF: `parse_document_streaming` recovers open braces cleanly!
+                let safe = if let Some(last_nl) = code.rfind('\n') {
+                    &code[..=last_nl]
+                } else {
+                    return Ok(None);
+                };
+                if safe.trim().is_empty() {
+                    return Ok(None);
+                }
+                let sep = if base.trim().is_empty() { "" } else { "\n\n" };
+                Ok(Some(format!("{}{sep}{safe}", base.trim_end())))
+            }
+        }
+        FastLaneTarget::Component(comp_name) => {
+            let base = base_file.ok_or_else(|| {
+                format!("Base file \"{}\" not found for @edit component {comp_name}.", parsed.path)
+            })?;
+            let (line_start, line_end) = component_line_range.ok_or_else(|| {
+                format!("Component \"{comp_name}\" not found in \"{}\".", parsed.path)
+            })?;
+            let (mut s_byte, e_byte) = line_range_byte_span(base, line_start, line_end)?;
+            // If the existing component span starts with a `/** ... */` doc comment (e.g. `@frame`)
+            // and the replacement starts directly with `public component` / `component`, preserve
+            // the doc comment verbatim so artboard coordinates never disappear!
+            let old_span = &base[s_byte..e_byte];
+            if old_span.trim_start().starts_with("/**") && !code.trim_start().starts_with("/**") {
+                if let Some(doc_end) = old_span.find("*/") {
+                    let after_doc = doc_end + 2;
+                    let skip_nl = old_span[after_doc..]
+                        .find(|c: char| !c.is_ascii_whitespace())
+                        .unwrap_or(0);
+                    s_byte += after_doc + skip_nl;
+                }
+            }
+            if parsed.code_complete {
+                let mut replacement = code.trim().to_string();
+                if e_byte < base.len() && !replacement.ends_with('\n') {
+                    replacement.push('\n');
+                }
+                let mut out = String::with_capacity(base.len() + replacement.len());
+                out.push_str(&base[..s_byte]);
+                out.push_str(&replacement);
+                out.push_str(&base[e_byte..]);
+                Ok(Some(out))
+            } else {
+                Ok(splice_midfile_partial_patch_at(base, s_byte, e_byte, code))
+            }
+        }
+        FastLaneTarget::Lines { start, end } => {
+            let base = base_file.ok_or_else(|| {
+                format!("Base file \"{}\" not found for @edit lines {start}-{end}.", parsed.path)
+            })?;
+            let (s_byte, e_byte) = line_range_byte_span(base, *start, *end)?;
+            if parsed.code_complete {
+                let mut replacement = code.to_string();
+                if e_byte < base.len() && !replacement.ends_with('\n') {
+                    replacement.push('\n');
+                }
+                let mut out = String::with_capacity(base.len() + replacement.len());
+                out.push_str(&base[..s_byte]);
+                out.push_str(&replacement);
+                out.push_str(&base[e_byte..]);
+                Ok(Some(out))
+            } else {
+                Ok(splice_midfile_partial_patch_at(base, s_byte, e_byte, code))
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -500,5 +859,58 @@ public component Sibling {
         let (doc, _) = paperclip::parse_document_streaming(&proj.pc_source, "a.pc")
             .expect("multi-hunk projected doc must parse");
         assert_eq!(doc.components.len(), 2);
+    }
+
+    #[test]
+    fn fast_lane_streams_lines_component_append_and_reply() {
+        let base = "target html\n\npublic component A {\n  render div a {\n    style {\n      color: #111\n    }\n  }\n}\n\npublic component B {\n  render div b {\n    style {\n      color: #222\n    }\n  }\n}\n";
+
+        // 1. Mid-stream `@edit a.pc lines 5-7` with half-typed line
+        let streaming = "@edit a.pc lines 5-7\n```pc\n    style {\n      color: #00ff88\n      backgr";
+        let fl = parse_fast_lane(streaming, None).expect("parse streaming fast lane");
+        assert!(!fl.code_complete);
+        assert_eq!(fl.target, FastLaneTarget::Lines { start: 5, end: 7 });
+        let spliced = apply_fast_lane_to_source(&fl, Some(base), None)
+            .unwrap()
+            .expect("mid-stream lines splice");
+        assert!(spliced.contains("color: #00ff88"));
+        assert!(spliced.contains("public component B"));
+        assert!(!spliced.contains("backgr"));
+        let (doc, _) = paperclip::parse_document_streaming(&spliced, "a.pc").unwrap();
+        assert_eq!(doc.components.len(), 2);
+
+        // 2. Completed `@edit a.pc lines 5-7` + streaming reply + accidental line numbers stripped
+        let complete = "@edit a.pc lines 5-7\n```pc\n5 |     style {\n6 |       color: #00ff88\n7 |     }\n```\nUpdated A to neon green.";
+        let fl2 = parse_fast_lane(complete, None).expect("parse complete fast lane");
+        assert!(fl2.code_complete);
+        assert_eq!(fl2.reply, "Updated A to neon green.");
+        let final_src = apply_fast_lane_to_source(&fl2, Some(base), None)
+            .unwrap()
+            .expect("final splice");
+        assert!(!final_src.contains("5 |"));
+        assert!(final_src.contains("color: #00ff88"));
+        let doc2 = paperclip::parse_document(&final_src, "a.pc").expect("strict parse");
+        assert_eq!(doc2.components.len(), 2);
+
+        // 3. `@append a.pc` streaming new artboard C
+        let append_stream = "@append a.pc\n```pc\npublic component C {\n  render div c {\n    style {\n      color: #ff00aa\n";
+        let fl3 = parse_fast_lane(append_stream, None).expect("parse append stream");
+        let app_src = apply_fast_lane_to_source(&fl3, Some(base), None)
+            .unwrap()
+            .expect("append preview");
+        let (doc3, _) = paperclip::parse_document_streaming(&app_src, "a.pc").unwrap();
+        assert_eq!(doc3.components.len(), 3);
+        // 4. `@edit a.pc component A` preserves leading `/** @frame(...) */` doc comment even on CRLF!
+        let crlf_base = "target html\r\n\r\n/**\r\n * @frame(x: 100, y: 200, width: 320, height: 320)\r\n */\r\npublic component A {\r\n  render div a {\r\n    style {\r\n      color: #111\r\n    }\r\n  }\r\n}\r\n\r\npublic component B {\r\n  render div b {}\r\n}\r\n";
+        let comp_edit = "@edit a.pc component A\n```pc\npublic component A {\n  render div a {\n    style {\n      color: #00f5d4\n    }\n  }\n}\n```\nUpdated A.";
+        let fl4 = parse_fast_lane(comp_edit, None).expect("parse component edit");
+        let comp_out = apply_fast_lane_to_source(&fl4, Some(crlf_base), Some((3, 12)))
+            .unwrap()
+            .expect("component splice");
+        assert!(comp_out.contains("@frame(x: 100, y: 200, width: 320, height: 320)"));
+        assert!(comp_out.contains("color: #00f5d4"));
+        assert!(comp_out.contains("public component B"));
+        let doc4 = paperclip::parse_document(&comp_out, "a.pc").expect("strict parse component edit");
+        assert_eq!(doc4.components.len(), 2);
     }
 }

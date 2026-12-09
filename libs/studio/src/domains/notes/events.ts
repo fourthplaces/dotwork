@@ -116,5 +116,11 @@ export type NotesEvent =
       projectId: string;
       message: RoomMessage;
     }
+  | {
+      type: 'notes/chatDeltaReceived';
+      turnId: string;
+      text: string;
+      streaming: boolean;
+    }
   | { type: 'store/notesLoaded'; items: NoteItem[] }
   | { type: 'store/notesSaved'; callId: string };
