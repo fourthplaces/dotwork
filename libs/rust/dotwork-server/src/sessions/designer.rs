@@ -26,10 +26,17 @@ impl SessionStore {
             .and_then(|m| m.get("ownerComponentName"))
             .and_then(Value::as_str)
             .map(str::to_string);
+        let meta_source_file = obs
+            .focus
+            .selected_layer_meta
+            .as_ref()
+            .and_then(|m| m.get("sourceFile"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let auto_focus = focus_override
             .map(str::to_string)
             .or(meta_source_id)
-            .or(meta_owner_comp)
+            .or_else(|| meta_owner_comp.clone())
             .or_else(|| obs.focus.selected_entity_id.clone())
             .or_else(|| obs.focus.selected_layer_name.clone());
 
@@ -264,6 +271,71 @@ impl SessionStore {
             .and_then(|v| v.get("pipelines").cloned())
             .unwrap_or_else(|| json!([]));
 
+        // Pre-inline verbatim `.pc` source for the user's selected component (or concise active
+        // file / tail at Document Scope) so the AI can edit in 1 shot without wasting read steps.
+        let selected_file = meta_source_file
+            .as_deref()
+            .or(obs.focus.active_pc_path.as_deref())
+            .or_else(|| (!entry_file.is_empty()).then_some(entry_file.as_str()));
+        let selected_component_source: Value = match (selected_file, meta_owner_comp.as_deref()) {
+            (Some(f), Some(comp)) if !comp.trim().is_empty() => self
+                .pc_read_component(session_id, f, comp)
+                .ok()
+                .map(|slice| {
+                    let capped = if slice.source.chars().count() > 4_800 {
+                        let mut s: String = slice.source.chars().take(4_800).collect();
+                        s.push_str("\n/* ...truncated; call dotwork_pc_read_component for full slice */");
+                        s
+                    } else {
+                        slice.source
+                    };
+                    json!({
+                        "file": slice.file,
+                        "component": slice.component,
+                        "lineStart": slice.line_start,
+                        "lineEnd": slice.line_end,
+                        "source": capped,
+                        "referencedTokens": slice.referenced_tokens,
+                    })
+                })
+                .unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        let (active_pc_source, active_pc_tail) = if selected_component_source.is_null() {
+            if let Some(f) = selected_file {
+                let clean = f.trim_start_matches('/').trim_start_matches("pc/");
+                let full_key = format!("pc/{clean}");
+                match self.read_workspace_doc(session_id, &full_key) {
+                    Ok(Some((_, bytes))) => match String::from_utf8(bytes) {
+                        Ok(txt) if txt.chars().count() <= 6_500 => (
+                            json!({ "file": clean, "source": txt, "complete": true }),
+                            Value::Null,
+                        ),
+                        Ok(txt) => {
+                            let lines: Vec<&str> = txt.lines().collect();
+                            let total_lines = lines.len();
+                            let keep = total_lines.min(60);
+                            let tail = lines[total_lines.saturating_sub(keep)..].join("\n");
+                            (
+                                Value::Null,
+                                json!({
+                                    "file": clean,
+                                    "tail": tail,
+                                    "totalLines": total_lines,
+                                }),
+                            )
+                        }
+                        Err(_) => (Value::Null, Value::Null),
+                    },
+                    _ => (Value::Null, Value::Null),
+                }
+            } else {
+                (Value::Null, Value::Null)
+            }
+        } else {
+            (Value::Null, Value::Null)
+        };
+
         let brief = json!({
             "sessionId": session_id,
             "title": obs.snapshot.get("title").cloned().unwrap_or(Value::Null),
@@ -272,6 +344,9 @@ impl SessionStore {
             "liveStudioAttached": obs.live_studio_attached,
             "focus": obs.focus,
             "autoFocusQuery": auto_focus,
+            "selectedComponentSource": selected_component_source,
+            "activePcSource": active_pc_source,
+            "activePcTail": active_pc_tail,
             "pcComponentMap": pc_component_map,
             "liveScreenMap": live_screen_map,
             "pcOutline": outline_text,
@@ -1061,9 +1136,9 @@ Available tools (identical to Dotwork MCP):
 - "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing", "focusUser"?: boolean } — highlight a component/frame on canvas; pass `focusUser: true` when the user asks to show/locate/focus a component so Studio frames and illuminates it
 - "session_point": { "intent"?: "show"|"ambient", "stops": [{ "target": { "kind":"node"|"region"|"layer"|"control"|"file", ... }, "caption"?: string, "preview"?: { "scene"?, "variant"?, "cue"?, "t"? }, "select"?: boolean }] } — point at or walk through 1..12 spots across Canvas nodes/instances, visual regions, Layers rows, or Inspector controls/tokens (returns clickable focusUrl & deepLink)
 - "session_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
-- "patch_pc_text": { "path": string, "oldText": string, "newText": string, "label"?: string } — PREFERRED surgical editor for `.pc` files (especially multi-artboard files or adding variants, `blend time` animations, elements, or stage-level edits!): replaces the exact `oldText` substring inside the full `.pc` file while preserving all sibling components/headers verbatim, validates off-screen, publishes live, and captures a post-edit AFTER screenshot!
+- "patch_pc_text": { "path": string, "oldText"?: string, "newText"?: string, "patches"?: [{ "oldText": string, "newText": string }], "label"?: string, "finishReply"?: string, "quickReplies"?: [{ "label": string, "prompt": string }] } — PREFERRED 1-shot surgical editor for `.pc` files (multi-artboard edits, variants, `blend time` animations, elements, or adding new artboards): replaces exact `oldText` substring(s) while preserving all sibling components/headers verbatim, streams tokens LIVE onto the canvas as you generate them, verifies off-screen, and commits atomically! Put `path` + `oldText`/`newText` (or `patches`) BEFORE `finishReply`. Include `finishReply` whenever no follow-up tool calls are needed (and `brief.doodleStrokes` is empty) to finish in 1 single fast turn!
 - "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical single-property AST edit. `Expr` uses tagged objects `{"kind":"str","value":"12px"}`, `{"kind":"raw","value":"rotate(8deg)"}`, `{"kind":"hexColor","value":"#f59e0b"}`, `{"kind":"number","value":0.5}`, `{"kind":"bool","value":true}`. Common ops: `{"op":"setElementStyleDecl","elementId":"#id","variantCombo":[],"property":"transform","value":{"kind":"str","value":"..."}}`, `{"op":"setBlendProp","component":"Name","blendIndex":0,"property":"duration","value":{"kind":"str","value":"1.2s"}}`, `{"op":"upsertBlendStop","component":"Name","blendIndex":0,"percent":50,"state":"peak","easing":{"kind":"str","value":"easeInOut"}}`. For adding new `variant`s, `blend time` blocks, or multi-line edits, use `"patch_pc_text"` instead!
-- "project_write_pc": { "path": string, "content": string, "label"?: string } — write an entire `.pc` file (verifies off-screen against `schema.json`, publishes live, and captures an AFTER screenshot; ALWAYS include `target <brief.target>` and ALL sibling components — for editing one component in a multi-component file, prefer `"patch_pc_text"`!)
+- "project_write_pc": { "path": string, "content": string, "label"?: string, "finishReply"?: string, "quickReplies"?: [{ "label": string, "prompt": string }] } — write an entire `.pc` file (streams tokens LIVE onto the canvas, verifies off-screen against `schema.json`, and publishes live; ALWAYS include `target <brief.target>` and ALL sibling components — for editing one component in a multi-component file, prefer `"patch_pc_text"`!). Put `path` + `content` BEFORE `finishReply`; include `finishReply` when `brief.doodleStrokes` is empty to commit & finish in 1 single turn!
 - "dotwork_pc_stream": { "path": string, "mode": "replace"|"append"|"commit"|"abort", "chunk"?: string } — stream or commit full Paperclip `.pc` component edits live
 - "session_observe": { "includeImage"?: boolean } — capture a fresh rendered canvas PNG
 - "dotwork_read_code": { "path": string } — read `behavior.js` or engine code
@@ -1084,7 +1159,7 @@ Available tools (identical to Dotwork MCP):
 2. Finish & reply to user:
 { "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
 
-Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`. For Paperclip HTML/SwiftUI motion (wiggles, bounces, orbits, morphs, pulses), use Paperclip's zero-JS motion DSL inside the enclosing component: declare `variant <pose>` (e.g. `variant wiggleLeft`, `variant wiggleRight`), add `style variant <pose> { transform: ... }` on the target element(s), and add a `blend time <name> { duration: 0.9s; loop: infinite; 0% -> *; 30% -> wiggleLeft with easeInOut; 70% -> wiggleRight with easeInOut; 100% -> * }` block (multiple named `blend time` blocks run in parallel cleanly!). When editing an element's animation or structure inside a component or multi-artboard file, read the component (`dotwork_pc_read_component`) or full file (`dotwork_workspace_read`) first, then apply the edit with `patch_pc_text` so sibling artboards and imports stay intact. When the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. When `brief.doodleStrokes` is non-empty, the attached live canvas screenshot already composites the user's hand-drawn ink strokes directly over the scene — visually inspect BOTH the composited image and raw stroke coordinates (plus any `targetId`/`targetLabel` binding the stroke to a specific selected layer, and any `motionProfile` capturing hand-drawn `durationMs`, `pacing`, `easingHint`, and `direction`) to infer freely what they sketched and how fast/smoothly they want it to move, and check `brief.pipelines` for any custom engine `promptGuide`, `styles`, and `stages`. For concise `.pc` scenes or custom engines (like `custom/watercolor`), call `project_write_pc` directly (it automatically verifies off-screen against `schema.json`, publishes live, and captures a post-edit AFTER screenshot when Studio is attached). When a post-edit AFTER screenshot is attached (Image 2 alongside Image 1 BEFORE), visually inspect Image 2 to confirm the rendered result matches the request and doodles: if it looks great, return `{"done": true, "reply": "..."}` describing what you visually confirmed in the updated render; if something clearly missed the mark, make at most ONE concise refinement pass with `project_write_pc` and then finish. Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, respect `focus.lockedParams`, and finish as soon as the request is satisfied with a warm `"done": true` reply explaining what you saw and updated. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."##;
+Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`. FAST-PATH RULE: When `brief.selectedComponentSource` (for a selected component/element) or `brief.activePcSource` / `brief.activePcTail` (at Document Scope, e.g. to append a new artboard right after the last lines in `activePcTail`) ALREADY contains the verbatim `.pc` lines you need, DO NOT waste a step calling `dotwork_pc_read_component` or `dotwork_workspace_read` — call `patch_pc_text` directly on Step 0 with `"finishReply"` so the edit streams live onto the canvas and completes in ONE shot! For Paperclip HTML/SwiftUI motion (wiggles, bounces, orbits, morphs, pulses), use Paperclip's zero-JS motion DSL inside the enclosing component: declare `variant <pose>` (e.g. `variant wiggleLeft`, `variant wiggleRight`), add `style variant <pose> { transform: ... }` on the target element(s), and add a `blend time <name> { duration: 0.9s; loop: infinite; 0% -> *; 30% -> wiggleLeft with easeInOut; 70% -> wiggleRight with easeInOut; 100% -> * }` block (multiple named `blend time` blocks run in parallel cleanly!). When editing an element outside `selectedComponentSource` / `activePcSource`, read the target component (`dotwork_pc_read_component`) or full file (`dotwork_workspace_read`) first, then apply the edit with `patch_pc_text` + `"finishReply"` so sibling artboards and imports stay intact. When the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. When `brief.doodleStrokes` is non-empty, the attached live canvas screenshot already composites the user's hand-drawn ink strokes directly over the scene — visually inspect BOTH the composited image and raw stroke coordinates (plus any `targetId`/`targetLabel` binding the stroke to a specific selected layer, and any `motionProfile` capturing hand-drawn `durationMs`, `pacing`, `easingHint`, and `direction`) to infer freely what they sketched and how fast/smoothly they want it to move, and check `brief.pipelines` for any custom engine `promptGuide`, `styles`, and `stages`. For concise `.pc` scenes or custom engines (like `custom/watercolor`), call `project_write_pc` directly (it automatically verifies off-screen against `schema.json`, publishes live, and captures a post-edit AFTER screenshot when Studio is attached). When a post-edit AFTER screenshot is attached (Image 2 alongside Image 1 BEFORE), visually inspect Image 2 to confirm the rendered result matches the request and doodles: if it looks great, return `{"done": true, "reply": "..."}` describing what you visually confirmed in the updated render; if something clearly missed the mark, make at most ONE concise refinement pass with `project_write_pc` and then finish. Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, respect `focus.lockedParams`, and finish as soon as the request is satisfied with a warm `"done": true` reply explaining what you saw and updated. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."##;
 
         let turn_id = next_room_id("turn");
         // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered
@@ -1142,12 +1217,27 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
             .get("liveStudioAttached")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if current_images.is_empty() && !has_doodles {
+            if let Some(png) = cached_preview.clone() {
+                current_images.push(crate::designer::VisionImageInput {
+                    mime_type: "image/png".to_string(),
+                    data_base64: B64.encode(png),
+                });
+            }
+        }
         if live_attached && (current_images.is_empty() || has_doodles) {
             let plan = CapturePlan::Single {
                 at_secs: None,
                 preview_patch: None,
             };
-            if let Ok(cap) = self.capture_visual(session_id, &plan).await {
+            // Bound opportunistic pre-turn capture to 1.5s so an observer WS or backgrounded tab
+            // never stalls the AI turn before the first token!
+            if let Ok(Ok(cap)) = tokio::time::timeout(
+                std::time::Duration::from_millis(1_500),
+                self.capture_visual(session_id, &plan),
+            )
+            .await
+            {
                 if let Some(png) = cap.contact_sheet_png {
                     current_images.insert(
                         0,
@@ -1315,20 +1405,180 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                 serde_json::to_string(&compact_steps).unwrap_or_else(|_| "[]".to_string()),
             );
 
-            let vision_fut = self
-                .designer
-                .vision_json(AGENT_SYSTEM_PROMPT, &user_prompt, &current_images);
-            let decision_opt = tokio::select! {
-                _ = cancel_notify.notified() => None,
-                res = vision_fut => Some(res),
+            let default_pc_entry = brief
+                .get("pcEntry")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let live_stream_id = format!("agent:{turn_id}:s{step_idx}");
+            let mut streamed_path: Option<String> = None;
+            let mut stream_preview_frames: usize = 0;
+
+            let decision_opt = {
+                let step_images: &[crate::designer::VisionImageInput] =
+                    if step_idx == 0 || has_doodles || current_images.len() >= 2 {
+                        &current_images
+                    } else {
+                        &[]
+                    };
+
+                let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                let on_delta: crate::designer::TokenDeltaCallback = Arc::new(move |chunk: &str| {
+                    let _ = delta_tx.send(chunk.to_string());
+                });
+
+                let vision_fut = self.designer.vision_json_stream(
+                    AGENT_SYSTEM_PROMPT,
+                    &user_prompt,
+                    step_images,
+                    on_delta,
+                );
+                tokio::pin!(vision_fut);
+
+                let mut raw_stream_buf = String::new();
+                let mut last_pc_emit: Option<std::time::Instant> = None;
+                let mut last_thought_emit: Option<std::time::Instant> = None;
+                let mut last_thought_sent = String::new();
+                let mut last_projected_pc = String::new();
+                let mut base_file_cache: BTreeMap<String, String> = BTreeMap::new();
+
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = cancel_notify.notified() => break None,
+                        res = &mut vision_fut => break Some(res),
+                        maybe_delta = delta_rx.recv() => {
+                            let Some(delta) = maybe_delta else {
+                                // Sender dropped right before future resolves; wait for `vision_fut`.
+                                break tokio::select! {
+                                    _ = cancel_notify.notified() => None,
+                                    res = &mut vision_fut => Some(res),
+                                };
+                            };
+                            raw_stream_buf.push_str(&delta);
+                            while let Ok(more) = delta_rx.try_recv() {
+                                raw_stream_buf.push_str(&more);
+                            }
+
+                            let now = std::time::Instant::now();
+                            // Stream live `thought` text to Studio's activity pill (<1s feedback!).
+                            if last_thought_emit
+                                .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(180))
+                            {
+                                if let Some(th) = crate::pc_stream_projector::extract_partial_json_string(
+                                    &raw_stream_buf,
+                                    "thought",
+                                ) {
+                                    let clean_th = th.value.trim();
+                                    if clean_th.len() >= 8 && clean_th != last_thought_sent {
+                                        last_thought_sent = clean_th.to_string();
+                                        last_thought_emit = Some(now);
+                                        self.set_agent_activity_connection(
+                                            session_id,
+                                            &chat_ctx.actor.id,
+                                            Some(&chat_ctx.connection_id),
+                                            &chat_ctx.actor.name,
+                                            ParticipantActivity {
+                                                status: ActivityStatus::Proposing,
+                                                label: Some(truncate_label(clean_th, 46)),
+                                                target_scope: target_scope.clone(),
+                                            },
+                                            Some(90_000),
+                                        );
+                                    }
+                                }
+                            }
+
+                            // Project streaming `.pc` tokens onto Studio's Shadow DOM at ~22fps (45ms).
+                            if last_pc_emit
+                                .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(45))
+                            {
+                                let projected = crate::pc_stream_projector::project_streaming_pc(
+                                    &raw_stream_buf,
+                                    default_pc_entry.as_deref(),
+                                    |target_path| {
+                                        if let Some(cached) = base_file_cache.get(target_path) {
+                                            return Some(cached.clone());
+                                        }
+                                        let clean_rel = target_path
+                                            .trim_start_matches('/')
+                                            .trim_start_matches("pc/");
+                                        for cand in [
+                                            format!("pc/{clean_rel}"),
+                                            target_path.to_string(),
+                                            clean_rel.to_string(),
+                                        ] {
+                                            if let Ok(Some((_, bytes))) =
+                                                self.read_workspace_doc(session_id, &cand)
+                                            {
+                                                if let Ok(txt) = String::from_utf8(bytes) {
+                                                    base_file_cache
+                                                        .insert(target_path.to_string(), txt.clone());
+                                                    return Some(txt);
+                                                }
+                                            }
+                                        }
+                                        None
+                                    },
+                                );
+                                if let Some(proj) = projected {
+                                    if let Some(ref proj_path) = proj.path {
+                                        if proj.pc_source != last_projected_pc {
+                                            last_pc_emit = Some(now);
+                                            if let Ok(ack) = self.stream_pc_preview_chunk(
+                                                session_id,
+                                                proj_path,
+                                                &proj.pc_source,
+                                                chat_ctx.actor.clone(),
+                                                &live_stream_id,
+                                            ) {
+                                                streamed_path = Some(proj_path.clone());
+                                                if ack.get("applied").and_then(Value::as_bool)
+                                                    == Some(true)
+                                                {
+                                                    last_projected_pc = proj.pc_source;
+                                                    stream_preview_frames += 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             };
+
             if turn_cancelled.load(Ordering::SeqCst) || decision_opt.is_none() {
+                if let Some(sp) = streamed_path.take() {
+                    let _ = self.stream_pc_chunk_with_options(
+                        session_id,
+                        &sp,
+                        "abort",
+                        "",
+                        chat_ctx.actor.clone(),
+                        Some(&live_stream_id),
+                        None,
+                        false,
+                    );
+                }
                 final_reply = Some("Stopped — ready for your next direction.".to_string());
                 break;
             }
             let decision = match decision_opt.unwrap() {
                 Ok(v) => v,
                 Err(e) => {
+                    if let Some(sp) = streamed_path.take() {
+                        let _ = self.stream_pc_chunk_with_options(
+                            session_id,
+                            &sp,
+                            "abort",
+                            "",
+                            chat_ctx.actor.clone(),
+                            Some(&live_stream_id),
+                            None,
+                            false,
+                        );
+                    }
                     self.remove_presence_connection(
                         session_id,
                         &chat_ctx.actor.id,
@@ -1355,6 +1605,18 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                     .is_some_and(|a| a.eq_ignore_ascii_case("done"));
 
             if is_done {
+                if let Some(sp) = streamed_path.take() {
+                    let _ = self.stream_pc_chunk_with_options(
+                        session_id,
+                        &sp,
+                        "abort",
+                        "",
+                        chat_ctx.actor.clone(),
+                        Some(&live_stream_id),
+                        None,
+                        false,
+                    );
+                }
                 // If a mid-turn steering update arrived while the model was finalizing,
                 // absorb it and take one more step instead of silently dropping it!
                 let mut late_steered = false;
@@ -1400,6 +1662,18 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                 .to_string();
 
             if action.is_empty() {
+                if let Some(sp) = streamed_path.take() {
+                    let _ = self.stream_pc_chunk_with_options(
+                        session_id,
+                        &sp,
+                        "abort",
+                        "",
+                        chat_ctx.actor.clone(),
+                        Some(&live_stream_id),
+                        None,
+                        false,
+                    );
+                }
                 final_reply = decision
                     .get("reply")
                     .and_then(Value::as_str)
@@ -1454,6 +1728,20 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
             );
 
             let mut mutated_doc = false;
+            let mut one_shot_finish: Option<(String, Vec<crate::dotproj::QuickReplyOption>)> = None;
+            let finish_reply_candidate = args
+                .get("finishReply")
+                .or_else(|| decision.get("finishReply"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let finish_quick_replies: Vec<crate::dotproj::QuickReplyOption> = args
+                .get("quickReplies")
+                .or_else(|| decision.get("quickReplies"))
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+
             let step_result: Result<(Value, Option<Vec<u8>>), String> = if canonical_tool == "set_patch" {
                 match serde_json::from_value::<DesignerPatch>(args.clone()) {
                     Ok(patch) => {
@@ -1497,6 +1785,9 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                             ))
                         }
                         Ok(_) => {
+                            if streamed_path.take().is_some() {
+                                self.clear_streaming_preview(session_id, &live_stream_id);
+                            }
                             let mut write_args = args.clone();
                             if let Some(obj) = write_args.as_object_mut() {
                                 obj.insert("sessionId".to_string(), json!(session_id));
@@ -1518,7 +1809,14 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                                     let val = reply.first_json();
                                     let mut png = reply.first_png_bytes();
                                     let mut post_edit_captured = png.is_some();
-                                    if png.is_none()
+                                    let can_one_shot =
+                                        !has_doodles && finish_reply_candidate.is_some();
+                                    if can_one_shot {
+                                        if let Some(fr) = finish_reply_candidate.clone() {
+                                            one_shot_finish =
+                                                Some((fr, finish_quick_replies.clone()));
+                                        }
+                                    } else if png.is_none()
                                         && self.live_bridge.has_live_client(session_id)
                                         && !turn_cancelled.load(Ordering::SeqCst)
                                     {
@@ -1686,23 +1984,48 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                             .map(str::to_string)
                     })
                     .unwrap_or_else(|| "index.pc".to_string());
-                let old_text = args
-                    .get("oldText")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let new_text = args
-                    .get("newText")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
                 let label = args
                     .get("label")
                     .and_then(Value::as_str)
                     .unwrap_or("Patch Paperclip file")
                     .to_string();
-                if old_text.is_empty() {
-                    Err("patch_pc_text requires non-empty \"oldText\"".to_string())
+
+                let mut hunks: Vec<(String, String)> = Vec::new();
+                if let Some(arr) = args.get("patches").and_then(Value::as_array) {
+                    for item in arr {
+                        let o = item
+                            .get("oldText")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let n = item
+                            .get("newText")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if !o.is_empty() {
+                            hunks.push((o, n));
+                        }
+                    }
+                }
+                if hunks.is_empty() {
+                    let old_text = args
+                        .get("oldText")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let new_text = args
+                        .get("newText")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !old_text.is_empty() {
+                        hunks.push((old_text, new_text));
+                    }
+                }
+
+                if hunks.is_empty() {
+                    Err("patch_pc_text requires non-empty \"oldText\" or \"patches\" array".to_string())
                 } else {
                     let clean_rel = raw_path
                         .trim_start_matches('/')
@@ -1727,48 +2050,123 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                             "Could not find Paperclip file \"{raw_path}\" in session workspace. Call dotwork_workspace_docs to list exact paths."
                         )),
                         Some(full_text) => {
-                            let match_count = full_text.matches(&old_text).count();
-                            if match_count == 0 {
-                                Err(format!(
-                                    "oldText was not found verbatim in \"{raw_path}\". Call dotwork_pc_read_component or dotwork_workspace_read to copy exact indentation/lines."
-                                ))
-                            } else if match_count > 1 {
-                                Err(format!(
-                                    "oldText matched {match_count} locations in \"{raw_path}\"; include a couple more surrounding lines so the match is unique."
-                                ))
-                            } else {
-                                let updated = full_text.replacen(&old_text, &new_text, 1);
-                                let write_args = json!({
-                                    "sessionId": session_id,
-                                    "path": clean_rel,
-                                    "content": updated,
-                                    "label": label,
+                            let scope_component = args
+                                .get("component")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    brief
+                                        .pointer("/focus/selectedLayerMeta/ownerComponentName")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string)
                                 });
-                                match Box::pin(crate::mcp::dispatch_session_tool(
-                                    self,
-                                    &chat_ctx,
-                                    "project_write_pc",
-                                    write_args,
-                                ))
-                                .await
-                                {
-                                    Ok(reply) => {
-                                        let val = reply.first_json();
-                                        let png = reply.first_png_bytes();
-                                        mutated_doc = true;
-                                        if !touched_pc.iter().any(|x| x == &clean_rel) {
-                                            touched_pc.push(clean_rel);
+                            let mut working = full_text;
+                            let mut hunk_err: Option<String> = None;
+                            for (idx, (old_text, new_text)) in hunks.iter().enumerate() {
+                                let match_count = working.matches(old_text.as_str()).count();
+                                if match_count == 0 {
+                                    hunk_err = Some(format!(
+                                        "patch #{} oldText was not found verbatim in \"{raw_path}\". Call dotwork_pc_read_component or dotwork_workspace_read to copy exact indentation/lines.",
+                                        idx + 1
+                                    ));
+                                    break;
+                                }
+                                if match_count > 1 {
+                                    // Smart disambiguation: if the user/agent is scoped to a
+                                    // specific component and `oldText` appears uniquely inside
+                                    // that component's source span, apply it cleanly there!
+                                    let mut scoped_applied = false;
+                                    if let Some(ref comp_name) = scope_component {
+                                        if let Ok(slice) =
+                                            self.pc_read_component(session_id, &clean_rel, comp_name)
+                                        {
+                                            if slice.source.matches(old_text.as_str()).count() == 1
+                                                && working.matches(slice.source.as_str()).count() == 1
+                                            {
+                                                let patched_slice = slice.source.replacen(
+                                                    old_text.as_str(),
+                                                    new_text.as_str(),
+                                                    1,
+                                                );
+                                                working = working.replacen(
+                                                    slice.source.as_str(),
+                                                    &patched_slice,
+                                                    1,
+                                                );
+                                                scoped_applied = true;
+                                            }
                                         }
-                                        let compact_val = if let Some(obj) = val.as_object() {
-                                            let mut trimmed = obj.clone();
-                                            trimmed.remove("snapshot");
-                                            Value::Object(trimmed)
-                                        } else {
-                                            val
-                                        };
-                                        Ok((compact_val, png))
                                     }
+                                    if !scoped_applied {
+                                        hunk_err = Some(format!(
+                                            "patch #{} oldText matched {match_count} locations in \"{raw_path}\"; include a couple more surrounding lines so the match is unique.",
+                                            idx + 1
+                                        ));
+                                        break;
+                                    }
+                                } else {
+                                    working = working.replacen(old_text.as_str(), new_text.as_str(), 1);
+                                }
+                            }
+                            if let Some(err_msg) = hunk_err {
+                                Err(err_msg)
+                            } else {
+                                match self.dry_run_verify_pc_text(session_id, &clean_rel, &working) {
                                     Err(e) => Err(e),
+                                    Ok(check)
+                                        if check.get("ok").and_then(Value::as_bool) != Some(true) =>
+                                    {
+                                        Err(format!(
+                                            "Off-screen schema check failed for `{clean_rel}`: {}",
+                                            check.get("diagnostics").cloned().unwrap_or(Value::Null)
+                                        ))
+                                    }
+                                    Ok(_) => {
+                                        if streamed_path.take().is_some() {
+                                            self.clear_streaming_preview(session_id, &live_stream_id);
+                                        }
+                                        let write_args = json!({
+                                            "sessionId": session_id,
+                                            "path": clean_rel,
+                                            "content": working,
+                                            "label": label,
+                                        });
+                                        match Box::pin(crate::mcp::dispatch_session_tool(
+                                            self,
+                                            &chat_ctx,
+                                            "project_write_pc",
+                                            write_args,
+                                        ))
+                                        .await
+                                        {
+                                            Ok(reply) => {
+                                                let val = reply.first_json();
+                                                let png = reply.first_png_bytes();
+                                                mutated_doc = true;
+                                                if !touched_pc.iter().any(|x| x == &clean_rel) {
+                                                    touched_pc.push(clean_rel);
+                                                }
+                                                if !has_doodles {
+                                                    if let Some(fr) = finish_reply_candidate.clone()
+                                                    {
+                                                        one_shot_finish = Some((
+                                                            fr,
+                                                            finish_quick_replies.clone(),
+                                                        ));
+                                                    }
+                                                }
+                                                let compact_val = if let Some(obj) = val.as_object() {
+                                                    let mut trimmed = obj.clone();
+                                                    trimmed.remove("snapshot");
+                                                    Value::Object(trimmed)
+                                                } else {
+                                                    val
+                                                };
+                                                Ok((compact_val, png))
+                                            }
+                                            Err(e) => Err(e),
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1832,6 +2230,21 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                 }
             };
 
+            // If we opened an ephemeral live-stream preview during this step and the commit did
+            // not consume it (e.g. off-screen validation failed), abort cleanly back to baseline!
+            if let Some(sp) = streamed_path.take() {
+                let _ = self.stream_pc_chunk_with_options(
+                    session_id,
+                    &sp,
+                    "abort",
+                    "",
+                    chat_ctx.actor.clone(),
+                    Some(&live_stream_id),
+                    None,
+                    false,
+                );
+            }
+
             let (ok, result_val) = match step_result {
                 Ok((val, maybe_png)) => {
                     if let Some(png) = maybe_png {
@@ -1841,7 +2254,7 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                             data_base64: B64.encode(png),
                         });
                     }
-                    if mutated_doc {
+                    if mutated_doc && one_shot_finish.is_none() {
                         if let Ok((fresh_brief, _)) = self.brief_session(session_id, None, Some(5_000)) {
                             brief = fresh_brief;
                         }
@@ -1857,6 +2270,7 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                 "tool": canonical_tool,
                 "thought": thought,
                 "ok": ok,
+                "streamPreviewFrames": stream_preview_frames,
                 "result": result_val,
             });
             agent_steps.push(step_record.clone());
@@ -1868,6 +2282,25 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                 .map(|s| s.rev)
                 .unwrap_or(0);
             self.emit(session_id, "agent_step", cur_rev, step_record);
+
+            if let Some((reply_str, qrs)) = one_shot_finish {
+                let mut late_steered = false;
+                while let Ok(note) = steer_rx.try_recv() {
+                    steering_notes.push(note);
+                    late_steered = true;
+                }
+                if !late_steered || step_idx + 1 >= MAX_AGENT_STEPS {
+                    final_reply = Some(reply_str);
+                    if !qrs.is_empty() {
+                        quick_replies = qrs;
+                    }
+                    break;
+                }
+                // Late steering arrived while finishing: refresh brief before taking one more step.
+                if let Ok((fresh_brief, _)) = self.brief_session(session_id, None, Some(5_000)) {
+                    brief = fresh_brief;
+                }
+            }
         }
 
         self.remove_presence_connection(

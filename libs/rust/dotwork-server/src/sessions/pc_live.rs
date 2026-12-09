@@ -1874,6 +1874,42 @@ public component {comp_name} {{\n\
         )
     }
 
+    /// Ultra-fast ephemeral preview frame for live AI token-to-canvas streaming (20fps):
+    /// skips full cross-file lint diagnostics and no-op WS broadcasts while reusing the exact
+    /// tolerant `parse_document_streaming` + isolated `live_html_cache` + `diff_html` pipeline.
+    pub fn stream_pc_preview_chunk(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        chunk: &str,
+        actor: Actor,
+        stream_id: &str,
+    ) -> Result<Value, String> {
+        self.stream_pc_chunk_inner(
+            session_id,
+            rel_path,
+            "replace",
+            chunk,
+            actor,
+            Some(stream_id),
+            None,
+            false,
+            true,
+        )
+    }
+
+    /// Clear an active ephemeral streaming preview entry right before an authoritative commit
+    /// (`project_write_pc`) so the stream buffer & `live_html_cache` don't linger until TTL.
+    pub fn clear_streaming_preview(&self, session_id: &str, stream_id: &str) {
+        let mut guard = self.sessions.write();
+        if let Some(s) = guard.get_mut(session_id) {
+            s.streaming_pc_buffers.remove(stream_id);
+            if s.streaming_pc_buffers.is_empty() {
+                s.live_html_cache = None;
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn stream_pc_chunk_with_options(
         &self,
@@ -1885,6 +1921,32 @@ public component {comp_name} {{\n\
         stream_id: Option<&str>,
         base_rev: Option<u64>,
         include_snapshot: bool,
+    ) -> Result<Value, String> {
+        self.stream_pc_chunk_inner(
+            session_id,
+            rel_path,
+            mode,
+            chunk,
+            actor,
+            stream_id,
+            base_rev,
+            include_snapshot,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stream_pc_chunk_inner(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        mode: &str,
+        chunk: &str,
+        actor: Actor,
+        stream_id: Option<&str>,
+        base_rev: Option<u64>,
+        include_snapshot: bool,
+        fast_preview: bool,
     ) -> Result<Value, String> {
         let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
         if clean.is_empty() || clean.contains("..") {
@@ -2024,7 +2086,7 @@ public component {comp_name} {{\n\
         }
 
         // Streaming ephemeral update ("replace" or "append")
-        let (rev, applied, recovered, patch_count, diagnostics, emit_payload) = {
+        let (rev, applied, recovered, patch_count, hot_reloaded, diagnostics, emit_payload) = {
             let mut guard = self.sessions.write();
             let s = guard
                 .get_mut(session_id)
@@ -2110,15 +2172,19 @@ public component {comp_name} {{\n\
             let overlays = s.active_streaming_overlays(now);
 
             let engine_files = s.workspace.text_map_under("engines/");
-            let reg = session_engine_registry(&engine_files);
-            let diagnostics = paperclip::PcGraph::load_cached_with_overlays(
-                clean,
-                &mem,
-                &mut s.pc_ast_cache,
-                &overlays,
-            )
-            .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
-            .unwrap_or_default();
+            let diagnostics = if fast_preview {
+                Vec::new()
+            } else {
+                let reg = session_engine_registry(&engine_files);
+                paperclip::PcGraph::load_cached_with_overlays(
+                    clean,
+                    &mem,
+                    &mut s.pc_ast_cache,
+                    &overlays,
+                )
+                .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
+                .unwrap_or_default()
+            };
 
             let mut candidate_html_entries = Vec::new();
             for entry in s.pc_entries.iter().filter(|e| e.active && e.target == "html") {
@@ -2173,15 +2239,15 @@ public component {comp_name} {{\n\
                         None,
                     );
 
-                let payload = json!({
+                let hot_reloaded = !batch.html_outputs_by_canvas.is_empty()
+                    || !batch.html_patches_by_canvas.is_empty()
+                    || !mounted_artifacts_updated.is_empty();
+                let mut payload = json!({
                     "path": clean,
                     "target": target,
                     "streaming": true,
                     "recovered": recovered,
-                    "hotReloaded": !batch.html_outputs_by_canvas.is_empty()
-                        || !batch.html_patches_by_canvas.is_empty()
-                        || !mounted_artifacts_updated.is_empty(),
-                    "diagnostics": diagnostics,
+                    "hotReloaded": hot_reloaded,
                     "htmlOutput": batch.html_output,
                     "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
                     "htmlPatches": if batch.html_patches_by_canvas.is_empty() {
@@ -2194,10 +2260,15 @@ public component {comp_name} {{\n\
                     "liveEnvelopes": batch.live_envelopes,
                     "rev": s.rev,
                 });
-            (s.rev, true, recovered, batch.total_patches, diagnostics, payload)
+                if !fast_preview {
+                    payload["diagnostics"] = json!(diagnostics);
+                }
+            (s.rev, true, recovered, batch.total_patches, hot_reloaded, diagnostics, payload)
         };
 
-        self.emit(session_id, "pc_updated", rev, emit_payload);
+        if !fast_preview || hot_reloaded {
+            self.emit(session_id, "pc_updated", rev, emit_payload);
+        }
         Ok(json!({
             "ok": true,
             "mode": mode,

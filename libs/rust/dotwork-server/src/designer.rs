@@ -66,6 +66,7 @@ pub struct VisionImageInput {
 pub type DesignerFuture<'a> = Pin<Box<dyn Future<Output = Result<DesignerTurnOutput, String>> + Send + 'a>>;
 pub type VisionJsonFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
 pub type GenerateImageFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>;
+pub type TokenDeltaCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub trait DesignerProvider: Send + Sync {
     fn capabilities(&self) -> DesignerCapabilities;
@@ -81,6 +82,19 @@ pub trait DesignerProvider: Send + Sync {
         _images: &'a [VisionImageInput],
     ) -> VisionJsonFuture<'a> {
         Box::pin(async { Err("Vision JSON is not supported by this provider.".to_string()) })
+    }
+
+    /// Streaming variant of `vision_json`: invokes `on_delta` with incremental text chunks as the
+    /// model generates them so Studio can live-patch `.pc` edits onto the canvas while streaming,
+    /// then parses and returns the final JSON value. Defaults to `vision_json` for mock/batch providers.
+    fn vision_json_stream<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        images: &'a [VisionImageInput],
+        _on_delta: TokenDeltaCallback,
+    ) -> VisionJsonFuture<'a> {
+        self.vision_json(system_prompt, user_prompt, images)
     }
 
     /// Generic image-conditioned illustration generator (e.g. turning rough doodles/sketches into
@@ -344,9 +358,27 @@ impl ResolvedLlmConfig {
     }
 }
 
+struct StandbyClaudeWorker {
+    bin: PathBuf,
+    model: String,
+    system_hash: u64,
+    child: tokio::process::Child,
+    spawned_at: std::time::Instant,
+}
+
+fn hash_system_prompt(system: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in system.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 pub struct LlmDesignerProvider {
     http: reqwest::Client,
     allow_local_bridges: bool,
+    claude_standby: Arc<parking_lot::Mutex<Option<StandbyClaudeWorker>>>,
 }
 
 impl LlmDesignerProvider {
@@ -354,6 +386,7 @@ impl LlmDesignerProvider {
         Arc::new(Self {
             http: reqwest::Client::new(),
             allow_local_bridges: true,
+            claude_standby: Arc::new(parking_lot::Mutex::new(None)),
         })
     }
 
@@ -364,11 +397,64 @@ impl LlmDesignerProvider {
         Arc::new(Self {
             http: reqwest::Client::new(),
             allow_local_bridges: false,
+            claude_standby: Arc::new(parking_lot::Mutex::new(None)),
         })
     }
 
     fn resolve(&self) -> ResolvedLlmConfig {
         ResolvedLlmConfig::load(self.allow_local_bridges)
+    }
+
+    fn take_or_spawn_claude_worker(
+        &self,
+        bin: &PathBuf,
+        model: &str,
+        system: &str,
+    ) -> Result<tokio::process::Child, String> {
+        let sys_hash = hash_system_prompt(system);
+        let warm = {
+            let mut slot = self.claude_standby.lock();
+            match slot.take() {
+                Some(mut worker)
+                    if worker.bin == *bin
+                        && worker.model == model
+                        && worker.system_hash == sys_hash
+                        && worker.spawned_at.elapsed() < std::time::Duration::from_secs(180) =>
+                {
+                    match worker.child.try_wait() {
+                        Ok(None) => Some(worker.child),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        };
+        let child = match warm {
+            Some(c) => c,
+            None => spawn_claude_stream_worker(bin, model, system)?,
+        };
+        // Eagerly pre-warm a fresh standby worker in the background so the next step / next chat
+        // turn skips CLI cold-start completely (~0.6s time-to-first-token) with zero stale history.
+        let standby_arc = Arc::clone(&self.claude_standby);
+        let next_bin = bin.clone();
+        let next_model = model.to_string();
+        let next_system = system.to_string();
+        tokio::spawn(async move {
+            if let Ok(next_child) = spawn_claude_stream_worker(&next_bin, &next_model, &next_system)
+            {
+                let mut slot = standby_arc.lock();
+                if slot.is_none() {
+                    *slot = Some(StandbyClaudeWorker {
+                        bin: next_bin,
+                        model: next_model,
+                        system_hash: sys_hash,
+                        child: next_child,
+                        spawned_at: std::time::Instant::now(),
+                    });
+                }
+            }
+        });
+        Ok(child)
     }
 }
 
@@ -426,6 +512,25 @@ impl DesignerProvider for LlmDesignerProvider {
             }
             let raw_text = self
                 .call_text_provider(&cfg, system_prompt, user_prompt, images)
+                .await?;
+            extract_json_value(&raw_text)
+        })
+    }
+
+    fn vision_json_stream<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+        images: &'a [VisionImageInput],
+        on_delta: TokenDeltaCallback,
+    ) -> VisionJsonFuture<'a> {
+        Box::pin(async move {
+            let cfg = self.resolve();
+            if !cfg.is_ready() {
+                return Err("No AI agent or API key available.".to_string());
+            }
+            let raw_text = self
+                .call_text_provider_stream(&cfg, system_prompt, user_prompt, images, on_delta)
                 .await?;
             extract_json_value(&raw_text)
         })
@@ -521,6 +626,321 @@ impl LlmDesignerProvider {
             "apple-foundation" => call_apple_foundation_raw(system, prompt).await,
             other => Err(format!("Unsupported LLM provider \"{other}\".")),
         }
+    }
+
+    async fn call_text_provider_stream(
+        &self,
+        cfg: &ResolvedLlmConfig,
+        system: &str,
+        prompt: &str,
+        images: &[VisionImageInput],
+        on_delta: TokenDeltaCallback,
+    ) -> Result<String, String> {
+        match cfg.provider.as_str() {
+            "gemini" => self.call_gemini_stream(cfg, system, prompt, images, on_delta).await,
+            "anthropic" => {
+                self.call_anthropic_stream(cfg, system, prompt, images, on_delta)
+                    .await
+            }
+            "claude-cli" => {
+                let bin = cfg
+                    .claude_bin
+                    .as_ref()
+                    .ok_or_else(|| "Claude CLI binary not found.".to_string())?;
+                match self
+                    .call_claude_cli_stream(bin, &cfg.model, system, prompt, images, on_delta)
+                    .await
+                {
+                    Ok(txt) => Ok(txt),
+                    Err(e) => {
+                        // Graceful fallback to non-streaming CLI if an older claude binary lacks
+                        // `--include-partial-messages` / `--setting-sources`.
+                        match call_claude_cli_raw(bin, &cfg.model, system, prompt, images).await {
+                            Ok(txt) => Ok(txt),
+                            Err(_) if cfg.apple_foundation_available => {
+                                call_apple_foundation_raw(system, prompt).await.map_err(|_| e)
+                            }
+                            Err(_) => Err(e),
+                        }
+                    }
+                }
+            }
+            _ => self.call_text_provider(cfg, system, prompt, images).await,
+        }
+    }
+
+    async fn call_claude_cli_stream(
+        &self,
+        bin: &PathBuf,
+        model: &str,
+        system: &str,
+        prompt: &str,
+        images: &[VisionImageInput],
+        on_delta: TokenDeltaCallback,
+    ) -> Result<String, String> {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        let mut content = Vec::new();
+        for img in images.iter().take(3) {
+            if let Some((mime, b64)) = shrink_image_for_cli(img) {
+                content.push(json!({
+                    "type": "image",
+                    "source": { "type": "base64", "media_type": mime, "data": b64 }
+                }));
+            }
+        }
+        content.push(json!({ "type": "text", "text": prompt }));
+
+        let payload = json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": content
+            }
+        });
+        let mut stdin_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+        stdin_bytes.push(b'\n');
+
+        let mut child = self.take_or_spawn_claude_worker(bin, model, system)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(&stdin_bytes)
+                .await
+                .map_err(|e| format!("Write stdin to warm claude CLI: {e}"))?;
+            let _ = stdin.flush().await;
+            drop(stdin);
+        }
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Claude CLI stdout unavailable.".to_string())?;
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+
+        let mut result_text: Option<String> = None;
+        let mut accumulated = String::new();
+        let mut assistant_chunks = Vec::new();
+
+        let read_fut = async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(ev) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                match ev.get("type").and_then(Value::as_str) {
+                    Some("stream_event") => {
+                        if ev.pointer("/event/type").and_then(Value::as_str)
+                            == Some("content_block_delta")
+                        {
+                            if let Some(delta) =
+                                ev.pointer("/event/delta/text").and_then(Value::as_str)
+                            {
+                                if !delta.is_empty() {
+                                    accumulated.push_str(delta);
+                                    on_delta(delta);
+                                }
+                            }
+                        }
+                    }
+                    Some("result") => {
+                        if let Some(r) = ev.get("result").and_then(Value::as_str) {
+                            if !r.trim().is_empty() {
+                                result_text = Some(r.to_string());
+                            }
+                        }
+                        break;
+                    }
+                    Some("assistant") => {
+                        if let Some(arr) = ev.pointer("/message/content").and_then(Value::as_array) {
+                            for item in arr {
+                                if let Some(t) = item.get("text").and_then(Value::as_str) {
+                                    assistant_chunks.push(t.to_string());
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        tokio::time::timeout(std::time::Duration::from_secs(60), read_fut)
+            .await
+            .map_err(|_| "Local claude CLI stream timed out.".to_string())?;
+
+        // Reap the worker cleanly in the background (it already received EOF on stdin).
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+
+        if let Some(txt) = result_text {
+            return Ok(txt);
+        }
+        if !accumulated.is_empty() {
+            return Ok(accumulated);
+        }
+        if !assistant_chunks.is_empty() {
+            return Ok(assistant_chunks.join("\n"));
+        }
+        Err("Local claude CLI stream returned no text output.".to_string())
+    }
+
+    async fn call_gemini_stream(
+        &self,
+        cfg: &ResolvedLlmConfig,
+        system: &str,
+        prompt: &str,
+        images: &[VisionImageInput],
+        on_delta: TokenDeltaCallback,
+    ) -> Result<String, String> {
+        let mut parts = vec![json!({ "text": prompt })];
+        for img in images.iter().take(4) {
+            let clean = img.data_base64.split(',').next_back().unwrap_or(&img.data_base64);
+            if !clean.is_empty() {
+                parts.push(json!({
+                    "inline_data": { "mime_type": img.mime_type, "data": clean }
+                }));
+            }
+        }
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse",
+            cfg.model
+        );
+        let mut resp = self
+            .http
+            .post(&url)
+            .header("x-goog-api-key", &cfg.api_key)
+            .json(&json!({
+                "system_instruction": { "parts": [{ "text": system }] },
+                "contents": [{ "role": "user", "parts": parts }],
+                "generationConfig": { "responseMimeType": "application/json", "temperature": 0.35 }
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Gemini stream request failed: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!("Gemini returned {status}: {txt}"));
+        }
+        let mut buf = String::new();
+        let mut accumulated = String::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Gemini stream chunk: {e}"))? {
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(pos) = buf.find('\n') {
+                let line = buf[..pos].trim().to_string();
+                buf.drain(..=pos);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                if let Ok(ev) = serde_json::from_str::<Value>(data) {
+                    if let Some(txt) = ev
+                        .pointer("/candidates/0/content/parts/0/text")
+                        .and_then(Value::as_str)
+                    {
+                        if !txt.is_empty() {
+                            accumulated.push_str(txt);
+                            on_delta(txt);
+                        }
+                    }
+                }
+            }
+        }
+        if accumulated.is_empty() {
+            return Err("Gemini stream returned no text content.".to_string());
+        }
+        Ok(accumulated)
+    }
+
+    async fn call_anthropic_stream(
+        &self,
+        cfg: &ResolvedLlmConfig,
+        system: &str,
+        prompt: &str,
+        images: &[VisionImageInput],
+        on_delta: TokenDeltaCallback,
+    ) -> Result<String, String> {
+        let mut content = Vec::new();
+        for img in images.iter().take(4) {
+            let clean = img.data_base64.split(',').next_back().unwrap_or(&img.data_base64);
+            if !clean.is_empty() {
+                content.push(json!({
+                    "type": "image",
+                    "source": { "type": "base64", "media_type": img.mime_type, "data": clean }
+                }));
+            }
+        }
+        content.push(json!({ "type": "text", "text": prompt }));
+
+        let system_blocks = if system.trim().is_empty() {
+            Value::Null
+        } else {
+            json!([{
+                "type": "text",
+                "text": system,
+                "cache_control": { "type": "ephemeral" }
+            }])
+        };
+
+        let mut body = json!({
+            "model": cfg.model,
+            "max_tokens": 4096,
+            "stream": true,
+            "messages": [{ "role": "user", "content": content }]
+        });
+        if !system_blocks.is_null() {
+            body["system"] = system_blocks;
+        }
+
+        let mut resp = self
+            .http
+            .post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", &cfg.api_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Anthropic stream request failed: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!("Anthropic returned {status}: {txt}"));
+        }
+        let mut buf = String::new();
+        let mut accumulated = String::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Anthropic stream chunk: {e}"))?
+        {
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(pos) = buf.find('\n') {
+                let line = buf[..pos].trim().to_string();
+                buf.drain(..=pos);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                if let Ok(ev) = serde_json::from_str::<Value>(data) {
+                    if ev.get("type").and_then(Value::as_str) == Some("content_block_delta") {
+                        if let Some(txt) = ev.pointer("/delta/text").and_then(Value::as_str) {
+                            if !txt.is_empty() {
+                                accumulated.push_str(txt);
+                                on_delta(txt);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if accumulated.is_empty() {
+            return Err("Anthropic stream returned no text content.".to_string());
+        }
+        Ok(accumulated)
     }
 
     async fn call_anthropic_svg_illustration(
@@ -764,6 +1184,41 @@ fn shrink_image_for_cli(img: &VisionImageInput) -> Option<(String, String)> {
         }
     }
     Some((img.mime_type.clone(), clean.to_string()))
+}
+
+fn spawn_claude_stream_worker(
+    bin: &PathBuf,
+    model: &str,
+    system: &str,
+) -> Result<tokio::process::Child, String> {
+    use std::process::Stdio;
+
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.kill_on_drop(true)
+        .arg("-p")
+        .arg("--tools")
+        .arg("")
+        .arg("--strict-mcp-config")
+        .arg("--no-session-persistence")
+        .arg("--setting-sources")
+        .arg("")
+        .arg("--input-format")
+        .arg("stream-json")
+        .arg("--output-format")
+        .arg("stream-json")
+        .arg("--include-partial-messages")
+        .arg("--verbose")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if !system.trim().is_empty() {
+        cmd.arg("--system-prompt").arg(system);
+    }
+    if !model.trim().is_empty() && model != "default" {
+        cmd.arg("--model").arg(model);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch warm claude CLI worker: {e}"))
 }
 
 async fn call_claude_cli_raw(

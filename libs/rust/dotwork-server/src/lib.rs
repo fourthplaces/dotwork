@@ -21,6 +21,7 @@ pub mod mcp;
 pub mod media_export;
 pub mod native_preview;
 pub mod observe;
+pub mod pc_stream_projector;
 pub mod reconciler;
 pub mod room;
 mod routes;
