@@ -195,6 +195,11 @@ export function LeftPanel(
     [pcTree, pcInterface, acceptsChildTargets],
   );
 
+  const revealedLayerId = useDotwork((s) => {
+    const t = s.session.activeBeacon?.stop.target;
+    return t?.kind === 'layer' ? t.id : null;
+  });
+
   // In full Interactive Preview Mode, hide the Left sidebar completely (including reveal pills)
   if (!project || previewMode) return null;
 
@@ -390,11 +395,6 @@ export function LeftPanel(
         }
       : {}),
   };
-
-  const revealedLayerId = useDotwork((s) => {
-    const t = s.session.activeBeacon?.stop.target;
-    return t?.kind === 'layer' ? t.id : null;
-  });
 
   return (
     <LeftEntitiesPanel
