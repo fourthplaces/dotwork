@@ -41,22 +41,96 @@ fn has_studio_entry(dir: &std::path::Path) -> bool {
     dir.join("embed.html").is_file() || dir.join("index.html").is_file()
 }
 
-/// Locate built Studio static assets from `DOTWORK_STUDIO_DIR` or `DOTWORK_STUDIO_UI_DIR`.
-/// Host shells pass their own static bundle directory explicitly so `dotwork-server` stays
-/// 100% decoupled from designer directory layouts.
-pub fn resolve_default_studio_ui_dir() -> Option<PathBuf> {
-    for env_key in [STUDIO_DIR_ENV, STUDIO_UI_DIR_ENV] {
-        if let Ok(raw) = std::env::var(env_key) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                let p = PathBuf::from(trimmed);
-                if has_studio_entry(&p) {
-                    return absolute(&p).or(Some(p));
-                }
-            }
+fn first_valid_studio_dir<I: IntoIterator<Item = PathBuf>>(candidates: I) -> Option<PathBuf> {
+    for candidate in candidates {
+        if has_studio_entry(&candidate) {
+            return absolute(&candidate).or(Some(candidate));
         }
     }
     None
+}
+
+fn push_exe_studio_candidates(out: &mut Vec<PathBuf>, exe_path: &Path) {
+    let Some(exe_dir) = exe_path.parent() else {
+        return;
+    };
+    if let Some(prefix) = exe_dir.parent() {
+        out.push(prefix.join("share").join("dotwork").join("studio"));
+    }
+    out.push(exe_dir.join("studio"));
+}
+
+fn resolve_default_studio_ui_dir_with(
+    env_dirs: &[Option<PathBuf>],
+    exe_paths: &[PathBuf],
+    xdg_data_home: Option<&Path>,
+    home_dir: Option<&Path>,
+    system_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    for dir in env_dirs.iter().flatten() {
+        if !dir.as_os_str().is_empty() {
+            candidates.push(dir.clone());
+        }
+    }
+    for exe in exe_paths {
+        push_exe_studio_candidates(&mut candidates, exe);
+    }
+    if let Some(xdg) = xdg_data_home.filter(|p| p.is_absolute()) {
+        candidates.push(xdg.join("dotwork").join("studio"));
+    }
+    if let Some(home) = home_dir.filter(|p| !p.as_os_str().is_empty()) {
+        candidates.push(home.join(".local").join("share").join("dotwork").join("studio"));
+    }
+    candidates.extend(system_dirs.iter().cloned());
+    first_valid_studio_dir(candidates)
+}
+
+/// Locate built Studio static assets using standard environment and FHS/XDG install locations:
+/// 1. `DOTWORK_STUDIO_DIR` or `DOTWORK_STUDIO_UI_DIR`
+/// 2. `<exe_dir>/../share/dotwork/studio` or `<exe_dir>/studio`
+/// 3. `$XDG_DATA_HOME/dotwork/studio` (absolute only) or `$HOME/.local/share/dotwork/studio`
+/// 4. `/usr/local/share/dotwork/studio` (Unix) / `%LOCALAPPDATA%\dotwork\studio` (Windows)
+///
+/// Stays 100% decoupled from repository `designers/` layouts while working out of the box
+/// whenever `dotwork` is installed into a standard prefix (`~/.local`, `/usr/local`, Homebrew).
+pub fn resolve_default_studio_ui_dir() -> Option<PathBuf> {
+    let env_dir = |key: &str| {
+        std::env::var(key)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    let env_dirs = [env_dir(STUDIO_DIR_ENV), env_dir(STUDIO_UI_DIR_ENV)];
+    let mut exe_paths = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        exe_paths.push(exe.clone());
+        if let Ok(canon) = std::fs::canonicalize(&exe) {
+            if canon != exe {
+                exe_paths.push(canon);
+            }
+        }
+    }
+    let xdg_data_home = env_dir("XDG_DATA_HOME");
+    let home_dir = env_dir("HOME").or_else(|| env_dir("USERPROFILE"));
+    #[cfg(unix)]
+    let system_dirs = vec![PathBuf::from("/usr/local/share/dotwork/studio")];
+    #[cfg(windows)]
+    let system_dirs: Vec<PathBuf> = env_dir("LOCALAPPDATA")
+        .into_iter()
+        .map(|d| d.join("dotwork").join("studio"))
+        .collect();
+    #[cfg(not(any(unix, windows)))]
+    let system_dirs: Vec<PathBuf> = Vec::new();
+
+    resolve_default_studio_ui_dir_with(
+        &env_dirs,
+        &exe_paths,
+        xdg_data_home.as_deref(),
+        home_dir.as_deref(),
+        &system_dirs,
+    )
 }
 
 pub const USAGE: &str = "\
@@ -72,7 +146,8 @@ Usage: dotwork-serve [options]
   --spices DIR      The shared spice drawer skins compile with (libs/spices).
   --blob-root DIR   Where content-addressed blobs live (default: dotwork-blobs in the temp folder).
   --studio DIR      Serve the built Studio page from DIR at /studio/ (alias: --ui-dir; default:
-                    DOTWORK_STUDIO_DIR / DOTWORK_STUDIO_UI_DIR, else this checkout's dist-embed or dist).
+                    DOTWORK_STUDIO_DIR / DOTWORK_STUDIO_UI_DIR, <prefix>/share/dotwork/studio,
+                    ~/.local/share/dotwork/studio, or /usr/local/share/dotwork/studio).
   --allow-remote    Allow --bind to a non-loopback address.
   --allow-host NAME Also answer requests whose Host or Origin is NAME (repeat for more).
   --poll-ms N       Check open boards, looks and the gallery for changes every N ms (default 300;
@@ -394,5 +469,108 @@ mod tests {
         assert!(config.admits_origin("http://localhost:5185") && config.admits_origin("http://127.0.0.1:8650"));
         assert!(!config.admits_origin("null") && !config.admits_origin("https://evil.example"));
         assert!(!config.admits_origin("file:///tmp/x.html"));
+    }
+
+    #[test]
+    fn studio_dir_discovery_respects_env_prefix_xdg_home_and_system_order() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let guard = TempDirGuard(std::env::temp_dir().join(format!(
+            "dotwork-config-studio-test-{}",
+            std::process::id()
+        )));
+        let tmp = &guard.0;
+        let _ = std::fs::remove_dir_all(tmp);
+        let env_dir = tmp.join("env-studio");
+        let prefix_studio = tmp.join("prefix/share/dotwork/studio");
+        let fake_exe = tmp.join("prefix/bin/dotwork-serve");
+        let xdg_root = tmp.join("xdg");
+        let xdg_studio = xdg_root.join("dotwork/studio");
+        let home_root = tmp.join("home");
+        let home_studio = home_root.join(".local/share/dotwork/studio");
+        let sys_studio = tmp.join("sys/share/dotwork/studio");
+
+        for dir in [&env_dir, &prefix_studio, &xdg_studio, &home_studio, &sys_studio] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("embed.html"), "<!doctype html>").unwrap();
+        }
+        // Empty dir without embed.html / index.html is skipped.
+        let empty_dir = tmp.join("empty-studio");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+
+        // 1. Env wins over prefix/xdg/home/system (skipping invalid env dir).
+        let got = resolve_default_studio_ui_dir_with(
+            &[Some(empty_dir.clone()), Some(env_dir.clone())],
+            &[fake_exe.clone()],
+            Some(&xdg_root),
+            Some(&home_root),
+            &[sys_studio.clone()],
+        );
+        assert_eq!(got, absolute(&env_dir));
+
+        // 2. Binary prefix `<exe_dir>/../share/dotwork/studio` wins when env unset.
+        let got = resolve_default_studio_ui_dir_with(
+            &[None, None],
+            &[fake_exe],
+            Some(&xdg_root),
+            Some(&home_root),
+            &[sys_studio.clone()],
+        );
+        assert_eq!(got, absolute(&prefix_studio));
+
+        // 3. Absolute `$XDG_DATA_HOME/dotwork/studio` wins over `$HOME/.local/share/dotwork/studio`.
+        let unrelated_exe = tmp.join("elsewhere/bin/dotwork-serve");
+        let got = resolve_default_studio_ui_dir_with(
+            &[None, None],
+            &[unrelated_exe.clone()],
+            Some(&xdg_root),
+            Some(&home_root),
+            &[sys_studio.clone()],
+        );
+        assert_eq!(got, absolute(&xdg_studio));
+
+        // 3b. Relative `$XDG_DATA_HOME` is ignored per XDG spec, falling through to `$HOME`.
+        let got = resolve_default_studio_ui_dir_with(
+            &[None, None],
+            &[unrelated_exe.clone()],
+            Some(Path::new("relative-xdg")),
+            Some(&home_root),
+            &[sys_studio.clone()],
+        );
+        assert_eq!(got, absolute(&home_studio));
+
+        // 4. `$HOME/.local/share/dotwork/studio` wins over system fallback.
+        let got = resolve_default_studio_ui_dir_with(
+            &[None, None],
+            &[unrelated_exe.clone()],
+            None,
+            Some(&home_root),
+            &[sys_studio.clone()],
+        );
+        assert_eq!(got, absolute(&home_studio));
+
+        // 5. System fallback works when nothing else exists.
+        let got = resolve_default_studio_ui_dir_with(
+            &[None, None],
+            &[unrelated_exe],
+            None,
+            None,
+            &[sys_studio.clone()],
+        );
+        assert_eq!(got, absolute(&sys_studio));
+
+        // 6. Returns None if no candidate contains embed.html or index.html.
+        let got = resolve_default_studio_ui_dir_with(
+            &[Some(empty_dir)],
+            &[],
+            None,
+            None,
+            &[],
+        );
+        assert_eq!(got, None);
     }
 }

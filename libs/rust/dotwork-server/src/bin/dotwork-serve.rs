@@ -33,6 +33,16 @@ fn main() {
         }
     };
     let roots: Vec<String> = server.config().roots.iter().map(|root| root.display().to_string()).collect();
-    eprintln!("dotwork-serve: http://{}/api/dotwork (roots: {})", server.local_addr(), roots.join(", "));
+    let studio = server
+        .config()
+        .resolved_ui_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "none".to_string());
+    eprintln!(
+        "dotwork-serve: http://{}/api/dotwork (roots: {}, studio: {})",
+        server.local_addr(),
+        roots.join(", "),
+        studio
+    );
     server.run();
 }
