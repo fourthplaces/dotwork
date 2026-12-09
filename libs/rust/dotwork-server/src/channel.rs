@@ -62,18 +62,9 @@ fn next_resume_token(_session_id: &str, _now_ms: u64) -> String {
         .expect("OS CSPRNG unavailable for session resume token")
 }
 
-/// Server-assigned non-colliding participant accent palette (matches `@fourthplaces/surface-port`
-/// calm muted editorial tones so colors stay consistent across standalone Dotwork and host canvases).
-const PARTICIPANT_PALETTE: [&str; 8] = [
-    "#5B84A6", // muted slate blue
-    "#C67D3B", // warm ochre
-    "#3F8B6D", // calm sage
-    "#7E6B9B", // muted plum
-    "#B8863B", // soft amber
-    "#4B8D8B", // muted teal
-    "#B46552", // soft terracotta
-    "#5E6E9E", // dusty indigo
-];
+/// Single-source calm muted editorial participant accent palette from `collab_guard`
+/// (shared identically across Rust, `@fourthplaces/surface-port` TS, and `SurfacePort.swift`).
+use collab_guard::{palette_color_for_slot, DEFAULT_PARTICIPANT_PALETTE as PARTICIPANT_PALETTE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1530,7 +1521,7 @@ impl SessionRoster {
         let sanitized = sanitize_display_name(&hello.profile.name, &principal.id);
         let name = self.disambiguate_name(&sanitized, None);
         let color = if let Some(slot) = hello.profile.attested_palette_slot {
-            PARTICIPANT_PALETTE[usize::from(slot) % PARTICIPANT_PALETTE.len()].to_string()
+            palette_color_for_slot(slot).to_string()
         } else {
             self.pick_color(&format!("{}:{session_id}", principal.id))
         };

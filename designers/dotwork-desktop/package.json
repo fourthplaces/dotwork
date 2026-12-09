@@ -21,6 +21,7 @@
     "@dotwork/ui": "workspace:*",
     "@fourthplaces/live-view": "https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-live-view-0.1.0.tgz",
     "@fourthplaces/machine": "https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz",
+    "@fourthplaces/surface-port": "https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz",
     "@tauri-apps/api": "^2.2.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
