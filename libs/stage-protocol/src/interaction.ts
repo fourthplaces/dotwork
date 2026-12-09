@@ -99,6 +99,8 @@ export type HitTestResult = {
   target: HitCandidate | null;
   /** Root -> deepest candidate under `point` (used for breadcrumbs, cycling, and drill-in). */
   path: HitCandidate[];
+  /** True when the engine itself handled a `drill-in` gesture internally (e.g. entering live stream). */
+  handled?: boolean;
 };
 
 export type DropSource = {

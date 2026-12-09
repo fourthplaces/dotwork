@@ -498,7 +498,7 @@ test('Wave 1: createNativeSelectionManipulator enables box resize in logical poi
         op: 'setElementStyleDecl',
         elementId: 'card_1',
         property: 'width',
-        value: { kind: 'raw', value: '360px' },
+        value: { kind: 'measurement', value: { value: 360, unit: 'px' } },
       },
     ],
   });
@@ -621,16 +621,15 @@ test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed meas
   assert.ok(textPlan && textPlan.ops.length >= 2);
   const textInsert = textPlan!.ops[0] as {
     op: string;
-    element: { tag: string; span: { line: number; col: number }; children: Array<{ span: { line: number; col: number } }> };
+    element: { tag: string; children: Array<{ kind: string; value: { kind: string; value: string } }> };
   };
   assert.equal(textInsert.op, 'insertChildElement');
   assert.equal(textInsert.element.tag, 'Text');
-  assert.deepEqual(textInsert.element.span, { start: 0, end: 0, line: 0, col: 0 });
-  assert.deepEqual(textInsert.element.children[0]!.span, { start: 0, end: 0, line: 0, col: 0 });
+  assert.equal(textInsert.element.children[0]!.value.value, 'New label');
   const fontSizeOp = textPlan!.ops.find((o) => (o as { property?: string }).property === 'fontSize') as {
-    value: { kind: string; value: number; unit: string };
+    value: { kind: string; value: { value: number; unit: string } };
   };
-  assert.deepEqual(fontSizeOp.value, { kind: 'measurement', value: 16, unit: 'px' });
+  assert.deepEqual(fontSizeOp.value, { kind: 'measurement', value: { value: 16, unit: 'px' } });
 
   const iconPlan = plugin.buildToolGestureOps?.({ toolId: 'image', ...baseGesture }, ctx);
   const iconInsert = iconPlan!.ops[0] as {
@@ -641,9 +640,9 @@ test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed meas
 
   const cardPlan = plugin.buildToolGestureOps?.({ toolId: 'frame', ...baseGesture }, ctx);
   const widthOp = cardPlan!.ops.find((o) => (o as { property?: string }).property === 'width') as {
-    value: { kind: string; value: number; unit: string };
+    value: { kind: string; value: { value: number; unit: string } };
   };
-  assert.deepEqual(widthOp.value, { kind: 'measurement', value: 100, unit: '%' });
+  assert.deepEqual(widthOp.value, { kind: 'measurement', value: { value: 100, unit: '%' } });
 
   // Non-UI stream surfaces (omitting `primitives`, e.g. 3D/game/video engines) must NOT inherit Card/Row/Text/Icon tools.
   const nonUiPlugin = createStreamSurfacePluginFromDescriptor(
@@ -1032,6 +1031,210 @@ test('Wave 2: Frames mode projects & clips child rects, disambiguates duplicate 
     | { kind: 'nodeRectsUpdated'; rects: Record<string, unknown> }
     | undefined;
   assert.deepEqual(purgedNodeRects?.rects, {}, 'resetEpoch purged Frames nodeRects on drill-in');
+
+  host.dispose();
+});
+
+test('Native direct manipulation: Frames-mode child resize, sibling drag-to-reorder, draw-inside-artboard, and inline text double-click', async () => {
+  const initialPayload = {
+    frames: [
+      { id: 'comp:Home', component: 'Home', label: 'Home', rootId: 'el:Home:root', x: 0, y: 0, width: 393, height: 852 },
+      { id: 'comp:Detail', component: 'Detail', label: 'Detail', rootId: 'el:Detail:root', x: 440, y: 0, width: 393, height: 852 },
+    ],
+    textNodeIds: ['el:title_txt'],
+    previewableComponents: ['Home', 'Detail'],
+    defaultComponent: 'Home',
+  };
+
+  const fakeFetch = (async (url: string) => ({
+    ok: true,
+    status: 200,
+    async json() {
+      const comp = new URL(url, 'http://localhost').searchParams.get('component') ?? 'Home';
+      return {
+        ok: true,
+        preview: {
+          pngBase64: 'iVBORw0KGgo=',
+          width: 393,
+          height: 852,
+          scale: 2,
+          colorScheme: 'dark',
+          component: comp,
+          rects:
+            comp === 'Detail'
+              ? {
+                  'el:title_txt': { x: 20, y: 40, width: 200, height: 32, sourceId: 'el:title_txt' },
+                  'el:card_a': { x: 20, y: 100, width: 353, height: 80, sourceId: 'el:card_a' },
+                  'el:card_b': { x: 20, y: 200, width: 353, height: 80, sourceId: 'el:card_b' },
+                }
+              : {
+                  'el:hero': { x: 20, y: 40, width: 353, height: 120, sourceId: 'el:hero' },
+                },
+          cached: true,
+        },
+      };
+    },
+  })) as typeof fetch;
+
+  const plugin = defineStreamSurfacePlugin({
+    targetId: 'swiftui',
+    label: 'SwiftUI Native',
+    primitives: { stack: 'VStack', row: 'HStack', text: 'Text', icon: 'Image', iconArgName: 'systemName' },
+    resolvePreview: () => ({
+      buildPreviewUrl: ({ component, width, height }) =>
+        `/api/dotwork/sessions/s1/native-preview/app.pc?component=${component}&width=${width}&height=${height}`,
+      fetchImpl: fakeFetch,
+    }),
+  });
+
+  const host = plugin.createHost({ registry: new RenderEngineRegistry(), initialPayload });
+  const facts: Array<{ kind: string; [k: string]: unknown }> = [];
+  host.subscribe((fact) => facts.push(fact as { kind: string; [k: string]: unknown }));
+
+  const container = new MockEl('div');
+  container.rect = { left: 0, top: 0, width: 1400, height: 900 };
+  host.authoring?.attachSurfaceElement?.('root', container as unknown as HTMLElement);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const latestNodeRects = [...facts].reverse().find((f) => f.kind === 'nodeRectsUpdated') as unknown as {
+    rects: Record<string, { nodeId: string; sourceId: string; role?: string; bounds: Box }>;
+  };
+  const titleNode = latestNodeRects.rects['Detail::el:title_txt']!;
+  const cardANode = latestNodeRects.rects['Detail::el:card_a']!;
+  const cardBNode = latestNodeRects.rects['Detail::el:card_b']!;
+  const detailFrame = latestNodeRects.rects['el:Detail:root']!;
+  assert.equal(titleNode.role, 'text', 'literal text node tagged role="text"');
+
+  // 1. Double-clicking a literal Text node keeps Frames mode active (does NOT purge Frames nodeRects)
+  const factsBeforeTextDbl = facts.length;
+  const textDblHit = await host.interaction!.hitTest({
+    requestId: 21,
+    surfaceId: 'main',
+    point: { x: titleNode.bounds.x + 10, y: titleNode.bounds.y + 8 },
+    intent: 'drill-in',
+    currentSelection: null,
+  });
+  assert.equal(textDblHit.target?.ref.runtimeId, 'Detail::el:title_txt');
+  const purgedOnText = facts.slice(factsBeforeTextDbl).find((f) => f.kind === 'nodeRectsUpdated');
+  assert.equal(purgedOnText, undefined, 'double-clicking literal Text keeps Frames mode for inline editing');
+
+  // 2. Child resize in Frames mode uses Frames artboard scale + strips `Detail::` / `@1` + emits canonical Measurement
+  const pcTree = {
+    entry: 'app.pc',
+    target: 'swiftui',
+    nodes: [
+      {
+        virtId: 'el:Detail:root',
+        sourceId: 'el:Detail:root',
+        kind: 'element' as const,
+        label: 'Detail',
+        tagType: 'VStack',
+        children: [
+          { virtId: 'el:card_a', sourceId: 'el:card_a', kind: 'element' as const, label: 'CardA', tagType: 'VStack' },
+          { virtId: 'el:card_b', sourceId: 'el:card_b', kind: 'element' as const, label: 'CardB', tagType: 'VStack' },
+        ],
+      },
+    ],
+  };
+  const rectsMap: Record<string, Box> = {
+    'Detail::el:card_a': cardANode.bounds,
+    'Detail::el:card_b': cardBNode.bounds,
+  };
+  const baseManipCtx = {
+    stageSize: { width: 1400, height: 900 },
+    zoom: 1,
+    inspectorSections: [] as const,
+    rects: rectsMap,
+    pcTree,
+  };
+  const caps = plugin.selectionManipulator!.describeSelection({
+    ...baseManipCtx,
+    entityId: 'Detail::el:card_a@1',
+    entityLabel: 'CardA',
+    box: cardANode.bounds,
+  });
+  assert.equal(caps.canResizeBox, true);
+  assert.equal(caps.canMove, true, 'sibling inside VStack is reorderable');
+
+  const frameScale = detailFrame.bounds.width / 393;
+  const resizePlan = plugin.selectionManipulator!.planTransform(
+    {
+      kind: 'resizeBox',
+      phase: 'end',
+      nextBox: {
+        ...cardANode.bounds,
+        width: cardANode.bounds.width * 0.5,
+        height: Math.round(120 * frameScale),
+      },
+    },
+    {
+      ...baseManipCtx,
+      entityId: 'Detail::el:card_a@1',
+      entityLabel: 'CardA',
+      box: cardANode.bounds,
+    },
+  );
+  assert.equal(resizePlan?.kind, 'pcMutate');
+  const heightOp = resizePlan?.kind === 'pcMutate'
+    ? resizePlan.ops.find((o) => o.op === 'setElementStyleDecl' && o.property === 'height')
+    : undefined;
+  assert.deepEqual(
+    heightOp && heightOp.op === 'setElementStyleDecl' ? heightOp.value : null,
+    { kind: 'measurement', value: { value: 120, unit: 'px' } },
+    'child resize converts stage px back through Frames scale to canonical Measurement',
+  );
+
+  // 3. Dragging CardA downward past CardB midpoint emits `moveNode` (`after` el:card_b)
+  const dyAcrossB = cardBNode.bounds.y + cardBNode.bounds.height - cardANode.bounds.y;
+  const reorderPlan = plugin.selectionManipulator!.planTransform(
+    {
+      kind: 'move',
+      phase: 'end',
+      dxScreen: 0,
+      dyScreen: dyAcrossB,
+      startBox: cardANode.bounds,
+      coalesceKey: 'reorder-1',
+    },
+    {
+      ...baseManipCtx,
+      entityId: 'Detail::el:card_a',
+      entityLabel: 'CardA',
+      box: cardANode.bounds,
+    },
+  );
+  assert.equal(reorderPlan?.kind, 'pcMutate');
+  assert.deepEqual(reorderPlan?.kind === 'pcMutate' ? reorderPlan.ops : [], [
+    { op: 'moveNode', nodeId: 'el:card_a', targetId: 'el:card_b', position: 'after' },
+  ]);
+
+  // 4. Drawing Container (F) INSIDE Detail artboard inserts into `el:Detail:root` (even if Home was selected!)
+  const insideStartX = (detailFrame.bounds.x + 20) / 1400;
+  const insideStartY = (detailFrame.bounds.y + 40) / 900;
+  const insideEndX = (detailFrame.bounds.x + 90) / 1400;
+  const insideEndY = (detailFrame.bounds.y + 110) / 900;
+  const drawInsidePlan = plugin.buildToolGestureOps?.(
+    {
+      toolId: 'frame',
+      points: [
+        [insideStartX, insideStartY],
+        [insideEndX, insideEndY],
+      ],
+      start: [insideStartX, insideStartY],
+      end: [insideEndX, insideEndY],
+      surfaceSize: { width: 1400, height: 900 },
+    },
+    { targetId: 'swiftui', parentId: 'el:Home:root' },
+  );
+  assert.equal(drawInsidePlan?.ops[0]?.op, 'insertChildElement');
+  assert.equal(
+    drawInsidePlan?.ops[0]?.op === 'insertChildElement' ? drawInsidePlan.ops[0].parentId : null,
+    'el:Detail:root',
+    'drawing inside Detail artboard routes parentId to el:Detail:root',
+  );
+  const drawnHeightOp = drawInsidePlan?.ops.find(
+    (o) => o.op === 'setElementStyleDecl' && o.property === 'height',
+  );
+  assert.ok(drawnHeightOp, 'drawn container inside artboard captures explicit logical height');
 
   host.dispose();
 });

@@ -62,6 +62,8 @@ export type ToolsLayerProps = {
   snapTargets?: readonly Box[];
   /** Engine-owned target-agnostic interaction host (`hitTest`, `measure`, `observeSelection`, `resolveDropTargets`). */
   interaction?: StageInteractionHost | null;
+  /** Optional 60fps selection-tracking observer decoupled from hit-testing (for multi-canvas board hosts). */
+  observeSelection?: StageInteractionHost['observeSelection'];
   /** Currently selected scoped NodeRef for drill-in, Option-hover measurements, and 60fps `observeSelection`. */
   selectedRef?: NodeRef | null;
   /** Top-level artboard frame headers rendered cleanly above each frame (Paperclip/Figma style). */
@@ -328,14 +330,15 @@ export function ToolsLayer(props: ToolsLayerProps) {
     // Purge stale hover/measure overlays whenever selection or interaction host switches
     // (e.g., clicking a hovered node, drilling into a live stream, or switching documents).
     clearHoverOverlays();
-    if (!props.interaction?.observeSelection || !props.selectedRef) {
+    const observeFn = props.observeSelection ?? props.interaction?.observeSelection;
+    if (!observeFn || !props.selectedRef) {
       setObservedOverlays([]);
       return;
     }
-    return props.interaction.observeSelection([props.selectedRef], (update) => {
+    return observeFn([props.selectedRef], (update) => {
       setObservedOverlays(update.overlays);
     });
-  }, [props.interaction, props.selectedRef]);
+  }, [props.observeSelection, props.interaction, props.selectedRef]);
 
   useEffect(() => {
     return () => {
@@ -520,7 +523,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
       .then((res) => {
         if (res.requestId !== dblClickReqSeqRef.current) return;
         clearHoverOverlays();
-        if (res.target) {
+        if (res.target && !res.handled) {
           props.onSelectRef?.(res.target.ref, res.target.label);
           props.onDoubleClickRef?.(res.target.ref, res.target.label);
         }

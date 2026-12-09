@@ -572,10 +572,18 @@ export function resolvePcNodeByRuntimeId(
     return tree.nodes[Number(topFrame[1])] ?? null;
   }
 
-  // 3. Fallback: exact non-slot, non-fallback `sourceId` (e.g. `Go to Main` using `comp.id`)
+  // 3. Fallback: exact non-slot, non-fallback `sourceId` (also stripping multi-screen `Frame::`
+  //    prefix and duplicate-instance `@N` suffix emitted by StageGeometryChannel)
+  const strippedRuntimeId = (
+    runtimeId.includes('::') ? runtimeId.slice(runtimeId.indexOf('::') + 2) : runtimeId
+  ).replace(/@\d+$/, '');
   const findBySource = (nodes: PcLayerNode[]): PcLayerNode | null => {
     for (const n of nodes) {
-      if (!n.isFallbackPreview && n.kind !== 'insert' && n.sourceId === runtimeId) {
+      if (
+        !n.isFallbackPreview &&
+        n.kind !== 'insert' &&
+        (n.sourceId === runtimeId || (strippedRuntimeId !== runtimeId && n.sourceId === strippedRuntimeId))
+      ) {
         return n;
       }
       if (n.children?.length) {

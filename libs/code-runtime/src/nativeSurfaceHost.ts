@@ -319,6 +319,17 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     lastPreview?: CachedFramePreview;
   }> = [];
   let artboardFrames: NativeArtboardFrame[] = parseNativeArtboardFrames(options.initialPayload);
+  const parseLiteralTextIds = (payload: unknown): Set<string> => {
+    const out = new Set<string>();
+    const raw = (payload as { textNodeIds?: unknown } | null | undefined)?.textNodeIds;
+    if (Array.isArray(raw)) {
+      for (const id of raw) {
+        if (typeof id === 'string' && id.length > 0) out.add(id);
+      }
+    }
+    return out;
+  };
+  let literalTextNodeIds: Set<string> = parseLiteralTextIds(options.initialPayload);
   let framesStageBoxes: Record<string, Box> = {};
   let framesScale = 1;
   let framesMinX = 0;
@@ -447,11 +458,12 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     let z = 0;
     for (const [runtimeId, box] of Object.entries(projected)) {
       const srcId = latestRectSourceIds[runtimeId] ?? runtimeId;
+      const baseSrcId = srcId.replace(/@\d+$/, '');
       nodes.push({
         nodeId: runtimeId,
         sourceId: srcId,
         label: srcId,
-        role: 'object',
+        role: literalTextNodeIds.has(baseSrcId) ? 'text' : 'object',
         bounds: box,
         zOrder: z++,
       });
@@ -594,12 +606,13 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           };
           const clipped = clipBoxToViewport(projected, frameBox);
           if (!clipped) continue;
+          const baseSrcId = srcId.replace(/@\d+$/, '');
           nodes.push({
             nodeId: `${f.component}::${rawKey}`,
             sourceId: srcId,
             frameId: f.id,
             label: srcId,
-            role: 'object',
+            role: literalTextNodeIds.has(baseSrcId) ? 'text' : 'object',
             bounds: clipped,
             zOrder: z++,
           });
@@ -954,7 +967,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       );
     }
 
-    userChoseViewMode = true;
+    userChoseViewMode = false;
     emit({ kind: 'pcMutationRequested', ops, label: `Add Frame ${name}` });
   };
 
@@ -2106,13 +2119,20 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             syncComponentOptions();
             syncDeviceFrameChrome();
           } else if (request.intent === 'drill-in') {
-            const matchedPreset =
-              presets.find(
-                (p) =>
-                  Math.abs(p.width - ownerFrame.width) <= 8 &&
-                  Math.abs(p.height - ownerFrame.height) <= 8,
-              ) ?? device;
-            activateSingleDeviceFn?.(matchedPreset, ownerFrame.component);
+            // Double-clicking a literal Text node keeps Frames mode active so Studio's
+            // universal `onDoubleClickRef` opens inline canvas text editing in-place;
+            // double-clicking any screen background/container drills cleanly into the
+            // 60fps live stream without also popping open Component Workshop.
+            if (hitNode?.role !== 'text') {
+              const matchedPreset =
+                presets.find(
+                  (p) =>
+                    Math.abs(p.width - ownerFrame.width) <= 8 &&
+                    Math.abs(p.height - ownerFrame.height) <= 8,
+                ) ?? device;
+              activateSingleDeviceFn?.(matchedPreset, ownerFrame.component);
+              return { ...res, handled: true };
+            }
           }
         }
       }
@@ -2149,6 +2169,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           }
           if (p && 'frames' in p) {
             artboardFrames = parseNativeArtboardFrames(p);
+          }
+          if (p && 'textNodeIds' in p) {
+            literalTextNodeIds = parseLiteralTextIds(p);
           }
           if ((!wsConnected || pcPathChanged) && p && Array.isArray(p.previewableComponents) && p.previewableComponents.length > 0) {
             availableComponents = p.previewableComponents;
@@ -2309,27 +2332,56 @@ export interface NativeSurfacePluginSpec {
   onError?: NativeSurfaceHostOptions['onError'];
 }
 
-function findEditableNativeElementNode(
+function stripNativeInstanceSuffix(id: string): string {
+  const afterScope = id.includes('::') ? id.slice(id.indexOf('::') + 2) : id;
+  return afterScope.replace(/@\d+$/, '');
+}
+
+interface EditableNativeNodeContext {
+  node: PcLayerNode;
+  parent: PcLayerNode | null;
+  siblings: readonly PcLayerNode[];
+  index: number;
+}
+
+function findEditableNativeNodeContext(
   entityId: string | null | undefined,
   pcTree: PcLayerTree | null | undefined,
-): PcLayerNode | null {
+): EditableNativeNodeContext | null {
   if (!entityId || !pcTree?.nodes?.length) return null;
-  const walk = (nodes: readonly PcLayerNode[]): PcLayerNode | null => {
-    for (const n of nodes) {
-      if (n.virtId === entityId || n.sourceId === entityId) {
+  const baseId = stripNativeInstanceSuffix(entityId);
+  const matches = (n: PcLayerNode) =>
+    n.virtId === entityId ||
+    n.sourceId === entityId ||
+    (baseId !== entityId && (n.virtId === baseId || n.sourceId === baseId));
+
+  const walk = (
+    nodes: readonly PcLayerNode[],
+    parent: PcLayerNode | null,
+  ): EditableNativeNodeContext | null => {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const n = nodes[i]!;
+      if (matches(n)) {
         if (!n.isFallbackPreview && n.sourceId && (n.kind === 'element' || n.kind === 'instance')) {
-          return n;
+          return { node: n, parent, siblings: nodes, index: i };
         }
         return null;
       }
       if (n.children?.length) {
-        const hit = walk(n.children);
+        const hit = walk(n.children, n);
         if (hit) return hit;
       }
     }
     return null;
   };
-  return walk(pcTree.nodes);
+  return walk(pcTree.nodes, null);
+}
+
+function findEditableNativeElementNode(
+  entityId: string | null | undefined,
+  pcTree: PcLayerTree | null | undefined,
+): PcLayerNode | null {
+  return findEditableNativeNodeContext(entityId, pcTree)?.node ?? null;
 }
 
 const EMPTY_FRAMES_VIEWPORT: NativeFramesViewportState = {
@@ -2345,12 +2397,14 @@ const EMPTY_FRAMES_VIEWPORT: NativeFramesViewportState = {
  *  - In multi-screen `Frames` mode: exposes Figma-style draggable artboard headers (`buildFrameHeaders`
  *    + `planFrameHeaderMove`), artboard move & resize (`setFrameBounds`), converting stage pixels
  *    back into logical Paperclip `@frame(x, y, width, height)` coordinates.
- *  - In single-device live mode: exposes truthful 8-handle element resizing projecting stage pixels
- *    back into logical points (`width` / `height` style declarations).
+ *  - On child elements (in both `Frames` and single-device live modes): exposes truthful 8-handle
+ *    element resizing projecting stage pixels back into logical points (`width` / `height` style
+ *    declarations) AND sibling drag-to-reorder (`moveNode`) inside vertical/horizontal stacks.
  */
 export function createNativeSelectionManipulator(
   getLogicalScale: () => { x: number; y: number } = () => ({ x: 1, y: 1 }),
   getFramesState: () => NativeFramesViewportState = () => EMPTY_FRAMES_VIEWPORT,
+  primitives?: SurfacePrimitivesDescriptor,
 ): EngineSelectionManipulator {
   const findFrameForEntity = (entityId: string | null | undefined): NativeArtboardFrame | null => {
     if (!entityId) return null;
@@ -2360,6 +2414,24 @@ export function createNativeSelectionManipulator(
       state.frames.find((f) => f.id === entityId || (Boolean(f.rootId) && f.rootId === entityId)) ??
       null
     );
+  };
+
+  const resolveSiblingBox = (
+    sib: PcLayerNode,
+    rects: Record<string, Box>,
+    framePrefix: string | null,
+  ): Box | null => {
+    if (framePrefix) {
+      if (sib.sourceId && rects[`${framePrefix}${sib.sourceId}`]) {
+        return rects[`${framePrefix}${sib.sourceId}`]!;
+      }
+      if (sib.virtId && rects[`${framePrefix}${sib.virtId}`]) {
+        return rects[`${framePrefix}${sib.virtId}`]!;
+      }
+    }
+    if (sib.virtId && rects[sib.virtId]) return rects[sib.virtId]!;
+    if (sib.sourceId && rects[sib.sourceId]) return rects[sib.sourceId]!;
+    return null;
   };
 
   return {
@@ -2373,8 +2445,8 @@ export function createNativeSelectionManipulator(
           canRotate: false,
         };
       }
-      const node = findEditableNativeElementNode(ctx.entityId, ctx.pcTree);
-      if (!node) {
+      const editable = findEditableNativeNodeContext(ctx.entityId, ctx.pcTree);
+      if (!editable) {
         return {
           canMove: false,
           canResizeBox: false,
@@ -2382,8 +2454,11 @@ export function createNativeSelectionManipulator(
           canRotate: false,
         };
       }
+      const reorderableSiblings = editable.siblings.filter(
+        (s) => !s.isFallbackPreview && Boolean(s.sourceId) && (s.kind === 'element' || s.kind === 'instance'),
+      );
       return {
-        canMove: false,
+        canMove: Boolean(editable.parent && reorderableSiblings.length > 1),
         canResizeBox: true,
         canScale: false,
         canRotate: false,
@@ -2470,11 +2545,109 @@ export function createNativeSelectionManipulator(
         return null;
       }
 
-      if (gesture.kind !== 'resizeBox' || gesture.phase !== 'end') return null;
-      const node = findEditableNativeElementNode(ctx.entityId, ctx.pcTree);
-      if (!node?.sourceId) return null;
+      const editable = findEditableNativeNodeContext(ctx.entityId, ctx.pcTree);
+      const node = editable?.node ?? null;
+      if (!node?.sourceId || !editable) return null;
 
-      const scale = getLogicalScale();
+      // Drag-to-reorder sibling elements inside vertical/horizontal native stacks.
+      if (gesture.kind === 'move' && gesture.phase === 'end' && editable.parent) {
+        const zoom = Math.max(0.05, Number.isFinite(ctx.zoom) && ctx.zoom > 0 ? ctx.zoom : 1);
+        const dxWorld = gesture.dxScreen / zoom;
+        const dyWorld = gesture.dyScreen / zoom;
+        if (Math.hypot(dxWorld, dyWorld) < 6) return null;
+        const framePrefix = ctx.entityId.includes('::')
+          ? ctx.entityId.slice(0, ctx.entityId.indexOf('::') + 2)
+          : null;
+        const rowTag = (primitives?.row ?? DEFAULT_SURFACE_PRIMITIVES.row).toLowerCase();
+        const parentTag = (editable.parent.tagType ?? '').toLowerCase();
+        const isHorizontal = parentTag === rowTag || parentTag === 'hstack' || parentTag === 'row';
+        const targetCenter = isHorizontal
+          ? ctx.box.x + ctx.box.width / 2 + dxWorld
+          : ctx.box.y + ctx.box.height / 2 + dyWorld;
+
+        const rectsMap = ctx.rects ?? {};
+        const others = editable.siblings
+          .map((s, idx) => ({
+            sib: s,
+            idx,
+            box: s.sourceId && s.sourceId !== node.sourceId
+              ? resolveSiblingBox(s, rectsMap, framePrefix)
+              : null,
+          }))
+          .filter(
+            (entry): entry is { sib: PcLayerNode; idx: number; box: Box } =>
+              Boolean(entry.box && entry.sib.sourceId && !entry.sib.isFallbackPreview),
+          );
+        if (others.length === 0) return null;
+
+        // Sort siblings visually along the layout axis and pick the crossed neighbor.
+        others.sort((a, b) =>
+          isHorizontal
+            ? a.box.x + a.box.width / 2 - (b.box.x + b.box.width / 2)
+            : a.box.y + a.box.height / 2 - (b.box.y + b.box.height / 2),
+        );
+        const movingForward = (isHorizontal ? dxWorld : dyWorld) > 0;
+        let target: { sib: PcLayerNode; idx: number; box: Box } | null = null;
+        if (movingForward) {
+          for (const entry of others) {
+            const mid = isHorizontal
+              ? entry.box.x + entry.box.width / 2
+              : entry.box.y + entry.box.height / 2;
+            if (entry.idx > editable.index && targetCenter > mid) {
+              target = entry;
+            }
+          }
+          if (target?.sib.sourceId) {
+            return {
+              kind: 'pcMutate',
+              label: `Reorder ${ctx.entityLabel}`,
+              ops: [
+                {
+                  op: 'moveNode',
+                  nodeId: node.sourceId,
+                  targetId: target.sib.sourceId,
+                  position: 'after',
+                },
+              ],
+            };
+          }
+        } else {
+          for (let i = others.length - 1; i >= 0; i -= 1) {
+            const entry = others[i]!;
+            const mid = isHorizontal
+              ? entry.box.x + entry.box.width / 2
+              : entry.box.y + entry.box.height / 2;
+            if (entry.idx < editable.index && targetCenter < mid) {
+              target = entry;
+            }
+          }
+          if (target?.sib.sourceId) {
+            return {
+              kind: 'pcMutate',
+              label: `Reorder ${ctx.entityLabel}`,
+              ops: [
+                {
+                  op: 'moveNode',
+                  nodeId: node.sourceId,
+                  targetId: target.sib.sourceId,
+                  position: 'before',
+                },
+              ],
+            };
+          }
+        }
+        return null;
+      }
+
+      if (gesture.kind !== 'resizeBox' || gesture.phase !== 'end') return null;
+
+      const framesState = getFramesState();
+      const scale = framesState.active
+        ? {
+            x: Math.max(0.05, Number.isFinite(framesState.scale) && framesState.scale > 0 ? framesState.scale : 1),
+            y: Math.max(0.05, Number.isFinite(framesState.scale) && framesState.scale > 0 ? framesState.scale : 1),
+          }
+        : getLogicalScale();
       const sx = Number.isFinite(scale.x) && scale.x > 0 ? scale.x : 1;
       const sy = Number.isFinite(scale.y) && scale.y > 0 ? scale.y : 1;
 
@@ -2488,7 +2661,7 @@ export function createNativeSelectionManipulator(
           op: 'setElementStyleDecl',
           elementId: node.sourceId,
           property: 'width',
-          value: { kind: 'raw', value: `${logicalW}px` },
+          value: { kind: 'measurement', value: { value: logicalW, unit: 'px' } },
         });
       }
       if (heightChanged) {
@@ -2497,7 +2670,7 @@ export function createNativeSelectionManipulator(
           op: 'setElementStyleDecl',
           elementId: node.sourceId,
           property: 'height',
-          value: { kind: 'raw', value: `${logicalH}px` },
+          value: { kind: 'measurement', value: { value: logicalH, unit: 'px' } },
         });
       }
       if (ops.length === 0) return null;
@@ -2660,20 +2833,29 @@ export function buildNativeToolGestureOps(
   const textTag = primitives.text || DEFAULT_SURFACE_PRIMITIVES.text;
   const iconTag = primitives.icon || DEFAULT_SURFACE_PRIMITIVES.icon || 'Icon';
 
-  // Dragging Container (F) on empty canvas backdrop in multi-screen Frames mode spawns a new `@frame` screen!
-  if (toolId === 'frame' && framesState?.active && gesture.surfaceSize && gesture.surfaceSize.width > 0 && gesture.surfaceSize.height > 0) {
+  // Determine whether the draw gesture started inside a specific `@frame` artboard in Frames mode.
+  let hitFrame: NativeArtboardFrame | null = null;
+  let drawW = 0;
+  let drawH = 0;
+  if (framesState?.active && gesture.surfaceSize && gesture.surfaceSize.width > 0 && gesture.surfaceSize.height > 0) {
     const px0 = gesture.start[0] * gesture.surfaceSize.width;
     const py0 = gesture.start[1] * gesture.surfaceSize.height;
     const px1 = gesture.end[0] * gesture.surfaceSize.width;
     const py1 = gesture.end[1] * gesture.surfaceSize.height;
     const leftPx = Math.min(px0, px1);
     const topPx = Math.min(py0, py1);
-    const drawW = Math.abs(px1 - px0);
-    const drawH = Math.abs(py1 - py0);
-    const startedInsideArtboard = Object.values(framesState.stageBoxes).some(
-      (b) => px0 >= b.x && px0 <= b.x + b.width && py0 >= b.y && py0 <= b.y + b.height,
-    );
-    if (!startedInsideArtboard && drawW >= 36 && drawH >= 36) {
+    drawW = Math.abs(px1 - px0);
+    drawH = Math.abs(py1 - py0);
+    for (const frame of framesState.frames) {
+      const key = frame.rootId ?? frame.id;
+      const b = framesState.stageBoxes[key] ?? framesState.stageBoxes[frame.id];
+      if (b && px0 >= b.x && px0 <= b.x + b.width && py0 >= b.y && py0 <= b.y + b.height) {
+        hitFrame = frame;
+        break;
+      }
+    }
+    // Dragging Container (F) on empty canvas backdrop spawns a new `@frame` screen!
+    if (toolId === 'frame' && !hitFrame && drawW >= 36 && drawH >= 36) {
       const s = Math.max(0.05, Number.isFinite(framesState.scale) && framesState.scale > 0 ? framesState.scale : 1);
       const minX = framesState.minX ?? 0;
       const minY = framesState.minY ?? 0;
@@ -2721,7 +2903,14 @@ export function buildNativeToolGestureOps(
     }
   }
 
-  const emptySpan = { start: 0, end: 0, line: 0, col: 0 };
+  // When drawing inside a specific `@frame` artboard in multi-screen Frames mode,
+  // route the insertion into THAT artboard's root container (so clicking inside Screen B
+  // never accidentally inserts into a previously selected Screen A).
+  const targetParentId = hitFrame?.rootId ?? context.parentId;
+  const drawnScale =
+    hitFrame && framesState?.active && Number.isFinite(framesState.scale) && framesState.scale > 0
+      ? framesState.scale
+      : 1;
 
   if (toolId === 'text') {
     const id = `text_${uid}`;
@@ -2730,7 +2919,7 @@ export function buildNativeToolGestureOps(
       ops: [
         {
           op: 'insertChildElement',
-          parentId: context.parentId,
+          parentId: targetParentId,
           element: {
             id,
             tag: textTag,
@@ -2743,10 +2932,8 @@ export function buildNativeToolGestureOps(
                 kind: 'text',
                 id: `${id}_t`,
                 value: { kind: 'str', value: 'New label' },
-                span: emptySpan,
               },
             ],
-            span: emptySpan,
           },
         },
         {
@@ -2759,7 +2946,7 @@ export function buildNativeToolGestureOps(
           op: 'setElementStyleDecl',
           elementId: id,
           property: 'fontSize',
-          value: { kind: 'measurement', value: 16, unit: 'px' },
+          value: { kind: 'measurement', value: { value: 16, unit: 'px' } },
         },
         {
           op: 'setElementStyleDecl',
@@ -2778,7 +2965,7 @@ export function buildNativeToolGestureOps(
       ops: [
         {
           op: 'insertChildElement',
-          parentId: context.parentId,
+          parentId: targetParentId,
           element: {
             id,
             tag: iconTag,
@@ -2789,7 +2976,6 @@ export function buildNativeToolGestureOps(
             styles: [],
             overrides: [],
             children: [],
-            span: emptySpan,
           },
         },
         {
@@ -2802,7 +2988,7 @@ export function buildNativeToolGestureOps(
           op: 'setElementStyleDecl',
           elementId: id,
           property: 'fontSize',
-          value: { kind: 'measurement', value: 22, unit: 'px' },
+          value: { kind: 'measurement', value: { value: 22, unit: 'px' } },
         },
       ],
     };
@@ -2810,91 +2996,107 @@ export function buildNativeToolGestureOps(
 
   const isRow = toolId === 'box';
   const id = `${isRow ? 'row' : 'card'}_${uid}`;
+  const hasDrawnBounds = drawW >= 24 && drawH >= 24;
+  const drawnLogicalW = hasDrawnBounds ? Math.max(48, Math.round(drawW / drawnScale)) : null;
+  const drawnLogicalH = hasDrawnBounds ? Math.max(36, Math.round(drawH / drawnScale)) : null;
+  const useExplicitWidth = Boolean(
+    drawnLogicalW && (!hitFrame || drawnLogicalW < hitFrame.width * 0.82),
+  );
+  const ops: PcMutationOp[] = [
+    {
+      op: 'insertChildElement',
+      parentId: targetParentId,
+      element: {
+        id,
+        tag: isRow ? rowTag : stackTag,
+        name: null,
+        args: [],
+        styles: [],
+        overrides: [],
+        children: [
+          {
+            kind: 'element',
+            id: `${id}_lbl`,
+            tag: textTag,
+            name: null,
+            args: [],
+            styles: [],
+            overrides: [],
+            children: [
+              {
+                kind: 'text',
+                id: `${id}_txt`,
+                value: { kind: 'str', value: isRow ? 'Row Item' : 'Card Title' },
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      op: 'setElementStyleDecl',
+      elementId: id,
+      property: 'width',
+      value: useExplicitWidth && drawnLogicalW
+        ? { kind: 'measurement', value: { value: drawnLogicalW, unit: 'px' } }
+        : { kind: 'measurement', value: { value: 100, unit: '%' } },
+    },
+    ...(drawnLogicalH
+      ? [
+          {
+            op: 'setElementStyleDecl' as const,
+            elementId: id,
+            property: 'height',
+            value: { kind: 'measurement' as const, value: { value: drawnLogicalH, unit: 'px' } },
+          },
+        ]
+      : []),
+    {
+      op: 'setElementStyleDecl',
+      elementId: id,
+      property: 'padding',
+      value: { kind: 'measurement', value: { value: 16, unit: 'px' } },
+    },
+    {
+      op: 'setElementStyleDecl',
+      elementId: id,
+      property: 'gap',
+      value: { kind: 'measurement', value: { value: 8, unit: 'px' } },
+    },
+    {
+      op: 'setElementStyleDecl',
+      elementId: id,
+      property: 'background',
+      value: { kind: 'hexColor', value: '#151b26' },
+    },
+    {
+      op: 'setElementStyleDecl',
+      elementId: id,
+      property: 'borderRadius',
+      value: { kind: 'measurement', value: { value: 16, unit: 'px' } },
+    },
+    {
+      op: 'setElementStyleDecl',
+      elementId: `${id}_lbl`,
+      property: 'color',
+      value: { kind: 'hexColor', value: '#f8fafc' },
+    },
+    {
+      op: 'setElementStyleDecl',
+      elementId: `${id}_lbl`,
+      property: 'fontSize',
+      value: { kind: 'measurement', value: { value: 15, unit: 'px' } },
+    },
+    {
+      op: 'setElementStyleDecl',
+      elementId: `${id}_lbl`,
+      property: 'fontWeight',
+      value: { kind: 'raw', value: '600' },
+    },
+  ];
   return {
     label: isRow ? `Insert ${rowTag}` : `Insert ${stackTag} Card`,
-    ops: [
-      {
-        op: 'insertChildElement',
-        parentId: context.parentId,
-        element: {
-          id,
-          tag: isRow ? rowTag : stackTag,
-          name: null,
-          args: [],
-          styles: [],
-          overrides: [],
-          children: [
-            {
-              kind: 'element',
-              id: `${id}_lbl`,
-              tag: textTag,
-              name: null,
-              args: [],
-              styles: [],
-              overrides: [],
-              children: [
-                {
-                  kind: 'text',
-                  id: `${id}_txt`,
-                  value: { kind: 'str', value: isRow ? 'Row Item' : 'Card Title' },
-                  span: emptySpan,
-                },
-              ],
-              span: emptySpan,
-            },
-          ],
-          span: emptySpan,
-        },
-      },
-      {
-        op: 'setElementStyleDecl',
-        elementId: id,
-        property: 'width',
-        value: { kind: 'measurement', value: 100, unit: '%' },
-      },
-      {
-        op: 'setElementStyleDecl',
-        elementId: id,
-        property: 'padding',
-        value: { kind: 'measurement', value: 16, unit: 'px' },
-      },
-      {
-        op: 'setElementStyleDecl',
-        elementId: id,
-        property: 'gap',
-        value: { kind: 'measurement', value: 8, unit: 'px' },
-      },
-      {
-        op: 'setElementStyleDecl',
-        elementId: id,
-        property: 'background',
-        value: { kind: 'hexColor', value: '#151b26' },
-      },
-      {
-        op: 'setElementStyleDecl',
-        elementId: id,
-        property: 'borderRadius',
-        value: { kind: 'measurement', value: 16, unit: 'px' },
-      },
-      {
-        op: 'setElementStyleDecl',
-        elementId: `${id}_lbl`,
-        property: 'color',
-        value: { kind: 'hexColor', value: '#f8fafc' },
-      },
-      {
-        op: 'setElementStyleDecl',
-        elementId: `${id}_lbl`,
-        property: 'fontSize',
-        value: { kind: 'measurement', value: 15, unit: 'px' },
-      },
-      {
-        op: 'setElementStyleDecl',
-        elementId: `${id}_lbl`,
-        property: 'fontWeight',
-        value: { kind: 'raw', value: '600' },
-      },
-    ],
+    ops,
   };
 }
 
@@ -2954,6 +3156,7 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
     selectionManipulator: createNativeSelectionManipulator(
       () => activeLogicalScale,
       () => activeFramesState,
+      declaredPrimitives,
     ),
     ...(declaredPrimitives
       ? {

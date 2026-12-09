@@ -767,6 +767,8 @@ export type SelectionManipulatorContext = {
   inspectorSections: readonly InspectorSection[];
   pcInterface?: PcGraphInterface | null;
   pcTree?: PcLayerTree | null;
+  /** Latest engine-emitted bounding rects in surface world coordinates (for sibling reorder & spatial snapping). */
+  rects?: Record<string, Box>;
 };
 
 export type SelectionGesturePhase = 'start' | 'move' | 'end' | 'cancel';

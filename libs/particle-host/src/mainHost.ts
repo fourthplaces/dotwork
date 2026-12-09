@@ -5,6 +5,11 @@
 //   + Save Current / Remove Variant, Spawn Surface, Undo/Redo, and River/Apart Transitions.
 
 import {
+  createStageGeometryChannel,
+  type NodeRect,
+  type StageInteractionHost,
+} from '@dotwork/stage-protocol';
+import {
   bookOf,
   createShow,
   dotsAt,
@@ -757,6 +762,56 @@ export function createMainStageHost(
 
   const roleOverrides = new Map<string, string>();
   let transparentGround = Boolean(options?.transparent);
+  let geomRevision = 0;
+  const geometry = createStageGeometryChannel({
+    targetId: 'dotwork/brushwork',
+    space: 'normalized',
+    emit: () => {
+      // `mainHost` emits durable `rectsUpdated` on compile/pause/seek; this channel powers
+      // 60fps out-of-band `observeSelection` & hit-testing directly on `createMainStageHost`.
+    },
+  });
+
+  function commitLiveRectsToGeometry(
+    liveRects: Record<string, Box>,
+    entities: readonly RenderedEntity[],
+    liveOnly: boolean,
+  ) {
+    const nodes: NodeRect[] = [];
+    let z = 0;
+    const seen = new Set<string>();
+    for (const ent of entities) {
+      const box = liveRects[ent.id] ?? ent.normRect;
+      if (!box) continue;
+      seen.add(ent.id);
+      const isAmbient = Boolean(ent.isBackdrop || (typeof ent.depth === 'number' && ent.depth >= 0.85));
+      nodes.push({
+        nodeId: ent.id,
+        sourceId: ent.id,
+        label: ent.name,
+        role: isAmbient ? 'surface' : 'object',
+        bounds: box,
+        zOrder: z++,
+      });
+    }
+    for (const [id, box] of Object.entries(liveRects)) {
+      if (seen.has(id)) continue;
+      nodes.push({
+        nodeId: id,
+        sourceId: id,
+        label: id,
+        role: 'object',
+        bounds: box,
+        zOrder: z++,
+      });
+    }
+    geometry.commit({
+      revision: ++geomRevision,
+      epoch: geometry.getEpoch(),
+      nodes,
+      liveOnly,
+    });
+  }
 
   function computeRoleRemapPairs(): Array<[[number, number, number], [number, number, number]]> {
     if (roleOverrides.size === 0 || !book) return [];
@@ -921,34 +976,48 @@ export function createMainStageHost(
         : rawOut;
     slot.painter.setClock?.(renderTick / 60);
     slot.painter.paint(out);
-    if (slot.id === activeSurfaceId && out?.x && out?.y) {
-      lastLiveFrameOut = {
-        sceneIndex: slot.sceneIndex,
-        width: slot.width,
-        height: slot.height,
-        x: out.x,
-        y: out.y,
-      };
-      if (
-        options.onLiveRects &&
-        (!options.shouldMeasureLiveRects || options.shouldMeasureLiveRects()) &&
-        compiled &&
-        book
-      ) {
-        const pic = compiled.picture(Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1)));
-        if (pic?.entity) {
-          const entities = getCachedSceneEntities(book, slot.sceneIndex);
-          const liveRects = measureLiveParticleRects(
-            out.x,
-            out.y,
-            pic.entity,
-            compiled,
-            entities,
-            slot.width,
-            slot.height,
-            6000,
-          );
-          options.onLiveRects(liveRects);
+    if (slot.id === activeSurfaceId && compiled && book) {
+      const wantsOwnLiveRects = geometry.hasObservers();
+      const wantsExternalLiveRects =
+        Boolean(options.onLiveRects) &&
+        (!options.shouldMeasureLiveRects || options.shouldMeasureLiveRects());
+      const cpuOut =
+        out?.x && out?.y
+          ? out
+          : wantsOwnLiveRects || wantsExternalLiveRects
+            ? (activeShow as unknown as { shown?: (t: number) => { at?: (t: number) => typeof out } })
+                .shown?.(renderTick)
+                ?.at?.(renderTick)
+            : null;
+      if (cpuOut?.x && cpuOut?.y) {
+        lastLiveFrameOut = {
+          sceneIndex: slot.sceneIndex,
+          width: slot.width,
+          height: slot.height,
+          x: cpuOut.x,
+          y: cpuOut.y,
+        };
+        if (wantsOwnLiveRects || wantsExternalLiveRects) {
+          const pic = compiled.picture(Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1)));
+          if (pic?.entity) {
+            const entities = getCachedSceneEntities(book, slot.sceneIndex);
+            const liveRects = measureLiveParticleRects(
+              cpuOut.x,
+              cpuOut.y,
+              pic.entity,
+              compiled,
+              entities,
+              slot.width,
+              slot.height,
+              6000,
+            );
+            if (wantsOwnLiveRects) {
+              commitLiveRectsToGeometry(liveRects, entities, true);
+            }
+            if (wantsExternalLiveRects) {
+              options.onLiveRects?.(liveRects);
+            }
+          }
         }
       }
     }
@@ -2732,8 +2801,18 @@ export function createMainStageHost(
     surfaces.clear();
     pendingElements.clear();
     compiled = null;
+    geometry.dispose();
     listeners.clear();
   }
+
+  const interaction: StageInteractionHost = {
+    async hitTest(req) {
+      return geometry.hitTest(req, { filter: (node) => node.role !== 'surface' });
+    },
+    observeSelection(refs, onChange) {
+      return geometry.observeSelection(refs, onChange);
+    },
+  };
 
   return {
     send,
@@ -2745,5 +2824,6 @@ export function createMainStageHost(
     },
     dispose,
     authoring,
+    interaction,
   };
 }

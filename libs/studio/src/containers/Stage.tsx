@@ -215,6 +215,10 @@ export function Stage(props: {
   const playtest = useDotwork((s) => s.stage.playtest);
   const canvases = useDotwork((s) => s.stage.canvases);
   const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
+  const canvasFrames = useDotwork((s) => s.canvas.frames);
+  const activeFrameId = useDotwork((s) => s.canvas.activeFrameId);
+  const activeCanvasFrame =
+    canvasFrames.find((f) => f.id === activeFrameId) ?? canvasFrames[0] ?? null;
   const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
   const authoringCanRedo = useDotwork((s) => s.stage.authoringCanRedo);
   const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
@@ -231,6 +235,48 @@ export function Stage(props: {
     s.stage.loading || s.stage.progressText ? s.stage.progressValue : null,
   );
   const stageSize = useDotwork((s) => s.canvas.size);
+  const observeCanvasSelection = useMemo(() => {
+    const rawObserve = props.stageHost?.interaction?.observeSelection;
+    if (canvases.length === 0 || !rawObserve) return undefined;
+    const frameX = activeCanvasFrame?.x ?? 0;
+    const frameY = activeCanvasFrame?.y ?? 0;
+    const frameW = activeCanvasFrame?.width ?? Math.max(1, stageSize.width);
+    const frameH = activeCanvasFrame?.height ?? Math.max(1, stageSize.height);
+    return (
+      refs: Parameters<NonNullable<typeof rawObserve>>[0],
+      onChange: Parameters<NonNullable<typeof rawObserve>>[1],
+    ) =>
+      rawObserve(refs, (update) => {
+        onChange({
+          ...update,
+          overlays: update.overlays.map((ov) =>
+            ov.shape.kind === 'rect'
+              ? {
+                  ...ov,
+                  shape: {
+                    kind: 'rect' as const,
+                    box: {
+                      x: frameX + ov.shape.box.x * frameW,
+                      y: frameY + ov.shape.box.y * frameH,
+                      width: ov.shape.box.width * frameW,
+                      height: ov.shape.box.height * frameH,
+                    },
+                  },
+                }
+              : ov,
+          ),
+        });
+      });
+  }, [
+    canvases.length,
+    props.stageHost,
+    activeCanvasFrame?.x,
+    activeCanvasFrame?.y,
+    activeCanvasFrame?.width,
+    activeCanvasFrame?.height,
+    stageSize.width,
+    stageSize.height,
+  ]);
   const transform = useDotwork((s) => s.canvas.transform);
   const placingComment = useDotwork((s) => s.canvas.placingComment);
   const selected = useDotwork(selectSelectedBox);
@@ -284,6 +330,9 @@ export function Stage(props: {
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
 
+  const stageRects = useDotwork((s) => s.stage.rects);
+  const stageNodeRects = useDotwork((s) => s.stage.nodeRects);
+
   const manipulatorCtx: SelectionManipulatorContext | null = selected
     ? {
         entityId: selected.entity.id,
@@ -294,6 +343,7 @@ export function Stage(props: {
         inspectorSections,
         pcInterface,
         pcTree,
+        rects: stageRects,
       }
     : null;
 
@@ -379,7 +429,6 @@ export function Stage(props: {
     manifest?.provider ?? pipelineState.providerStatus?.activeProvider,
   );
 
-  const stageRects = useDotwork((s) => s.stage.rects);
   const stageRuntimeLayers = useDotwork((s) => s.stage.runtimeLayers);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
   const selectedTargetLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
@@ -801,6 +850,7 @@ export function Stage(props: {
             transform={transform}
             placingComment={placingComment}
             interaction={canvases.length === 0 ? props.stageHost?.interaction ?? null : null}
+            observeSelection={observeCanvasSelection}
             selectedRef={selectedRef}
             frameHeaders={frameHeaders}
             activeDragSource={props.activeDragSource ?? null}
@@ -958,7 +1008,10 @@ export function Stage(props: {
                   ? ref.mountPath[ref.mountPath.length - 1]!
                   : (ref.virtId ?? ref.runtimeId);
               const node = pcTree
-                ? resolvePcNodeByRuntimeId(pcTree, mountLookupId, activeSceneIndex)
+                ? (resolvePcNodeByRuntimeId(pcTree, mountLookupId, activeSceneIndex) ??
+                    (ref.sourceId
+                      ? resolvePcNodeByRuntimeId(pcTree, ref.sourceId, activeSceneIndex)
+                      : null))
                 : null;
               const mountCompName =
                 ref.componentRef?.name ?? node?.componentRef ?? node?.tagType ?? null;
@@ -1042,8 +1095,14 @@ export function Stage(props: {
                   : node.children?.length === 1 && node.children[0]?.kind === 'text'
                     ? node.children[0]
                     : null;
-              if (textChild && !textChild.isFallbackPreview && textChild.sourceId) {
+              if (
+                textChild &&
+                !textChild.isFallbackPreview &&
+                textChild.sourceId &&
+                !/^\{[\s\S]*\}$/.test(textChild.label.trim())
+              ) {
                 const box =
+                  stageNodeRects[ref.runtimeId]?.bounds ??
                   (ref.virtId ? stageRects[ref.virtId] : undefined) ??
                   stageRects[ref.runtimeId] ??
                   selected?.box;

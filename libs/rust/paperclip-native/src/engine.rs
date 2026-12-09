@@ -6,13 +6,58 @@
 
 use std::collections::BTreeMap;
 
-use paperclip::ast::{ChildNode, DocComment, ElementNode};
+use paperclip::ast::{ChildNode, DocComment, ElementNode, Expr};
 use paperclip::engine::{
     ClockModel, EngineCapabilities, EngineCompileOutput, EngineInteractionCapabilities,
     EngineModeSpec, EngineSurfaceKind, PaperclipTargetEngine, RenderedNode,
 };
 use paperclip::{PcGraph, TargetSchema};
 use serde_json::{json, Value};
+
+fn collect_literal_text_node_ids(graph: &PcGraph) -> Vec<String> {
+    fn walk(el: &ElementNode, out: &mut Vec<String>) {
+        if el.children.len() == 1 {
+            if let ChildNode::Text {
+                id,
+                value: Expr::Str(_),
+                ..
+            } = &el.children[0]
+            {
+                if !el.id.is_empty() {
+                    out.push(el.id.clone());
+                }
+                if !id.is_empty() {
+                    out.push(id.clone());
+                }
+                return;
+            }
+        }
+        for ch in &el.children {
+            match ch {
+                ChildNode::Element(child_el) => walk(child_el, out),
+                ChildNode::Text {
+                    id,
+                    value: Expr::Str(_),
+                    ..
+                } if !id.is_empty() => {
+                    out.push(id.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let Ok(entry_doc) = graph.entry_doc() else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for comp in &entry_doc.components {
+        if let Some(ref render) = comp.render {
+            walk(render, &mut ids);
+        }
+    }
+    ids
+}
 
 fn extract_native_frames(graph: &PcGraph, previewable_components: &[String]) -> Vec<Value> {
     let Ok(entry_doc) = graph.entry_doc() else {
@@ -191,6 +236,7 @@ impl PaperclipTargetEngine for SwiftUiTargetEngine {
             .cloned()
             .or_else(|| compiled.emitted_components.last().cloned());
         let frames = extract_native_frames(graph, &compiled.previewable_components);
+        let text_node_ids = collect_literal_text_node_ids(graph);
         Ok(EngineCompileOutput {
             target_id: "swiftui".to_string(),
             capabilities: swiftui_capabilities(),
@@ -203,6 +249,7 @@ impl PaperclipTargetEngine for SwiftUiTargetEngine {
                 "emittedTypes": compiled.emitted_types,
                 "defaultComponent": default_component,
                 "frames": frames,
+                "textNodeIds": text_node_ids,
             }),
             mounted_artifacts: BTreeMap::new(),
         })
@@ -285,6 +332,7 @@ impl PaperclipTargetEngine for ComposeTargetEngine {
         }
         let default_component = compiled.emitted_components.last().cloned();
         let frames = extract_native_frames(graph, &compiled.emitted_components);
+        let text_node_ids = collect_literal_text_node_ids(graph);
         Ok(EngineCompileOutput {
             target_id: "compose".to_string(),
             capabilities: compose_capabilities(),
@@ -296,6 +344,7 @@ impl PaperclipTargetEngine for ComposeTargetEngine {
                 "emittedTypes": compiled.emitted_types,
                 "defaultComponent": default_component,
                 "frames": frames,
+                "textNodeIds": text_node_ids,
             }),
             mounted_artifacts: BTreeMap::new(),
         })
