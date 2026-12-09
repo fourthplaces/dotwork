@@ -1,6 +1,7 @@
 package com.dotwork.player
 
 import android.opengl.GLSurfaceView
+import android.view.MotionEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -76,6 +77,25 @@ fun DotworkView(
                     GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 } else {
                     GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                }
+                setOnTouchListener { v, event ->
+                    val w = v.width.coerceAtLeast(1).toDouble()
+                    val h = v.height.coerceAtLeast(1).toDouble()
+                    val nx = (event.x / w).coerceIn(0.0, 1.0)
+                    val ny = (event.y / h).coerceIn(0.0, 1.0)
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                            renderer.setPointer(nx, ny, active = true, down = true)
+                            if (!renderer.playing) requestRender()
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            renderer.setPointer(nx, ny, active = false, down = false)
+                            if (!renderer.playing) requestRender()
+                            true
+                        }
+                        else -> false
+                    }
                 }
             }
         },

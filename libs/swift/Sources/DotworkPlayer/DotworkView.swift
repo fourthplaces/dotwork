@@ -639,6 +639,37 @@ private final class DotworkBrushworkMetalUIView: UIView {
         if !playing { drawOneFrame(dt: 0) }
     }
 
+    private func forwardTouch(_ touches: Set<UITouch>, active: Bool, down: Bool) {
+        guard let engine, bounds.width > 0, bounds.height > 0 else { return }
+        if let pt = touches.first?.location(in: self) {
+            let nx = Double(pt.x / bounds.width)
+            let ny = Double(pt.y / bounds.height)
+            engine.setPointer(x: nx, y: ny, active: active, down: down)
+        } else {
+            engine.setPointer(x: 0.5, y: 0.5, active: active, down: down)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        forwardTouch(touches, active: true, down: true)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        forwardTouch(touches, active: true, down: true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        forwardTouch(touches, active: false, down: false)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        forwardTouch(touches, active: false, down: false)
+    }
+
     private final class WeakTarget: NSObject {
         private let onTick: @MainActor (CADisplayLink) -> Bool
         init(onTick: @escaping @MainActor (CADisplayLink) -> Bool) { self.onTick = onTick }
@@ -720,6 +751,8 @@ private final class DotworkBrushworkMetalNSView: NSView {
     private var latestConfig: DotworkViewConfig?
     private var playing = true
     private var simTime: Double = 0
+    private var pointerTrackingArea: NSTrackingArea?
+    private var isMouseDown = false
 
     init(spec: DotworkPortableGpuBundleSpec, bookData: Data) {
         super.init(frame: .zero)
@@ -756,6 +789,63 @@ private final class DotworkBrushworkMetalNSView: NSView {
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
         drawOneFrame(dt: 0)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = pointerTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        pointerTrackingArea = area
+    }
+
+    private func forwardPointer(_ event: NSEvent, active: Bool, down: Bool) {
+        guard let engine, bounds.width > 0, bounds.height > 0 else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let nx = Double(pt.x / bounds.width)
+        let ny = Double(1.0 - pt.y / bounds.height)
+        engine.setPointer(x: nx, y: ny, active: active, down: down)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        forwardPointer(event, active: true, down: isMouseDown)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        forwardPointer(event, active: true, down: isMouseDown)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        isMouseDown = true
+        forwardPointer(event, active: true, down: true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        super.mouseDragged(with: event)
+        isMouseDown = true
+        forwardPointer(event, active: true, down: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        isMouseDown = false
+        forwardPointer(event, active: true, down: false)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isMouseDown = false
+        forwardPointer(event, active: false, down: false)
     }
 
     func apply(config: DotworkViewConfig) {

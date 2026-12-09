@@ -35,6 +35,15 @@ class DotworkNativeBrushwork(
         private external fun nativeTotalDots(handle: Long): Int
 
         @JvmStatic
+        private external fun nativeSetPointer(
+            handle: Long,
+            xNorm: Double,
+            yNorm: Double,
+            active: Boolean,
+            down: Boolean,
+        )
+
+        @JvmStatic
         private external fun nativeStep(
             handle: Long,
             timeSecs: Double,
@@ -79,6 +88,17 @@ class DotworkNativeBrushwork(
         sceneNames = parseStringArray(nativeScenesJson(ptr))
         instanceBuffer = ByteBuffer.allocateDirect(clamped * INSTANCE_STRIDE_BYTES)
             .order(ByteOrder.nativeOrder())
+    }
+
+    /**
+     * Updates interactive touch / pointer wind-wake coordinates in normalized `[0..1]` viewport space.
+     */
+    @Synchronized
+    fun setPointer(xNorm: Double, yNorm: Double, active: Boolean, down: Boolean) {
+        val h = handle
+        if (h != 0L) {
+            nativeSetPointer(h, xNorm, yNorm, active, down)
+        }
     }
 
     /**

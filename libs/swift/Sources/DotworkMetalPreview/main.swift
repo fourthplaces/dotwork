@@ -398,7 +398,7 @@ private struct LivePreviewRootView: View {
                         .foregroundStyle(.white.opacity(0.62))
                 }
                 Spacer()
-                Text("Scroll to scrub · Space to pause")
+                Text("Swipe or drag to part paint · Scroll to scrub · Space to pause")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.55))
                 Button {

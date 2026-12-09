@@ -107,6 +107,13 @@ DotworkBrushworkHandle *dotwork_brushwork_create_from_json(
 void dotwork_brushwork_destroy(DotworkBrushworkHandle *handle);
 char *dotwork_brushwork_scenes_json(const DotworkBrushworkHandle *handle);
 size_t dotwork_brushwork_total_dots(const DotworkBrushworkHandle *handle);
+void dotwork_brushwork_set_pointer(
+    DotworkBrushworkHandle *handle,
+    double x_norm,
+    double y_norm,
+    bool active,
+    bool down
+);
 
 int32_t dotwork_brushwork_step(
     DotworkBrushworkHandle *handle,

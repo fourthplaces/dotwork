@@ -61,6 +61,14 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         }
     }
 
+    /// Updates interactive pointer / touch wind-wake coordinates in normalized `[0...1]` viewport space.
+    public func setPointer(x: Double, y: Double, active: Bool, down: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return }
+        dotwork_brushwork_set_pointer(h, x, y, active, down)
+    }
+
     /// Evaluates one frame in the shared Rust engine and returns 32-byte brushstroke instances + 32-byte params.
     public func step(
         time: Double,

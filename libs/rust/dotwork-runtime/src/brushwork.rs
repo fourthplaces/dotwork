@@ -123,6 +123,17 @@ pub struct BrushworkEngine {
     target_scene_index: usize,
     last_scene_id: Option<String>,
 
+    // Interactive pointer / touch wind-wake state (normalized viewport [0..1]).
+    pointer_x: f32,
+    pointer_y: f32,
+    pointer_prev_x: f32,
+    pointer_prev_y: f32,
+    pointer_vx: f32,
+    pointer_vy: f32,
+    pointer_active: bool,
+    pointer_down: bool,
+    pointer_energy: f32,
+
     // Reusable output buffers (zero per-frame heap churn after warm-up).
     instance_bytes: Vec<u8>,
     instance_count: usize,
@@ -456,6 +467,15 @@ impl BrushworkEngine {
             current_scene_pos: 0.0,
             target_scene_index: 0,
             last_scene_id: None,
+            pointer_x: 0.5,
+            pointer_y: 0.5,
+            pointer_prev_x: 0.5,
+            pointer_prev_y: 0.5,
+            pointer_vx: 0.0,
+            pointer_vy: 0.0,
+            pointer_active: false,
+            pointer_down: false,
+            pointer_energy: 0.0,
             instance_bytes: Vec::with_capacity(4096 * BRUSHWORK_INSTANCE_STRIDE_BYTES),
             instance_count: 0,
             params_f32: initial_params,
@@ -501,6 +521,28 @@ impl BrushworkEngine {
             .unwrap_or("")
     }
 
+    /// Updates interactive pointer / touch wind-wake coordinates in normalized `[0..1]` viewport space.
+    ///
+    /// - `active = true`: cursor is hovering or touch is on the canvas (parts strokes gently)
+    /// - `down = true`: primary button pressed or touch dragging (stronger wake & directional gust)
+    /// - `active = false`: pointer exited or touch lifted (wake decays smoothly back to rest)
+    pub fn set_pointer(&mut self, x: f64, y: f64, active: bool, down: bool) {
+        if x.is_finite() && y.is_finite() {
+            let nx = (x as f32).clamp(0.0, 1.0);
+            let ny = (y as f32).clamp(0.0, 1.0);
+            if !self.pointer_active && active {
+                self.pointer_prev_x = nx;
+                self.pointer_prev_y = ny;
+                self.pointer_vx = 0.0;
+                self.pointer_vy = 0.0;
+            }
+            self.pointer_x = nx;
+            self.pointer_y = ny;
+        }
+        self.pointer_active = active;
+        self.pointer_down = active && down;
+    }
+
     /// Evaluates one frame into the reusable internal 32-byte brushstroke buffer & params block.
     pub fn step(
         &mut self,
@@ -514,7 +556,39 @@ impl BrushworkEngine {
     ) -> BrushworkStepSummary {
         let w = (width as f32).max(1.0);
         let h = (height as f32).max(1.0);
+        let dt_f = (dt as f32).clamp(0.001, 0.05);
         let t = (if calm { time * 0.25 } else { time }) as f32;
+
+        // Update spring-smoothed pointer wind-wake velocity & energy.
+        if self.pointer_active {
+            let inst_vx = ((self.pointer_x - self.pointer_prev_x) / dt_f).clamp(-4.0, 4.0);
+            let inst_vy = ((self.pointer_y - self.pointer_prev_y) / dt_f).clamp(-4.0, 4.0);
+            let vel_lerp = (dt_f * 14.0).min(1.0);
+            self.pointer_vx = mix(self.pointer_vx, inst_vx, vel_lerp);
+            self.pointer_vy = mix(self.pointer_vy, inst_vy, vel_lerp);
+            let speed = self.pointer_vx.hypot(self.pointer_vy);
+            let target_energy = if self.pointer_down {
+                1.45
+            } else {
+                (0.65 + speed * 0.45).min(1.15)
+            };
+            let rate = if target_energy > self.pointer_energy {
+                (dt_f * 11.0).min(1.0)
+            } else {
+                (dt_f * 4.5).min(1.0)
+            };
+            self.pointer_energy = mix(self.pointer_energy, target_energy, rate);
+        } else {
+            let decay = (1.0 - dt_f * 5.0).max(0.0);
+            self.pointer_vx *= decay;
+            self.pointer_vy *= decay;
+            self.pointer_energy *= (1.0 - dt_f * 3.0).max(0.0);
+            if self.pointer_energy < 0.002 {
+                self.pointer_energy = 0.0;
+            }
+        }
+        self.pointer_prev_x = self.pointer_x;
+        self.pointer_prev_y = self.pointer_y;
 
         self.instance_bytes.clear();
         self.instance_count = 0;
@@ -621,6 +695,13 @@ impl BrushworkEngine {
         let cy = h * 0.5;
         let base_radius = (unit / 260.0).max(1.6);
         let max_ribbon_sq = (unit * 0.08) * (unit * 0.08);
+        let wake_active = self.pointer_energy > 0.003;
+        let ptr_px = self.pointer_x * w;
+        let ptr_py = self.pointer_y * h;
+        let wake_radius = unit * if self.pointer_down { 0.24 } else { 0.17 };
+        let wake_r2 = wake_radius * wake_radius;
+        let wake_vel_px = self.pointer_vx * w * 0.032;
+        let wake_vel_py = self.pointer_vy * h * 0.032;
 
         let target_cap = ((total_dots / stride_step) + 64).min(self.max_instances)
             * BRUSHWORK_INSTANCE_STRIDE_BYTES;
@@ -775,8 +856,30 @@ impl BrushworkEngine {
                         - morph_arc * 0.04;
                 }
 
-                let px = cx + (at_x + lx * size) * unit;
-                let py = cy + (at_y + ly * size) * unit;
+                let mut px = cx + (at_x + lx * size) * unit;
+                let mut py = cy + (at_y + ly * size) * unit;
+
+                // 7. Interactive pointer / touch wind-wake (parts and curls brushstrokes organically).
+                if wake_active {
+                    let dx = px - ptr_px;
+                    let dy = py - ptr_py;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < wake_r2 && d2 > 1e-4 {
+                        let d = d2.sqrt();
+                        let u = 1.0 - d / wake_radius;
+                        let falloff = u * u * (3.0 - 2.0 * u);
+                        let depth_gain = (1.12 - depth.clamp(-0.3, 1.0) * 0.45).clamp(0.45, 1.25);
+                        let organic = 0.78 + seed_norm * 0.44;
+                        let strength = falloff * self.pointer_energy * depth_gain * organic;
+                        let nx = dx / d;
+                        let ny = dy / d;
+                        let push = unit * 0.055 * strength;
+                        let curl_dir = if (seed_byte & 1) == 0 { 1.0 } else { -0.65 };
+                        let curl = unit * 0.022 * strength * curl_dir;
+                        px += nx * push - ny * curl + wake_vel_px * strength;
+                        py += ny * push + nx * curl + wake_vel_py * strength;
+                    }
+                }
 
                 let (p0x, p0y) = if had_prev {
                     let old = prev_arr[sample_idx];
@@ -929,5 +1032,62 @@ mod tests {
         assert_eq!(s1.scene_index, 1);
         assert_eq!(s1.instance_count, 2);
         assert_eq!(eng.active_scene_name(), "gull");
+    }
+
+    #[test]
+    fn pointer_wind_wake_parts_nearby_strokes_and_decays_cleanly() {
+        let book = serde_json::json!({
+            "name": "WakeUnit",
+            "paintings": {
+                "field": {
+                    "width": 100, "height": 100,
+                    "palette": ["#ffffff"],
+                    "x": [52, 95], "y": [50, 95],
+                    "c": [0, 0]
+                }
+            },
+            "entities": {
+                "field": { "brush": 0.6, "forms": { "main": { "painting": "field" } } }
+            },
+            "scenes": [
+                { "name": "s", "holds": { "field": { "as": "main", "at": [0.0, 0.0], "size": 1.0 } } }
+            ]
+        });
+        let bytes = serde_json::to_vec(&book).unwrap();
+        let mut eng = BrushworkEngine::from_book_json_bytes(&bytes, 1024).unwrap();
+
+        let read_p1 = |buf: &[u8], idx: usize| -> (f32, f32) {
+            let off = idx * BRUSHWORK_INSTANCE_STRIDE_BYTES;
+            let x = f32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
+            let y = f32::from_le_bytes(buf[off + 12..off + 16].try_into().unwrap());
+            (x, y)
+        };
+
+        // Baseline without pointer.
+        eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        let rest_near = read_p1(eng.instance_bytes(), 0);
+        let rest_far = read_p1(eng.instance_bytes(), 1);
+
+        // Press/drag right near stroke 0 (normalized center 0.5, 0.5).
+        eng.set_pointer(0.5, 0.5, true, true);
+        for f in 1..=10 {
+            eng.step(f as f64 / 60.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        }
+        let pushed_near = read_p1(eng.instance_bytes(), 0);
+        let pushed_far = read_p1(eng.instance_bytes(), 1);
+
+        let near_delta = (pushed_near.0 - rest_near.0).hypot(pushed_near.1 - rest_near.1);
+        let far_delta = (pushed_far.0 - rest_far.0).hypot(pushed_far.1 - rest_far.1);
+        assert!(near_delta > 8.0, "nearby stroke should part significantly (delta={near_delta})");
+        assert!(far_delta < 0.01, "distant stroke should stay untouched (delta={far_delta})");
+
+        // Release pointer and let wake decay back to rest.
+        eng.set_pointer(0.5, 0.5, false, false);
+        for f in 11..=180 {
+            eng.step(f as f64 / 60.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        }
+        let settled_near = read_p1(eng.instance_bytes(), 0);
+        let settled_delta = (settled_near.0 - rest_near.0).hypot(settled_near.1 - rest_near.1);
+        assert!(settled_delta < 0.5, "stroke should settle back to rest after release (delta={settled_delta})");
     }
 }

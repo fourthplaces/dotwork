@@ -96,6 +96,30 @@ Java_com_dotwork_player_DotworkNativeBrushwork_nativeTotalDots(
     return (jint)dotwork_brushwork_total_dots(handle);
 }
 
+JNIEXPORT void JNICALL
+Java_com_dotwork_player_DotworkNativeBrushwork_nativeSetPointer(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle_raw,
+    jdouble x_norm,
+    jdouble y_norm,
+    jboolean active,
+    jboolean down
+) {
+    (void)env;
+    (void)clazz;
+    DotworkBrushworkHandle *handle = handle_from_jlong(handle_raw);
+    if (handle != NULL) {
+        dotwork_brushwork_set_pointer(
+            handle,
+            (double)x_norm,
+            (double)y_norm,
+            active == JNI_TRUE,
+            down == JNI_TRUE
+        );
+    }
+}
+
 JNIEXPORT jint JNICALL
 Java_com_dotwork_player_DotworkNativeBrushwork_nativeStep(
     JNIEnv *env,

@@ -32,6 +32,11 @@ impl WasmBrushworkEngine {
         self.inner.total_painting_dots()
     }
 
+    #[wasm_bindgen(js_name = setPointer)]
+    pub fn set_pointer(&mut self, x_norm: f64, y_norm: f64, active: bool, down: bool) {
+        self.inner.set_pointer(x_norm, y_norm, active, down);
+    }
+
     #[wasm_bindgen]
     pub fn step(
         &mut self,

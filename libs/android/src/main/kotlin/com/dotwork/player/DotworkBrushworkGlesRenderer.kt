@@ -34,6 +34,18 @@ class DotworkBrushworkGlesRenderer(
     @Volatile var playing: Boolean = true
     @Volatile var calm: Boolean = false
 
+    @Volatile private var pointerX: Double = 0.5
+    @Volatile private var pointerY: Double = 0.5
+    @Volatile private var pointerActive: Boolean = false
+    @Volatile private var pointerDown: Boolean = false
+
+    fun setPointer(xNorm: Double, yNorm: Double, active: Boolean, down: Boolean) {
+        pointerX = xNorm
+        pointerY = yNorm
+        pointerActive = active
+        pointerDown = down
+    }
+
     private var engine: DotworkNativeBrushwork? = null
     private val compiledPasses = ArrayList<CompiledPass>()
 
@@ -107,6 +119,7 @@ class DotworkBrushworkGlesRenderer(
         lastFrameNanos = now
         simTimeSecs += dt
 
+        eng.setPointer(pointerX, pointerY, pointerActive, pointerDown)
         val ok = eng.step(
             timeSecs = simTimeSecs,
             dtSecs = if (dt > 0.0) dt else (1.0 / 60.0),

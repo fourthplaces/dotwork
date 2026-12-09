@@ -232,6 +232,12 @@ export interface WebEngineSpec<TState = Record<string, unknown>, TRuntime = unkn
     scene: WebEngineScene,
     state: TState,
   ) => Record<string, unknown>;
+  /** Optional live computed properties keyed by selected node/virt ID in this engine's native schema units. */
+  getComputedProperties?: (
+    nodeIds: readonly string[],
+    scene: WebEngineScene,
+    state: TState,
+  ) => Record<string, ComputedNodeState>;
   /** Optional playtest snapshot exposing interactive cues, states, or markers as stage pills. */
   getPlaytestState?: (
     scene: WebEngineScene,

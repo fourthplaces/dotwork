@@ -215,7 +215,14 @@ export function buildStudioFocus(
       playing: s.stage.playing,
     },
     pin: s.selection.draftPin
-      ? { x: s.selection.draftPin.x, y: s.selection.draftPin.y }
+      ? {
+          x: s.selection.draftPin.x,
+          y: s.selection.draftPin.y,
+          ...(s.selection.draftPin.entityId ? { entityId: s.selection.draftPin.entityId } : {}),
+          ...(s.selection.draftPin.entityName ? { entityName: s.selection.draftPin.entityName } : {}),
+          ...(s.selection.draftPin.sourceId ? { sourceId: s.selection.draftPin.sourceId } : {}),
+          ...(s.selection.draftPin.sourceFile ? { sourceFile: s.selection.draftPin.sourceFile } : {}),
+        }
       : null,
     ...(extras?.cursor ? { cursor: extras.cursor } : {}),
     lockedParams,

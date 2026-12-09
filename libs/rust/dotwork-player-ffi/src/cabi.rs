@@ -907,6 +907,21 @@ pub unsafe extern "C" fn dotwork_brushwork_total_dots(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_set_pointer(
+    handle: *mut DotworkBrushworkHandle,
+    x_norm: f64,
+    y_norm: f64,
+    active: bool,
+    down: bool,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(h) = handle.as_mut() {
+            h.engine.set_pointer(x_norm, y_norm, active, down);
+        }
+    }));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn dotwork_brushwork_step(
     handle: *mut DotworkBrushworkHandle,
     time_secs: f64,

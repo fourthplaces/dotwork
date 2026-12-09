@@ -4,8 +4,8 @@ use std::ptr;
 use dotwork_player_ffi::cabi::{
     dotwork_brushwork_create_from_json, dotwork_brushwork_destroy,
     dotwork_brushwork_instances_ptr, dotwork_brushwork_params_ptr,
-    dotwork_brushwork_scenes_json, dotwork_brushwork_step, dotwork_brushwork_total_dots,
-    dotwork_player_string_free,
+    dotwork_brushwork_scenes_json, dotwork_brushwork_set_pointer, dotwork_brushwork_step,
+    dotwork_brushwork_total_dots, dotwork_player_string_free,
 };
 
 #[test]
@@ -92,6 +92,10 @@ fn brushwork_cabi_roundtrips_instances_and_params_from_single_source_rust_engine
         let params_ptr = dotwork_brushwork_params_ptr(handle, &mut float_count);
         assert!(!params_ptr.is_null());
         assert_eq!(float_count, 8);
+
+        // Exercise interactive pointer wake hook via C ABI (including null safety).
+        dotwork_brushwork_set_pointer(handle, 0.5, 0.5, true, true);
+        dotwork_brushwork_set_pointer(ptr::null_mut(), 0.5, 0.5, false, false);
 
         // Verify null-handle safety.
         assert_eq!(dotwork_brushwork_total_dots(ptr::null()), 0);
