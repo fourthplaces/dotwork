@@ -193,7 +193,7 @@ public component PulseTabBar {
 }
 
 /**
- * @frame(x: 440, y: 88, width: 393, height: 852)
+ * @frame(x: 440, y: 0, width: 393, height: 852)
  */
 public component PulseWorkoutsScreen {
   prop heading = "Recent Workouts"

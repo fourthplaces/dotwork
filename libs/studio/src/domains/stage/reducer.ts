@@ -482,9 +482,15 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
         draft.modals.doodle ||
         draft.modals.newProject ||
         draft.canvas.placingComment ||
-        draft.workspace.designPopover ||
-        draft.session.doodleMode !== 'off'
+        draft.workspace.designPopover
       ) {
+        return;
+      }
+      if (draft.session.doodleMode !== 'off') {
+        // Exiting doodle pen via Esc also collapses the auto-opened Direct dock lens cleanly
+        if (st.activeDockLens === 'direct') {
+          st.activeDockLens = null;
+        }
         return;
       }
       if (st.selectedTimelineItem !== null) {
