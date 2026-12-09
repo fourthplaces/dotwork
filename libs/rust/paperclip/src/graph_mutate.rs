@@ -2652,6 +2652,7 @@ fn detach_in_element(
             id: String::new(),
             is_public: false,
             name: String::new(),
+            implements: None,
             doc: None,
             scripts: Vec::new(),
             props: Vec::new(),

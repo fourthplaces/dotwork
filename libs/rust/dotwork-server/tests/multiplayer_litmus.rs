@@ -3638,3 +3638,626 @@ async fn l20_visual_input_loop_breaker_and_unified_designer_offscreen_verify() {
     owner.close();
     agent.close();
 }
+
+/// L21 — Real HTTP `/mcp` + WebSocket `/channel` Multi-Window Stream Isolation E2E:
+/// Verifies every edge case end-to-end over live TCP sockets:
+/// 1. Two independent MCP sessions calling `initialize` get distinct `Mcp-Session-Id`s and
+///    distinct opaque `windowId`s (`win_*`) embedded in `studioUrl` (never leaking raw session IDs).
+/// 2. Studio Tab A (`?window=win_a`) and Studio Tab B (`?window=win_b`, opened later) stay
+///    strictly isolated: Chat A steers ONLY Tab A, Chat B steers ONLY Tab B.
+/// 3. Closing Tab A immediately puts it in `Suspended` -> Chat A fails closed (`no_matching_window`)
+///    and NEVER hijacks Tab B; reopening Tab A with `?window=win_a` restores steering immediately.
+/// 4. Manual tabs without `?window=` (`windowBound: false`, per-tab `tab_*` IDs):
+///    - 1 manual tab -> steered cleanly.
+///    - 2 manual tabs -> fails closed (`ambiguous_target_window`) rather than hijacking a random tab.
+///    - Following Chat A in Manual Tab 1 (`presence.follow`) while designing in Manual Tab 2 ->
+///      Chat A steers ONLY Manual Tab 1!
+/// 5. Explicit `X-Dotwork-Window` header pairs directly with a Studio tab opened with that `?window=`.
+#[tokio::test]
+async fn l21_multi_window_stream_isolation_e2e_over_http_mcp_and_ws_channel() {
+    use dotwork_server::channel_client::{ChannelClient, ChannelClientConfig, ChannelServerEvent};
+
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    let host = spawn_test_server(store.clone()).await;
+    let base_http = format!("http://{host}");
+    let mcp_url = format!("{base_http}/mcp");
+    let http = reqwest::Client::new();
+
+    // Helper: initialize an MCP HTTP client and return its server-issued `Mcp-Session-Id`.
+    let init_mcp = |client_name: &str| {
+        let http = http.clone();
+        let mcp_url = mcp_url.clone();
+        let name = client_name.to_string();
+        async move {
+            let resp = http
+                .post(&mcp_url)
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": { "name": name, "version": "1.0" }
+                    }
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert!(resp.status().is_success());
+            let sid = resp
+                .headers()
+                .get("mcp-session-id")
+                .expect("server must mint Mcp-Session-Id on initialize")
+                .to_str()
+                .unwrap()
+                .to_string();
+            let _body: Value = resp.json().await.unwrap();
+            sid
+        }
+    };
+
+    let call_tool = |mcp_sid: &str, extra_win: Option<&str>, tool: &str, args: Value| {
+        let http = http.clone();
+        let mcp_url = mcp_url.clone();
+        let sid = mcp_sid.to_string();
+        let win = extra_win.map(str::to_string);
+        let tool = tool.to_string();
+        async move {
+            let mut req = http.post(&mcp_url).header("Mcp-Session-Id", &sid);
+            if let Some(w) = win {
+                req = req.header("X-Dotwork-Window", w);
+            }
+            let resp = req
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert!(resp.status().is_success());
+            let body: Value = resp.json().await.unwrap();
+            let txt = body["result"]["content"][0]["text"]
+                .as_str()
+                .expect("tool reply text");
+            serde_json::from_str::<Value>(txt).expect("tool JSON payload")
+        }
+    };
+
+    // 1. Two independent Antigravity sessions initialize and open the SAME workspace.
+    let mcp_a = init_mcp("Antigravity Chat A").await;
+    let mcp_b = init_mcp("Antigravity Chat B").await;
+    assert_ne!(mcp_a, mcp_b, "distinct MCP sessions must get distinct Mcp-Session-Ids");
+
+    let open_a = call_tool(&mcp_a, None, "session_open", json!({ "sessionId": ws_id })).await;
+    let open_b = call_tool(&mcp_b, None, "session_open", json!({ "sessionId": ws_id })).await;
+    let win_a = open_a["windowId"].as_str().expect("Chat A windowId").to_string();
+    let win_b = open_b["windowId"].as_str().expect("Chat B windowId").to_string();
+    assert_ne!(win_a, win_b, "Chat A and Chat B must get distinct windowIds");
+    assert!(!win_a.contains(&mcp_a), "windowId must be opaque, never leaking Mcp-Session-Id");
+    assert!(open_a["studioUrl"].as_str().unwrap().contains(&format!("window={win_a}")));
+    assert!(open_b["studioUrl"].as_str().unwrap().contains(&format!("window={win_b}")));
+
+    let connect_studio = |label: &str, win_id: &str, bound: bool| {
+        let base_http = base_http.clone();
+        let ws_id = ws_id.clone();
+        let label = label.to_string();
+        let win_id = win_id.to_string();
+        async move {
+            let mut cfg = ChannelClientConfig::new(&base_http, &ws_id, label);
+            cfg.capabilities = vec!["ui".into(), "followable".into(), "presence".into()];
+            cfg.window_id = Some(win_id);
+            cfg.window_bound = bound;
+            ChannelClient::connect(cfg).await.unwrap()
+        }
+    };
+
+    // 2. Open Studio Tab A (?window=win_a) and later Studio Tab B (?window=win_b).
+    let tab_a = connect_studio("Studio A", &win_a, true).await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let tab_b = connect_studio("Studio B", &win_b, true).await;
+    let tab_a_sid = tab_a.welcome().session_id.clone();
+    let tab_b_sid = tab_b.welcome().session_id.clone();
+
+    // Tab A is viewing `header.pc` (selected `Hero`); Tab B later sends `presence_update` (like
+    // real Studio's `syncContext`) on `tokens.pc` (`Accent`), which updates global `s.focus`.
+    let _ = store.update_presence(
+        &ws_id,
+        dotwork_server::observe::ParticipantPresence {
+            id: tab_a_sid.clone(),
+            connection_id: None,
+            kind: dotwork_server::observe::ParticipantKind::Human,
+            name: "Studio A".into(),
+            focus: Some(dotwork_server::observe::StudioFocus {
+                active_pc_path: Some("header.pc".into()),
+                selected_entity_id: Some("Hero".into()),
+                selected_layer_id: Some("Hero".into()),
+                ..Default::default()
+            }),
+            activity: None,
+            updated_at_ms: 1000,
+            ttl_ms: None,
+        },
+        None,
+    );
+    let _ = store.update_presence(
+        &ws_id,
+        dotwork_server::observe::ParticipantPresence {
+            id: tab_b_sid.clone(),
+            connection_id: None,
+            kind: dotwork_server::observe::ParticipantKind::Human,
+            name: "Studio B".into(),
+            focus: Some(dotwork_server::observe::StudioFocus {
+                active_pc_path: Some("tokens.pc".into()),
+                selected_entity_id: Some("Accent".into()),
+                selected_layer_id: Some("Accent".into()),
+                ..Default::default()
+            }),
+            activity: None,
+            updated_at_ms: 2000,
+            ttl_ms: None,
+        },
+        None,
+    );
+
+    // Chat A `session_observe(includeImage: false)` MUST see Tab A's file/selection & `?window=win_a`, NOT Tab B's!
+    let obs_a = call_tool(
+        &mcp_a,
+        None,
+        "session_observe",
+        json!({ "sessionId": ws_id, "includeImage": false }),
+    )
+    .await;
+    assert_eq!(obs_a["windowId"].as_str(), Some(win_a.as_str()));
+    assert!(obs_a["studioUrl"].as_str().unwrap().contains(&format!("window={win_a}")));
+    assert_eq!(obs_a["focus"]["activePcPath"].as_str(), Some("header.pc"));
+    assert_eq!(obs_a["focus"]["selectedEntityId"].as_str(), Some("Hero"));
+
+    // Chat B `session_observe(includeImage: false)` MUST see Tab B's file/selection & `?window=win_b`!
+    let obs_b = call_tool(
+        &mcp_b,
+        None,
+        "session_observe",
+        json!({ "sessionId": ws_id, "includeImage": false }),
+    )
+    .await;
+    assert_eq!(obs_b["windowId"].as_str(), Some(win_b.as_str()));
+    assert_eq!(obs_b["focus"]["activePcPath"].as_str(), Some("tokens.pc"));
+    assert_eq!(obs_b["focus"]["selectedEntityId"].as_str(), Some("Accent"));
+
+    // Chat A Show -> steers ONLY Tab A (even though Tab B joined & updated presence later!).
+    let sel_a = call_tool(
+        &mcp_a,
+        None,
+        "session_select",
+        json!({ "sessionId": ws_id, "targetId": "Hero", "focusUser": true }),
+    )
+    .await;
+    assert_eq!(sel_a["intent"].as_str(), Some("show"));
+    assert_eq!(sel_a["targetSessionId"].as_str(), Some(tab_a_sid.as_str()));
+    assert!(sel_a["focusUrl"].as_str().unwrap().contains(&format!("window={win_a}")));
+
+    // Confirm Tab A receives the live volatile pointer frame targeting tab_a_sid.
+    let mut saw_pointer_for_a = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(ev)) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), tab_a.recv_event()).await
+        {
+            if let ChannelServerEvent::VolatileFeed { event_type, payload, .. } = ev {
+                if event_type == "presence_volatile"
+                    && payload["frame"]["pointer"]["targetSessionId"].as_str() == Some(&tab_a_sid)
+                {
+                    saw_pointer_for_a = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(saw_pointer_for_a, "Tab A must receive volatile Show pointer directed at Tab A");
+
+    // Chat B Show -> steers ONLY Tab B.
+    let sel_b = call_tool(
+        &mcp_b,
+        None,
+        "session_select",
+        json!({ "sessionId": ws_id, "targetId": "Header", "focusUser": true }),
+    )
+    .await;
+    assert_eq!(sel_b["intent"].as_str(), Some("show"));
+    assert_eq!(sel_b["targetSessionId"].as_str(), Some(tab_b_sid.as_str()));
+
+    // 3. Close Tab A -> Chat A fails closed IMMEDIATELY (never hijacks Tab B!).
+    tab_a.close();
+    // Wait briefly for server WS disconnect handler to mark Tab A Suspended.
+    let mut downgraded = Value::Null;
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+        downgraded = call_tool(
+            &mcp_a,
+            None,
+            "session_select",
+            json!({ "sessionId": ws_id, "targetId": "Hero", "focusUser": true }),
+        )
+        .await;
+        if downgraded["downgradedReason"].as_str() == Some("no_matching_window") {
+            break;
+        }
+    }
+    assert_eq!(downgraded["intent"].as_str(), Some("ambient"));
+    assert_eq!(downgraded["downgradedReason"].as_str(), Some("no_matching_window"));
+    assert!(downgraded["targetSessionId"].is_null());
+
+    // Reopen Tab A with the SAME `?window=win_a` -> Chat A steers Tab A again immediately!
+    let tab_a2 = connect_studio("Studio A Reopened", &win_a, true).await;
+    let tab_a2_sid = tab_a2.welcome().session_id.clone();
+    let sel_a2 = call_tool(
+        &mcp_a,
+        None,
+        "session_select",
+        json!({ "sessionId": ws_id, "targetId": "Hero", "focusUser": true }),
+    )
+    .await;
+    assert_eq!(sel_a2["intent"].as_str(), Some("show"));
+    assert_eq!(sel_a2["targetSessionId"].as_str(), Some(tab_a2_sid.as_str()));
+
+    // 4. Manual tabs (no `?window=`, `windowBound: false`):
+    tab_a2.close();
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    // 4a. Single manual Tab M1 (while Tab B is bound to Chat B) -> Chat A steers M1 cleanly.
+    let tab_m1 = connect_studio("Manual Tab 1", "tab_manual_1", false).await;
+    let tab_m1_sid = tab_m1.welcome().session_id.clone();
+    let sel_m1 = call_tool(
+        &mcp_a,
+        None,
+        "session_select",
+        json!({ "sessionId": ws_id, "targetId": "Hero", "focusUser": true }),
+    )
+    .await;
+    assert_eq!(sel_m1["intent"].as_str(), Some("show"));
+    assert_eq!(sel_m1["targetSessionId"].as_str(), Some(tab_m1_sid.as_str()));
+
+    // 4b. Open a 2nd manual Tab M2 -> Chat A MUST fail closed (`ambiguous_target_window`).
+    let tab_m2 = connect_studio("Manual Tab 2", "tab_manual_2", false).await;
+    let sel_ambig = call_tool(
+        &mcp_a,
+        None,
+        "session_select",
+        json!({ "sessionId": ws_id, "targetId": "Hero", "focusUser": true }),
+    )
+    .await;
+    assert_eq!(sel_ambig["intent"].as_str(), Some("ambient"));
+    assert_eq!(sel_ambig["downgradedReason"].as_str(), Some("ambiguous_target_window"));
+    assert!(sel_ambig["targetSessionId"].is_null());
+
+    // 4c. Tab M1 explicitly follows Chat A via `presence.follow` while user designs in Tab M2 ->
+    //     Chat A now unambiguously steers ONLY Tab M1!
+    let chat_a_sid = store
+        .list_channel_roster(&ws_id)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.window_id.as_deref() == Some(win_a.as_str()) && s.principal.is_delegated())
+        .expect("Chat A channel session in roster")
+        .session_id;
+    tab_m1.set_following(Some(&chat_a_sid)).await.unwrap();
+    let sel_follow = call_tool(
+        &mcp_a,
+        None,
+        "session_select",
+        json!({ "sessionId": ws_id, "targetId": "Hero", "focusUser": true }),
+    )
+    .await;
+    assert_eq!(sel_follow["intent"].as_str(), Some("show"));
+    assert_eq!(sel_follow["targetSessionId"].as_str(), Some(tab_m1_sid.as_str()));
+
+    // 5. Explicit `X-Dotwork-Window` header override pairs deterministically with a matching tab.
+    let mcp_c = init_mcp("Antigravity Chat C").await;
+    let tab_c = connect_studio("Studio C", "custom_win_42", true).await;
+    let tab_c_sid = tab_c.welcome().session_id.clone();
+    let sel_c = call_tool(
+        &mcp_c,
+        Some("custom_win_42"),
+        "session_select",
+        json!({ "sessionId": ws_id, "targetId": "Hero", "focusUser": true }),
+    )
+    .await;
+    assert_eq!(sel_c["intent"].as_str(), Some("show"));
+    assert_eq!(sel_c["targetSessionId"].as_str(), Some(tab_c_sid.as_str()));
+    assert_eq!(sel_c["windowId"].as_str(), Some("custom_win_42"));
+
+    tab_b.close();
+    tab_m1.close();
+    tab_m2.close();
+    tab_c.close();
+}
+
+/// L22 — Headless Agent Isolation & Edge-Case Pressure Test:
+/// Proves headless agents (CI, CLI, background chats with 0 matching windows) work cleanly AND
+/// NEVER borrow another agent's bound window for focus observation, live canvas capture, or steering:
+/// 1. 0 Studio windows open: `session_open`, `session_brief`, `session_observe`, `session_select`,
+///    `session_point`, and `session_mutate` all succeed cleanly with `liveStudioAttached: false`
+///    and valid `&window=` URLs.
+/// 2. Headless Chat A while Bound Tab B (`win_b`) IS open with live capture attached on `tokens.pc`:
+///    - Chat A `session_observe(includeImage: true)` sees `liveStudioAttached: false`, does NOT leak
+///      Tab B's `tokens.pc` focus, and NEVER dispatches a `capture_request` to Tab B.
+///    - Chat B `session_observe(includeImage: true)` sees `liveStudioAttached: true`, `tokens.pc`,
+///      and captures directly from Tab B (`imageSource: "live-studio"`).
+/// 3. Headless Chat A with 1 manual unclaimed tab -> cleanly observes it; with 2 manual tabs ->
+///    fails closed on both steering (`ambiguous_target_window`) and observation (`liveStudioAttached: false`).
+#[tokio::test]
+async fn l22_headless_agent_isolation_never_borrows_other_bound_windows_or_crashes() {
+    use dotwork_server::channel_client::{ChannelClient, ChannelClientConfig};
+    use dotwork_server::observe::{ParticipantKind, ParticipantPresence, StudioFocus};
+
+    let (store, ws_id, _tmp) = make_multi_file_store();
+    let host = spawn_test_server(store.clone()).await;
+    let base_http = format!("http://{host}");
+    let mcp_url = format!("{base_http}/mcp");
+    let http = reqwest::Client::new();
+
+    let init_mcp = |name: &str| {
+        let http = http.clone();
+        let mcp_url = mcp_url.clone();
+        let name = name.to_string();
+        async move {
+            let resp = http
+                .post(&mcp_url)
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": { "name": name, "version": "1.0" }
+                    }
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert!(resp.status().is_success());
+            resp.headers()
+                .get("mcp-session-id")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+
+    let call_tool = |mcp_sid: &str, tool: &str, args: Value| {
+        let http = http.clone();
+        let mcp_url = mcp_url.clone();
+        let sid = mcp_sid.to_string();
+        let tool = tool.to_string();
+        async move {
+            let resp = http
+                .post(&mcp_url)
+                .header("Mcp-Session-Id", &sid)
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert!(resp.status().is_success());
+            let body: Value = resp.json().await.unwrap();
+            assert_eq!(body["result"]["isError"], json!(false), "tool {tool} failed: {body}");
+            let txt = body["result"]["content"][0]["text"].as_str().unwrap();
+            serde_json::from_str::<Value>(txt).unwrap()
+        }
+    };
+
+    // 1. Pure headless (0 Studio windows open): every core MCP tool succeeds cleanly.
+    let mcp_a = init_mcp("Headless Chat A").await;
+    let mcp_b = init_mcp("Live Chat B").await;
+
+    let open_a = call_tool(&mcp_a, "session_open", json!({ "sessionId": ws_id })).await;
+    let open_b = call_tool(&mcp_b, "session_open", json!({ "sessionId": ws_id })).await;
+    let win_a = open_a["windowId"].as_str().unwrap().to_string();
+    let win_b = open_b["windowId"].as_str().unwrap().to_string();
+    assert_ne!(win_a, win_b);
+
+    let brief_headless = call_tool(
+        &mcp_a,
+        "session_brief",
+        json!({ "sessionId": ws_id, "includeImage": true }),
+    )
+    .await;
+    assert_eq!(brief_headless["windowId"].as_str(), Some(win_a.as_str()));
+    assert!(brief_headless["studioUrl"].as_str().unwrap().contains(&format!("window={win_a}")));
+
+    let obs_headless = call_tool(
+        &mcp_a,
+        "session_observe",
+        json!({ "sessionId": ws_id, "includeImage": true }),
+    )
+    .await;
+    assert_eq!(obs_headless["liveStudioAttached"], json!(false));
+    assert_eq!(obs_headless["windowId"].as_str(), Some(win_a.as_str()));
+
+    let sel_headless = call_tool(
+        &mcp_a,
+        "session_select",
+        json!({ "sessionId": ws_id, "targetId": "Hero", "focusUser": true }),
+    )
+    .await;
+    assert_eq!(sel_headless["liveTargetWindows"], json!(0));
+    assert_eq!(sel_headless["intent"].as_str(), Some("ambient"));
+    assert!(sel_headless["focusUrl"].as_str().unwrap().contains(&format!("window={win_a}")));
+
+    let pt_headless = call_tool(
+        &mcp_a,
+        "session_point",
+        json!({
+            "sessionId": ws_id,
+            "intent": "show",
+            "stops": [{ "target": { "kind": "node", "file": "header.pc", "id": "Hero" } }]
+        }),
+    )
+    .await;
+    assert_eq!(pt_headless["liveTargetWindows"], json!(0));
+    assert_eq!(pt_headless["intent"].as_str(), Some("ambient"));
+    assert!(pt_headless["focusUrl"].as_str().unwrap().contains(&format!("window={win_a}")));
+
+    // 2. Now Bound Tab B (`?window=win_b`) connects, reports focus on `tokens.pc`, and has a live capture socket.
+    let mut cfg_b = ChannelClientConfig::new(&base_http, &ws_id, "Studio B");
+    cfg_b.capabilities = vec!["ui".into(), "followable".into(), "presence".into()];
+    cfg_b.window_id = Some(win_b.clone());
+    cfg_b.window_bound = true;
+    let tab_b = ChannelClient::connect(cfg_b).await.unwrap();
+    let tab_b_sid = tab_b.welcome().session_id.clone();
+
+    // Critical late-join race guard: Tab B joining right after headless Chat A's Show MUST NOT
+    // see any lingering `Show` pointer targeting `p:local-owner` in `welcome.roster`!
+    assert!(
+        tab_b.welcome().roster.iter().all(|p| {
+            p.presence
+                .as_ref()
+                .and_then(|pr| pr.pointer.as_ref())
+                .is_none_or(|ptr| ptr.intent != dotwork_server::channel::PointerIntent::Show)
+        }),
+        "late-joining Tab B must never inherit a lingering Show pointer from headless Chat A"
+    );
+
+    // Publish Tab B's focus on `tokens.pc` (`Accent`), which also updates legacy global `s.focus`.
+    let _ = store.update_presence(
+        &ws_id,
+        ParticipantPresence {
+            id: tab_b_sid.clone(),
+            connection_id: None,
+            kind: ParticipantKind::Human,
+            name: "Studio B".into(),
+            focus: Some(StudioFocus {
+                active_pc_path: Some("tokens.pc".into()),
+                selected_entity_id: Some("Accent".into()),
+                selected_layer_id: Some("Accent".into()),
+                ..Default::default()
+            }),
+            activity: None,
+            updated_at_ms: 1000,
+            ttl_ms: None,
+        },
+        None,
+    );
+
+    // Attach an explicit live capture receiver for Tab B's exact `session_id` to detect any leaked capture.
+    let mut cap_rx_b = store.live_bridge().attach_client(&ws_id, &tab_b_sid);
+
+    // Headless Chat A calls `session_observe(includeImage: true)` ->
+    // MUST NOT see Tab B as attached, MUST NOT leak Tab B's `tokens.pc` focus, and MUST NOT trigger Tab B capture!
+    let obs_a_while_b_open = call_tool(
+        &mcp_a,
+        "session_observe",
+        json!({ "sessionId": ws_id, "includeImage": true }),
+    )
+    .await;
+    assert_eq!(
+        obs_a_while_b_open["liveStudioAttached"],
+        json!(false),
+        "headless Chat A must NOT see Chat B's bound window as its own attached Studio"
+    );
+    assert!(
+        obs_a_while_b_open["focus"]["activePcPath"].is_null(),
+        "headless Chat A must NOT inherit Tab B's bound activePcPath"
+    );
+    assert!(
+        cap_rx_b.try_recv().is_err(),
+        "headless Chat A capture MUST NEVER hit Tab B's bound canvas"
+    );
+
+    // Meanwhile, Chat B (`win_b`) calling `session_observe(includeImage: true)` DOES hit Tab B's capture!
+    let bridge_clone = store.live_bridge().clone();
+    let responder_b = tokio::spawn(async move {
+        let req = cap_rx_b.recv().await.expect("Tab B receives Chat B capture");
+        bridge_clone.resolve(
+            &req.request_id,
+            Ok(vec![dotwork_server::filmstrip::CapturedFrame {
+                label: "tab-b-canvas".into(),
+                png_bytes: vec![0x89, 0x50, 0x4E, 0x47],
+            }]),
+        );
+    });
+    let obs_b = call_tool(
+        &mcp_b,
+        "session_observe",
+        json!({ "sessionId": ws_id, "includeImage": true }),
+    )
+    .await;
+    responder_b.await.unwrap();
+    assert_eq!(obs_b["liveStudioAttached"], json!(true));
+    assert_eq!(obs_b["imageSource"].as_str(), Some("live-studio"));
+    assert_eq!(obs_b["focus"]["activePcPath"].as_str(), Some("tokens.pc"));
+
+    // 3. Open 1 manual unclaimed tab M1 (`windowBound: false`, `can_render_capture: true`) -> Chat A cleanly observes M1.
+    let mut cfg_m1 = ChannelClientConfig::new(&base_http, &ws_id, "Manual Tab 1");
+    cfg_m1.capabilities = vec!["ui".into(), "stage".into(), "presence".into()];
+    cfg_m1.features.can_render_capture = true;
+    cfg_m1.window_id = Some("tab_m1".into());
+    cfg_m1.window_bound = false;
+    let tab_m1 = ChannelClient::connect(cfg_m1).await.unwrap();
+    let tab_m1_sid = tab_m1.welcome().session_id.clone();
+    let _ = store.update_presence(
+        &ws_id,
+        ParticipantPresence {
+            id: tab_m1_sid.clone(),
+            connection_id: None,
+            kind: ParticipantKind::Human,
+            name: "Manual Tab 1".into(),
+            focus: Some(StudioFocus {
+                active_pc_path: Some("header.pc".into()),
+                selected_entity_id: Some("Hero".into()),
+                selected_layer_id: Some("Hero".into()),
+                ..Default::default()
+            }),
+            activity: None,
+            updated_at_ms: 2000,
+            ttl_ms: None,
+        },
+        None,
+    );
+    let obs_a_m1 = call_tool(
+        &mcp_a,
+        "session_observe",
+        json!({ "sessionId": ws_id, "includeImage": false }),
+    )
+    .await;
+    assert_eq!(obs_a_m1["liveStudioAttached"], json!(true));
+    assert_eq!(obs_a_m1["focus"]["activePcPath"].as_str(), Some("header.pc"));
+
+    // 4. Open 2nd manual unclaimed tab M2 -> Chat A fails closed on BOTH observation & steering.
+    let mut cfg_m2 = ChannelClientConfig::new(&base_http, &ws_id, "Manual Tab 2");
+    cfg_m2.capabilities = vec!["ui".into(), "presence".into()];
+    cfg_m2.window_id = Some("tab_m2".into());
+    cfg_m2.window_bound = false;
+    let tab_m2 = ChannelClient::connect(cfg_m2).await.unwrap();
+
+    let obs_a_ambig = call_tool(
+        &mcp_a,
+        "session_observe",
+        json!({ "sessionId": ws_id, "includeImage": false }),
+    )
+    .await;
+    assert_eq!(obs_a_ambig["liveStudioAttached"], json!(false));
+    assert!(obs_a_ambig["focus"]["activePcPath"].is_null());
+
+    let sel_a_ambig = call_tool(
+        &mcp_a,
+        "session_select",
+        json!({ "sessionId": ws_id, "targetId": "Hero", "focusUser": true }),
+    )
+    .await;
+    assert_eq!(sel_a_ambig["intent"].as_str(), Some("ambient"));
+    assert_eq!(sel_a_ambig["downgradedReason"].as_str(), Some("ambiguous_target_window"));
+
+    tab_b.close();
+    tab_m1.close();
+    tab_m2.close();
+}

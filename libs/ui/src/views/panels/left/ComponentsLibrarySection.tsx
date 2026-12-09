@@ -134,7 +134,7 @@ export function ComponentsLibrarySection(props: ComponentsLibrarySectionProps) {
         (ui.componentSearchOpen || ui.componentSearch.trim().length > 0) ? (
           <div style={{ padding: '4px 12px 6px' }}>
             <FileNavSearch
-              ref={componentSearchInputRef as React.Ref<HTMLElement>}
+              ref={componentSearchInputRef}
               root={{
                 autoFocus: ui.componentSearchOpen,
                 placeholder: 'Search components, slots, or files…',

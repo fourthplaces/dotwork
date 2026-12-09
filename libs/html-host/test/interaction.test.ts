@@ -781,6 +781,140 @@ test('HtmlInteractionHost passes hits through transparent scroll overlays and po
   host.dispose();
 });
 
+test('HtmlInteractionHost: root-is-instance wrapper keeps selection inside shadow subtree once drilled/deep-selected and stops at nested sub-instances', async () => {
+  const doc = new FakeDoc();
+  const container = doc.createElement('div');
+  const registry = new RenderEngineRegistry().register(htmlEnginePlugin);
+  const host = createHtmlStageHost({ registry }, { useShadowDom: false });
+  assert.ok(host.interaction);
+  host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+
+  // Mirrors `public component Density01_Current { render DensityColumn(...) }` where the frame root IS an instance
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'Density01_Current',
+        isPublic: true,
+        variants: [],
+        rootClass: 'DensityColumn_col',
+        root: {
+          kind: 'element',
+          sourceId: 'inst_root',
+          virtId: 'inst_root',
+          sourceFile: 'spacing-variations.pc',
+          componentRef: { file: 'spacing-variations.pc', name: 'DensityColumn' },
+          tag: 'div',
+          name: 'col',
+          className: 'DensityColumn_col',
+          children: [
+            {
+              kind: 'element',
+              sourceId: 'src_stageBg',
+              virtId: 'inst_root.src_stageBg',
+              sourceFile: 'spacing-variations.pc',
+              instancePath: ['inst_root'],
+              tag: 'div',
+              name: 'stageBg',
+              className: 'DensityColumn_stageBg',
+              children: [
+                {
+                  kind: 'element',
+                  sourceId: 'src_prose',
+                  virtId: 'inst_root.src_prose',
+                  sourceFile: 'spacing-variations.pc',
+                  instancePath: ['inst_root'],
+                  tag: 'span',
+                  name: 'prose',
+                  className: 'DensityColumn_prose',
+                },
+                {
+                  kind: 'element',
+                  sourceId: 'src_icon_inst',
+                  virtId: 'inst_root.src_icon_inst',
+                  sourceFile: 'spacing-variations.pc',
+                  instancePath: ['inst_root'],
+                  componentRef: { file: 'icons.pc', name: 'IconPlus' },
+                  tag: 'svg',
+                  name: 'icon',
+                  className: 'IconPlus_svg',
+                  children: [
+                    {
+                      kind: 'element',
+                      sourceId: 'src_icon_path',
+                      virtId: 'inst_root.src_icon_inst.src_icon_path',
+                      sourceFile: 'icons.pc',
+                      instancePath: ['inst_root', 'src_icon_inst'],
+                      tag: 'path',
+                      className: '',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  host.send({ kind: 'applyPayload', payload });
+  const rootEl = container.querySelector('[data-pc-stage-root="true"]')!;
+  rootEl.rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
+  rootEl.querySelector('[data-pc-node-id="frame:0"]')!.rect = { left: 0, top: 0, width: 680, height: 600, right: 680, bottom: 600 };
+  rootEl.querySelector('[data-pc-node-id="frame:0/0"]')!.rect = { left: 20, top: 60, width: 640, height: 500, right: 660, bottom: 560 };
+  rootEl.querySelector('[data-pc-node-id="frame:0/0.0"]')!.rect = { left: 40, top: 80, width: 300, height: 40, right: 340, bottom: 120 };
+  rootEl.querySelector('[data-pc-node-id="frame:0/0.1"]')!.rect = { left: 40, top: 140, width: 24, height: 24, right: 64, bottom: 164 };
+  rootEl.querySelector('[data-pc-node-id="frame:0/0.1.0"]')!.rect = { left: 44, top: 144, width: 16, height: 16, right: 60, bottom: 160 };
+
+  // 1. Fresh single-click over `prose` selects the outer instance (`Density01_Current` / `inst_root`)
+  const hitOuter = await host.interaction.hitTest({
+    requestId: 30,
+    surfaceId: 'main',
+    point: { x: 100, y: 100 },
+    intent: 'select',
+  });
+  assert.equal(hitOuter.target?.role, 'instance');
+  assert.equal(hitOuter.target?.ref.virtId, 'inst_root');
+
+  // 2. Once drilled/deep-selected inside `inst_root` (e.g. `stageBg`), clicking `prose` stays inside and selects `prose`
+  const stageBgRef = {
+    targetId: 'html',
+    surfaceId: 'main',
+    mountPath: [],
+    runtimeId: 'frame:0/0',
+    virtId: 'inst_root.src_stageBg',
+    sourceId: 'src_stageBg',
+    instancePath: ['inst_root'],
+  };
+  const hitProseInside = await host.interaction.hitTest({
+    requestId: 31,
+    surfaceId: 'main',
+    point: { x: 100, y: 100 },
+    intent: 'select',
+    currentSelection: stageBgRef,
+  });
+  assert.equal(hitProseInside.target?.ref.virtId, 'inst_root.src_prose');
+  assert.deepEqual(hitProseInside.target?.ref.instancePath, ['inst_root']);
+
+  // 3. Clicking a nested sub-instance (`IconPlus`) while inside `inst_root` stops cleanly at the sub-instance root
+  const hitSubInst = await host.interaction.hitTest({
+    requestId: 32,
+    surfaceId: 'main',
+    point: { x: 52, y: 152 },
+    intent: 'select',
+    currentSelection: stageBgRef,
+  });
+  assert.equal(hitSubInst.target?.role, 'instance');
+  assert.equal(hitSubInst.target?.ref.virtId, 'inst_root.src_icon_inst');
+  assert.equal(hitSubInst.target?.ref.componentRef?.name, 'IconPlus');
+
+  host.dispose();
+});
+
 test('HtmlStageHost caches hit-test geometry per layout epoch and clears inspector sections on empty inspectNodes', async () => {
   const doc = new FakeDoc();
   const container = doc.createElement('div');

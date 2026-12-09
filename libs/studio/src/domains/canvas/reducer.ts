@@ -245,6 +245,7 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
     }
     case 'ui/homePressed': {
       cv.pendingFit = null;
+      cv.placingComment = false;
       cv.frames = [];
       cv.activeFrameId = null;
       return;
@@ -414,6 +415,10 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
       }
       return;
     }
+    case 'ui/previewToggled': {
+      cv.placingComment = false;
+      return;
+    }
     case 'canvas/transformSet': {
       cv.transform = {
         x: Math.round(event.transform.x),
@@ -449,12 +454,6 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
         if (framing.shouldMove) {
           draft.canvas.transform = framing.targetTransform;
         }
-      }
-      return;
-    }
-    case 'ui/canvasClicked': {
-      if (cv.placingComment || event.altKey) {
-        cv.placingComment = false;
       }
       return;
     }

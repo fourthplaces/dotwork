@@ -1190,6 +1190,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
                     name: None,
                     variant_combos: vec![vec![st.id.clone()]],
                     pseudo: None,
+                    global_target: None,
                     extends: Vec::new(),
                     declarations: st
                         .values
@@ -1202,6 +1203,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
                             span: Span::default(),
                         })
                         .collect(),
+                    nested_styles: Vec::new(),
                     span: Span::default(),
                 });
             }
@@ -1242,8 +1244,10 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
                 name: None,
                 variant_combos: vec![vec![scene_ident]],
                 pseudo: None,
+                global_target: None,
                 extends: Vec::new(),
                 declarations: decls,
+                nested_styles: Vec::new(),
                 span: Span::default(),
             });
         }
@@ -1427,6 +1431,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
             id: format!("comp-{}", skin.id),
             is_public: true,
             name: comp_name,
+            implements: None,
             doc: comp_doc,
             scripts: Vec::new(),
             props: top_props,
@@ -1438,6 +1443,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
             span: Span::default(),
         }],
         frames: Vec::new(),
+        lint_allows: Vec::new(),
     }
 }
 
@@ -1522,6 +1528,7 @@ pub fn skin_to_pc_with_theme(skin: &Skin) -> (Document, Document) {
         transitions: Vec::new(),
         components: Vec::new(),
         frames: Vec::new(),
+        lint_allows: Vec::new(),
     };
 
     skin_doc.imports.push(ImportDecl {

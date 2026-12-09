@@ -230,7 +230,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
     deriveInitialLocalState(resolvedCss, allowGradient),
   );
 
-  const triggerRef = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const svCanvasRef = useRef<HTMLElement | null>(null);
   const hueTrackRef = useRef<HTMLElement | null>(null);
   const alphaTrackRef = useRef<HTMLElement | null>(null);

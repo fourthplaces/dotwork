@@ -15,7 +15,7 @@ pub const LANGUAGE_CARD_MAX_TOKENS: usize = 1_500;
 /// Top-level declaration forms recognized by `paperclip::parser`.
 const TOP_LEVEL_DECLS: &[(&str, &str)] = &[
     ("target <id>", "Engine target (omit in token files -> `any`; defaults to `html` with components/frames)"),
-    ("import \"./file.pc\" as alias", "Import `public` types, tokens, variants, styles, triggers, transitions, or components"),
+    ("import \"./file.pc\" as alias", "Import `public` decls from another `.pc` file"),
     ("[public] type Name = <TypeExpr>", "Portable TS-lite record, literal/discriminated union, optional, or alias"),
     ("[public] token name[: type] = <expr>", "Design token (color, measurement, string, number, list, map, or ref)"),
     ("[public] font Name { src|url, weight?, display? }", "Target-agnostic font declaration (valid in TokenFiles)"),
@@ -25,14 +25,14 @@ const TOP_LEVEL_DECLS: &[(&str, &str)] = &[
     ("[public] style name [extends a, b] { k: v }", "Reusable explicit style mixin (zero implicit cascade)"),
     ("[public] trigger name { ... }", "Reusable named trigger predicate(s)"),
     ("[public] transition name { ... }", "Reusable transition preset (duration, easing, spring)"),
-    ("[public] component Name { ... }", "Component with scripts, props, variants, transitions, blends, `render`"),
+    ("[public] component Name [implements Type] { ... }", "Component with scripts, props, variants, transitions, blends, `render`"),
     ("<Tag> [name](args) { ... }", "Top-level artboard frame on the canvas"),
 ];
 
 /// Component-body directives recognized by `paperclip::parser`.
 const COMPONENT_DIRECTIVES: &[(&str, &str)] = &[
     ("script(src: \"./mod.ts\", target: \"react\")", "Attach host code module"),
-    ("prop name[?][: TypeExpr] [= default] [{ ... }]", "Typed prop (`string|int|number|bool|color|length|angle|percent|insets|vec2|vec3|seed|asset`, record, union)"),
+    ("prop name[?][: TypeExpr] [= default] [{ ... }]", "Typed prop (`string|int|number|bool|color|length|angle|percent|insets|vec2|vec3|seed|asset|slot`, record, union)"),
     ("prop namespace ns { prop ... }", "Grouped prop namespace (`ns.prop`)"),
     ("variant name [trigger { ... }]", "Boolean state flag with CSS/media or prop-narrowing trigger (`layout.display == \"grid\"`, `border`)"),
     ("variant group = a | b | c [trigger { ... }]", "Exclusive variant group (first state is default)"),

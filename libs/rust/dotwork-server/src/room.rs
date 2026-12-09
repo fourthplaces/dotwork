@@ -85,6 +85,10 @@ impl ToolPolicy {
                     | "dotwork_target_schemas"
                     | "dotwork_workspace_docs"
                     | "dotwork_workspace_read"
+                    | "dotwork_history_beats"
+                    | "dotwork_history_element_beats"
+                    | "dotwork_take_overlap"
+                    | "dotwork_inspect_impact"
                     | "project_list_sources"
                     | "project_conversation_read"
                     | "project_conversation_append"
@@ -118,6 +122,9 @@ pub struct CallContext {
     pub expected_rev: Option<u64>,
     pub principal_kind: collab_guard::PrincipalKind,
     pub on_behalf_of: Option<String>,
+    /// Optional stable Studio `windowId` paired with this caller (from `X-Dotwork-Window` or derived
+    /// opaquely from `Mcp-Session-Id`) so multi-window steering stays strictly isolated.
+    pub window_id: Option<String>,
 }
 
 impl CallContext {
@@ -129,6 +136,7 @@ impl CallContext {
             expected_rev: None,
             principal_kind: collab_guard::PrincipalKind::Human,
             on_behalf_of: None,
+            window_id: None,
         }
     }
 
@@ -141,6 +149,7 @@ impl CallContext {
             expected_rev: None,
             principal_kind: collab_guard::PrincipalKind::PersonalAgent,
             on_behalf_of: Some("p:local-owner".to_string()),
+            window_id: None,
         }
     }
 
@@ -159,7 +168,15 @@ impl CallContext {
             expected_rev: None,
             principal_kind: collab_guard::PrincipalKind::PersonalAgent,
             on_behalf_of: Some("p:local-owner".to_string()),
+            window_id: None,
         }
+    }
+
+    pub fn with_window_id(mut self, window_id: Option<String>) -> Self {
+        self.window_id = window_id
+            .as_deref()
+            .and_then(crate::channel::sanitize_window_id);
+        self
     }
 
     /// Applies a verified [`collab_guard::ProxyPrincipal`] to this MCP/transport context so

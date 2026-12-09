@@ -3,12 +3,65 @@ import { resolveTrustedHttpBase } from '@dotwork/stage-protocol';
 export interface EmbedParams {
   openPath: string | null;
   sessionId: string | null;
+  /** Optional explicit `?window=<id>` binding this Studio viewport to a host/agent window identity. */
+  windowId: string | null;
   layout: 'slim' | 'full' | 'canvas';
   chrome: 'auto' | 'fixed';
   showChat: boolean;
   rightTab: 'design' | 'properties' | 'chat';
   surface: 'default' | 'isolated';
   server: string;
+}
+
+export function sanitizeEmbedWindowId(raw?: string | null): string | null {
+  if (!raw) return null;
+  const clean = raw
+    .trim()
+    .replace(/[^A-Za-z0-9_.-]+/g, '')
+    .slice(0, 64);
+  return clean.length > 0 ? clean : null;
+}
+
+export interface BrowserWindowIdentity {
+  windowId: string | null;
+  windowBound: boolean;
+}
+
+/**
+ * Resolve the stable per-window identity for a Studio viewport:
+ * - If `explicitWindowId` (from `?window=<id>`) is present, bind strictly (`windowBound: true`).
+ * - Otherwise, read or mint a per-tab `tab_<12-hex>` ID in `sessionStorage` (`windowBound: false`)
+ *   so reloads preserve identity while keeping manual URLs clean.
+ */
+export function resolveBrowserWindowIdentity(
+  explicitWindowId?: string | null,
+  storageKey = 'dw_studio_window_id',
+): BrowserWindowIdentity {
+  const sanitized = sanitizeEmbedWindowId(explicitWindowId);
+  if (sanitized) {
+    return { windowId: sanitized, windowBound: true };
+  }
+  if (typeof window === 'undefined') {
+    return { windowId: null, windowBound: false };
+  }
+  try {
+    const existing = sanitizeEmbedWindowId(window.sessionStorage.getItem(storageKey));
+    if (existing) {
+      return { windowId: existing, windowBound: false };
+    }
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+        : Math.random().toString(36).slice(2, 14);
+    const minted = `tab_${rand}`;
+    window.sessionStorage.setItem(storageKey, minted);
+    return { windowId: minted, windowBound: false };
+  } catch {
+    return {
+      windowId: `tab_${Math.random().toString(36).slice(2, 14)}`,
+      windowBound: false,
+    };
+  }
 }
 
 export const DEFAULT_SERVER_BASE = 'http://127.0.0.1:8651';
@@ -21,6 +74,7 @@ export function parseEmbedParams(
   const qs = new URLSearchParams(search);
   const openRaw = qs.get('open')?.trim() || null;
   const sessionRaw = qs.get('session')?.trim() || null;
+  const windowRaw = sanitizeEmbedWindowId(qs.get('window'));
   const layoutRaw = qs.get('layout')?.trim().toLowerCase();
   const layout: 'slim' | 'full' | 'canvas' =
     layoutRaw === 'full' ? 'full' : layoutRaw === 'canvas' ? 'canvas' : 'slim';
@@ -62,6 +116,7 @@ export function parseEmbedParams(
   return {
     openPath: openRaw,
     sessionId: sessionRaw,
+    windowId: windowRaw,
     layout,
     chrome,
     showChat,

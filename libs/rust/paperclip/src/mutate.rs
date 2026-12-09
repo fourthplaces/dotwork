@@ -936,6 +936,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     name: None,
                     variant_combos: target_combos,
                     pseudo: None,
+                    global_target: None,
                     extends: Vec::new(),
                     declarations: vec![Decl {
                         id: format!("{node_id}:decl:{property}"),
@@ -943,6 +944,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                         value: value.clone(),
                         span: Span::default(),
                     }],
+                    nested_styles: Vec::new(),
                     span: Span::default(),
                 });
             }
@@ -985,8 +987,10 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     name: None,
                     variant_combos: target_combos,
                     pseudo: None,
+                    global_target: None,
                     extends: Vec::new(),
                     declarations: Vec::new(),
+                    nested_styles: Vec::new(),
                     span: Span::default(),
                 });
                 styles.last_mut().unwrap()
@@ -1236,6 +1240,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     name: None,
                     variant_combos: target_combos,
                     pseudo: None,
+                    global_target: None,
                     extends: Vec::new(),
                     declarations: vec![Decl {
                         id: format!("{ov_id}:decl:{property}"),
@@ -1243,6 +1248,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                         value: value.clone(),
                         span: Span::default(),
                     }],
+                    nested_styles: Vec::new(),
                     span: Span::default(),
                 });
             }
@@ -1439,8 +1445,10 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                         name: None,
                         variant_combos: target_combos,
                         pseudo: None,
+                        global_target: None,
                         extends: next_refs,
                         declarations: Vec::new(),
+                        nested_styles: Vec::new(),
                         span: Span::default(),
                     });
                 }
@@ -1556,6 +1564,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 id: comp_id,
                 is_public: *is_public,
                 name: unique.clone(),
+                implements: None,
                 doc: None,
                 scripts: Vec::new(),
                 props: Vec::new(),
@@ -1631,6 +1640,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 id: format!("comp:{comp_name}"),
                 is_public: true,
                 name: comp_name.clone(),
+                implements: None,
                 doc: lifted.doc.take(),
                 scripts: Vec::new(),
                 props: Vec::new(),
@@ -1753,6 +1763,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 ChildNode::Slot {
                     id: slot_id.clone(),
                     name: unique_name,
+                    styles: Vec::new(),
                     children: Vec::new(),
                     span: Span::default(),
                 },
@@ -2031,6 +2042,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                     name: None,
                     variant_combos: target_combos,
                     pseudo: Some(clean_pseudo.clone()),
+                    global_target: None,
                     extends: Vec::new(),
                     declarations: vec![Decl {
                         id: format!("{}:decl:{property}", el.id),
@@ -2038,6 +2050,7 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                         value: value.clone(),
                         span: Span::default(),
                     }],
+                    nested_styles: Vec::new(),
                     span: Span::default(),
                 });
             }
@@ -2290,8 +2303,10 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
                 name: Some(clean.clone()),
                 variant_combos: Vec::new(),
                 pseudo: None,
+                global_target: None,
                 extends: Vec::new(),
                 declarations: decls,
+                nested_styles: Vec::new(),
                 span: Span::default(),
             });
             Some(MutationOp::RemoveStyleMixin { name: clean })
@@ -3260,6 +3275,7 @@ fn wrap_element_in_slot(
                         *child = ChildNode::Slot {
                             id: slot_id.to_string(),
                             name: slot_name.to_string(),
+                            styles: Vec::new(),
                             children: vec![ChildNode::Element(inner)],
                             span: Span::default(),
                         };

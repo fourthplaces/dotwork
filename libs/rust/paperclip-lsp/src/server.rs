@@ -41,8 +41,15 @@ impl LspServer {
     }
 
     pub fn with_registry(registry: paperclip::TargetSchemaRegistry) -> Self {
+        Self::with_registries(registry, paperclip::LinterRegistry::new())
+    }
+
+    pub fn with_registries(
+        registry: paperclip::TargetSchemaRegistry,
+        linters: paperclip::LinterRegistry,
+    ) -> Self {
         Self {
-            workspace: Workspace::with_registry(registry),
+            workspace: Workspace::with_registries(registry, linters),
             studio: None,
             shutdown_requested: false,
             should_exit: false,

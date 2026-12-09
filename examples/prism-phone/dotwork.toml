@@ -1,0 +1,21 @@
+[paperclip]
+dirs = ["pc"]
+tokens_entry = "pc/tokens.pc"
+
+[[paperclip.targets]]
+name = "ios"
+emit = ["swiftui"]
+fallback = []
+out_dir = "Sources/PrismPhoneApp/Generated"
+
+[[paperclip.targets]]
+name = "desktop-web"
+emit = ["react.tsx", "css"]
+fallback = []
+out_dir = "web-dist/desktop"
+
+[[paperclip.targets]]
+name = "mobile-web"
+emit = ["react.tsx", "css"]
+fallback = ["html"]
+out_dir = "web-dist/mobile"

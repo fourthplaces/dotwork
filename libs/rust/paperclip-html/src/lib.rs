@@ -9,6 +9,7 @@
 pub mod css;
 pub mod diff;
 pub mod engine;
+pub mod lint;
 pub mod live;
 pub mod schema;
 
@@ -22,8 +23,9 @@ pub use css::{
 };
 pub use diff::{
     build_html_rendered_tree, collect_non_root_css_rules, diff_html, effective_frames,
-    extract_root_tokens, format_css_rule, HtmlPatch,
+    extract_root_tokens, format_css_rule, DomParityNode, HtmlPatch, PatchedHtmlState,
 };
 pub use engine::{html_capabilities, HtmlTargetEngine};
+pub use lint::HtmlLinter;
 pub use live::{sanitize_live_css, HtmlLiveTarget};
 pub use schema::html_target_schema;

@@ -13,10 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use paperclip::ast::*;
 use paperclip::lower::{
-    collect_base_style_decls, collect_doc_tokens, collect_doc_types, collect_element_slots,
-    collect_style_property_layers, expr_references_optional_prop,
+    collect_doc_tokens, collect_doc_types, collect_element_slots, expr_references_optional_prop,
     format_clean_number as format_num, index_discriminated_union_arms, literal_union_strings,
-    parse_hex_rgba, to_pascal_case as pascal_case, LoweredUnionArm,
+    to_pascal_case as pascal_case, LoweredUnionArm,
 };
 use paperclip::semantic::PcGraph;
 use paperclip::serialize::format_expr;
@@ -24,6 +23,7 @@ use paperclip::{
     extract_discriminated_union, is_blend_driven_variant, is_literal_union, is_prop_derived_variant,
 };
 
+use crate::color::{color_expr_to_hex, parse_oklch, swift_color_literal_from_expr};
 use crate::typography::{extract_typography, ResolvedTypography};
 
 /// Options controlling SwiftUI code generation.
@@ -42,6 +42,10 @@ pub struct SwiftUiOptions {
     /// Set `false` for multi-file Swift packages and emit [`swift_paperclip_runtime()`] once into
     /// a shared `PaperclipRuntime.swift` file to avoid duplicate symbol declarations.
     pub emit_runtime_shim: bool,
+    /// When `true`, strictly rejects raw HTML/DOM element tags (`div`, `span`, `article`, etc.)
+    /// instead of mapping them to `VStack`/`HStack`. Also automatically enforced for `target swiftui`
+    /// documents so arbitrary HTML never silently becomes fake native views.
+    pub strict_native: bool,
 }
 
 impl Default for SwiftUiOptions {
@@ -50,6 +54,7 @@ impl Default for SwiftUiOptions {
             instrument_bounds: false,
             emit_previews: true,
             emit_runtime_shim: true,
+            strict_native: false,
         }
     }
 }
@@ -103,6 +108,7 @@ pub fn compile_swiftui_app(graph: &PcGraph, entry_path: &str) -> Result<SwiftUiA
             instrument_bounds: false,
             emit_previews: false,
             emit_runtime_shim: true,
+            strict_native: false,
         },
     )?;
 
@@ -159,10 +165,10 @@ pub fn compile_swiftui_app(graph: &PcGraph, entry_path: &str) -> Result<SwiftUiA
             ));
         }
         format!(
-            "            TabView {{\n{tabs}            }}\n            .preferredColorScheme(.dark)"
+            "            TabView {{\n{tabs}            }}"
         )
     } else if let Some(first) = screens.first() {
-        format!("            {first}()\n                .preferredColorScheme(.dark)")
+        format!("            {first}()")
     } else {
         "            Text(\"Ready to design in Dotwork\")\n                .padding()".to_string()
     };
@@ -297,11 +303,24 @@ impl SwiftOverrideSurface {
     }
 }
 
+#[derive(Debug, Clone)]
+struct SwiftEnvThemeInfo {
+    env_key: String,
+    var_name: String,
+    surface_method: String,
+    /// Map token key (`"ground"`, `"color.ground"`) -> Swift stored field ident (`"ground"`, `"colorGround"`).
+    fields: BTreeMap<String, String>,
+}
+
 struct SwiftCtx<'a> {
     graph: &'a PcGraph,
     options: SwiftUiOptions,
     /// Map `(file, token_name)` -> Swift qualified reference (e.g. `ThemeTokens.space04`).
     token_refs: BTreeMap<(String, String), String>,
+    /// Themeable token files (with `token variant` blocks) lowered to reactive SwiftUI `@Environment` structs.
+    env_themes: BTreeMap<String, SwiftEnvThemeInfo>,
+    /// True while emitting a SwiftUI `View.body` (reads `@Environment` themes instead of static constants).
+    in_view_body: std::cell::Cell<bool>,
     /// Map `(file, type_name)` -> Swift type name.
     emitted_types: Vec<String>,
     emitted_components: Vec<String>,
@@ -311,6 +330,9 @@ struct SwiftCtx<'a> {
     union_arms: BTreeMap<(String, String), LoweredUnionArm>,
     uses_simd: bool,
     uses_overrides: std::cell::Cell<bool>,
+    uses_glass_helper: std::cell::Cell<bool>,
+    uses_dotwork_view: std::cell::Cell<bool>,
+    strict_errors: std::cell::RefCell<Vec<String>>,
     current_motion: std::cell::RefCell<Option<SwiftMotionPlan>>,
 }
 
@@ -320,12 +342,17 @@ impl<'a> SwiftCtx<'a> {
             graph,
             options,
             token_refs: BTreeMap::new(),
+            env_themes: BTreeMap::new(),
+            in_view_body: std::cell::Cell::new(false),
             emitted_types: Vec::new(),
             emitted_components: Vec::new(),
             previewable_components: Vec::new(),
             union_arms: BTreeMap::new(),
             uses_simd: false,
             uses_overrides: std::cell::Cell::new(false),
+            uses_glass_helper: std::cell::Cell::new(false),
+            uses_dotwork_view: std::cell::Cell::new(false),
+            strict_errors: std::cell::RefCell::new(Vec::new()),
             current_motion: std::cell::RefCell::new(None),
         }
     }
@@ -395,6 +422,9 @@ impl<'a> SwiftCtx<'a> {
                 token_enums.push_str(&format!("public enum {enum_name} {{\n"));
             }
             let mut emitted_tok_names = BTreeSet::new();
+            let mut file_fields: Vec<(String, String, &'static str, String, Option<String>)> =
+                Vec::new();
+            let mut field_map: BTreeMap<String, String> = BTreeMap::new();
             for (ns, tok) in toks {
                 let key = match ns {
                     Some(n) => format!("{n}.{}", tok.name),
@@ -406,23 +436,70 @@ impl<'a> SwiftCtx<'a> {
                 }
                 if let Some(m) = ext_mod {
                     self.token_refs.insert(
-                        (file.clone(), key),
+                        (file.clone(), key.clone()),
                         format!("{m}.{enum_name}.{swift_ident}"),
                     );
                 } else {
                     let resolved = self.graph.resolve_expr(file, &tok.value);
                     let (ty, lit) = swift_token_type_and_literal(&resolved, tok.type_expr.as_ref());
+                    let hex_opt = if ty == "Color" {
+                        color_expr_to_hex(&resolved)
+                    } else {
+                        None
+                    };
                     token_enums.push_str(&format!(
                         "    public static let {swift_ident}: {ty} = {lit}\n"
                     ));
                     self.token_refs.insert(
-                        (file.clone(), key),
+                        (file.clone(), key.clone()),
                         format!("{enum_name}.{swift_ident}"),
                     );
+                    field_map.insert(key.clone(), swift_ident.clone());
+                    if ns.is_none() {
+                        field_map.insert(tok.name.clone(), swift_ident.clone());
+                    }
+                    file_fields.push((key, swift_ident, ty, lit, hex_opt));
                 }
             }
             if ext_mod.is_none() {
                 token_enums.push_str("}\n\n");
+                let file_tvs = collect_doc_token_variants(doc);
+                if !file_tvs.is_empty() {
+                    let base_stem = enum_name.strip_suffix("Tokens").unwrap_or(&enum_name);
+                    let struct_name = if base_stem == "Theme" {
+                        "ThemeValues".to_string()
+                    } else {
+                        format!("{base_stem}Theme")
+                    };
+                    let env_key = swift_camel_ident(&struct_name);
+                    let surface_method = if base_stem == "Theme" {
+                        "paperclipSurface".to_string()
+                    } else {
+                        format!("{}Surface", swift_camel_ident(base_stem))
+                    };
+                    let var_name = format!("_pcEnv{}", sanitize_swift_type_name(base_stem));
+
+                    self.emit_swift_env_theme(
+                        file,
+                        &struct_name,
+                        &env_key,
+                        &surface_method,
+                        &file_fields,
+                        &field_map,
+                        &file_tvs,
+                        &mut token_enums,
+                    );
+
+                    self.env_themes.insert(
+                        file.clone(),
+                        SwiftEnvThemeInfo {
+                            env_key,
+                            var_name,
+                            surface_method,
+                            fields: field_map,
+                        },
+                    );
+                }
             }
         }
         body.push_str(&token_enums);
@@ -443,6 +520,64 @@ impl<'a> SwiftCtx<'a> {
                 }
                 self.emit_type_decl(file, td, &mut body);
                 self.emitted_types.push(td.name.clone());
+            }
+        }
+
+        // 4b. Emit exported `public style` blocks as composable `PaperclipStylePatch` handles.
+        self.in_view_body.set(false);
+        let dummy_comp = ComponentDecl {
+            id: String::new(),
+            is_public: false,
+            name: String::new(),
+            implements: None,
+            scripts: Vec::new(),
+            props: Vec::new(),
+            namespaces: Vec::new(),
+            variants: Vec::new(),
+            transitions: Vec::new(),
+            blends: Vec::new(),
+            render: None,
+            doc: None,
+            span: Span::default(),
+        };
+        let empty_prop_types: BTreeMap<String, (Option<TypeExpr>, String)> = BTreeMap::new();
+        for file in &ordered_files {
+            if external_swift_module(file).is_some() {
+                continue;
+            }
+            let Some(doc) = self.graph.documents.get(file) else {
+                continue;
+            };
+            let mut style_entries = Vec::new();
+            for st in &doc.styles {
+                if !st.is_public {
+                    continue;
+                }
+                let Some(ref sname) = st.name else {
+                    continue;
+                };
+                let flat = self.graph.flatten_style_block(file, st);
+                if let Some(patch_expr) =
+                    self.swift_style_patch_expr(file, &dummy_comp, &flat, &empty_prop_types)
+                {
+                    let ident = escape_swift_ident(&swift_camel_ident(sname));
+                    style_entries.push(format!(
+                        "    public static let {ident} = {patch_expr}"
+                    ));
+                }
+            }
+            if !style_entries.is_empty() {
+                self.uses_overrides.set(true);
+                let enum_name = format!(
+                    "{}Styles",
+                    token_enum_name_for_file(file).trim_end_matches("Tokens")
+                );
+                body.push_str(&format!("public enum {enum_name} {{\n"));
+                for entry in style_entries {
+                    body.push_str(&entry);
+                    body.push('\n');
+                }
+                body.push_str("}\n\n");
             }
         }
 
@@ -472,9 +607,17 @@ impl<'a> SwiftCtx<'a> {
             }
         }
 
+        let strict_errs = self.strict_errors.borrow();
+        if !strict_errs.is_empty() {
+            return Err(strict_errs.join("\n"));
+        }
+
         let mut out = String::new();
         out.push_str("// Generated by paperclip-native (SwiftUI / Swift 6)\n");
         out.push_str("import SwiftUI\n");
+        if self.uses_dotwork_view.get() {
+            out.push_str("#if canImport(DotworkPlayer)\nimport DotworkPlayer\n#endif\n");
+        }
         if self.uses_simd {
             out.push_str("import simd\n");
         }
@@ -484,6 +627,10 @@ impl<'a> SwiftCtx<'a> {
         out.push('\n');
         if self.uses_overrides.get() && self.options.emit_runtime_shim {
             out.push_str(SWIFT_OVERRIDES_SHIM);
+            out.push('\n');
+        }
+        if self.uses_glass_helper.get() {
+            out.push_str(SWIFT_GLASS_HELPER);
             out.push('\n');
         }
         out.push_str(&body);
@@ -508,7 +655,222 @@ impl<'a> SwiftCtx<'a> {
         files
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_swift_env_theme(
+        &self,
+        file: &str,
+        struct_name: &str,
+        env_key: &str,
+        surface_method: &str,
+        fields: &[(String, String, &'static str, String, Option<String>)],
+        field_map: &BTreeMap<String, String>,
+        token_variants: &[(Option<String>, &TokenVariantBlock)],
+        out: &mut String,
+    ) {
+        out.push_str(&format!(
+            "public struct {struct_name}: Equatable, Sendable {{\n"
+        ));
+        for (_, ident, ty, lit, _) in fields {
+            out.push_str(&format!("    public var {ident}: {ty} = {lit}\n"));
+        }
+        // Hex color mirror map for live pure-Metal `DotworkView.role(...)` tinting
+        let hex_entries: Vec<String> = fields
+            .iter()
+            .filter_map(|(_, ident, _, _, hex)| {
+                hex.as_ref().map(|h| format!("\"{ident}\": \"{h}\""))
+            })
+            .collect();
+        if hex_entries.is_empty() {
+            out.push_str("    public var colorHexes: [String: String] = [:]\n");
+        } else {
+            out.push_str(&format!(
+                "    public var colorHexes: [String: String] = [{}]\n",
+                hex_entries.join(", ")
+            ));
+        }
+        out.push_str("\n    public init() {}\n\n");
+        out.push_str(&format!("    public static let `default` = {struct_name}()\n\n"));
+        out.push_str(
+            "    public func hex(_ token: String, fallback: String = \"#888888\") -> String {\n        colorHexes[token] ?? fallback\n    }\n\n",
+        );
+
+        let resolve_target_ident = |ns: Option<&str>, target: &RefPath| -> Option<String> {
+            let joined = target.segments.join(".");
+            if let Some(id) = field_map.get(&joined) {
+                return Some(id.clone());
+            }
+            if let Some(prefix) = ns {
+                let prefixed = format!("{prefix}.{joined}");
+                if let Some(id) = field_map.get(&prefixed) {
+                    return Some(id.clone());
+                }
+            }
+            target
+                .segments
+                .last()
+                .and_then(|last| field_map.get(last).cloned())
+        };
+
+        let resolve_override_rhs =
+            |ns: Option<&str>, target_ty: &str, expr: &Expr| -> (String, Option<String>) {
+                // If override value references another token in this same theme struct (e.g. `well: blockWell`),
+                // read dynamically from `t.<other>` so contextual remapping preserves active Page Color + Light/Dark!
+                match expr {
+                    Expr::Reference(p) | Expr::Var(p) => {
+                        if let Some(other_ident) = resolve_target_ident(ns, p) {
+                            return (format!("t.{other_ident}"), Some(format!("t.colorHexes[\"{other_ident}\"]")));
+                        }
+                    }
+                    Expr::Keyword(k) => {
+                        let single = RefPath::single(k.as_str());
+                        if let Some(other_ident) = resolve_target_ident(ns, &single) {
+                            return (format!("t.{other_ident}"), Some(format!("t.colorHexes[\"{other_ident}\"]")));
+                        }
+                    }
+                    _ => {}
+                }
+                let resolved = self.graph.resolve_expr(file, expr);
+                let prim_ty = match target_ty {
+                    "Color" => Some(TypeExpr::Primitive {
+                        primitive: PrimitiveType::Color,
+                    }),
+                    "CGFloat" => Some(TypeExpr::Primitive {
+                        primitive: PrimitiveType::Length,
+                    }),
+                    _ => None,
+                };
+                let (_, lit) = swift_token_type_and_literal(&resolved, prim_ty.as_ref());
+                let hex_expr = if target_ty == "Color" {
+                    color_expr_to_hex(&resolved).map(|h| format!("\"{h}\""))
+                } else {
+                    None
+                };
+                (lit, hex_expr)
+            };
+
+        let field_types: BTreeMap<&str, &str> = fields
+            .iter()
+            .map(|(_, ident, ty, _, _)| (ident.as_str(), *ty))
+            .collect();
+
+        // Helper closure to format a DNF variant combo condition against `(colorScheme, variants)`
+        let format_tv_cond = |combos: &[Vec<RefPath>], include_scheme: bool| -> String {
+            let or_parts: Vec<String> = combos
+                .iter()
+                .filter_map(|and_group| {
+                    let and_parts: Vec<String> = and_group
+                        .iter()
+                        .filter_map(|rp| {
+                            let name = rp.segments.last()?.as_str();
+                            if include_scheme && name == "dark" {
+                                Some("(colorScheme == .dark || variants.contains(\"dark\"))".to_string())
+                            } else if include_scheme && name == "light" {
+                                Some("(colorScheme == .light || variants.contains(\"light\"))".to_string())
+                            } else {
+                                Some(format!("variants.contains(\"{}\")", escape_swift_str(name)))
+                            }
+                        })
+                        .collect();
+                    if and_parts.is_empty() {
+                        None
+                    } else {
+                        Some(format!("({})", and_parts.join(" && ")))
+                    }
+                })
+                .collect();
+            if or_parts.is_empty() {
+                "false".to_string()
+            } else {
+                or_parts.join(" || ")
+            }
+        };
+
+        out.push_str(&format!(
+            "    public static func resolve(colorScheme: ColorScheme = .light, variants: Set<String> = []) -> {struct_name} {{\n        var t = {struct_name}()\n"
+        ));
+        for (ns, tv) in token_variants {
+            let cond = format_tv_cond(&tv.variant_combos, true);
+            let mut stmts = Vec::new();
+            for ov in &tv.overrides {
+                if let Some(ident) = resolve_target_ident(ns.as_deref(), &ov.target) {
+                    let ty = field_types.get(ident.as_str()).copied().unwrap_or("String");
+                    let (rhs, hex_rhs) = resolve_override_rhs(ns.as_deref(), ty, &ov.value);
+                    stmts.push(format!("            t.{ident} = {rhs}"));
+                    if let Some(h) = hex_rhs {
+                        if h.starts_with("t.colorHexes") {
+                            stmts.push(format!(
+                                "            if let _h = {h} {{ t.colorHexes[\"{ident}\"] = _h }}"
+                            ));
+                        } else {
+                            stmts.push(format!("            t.colorHexes[\"{ident}\"] = {h}"));
+                        }
+                    }
+                }
+            }
+            if !stmts.is_empty() {
+                out.push_str(&format!("        if {cond} {{\n"));
+                for s in stmts {
+                    out.push_str(&s);
+                    out.push('\n');
+                }
+                out.push_str("        }\n");
+            }
+        }
+        out.push_str("        return t\n    }\n\n");
+
+        // `withSurface(_ surface: String)` preserves active Page Color + Accent + Light/Dark while
+        // remapping contextual surface tokens (e.g. Prism UI's `surfaces.block`)!
+        out.push_str(&format!(
+            "    public func withSurface(_ surface: String) -> {struct_name} {{\n        var t = self\n        let variants: Set<String> = [surface]\n"
+        ));
+        for (ns, tv) in token_variants {
+            let cond = format_tv_cond(&tv.variant_combos, false);
+            let mut stmts = Vec::new();
+            for ov in &tv.overrides {
+                if let Some(ident) = resolve_target_ident(ns.as_deref(), &ov.target) {
+                    let ty = field_types.get(ident.as_str()).copied().unwrap_or("String");
+                    let (rhs, hex_rhs) = resolve_override_rhs(ns.as_deref(), ty, &ov.value);
+                    stmts.push(format!("            t.{ident} = {rhs}"));
+                    if let Some(h) = hex_rhs {
+                        if h.starts_with("t.colorHexes") {
+                            stmts.push(format!(
+                                "            if let _h = {h} {{ t.colorHexes[\"{ident}\"] = _h }}"
+                            ));
+                        } else {
+                            stmts.push(format!("            t.colorHexes[\"{ident}\"] = {h}"));
+                        }
+                    }
+                }
+            }
+            if !stmts.is_empty() {
+                out.push_str(&format!("        if {cond} {{\n"));
+                for s in stmts {
+                    out.push_str(&s);
+                    out.push('\n');
+                }
+                out.push_str("        }\n");
+            }
+        }
+        out.push_str("        return t\n    }\n}\n\n");
+
+        out.push_str(&format!(
+            "private struct _{struct_name}Key: EnvironmentKey {{\n    static let defaultValue: {struct_name} = .default\n}}\n\n"
+        ));
+        out.push_str(&format!(
+            "public extension EnvironmentValues {{\n    var {env_key}: {struct_name} {{\n        get {{ self[_{struct_name}Key.self] }}\n        set {{ self[_{struct_name}Key.self] = newValue }}\n    }}\n}}\n\n"
+        ));
+        out.push_str(&format!(
+            "private struct _{struct_name}SurfaceModifier: ViewModifier {{\n    let surface: String\n    @Environment(\\.{env_key}) private var current\n    func body(content: Content) -> some View {{\n        content.environment(\\.{env_key}, current.withSurface(surface))\n    }}\n}}\n\n"
+        ));
+        out.push_str(&format!(
+            "public extension View {{\n    func {surface_method}(_ surface: String) -> some View {{\n        modifier(_{struct_name}SurfaceModifier(surface: surface))\n    }}\n    func {env_key}(colorScheme: ColorScheme, variants: Set<String> = []) -> some View {{\n        environment(\\.{env_key}, {struct_name}.resolve(colorScheme: colorScheme, variants: variants))\n    }}\n}}\n\n"
+        ));
+    }
+
     fn emit_type_decl(&self, file: &str, td: &TypeDecl, out: &mut String) {
+        if crate::type_expr_contains_slot(&td.ty) {
+            return;
+        }
         let vis = if td.is_public { "public " } else { "" };
         let name = sanitize_swift_type_name(&td.name);
 
@@ -844,8 +1206,24 @@ impl<'a> SwiftCtx<'a> {
         }
 
         let motion_plan = self.build_swift_motion_plan(file, comp);
-        if motion_plan.time_animator.is_some() {
+        let env_needs = scan_swift_env_needs(self.graph, file, render);
+        if motion_plan.time_animator.is_some() || env_needs.reduce_motion {
             out.push_str("    @Environment(\\.accessibilityReduceMotion) private var _pcReduceMotion\n");
+        }
+        if env_needs.display_scale {
+            out.push_str("    @Environment(\\.displayScale) private var _pcDisplayScale\n");
+        }
+        if env_needs.reduce_transparency {
+            out.push_str("    @Environment(\\.accessibilityReduceTransparency) private var _pcReduceTransparency\n");
+        }
+        if env_needs.contrast {
+            out.push_str("    @Environment(\\.colorSchemeContrast) private var _pcContrast\n");
+        }
+        for info in self.env_themes.values() {
+            out.push_str(&format!(
+                "    @Environment(\\.{}) private var {}\n",
+                info.env_key, info.var_name
+            ));
         }
 
         if has_slot {
@@ -922,6 +1300,7 @@ impl<'a> SwiftCtx<'a> {
 
         // Body
         out.push_str(&format!("\n    {vis}var body: some View {{\n"));
+        self.in_view_body.set(true);
         if let Some(ref anim) = motion_plan.time_animator {
             out.push_str("        if #available(iOS 17.0, macOS 14.0, *) {\n");
             match (&anim.when_variant, anim.loop_mode.as_str()) {
@@ -982,6 +1361,7 @@ impl<'a> SwiftCtx<'a> {
                 out.push_str(&format!("        {tr_mod}\n"));
             }
         }
+        self.in_view_body.set(false);
         out.push_str("    }\n");
         out.push_str("}\n\n");
 
@@ -1119,8 +1499,224 @@ impl<'a> SwiftCtx<'a> {
                 }
                 out.push('\n');
             }
-            ChildNode::Slot { .. } => {
-                out.push_str(&format!("{pad}content()\n"));
+            ChildNode::Slot { styles, .. } => {
+                out.push_str(&format!("{pad}content()"));
+                for sb in styles {
+                    if !sb.variant_combos.is_empty() {
+                        continue;
+                    }
+                    let flat = self.graph.flatten_style_block(file, sb);
+                    match sb.global_target.as_deref() {
+                        None => {
+                            if let Some(c) = flat.get("color") {
+                                let col = self.swift_style_value(
+                                    file,
+                                    comp,
+                                    c,
+                                    PrimitiveType::Color,
+                                    prop_types,
+                                );
+                                out.push_str(&format!("\n{pad}    .foregroundStyle({col})"));
+                            }
+                            if let Some(fs) = flat.get("fontSize").or_else(|| flat.get("font-size")) {
+                                let resolved = self.graph.resolve_expr(file, fs);
+                                if let Some(n) = resolved.as_f64() {
+                                    let weight_arg = flat
+                                        .get("fontWeight")
+                                        .or_else(|| flat.get("font-weight"))
+                                        .and_then(|fw| self.graph.resolve_expr(file, fw).as_f64())
+                                        .map(|w| format!(", weight: {}", swift_font_weight(w.round() as u16)))
+                                        .unwrap_or_default();
+                                    out.push_str(&format!(
+                                        "\n{pad}    .font(.system(size: {}{weight_arg}))",
+                                        format_num(n)
+                                    ));
+                                }
+                            }
+                            if let Some(ac) = flat.get("accentColor").or_else(|| flat.get("accent-color")) {
+                                let col = self.swift_style_value(
+                                    file,
+                                    comp,
+                                    ac,
+                                    PrimitiveType::Color,
+                                    prop_types,
+                                );
+                                out.push_str(&format!("\n{pad}    .tint({col})"));
+                            }
+                        }
+                        Some("Button") => {
+                            if let Some(bg) = flat
+                                .get("background")
+                                .or_else(|| flat.get("backgroundColor"))
+                                .or_else(|| flat.get("color"))
+                            {
+                                let col = self.swift_style_value(
+                                    file,
+                                    comp,
+                                    bg,
+                                    PrimitiveType::Color,
+                                    prop_types,
+                                );
+                                out.push_str(&format!("\n{pad}    .tint({col})"));
+                            }
+                            if let Some(bs) = flat.get("buttonStyle").and_then(Expr::as_str_like) {
+                                let style_expr = match bs {
+                                    "borderedProminent" | "prominent" => Some(".borderedProminent"),
+                                    "bordered" => Some(".bordered"),
+                                    "borderless" => Some(".borderless"),
+                                    "plain" => Some(".plain"),
+                                    _ => None,
+                                };
+                                if let Some(se) = style_expr {
+                                    out.push_str(&format!("\n{pad}    .buttonStyle({se})"));
+                                }
+                            }
+                        }
+                        Some("TextField") => {
+                            if let Some(c) = flat.get("color").or_else(|| flat.get("accentColor")) {
+                                let col = self.swift_style_value(
+                                    file,
+                                    comp,
+                                    c,
+                                    PrimitiveType::Color,
+                                    prop_types,
+                                );
+                                out.push_str(&format!("\n{pad}    .tint({col})"));
+                            }
+                            if let Some(ts) = flat.get("textFieldStyle").and_then(Expr::as_str_like) {
+                                let style_expr = match ts {
+                                    "roundedBorder" => Some(".roundedBorder"),
+                                    "plain" => Some(".plain"),
+                                    _ => None,
+                                };
+                                if let Some(se) = style_expr {
+                                    out.push_str(&format!("\n{pad}    .textFieldStyle({se})"));
+                                }
+                            }
+                        }
+                        Some("Toggle") => {
+                            if let Some(c) = flat
+                                .get("color")
+                                .or_else(|| flat.get("background"))
+                                .or_else(|| flat.get("accentColor"))
+                            {
+                                let col = self.swift_style_value(
+                                    file,
+                                    comp,
+                                    c,
+                                    PrimitiveType::Color,
+                                    prop_types,
+                                );
+                                out.push_str(&format!("\n{pad}    .tint({col})"));
+                            }
+                            if let Some(ts) = flat.get("toggleStyle").and_then(Expr::as_str_like) {
+                                let style_expr = match ts {
+                                    "switch" => Some(".switch"),
+                                    "button" => Some(".button"),
+                                    _ => None,
+                                };
+                                if let Some(se) = style_expr {
+                                    out.push_str(&format!("\n{pad}    .toggleStyle({se})"));
+                                }
+                            }
+                        }
+                        Some("Label") => {
+                            if let Some(c) = flat.get("color") {
+                                let col = self.swift_style_value(
+                                    file,
+                                    comp,
+                                    c,
+                                    PrimitiveType::Color,
+                                    prop_types,
+                                );
+                                out.push_str(&format!("\n{pad}    .foregroundStyle({col})"));
+                            }
+                            if let Some(ls) = flat.get("labelStyle").and_then(Expr::as_str_like) {
+                                let style_expr = match ls {
+                                    "titleOnly" => Some(".titleOnly"),
+                                    "iconOnly" => Some(".iconOnly"),
+                                    "titleAndIcon" => Some(".titleAndIcon"),
+                                    _ => None,
+                                };
+                                if let Some(se) = style_expr {
+                                    out.push_str(&format!("\n{pad}    .labelStyle({se})"));
+                                }
+                            }
+                        }
+                        Some("Picker") => {
+                            if let Some(c) = flat.get("color").or_else(|| flat.get("accentColor")) {
+                                let col = self.swift_style_value(
+                                    file,
+                                    comp,
+                                    c,
+                                    PrimitiveType::Color,
+                                    prop_types,
+                                );
+                                out.push_str(&format!("\n{pad}    .tint({col})"));
+                            }
+                            if let Some(ps) = flat.get("pickerStyle").and_then(Expr::as_str_like) {
+                                let style_expr = match ps {
+                                    "menu" => Some(".menu"),
+                                    "segmented" => Some(".segmented"),
+                                    "inline" => Some(".inline"),
+                                    _ => None,
+                                };
+                                if let Some(se) = style_expr {
+                                    out.push_str(&format!("\n{pad}    .pickerStyle({se})"));
+                                }
+                            }
+                        }
+                        Some("List") => {
+                            if let Some(ls) = flat.get("listStyle").and_then(Expr::as_str_like) {
+                                let style_expr = match ls {
+                                    "plain" => Some(".plain"),
+                                    "inset" => Some(".inset"),
+                                    "sidebar" => Some(".sidebar"),
+                                    _ => None,
+                                };
+                                if let Some(se) = style_expr {
+                                    out.push_str(&format!("\n{pad}    .listStyle({se})"));
+                                }
+                            }
+                            if flat
+                                .get("background")
+                                .or_else(|| flat.get("backgroundColor"))
+                                .and_then(Expr::as_str_like)
+                                == Some("transparent")
+                            {
+                                out.push_str(&format!("\n{pad}    .scrollContentBackground(.hidden)"));
+                            }
+                        }
+                        Some("ProgressView") => {
+                            if let Some(c) = flat
+                                .get("color")
+                                .or_else(|| flat.get("background"))
+                                .or_else(|| flat.get("accentColor"))
+                            {
+                                let col = self.swift_style_value(
+                                    file,
+                                    comp,
+                                    c,
+                                    PrimitiveType::Color,
+                                    prop_types,
+                                );
+                                out.push_str(&format!("\n{pad}    .tint({col})"));
+                            }
+                            if let Some(ps) = flat.get("progressViewStyle").and_then(Expr::as_str_like) {
+                                let style_expr = match ps {
+                                    "circular" => Some(".circular"),
+                                    "linear" => Some(".linear"),
+                                    _ => None,
+                                };
+                                if let Some(se) = style_expr {
+                                    out.push_str(&format!("\n{pad}    .progressViewStyle({se})"));
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                }
+                out.push('\n');
             }
             ChildNode::Insert { .. } => {}
         }
@@ -1148,6 +1744,7 @@ impl<'a> SwiftCtx<'a> {
             if let Some(target_doc) = self.graph.documents.get(&target_file) {
                 let child_target = target_doc.effective_target();
                 if !matches!(child_target, "any" | "swiftui" | "html" | "compose") {
+                    self.uses_dotwork_view.set(true);
                     let bundle_stem = std::path::Path::new(&target_file)
                         .file_stem()
                         .and_then(|s| s.to_str())
@@ -1338,26 +1935,22 @@ impl<'a> SwiftCtx<'a> {
                 out.push('\n');
                 return;
             }
-            "Circle" | "Capsule" | "Rectangle" | "RoundedRectangle" => {
-                let shape_ctor = if el.tag == "RoundedRectangle" {
-                    let r = el
-                        .args
-                        .iter()
-                        .find(|(k, _)| k == "cornerRadius" || k == "radius")
-                        .map(|(_, v)| {
-                            self.swift_expr_for_type(
-                                file,
-                                v,
-                                Some(&TypeExpr::Primitive {
-                                    primitive: PrimitiveType::Length,
-                                }),
-                            )
-                        })
-                        .unwrap_or_else(|| "12".to_string());
-                    format!("RoundedRectangle(cornerRadius: {r})")
-                } else {
-                    format!("{}()", el.tag)
-                };
+            "RoundedRectangle" => {
+                let r = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "cornerRadius" || k == "radius")
+                    .map(|(_, v)| {
+                        self.swift_expr_for_type(
+                            file,
+                            v,
+                            Some(&TypeExpr::Primitive {
+                                primitive: PrimitiveType::Length,
+                            }),
+                        )
+                    })
+                    .unwrap_or_else(|| "12".to_string());
+                let shape_ctor = format!("RoundedRectangle(cornerRadius: {r}, style: .continuous)");
                 if let Some(fill_s) = self.swift_layered_style_expr(
                     file,
                     comp,
@@ -1380,6 +1973,375 @@ impl<'a> SwiftCtx<'a> {
                         prop_types,
                         override_surface,
                     },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "Circle" | "Capsule" | "Rectangle" => {
+                let shape_ctor = format!("{}()", el.tag);
+                if let Some(fill_s) = self.swift_layered_style_expr(
+                    file,
+                    comp,
+                    el,
+                    &["background", "backgroundColor", "fill"],
+                    PrimitiveType::Color,
+                    "Color.accentColor",
+                    prop_types,
+                ) {
+                    out.push_str(&format!("{pad}{shape_ctor}\n{pad}.fill({fill_s})"));
+                } else {
+                    out.push_str(&format!("{pad}{shape_ctor}"));
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget {
+                        file,
+                        comp,
+                        el,
+                        indent,
+                        prop_types,
+                        override_surface,
+                    },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "Label" => {
+                let title = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "title" || k == "label" || k == "text")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"Label\"".to_string());
+                let icon = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "systemImage" || k == "systemName" || k == "icon")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"sparkles\"".to_string());
+                out.push_str(&format!("{pad}Label({title}, systemImage: {icon})"));
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "AsyncImage" => {
+                let url = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "url" || k == "src")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"\"".to_string());
+                out.push_str(&format!("{pad}AsyncImage(url: URL(string: {url}))"));
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "TextField" => {
+                let placeholder = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "placeholder" || k == "prompt" || k == "label")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"Search\"".to_string());
+                let text_val = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "text" || k == "value")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"\"".to_string());
+                out.push_str(&format!("{pad}TextField({placeholder}, text: .constant({text_val}))"));
+                if let Some((_, submit)) = el.args.iter().find(|(k, _)| k == "submitLabel") {
+                    if let Some(s) = submit.as_str_like() {
+                        out.push_str(&format!("\n{pad}.submitLabel(.{})", swift_case_ident(s)));
+                    }
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "Toggle" => {
+                let label = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "label" || k == "title")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"Toggle\"".to_string());
+                let is_on = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "isOn" || k == "checked" || k == "value")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, Some(&TypeExpr::Primitive { primitive: PrimitiveType::Bool })))
+                    .unwrap_or_else(|| "false".to_string());
+                out.push_str(&format!("{pad}Toggle({label}, isOn: .constant({is_on}))"));
+                if let Some((_, tint)) = el.args.iter().find(|(k, _)| k == "tint") {
+                    let t_s = self.swift_prop_or_expr(file, comp, tint, Some(&TypeExpr::Primitive { primitive: PrimitiveType::Color }));
+                    out.push_str(&format!("\n{pad}.tint({t_s})"));
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "Slider" => {
+                let val = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "value")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "0.5".to_string());
+                let min_v = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "min")
+                    .and_then(|(_, v)| v.as_f64())
+                    .unwrap_or(0.0);
+                let max_v = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "max")
+                    .and_then(|(_, v)| v.as_f64())
+                    .unwrap_or(1.0);
+                out.push_str(&format!(
+                    "{pad}Slider(value: .constant(Double({val})), in: {}...{})",
+                    format_swift_float(min_v),
+                    format_swift_float(max_v)
+                ));
+                if let Some((_, tint)) = el.args.iter().find(|(k, _)| k == "tint") {
+                    let t_s = self.swift_prop_or_expr(file, comp, tint, Some(&TypeExpr::Primitive { primitive: PrimitiveType::Color }));
+                    out.push_str(&format!("\n{pad}.tint({t_s})"));
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "Button" => {
+                let role_arg = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "role")
+                    .and_then(|(_, v)| v.as_str_like())
+                    .map(|r| format!("role: .{}, ", swift_case_ident(r)))
+                    .unwrap_or_default();
+                let this_override_field = override_surface.element_parts.get(&el.id).map(String::as_str);
+                if el.children.is_empty() {
+                    let lbl = el
+                        .args
+                        .iter()
+                        .find(|(k, _)| k == "label" || k == "title")
+                        .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                        .unwrap_or_else(|| "\"Button\"".to_string());
+                    out.push_str(&format!("{pad}Button({lbl}, {role_arg}action: {{}})"));
+                } else {
+                    out.push_str(&format!("{pad}Button({role_arg}action: {{}}) {{\n"));
+                    for c in &el.children {
+                        self.emit_child_view(
+                            file, comp, c, indent + 1, prop_types, override_surface, this_override_field, out,
+                        );
+                    }
+                    out.push_str(&format!("{pad}}}"));
+                }
+                if let Some((_, bs)) = el.args.iter().find(|(k, _)| k == "buttonStyle") {
+                    if let Some(s) = bs.as_str_like() {
+                        let style_s = match s.trim() {
+                            "borderedProminent" | "prominent" | "primary" => ".borderedProminent",
+                            "bordered" | "secondary" => ".bordered",
+                            "borderless" => ".borderless",
+                            _ => ".plain",
+                        };
+                        out.push_str(&format!("\n{pad}.buttonStyle({style_s})"));
+                    }
+                }
+                if let Some((_, cs)) = el.args.iter().find(|(k, _)| k == "controlSize") {
+                    if let Some(s) = cs.as_str_like() {
+                        out.push_str(&format!("\n{pad}.controlSize(.{})", swift_case_ident(s)));
+                    }
+                }
+                if let Some((_, tint)) = el.args.iter().find(|(k, _)| k == "tint") {
+                    let t_s = self.swift_prop_or_expr(file, comp, tint, Some(&TypeExpr::Primitive { primitive: PrimitiveType::Color }));
+                    out.push_str(&format!("\n{pad}.tint({t_s})"));
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "Picker" => {
+                let label = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "label" || k == "title")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"Select\"".to_string());
+                let sel = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "selection" || k == "value")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"0\"".to_string());
+                let this_override_field = override_surface.element_parts.get(&el.id).map(String::as_str);
+                out.push_str(&format!("{pad}Picker({label}, selection: .constant({sel})) {{\n"));
+                if el.children.is_empty() {
+                    out.push_str(&format!("{pad}    Text({sel}).tag({sel})\n"));
+                } else {
+                    for c in &el.children {
+                        self.emit_child_view(
+                            file, comp, c, indent + 1, prop_types, override_surface, this_override_field, out,
+                        );
+                    }
+                }
+                out.push_str(&format!("{pad}}}"));
+                if let Some((_, ps)) = el.args.iter().find(|(k, _)| k == "pickerStyle") {
+                    if let Some(s) = ps.as_str_like() {
+                        let style_s = match s.trim() {
+                            "segmented" => ".segmented",
+                            "inline" => ".inline",
+                            _ => ".menu",
+                        };
+                        out.push_str(&format!("\n{pad}.pickerStyle({style_s})"));
+                    }
+                }
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "Menu" => {
+                let label = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "label" || k == "title")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"Options\"".to_string());
+                let icon_opt = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "systemImage" || k == "systemName" || k == "icon")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None));
+                let this_override_field = override_surface.element_parts.get(&el.id).map(String::as_str);
+                if let Some(icon) = icon_opt {
+                    out.push_str(&format!("{pad}Menu({label}, systemImage: {icon}) {{\n"));
+                } else {
+                    out.push_str(&format!("{pad}Menu({label}) {{\n"));
+                }
+                if el.children.is_empty() {
+                    out.push_str(&format!("{pad}    EmptyView()\n"));
+                } else {
+                    for c in &el.children {
+                        self.emit_child_view(
+                            file, comp, c, indent + 1, prop_types, override_surface, this_override_field, out,
+                        );
+                    }
+                }
+                out.push_str(&format!("{pad}}}"));
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                    out,
+                );
+                if self.options.instrument_bounds && !el.id.is_empty() {
+                    out.push_str(&format!("\n{pad}.dwTrackRect(\"{}\")", escape_swift_str(&el.id)));
+                }
+                out.push('\n');
+                return;
+            }
+            "DotworkView" => {
+                self.uses_dotwork_view.set(true);
+                let bundle = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "bundle" || k == "name")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"agent-thinking\"".to_string());
+                out.push_str(&format!("{pad}DotworkView({bundle})"));
+                // Support direct reactive theme color tokens (`accentRole: t.accent`) -> `_pcEnvTheme.hex("accent")`
+                // as well as explicit hex string props (`accentRole: accentHex`).
+                let resolve_role_hex = |v: &Expr| -> String {
+                    if let Expr::Var(path) | Expr::Reference(path) = v {
+                        if let Some((tok_file, tok)) = self.graph.resolve_token(file, path) {
+                            let tail_key = if path.segments.len() >= 3 {
+                                path.segments[1..].join(".")
+                            } else {
+                                path.segments.join(".")
+                            };
+                            let last_key = path
+                                .segments
+                                .last()
+                                .cloned()
+                                .unwrap_or_else(|| tok.name.clone());
+                            if let Some(env_info) = self.env_themes.get(&tok_file) {
+                                if let Some(field) = env_info
+                                    .fields
+                                    .get(&tail_key)
+                                    .or_else(|| env_info.fields.get(&last_key))
+                                    .or_else(|| env_info.fields.get(&tok.name))
+                                {
+                                    return format!("{}.hex(\"{field}\")", env_info.var_name);
+                                }
+                            }
+                            let resolved = self.graph.resolve_expr(file, v);
+                            if let Some(hex) = color_expr_to_hex(&resolved) {
+                                return format!("\"{hex}\"");
+                            }
+                        }
+                    }
+                    self.swift_prop_or_expr(file, comp, v, None)
+                };
+                if let Some((_, accent)) = el.args.iter().find(|(k, _)| k == "accentRole") {
+                    let a_s = resolve_role_hex(accent);
+                    out.push_str(&format!("\n{pad}.role(\"accent\", {a_s})"));
+                }
+                if let Some((_, ground)) = el.args.iter().find(|(k, _)| k == "groundRole") {
+                    let g_s = resolve_role_hex(ground);
+                    out.push_str(&format!("\n{pad}.role(\"ground\", {g_s})"));
+                }
+                out.push_str(&format!("\n{pad}.calm(_pcReduceMotion)"));
+                self.emit_style_modifiers(
+                    StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
                     out,
                 );
                 if self.options.instrument_bounds && !el.id.is_empty() {
@@ -1509,10 +2471,65 @@ impl<'a> SwiftCtx<'a> {
         }
 
         // Determine container view from style `display` + `flexDirection` (or native SwiftUI tag)
-        let base_decls = collect_base_style_decls(el);
+        let base_decls = self.collect_flattened_base_decls(file, el);
         let container = match el.tag.as_str() {
-            "VStack" | "HStack" | "ZStack" | "Group" | "ScrollView" => el.tag.as_str(),
+            "VStack"
+            | "HStack"
+            | "ZStack"
+            | "LazyVStack"
+            | "LazyHStack"
+            | "LazyVGrid"
+            | "LazyHGrid"
+            | "Group"
+            | "ScrollView"
+            | "NavigationStack"
+            | "NavigationLink"
+            | "TabView"
+            | "List"
+            | "Section"
+            | "Form" => el.tag.as_str(),
             _ => {
+                let is_strict = self.options.strict_native
+                    || self
+                        .graph
+                        .documents
+                        .get(file)
+                        .is_some_and(|d| d.effective_target() == "swiftui");
+                let is_raw_html_tag = matches!(
+                    el.tag.as_str(),
+                    "div"
+                        | "span"
+                        | "p"
+                        | "article"
+                        | "section"
+                        | "header"
+                        | "footer"
+                        | "main"
+                        | "nav"
+                        | "aside"
+                        | "button"
+                        | "input"
+                        | "textarea"
+                        | "select"
+                        | "a"
+                        | "img"
+                        | "ul"
+                        | "ol"
+                        | "li"
+                        | "table"
+                        | "form"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                );
+                if is_strict && is_raw_html_tag {
+                    self.strict_errors.borrow_mut().push(format!(
+                        "{}:{}: Raw HTML element `<{}>` cannot be silently translated into fake native SwiftUI inside `{}` (zero fake-native fallback policy). Author a native SwiftUI view (`VStack`, `HStack`, `Button`, `List`, etc.) or implement a shared Layer 2 `contract`.",
+                        file, el.span.line, el.tag, comp.name
+                    ));
+                    return;
+                }
                 let disp = base_decls
                     .get("display")
                     .and_then(|e| e.as_str_like())
@@ -1548,6 +2565,49 @@ impl<'a> SwiftCtx<'a> {
             ("HStack", None) => "HStack(alignment: .center)".to_string(),
             ("VStack", Some(sp)) => format!("VStack(alignment: .leading, {sp})"),
             ("VStack", None) => "VStack(alignment: .leading)".to_string(),
+            ("LazyHStack", Some(sp)) => format!("LazyHStack(alignment: .center, {sp})"),
+            ("LazyHStack", None) => "LazyHStack(alignment: .center)".to_string(),
+            ("LazyVStack", Some(sp)) => format!("LazyVStack(alignment: .leading, {sp})"),
+            ("LazyVStack", None) => "LazyVStack(alignment: .leading)".to_string(),
+            ("LazyVGrid", sp) => {
+                let cols = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "columns")
+                    .and_then(|(_, v)| v.as_f64())
+                    .map(|n| (n.round() as usize).max(1))
+                    .unwrap_or(2);
+                let sp_s = sp.unwrap_or_else(|| "spacing: 12".to_string());
+                format!("LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: {cols}), {sp_s})")
+            }
+            ("LazyHGrid", sp) => {
+                let rows = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "rows")
+                    .and_then(|(_, v)| v.as_f64())
+                    .map(|n| (n.round() as usize).max(1))
+                    .unwrap_or(2);
+                let sp_s = sp.unwrap_or_else(|| "spacing: 12".to_string());
+                format!("LazyHGrid(rows: Array(repeating: GridItem(.flexible()), count: {rows}), {sp_s})")
+            }
+            ("Section", _) => {
+                if let Some((_, hdr)) = el.args.iter().find(|(k, _)| k == "header") {
+                    let h_s = self.swift_prop_or_expr(file, comp, hdr, None);
+                    format!("Section({h_s})")
+                } else {
+                    "Section".to_string()
+                }
+            }
+            ("NavigationLink", _) => {
+                let lbl = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "label" || k == "title")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"Open\"".to_string());
+                format!("NavigationLink({lbl})")
+            }
             ("ScrollView", _) => {
                 let horiz = el
                     .args
@@ -1555,10 +2615,16 @@ impl<'a> SwiftCtx<'a> {
                     .find(|(k, _)| k == "axis" || k == "axes")
                     .and_then(|(_, v)| v.as_str_like())
                     .is_some_and(|s| s.eq_ignore_ascii_case("horizontal"));
+                let indicators = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "showsIndicators")
+                    .map(|(_, v)| matches!(v, Expr::Bool(true)))
+                    .unwrap_or(false);
                 if horiz {
-                    "ScrollView(.horizontal, showsIndicators: false)".to_string()
+                    format!("ScrollView(.horizontal, showsIndicators: {indicators})")
                 } else {
-                    "ScrollView(.vertical, showsIndicators: false)".to_string()
+                    format!("ScrollView(.vertical, showsIndicators: {indicators})")
                 }
             }
             (other, _) => other.to_string(),
@@ -1582,6 +2648,76 @@ impl<'a> SwiftCtx<'a> {
             }
         }
         out.push_str(&format!("{pad}}}"));
+
+        // Native iOS chrome modifiers from element args (guarded with `#if os(iOS)` where UIKit-only)
+        if let Some((_, title_v)) = el.args.iter().find(|(k, _)| k == "navigationTitle") {
+            let t_s = self.swift_prop_or_expr(file, comp, title_v, None);
+            out.push_str(&format!("\n{pad}.navigationTitle({t_s})"));
+        }
+        if let Some((_, mode_v)) = el
+            .args
+            .iter()
+            .find(|(k, _)| k == "navigationBarTitleDisplayMode" || k == "titleDisplayMode")
+        {
+            if let Some(m) = mode_v.as_str_like() {
+                let m_case = match m.trim() {
+                    "inline" => ".inline",
+                    "automatic" => ".automatic",
+                    _ => ".large",
+                };
+                out.push_str(&format!(
+                    "\n{pad}#if os(iOS)\n{pad}.navigationBarTitleDisplayMode({m_case})\n{pad}#endif"
+                ));
+            }
+        }
+        if container == "List" {
+            if let Some((_, ls_v)) = el.args.iter().find(|(k, _)| k == "listStyle") {
+                if let Some(s) = ls_v.as_str_like() {
+                    match s.trim() {
+                        "insetGrouped" => {
+                            out.push_str(&format!(
+                                "\n{pad}#if os(iOS)\n{pad}.listStyle(.insetGrouped)\n{pad}#endif"
+                            ));
+                        }
+                        "plain" => {
+                            out.push_str(&format!("\n{pad}.listStyle(.plain)"));
+                        }
+                        "inset" => {
+                            out.push_str(&format!("\n{pad}.listStyle(.inset)"));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some((_, tt_v)) = el.args.iter().find(|(k, _)| k == "tabTitle") {
+            let tt_s = self.swift_prop_or_expr(file, comp, tt_v, None);
+            let ti_s = el
+                .args
+                .iter()
+                .find(|(k, _)| k == "tabIcon")
+                .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                .unwrap_or_else(|| "\"circle\"".to_string());
+            out.push_str(&format!(
+                "\n{pad}.tabItem {{ Label({tt_s}, systemImage: {ti_s}) }}"
+            ));
+        }
+        if let Some((_, kb_v)) = el.args.iter().find(|(k, _)| k == "scrollDismissesKeyboard") {
+            if let Some(mode) = kb_v.as_str_like() {
+                let m = match mode.trim() {
+                    "immediately" => ".immediately",
+                    "never" => ".never",
+                    _ => ".interactively",
+                };
+                out.push_str(&format!(
+                    "\n{pad}#if os(iOS)\n{pad}.scrollDismissesKeyboard({m})\n{pad}#endif"
+                ));
+            }
+        }
+        if let Some((_, tag_v)) = el.args.iter().find(|(k, _)| k == "tag") {
+            let tg = self.swift_prop_or_expr(file, comp, tag_v, None);
+            out.push_str(&format!("\n{pad}.tag({tg})"));
+        }
 
         // Emit core SwiftUI modifiers from base styles + optional border variant
         self.emit_style_modifiers(
@@ -1638,7 +2774,7 @@ impl<'a> SwiftCtx<'a> {
         }
 
         let width_is_full_pct = matches!(
-            collect_style_property_layers(el, &["width"]).0,
+            self.collect_flattened_style_layers(file, el, &["width"]).0.as_ref().map(|(_, e)| *e),
             Some(Expr::Measurement { value, unit }) if (*value - 100.0).abs() < f64::EPSILON && unit == "%"
         );
         if width_is_full_pct {
@@ -1660,7 +2796,7 @@ impl<'a> SwiftCtx<'a> {
             }
         }
         let height_is_full_pct = matches!(
-            collect_style_property_layers(el, &["height"]).0,
+            self.collect_flattened_style_layers(file, el, &["height"]).0.as_ref().map(|(_, e)| *e),
             Some(Expr::Measurement { value, unit }) if (*value - 100.0).abs() < f64::EPSILON && unit == "%"
         );
         if height_is_full_pct {
@@ -1697,8 +2833,60 @@ impl<'a> SwiftCtx<'a> {
             el.tag.as_str(),
             "Circle" | "Capsule" | "Rectangle" | "RoundedRectangle"
         );
+        // Check for Layer 1 `borderRadius` first so `glass(...)` and `contrastEdge` can share exact shape!
+        let (radius_raw_base, _) = self.collect_flattened_style_layers(file, el, &["borderRadius", "border-radius"]);
+        let is_pill_radius = radius_raw_base
+            .as_ref()
+            .is_some_and(|(rf, e)| is_pill_radius_expr(self.graph, rf, e));
+        let radius_expr = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["borderRadius", "border-radius"],
+            PrimitiveType::Length,
+            "0",
+            prop_types,
+        );
+        let eff_radius_expr = match (&radius_expr, &ov_patch) {
+            (Some(r), Some(ovp)) => {
+                skip_flags.push(".cornerRadius");
+                Some(format!("({ovp}.cornerRadius ?? ({r}))"))
+            }
+            (Some(r), None) => Some(r.clone()),
+            (None, _) => None,
+        };
+        let shape_for_clip = |r_opt: Option<&str>| -> String {
+            if is_pill_radius {
+                "Capsule()".to_string()
+            } else if let Some(r) = r_opt {
+                format!("RoundedRectangle(cornerRadius: {r}, style: .continuous)")
+            } else {
+                "Rectangle()".to_string()
+            }
+        };
+
         if !is_shape {
-            if let Some(bg_s) = self.swift_layered_style_expr(
+            // Preserve symbolic token refs inside `glass(fallback: t.overlay)` (even when inherited via
+            // `style extends`!) so SwiftUI reads reactive `@Environment` `_pcEnvTheme.overlay`!
+            let (bg_base_raw, _) =
+                self.collect_flattened_style_layers(file, el, &["background", "backgroundColor"]);
+            let glass_fallback = bg_base_raw.and_then(|(bf, e)| {
+                extract_glass_fallback_expr(e)
+                    .map(|fb| (bf.clone(), fb))
+                    .or_else(|| {
+                        let r = self.graph.resolve_expr(&bf, e);
+                        extract_glass_fallback_expr(&r).map(|fb| (bf, fb))
+                    })
+            });
+            if let Some((fb_file, fb_expr)) = glass_fallback {
+                self.uses_glass_helper.set(true);
+                let fb_color =
+                    self.swift_style_value(&fb_file, comp, &fb_expr, PrimitiveType::Color, prop_types);
+                let shape_s = shape_for_clip(eff_radius_expr.as_deref());
+                out.push_str(&format!(
+                    "\n{pad}.background(_pcGlassBackground({fb_color}, in: {shape_s}, reduceTransparency: _pcReduceTransparency))"
+                ));
+            } else if let Some(bg_s) = self.swift_layered_style_expr(
                 file,
                 comp,
                 el,
@@ -1756,26 +2944,11 @@ impl<'a> SwiftCtx<'a> {
             }
         }
 
-        let radius_expr = self.swift_layered_style_expr(
-            file,
-            comp,
-            el,
-            &["borderRadius", "border-radius"],
-            PrimitiveType::Length,
-            "0",
-            prop_types,
-        );
-        let eff_radius_expr = match (&radius_expr, &ov_patch) {
-            (Some(r), Some(ovp)) => {
-                skip_flags.push(".cornerRadius");
-                Some(format!("({ovp}.cornerRadius ?? ({r}))"))
-            }
-            (Some(r), None) => Some(r.clone()),
-            (None, _) => None,
-        };
-        if let Some(ref r) = eff_radius_expr {
+        if is_pill_radius {
+            out.push_str(&format!("\n{pad}.clipShape(Capsule())"));
+        } else if let Some(ref r) = eff_radius_expr {
             out.push_str(&format!(
-                "\n{pad}.clipShape(RoundedRectangle(cornerRadius: {r}))"
+                "\n{pad}.clipShape(RoundedRectangle(cornerRadius: {r}, style: .continuous))"
             ));
         }
 
@@ -1792,10 +2965,10 @@ impl<'a> SwiftCtx<'a> {
                 })
             })
         });
+        let stroke_shape = shape_for_clip(eff_radius_expr.as_deref().or(Some("0")));
         if has_border_style && prop_types.contains_key("border") {
-            let r = eff_radius_expr.as_deref().unwrap_or("0");
             out.push_str(&format!(
-                "\n{pad}.overlay {{\n{pad}    if let border = border {{\n{pad}        RoundedRectangle(cornerRadius: {r})\n{pad}            .stroke(border.color, lineWidth: border.width)\n{pad}    }}\n{pad}}}"
+                "\n{pad}.overlay {{\n{pad}    if let border = border {{\n{pad}        {stroke_shape}\n{pad}            .stroke(border.color, lineWidth: border.width)\n{pad}    }}\n{pad}}}"
             ));
         } else if let Some(bc_s) = self.swift_layered_style_expr(
             file,
@@ -1806,9 +2979,15 @@ impl<'a> SwiftCtx<'a> {
             "Color.clear",
             prop_types,
         ) {
-            let r = eff_radius_expr.as_deref().unwrap_or("0");
-            let bw_s = self
-                .swift_layered_style_expr(
+            let (bw_raw, _) =
+                self.collect_flattened_style_layers(file, el, &["borderWidth", "border-width"]);
+            let is_hairline = bw_raw
+                .as_ref()
+                .is_some_and(|(_, e)| e.as_str_like() == Some("hairline"));
+            let bw_s = if is_hairline {
+                "(1.0 / _pcDisplayScale)".to_string()
+            } else {
+                self.swift_layered_style_expr(
                     file,
                     comp,
                     el,
@@ -1817,15 +2996,106 @@ impl<'a> SwiftCtx<'a> {
                     "1",
                     prop_types,
                 )
-                .unwrap_or_else(|| "1".to_string());
+                .unwrap_or_else(|| "1".to_string())
+            };
             if let Some(ref ovp) = ov_patch {
                 out.push_str(&format!(
-                    "\n{pad}.overlay(\n{pad}    RoundedRectangle(cornerRadius: {r})\n{pad}        .stroke({ovp}.borderColor ?? ({bc_s}), lineWidth: {ovp}.borderWidth ?? ({bw_s}))\n{pad})"
+                    "\n{pad}.overlay(\n{pad}    {stroke_shape}\n{pad}        .stroke({ovp}.borderColor ?? ({bc_s}), lineWidth: {ovp}.borderWidth ?? ({bw_s}))\n{pad})"
                 ));
                 skip_flags.push(".border");
             } else {
                 out.push_str(&format!(
-                    "\n{pad}.overlay(\n{pad}    RoundedRectangle(cornerRadius: {r})\n{pad}        .stroke({bc_s}, lineWidth: {bw_s})\n{pad})"
+                    "\n{pad}.overlay(\n{pad}    {stroke_shape}\n{pad}        .stroke({bc_s}, lineWidth: {bw_s})\n{pad})"
+                ));
+            }
+        }
+
+        // Layer 1 Increased Contrast edge (`contrastEdge: t.borderStrong`)
+        if let Some(ce_s) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["contrastEdge", "contrast-edge"],
+            PrimitiveType::Color,
+            "Color.clear",
+            prop_types,
+        ) {
+            out.push_str(&format!(
+                "\n{pad}.overlay(\n{pad}    {stroke_shape}\n{pad}        .stroke(_pcContrast == .increased ? {ce_s} : Color.clear, lineWidth: 1.0 / _pcDisplayScale)\n{pad})"
+            ));
+        }
+
+        // Native iOS 44pt minimum hit target (`hitTarget: 44px`)
+        if let Some(ht_s) = self.swift_layered_style_expr(
+            file,
+            comp,
+            el,
+            &["hitTarget", "hit-target"],
+            PrimitiveType::Length,
+            "44",
+            prop_types,
+        ) {
+            out.push_str(&format!(
+                "\n{pad}.frame(minWidth: {ht_s}, minHeight: {ht_s})\n{pad}.contentShape(Rectangle())"
+            ));
+        }
+
+        // Native iOS numeric text transition (`contentTransition: "numericText"`)
+        let base_decls_mod = self.collect_flattened_base_decls(file, el);
+        if base_decls_mod
+            .get("contentTransition")
+            .or_else(|| base_decls_mod.get("content-transition"))
+            .and_then(|e| e.as_str_like())
+            .is_some_and(|s| s.eq_ignore_ascii_case("numericText") || s.eq_ignore_ascii_case("numeric"))
+            || el
+                .args
+                .iter()
+                .find(|(k, _)| k == "contentTransition")
+                .and_then(|(_, v)| v.as_str_like())
+                .is_some_and(|s| s.eq_ignore_ascii_case("numericText") || s.eq_ignore_ascii_case("numeric"))
+        {
+            out.push_str(&format!("\n{pad}.contentTransition(.numericText())"));
+        }
+
+        // Native iOS haptic feedback (`sensoryFeedback: "selection" | "impact" | "success"`)
+        if let Some((_, fb_v)) = el.args.iter().find(|(k, _)| k == "sensoryFeedback") {
+            if let Some(fb) = fb_v.as_str_like() {
+                let fb_expr = match fb.trim() {
+                    "impact" => ".impact(flexibility: .soft)",
+                    "success" => ".success",
+                    "warning" => ".warning",
+                    "error" => ".error",
+                    _ => ".selection",
+                };
+                let trig_s = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "feedbackTrigger" || k == "trigger")
+                    .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "true".to_string());
+                out.push_str(&format!(
+                    "\n{pad}.sensoryFeedback({fb_expr}, trigger: {trig_s})"
+                ));
+            }
+        }
+
+        // Contextual surface remapping (`surface: "block"` -> `.paperclipSurface("block")` / `.<name>Surface("block")`)
+        let surface_opt = el
+            .args
+            .iter()
+            .find(|(k, _)| k == "surface")
+            .and_then(|(_, v)| v.as_str_like())
+            .or_else(|| {
+                base_decls_mod
+                    .get("surface")
+                    .and_then(|e| e.as_str_like())
+            });
+        if let Some(surf) = surface_opt {
+            if let Some(theme_info) = self.env_themes.values().next() {
+                out.push_str(&format!(
+                    "\n{pad}.{}(\"{}\")",
+                    theme_info.surface_method,
+                    escape_swift_str(surf)
                 ));
             }
         }
@@ -2224,8 +3494,16 @@ impl<'a> SwiftCtx<'a> {
             .or_else(|| decls.get("backgroundColor"))
             .or_else(|| decls.get("background-color"))
         {
-            let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Color, prop_types);
-            fields.push(format!("background: {expr}"));
+            let is_glass = matches!(v, Expr::FunctionCall { name, .. } if name == "glass")
+                || matches!(
+                    self.graph.resolve_expr(caller_file, v),
+                    Expr::FunctionCall { name, .. } if name == "glass"
+                );
+            if !is_glass {
+                let expr =
+                    self.swift_style_value(caller_file, comp, v, PrimitiveType::Color, prop_types);
+                fields.push(format!("background: {expr}"));
+            }
         }
         if let Some(v) = decls.get("opacity") {
             let expr = self.swift_style_value(caller_file, comp, v, PrimitiveType::Number, prop_types);
@@ -2322,57 +3600,94 @@ impl<'a> SwiftCtx<'a> {
             .font_family
             .as_deref()
             .map(|f| f.trim().to_ascii_lowercase());
-        match family_lower.as_deref() {
-            Some("monospace" | "ui-monospace" | "sf mono" | "menlo" | "courier") => {
-                let sz = wrap_size(format_num(typo.font_size_pt.unwrap_or(14.0)));
-                emitted_font_size = true;
+
+        // Dynamic Type first (`textStyle: "headline" | "body" | "largeTitle" ...`)
+        if let Some(ref ts) = typo.text_style {
+            if let Some(swift_ts) = swift_dynamic_text_style(ts) {
+                out.push_str(&format!("\n{pad}.font({swift_ts})"));
                 if let Some(w) = weight_tok {
-                    out.push_str(&format!(
-                        "\n{pad}.font(.system(size: {sz}, weight: {w}, design: .monospaced))"
-                    ));
-                } else {
-                    out.push_str(&format!(
-                        "\n{pad}.font(.system(size: {sz}, design: .monospaced))"
-                    ));
-                }
-            }
-            Some("serif" | "ui-serif" | "georgia" | "new york") => {
-                let sz = wrap_size(format_num(typo.font_size_pt.unwrap_or(14.0)));
-                emitted_font_size = true;
-                if let Some(w) = weight_tok {
-                    out.push_str(&format!(
-                        "\n{pad}.font(.system(size: {sz}, weight: {w}, design: .serif))"
-                    ));
-                } else {
-                    out.push_str(&format!("\n{pad}.font(.system(size: {sz}, design: .serif))"));
-                }
-            }
-            None | Some("system-ui" | "sans-serif" | "-apple-system" | "sf pro") => {
-                if let Some(sz_val) = typo.font_size_pt {
-                    let sz = wrap_size(format_num(sz_val));
-                    emitted_font_size = true;
-                    if let Some(w) = weight_tok {
-                        out.push_str(&format!("\n{pad}.font(.system(size: {sz}, weight: {w}))"));
-                    } else {
-                        out.push_str(&format!("\n{pad}.font(.system(size: {sz}))"));
-                    }
-                } else if let Some(w) = weight_tok {
                     out.push_str(&format!("\n{pad}.fontWeight({w})"));
                 }
+                if let Some(ref des) = typo.font_design {
+                    let d_tok = match des.as_str() {
+                        "serif" => Some(".serif"),
+                        "monospaced" | "mono" => Some(".monospaced"),
+                        "rounded" => Some(".rounded"),
+                        _ => None,
+                    };
+                    if let Some(d) = d_tok {
+                        out.push_str(&format!("\n{pad}.fontDesign({d})"));
+                    }
+                } else if matches!(
+                    family_lower.as_deref(),
+                    Some("monospace" | "ui-monospace" | "sf mono" | "menlo" | "courier")
+                ) {
+                    out.push_str(&format!("\n{pad}.fontDesign(.monospaced)"));
+                } else if matches!(
+                    family_lower.as_deref(),
+                    Some("serif" | "ui-serif" | "georgia" | "new york")
+                ) {
+                    out.push_str(&format!("\n{pad}.fontDesign(.serif)"));
+                }
             }
-            Some(_) => {
-                if let Some(ref fam) = typo.font_family {
+        } else {
+            match family_lower.as_deref() {
+                Some("monospace" | "ui-monospace" | "sf mono" | "menlo" | "courier") => {
                     let sz = wrap_size(format_num(typo.font_size_pt.unwrap_or(14.0)));
                     emitted_font_size = true;
-                    out.push_str(&format!(
-                        "\n{pad}.font(.custom(\"{}\", size: {sz}))",
-                        escape_swift_str(fam)
-                    ));
+                    if let Some(w) = weight_tok {
+                        out.push_str(&format!(
+                            "\n{pad}.font(.system(size: {sz}, weight: {w}, design: .monospaced))"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "\n{pad}.font(.system(size: {sz}, design: .monospaced))"
+                        ));
+                    }
                 }
-                if let Some(w) = weight_tok {
-                    out.push_str(&format!("\n{pad}.fontWeight({w})"));
+                Some("serif" | "ui-serif" | "georgia" | "new york") => {
+                    let sz = wrap_size(format_num(typo.font_size_pt.unwrap_or(14.0)));
+                    emitted_font_size = true;
+                    if let Some(w) = weight_tok {
+                        out.push_str(&format!(
+                            "\n{pad}.font(.system(size: {sz}, weight: {w}, design: .serif))"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "\n{pad}.font(.system(size: {sz}, design: .serif))"
+                        ));
+                    }
+                }
+                None | Some("system-ui" | "sans-serif" | "-apple-system" | "sf pro") => {
+                    if let Some(sz_val) = typo.font_size_pt {
+                        let sz = wrap_size(format_num(sz_val));
+                        emitted_font_size = true;
+                        if let Some(w) = weight_tok {
+                            out.push_str(&format!("\n{pad}.font(.system(size: {sz}, weight: {w}))"));
+                        } else {
+                            out.push_str(&format!("\n{pad}.font(.system(size: {sz}))"));
+                        }
+                    } else if let Some(w) = weight_tok {
+                        out.push_str(&format!("\n{pad}.fontWeight({w})"));
+                    }
+                }
+                Some(_) => {
+                    if let Some(ref fam) = typo.font_family {
+                        let sz = wrap_size(format_num(typo.font_size_pt.unwrap_or(14.0)));
+                        emitted_font_size = true;
+                        out.push_str(&format!(
+                            "\n{pad}.font(.custom(\"{}\", size: {sz}))",
+                            escape_swift_str(fam)
+                        ));
+                    }
+                    if let Some(w) = weight_tok {
+                        out.push_str(&format!("\n{pad}.fontWeight({w})"));
+                    }
                 }
             }
+        }
+        if typo.tabular_nums {
+            out.push_str(&format!("\n{pad}.monospacedDigit()"));
         }
 
         let mut emitted_color = false;
@@ -2432,6 +3747,75 @@ impl<'a> SwiftCtx<'a> {
         (emitted_color, emitted_font_size)
     }
 
+    fn collect_flattened_raw_style_block<'b>(
+        &'b self,
+        from_file: &str,
+        sb: &'b StyleBlock,
+        out: &mut BTreeMap<String, (String, &'b Expr)>,
+        visited: &mut BTreeSet<String>,
+    ) {
+        for ext in &sb.extends {
+            let key = format!("{from_file}::{}", ext.display());
+            if !visited.insert(key) {
+                continue;
+            }
+            if let Some((target_file, mixin)) = self.graph.resolve_style_mixin(from_file, ext) {
+                self.collect_flattened_raw_style_block(&target_file, mixin, out, visited);
+            }
+        }
+        for d in &sb.declarations {
+            out.insert(d.name.clone(), (from_file.to_string(), &d.value));
+        }
+    }
+
+    fn collect_flattened_base_decls<'b>(
+        &'b self,
+        file: &str,
+        el: &'b ElementNode,
+    ) -> BTreeMap<String, &'b Expr> {
+        let mut flat: BTreeMap<String, (String, &'b Expr)> = BTreeMap::new();
+        for sb in &el.styles {
+            if sb.is_base() {
+                let mut visited = BTreeSet::new();
+                self.collect_flattened_raw_style_block(file, sb, &mut flat, &mut visited);
+            }
+        }
+        flat.into_iter().map(|(k, (_, e))| (k, e)).collect()
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn collect_flattened_style_layers<'b>(
+        &'b self,
+        file: &str,
+        el: &'b ElementNode,
+        aliases: &[&str],
+    ) -> (Option<(String, &'b Expr)>, Vec<(Vec<Vec<String>>, String, &'b Expr)>) {
+        let mut base: Option<(String, &'b Expr)> = None;
+        let mut overrides: Vec<(Vec<Vec<String>>, String, &'b Expr)> = Vec::new();
+        for sb in &el.styles {
+            if sb.pseudo.is_some() || sb.global_target.is_some() {
+                continue;
+            }
+            let mut flat = BTreeMap::new();
+            let mut visited = BTreeSet::new();
+            self.collect_flattened_raw_style_block(file, sb, &mut flat, &mut visited);
+            let mut found: Option<(String, &'b Expr)> = None;
+            for alias in aliases {
+                if let Some((owner_f, expr)) = flat.get(*alias) {
+                    found = Some((owner_f.clone(), *expr));
+                }
+            }
+            if let Some((owner_f, expr)) = found {
+                if sb.variant_combos.is_empty() {
+                    base = Some((owner_f, expr));
+                } else {
+                    overrides.push((sb.variant_combos.clone(), owner_f, expr));
+                }
+            }
+        }
+        (base, overrides)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn swift_layered_style_expr(
         &self,
@@ -2443,13 +3827,13 @@ impl<'a> SwiftCtx<'a> {
         fallback_if_no_base: &str,
         prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
     ) -> Option<String> {
-        let (base, overrides) = collect_style_property_layers(el, aliases);
+        let (base, overrides) = self.collect_flattened_style_layers(file, el, aliases);
         let valid_overrides: Vec<(String, String)> = overrides
             .into_iter()
-            .filter(|ov| !expr_references_optional_prop(comp, ov.value))
-            .filter_map(|ov| {
-                let cond = swift_variant_combos_cond(comp, ov.variant_combos)?;
-                let val = self.swift_style_value(file, comp, ov.value, prim, prop_types);
+            .filter(|(_, _, v)| !expr_references_optional_prop(comp, v))
+            .filter_map(|(combos, owner_f, v)| {
+                let cond = swift_variant_combos_cond(comp, &combos)?;
+                let val = self.swift_style_value(&owner_f, comp, v, prim, prop_types);
                 Some((cond, val))
             })
             .collect();
@@ -2458,7 +3842,7 @@ impl<'a> SwiftCtx<'a> {
             return None;
         }
         let mut acc = base
-            .map(|e| self.swift_style_value(file, comp, e, prim, prop_types))
+            .map(|(owner_f, e)| self.swift_style_value(&owner_f, comp, e, prim, prop_types))
             .unwrap_or_else(|| fallback_if_no_base.to_string());
         for (cond, val) in valid_overrides {
             acc = format!("({cond} ? {val} : {acc})");
@@ -2669,27 +4053,128 @@ impl<'a> SwiftCtx<'a> {
         }
     }
 
+    fn swift_prop_or_expr(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        expr: &Expr,
+        ty: Option<&TypeExpr>,
+    ) -> String {
+        match expr {
+            Expr::Keyword(name) if comp.all_props().iter().any(|(_, p)| p.name == *name) => {
+                escape_swift_ident(name)
+            }
+            Expr::Reference(r)
+                if r.segments.len() == 1
+                    && comp.all_props().iter().any(|(_, p)| p.name == r.segments[0]) =>
+            {
+                escape_swift_ident(&r.segments[0])
+            }
+            other => self.swift_expr_for_type(file, other, ty),
+        }
+    }
+
     fn swift_expr_for_type(
         &self,
         file: &str,
         expr: &Expr,
         ty: Option<&TypeExpr>,
     ) -> String {
-        // Preserve symbolic token references (`var(theme.space04)` -> `ThemeTokens.space04`)!
+        // Preserve symbolic token references (`var(theme.space04)` -> `ThemeTokens.space04` or `@Environment` `_pcEnvTheme.space04`)!
         if let Expr::Var(path) | Expr::Reference(path) = expr {
             if let Some((tok_file, tok)) = self.graph.resolve_token(file, path) {
-                let key = path
+                let tail_key = if path.segments.len() >= 3 {
+                    path.segments[1..].join(".")
+                } else {
+                    path.segments.join(".")
+                };
+                let last_key = path
                     .segments
                     .last()
                     .cloned()
                     .unwrap_or_else(|| tok.name.clone());
+                // Inside `View.body`, read reactive `@Environment` theme when available!
+                if self.in_view_body.get() {
+                    if let Some(env_info) = self.env_themes.get(&tok_file) {
+                        if let Some(field) = env_info
+                            .fields
+                            .get(&tail_key)
+                            .or_else(|| env_info.fields.get(&last_key))
+                            .or_else(|| env_info.fields.get(&tok.name))
+                        {
+                            return format!("{}.{field}", env_info.var_name);
+                        }
+                    }
+                }
                 if let Some(swift_ref) = self
                     .token_refs
-                    .get(&(tok_file.clone(), key))
+                    .get(&(tok_file.clone(), tail_key))
+                    .or_else(|| self.token_refs.get(&(tok_file.clone(), last_key)))
                     .or_else(|| self.token_refs.get(&(tok_file, tok.name.clone())))
                 {
                     return swift_ref.clone();
                 }
+            }
+        }
+
+        // Layer 1 semantic functions (`continuous(r)`, `concentric(outer, inset)`, `icon(sf: ..., material: ...)`)
+        if let Expr::FunctionCall { name, args } = expr {
+            if name == "prefer" && !args.is_empty() {
+                // `prefer(100dvh, fallback: 640px)` — pick explicit `fallback:` if preferred uses a
+                // web-only viewport unit, otherwise emit the preferred expression natively.
+                let fallback_arg = args.iter().find(|a| a.name.as_deref() == Some("fallback"));
+                let primary_arg = args
+                    .iter()
+                    .find(|a| a.name.as_deref() != Some("fallback"))
+                    .or(fallback_arg);
+                let chosen = match (primary_arg, fallback_arg) {
+                    (Some(p), Some(fb)) if is_web_only_viewport_unit(&p.value) => fb,
+                    (Some(p), _) => p,
+                    (None, Some(fb)) => fb,
+                    (None, None) => unreachable!(),
+                };
+                return self.swift_expr_for_type(file, &chosen.value, ty);
+            }
+            if name == "continuous" {
+                if let Some(first) = args.first() {
+                    return self.swift_expr_for_type(
+                        file,
+                        &first.value,
+                        Some(&TypeExpr::Primitive {
+                            primitive: PrimitiveType::Length,
+                        }),
+                    );
+                }
+                return "CGFloat(12)".to_string();
+            }
+            if name == "concentric" && args.len() >= 2 {
+                let outer = self.swift_expr_for_type(
+                    file,
+                    &args[0].value,
+                    Some(&TypeExpr::Primitive {
+                        primitive: PrimitiveType::Length,
+                    }),
+                );
+                let inset = self.swift_expr_for_type(
+                    file,
+                    &args[1].value,
+                    Some(&TypeExpr::Primitive {
+                        primitive: PrimitiveType::Length,
+                    }),
+                );
+                return format!("max(CGFloat(4), ({outer}) - ({inset}))");
+            }
+            if name == "icon" {
+                let sf = args
+                    .iter()
+                    .find(|a| matches!(a.name.as_deref(), Some("sf" | "ios" | "symbol")))
+                    .or_else(|| args.first())
+                    .and_then(|a| a.value.as_str_like())
+                    .unwrap_or("sparkles");
+                return format!("\"{}\"", escape_swift_str(sf));
+            }
+            if name.eq_ignore_ascii_case("oklch") {
+                return swift_color_literal(expr);
             }
         }
 
@@ -2822,6 +4307,13 @@ impl<'a> SwiftCtx<'a> {
                     return swift_color_literal(&self.graph.resolve_expr(file, expr));
                 }
                 PrimitiveType::Length => {
+                    if expr.as_str_like() == Some("hairline") {
+                        return if self.in_view_body.get() {
+                            "(1.0 / _pcDisplayScale)".to_string()
+                        } else {
+                            "CGFloat(0.5)".to_string()
+                        };
+                    }
                     if let Some(n) = expr.as_f64() {
                         return format!("CGFloat({})", format_num(n));
                     }
@@ -2841,7 +4333,7 @@ impl<'a> SwiftCtx<'a> {
                         return b.to_string();
                     }
                 }
-                PrimitiveType::String | PrimitiveType::Asset => {
+                PrimitiveType::String | PrimitiveType::Asset | PrimitiveType::Slot => {
                     if let Some(s) = expr.as_str_like() {
                         return format!("\"{}\"", escape_swift_str(s));
                     }
@@ -2930,7 +4422,7 @@ impl<'a> SwiftCtx<'a> {
 
 fn swift_primitive_type(p: PrimitiveType) -> &'static str {
     match p {
-        PrimitiveType::String | PrimitiveType::Asset => "String",
+        PrimitiveType::String | PrimitiveType::Asset | PrimitiveType::Slot => "String",
         PrimitiveType::Int | PrimitiveType::Seed => "Int",
         PrimitiveType::Number | PrimitiveType::Percent => "Double",
         PrimitiveType::Bool => "Bool",
@@ -2965,10 +4457,31 @@ fn swift_token_type_and_literal(expr: &Expr, ty: Option<&TypeExpr>) -> (&'static
             return ("CGFloat", format_num(expr.as_f64().unwrap_or(0.0)));
         }
     }
+    if parse_oklch(expr).is_some() {
+        return ("Color", swift_color_literal(expr));
+    }
     match expr {
         Expr::HexColor(_) => ("Color", swift_color_literal(expr)),
         Expr::FunctionCall { name, .. } if name == "rgba" || name == "rgb" => {
             ("Color", swift_color_literal(expr))
+        }
+        Expr::FunctionCall { name, args } if name == "continuous" => {
+            let n = args.first().and_then(|a| a.value.as_f64()).unwrap_or(12.0);
+            ("CGFloat", format_num(n))
+        }
+        Expr::FunctionCall { name, args } if name == "concentric" && args.len() >= 2 => {
+            let outer = args[0].value.as_f64().unwrap_or(24.0);
+            let inset = args[1].value.as_f64().unwrap_or(12.0);
+            ("CGFloat", format_num((outer - inset).max(4.0)))
+        }
+        Expr::FunctionCall { name, args } if name == "icon" => {
+            let sf = args
+                .iter()
+                .find(|a| matches!(a.name.as_deref(), Some("sf" | "ios" | "symbol")))
+                .or_else(|| args.first())
+                .and_then(|a| a.value.as_str_like())
+                .unwrap_or("sparkles");
+            ("String", format!("\"{}\"", escape_swift_str(sf)))
         }
         Expr::Measurement { value, unit } if unit == "deg" => {
             ("Angle", format!(".degrees({})", format_num(*value)))
@@ -2985,25 +4498,171 @@ fn swift_token_type_and_literal(expr: &Expr, ty: Option<&TypeExpr>) -> (&'static
 }
 
 fn swift_color_literal(expr: &Expr) -> String {
-    match expr {
-        Expr::HexColor(h) => {
-            let (r, g, b, a) = parse_hex_rgba(h);
-            format!(
-                "Color(red: {r:.4}, green: {g:.4}, blue: {b:.4}, opacity: {a:.4})"
-            )
+    swift_color_literal_from_expr(expr)
+}
+
+#[derive(Default)]
+struct SwiftEnvNeeds {
+    display_scale: bool,
+    reduce_transparency: bool,
+    contrast: bool,
+    reduce_motion: bool,
+}
+
+fn scan_swift_env_needs(graph: &PcGraph, file: &str, el: &ElementNode) -> SwiftEnvNeeds {
+    let mut needs = SwiftEnvNeeds::default();
+    scan_swift_env_needs_inner(graph, file, el, &mut needs);
+    needs
+}
+
+fn scan_swift_env_needs_inner(
+    graph: &PcGraph,
+    file: &str,
+    el: &ElementNode,
+    needs: &mut SwiftEnvNeeds,
+) {
+    if el.tag == "DotworkView" {
+        needs.reduce_motion = true;
+    }
+    for sb in &el.styles {
+        // Walk both raw declarations and `style extends` mixins via `flatten_style_block`!
+        let flat = graph.flatten_style_block(file, sb);
+        for (key, val) in &flat {
+            let k = key.as_str();
+            if matches!(k, "borderWidth" | "border-width") && val.as_str_like() == Some("hairline") {
+                needs.display_scale = true;
+            }
+            if matches!(k, "contrastEdge" | "contrast-edge") {
+                needs.contrast = true;
+                needs.display_scale = true;
+            }
+            if matches!(k, "background" | "backgroundColor")
+                && (matches!(val, Expr::FunctionCall { name, .. } if name == "glass")
+                    || matches!(
+                        graph.resolve_expr(file, val),
+                        Expr::FunctionCall { name, .. } if name == "glass"
+                    ))
+            {
+                needs.reduce_transparency = true;
+            }
         }
-        Expr::FunctionCall { name, args } if name == "rgba" || name == "rgb" => {
-            let r = args.first().and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0;
-            let g = args.get(1).and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0;
-            let b = args.get(2).and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0;
-            let a = args.get(3).and_then(|a| a.value.as_f64()).unwrap_or(1.0);
-            format!(
-                "Color(red: {r:.4}, green: {g:.4}, blue: {b:.4}, opacity: {a:.4})"
-            )
+    }
+    for child in &el.children {
+        if let ChildNode::Element(cel) = child {
+            scan_swift_env_needs_inner(graph, file, cel, needs);
+        } else if let ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } = child {
+            for sc in children {
+                if let ChildNode::Element(cel) = sc {
+                    scan_swift_env_needs_inner(graph, file, cel, needs);
+                }
+            }
         }
-        _ => "Color.clear".to_string(),
     }
 }
+
+fn collect_doc_token_variants(doc: &Document) -> Vec<(Option<String>, &TokenVariantBlock)> {
+    let mut out = Vec::new();
+    for tv in &doc.token_variants {
+        out.push((None, tv));
+    }
+    fn walk_ns<'a>(
+        prefix: Option<String>,
+        namespaces: &'a [NamespaceDecl],
+        out: &mut Vec<(Option<String>, &'a TokenVariantBlock)>,
+    ) {
+        for ns in namespaces {
+            let next = match &prefix {
+                Some(p) => format!("{p}.{}", ns.name),
+                None => ns.name.clone(),
+            };
+            for tv in &ns.token_variants {
+                out.push((Some(next.clone()), tv));
+            }
+            walk_ns(Some(next), &ns.namespaces, out);
+        }
+    }
+    walk_ns(None, &doc.namespaces, &mut out);
+    out
+}
+
+fn is_pill_radius_expr(graph: &PcGraph, file: &str, expr: &Expr) -> bool {
+    let resolved = graph.resolve_expr(file, expr);
+    match resolved {
+        Expr::Keyword(k) | Expr::Str(k)
+            if k.eq_ignore_ascii_case("full") || k.eq_ignore_ascii_case("capsule") =>
+        {
+            true
+        }
+        Expr::Number(n) | Expr::Measurement { value: n, .. } if n >= 999.0 => true,
+        Expr::FunctionCall { name, args } if name == "continuous" => args
+            .first()
+            .and_then(|a| a.value.as_f64())
+            .is_some_and(|n| n >= 999.0),
+        _ => false,
+    }
+}
+
+fn is_web_only_viewport_unit(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Measurement { unit, .. }
+            if matches!(
+                unit.as_str(),
+                "vh" | "vw" | "dvh" | "dvw" | "svh" | "svw" | "lvh" | "lvw" | "vmin" | "vmax" | "cqw" | "cqh"
+            )
+    )
+}
+
+fn extract_glass_fallback_expr(expr: &Expr) -> Option<Expr> {
+    let Expr::FunctionCall { name, args } = expr else {
+        return None;
+    };
+    if name != "glass" {
+        return None;
+    }
+    if let Some(found) = args.iter().find(|a| a.name.as_deref() == Some("fallback")) {
+        return Some(found.value.clone());
+    }
+    if let Some(first) = args.iter().find(|a| a.name.is_none()) {
+        return Some(first.value.clone());
+    }
+    Some(Expr::HexColor("#fefefd".to_string()))
+}
+
+fn swift_dynamic_text_style(role: &str) -> Option<&'static str> {
+    match role.trim().to_ascii_lowercase().as_str() {
+        "largetitle" | "large-title" => Some(".largeTitle"),
+        "title" | "title1" => Some(".title"),
+        "title2" => Some(".title2"),
+        "title3" => Some(".title3"),
+        "headline" => Some(".headline"),
+        "subheadline" => Some(".subheadline"),
+        "body" => Some(".body"),
+        "callout" => Some(".callout"),
+        "footnote" => Some(".footnote"),
+        "caption" => Some(".caption"),
+        "caption2" => Some(".caption2"),
+        _ => None,
+    }
+}
+
+const SWIFT_GLASS_HELPER: &str = r#"@ViewBuilder
+private func _pcGlassBackground<S: Shape>(_ fallback: Color, in shape: S, reduceTransparency: Bool) -> some View {
+    if reduceTransparency {
+        shape.fill(fallback)
+    } else {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            Color.clear.glassEffect(.regular, in: shape)
+        } else {
+            shape.fill(.ultraThinMaterial)
+        }
+        #else
+        shape.fill(.ultraThinMaterial)
+        #endif
+    }
+}
+"#;
 
 fn type_expr_uses_vec3(ty: &TypeExpr) -> bool {
     match ty {
@@ -3428,6 +5087,14 @@ public extension View {
         } else {
             self
         }
+    }
+
+    @ViewBuilder
+    func paperclipStyle(_ styles: PaperclipStylePatch?...) -> some View {
+        let merged = styles.compactMap { $0 }.reduce(PaperclipStylePatch()) { acc, next in
+            acc.merged(with: next)
+        }
+        modifier(PaperclipStylePatchModifier(patch: merged, attrs: [:], skip: []))
     }
 }
 "#;

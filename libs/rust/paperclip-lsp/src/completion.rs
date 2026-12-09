@@ -47,13 +47,21 @@ const COMPONENT_BODY_KEYWORDS: &[(&str, &str)] = &[
 ];
 
 const RENDER_BODY_KEYWORDS: &[(&str, &str)] = &[
-    ("style", "Declare zero-cascade styles (`style { ... }`, `style extends ...`, `style variant ...`)"),
-    ("slot", "Declare a named child insertion slot"),
+    ("style", "Declare zero-cascade styles (`style { ... }`, `style extends ...`, `style variant ...`, `style global \"...\" { ... }`)"),
+    ("global", "Explicitly style descendant targets (`style global \"...\" { ... }`) — audited by `style-global-escape`"),
+    ("slot", "Declare a named child insertion slot (`slot children { style { ... } }`)"),
     ("insert", "Insert children into a component's named slot"),
     ("override", "Override styles/props on a nested named element"),
     ("text", "Render a text node (`text \"Hello\"` or `text propName`)"),
     ("extends", "Inherit declarations from a style mixin"),
     ("variant", "Scope a style block to a variant combination"),
+];
+
+const PORTABLE_TRIGGER_DOCS: &[(&str, &str)] = &[
+    ("open", "Portable open-state trigger (`:open` / `[open]` on HTML, native disclosure/sheet open state)"),
+    ("focusWithin", "Portable descendant-focus trigger (`:focus-within` on HTML)"),
+    ("disabled", "Portable disabled-state trigger (`:disabled` on HTML, native disabled state)"),
+    ("checked", "Portable checked/selected trigger (`:checked` on HTML, native toggle/check state)"),
 ];
 
 const CSS_PROPERTIES: &[(&str, &str)] = &[
@@ -229,6 +237,14 @@ pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<Comple
         return Vec::new();
     }
 
+    // 4b. Inside `style global "..."` -> target-specific global style target completions
+    if is_in_style_global_string(line_prefix) {
+        if let Some(ref d) = doc {
+            return complete_global_style_targets(ws, d);
+        }
+        return Vec::new();
+    }
+
     // 5. Inside `trigger { ... }` -> trigger completions
     if is_in_trigger_block(line_prefix, text_before) {
         if let (Some(ref g), Some(ref d)) = (&graph, &doc) {
@@ -318,6 +334,16 @@ pub fn complete(ws: &mut Workspace, doc_path: &str, pos: Position) -> Vec<Comple
                 documentation: None,
                 insert_text: Some("var(".to_string()),
                 sort_text: Some("0_var".to_string()),
+            });
+            items.push(CompletionItem {
+                label: "prefer()".to_string(),
+                kind: completion_kind::FUNCTION,
+                detail: Some("Progressive value with fallback (`prefer(100dvh, fallback: 100vh)`)".to_string()),
+                documentation: Some(MarkupContent::markdown(
+                    "Preferred-first progressive value matching `glass(fallback: ...)`. On HTML, emits `fallback:` first and the preferred value last; on SwiftUI/Compose, resolves cleanly to a native scalar.",
+                )),
+                insert_text: Some("prefer(".to_string()),
+                sort_text: Some("0_prefer".to_string()),
             });
             return dedup_completions(items);
         }
@@ -927,7 +953,72 @@ fn complete_triggers(
             }
         }
     }
+    for (name, desc) in PORTABLE_TRIGGER_DOCS {
+        items.push(CompletionItem {
+            label: (*name).to_string(),
+            kind: completion_kind::EVENT,
+            detail: Some("built-in portable trigger".to_string()),
+            documentation: Some(MarkupContent::markdown(*desc)),
+            insert_text: None,
+            sort_text: Some(format!("1_{name}")),
+        });
+    }
     dedup_completions(items)
+}
+
+fn is_in_style_global_string(line_prefix: &str) -> bool {
+    let trimmed = line_prefix.trim_start();
+    if let Some(after) = trimmed.strip_prefix("style") {
+        let after = after.trim_start();
+        if let Some(idx) = after.find("global") {
+            let rest = after[idx + "global".len()..].trim_start();
+            if let Some(inner) = rest.strip_prefix('"') {
+                return !inner.contains('"');
+            }
+        }
+    }
+    false
+}
+
+fn complete_global_style_targets(ws: &Workspace, doc: &Document) -> Vec<CompletionItem> {
+    let target = doc.effective_target();
+    let mut items = Vec::new();
+    if let Some(schema) = ws.registry.get(target) {
+        if !schema.global_style_targets.is_empty() {
+            for gt in &schema.global_style_targets {
+                items.push(CompletionItem {
+                    label: gt.clone(),
+                    kind: completion_kind::CLASS,
+                    detail: Some(format!("`style global` target on `{target}`")),
+                    documentation: Some(MarkupContent::markdown(format!(
+                        "Supported descendant target for `style global \"{gt}\"` on `target {target}`."
+                    ))),
+                    insert_text: None,
+                    sort_text: None,
+                });
+            }
+            return items;
+        }
+        if schema.allow_arbitrary_global_style_targets {
+            for (sel, desc) in [
+                ("a", "Descendant anchor links (`@layer pc.inner { :where(a) }`)"),
+                ("h2, h3", "Descendant prose headings (`@layer pc.inner { :where(h2, h3) }`)"),
+                ("code", "Descendant inline/block code elements"),
+                ("p", "Descendant prose paragraphs"),
+                ("button", "Descendant native buttons inside slotted/third-party subtrees"),
+            ] {
+                items.push(CompletionItem {
+                    label: sel.to_string(),
+                    kind: completion_kind::SNIPPET,
+                    detail: Some(format!("CSS selector (`@layer pc.inner`) on `{target}`")),
+                    documentation: Some(MarkupContent::markdown(desc)),
+                    insert_text: None,
+                    sort_text: None,
+                });
+            }
+        }
+    }
+    items
 }
 
 fn complete_variants(
@@ -1001,6 +1092,27 @@ fn complete_variants(
             sort_text: None,
         });
     }
+
+    for (name, desc) in PORTABLE_TRIGGER_DOCS {
+        items.push(CompletionItem {
+            label: (*name).to_string(),
+            kind: completion_kind::EVENT,
+            detail: Some("portable trigger variant".to_string()),
+            documentation: Some(MarkupContent::markdown(*desc)),
+            insert_text: None,
+            sort_text: Some(format!("2_{name}")),
+        });
+    }
+    items.push(CompletionItem {
+        label: "enter".to_string(),
+        kind: completion_kind::EVENT,
+        detail: Some("lifecycle entry pose (`@starting-style`)".to_string()),
+        documentation: Some(MarkupContent::markdown(
+            "Entry pose lowered to CSS `@starting-style` (and `transition-behavior: allow-discrete` when paired with `transition enter -> <state>`).",
+        )),
+        insert_text: None,
+        sort_text: Some("2_enter".to_string()),
+    });
 
     let _ = doc;
     dedup_completions(items)

@@ -1,6 +1,6 @@
 //! Live parse & multi-file semantic diagnostics for Paperclip (`.pc`) documents.
 
-use paperclip::{validate_graph, DiagnosticSeverity};
+use paperclip::{validate_graph_with_lint, DiagnosticSeverity};
 
 use crate::protocol::{diagnostic_severity, LspDiagnostic, Range};
 use crate::text_index::normalize_path;
@@ -33,7 +33,9 @@ pub fn compute_diagnostics(ws: &mut Workspace, doc_path: &str) -> Vec<LspDiagnos
     let mut out = Vec::new();
     match ws.load_graph_strict(&norm) {
         Ok(graph) => {
-            let diags = validate_graph(&graph, &ws.registry);
+            let report =
+                validate_graph_with_lint(&graph, &ws.registry, &ws.linters, &ws.lint_config);
+            let diags = report.all_diagnostics();
             for d in diags {
                 if normalize_path(&d.file) != norm {
                     continue;

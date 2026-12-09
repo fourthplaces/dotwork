@@ -576,7 +576,7 @@ export function TextControlRow(props: {
 }) {
   const { targetId, control, onChange, onReset } = props;
   const tokens = control.tokenChips ?? [];
-  const inputRef = useRef<HTMLElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const [activeIndex, setActiveIndex] = useState(-1);

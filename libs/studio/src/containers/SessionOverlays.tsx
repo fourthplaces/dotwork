@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import type { EngineModeSpec, RenderEngineRegistry, StageHost } from '@dotwork/stage-protocol';
+import type { EngineModeSpec, RenderEngineRegistry } from '@dotwork/stage-protocol';
 import {
   AttentionOverlay,
   BadgePill,
@@ -77,13 +77,13 @@ function peerInitials(name: string, kind: string): string {
  */
 export function StageTopBar(props: {
   engineRegistry?: RenderEngineRegistry;
-  stageHost?: StageHost | null;
-  sessionClient?: DotworkSessionClient | null;
   activePcPagePath?: string | null;
   onSelectPcPage?: (path: string, componentName?: string, nodeId?: string) => void;
   onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
-  onRecordRecentEdit?: (entry: Omit<StudioRecentEdit, 'at'>) => void;
-  attention?: SessionOverlayAttentionActions | null;
+  attention?: SessionOverlayAttentionActions;
+  onEnterHistoryMode?: () => void;
+  activeTakes?: ReadonlyArray<{ refName: string; beatId: string; label?: string; author?: string }>;
+  onOpenTake?: (refName: string) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -694,7 +694,7 @@ export function StageTopBar(props: {
             </>
           ) : null}
 
-          {historyTotal > 1 || (historyTotal === 1 && historyCursor > 0) ? (
+          {props.onEnterHistoryMode || historyTotal > 1 || (historyTotal === 1 && historyCursor > 0) ? (
             <>
               <div
                 style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
@@ -703,18 +703,31 @@ export function StageTopBar(props: {
                 <button
                   type="button"
                   className={`dw-zoom-pct${historyOpen ? ' dw-tool-btn--active' : ''}`}
-                  title={`Revision history (step ${historyCursor} of ${historyTotal})`}
-                  aria-label={`Revision history: step ${historyCursor} of ${historyTotal}`}
+                  title={
+                    props.onEnterHistoryMode
+                      ? `Open History Mode (${historyTotal > 0 ? `${historyCursor} of ${historyTotal}` : 'Change Reel'})`
+                      : `Revision history (step ${historyCursor} of ${historyTotal})`
+                  }
+                  aria-label={
+                    props.onEnterHistoryMode
+                      ? 'Open History Mode'
+                      : `Revision history: step ${historyCursor} of ${historyTotal}`
+                  }
                   data-testid="history-toggle"
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   onClick={() => {
                     setOpenPeerId(null);
                     setStateMenuOpen(false);
+                    if (props.onEnterHistoryMode) {
+                      setHistoryOpen(false);
+                      props.onEnterHistoryMode();
+                      return;
+                    }
                     setHistoryOpen((o) => !o);
                   }}
                 >
                   <IconHistory />
-                  <span>{historyCursor}/{historyTotal}</span>
+                  {historyTotal > 0 ? <span>{historyCursor}/{historyTotal}</span> : <span>History</span>}
                 </button>
                 {historyOpen ? (
                   <div
@@ -767,6 +780,23 @@ export function StageTopBar(props: {
                   </div>
                 ) : null}
               </div>
+              {props.activeTakes && props.activeTakes.length > 0 && props.onOpenTake ? (
+                <button
+                  type="button"
+                  className="dw-history-takes-pill"
+                  data-testid="stage-active-takes-pill"
+                  title={props.activeTakes
+                    .map((t) => `${t.refName}${t.label ? `: ${t.label}` : ''}`)
+                    .join('\n')}
+                  onClick={() => props.onOpenTake?.(props.activeTakes![props.activeTakes!.length - 1]!.refName)}
+                >
+                  <span className="dw-history-takes-dot" aria-hidden="true" />
+                  <span>
+                    {props.activeTakes.length}{' '}
+                    {props.activeTakes.length === 1 ? 'Take' : 'Takes'}
+                  </span>
+                </button>
+              ) : null}
               <StageToolSep root={{ 'aria-hidden': true }} />
             </>
           ) : null}

@@ -1,0 +1,256 @@
+target html
+
+import "../tokens.pc" as t
+import "../props.pc" as api
+
+// Web-specific viewport trigger for the shared `t.mobile` typography scale (17/22 Mobile Web).
+public variant webMobile trigger { "@media (max-width: 640px)" }
+
+token variant webMobile {
+  t.bodySize: 17px
+  t.bodyLine: 22px
+  t.footnoteSize: 15px
+  t.footnoteLine: 20px
+  t.titleSize: 22px
+  t.titleLine: 28px
+}
+
+public component FeedStoryCard implements api.FeedStoryCardProps {
+  prop title: string = "Signal Update"
+  prop summary: string = "Concise summary of the research thread."
+  prop source: string = "Root Signal"
+  prop timestamp: string = "12m"
+  prop claimCount: int = 4
+  variant saved
+
+  render article root(surface: "block") {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s2
+      padding: t.s4
+      background: t.blockBg
+      borderRadius: t.radiusMd
+      borderStyle: solid
+      borderWidth: hairline
+      borderColor: t.borderSubtle
+      contrastEdge: t.borderStrong
+      color: t.text
+    }
+    header meta {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        fontSize: t.footnoteSize
+        lineHeight: t.footnoteLine
+        color: t.accentInk
+      }
+      span sourceLabel {
+        text source
+      }
+      span timeLabel {
+        style {
+          color: t.textTertiary
+          fontVariantNumeric: tabular-nums
+        }
+        text timestamp
+      }
+    }
+    h3 titleLabel {
+      style {
+        margin: 0px
+        fontSize: t.titleSize
+        lineHeight: t.titleLine
+        color: t.text
+      }
+      text title
+    }
+    p summaryLabel {
+      style {
+        margin: 0px
+        fontSize: t.bodySize
+        lineHeight: t.bodyLine
+        color: t.textSecondary
+      }
+      text summary
+    }
+  }
+}
+
+public component FilterChip implements api.FilterChipProps {
+  prop label: string = "All"
+  prop count: int = 0
+  variant selected
+  variant size = sm | md
+
+  render button root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.s2
+      padding: 8px 14px
+      background: t.fill
+      color: t.text
+      borderRadius: t.radiusPill
+      borderStyle: none
+      contrastEdge: t.borderStrong
+      fontSize: t.footnoteSize
+      lineHeight: t.footnoteLine
+      cursor: pointer
+    }
+    style variant sm {
+      padding: 6px 10px
+    }
+    style variant md {
+      padding: 8px 14px
+    }
+    style variant selected {
+      background: t.accentTint
+      color: t.accentInk
+    }
+    span chipLabel {
+      text label
+    }
+  }
+}
+
+public component StoryCallout implements api.StoryCalloutProps {
+  prop eyebrow: string = "Key Finding"
+  prop heading: string = "Evidence synthesis"
+  prop notePlaceholder: string = "Add a quick note..."
+  prop noteText: string = ""
+  prop actionLabel: string = "Save note"
+
+  render section root(surface: "block") {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s3
+      padding: t.s4
+      background: t.blockBg
+      borderRadius: t.radiusLg
+      borderStyle: solid
+      borderWidth: hairline
+      borderColor: t.borderSubtle
+      contrastEdge: t.borderStrong
+    }
+    span eyebrowLabel {
+      style {
+        fontSize: t.footnoteSize
+        color: t.accentInk
+      }
+      text eyebrow
+    }
+    h4 headingLabel {
+      style {
+        margin: 0px
+        fontSize: t.titleSize
+        color: t.text
+      }
+      text heading
+    }
+    input noteInput(placeholder: notePlaceholder, value: noteText) {
+      style {
+        padding: 10px 12px
+        background: t.field
+        color: t.text
+        borderStyle: none
+        borderRadius: concentric(t.radiusLg, t.s4)
+        fontSize: t.bodySize
+      }
+    }
+    button saveButton {
+      style {
+        alignSelf: flex-end
+        padding: 8px 14px
+        background: t.accentSolid
+        color: t.onAccentSolid
+        borderStyle: none
+        borderRadius: t.radiusSm
+        fontSize: t.footnoteSize
+        cursor: pointer
+      }
+      text actionLabel
+    }
+  }
+}
+
+public component AskComposerBar implements api.AskComposerBarProps {
+  prop prompt: string = ""
+  prop placeholder: string = "Ask about this feed..."
+  variant thinking
+
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: t.s2
+      padding: 10px 14px
+      background: glass(blur: 20px, fallback: t.overlay)
+      borderRadius: t.radiusXl
+      borderStyle: solid
+      borderWidth: hairline
+      borderColor: t.borderSubtle
+      contrastEdge: t.borderStrong
+    }
+    input promptInput(placeholder: placeholder, value: prompt) {
+      style {
+        flex: 1
+        background: transparent
+        borderStyle: none
+        color: t.text
+        fontSize: t.bodySize
+        lineHeight: t.bodyLine
+      }
+    }
+    button sendButton {
+      style {
+        padding: 8px 14px
+        background: t.accentSolid
+        color: t.onAccentSolid
+        borderStyle: none
+        borderRadius: t.radiusPill
+        cursor: pointer
+      }
+      text "Ask"
+    }
+  }
+}
+
+public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
+  prop statusText: string = "Synthesizing 14 primary sources..."
+  prop accentHex: string = "#b65a18"
+  prop groundHex: string = "#fbfaf8"
+  variant active
+
+  render section root(surface: "block") {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.s2
+      padding: t.s4
+      background: t.blockBg
+      borderRadius: t.radiusLg
+      borderStyle: solid
+      borderWidth: hairline
+      borderColor: t.borderSubtle
+      contrastEdge: t.borderStrong
+    }
+    span statusLabel {
+      style {
+        fontSize: t.footnoteSize
+        color: t.text
+      }
+      text statusText
+    }
+    // Web fallback visual container (WebGPU -> WebGL2 -> SVG calm gradient via tokens)
+    div engineSurface {
+      style {
+        height: 84px
+        borderRadius: concentric(t.radiusLg, t.s3)
+        background: t.accentTint
+      }
+    }
+  }
+}

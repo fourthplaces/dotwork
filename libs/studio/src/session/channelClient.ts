@@ -75,6 +75,10 @@ export type WorkspaceChannelClientOptions = {
   workspaceId: string;
   name?: string;
   avatarHash?: string | null;
+  /** Stable per-window identity (`?window=<id>` or tab-minted on load). */
+  windowId?: string | null;
+  /** True when `windowId` came from an explicit `?window=<id>` URL/host binding. */
+  windowBound?: boolean;
   features?: ParticipantFeatures;
   topics?: ChannelFeedTopic[];
   onWelcome?: (welcome: ChannelWelcome) => void;
@@ -186,6 +190,8 @@ export class WorkspaceChannelClient {
           profile: {
             name: this.opts.name ?? 'Designer',
             ...(this.opts.avatarHash ? { avatarHash: this.opts.avatarHash } : {}),
+            ...(this.opts.windowId ? { windowId: this.opts.windowId } : {}),
+            ...(this.opts.windowId && this.opts.windowBound ? { windowBound: true } : {}),
             capabilities: ['ui', 'followable', 'stage', 'threads', 'presence'],
             features: this.opts.features ?? WorkspaceChannelClient.defaultStudioParticipantFeatures(),
           },
@@ -742,6 +748,8 @@ export function projectChannelSessionToPresence(
   return {
     id: sessionId,
     principalId: typeof principal.id === 'string' && principal.id.trim() ? principal.id : null,
+    windowId: typeof raw.windowId === 'string' && raw.windowId.trim() ? raw.windowId.trim() : null,
+    windowBound: Boolean(raw.windowBound),
     kind,
     name,
     focus: pres ? projectVolatileFrameToFocus(pres) : null,

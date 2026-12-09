@@ -122,6 +122,7 @@ export interface SurfaceUrlParams {
   height: number;
   scale: number;
   colorScheme: 'dark' | 'light';
+  beatId?: string;
 }
 
 export interface NativeSurfaceHostOptions {
@@ -397,6 +398,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     presets.find((d) => d.id === options.initialDevice) ?? presets[0]!;
   let colorScheme: 'dark' | 'light' = options.initialColorScheme ?? 'dark';
   let activePcPath: string | undefined = options.initialPcPath;
+  let activeBeatId: string | undefined = undefined;
+  let historyColdDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const beatPreviewCache = new Map<string, { preview: NativePreviewPayload; components?: string[] }>();
   let selectedComponent: string | undefined = undefined;
   let snapshotFallbackComponent: string | undefined = undefined;
   let componentLabels: Record<string, string> = {};
@@ -862,6 +866,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           height: h,
           scale: device.scale || 2,
           colorScheme,
+          beatId: activeBeatId,
         });
         try {
           const resp = await fetchFn(url, { headers: { accept: 'application/json' } });
@@ -989,6 +994,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           height: entry.preset.height,
           scale: entry.preset.scale,
           colorScheme,
+          beatId: activeBeatId,
         });
         try {
           const resp = await fetchFn(url, { headers: { accept: 'application/json' } });
@@ -1315,8 +1321,66 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     }
   };
 
+  const paintNativePreviewResult = (
+    preview: NativePreviewPayload,
+    components: string[] | undefined,
+    fromClientCache: boolean,
+  ) => {
+    setErrorView(null);
+    setVisualMode(false);
+    latestNativePreview = preview;
+    latestLogicalWidth = preview.width;
+    latestLogicalHeight = preview.height;
+    const nextRects: Record<string, Box> = {};
+    const nextSources: Record<string, string> = {};
+    for (const [k, r] of Object.entries(preview.rects ?? {})) {
+      if (!r) continue;
+      nextRects[k] = { x: r.x, y: r.y, width: r.width, height: r.height };
+      nextSources[k] = typeof r.sourceId === 'string' && r.sourceId.length > 0 ? r.sourceId : k;
+    }
+    latestNativeRects = nextRects;
+    latestRectSourceIds = nextSources;
+    if (Array.isArray(components) && components.length > 0) {
+      availableComponents = components;
+    } else if (preview.component) {
+      availableComponents = [preview.component];
+    }
+    if (!selectedComponent) {
+      selectedComponent = preview.component;
+    }
+    syncComponentOptions();
+    syncDeviceFrameChrome();
+
+    if (imgEl) {
+      imgEl.setAttribute('data-native-component', preview.component);
+      imgEl.setAttribute('data-native-scheme', preview.colorScheme);
+      imgEl.src = `data:image/png;base64,${preview.pngBase64}`;
+    }
+    const totalMs = (preview.compileMs ?? 0) + (preview.renderMs ?? 0);
+    const timing = fromClientCache ? '0ms cached' : preview.cached ? 'cached' : `${totalMs} ms`;
+    setStatusBadge('Ready', `${displayLabel} · ${device.label} · ${timing}`, 'live');
+    syncProjectedRects();
+  };
+
   const requestNativeRender = async () => {
     if (disposed || !fetchFn || !containerEl) return;
+    const beatCacheKey = activeBeatId
+      ? `${activeBeatId}|${activePcPath ?? ''}|${selectedComponent ?? ''}|${device.width}x${device.height}@${device.scale}|${colorScheme}`
+      : null;
+    if (beatCacheKey) {
+      if (historyColdDebounceTimer) {
+        clearTimeout(historyColdDebounceTimer);
+        historyColdDebounceTimer = null;
+      }
+      const hit = beatPreviewCache.get(beatCacheKey);
+      if (hit) {
+        activeAbort?.abort();
+        renderGen += 1;
+        paintNativePreviewResult(hit.preview, hit.components, true);
+        return;
+      }
+    }
+
     const gen = ++renderGen;
     activeAbort?.abort();
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -1333,6 +1397,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       height: device.height,
       scale: device.scale,
       colorScheme,
+      beatId: activeBeatId,
     });
 
     try {
@@ -1353,40 +1418,14 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         return;
       }
 
-      setErrorView(null);
-      setVisualMode(false);
-      latestNativePreview = body.preview;
-      latestLogicalWidth = body.preview.width;
-      latestLogicalHeight = body.preview.height;
-      const nextRects: Record<string, Box> = {};
-      const nextSources: Record<string, string> = {};
-      for (const [k, r] of Object.entries(body.preview.rects ?? {})) {
-        if (!r) continue;
-        nextRects[k] = { x: r.x, y: r.y, width: r.width, height: r.height };
-        nextSources[k] = typeof r.sourceId === 'string' && r.sourceId.length > 0 ? r.sourceId : k;
+      if (beatCacheKey) {
+        if (beatPreviewCache.size >= 512) {
+          const oldest = beatPreviewCache.keys().next().value;
+          if (oldest !== undefined) beatPreviewCache.delete(oldest);
+        }
+        beatPreviewCache.set(beatCacheKey, { preview: body.preview, components: body.components });
       }
-      latestNativeRects = nextRects;
-      latestRectSourceIds = nextSources;
-      if (Array.isArray(body.components) && body.components.length > 0) {
-        availableComponents = body.components;
-      } else if (body.preview.component) {
-        availableComponents = [body.preview.component];
-      }
-      if (!selectedComponent) {
-        selectedComponent = body.preview.component;
-      }
-      syncComponentOptions();
-      syncDeviceFrameChrome();
-
-      if (imgEl) {
-        imgEl.setAttribute('data-native-component', body.preview.component);
-        imgEl.setAttribute('data-native-scheme', body.preview.colorScheme);
-        imgEl.src = `data:image/png;base64,${body.preview.pngBase64}`;
-      }
-      const totalMs = (body.preview.compileMs ?? 0) + (body.preview.renderMs ?? 0);
-      const timing = body.preview.cached ? 'cached' : `${totalMs} ms`;
-      setStatusBadge('Ready', `${displayLabel} · ${device.label} · ${timing}`, 'live');
-      syncProjectedRects();
+      paintNativePreviewResult(body.preview, body.components, false);
     } catch (err) {
       if (disposed || gen !== renderGen) return;
       if (err instanceof Error && err.name === 'AbortError') return;
@@ -1460,6 +1499,10 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   const disposeHost = () => {
     if (disposed) return;
     disposed = true;
+    if (historyColdDebounceTimer) {
+      clearTimeout(historyColdDebounceTimer);
+      historyColdDebounceTimer = null;
+    }
     cleanupMount();
     geometry.dispose();
     listeners.clear();
@@ -2148,10 +2191,18 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           revision += 1;
           const p = command.payload as {
             pcPath?: string;
+            historyBeatId?: string;
             previewableComponents?: string[];
             defaultComponent?: string;
             frames?: unknown;
           } | null;
+          const prevBeatId = activeBeatId;
+          const nextBeatId =
+            typeof p?.historyBeatId === 'string' && p.historyBeatId.trim()
+              ? p.historyBeatId.trim()
+              : undefined;
+          activeBeatId = nextBeatId;
+          const exitedHistoryMode = Boolean(prevBeatId && !nextBeatId);
           const nextPcPath = typeof p?.pcPath === 'string' && p.pcPath ? p.pcPath : undefined;
           const pcPathChanged = Boolean(nextPcPath && nextPcPath !== activePcPath);
           if (pcPathChanged) {
@@ -2204,10 +2255,47 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             void requestFramesRender();
           } else if (viewMode === 'allDevices') {
             void requestMultiDeviceRender();
+          } else if (activeBeatId) {
+            // History Mode: scrub via cached native PNG+rects snapshots (zero WS runner churn!).
+            // Warm cache hits paint in 0ms synchronously; cold un-cached beats settle-debounce (120ms)
+            // so dragging across 100 un-cached Swift/Kotlin beats never spawns a compile storm!
+            if (ws) {
+              try {
+                ws.close();
+              } catch {
+                /* ignore close errors */
+              }
+              ws = null;
+              wsConnected = false;
+            }
+            const beatKey = `${activeBeatId}|${activePcPath ?? ''}|${selectedComponent ?? ''}|${device.width}x${device.height}@${device.scale}|${colorScheme}`;
+            if (historyColdDebounceTimer) {
+              clearTimeout(historyColdDebounceTimer);
+              historyColdDebounceTimer = null;
+            }
+            if (beatPreviewCache.has(beatKey)) {
+              void requestNativeRender();
+            } else {
+              activeAbort?.abort();
+              if (statusEl) {
+                statusEl.textContent = `${displayLabel} · scrubbing…`;
+              }
+              historyColdDebounceTimer = setTimeout(() => {
+                historyColdDebounceTimer = null;
+                if (!disposed && activeBeatId) {
+                  void requestNativeRender();
+                }
+              }, 120);
+            }
+            payloadInitialized = true;
           } else if (options.buildStreamUrl && typeof WebSocket !== 'undefined') {
+            if (historyColdDebounceTimer) {
+              clearTimeout(historyColdDebounceTimer);
+              historyColdDebounceTimer = null;
+            }
             // Skip redundant reconnect on initial payload right after attachSurfaceElement;
-            // reconnect cleanly on subsequent `.pc` edits or page switches!
-            if (payloadInitialized || pcPathChanged) {
+            // reconnect cleanly on subsequent `.pc` edits, page switches, or exiting History Mode!
+            if (payloadInitialized || pcPathChanged || exitedHistoryMode) {
               connectStream();
             }
             payloadInitialized = true;
@@ -3223,7 +3311,7 @@ export function createStreamSurfacePluginFromDescriptor(
       .map((seg) => encodeURIComponent(seg))
       .join('/');
   const base = sessionEndpoint.replace(/\/$/, '');
-  const buildQs = ({ component, width, height, scale, colorScheme }: SurfaceUrlParams) => {
+  const buildQs = ({ component, width, height, scale, colorScheme, beatId }: SurfaceUrlParams) => {
     const qs = new URLSearchParams({
       width: String(width),
       height: String(height),
@@ -3231,6 +3319,7 @@ export function createStreamSurfacePluginFromDescriptor(
       colorScheme,
     });
     if (component) qs.set('component', component);
+    if (beatId) qs.set('beatId', beatId);
     return qs.toString();
   };
   return defineStreamSurfacePlugin({

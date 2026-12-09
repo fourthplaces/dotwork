@@ -1,0 +1,701 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+import "./atoms.pc" as a
+
+/**
+ * 02 · Molecules — Composed Interactive Controls.
+ * All elevated surfaces (MenuSurface, Toast) use L2 bgOverlayGlass; embedded controls use L3 bgControl.
+ * Segmented control (framed for standalone panels; inline for flush seating inside FloatingToolbar).
+ * @aka("segmented control", "mode switcher", "pill toggle")
+ */
+public component SegmentedControl {
+  variant surface = framed | inline
+
+  render div root {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space1
+      padding: t.space1
+      radius: t.radiusMd
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgSubtle
+    }
+    style variant inline {
+      padding: 0
+      border: none
+      background: transparent
+    }
+    slot children
+  }
+}
+
+public component SegmentItem {
+  variant active
+  variant hovered trigger { ":hover" }
+
+  render button root_2(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      justifyContent: center
+      gap: t.space2
+      height: t.controlSm
+      padding: { x: t.space5, y: 0 }
+      radius: t.radiusSm
+      border: none
+      background: transparent
+      color: t.inkMuted
+      font: { family: t.fontSans, size: t.textBody, weight: 500 }
+      cursor: pointer
+      transition: background 100ms ease, color 100ms ease
+    }
+    style variant hovered {
+      background: t.tintHover
+      color: t.inkPrimary
+    }
+    style variant active {
+      background: t.solidFill
+      color: t.inkOnSolid
+      font: { weight: 600 }
+    }
+    slot children {
+      text "Design"
+    }
+  }
+}
+
+/**
+ * Horizontal panel tab strip (e.g. Design | Properties | Chat).
+ * @aka("tab bar", "panel tabs")
+ */
+public component TabBar {
+  render div root_3 {
+    style {
+      display: flex
+      alignItems: center
+      gap: t.space6
+      padding: { x: t.space5, y: 0 }
+      height: 36px
+      borderBottom: { width: 1px, style: solid, color: t.border }
+      flexShrink: 0
+    }
+    slot children
+  }
+}
+
+public component TabItem {
+  variant active
+  variant hovered trigger { ":hover" }
+
+  render button root_4(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space3
+      height: 36px
+      padding: 0
+      border: none
+      borderBottom: { width: 2px, style: solid, color: transparent }
+      background: transparent
+      color: t.inkMuted
+      font: { family: t.fontSans, size: t.textBody, weight: 500 }
+      cursor: pointer
+      transition: color 100ms ease, border-color 100ms ease
+    }
+    style variant hovered {
+      color: t.inkPrimary
+    }
+    style variant active {
+      color: t.inkPrimary
+      font: { weight: 600 }
+      borderBottom: { width: 2px, style: solid, color: t.solidFill }
+    }
+    slot children {
+      text "Design"
+    }
+    slot count
+  }
+}
+
+/**
+ * Inspector property row: semantic label on left, control slot on right.
+ * @aka("field row", "inspector row", "property row")
+ */
+public component FieldRow {
+  render div root_5 {
+    style {
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: t.space4
+      minHeight: t.controlSm
+      padding: { x: t.space2, y: t.space1 }
+    }
+    div labelCol {
+      style {
+        display: inline-flex
+        alignItems: center
+        gap: t.space2
+        minWidth: 0
+        flex: "0 1 36%"
+      }
+      slot label {
+        a.Text(role: "caption", tone: "secondary") {
+          text "Radius"
+        }
+      }
+    }
+    div controlCol {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: flex-end
+        gap: t.space2
+        flex: 1
+        minWidth: 0
+      }
+      slot control {
+        a.Input {
+          text "8px"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Unified floating menu / popover container (L2 bgOverlayGlass — identical to Modals & Bars).
+ * @aka("menu", "popover", "dropdown")
+ */
+public component MenuSurface {
+  render div root_6 {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.space1
+      width: 228px
+      padding: t.space2
+      radius: t.radiusLg
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgOverlayGlass
+      backdropFilter: "blur(22px)"
+      shadow: { x: 0, y: 14px, blur: 34px, color: rgba(0, 0, 0, 0.5) }
+    }
+    style variant t.light {
+      shadow: { x: 0, y: 10px, blur: 24px, color: rgba(15, 23, 42, 0.12) }
+    }
+    slot children
+  }
+}
+
+public component MenuHeading {
+  render div root_7 {
+    style {
+      padding: { top: t.space2, right: t.space4, bottom: t.space1, left: t.space4 }
+      font: { family: t.fontSans, size: t.textMicro, weight: 600, letterSpacing: 0.05em }
+      textTransform: uppercase
+      color: t.inkFaint
+    }
+    slot children {
+      text "Actions"
+    }
+  }
+}
+
+public component MenuRow {
+  variant active
+  variant danger
+  variant hovered trigger { ":hover" }
+
+  render button root_8(type: "button") {
+    style {
+      width: 100%
+      display: flex
+      alignItems: center
+      gap: t.space4
+      padding: { x: t.space4, y: t.space3 }
+      border: none
+      radius: t.radiusSm
+      background: transparent
+      color: t.inkSecondary
+      font: { family: t.fontSans, size: t.textBody, weight: 500 }
+      textAlign: left
+      cursor: pointer
+      transition: background 90ms ease, color 90ms ease
+    }
+    style variant hovered {
+      background: t.tintHover
+      color: t.inkPrimary
+    }
+    style variant active {
+      background: t.accentSoft
+      color: t.accent
+    }
+    style variant danger {
+      color: t.danger
+    }
+    style variant danger + hovered {
+      background: t.dangerSoft
+      color: t.danger
+    }
+    slot icon
+    span label {
+      style {
+        flex: 1
+        minWidth: 0
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      slot children {
+        text "Create Component"
+      }
+    }
+    slot trailing
+  }
+}
+
+/**
+ * Unified hierarchical navigation row shared across BOTH Folder/File trees and Layer trees.
+ * Guarantees identical height, selection treatment, disclosure caret alignment, and depth indentation.
+ * @aka("tree row", "layer row", "file row", "folder row", "nav item")
+ */
+public component TreeRow {
+  variant kind = item | folder | component | instance | slot
+  variant depth = d0 | d1 | d2 | d3
+  variant selected
+  variant active
+  variant hovered trigger { ":hover" }
+
+  render div root_9 {
+    style {
+      display: flex
+      alignItems: center
+      gap: t.space3
+      height: t.controlSm
+      padding: { top: 0, right: t.space4, bottom: 0, left: t.space3 }
+      radius: t.radiusSm
+      color: t.inkSecondary
+      font: { family: t.fontSans, size: t.textBody, weight: 400 }
+      cursor: pointer
+      userSelect: none
+      transition: background 90ms ease, color 90ms ease
+    }
+    style variant d1 {
+      padding: { top: 0, right: t.space4, bottom: 0, left: 22px }
+    }
+    style variant d2 {
+      padding: { top: 0, right: t.space4, bottom: 0, left: 36px }
+    }
+    style variant d3 {
+      padding: { top: 0, right: t.space4, bottom: 0, left: 50px }
+    }
+    style variant folder {
+      color: t.inkPrimary
+      font: { weight: 500 }
+    }
+    style variant component {
+      color: t.component
+      font: { weight: 500 }
+    }
+    style variant instance {
+      color: t.component
+    }
+    style variant slot {
+      color: t.slot
+    }
+    style variant hovered {
+      background: t.tintSubtle
+      color: t.inkPrimary
+    }
+    style variant active {
+      background: t.tintHover
+      color: t.inkPrimary
+      font: { weight: 500 }
+    }
+    style variant selected {
+      background: t.tintActive
+      color: t.inkPrimary
+      font: { weight: 500 }
+    }
+    span caretSlot {
+      style {
+        display: inline-flex
+        alignItems: center
+        justifyContent: center
+        width: 12px
+        color: t.inkFaint
+        font: { size: t.textMicro }
+        flexShrink: 0
+      }
+      slot caret
+    }
+    slot glyph
+    span name {
+      style {
+        flex: 1
+        minWidth: 0
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      slot children {
+        text "Button"
+      }
+    }
+    slot badge
+  }
+}
+
+/**
+ * Status feedback toast (L2 bgOverlayGlass).
+ * @aka("toast", "banner", "notification")
+ */
+public component Toast {
+  variant tone = info | success | warning | danger
+
+  render div root_10 {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space4
+      padding: { x: t.space5, y: t.space4 }
+      radius: t.radiusMd
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgOverlayGlass
+      color: t.inkPrimary
+      font: { family: t.fontSans, size: t.textBody, weight: 500 }
+    }
+    style variant success {
+      border: { width: 1px, style: solid, color: t.success }
+    }
+    style variant warning {
+      border: { width: 1px, style: solid, color: t.warning }
+    }
+    style variant danger {
+      border: { width: 1px, style: solid, color: t.danger }
+    }
+    span dot {
+      style {
+        width: 7px
+        height: 7px
+        radius: t.radiusPill
+        background: t.accent
+        flexShrink: 0
+      }
+      style variant success {
+        background: t.success
+      }
+      style variant warning {
+        background: t.warning
+      }
+      style variant danger {
+        background: t.danger
+      }
+    }
+    slot children {
+      text "Tokens compiled cleanly"
+    }
+  }
+}
+
+/**
+ * Unified dropdown / select trigger button (value + chevron).
+ * @aka("select", "dropdown trigger", "picker trigger")
+ */
+public component DropdownTrigger {
+  variant tone = subtle | ghost
+  variant size = sm | xs
+  variant open
+  variant hovered trigger { ":hover" }
+
+  render button root_11(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space3
+      height: t.controlSm
+      padding: { x: t.space4, y: 0 }
+      radius: t.radiusSm
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgControl
+      color: t.inkPrimary
+      font: { family: t.fontSans, size: t.textBody, weight: 500 }
+      cursor: pointer
+      userSelect: none
+      whiteSpace: nowrap
+      transition: background 100ms ease, border-color 100ms ease, color 100ms ease
+    }
+    style variant hovered {
+      background: t.bgControlHover
+      border: { width: 1px, style: solid, color: t.borderStrong }
+    }
+    style variant ghost {
+      background: transparent
+      border: { width: 1px, style: solid, color: transparent }
+      color: t.inkSecondary
+    }
+    style variant ghost + hovered {
+      background: t.tintHover
+      color: t.inkPrimary
+    }
+    style variant open {
+      background: t.tintActive
+      border: { width: 1px, style: solid, color: t.accentBorder }
+      color: t.inkPrimary
+    }
+    style variant xs {
+      height: t.controlXs
+      padding: { x: t.space3, y: 0 }
+      font: { size: t.textCaption }
+    }
+    slot leading
+    span label_2 {
+      slot children {
+        text "Code"
+      }
+    }
+    span chevron {
+      style {
+        display: inline-flex
+        alignItems: center
+        color: t.inkMuted
+      }
+      i.IconChevronDown(size: "xs")
+    }
+  }
+}
+
+/**
+ * Overlapping collaborator presence stack built from Avatar atoms with corner status dots.
+ * @aka("presence cluster", "avatar stack", "collaborators")
+ */
+public component PresenceCluster {
+  render div root_12 {
+    style {
+      display: inline-flex
+      alignItems: center
+      padding: { x: t.space2, y: 0 }
+    }
+    div avatars {
+      style {
+        display: inline-flex
+        alignItems: center
+      }
+      slot children {
+        a.Avatar(tone: "neutral", online: true) {
+          text "ME"
+        }
+        a.Avatar(tone: "warning", stacked: true, online: true) {
+          text "D4"
+        }
+        a.Avatar(tone: "success", stacked: true, online: true) {
+          text "D6"
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Canvas zoom control molecule composed from IconButton + mono DropdownTrigger.
+ * @aka("zoom control", "canvas zoom")
+ */
+public component ZoomControl {
+  render div root_13 {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space1
+    }
+    a.IconButton(tone: "ghost", size: "xs") {
+      i.IconMinus(size: "xs")
+    }
+    slot readout {
+      DropdownTrigger(tone: "ghost", size: "xs") {
+        a.Text(role: "mono", tone: "secondary") {
+          text "100%"
+        }
+      }
+    }
+    a.IconButton(tone: "ghost", size: "xs") {
+      i.IconPlus(size: "xs")
+    }
+  }
+}
+
+/**
+ * Diagnostics status chip molecule composed from StatusDot + Chip.
+ * @aka("diagnostics pill", "errors badge", "warnings pill")
+ */
+public component DiagnosticsPill {
+  variant severity = danger | warning | clean
+
+  render div root_14 {
+    style {
+      display: inline-flex
+      alignItems: center
+    }
+    slot children {
+      a.Chip(tone: "success") {
+        insert leading {
+          a.StatusDot(tone: "success")
+        }
+        text "All clear · auto-fixed"
+      }
+    }
+  }
+}
+
+/**
+ * Compact Inspector slider field: label + mono value header above filled track & thumb.
+ * @aka("slider", "slider field", "range control")
+ */
+public component SliderField {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: t.space3
+      padding: { x: t.space2, y: t.space2 }
+    }
+
+    div head {
+      style {
+        display: flex
+        alignItems: center
+        justifyContent: space-between
+        gap: t.space3
+      }
+      slot label {
+        a.Text(role: "caption", tone: "secondary") {
+          text "Blur"
+        }
+      }
+      slot value {
+        a.Text(role: "mono", tone: "muted") {
+          text "24px"
+        }
+      }
+    }
+
+    div track {
+      style {
+        position: relative
+        width: 100%
+        height: 4px
+        radius: t.radiusPill
+        background: t.bgControlActive
+        display: flex
+        alignItems: center
+      }
+      div fill {
+        style {
+          width: 62%
+          height: 100%
+          radius: t.radiusPill
+          background: t.solidFill
+        }
+      }
+      span thumb {
+        style {
+          width: 10px
+          height: 10px
+          margin: { left: -5px, right: 0, top: 0, bottom: 0 }
+          radius: t.radiusPill
+          background: t.solidFill
+          border: { width: 1.5px, style: solid, color: t.bgChrome }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Color field trigger molecule: swatch chip + token or hex readout inside L3 bgControl.
+ * @aka("color field", "color trigger", "swatch input")
+ */
+public component ColorField {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: t.space3
+      height: t.controlSm
+      padding: { top: 0, right: t.space4, bottom: 0, left: t.space2 }
+      radius: t.radiusSm
+      border: { width: 1px, style: solid, color: t.border }
+      background: t.bgControl
+      flex: 1
+      minWidth: 0
+    }
+
+    slot swatch {
+      div chip {
+        style {
+          width: 16px
+          height: 16px
+          radius: t.radiusXs
+          background: t.accent
+          border: { width: 1px, style: solid, color: t.borderStrong }
+          flexShrink: 0
+        }
+      }
+    }
+    span tokenName {
+      style {
+        flex: 1
+        minWidth: 0
+        overflow: hidden
+        textOverflow: ellipsis
+        whiteSpace: nowrap
+      }
+      slot children {
+        a.Text(role: "mono", tone: "primary") {
+          text "t.accent"
+        }
+      }
+    }
+    slot meta {
+      a.Text(role: "mono", tone: "faint") {
+        text "100%"
+      }
+    }
+  }
+}
+
+/**
+ * Two-column paired inspector input row (e.g. W / H or X / Y).
+ * @aka("paired inputs", "xy input", "size row")
+ */
+public component PairedInputs {
+  render div root {
+    style {
+      display: flex
+      alignItems: center
+      gap: t.space3
+      width: 100%
+    }
+    slot first {
+      div col1 {
+        style { flex: 1; minWidth: 0 }
+        a.Input {
+          insert prefix { a.Text(role: "mono", tone: "faint") { text "W" } }
+          text "360"
+        }
+      }
+    }
+    slot second {
+      div col2 {
+        style { flex: 1; minWidth: 0 }
+        a.Input {
+          insert prefix { a.Text(role: "mono", tone: "faint") { text "H" } }
+          text "220"
+        }
+      }
+    }
+  }
+}

@@ -172,8 +172,8 @@ describe('Dotwork domains & reducers', () => {
     // Stack up: selected + focused + draftPin + placingComment + modal
     machine.dispatch({ type: 'ui/entityFocusToggled', entityId: 'sun' });
     machine.dispatch({ type: 'ui/commentModeToggled' });
-    machine.dispatch({ type: 'ui/canvasClicked', point: { x: 300, y: 200 }, altKey: false }); // creates draftPin, exits placingComment
-    machine.dispatch({ type: 'ui/commentModeToggled' }); // re-enter placingComment
+    machine.dispatch({ type: 'ui/canvasClicked', point: { x: 300, y: 200 }, altKey: false }); // creates draftPin while staying in placingComment
+    assert.equal(machine.getState().canvas.placingComment, true);
     machine.dispatch({ type: 'ui/modalOpened', modal: 'newProject' });
 
     // Esc 1: closes modal only
@@ -200,6 +200,56 @@ describe('Dotwork domains & reducers', () => {
     // Esc 5: clears entityId
     machine.dispatch({ type: 'ui/escapePressed' });
     assert.equal(machine.getState().selection.entityId, null);
+  });
+
+  it('stays in comment mode across placing and submitting multiple comments until explicitly exited', () => {
+    const { machine } = makeTestMachine();
+    openLoadedProject(machine);
+
+    machine.dispatch({ type: 'ui/commentModeToggled' });
+    assert.equal(machine.getState().canvas.placingComment, true);
+
+    // Drop & submit first comment
+    machine.dispatch({ type: 'ui/canvasClicked', point: { x: 300, y: 200 }, altKey: false });
+    assert.equal(machine.getState().canvas.placingComment, true);
+    assert.notEqual(machine.getState().selection.draftPin, null);
+
+    machine.dispatch({
+      type: 'ui/pinSubmitted',
+      projectId: 'yang-yin',
+      entityId: machine.getState().selection.draftPin?.entityId ?? null,
+      text: 'Warm up the sun glow',
+      isRule: false,
+      x: 0.3,
+      y: 0.25,
+    });
+    assert.equal(machine.getState().selection.draftPin, null);
+    assert.equal(machine.getState().canvas.placingComment, true);
+
+    // Immediately drop & submit a second comment without re-toggling comment mode
+    machine.dispatch({ type: 'ui/canvasClicked', point: { x: 700, y: 300 }, altKey: false });
+    assert.equal(machine.getState().canvas.placingComment, true);
+    assert.equal(machine.getState().selection.draftPin?.entityId, 'moon');
+
+    machine.dispatch({
+      type: 'ui/pinSubmitted',
+      projectId: 'yang-yin',
+      entityId: 'moon',
+      text: 'Add subtle crater texture',
+      isRule: false,
+      x: 0.7,
+      y: 0.375,
+    });
+    assert.equal(machine.getState().selection.draftPin, null);
+    assert.equal(machine.getState().canvas.placingComment, true);
+    assert.equal(machine.getState().notes.items.filter((n) => Boolean(n.pin)).length, 2);
+
+    // Toggling comment mode off exits cleanly and dismisses any open draft pin
+    machine.dispatch({ type: 'ui/canvasClicked', point: { x: 300, y: 200 }, altKey: false });
+    assert.notEqual(machine.getState().selection.draftPin, null);
+    machine.dispatch({ type: 'ui/commentModeToggled' });
+    assert.equal(machine.getState().canvas.placingComment, false);
+    assert.equal(machine.getState().selection.draftPin, null);
   });
 
   it('projects focus isolation, visibility, and AI designer patches into a clean production BookDocument', () => {

@@ -571,6 +571,20 @@ impl LiveStudioBridge {
         false
     }
 
+    pub fn has_client(&self, session_id: &str, client_id: &str) -> bool {
+        let mut guard = self.clients.lock();
+        if let Some(list) = guard.get_mut(session_id) {
+            list.retain(|(_, sender)| !sender.is_closed());
+            let found = list.iter().any(|(id, _)| id == client_id);
+            if list.is_empty() {
+                guard.remove(session_id);
+                return false;
+            }
+            return found;
+        }
+        false
+    }
+
     /// Resolves a pending capture request when `<DotworkStudio />` replies over WebSocket.
     pub fn resolve(&self, request_id: &str, result: Result<Vec<CapturedFrame>, String>) {
         if let Some(tx) = self
@@ -582,17 +596,35 @@ impl LiveStudioBridge {
         }
     }
 
-    /// Requests raw captured frames from an attached `<DotworkStudio />` for `session_id`.
-    pub async fn request_frames(
+    /// Requests raw captured frames from an attached `<DotworkStudio />` for `session_id`,
+    /// preferring `preferred_client_id` (e.g. the live Studio window paired to an agent's `windowId`).
+    /// When `strict_client` is true, ONLY `preferred_client_id` is tried (never borrowing another tab).
+    pub async fn request_frames_for_client(
         &self,
         session_id: &str,
+        preferred_client_id: Option<&str>,
+        strict_client: bool,
         plan: &CapturePlan,
     ) -> Result<Vec<CapturedFrame>, String> {
         let senders: Vec<mpsc::UnboundedSender<OutboundCaptureRequest>> = {
             let mut guard = self.clients.lock();
             if let Some(list) = guard.get_mut(session_id) {
                 list.retain(|(_, sender)| !sender.is_closed());
-                let active: Vec<_> = list.iter().rev().map(|(_, s)| s.clone()).collect();
+                let mut active: Vec<mpsc::UnboundedSender<OutboundCaptureRequest>> = Vec::with_capacity(list.len());
+                if let Some(pref) = preferred_client_id {
+                    for (id, s) in list.iter().rev() {
+                        if id == pref {
+                            active.push(s.clone());
+                        }
+                    }
+                }
+                if !strict_client {
+                    for (id, s) in list.iter().rev() {
+                        if preferred_client_id != Some(id.as_str()) {
+                            active.push(s.clone());
+                        }
+                    }
+                }
                 if list.is_empty() {
                     guard.remove(session_id);
                 }
@@ -643,32 +675,52 @@ impl LiveStudioBridge {
             }
         }
     }
+
+    /// Requests raw captured frames from an attached `<DotworkStudio />` for `session_id`.
+    pub async fn request_frames(
+        &self,
+        session_id: &str,
+        plan: &CapturePlan,
+    ) -> Result<Vec<CapturedFrame>, String> {
+        self.request_frames_for_client(session_id, None, false, plan).await
+    }
+
+    /// Capture frames & optional contact sheet, preferring `preferred_client_id` when connected.
+    pub async fn capture_for_client(
+        &self,
+        session_id: &str,
+        preferred_client_id: Option<&str>,
+        strict_client: bool,
+        plan: &CapturePlan,
+    ) -> Result<CaptureOutput, String> {
+        let frames = self
+            .request_frames_for_client(session_id, preferred_client_id, strict_client, plan)
+            .await?;
+        if frames.is_empty() {
+            return Err("Studio returned zero frames.".to_string());
+        }
+        if frames.len() == 1 {
+            let single = frames[0].png_bytes.clone();
+            return Ok(CaptureOutput {
+                frames,
+                contact_sheet_png: Some(single),
+                metrics: None,
+                source: "live-studio".to_string(),
+            });
+        }
+        let (sheet, metrics) = crate::filmstrip::stitch_contact_sheet(&frames, 420)?;
+        Ok(CaptureOutput {
+            frames,
+            contact_sheet_png: Some(sheet),
+            metrics: Some(metrics),
+            source: "live-studio".to_string(),
+        })
+    }
 }
 
 impl FrameRenderer for LiveStudioBridge {
     fn capture<'a>(&'a self, session_id: &'a str, plan: &'a CapturePlan) -> CaptureFuture<'a> {
-        Box::pin(async move {
-            let frames = self.request_frames(session_id, plan).await?;
-            if frames.is_empty() {
-                return Err("Studio returned zero frames.".to_string());
-            }
-            if frames.len() == 1 {
-                let single = frames[0].png_bytes.clone();
-                return Ok(CaptureOutput {
-                    frames,
-                    contact_sheet_png: Some(single),
-                    metrics: None,
-                    source: "live-studio".to_string(),
-                });
-            }
-            let (sheet, metrics) = crate::filmstrip::stitch_contact_sheet(&frames, 420)?;
-            Ok(CaptureOutput {
-                frames,
-                contact_sheet_png: Some(sheet),
-                metrics: Some(metrics),
-                source: "live-studio".to_string(),
-            })
-        })
+        Box::pin(async move { self.capture_for_client(session_id, None, false, plan).await })
     }
 }
 
@@ -755,5 +807,43 @@ mod tests {
 
         bridge_arc.detach_client("s1", "tab-2");
         assert!(!bridge_arc.has_live_client("s1"));
+    }
+
+    #[tokio::test]
+    async fn live_studio_bridge_prefers_matching_window_client_over_newer_tab() {
+        let bridge = Arc::new(LiveStudioBridge::new());
+        let mut rx1 = bridge.attach_client("s1", "tab-a");
+        let mut rx2 = bridge.attach_client("s1", "tab-b");
+
+        let b_clone = bridge.clone();
+        let h1 = tokio::spawn(async move {
+            let req = rx1.recv().await.expect("tab-a receives preferred capture");
+            b_clone.resolve(
+                &req.request_id,
+                Ok(vec![CapturedFrame {
+                    label: "from-tab-a".to_string(),
+                    png_bytes: vec![10, 20, 30],
+                }]),
+            );
+        });
+
+        let frames = bridge
+            .request_frames_for_client(
+                "s1",
+                Some("tab-a"),
+                true,
+                &CapturePlan::Single {
+                    at_secs: None,
+                    preview_patch: None,
+                },
+            )
+            .await
+            .expect("preferred tab-a capture succeeds");
+        h1.await.expect("h1 joins");
+        assert_eq!(frames[0].label, "from-tab-a");
+        assert!(
+            rx2.try_recv().is_err(),
+            "newer tab-b must NOT receive capture meant for tab-a"
+        );
     }
 }

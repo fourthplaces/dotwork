@@ -15,7 +15,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -115,6 +115,41 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
         .route("/api/dotwork/sessions/{id}/designer/steer", post(designer_steer))
         .route("/api/dotwork/sessions/{id}/designer/cancel", post(designer_cancel))
         .route("/api/dotwork/sessions/{id}/history", get(get_history))
+        .route("/api/dotwork/sessions/{id}/history/beats", get(get_history_beats))
+        .route(
+            "/api/dotwork/sessions/{id}/history/blobs/{sha256}",
+            get(get_history_blob),
+        )
+        .route("/api/dotwork/sessions/{id}/history/tape", post(post_history_tape))
+        .route(
+            "/api/dotwork/sessions/{id}/history/element/beats",
+            post(post_history_element_beats),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/history/element/preview",
+            post(post_history_element_preview),
+        )
+        .route("/api/dotwork/sessions/{id}/history/takes", post(post_history_create_take))
+        .route(
+            "/api/dotwork/sessions/{id}/history/takes/commit",
+            post(post_history_commit_take),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/history/takes/overlap",
+            post(post_history_take_overlap),
+        )
+        .route(
+            "/api/dotwork/sessions/{id}/history/takes/{*ref_name}",
+            delete(delete_history_take),
+        )
+        .route("/api/dotwork/sessions/{id}/history/prepare", post(post_history_prepare))
+        .route("/api/dotwork/sessions/{id}/history/apply", post(post_history_apply))
+        .route("/api/dotwork/sessions/{id}/history/bookmark", post(post_history_bookmark))
+        .route("/api/dotwork/sessions/{id}/history/note", post(post_history_note))
+        .route(
+            "/api/dotwork/sessions/{id}/history/beat/compile",
+            post(post_history_compile_beat),
+        )
         .route("/api/dotwork/sessions/{id}/history/undo", post(undo_history))
         .route("/api/dotwork/sessions/{id}/history/redo", post(redo_history))
         .route("/api/dotwork/sessions/{id}/history/restore", post(restore_history))
@@ -661,7 +696,7 @@ pub fn attach_cors(headers: &mut HeaderMap, origin: Option<&str>) {
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static("Content-Type, Authorization, X-Dotwork-Filename, Mcp-Session-Id"),
+                HeaderValue::from_static("Content-Type, Authorization, X-Dotwork-Filename, X-Dotwork-Window, Mcp-Session-Id"),
             );
             headers.insert(
                 header::ACCESS_CONTROL_EXPOSE_HEADERS,
@@ -883,22 +918,43 @@ async fn get_snapshot(State(store): State<Arc<SessionStore>>, Path(id): Path<Str
     }
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct AssetQuery {
+    #[serde(default, rename = "beatId")]
+    beat_id: Option<String>,
+}
+
 async fn get_session_asset(
     State(store): State<Arc<SessionStore>>,
     Path((id, key)): Path<(String, String)>,
+    Query(query): Query<AssetQuery>,
 ) -> Response {
-    match store.get_asset(&id, &key) {
+    let beat_id = query
+        .beat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let fetched = match beat_id {
+        Some(bid) => store.history_asset_at_beat(&id, bid, &key),
+        None => store.get_asset(&id, &key),
+    };
+    match fetched {
         Ok(Some(bytes)) => {
             let content_type = match paperclip::mime_for_path(&key) {
                 "application/json" => "application/json; charset=utf-8",
                 "text/css" => "text/css; charset=utf-8",
                 other => other,
             };
+            let cache_control = if beat_id.is_some() {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            };
             let mut resp = (
                 StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, content_type),
-                    (header::CACHE_CONTROL, "public, max-age=3600"),
+                    (header::CACHE_CONTROL, cache_control),
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 ],
                 bytes,
@@ -1201,6 +1257,396 @@ async fn restore_history(
             "restored": cp,
             "snapshot": snapshot,
         })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn get_history_beats(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+) -> Response {
+    match store.history_beats(&id) {
+        Ok(data) => ok_json(json!({ "ok": true, "dag": data })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct HistoryBlobQuery {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+async fn get_history_blob(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, sha256)): Path<(String, String)>,
+    Query(query): Query<HistoryBlobQuery>,
+) -> Response {
+    match store.history_blob(&id, &sha256) {
+        Ok(Some((bytes, mut media_type))) => {
+            if let Some(ref name) = query.name {
+                let inferred = paperclip::mime_for_path(name);
+                if inferred != "application/octet-stream" || media_type == "application/octet-stream" {
+                    media_type = match inferred {
+                        "application/json" => "application/json; charset=utf-8".to_string(),
+                        "text/css" => "text/css; charset=utf-8".to_string(),
+                        other => other.to_string(),
+                    };
+                }
+            }
+            let is_svg = media_type.starts_with("image/svg+xml");
+            let mut resp = (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, media_type),
+                    (
+                        header::CACHE_CONTROL,
+                        "public, max-age=31536000, immutable".to_string(),
+                    ),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                ],
+                bytes,
+            )
+                .into_response();
+            if is_svg {
+                resp.headers_mut().insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static("default-src 'none'; sandbox"),
+                );
+            }
+            resp
+        }
+        Ok(None) => err_json(StatusCode::NOT_FOUND, format!("Blob `{sha256}` not found.")),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn post_history_tape(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(canvas_path) = val.get("canvasPath").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing `canvasPath`.");
+    };
+    let beat_ids: Option<Vec<String>> = val.get("beatIds").and_then(|v| {
+        v.as_array().map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+    });
+    match store.history_patch_tape(&id, canvas_path, beat_ids) {
+        Ok(tape) => ok_json(json!({ "ok": true, "tape": tape })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn post_history_element_beats(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let (Some(file), Some(element_id)) = (
+        val.get("file").and_then(Value::as_str),
+        val.get("elementId").and_then(Value::as_str),
+    ) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing `file` or `elementId`.");
+    };
+    match store.history_element_beats(&id, file, element_id) {
+        Ok(beat_ids) => ok_json(json!({ "ok": true, "beatIds": beat_ids })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn post_history_element_preview(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let (Some(beat_id), Some(file), Some(element_id)) = (
+        val.get("beatId").and_then(Value::as_str),
+        val.get("file").and_then(Value::as_str),
+        val.get("elementId").and_then(Value::as_str),
+    ) else {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "Missing `beatId`, `file`, or `elementId`.",
+        );
+    };
+    let canvas_path = val.get("canvasPath").and_then(Value::as_str);
+    match store.history_element_preview(&id, beat_id, file, element_id, canvas_path) {
+        Ok(preview) => ok_json(json!({ "ok": true, "preview": preview })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn post_history_create_take(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(ref_name) = val.get("refName").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing `refName`.");
+    };
+    let from_beat_id = val.get("fromBeatId").and_then(Value::as_str);
+    match store.history_create_take(&id, ref_name, from_beat_id) {
+        Ok(res) => ok_json(json!({ "ok": true, "take": res })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn delete_history_take(
+    State(store): State<Arc<SessionStore>>,
+    Path((id, ref_name)): Path<(String, String)>,
+) -> Response {
+    match store.history_delete_take(&id, &ref_name) {
+        Ok(res) => ok_json(json!({ "ok": true, "take": res })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn post_history_commit_take(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(ref_name) = val.get("refName").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing `refName`.");
+    };
+    let external_ref = val
+        .get("externalRef")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let tx = match crate::workspace_store::parse_workspace_tx_from_json(&val, "agent", "ai") {
+        Ok(t) => t,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, e),
+    };
+    match store.history_commit_on_take(&id, ref_name, tx, external_ref) {
+        Ok(res) => ok_json(json!({ "ok": true, "commit": res })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn post_history_take_overlap(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let (Some(ref_a), Some(ref_b)) = (
+        val.get("refA").and_then(Value::as_str),
+        val.get("refB").and_then(Value::as_str),
+    ) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing `refA` or `refB`.");
+    };
+    match store.history_check_take_overlap(&id, ref_a, ref_b) {
+        Ok(report) => ok_json(json!({ "ok": true, "overlap": report })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn post_history_prepare(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let target_ref = val.get("targetRef").and_then(Value::as_str);
+    let picks: Vec<crate::history_engine::DraftPick> = match val
+        .get("picks")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+    {
+        Ok(Some(p)) => p,
+        Ok(None) => return err_json(StatusCode::BAD_REQUEST, "Missing `picks` array."),
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid `picks`: {e}")),
+    };
+    let requested_scope: Option<crate::history_engine::RequestedScope> = match val
+        .get("requestedScope")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+    {
+        Ok(s) => s,
+        Err(e) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid `requestedScope`: {e}"),
+            )
+        }
+    };
+    let include_gallery = val
+        .get("includeGallery")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    match store.history_prepare(&id, target_ref, &picks, requested_scope.as_ref(), include_gallery)
+    {
+        Ok(prepared) => ok_json(json!({ "ok": true, "prepared": prepared })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn post_history_apply(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let target_ref = val.get("targetRef").and_then(Value::as_str);
+    let picks: Vec<crate::history_engine::DraftPick> = match val
+        .get("picks")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+    {
+        Ok(Some(p)) => p,
+        Ok(None) => return err_json(StatusCode::BAD_REQUEST, "Missing `picks` array."),
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid `picks`: {e}")),
+    };
+    let author = val
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("designer");
+    let label = val
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or("Apply history commit");
+    let allow_warnings = val
+        .get("allowWarnings")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match store.history_apply(&id, target_ref, &picks, author, label, allow_warnings) {
+        Ok(res) => ok_json(json!({ "ok": true, "applied": res })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn post_history_bookmark(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(beat_id) = val.get("beatId").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing `beatId`.");
+    };
+    let bookmarked = val
+        .get("bookmarked")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let note = val.get("note").and_then(Value::as_str).map(str::to_string);
+    match store.history_bookmark_beat(&id, beat_id, bookmarked, note) {
+        Ok(updated) => ok_json(json!({ "ok": true, "updated": updated })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn post_history_note(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(beat_id) = val.get("beatId").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing `beatId`.");
+    };
+    let Some(text) = val
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing non-empty `text`.");
+    };
+    let author = val
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("designer")
+        .to_string();
+    let note_id = val
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            format!("note-{ms}")
+        });
+    let note = crate::history_engine::BeatNote {
+        id: note_id.clone(),
+        author,
+        at_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        text: text.to_string(),
+        source_id: val.get("sourceId").and_then(Value::as_str).map(str::to_string),
+        path: val.get("path").and_then(Value::as_str).map(str::to_string),
+    };
+    match store.history_add_beat_note(&id, beat_id, note) {
+        Ok(added) => ok_json(json!({ "ok": true, "added": added, "noteId": note_id })),
+        Err(e) => err_json(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn post_history_compile_beat(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let val: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
+    };
+    let Some(beat_id) = val.get("beatId").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "Missing `beatId`.");
+    };
+    let path = val
+        .get("path")
+        .or_else(|| val.get("canvasPath"))
+        .and_then(Value::as_str);
+    match store.history_compile_beat(&id, beat_id, path) {
+        Ok(compiled) => ok_json(json!({ "ok": true, "compiled": compiled })),
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -1939,7 +2385,11 @@ async fn mcp_rpc(
             .map(str::to_string);
         let sid = incoming_sid.clone().unwrap_or_else(|| {
             let n = NEXT_MCP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-            format!("mcp-sess-{n}")
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            format!("mcp-sess-{ts:x}-{}-{n}", std::process::id())
         });
         if let Some(ref name) = client_name {
             store.register_mcp_client(sid.clone(), name.clone());
@@ -1953,12 +2403,17 @@ async fn mcp_rpc(
     };
 
     let effective_mcp_sid = issued_sid.as_deref().or(incoming_sid.as_deref());
+    let explicit_window_id = headers
+        .get("x-dotwork-window")
+        .and_then(|v| v.to_str().ok())
+        .and_then(crate::channel::sanitize_window_id);
     let verified_proxy = crate::channel_routes::resolve_verified_proxy_principal(&headers);
-    let reply = mcp::handle_rpc_with_proxy(
+    let reply = mcp::handle_rpc_with_proxy_and_window(
         store,
         session_client_name.as_deref(),
         effective_mcp_sid,
         verified_proxy.as_ref(),
+        explicit_window_id.as_deref(),
         val,
     )
     .await;
@@ -2561,6 +3016,8 @@ struct NativePreviewQuery {
     scale: Option<f64>,
     #[serde(default)]
     color_scheme: Option<String>,
+    #[serde(default, rename = "beatId")]
+    beat_id: Option<String>,
 }
 
 async fn serve_surface_stream(
@@ -2573,7 +3030,16 @@ async fn serve_surface_stream(
     Query(query): Query<NativePreviewQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let compiled = match store.compile_pc_engine(&id, &path) {
+    let compiled = match query
+        .beat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(beat_id) => store.history_compile_beat(&id, beat_id, Some(&path)),
+        None => store.compile_pc_engine(&id, &path),
+    };
+    let compiled = match compiled {
         Ok(c) => c,
         Err(e) => return err_json(StatusCode::UNPROCESSABLE_ENTITY, e),
     };
@@ -2610,7 +3076,16 @@ async fn serve_native_preview(
     Path((id, path)): Path<(String, String)>,
     Query(query): Query<NativePreviewQuery>,
 ) -> Response {
-    let compiled = match store.compile_pc_engine(&id, &path) {
+    let compiled = match query
+        .beat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(beat_id) => store.history_compile_beat(&id, beat_id, Some(&path)),
+        None => store.compile_pc_engine(&id, &path),
+    };
+    let compiled = match compiled {
         Ok(c) => c,
         Err(e) => return err_json(StatusCode::UNPROCESSABLE_ENTITY, e),
     };
@@ -2666,6 +3141,29 @@ async fn serve_native_preview(
         crate::native_preview::clamp_dimensions(query.width, query.height, query.scale);
     let color_scheme =
         crate::native_preview::normalize_color_scheme(query.color_scheme.as_deref());
+    let mut companion_sources: Vec<(String, String)> = payload
+        .get("companionSources")
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    companion_sources.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut asset_files: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Some(blobs) = payload.get("assetBlobs").and_then(Value::as_object) {
+        for (rel, sha_val) in blobs {
+            if let Some(sha) = sha_val.as_str() {
+                if let Ok(Some((bytes, _))) = store.history_blob(&id, sha) {
+                    asset_files.push((rel.clone(), bytes));
+                }
+            }
+        }
+    }
+    asset_files.sort_by(|a, b| a.0.cmp(&b.0));
+
     let req = crate::native_preview::NativePreviewRequest {
         instrumented_swift,
         component,
@@ -2674,6 +3172,8 @@ async fn serve_native_preview(
         height,
         scale,
         color_scheme,
+        companion_sources,
+        asset_files,
     };
     let rendered = tokio::task::spawn_blocking(move || {
         crate::native_preview::render_swiftui_native_preview(req)
@@ -2803,11 +3303,36 @@ async fn write_code_file(
     }
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct CodeBundleQuery {
+    #[serde(default, rename = "beatId")]
+    beat_id: Option<String>,
+    #[serde(default)]
+    h: Option<String>,
+}
+
 async fn serve_code_esm(
     State(store): State<Arc<SessionStore>>,
     Path((id, path)): Path<(String, String)>,
+    Query(query): Query<CodeBundleQuery>,
 ) -> Response {
-    match store.bundle_code_file(&id, &path, crate::code_bundler::BundleTarget::WebEsm) {
+    let beat_id = query
+        .beat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let is_immutable = beat_id.is_some()
+        || query
+            .h
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+    match store.bundle_code_file_at_beat(
+        &id,
+        beat_id,
+        &path,
+        crate::code_bundler::BundleTarget::WebEsm,
+    ) {
         Ok(out) if out.ok => {
             let mut resp = Response::new(axum::body::Body::from(out.js));
             *resp.status_mut() = StatusCode::OK;
@@ -2817,7 +3342,11 @@ async fn serve_code_esm(
             );
             resp.headers_mut().insert(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("no-store"),
+                HeaderValue::from_static(if is_immutable {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-store"
+                }),
             );
             resp
         }
@@ -2890,8 +3419,20 @@ async fn write_engine_file(
 async fn serve_engine_esm(
     State(store): State<Arc<SessionStore>>,
     Path((id, path)): Path<(String, String)>,
+    Query(query): Query<CodeBundleQuery>,
 ) -> Response {
-    match store.bundle_engine_file(&id, &path) {
+    let beat_id = query
+        .beat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let is_immutable = beat_id.is_some()
+        || query
+            .h
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+    match store.bundle_engine_file_at_beat(&id, beat_id, &path) {
         Ok(out) if out.ok => {
             let mut resp = Response::new(axum::body::Body::from(out.js));
             *resp.status_mut() = StatusCode::OK;
@@ -2901,7 +3442,11 @@ async fn serve_engine_esm(
             );
             resp.headers_mut().insert(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("no-store"),
+                HeaderValue::from_static(if is_immutable {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-store"
+                }),
             );
             resp
         }

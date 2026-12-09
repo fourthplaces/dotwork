@@ -35,6 +35,12 @@ pub struct ChannelClientConfig {
     pub grant_token: Option<String>,
     /// Optional boolean participant abilities advertised in `Hello.profile.features`.
     pub features: ParticipantFeatures,
+    /// Capabilities advertised in `Hello.profile.capabilities` (e.g. `"ui"`, `"threads"`).
+    pub capabilities: Vec<String>,
+    /// Optional stable per-window identity (`?window=<id>` or tab ID).
+    pub window_id: Option<String>,
+    /// True when `window_id` is explicitly bound to an agent/host window (`?window=<id>`).
+    pub window_bound: bool,
     /// Feed topics to subscribe to (defaults to `docs`, `threads`, `presence`, `staging`).
     pub topics: Vec<FeedTopic>,
 }
@@ -52,6 +58,9 @@ impl ChannelClientConfig {
             bearer_token: None,
             grant_token: None,
             features: ParticipantFeatures::default(),
+            capabilities: vec!["threads".into(), "presence".into(), "doodle".into()],
+            window_id: None,
+            window_bound: false,
             topics: vec![
                 FeedTopic::Docs,
                 FeedTopic::Threads,
@@ -137,8 +146,10 @@ impl ChannelClient {
             "workspaceId": config.workspace_id,
             "profile": {
                 "name": config.name,
-                "capabilities": ["threads", "presence", "doodle"],
+                "capabilities": config.capabilities,
                 "features": config.features,
+                "windowId": config.window_id,
+                "windowBound": config.window_bound,
             },
             "topics": config.topics,
         });
@@ -416,6 +427,14 @@ impl ChannelClient {
             .command("doodle.eraseStroke", json!({ "strokeId": stroke_id }))
             .await?;
         Ok(res.get("erased").and_then(Value::as_bool).unwrap_or(false))
+    }
+
+    pub async fn set_following(&self, target_session_id: Option<&str>) -> Result<Value, String> {
+        self.command(
+            "presence.follow",
+            json!({ "targetSessionId": target_session_id }),
+        )
+        .await
     }
 
     pub async fn doodle_clear(&self, document: Option<&str>) -> Result<usize, String> {

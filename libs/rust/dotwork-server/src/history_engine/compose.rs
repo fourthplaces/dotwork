@@ -1,0 +1,1457 @@
+//! Two-Phase Commit, Multi-Take AST-Merged Composition (`prepare_composition`),
+//! `$0` Parallel Take Overlap Radar (`check_take_overlap`), Opt-In Contextual Blast-Radius Gate,
+//! and Bounded Stage-3 AI Post-Cleanup.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use paperclip::graft::{
+    diff_graphs, find_element_across_graphs, graft_element_from_history, merge_pc_documents,
+    BlastRadiusEntry, GraftStrategy, GraftWarning,
+};
+use paperclip::semantic::normalize_path;
+use paperclip::{validate_graph, Diagnostic, DiagnosticSeverity};
+use serde::{Deserialize, Serialize};
+
+use crate::reconciler::FieldPath;
+use crate::workspace_store::{
+    normalize_doc_path, DocKind, DocOp,
+    ProjectMetaState, RetentionPolicy, WorkspaceReader, WorkspaceTransaction,
+};
+
+use super::store::{
+    build_schema_registry_for_view, load_workspace_pc_graph, BeatKind, GraphHistoryStore,
+    HistoryCommitOutcome, TreeSnapshot, TreeView, MAIN_REF,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum CommitScope {
+    /// Restore entire project graph from `beat_id` as a new forward beat.
+    FullGraph,
+    /// Project a single view/file from `beat_id` onto `Committed` (with lineage + compatibility check).
+    View {
+        path: String,
+        #[serde(default)]
+        include_dependencies: bool,
+    },
+    /// Element-scoped commit with 3 deterministic zero-AI strategies (Detach / Fork / Upstream).
+    Element {
+        file: String,
+        element_id: String,
+        strategy: GraftStrategy,
+    },
+}
+
+/// One pick inside a composable multi-beat / multi-Take [`prepare_composition`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftPick {
+    pub beat_id: String,
+    pub scope: CommitScope,
+}
+
+/// Structured conflict reported when two picks inside [`prepare_composition`] overwrite
+/// the same file/symbol instead of silently clobbering each other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompositionConflict {
+    pub pick_a_index: usize,
+    pub pick_b_index: usize,
+    pub path: String,
+    pub reason: String,
+}
+
+/// Zero-cost (`$0`) static blast-radius intersection between two parallel DAG Takes
+/// (powers Mothership-style parallel agent handshakes ONLY when visual cones actually intersect!).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeOverlapReport {
+    pub ref_a: String,
+    pub ref_b: String,
+    pub lca_beat_id: Option<String>,
+    pub overlapping_files: Vec<String>,
+    pub overlapping_components: Vec<(String, String)>,
+    pub overlapping_blast_radius: Vec<(String, String)>,
+    pub disjoint: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommitCompatibility {
+    Clean,
+    NeedsDependencies,
+    BlockedByLock,
+    HasConflicts,
+    HasDiagnostics,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedCommit {
+    pub beat_id: String,
+    pub target_ref: String,
+    pub merge_parents: Vec<String>,
+    pub base_rev: u64,
+    pub compatibility: CommitCompatibility,
+    pub candidate_ops: Vec<DocOp>,
+    pub candidate_meta: Option<ProjectMetaState>,
+    pub changed_paths: Vec<String>,
+    pub affected_files: Vec<String>,
+    pub affected_components: Vec<(String, String)>,
+    pub blast_radius: Vec<BlastRadiusEntry>,
+    pub composition_conflicts: Vec<CompositionConflict>,
+    pub missing_dependency_paths: Vec<String>,
+    pub locked_conflicts: Vec<String>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub warnings: Vec<GraftWarning>,
+    pub repaired_by_ai: bool,
+    pub repair_passes_used: usize,
+    pub repair_summary: Option<String>,
+}
+
+
+use super::repair::{run_bounded_auto_repair, CommitRepairProvider};
+
+pub fn prepare_commit(
+    store: &GraphHistoryStore,
+    beat_id: &str,
+    scope: &CommitScope,
+) -> Result<PreparedCommit, String> {
+    prepare_commit_with_pipeline(store, beat_id, scope, &[], None)
+}
+
+/// Full 4-stage Prepare Commit pipeline:
+/// 1. Mechanical Graft (zero AI, ~1ms) + non-`.pc` asset/shader dependency closure,
+/// 2. Full Verification Gate (all Dotwork target schemas + `reconciler::FieldLock` checks),
+/// 3. Optional Bounded Auto-Repair (max 2 passes, strict file write-scope & lock enforcement),
+/// 4. Ready-to-preview `PreparedCommit` (zero disk writes until `apply_prepared_commit`).
+pub fn prepare_commit_with_pipeline(
+    store: &GraphHistoryStore,
+    beat_id: &str,
+    scope: &CommitScope,
+    locked_paths: &[FieldPath],
+    mut repair_provider: Option<&mut dyn CommitRepairProvider>,
+) -> Result<PreparedCommit, String> {
+    let mut prepared = prepare_commit_mechanical(store, beat_id, scope)?;
+
+    // Stage 2B — Enforce `reconciler::FieldLock`s mechanically before allowing commit or AI repair!
+    let lock_hits = find_locked_path_conflicts(&prepared.changed_paths, locked_paths);
+    if !lock_hits.is_empty() {
+        prepared.locked_conflicts = lock_hits;
+        prepared.compatibility = CommitCompatibility::BlockedByLock;
+        return Ok(prepared);
+    }
+
+    // Stage 3 — Bounded Automatic AI Post-Cleanup (ONLY when diagnostics fire & provider present!)
+    if prepared.compatibility == CommitCompatibility::HasDiagnostics {
+        if let Some(provider) = repair_provider.as_deref_mut() {
+            run_bounded_auto_repair(store, scope, &mut prepared, locked_paths, provider)?;
+        }
+    }
+
+    Ok(prepared)
+}
+
+pub(super) fn find_locked_path_conflicts(
+    changed_ws_paths: &[String],
+    locks: &[FieldPath],
+) -> Vec<String> {
+    if locks.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for ws_path in changed_ws_paths {
+        let candidate_fp = FieldPath::parse(ws_path);
+        if locks
+            .iter()
+            .any(|lock| lock.conflicts_with(&candidate_fp))
+        {
+            hits.push(ws_path.clone());
+        }
+    }
+    hits
+}
+
+/// Scan `.pc` text for referenced non-`.pc` assets (`assets/*`, `shaders/*`) that
+/// existed in `past_tree` but were deleted in `head_tree`, so restoring a view/element never 404s.
+fn collect_missing_non_pc_assets(
+    store: &GraphHistoryStore,
+    past_tree: &TreeSnapshot,
+    head_tree: &TreeSnapshot,
+    pc_text: &str,
+) -> Vec<(String, DocOp)> {
+    let mut out = Vec::new();
+    for (path, past_doc) in &past_tree.docs {
+        if !(path.starts_with("assets/")
+            || path.starts_with("shaders/")
+            || path.starts_with("code/"))
+        {
+            continue;
+        }
+        if head_tree.docs.contains_key(path) {
+            continue;
+        }
+        let file_name = Path::new(path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(path);
+        if pc_text.contains(path) || pc_text.contains(file_name) {
+            if let Some(bytes) = store.blob_store().get(&past_doc.sha256) {
+                let op = if past_doc.kind == DocKind::Text {
+                    DocOp::PutText {
+                        path: path.clone(),
+                        content: String::from_utf8_lossy(&bytes).into_owned(),
+                        media_type: Some(past_doc.media_type.clone()),
+                        retention: Some(past_doc.retention),
+                    }
+                } else {
+                    DocOp::PutBlob {
+                        path: path.clone(),
+                        bytes: bytes.to_vec(),
+                        media_type: Some(past_doc.media_type.clone()),
+                        retention: Some(past_doc.retention),
+                    }
+                };
+                out.push((path.clone(), op));
+            }
+        }
+    }
+    out
+}
+
+fn prepare_commit_mechanical(
+    store: &GraphHistoryStore,
+    beat_id: &str,
+    scope: &CommitScope,
+) -> Result<PreparedCommit, String> {
+    let past_beat = store
+        .get_beat(beat_id)
+        .ok_or_else(|| format!("Unknown beat `{beat_id}`"))?;
+    let past_tree = store
+        .get_tree(&past_beat.tree_sha256)
+        .ok_or_else(|| format!("Missing tree for beat `{beat_id}`"))?;
+    let head_tree = store
+        .get_tree(store.live_tree_sha256())
+        .ok_or_else(|| "Missing live HEAD tree".to_string())?;
+
+    match scope {
+        CommitScope::FullGraph => {
+            let mut ops = Vec::new();
+            let mut changed = BTreeSet::new();
+            for (path, past_doc) in &past_tree.docs {
+                if past_doc.retention == RetentionPolicy::ImmutableSource {
+                    continue;
+                }
+                if head_tree.docs.get(path) != Some(past_doc) {
+                    if let Some(bytes) = store.blob_store().get(&past_doc.sha256) {
+                        if past_doc.kind == DocKind::Text {
+                            if let Ok(text) = String::from_utf8(bytes.to_vec()) {
+                                ops.push(DocOp::PutText {
+                                    path: path.clone(),
+                                    content: text,
+                                    media_type: Some(past_doc.media_type.clone()),
+                                    retention: Some(past_doc.retention),
+                                });
+                            }
+                        } else {
+                            ops.push(DocOp::PutBlob {
+                                path: path.clone(),
+                                bytes: bytes.to_vec(),
+                                media_type: Some(past_doc.media_type.clone()),
+                                retention: Some(past_doc.retention),
+                            });
+                        }
+                        changed.insert(path.clone());
+                    }
+                }
+            }
+            for (path, head_doc) in &head_tree.docs {
+                if head_doc.retention == RetentionPolicy::ImmutableSource {
+                    continue;
+                }
+                if !past_tree.docs.contains_key(path) {
+                    ops.push(DocOp::Delete { path: path.clone() });
+                    changed.insert(path.clone());
+                }
+            }
+            let changed_paths: Vec<String> = changed.into_iter().collect();
+            let (affected_components, blast_radius) = compute_ops_blast_radius(store, &ops);
+            let mut diagnostics = Vec::new();
+            if let Some(past_view) = store.project_beat(beat_id) {
+                validate_cross_boundary_scripts(&past_view, &mut diagnostics);
+            }
+            let has_errors = diagnostics
+                .iter()
+                .any(|d| d.severity == DiagnosticSeverity::Error);
+            Ok(PreparedCommit {
+                beat_id: beat_id.to_string(),
+                target_ref: MAIN_REF.to_string(),
+                merge_parents: vec![beat_id.to_string()],
+                base_rev: store.rev(),
+                compatibility: if has_errors {
+                    CommitCompatibility::HasDiagnostics
+                } else {
+                    CommitCompatibility::Clean
+                },
+                candidate_ops: ops,
+                candidate_meta: Some(past_tree.meta.clone()),
+                affected_files: changed_paths.clone(),
+                changed_paths,
+                affected_components,
+                blast_radius,
+                composition_conflicts: Vec::new(),
+                missing_dependency_paths: Vec::new(),
+                locked_conflicts: Vec::new(),
+                diagnostics,
+                warnings: Vec::new(),
+                repaired_by_ai: false,
+                repair_passes_used: 0,
+                repair_summary: None,
+            })
+        }
+        CommitScope::View {
+            path,
+            include_dependencies,
+        } => {
+            let norm_ws = if path.starts_with("pc/") {
+                normalize_doc_path(path)?
+            } else {
+                format!("pc/{}", normalize_path(path))
+            };
+            // Follow Move lineage in BOTH directions: find where `path` lived at `beat_id`
+            let past_ws = store.trace_path_lineage(store.live_beat_id(), beat_id, &norm_ws);
+            let past_doc = past_tree
+                .docs
+                .get(&past_ws)
+                .ok_or_else(|| format!("View `{past_ws}` did not exist in beat `{beat_id}`"))?;
+            let past_text = store
+                .blob_store()
+                .get(&past_doc.sha256)
+                .and_then(|b| String::from_utf8(b.to_vec()).ok())
+                .ok_or_else(|| format!("Missing text blob for `{past_ws}`"))?;
+
+            // Compute transitive `.pc` dependencies + referenced deleted non-`.pc` assets/shaders
+            let past_view = store.project_beat(beat_id).unwrap();
+            let past_rel = past_ws.strip_prefix("pc/").unwrap_or(&past_ws);
+            let mut missing_deps = Vec::new();
+            if let Ok(past_graph) = load_workspace_pc_graph(&past_view, past_rel) {
+                for dep_rel in past_graph.documents.keys() {
+                    let dep_ws = format!("pc/{dep_rel}");
+                    if dep_ws == past_ws {
+                        continue;
+                    }
+                    if !head_tree.docs.contains_key(&dep_ws) {
+                        missing_deps.push(dep_ws);
+                    }
+                }
+            }
+            let missing_assets =
+                collect_missing_non_pc_assets(store, &past_tree, &head_tree, &past_text);
+            for (asset_p, _) in &missing_assets {
+                if !missing_deps.contains(asset_p) {
+                    missing_deps.push(asset_p.clone());
+                }
+            }
+
+            // Build tentative merged TreeView to run real multi-target Paperclip validation
+            let mut tentative_view = store.live_view().with_text_overlay(&norm_ws, &past_text)?;
+            let mut ops = vec![DocOp::PutText {
+                path: norm_ws.clone(),
+                content: past_text,
+                media_type: Some(past_doc.media_type.clone()),
+                retention: Some(past_doc.retention),
+            }];
+            let mut changed_paths = vec![norm_ws.clone()];
+
+            if *include_dependencies {
+                for dep_ws in &missing_deps {
+                    if let Some(dep_doc) = past_tree.docs.get(dep_ws) {
+                        if let Some(bytes) = store.blob_store().get(&dep_doc.sha256) {
+                            if dep_doc.kind == DocKind::Text {
+                                if let Ok(dep_text) = String::from_utf8(bytes.to_vec()) {
+                                    tentative_view =
+                                        tentative_view.with_text_overlay(dep_ws, &dep_text)?;
+                                    ops.push(DocOp::PutText {
+                                        path: dep_ws.clone(),
+                                        content: dep_text,
+                                        media_type: Some(dep_doc.media_type.clone()),
+                                        retention: Some(dep_doc.retention),
+                                    });
+                                    changed_paths.push(dep_ws.clone());
+                                }
+                            } else {
+                                ops.push(DocOp::PutBlob {
+                                    path: dep_ws.clone(),
+                                    bytes: bytes.to_vec(),
+                                    media_type: Some(dep_doc.media_type.clone()),
+                                    retention: Some(dep_doc.retention),
+                                });
+                                changed_paths.push(dep_ws.clone());
+                            }
+                        }
+                    }
+                }
+            }
+
+            let schemas = build_schema_registry_for_view(&tentative_view);
+            let target_rel = norm_ws.strip_prefix("pc/").unwrap_or(&norm_ws);
+            let mut diagnostics = Vec::new();
+            let has_errors = match load_workspace_pc_graph(&tentative_view, target_rel) {
+                Ok(g) => {
+                    let diags = validate_graph(&g, &schemas);
+                    let err_flag = diags
+                        .iter()
+                        .any(|d| d.severity == DiagnosticSeverity::Error);
+                    diagnostics = diags;
+                    err_flag
+                }
+                Err(err) => {
+                    diagnostics.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: paperclip::DiagnosticAltitude::default(),
+                        file: target_rel.to_string(),
+                        line: 1,
+                        col: 1,
+                        code: "history.unresolved_dependency".to_string(),
+                        message: err,
+                        hint: None,
+                    });
+                    true
+                }
+            };
+
+            let compatibility = if !missing_deps.is_empty() && !include_dependencies {
+                CommitCompatibility::NeedsDependencies
+            } else if has_errors {
+                CommitCompatibility::HasDiagnostics
+            } else {
+                CommitCompatibility::Clean
+            };
+
+            let (affected_components, blast_radius) = compute_ops_blast_radius(store, &ops);
+            Ok(PreparedCommit {
+                beat_id: beat_id.to_string(),
+                target_ref: MAIN_REF.to_string(),
+                merge_parents: vec![beat_id.to_string()],
+                base_rev: store.rev(),
+                compatibility,
+                candidate_ops: ops,
+                candidate_meta: None,
+                affected_files: changed_paths.clone(),
+                changed_paths,
+                affected_components,
+                blast_radius,
+                composition_conflicts: Vec::new(),
+                missing_dependency_paths: missing_deps,
+                locked_conflicts: Vec::new(),
+                diagnostics,
+                warnings: Vec::new(),
+                repaired_by_ai: false,
+                repair_passes_used: 0,
+                repair_summary: None,
+            })
+        }
+        CommitScope::Element {
+            file,
+            element_id,
+            strategy,
+        } => {
+            let head_rel = normalize_path(file.strip_prefix("pc/").unwrap_or(file));
+            let head_view = store.live_view();
+            let head_graph = load_workspace_pc_graph(&head_view, &head_rel)?;
+
+            let past_view = store.project_beat(beat_id).unwrap();
+            let head_ws = format!("pc/{head_rel}");
+            let past_ws = store.trace_path_lineage(store.live_beat_id(), beat_id, &head_ws);
+            let past_rel = past_ws.strip_prefix("pc/").unwrap_or(&past_ws).to_string();
+            let past_graph = load_workspace_pc_graph(&past_view, &past_rel)?;
+
+            let loc = find_element_across_graphs(
+                &head_graph,
+                &past_graph,
+                &head_rel,
+                element_id,
+                Some(&past_rel),
+            )
+            .ok_or_else(|| format!("Element `{element_id}` not found in beat `{beat_id}`"))?;
+
+            let outcome = graft_element_from_history(
+                &head_graph,
+                &past_graph,
+                &head_rel,
+                element_id,
+                &loc.file,
+                &loc.element_id,
+                strategy,
+            )?;
+
+            let mut tentative_view = store.live_view();
+            let mut ops = Vec::new();
+            let mut changed_ws = Vec::new();
+            for rel in &outcome.changed_files {
+                if let Some(doc) = outcome.graph.documents.get(rel) {
+                    let serialized = paperclip::serialize::serialize_document(doc);
+                    // Also restore any deleted non-`.pc` asset/shader referenced by the grafted subtree!
+                    for (asset_p, asset_op) in
+                        collect_missing_non_pc_assets(store, &past_tree, &head_tree, &serialized)
+                    {
+                        if !changed_ws.contains(&asset_p) {
+                            ops.push(asset_op);
+                            changed_ws.push(asset_p);
+                        }
+                    }
+                    let ws_path = if rel.starts_with("pc/") {
+                        rel.clone()
+                    } else {
+                        format!("pc/{rel}")
+                    };
+                    tentative_view = tentative_view.with_text_overlay(&ws_path, &serialized)?;
+                    ops.push(DocOp::PutText {
+                        path: ws_path.clone(),
+                        content: serialized,
+                        media_type: Some("text/x-paperclip".to_string()),
+                        retention: Some(RetentionPolicy::Versioned),
+                    });
+                    changed_ws.push(ws_path);
+                }
+            }
+
+            // Re-parse and validate against ALL Dotwork target schemas (HTML, SwiftUI, Compose, Skin, Brushwork, Custom)!
+            let schemas = build_schema_registry_for_view(&tentative_view);
+            let mut diagnostics = Vec::new();
+            let has_errors = match load_workspace_pc_graph(&tentative_view, &head_rel) {
+                Ok(validated_graph) => {
+                    diagnostics = validate_graph(&validated_graph, &schemas);
+                    validate_cross_boundary_scripts(&tentative_view, &mut diagnostics);
+                    diagnostics
+                        .iter()
+                        .any(|d| d.severity == DiagnosticSeverity::Error)
+                }
+                Err(err) => {
+                    diagnostics.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: paperclip::DiagnosticAltitude::default(),
+                        file: head_rel,
+                        line: 1,
+                        col: 1,
+                        code: "history.graft_parse_error".to_string(),
+                        message: err,
+                        hint: None,
+                    });
+                    true
+                }
+            };
+
+            Ok(PreparedCommit {
+                beat_id: beat_id.to_string(),
+                target_ref: MAIN_REF.to_string(),
+                merge_parents: vec![beat_id.to_string()],
+                base_rev: store.rev(),
+                compatibility: if has_errors {
+                    CommitCompatibility::HasDiagnostics
+                } else {
+                    CommitCompatibility::Clean
+                },
+                candidate_ops: ops,
+                candidate_meta: None,
+                changed_paths: changed_ws,
+                affected_files: outcome.affected_files,
+                affected_components: outcome.affected_components,
+                blast_radius: outcome.blast_radius,
+                composition_conflicts: Vec::new(),
+                missing_dependency_paths: Vec::new(),
+                locked_conflicts: Vec::new(),
+                diagnostics,
+                warnings: outcome.warnings,
+                repaired_by_ai: false,
+                repair_passes_used: 0,
+                repair_summary: None,
+            })
+        }
+    }
+}
+
+/// Cross-boundary `.pc` ↔ `code/*` script coupling validator on a candidate `TreeView`.
+/// Ensures every `script(src: ..., target: "web" | "behavior")` referenced by `.pc` files exists
+/// and bundles cleanly via `oxc` inside the candidate `TreeView` before allowing `Apply`.
+fn validate_cross_boundary_scripts(view: &TreeView<'_>, diagnostics: &mut Vec<Diagnostic>) {
+    let code_files = view.text_map_under("code/");
+    for rel in view.list_pc_rel_paths() {
+        let ws_path = format!("pc/{rel}");
+        let Some(src) = view.read_text(&ws_path) else {
+            continue;
+        };
+        let Ok(doc) = paperclip::parse_document(&src, &rel) else {
+            continue;
+        };
+        for comp in &doc.components {
+            for sdecl in &comp.scripts {
+                let mut src_val = None;
+                let mut target_val = None;
+                for (k, v) in &sdecl.args {
+                    if let Some(text) = v.as_str_like() {
+                        if k == "src" {
+                            src_val = Some(text.to_string());
+                        } else if k == "target" {
+                            target_val = Some(text.to_string());
+                        }
+                    }
+                }
+                let Some(raw_src) = src_val else { continue };
+                let target = target_val.as_deref().unwrap_or("web");
+                if target != "web" && target != "behavior" {
+                    continue;
+                }
+                let normalized = raw_src
+                    .trim_start_matches("../")
+                    .trim_start_matches("./")
+                    .trim_start_matches('/')
+                    .trim_start_matches("code/");
+                if !code_files.contains_key(normalized) {
+                    diagnostics.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: paperclip::DiagnosticAltitude::default(),
+                        file: rel.clone(),
+                        line: 1,
+                        col: 1,
+                        code: "history.script_coupling_missing".to_string(),
+                        message: format!(
+                            "Component `{}` references script `{raw_src}`, which is missing from candidate `TreeView` (`code/{normalized}`).",
+                            comp.name
+                        ),
+                        hint: Some("Include the coupled script file from the source beat or reconcile with AI.".to_string()),
+                    });
+                    continue;
+                }
+                let bundle_target = if target == "behavior" {
+                    crate::code_bundler::BundleTarget::PortableBehavior
+                } else {
+                    crate::code_bundler::BundleTarget::WebEsm
+                };
+                let bundled =
+                    crate::code_bundler::bundle_code_entry(&code_files, normalized, bundle_target);
+                if !bundled.ok {
+                    let detail = bundled
+                        .diagnostics
+                        .first()
+                        .map(|d| d.message.clone())
+                        .unwrap_or_else(|| "script failed to bundle".to_string());
+                    diagnostics.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: paperclip::DiagnosticAltitude::default(),
+                        file: format!("code/{normalized}"),
+                        line: 1,
+                        col: 1,
+                        code: "history.script_coupling_error".to_string(),
+                        message: format!(
+                            "Coupled script `code/{normalized}` referenced by `{}` failed to bundle: {detail}",
+                            comp.name
+                        ),
+                        hint: Some("Include the matching script revision or fix the syntax/import error.".to_string()),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Detect true 3-way binary asset conflicts (`lca != head && lca != candidate && head != candidate`)
+/// when a parallel Take modifies a binary asset (image, font, etc.) that `target_ref` ALSO modified
+/// independently since their lowest common ancestor!
+fn detect_binary_3way_conflicts(
+    store: &GraphHistoryStore,
+    target_beat_id: &str,
+    pick_beat_id: &str,
+    pick_index: usize,
+    conflicts: &mut Vec<CompositionConflict>,
+) {
+    let Some(lca_id) = store.lca_beat(target_beat_id, pick_beat_id) else {
+        return;
+    };
+    if lca_id == target_beat_id || lca_id == pick_beat_id {
+        // Fast-forward or direct ancestor rollback — not a diverged 3-way binary conflict.
+        return;
+    }
+    let (Some(lca_beat), Some(head_beat), Some(pick_beat)) = (
+        store.get_beat(&lca_id),
+        store.get_beat(target_beat_id),
+        store.get_beat(pick_beat_id),
+    ) else {
+        return;
+    };
+    let (Some(lca_tree), Some(head_tree), Some(pick_tree)) = (
+        store.get_tree(&lca_beat.tree_sha256),
+        store.get_tree(&head_beat.tree_sha256),
+        store.get_tree(&pick_beat.tree_sha256),
+    ) else {
+        return;
+    };
+    let mut all_paths: BTreeSet<&str> = BTreeSet::new();
+    for (p, d) in &head_tree.docs {
+        if d.kind == DocKind::Blob {
+            all_paths.insert(p.as_str());
+        }
+    }
+    for (p, d) in &pick_tree.docs {
+        if d.kind == DocKind::Blob {
+            all_paths.insert(p.as_str());
+        }
+    }
+    for p in all_paths {
+        let base_sha = lca_tree.docs.get(p).map(|d| d.sha256.as_str());
+        let head_sha = head_tree.docs.get(p).map(|d| d.sha256.as_str());
+        let pick_sha = pick_tree.docs.get(p).map(|d| d.sha256.as_str());
+        if base_sha != head_sha && base_sha != pick_sha && head_sha != pick_sha {
+            fn short(opt: Option<&str>) -> &str {
+                match opt {
+                    Some(s) => &s[..8.min(s.len())],
+                    None => "absent",
+                }
+            }
+            conflicts.push(CompositionConflict {
+                pick_a_index: 0,
+                pick_b_index: pick_index,
+                path: p.to_string(),
+                reason: format!(
+                    "Binary asset 3-way conflict on `{p}`: live ({}) and beat `{pick_beat_id}` ({}) both modified it since LCA `{lca_id}` ({}). Choose Keep Live or Use Take.",
+                    short(head_sha),
+                    short(pick_sha),
+                    short(base_sha),
+                ),
+            });
+        }
+    }
+}
+
+/// Compute exact multi-hop transitive [`BlastRadiusEntry`] list for any set of file-level
+fn load_optional_workspace_pc_graph(view: &TreeView<'_>) -> paperclip::PcGraph {
+    let rels = view.list_pc_rel_paths();
+    if let Some(first_rel) = rels.first() {
+        if let Ok(g) = load_workspace_pc_graph(view, first_rel) {
+            return g;
+        }
+    }
+    paperclip::PcGraph::default()
+}
+
+/// Apply `candidate_ops` onto a virtual in-memory candidate graph (`cand_view`) and run
+/// [`diff_graphs`] against `HEAD` (`head_view`) — extracting EVERY changed component, token
+/// (including namespaces & `token variant` overrides), `style` mixin, `trigger`, `transition`,
+/// and `font`, plus transitive N-hop callers across BOTH `head` AND `cand`!
+fn compute_ops_blast_radius(
+    store: &GraphHistoryStore,
+    candidate_ops: &[DocOp],
+) -> (Vec<(String, String)>, Vec<BlastRadiusEntry>) {
+    let head_view = store.live_view();
+    let head_graph = load_optional_workspace_pc_graph(&head_view);
+    let mut cand_graph = head_graph.clone();
+
+    for op in candidate_ops {
+        match op {
+            DocOp::PutText { path, content, .. } => {
+                if let Some(rel_raw) = path.strip_prefix("pc/") {
+                    let rel = normalize_path(rel_raw);
+                    if let Ok(doc) = paperclip::parse_document(content, &rel) {
+                        cand_graph.documents.insert(rel, doc);
+                    }
+                }
+            }
+            DocOp::Delete { path } => {
+                if let Some(rel_raw) = path.strip_prefix("pc/") {
+                    let rel = normalize_path(rel_raw);
+                    cand_graph.documents.remove(&rel);
+                }
+            }
+            DocOp::Move { from, to } => {
+                if let Some(from_raw) = from.strip_prefix("pc/") {
+                    let from_rel = normalize_path(from_raw);
+                    if let Some(doc) = cand_graph.documents.remove(&from_rel) {
+                        if let Some(to_raw) = to.strip_prefix("pc/") {
+                            cand_graph.documents.insert(normalize_path(to_raw), doc);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let report = diff_graphs(&head_graph, &cand_graph);
+    let affected_components = report
+        .blast_radius
+        .iter()
+        .map(|b| (b.file.clone(), b.component_name.clone()))
+        .collect();
+    (affected_components, report.blast_radius)
+}
+
+/// Zero-cost (`$0`) static blast-radius overlap check between any two parallel DAG Takes
+/// (e.g. `ai/hero` vs `ai/mobile`). Returns `disjoint: true` when their touched files AND
+/// transitive visual blast radii do not intersect — or lists the exact overlapping files,
+/// directly edited components, and shared downstream screens so agents know when to handshake!
+pub fn check_take_overlap(
+    store: &GraphHistoryStore,
+    ref_a: &str,
+    ref_b: &str,
+) -> Result<TakeOverlapReport, String> {
+    let beat_a = store
+        .resolve_ref(ref_a)
+        .ok_or_else(|| format!("Unknown Take ref `{ref_a}`"))?;
+    let beat_b = store
+        .resolve_ref(ref_b)
+        .ok_or_else(|| format!("Unknown Take ref `{ref_b}`"))?;
+    let lca_id = store.lca_beat(beat_a, beat_b);
+    let base_id = lca_id
+        .as_deref()
+        .unwrap_or_else(|| store.beats().first().map(|b| b.id.as_str()).unwrap_or(beat_a));
+
+    let (files_a, br_a) = diff_beat_blast_radius(store, base_id, beat_a)?;
+    let (files_b, br_b) = diff_beat_blast_radius(store, base_id, beat_b)?;
+
+    let overlapping_files: Vec<String> = files_a.intersection(&files_b).cloned().collect();
+    let direct_a: BTreeSet<(String, String)> = br_a
+        .iter()
+        .filter(|e| e.hop_depth == 0)
+        .map(|e| (e.file.clone(), e.component_name.clone()))
+        .collect();
+    let direct_b: BTreeSet<(String, String)> = br_b
+        .iter()
+        .filter(|e| e.hop_depth == 0)
+        .map(|e| (e.file.clone(), e.component_name.clone()))
+        .collect();
+    let overlapping_components: Vec<(String, String)> =
+        direct_a.intersection(&direct_b).cloned().collect();
+
+    let all_a: BTreeSet<(String, String)> = br_a
+        .iter()
+        .map(|e| (e.file.clone(), e.component_name.clone()))
+        .collect();
+    let all_b: BTreeSet<(String, String)> = br_b
+        .iter()
+        .map(|e| (e.file.clone(), e.component_name.clone()))
+        .collect();
+    let overlapping_blast_radius: Vec<(String, String)> =
+        all_a.intersection(&all_b).cloned().collect();
+
+    let disjoint = overlapping_files.is_empty()
+        && overlapping_components.is_empty()
+        && overlapping_blast_radius.is_empty();
+
+    Ok(TakeOverlapReport {
+        ref_a: ref_a.to_string(),
+        ref_b: ref_b.to_string(),
+        lca_beat_id: lca_id,
+        overlapping_files,
+        overlapping_components,
+        overlapping_blast_radius,
+        disjoint,
+    })
+}
+
+fn diff_beat_blast_radius(
+    store: &GraphHistoryStore,
+    base_beat_id: &str,
+    tip_beat_id: &str,
+) -> Result<(BTreeSet<String>, Vec<BlastRadiusEntry>), String> {
+    let base_tree = store
+        .get_beat(base_beat_id)
+        .and_then(|b| store.get_tree(&b.tree_sha256))
+        .ok_or_else(|| format!("Missing tree for base beat `{base_beat_id}`"))?;
+    let tip_tree = store
+        .get_beat(tip_beat_id)
+        .and_then(|b| store.get_tree(&b.tree_sha256))
+        .ok_or_else(|| format!("Missing tree for tip beat `{tip_beat_id}`"))?;
+
+    let changed_files: BTreeSet<String> = base_tree.diff_paths(&tip_tree).into_iter().collect();
+    let base_view = store
+        .project_beat(base_beat_id)
+        .ok_or_else(|| format!("Missing view for base beat `{base_beat_id}`"))?;
+    let tip_view = store
+        .project_beat(tip_beat_id)
+        .ok_or_else(|| format!("Missing view for tip beat `{tip_beat_id}`"))?;
+    let base_graph = load_optional_workspace_pc_graph(&base_view);
+    let tip_graph = load_optional_workspace_pc_graph(&tip_view);
+    let report = diff_graphs(&base_graph, &tip_graph);
+    Ok((changed_files, report.blast_radius))
+}
+
+/// Pure multi-beat / multi-Take composition: folds `picks` sequentially onto `target_ref`
+/// (`"main"` or any Take!) in memory, detects exact cross-pick [`CompositionConflict`]s instead
+/// of silently clobbering, runs Stage-2 lock + multi-target validation + unified transitive
+/// [`BlastRadiusEntry`] analysis, and optionally runs bounded Stage-3 AI cleanup!
+pub fn prepare_composition(
+    store: &GraphHistoryStore,
+    target_ref: &str,
+    picks: &[DraftPick],
+    locked_paths: &[FieldPath],
+    repair_provider: Option<&mut dyn CommitRepairProvider>,
+) -> Result<PreparedCommit, String> {
+    if picks.is_empty() {
+        return Err("Cannot prepare_composition from empty picks".to_string());
+    }
+    let target_beat_id = store
+        .resolve_ref(target_ref)
+        .ok_or_else(|| format!("Unknown target ref `{target_ref}`"))?
+        .to_string();
+
+    // Clone an isolated in-memory scratch store anchored at `target_ref` (Arc-backed, zero disk I/O!)
+    let mut scratch = store.clone();
+    scratch
+        .switch_live_to_existing_beat(&target_beat_id)
+        .ok_or_else(|| format!("Missing beat `{target_beat_id}` for `{target_ref}`"))?;
+    let base_tree = scratch
+        .get_tree(scratch.live_tree_sha256())
+        .ok_or_else(|| "Missing base tree".to_string())?;
+
+    let mut path_owners: BTreeMap<String, usize> = BTreeMap::new();
+    let mut conflicts: Vec<CompositionConflict> = Vec::new();
+    let mut merge_parents: Vec<String> = Vec::new();
+    let mut warnings: Vec<GraftWarning> = Vec::new();
+    let mut missing_deps: Vec<String> = Vec::new();
+    let mut locked_conflicts: Vec<String> = Vec::new();
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut final_meta: Option<ProjectMetaState> = None;
+
+    for (idx, pick) in picks.iter().enumerate() {
+        if !merge_parents.contains(&pick.beat_id) {
+            merge_parents.push(pick.beat_id.clone());
+        }
+        detect_binary_3way_conflicts(store, &target_beat_id, &pick.beat_id, idx, &mut conflicts);
+        let mut step =
+            prepare_commit_with_pipeline(&scratch, &pick.beat_id, &pick.scope, locked_paths, None)?;
+        let mut merged_ops: Vec<DocOp> = Vec::with_capacity(step.candidate_ops.len());
+        for op in step.candidate_ops.drain(..) {
+            match op {
+                DocOp::PutText {
+                    path,
+                    content,
+                    media_type,
+                    retention,
+                } => {
+                    if let Some(&prev_idx) = path_owners.get(&path) {
+                        // Try algebraic AST 3-way merge when two parallel Takes edit the SAME `.pc` file!
+                        let mut ast_merged = None;
+                        if let Some(rel) = path.strip_prefix("pc/") {
+                            let base_src = base_tree
+                                .docs
+                                .get(&path)
+                                .and_then(|d| store.blob_store().get(&d.sha256))
+                                .and_then(|b| String::from_utf8(b.to_vec()).ok());
+                            let left_src = scratch.live_view().read_text(&path);
+                            if let (Some(bs), Some(ls)) = (base_src, left_src) {
+                                if let (Ok(bd), Ok(ld), Ok(rd)) = (
+                                    paperclip::parse_document(&bs, rel),
+                                    paperclip::parse_document(&ls, rel),
+                                    paperclip::parse_document(&content, rel),
+                                ) {
+                                    let mres = merge_pc_documents(&bd, &ld, &rd);
+                                    if mres.conflicts.is_empty() {
+                                        ast_merged = Some(paperclip::serialize::serialize_document(
+                                            &mres.merged,
+                                        ));
+                                    } else {
+                                        for c in mres.conflicts {
+                                            conflicts.push(CompositionConflict {
+                                                pick_a_index: prev_idx,
+                                                pick_b_index: idx,
+                                                path: path.clone(),
+                                                reason: c.reason,
+                                            });
+                                        }
+                                        // Keep merged non-conflicting parts while flagging conflict
+                                        ast_merged = Some(paperclip::serialize::serialize_document(
+                                            &mres.merged,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(merged_text) = ast_merged {
+                            merged_ops.push(DocOp::PutText {
+                                path,
+                                content: merged_text,
+                                media_type,
+                                retention,
+                            });
+                        } else {
+                            conflicts.push(CompositionConflict {
+                                pick_a_index: prev_idx,
+                                pick_b_index: idx,
+                                path: path.clone(),
+                                reason: format!(
+                                    "Pick #{idx} (beat `{}`) overwrites `{path}` already modified by Pick #{prev_idx}",
+                                    pick.beat_id
+                                ),
+                            });
+                            merged_ops.push(DocOp::PutText {
+                                path,
+                                content,
+                                media_type,
+                                retention,
+                            });
+                        }
+                    } else {
+                        path_owners.insert(path.clone(), idx);
+                        merged_ops.push(DocOp::PutText {
+                            path,
+                            content,
+                            media_type,
+                            retention,
+                        });
+                    }
+                }
+                other => {
+                    let touched = match &other {
+                        DocOp::PutBlob { path, .. }
+                        | DocOp::Delete { path }
+                        | DocOp::PatchText { path, .. } => Some(path.clone()),
+                        DocOp::Move { to, .. } => Some(to.clone()),
+                        DocOp::PutText { .. } => None,
+                    };
+                    if let Some(p) = touched {
+                        if let Some(&prev_idx) = path_owners.get(&p) {
+                            conflicts.push(CompositionConflict {
+                                pick_a_index: prev_idx,
+                                pick_b_index: idx,
+                                path: p.clone(),
+                                reason: format!(
+                                    "Pick #{idx} (beat `{}`) collides with Pick #{prev_idx} on `{p}`",
+                                    pick.beat_id
+                                ),
+                            });
+                        } else {
+                            path_owners.insert(p, idx);
+                        }
+                    }
+                    merged_ops.push(other);
+                }
+            }
+        }
+        for w in step.warnings {
+            warnings.push(w);
+        }
+        for m in step.missing_dependency_paths {
+            if !missing_deps.contains(&m) {
+                missing_deps.push(m);
+            }
+        }
+        for l in step.locked_conflicts {
+            if !locked_conflicts.contains(&l) {
+                locked_conflicts.push(l);
+            }
+        }
+        if step.candidate_meta.is_some() {
+            final_meta = step.candidate_meta.clone();
+        }
+        diagnostics = step.diagnostics;
+
+        // Apply merged step ops onto scratch so subsequent picks compose cleanly on top!
+        if !merged_ops.is_empty() || step.candidate_meta.is_some() {
+            let mut tx = WorkspaceTransaction::new("compose", "system", "Compose pick");
+            tx.ops = merged_ops;
+            tx.next_meta = step.candidate_meta;
+            let _ = scratch.commit_tx(tx, BeatKind::Edit, true, None);
+        }
+    }
+
+    // Build minimal canonical net diff `target_ref -> scratch`
+    let final_tree = scratch
+        .get_tree(scratch.live_tree_sha256())
+        .ok_or_else(|| "Missing composed final tree".to_string())?;
+    let mut net_ops = Vec::new();
+    let mut changed_paths = BTreeSet::new();
+    for (p, doc) in &final_tree.docs {
+        if doc.retention == RetentionPolicy::ImmutableSource {
+            continue;
+        }
+        if base_tree.docs.get(p) != Some(doc) {
+            if let Some(bytes) = scratch.blob_store().get(&doc.sha256) {
+                if doc.kind == DocKind::Text {
+                    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
+                        net_ops.push(DocOp::PutText {
+                            path: p.clone(),
+                            content: text,
+                            media_type: Some(doc.media_type.clone()),
+                            retention: Some(doc.retention),
+                        });
+                    }
+                } else {
+                    net_ops.push(DocOp::PutBlob {
+                        path: p.clone(),
+                        bytes: bytes.to_vec(),
+                        media_type: Some(doc.media_type.clone()),
+                        retention: Some(doc.retention),
+                    });
+                }
+                changed_paths.insert(p.clone());
+            }
+        }
+    }
+    for (p, doc) in &base_tree.docs {
+        if doc.retention == RetentionPolicy::ImmutableSource {
+            continue;
+        }
+        if !final_tree.docs.contains_key(p) {
+            net_ops.push(DocOp::Delete { path: p.clone() });
+            changed_paths.insert(p.clone());
+        }
+    }
+
+    let changed_vec: Vec<String> = changed_paths.into_iter().collect();
+    // Anchor blast-radius computation at `target_ref`!
+    let mut base_scratch = store.clone();
+    let _ = base_scratch.switch_live_to_existing_beat(&target_beat_id);
+    let (affected_components, blast_radius) = compute_ops_blast_radius(&base_scratch, &net_ops);
+    let affected_files: Vec<String> = {
+        let mut s: BTreeSet<String> = changed_vec.iter().cloned().collect();
+        for br in &blast_radius {
+            s.insert(format!("pc/{}", br.file));
+        }
+        s.into_iter().collect()
+    };
+
+    // Cross-boundary `.pc` ↔ `code/*` script coupling gate on the composed candidate `TreeView`!
+    validate_cross_boundary_scripts(&scratch.live_view(), &mut diagnostics);
+
+    let has_errors = diagnostics
+        .iter()
+        .any(|d| d.severity == DiagnosticSeverity::Error);
+    let compatibility = if !locked_conflicts.is_empty() {
+        CommitCompatibility::BlockedByLock
+    } else if !conflicts.is_empty() {
+        CommitCompatibility::HasConflicts
+    } else if !missing_deps.is_empty() {
+        CommitCompatibility::NeedsDependencies
+    } else if has_errors {
+        CommitCompatibility::HasDiagnostics
+    } else {
+        CommitCompatibility::Clean
+    };
+
+    let mut prepared = PreparedCommit {
+        beat_id: merge_parents
+            .last()
+            .cloned()
+            .unwrap_or_else(|| target_beat_id.clone()),
+        target_ref: target_ref.to_string(),
+        merge_parents,
+        base_rev: store.rev(),
+        compatibility,
+        candidate_ops: net_ops,
+        candidate_meta: final_meta,
+        changed_paths: changed_vec,
+        affected_files,
+        affected_components,
+        blast_radius,
+        composition_conflicts: conflicts,
+        missing_dependency_paths: missing_deps,
+        locked_conflicts,
+        diagnostics,
+        warnings,
+        repaired_by_ai: false,
+        repair_passes_used: 0,
+        repair_summary: None,
+    };
+
+    if prepared.compatibility == CommitCompatibility::HasDiagnostics {
+        if let Some(provider) = repair_provider {
+            run_bounded_auto_repair(
+                &base_scratch,
+                &CommitScope::FullGraph,
+                &mut prepared,
+                locked_paths,
+                provider,
+            )?;
+        }
+    }
+
+    Ok(prepared)
+}
+
+/// Contextual scope requested by the user (explicitly from UI selection/workshop OR inferred
+/// by an AI agent from a comment like *"make this button pop"* vs *"rebrand accent blue"*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RequestedScope {
+    /// User pinned/selected a single instance inside `(file, component_name)`.
+    InstanceOnly {
+        file: String,
+        component_name: String,
+    },
+    /// User intentionally targeted a shared component `(file, component_name)`.
+    Component {
+        file: String,
+        component_name: String,
+    },
+    /// User intentionally requested a system-wide / token / theme change.
+    SystemWide,
+}
+
+/// Deterministic `$0` Blast-Radius Gate verdict — fires strictly on **Scope Surprise**
+/// (never cry-wolf on intentional global rebrands!), surfacing exact hop depth, cross-target
+/// impact, touched shared tokens, and one-click `Upstream / Fork / Detach` resolutions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum BlastRadiusGateVerdict {
+    AutoPass {
+        affected_components: usize,
+        summary: String,
+    },
+    RequireReview {
+        surprise_reason: String,
+        affected_components: usize,
+        max_hop_depth: usize,
+        cross_target_files: Vec<String>,
+        touched_shared_tokens: Vec<String>,
+        recommended_resolutions: Vec<String>,
+    },
+}
+
+/// Evaluate whether a [`PreparedCommit`] surprises the user's [`RequestedScope`].
+pub fn evaluate_blast_radius_gate(
+    store: &GraphHistoryStore,
+    prepared: &PreparedCommit,
+    requested: &RequestedScope,
+) -> BlastRadiusGateVerdict {
+    let affected_components = prepared.blast_radius.len();
+    let max_hop_depth = prepared
+        .blast_radius
+        .iter()
+        .map(|b| b.hop_depth)
+        .max()
+        .unwrap_or(0);
+
+    // Detect touched shared token declarations & cross-target impact (`html` -> `swiftui`/`skin`/etc.)
+    let base_view = store
+        .project_ref(&prepared.target_ref)
+        .unwrap_or_else(|| store.live_view());
+    let mut touched_shared_tokens: Vec<String> = Vec::new();
+    let mut targets_seen: BTreeSet<String> = BTreeSet::new();
+    let mut cross_target_files: Vec<String> = Vec::new();
+
+    for op in &prepared.candidate_ops {
+        if let DocOp::PutText { path, content, .. } = op {
+            if let Some(rel) = path.strip_prefix("pc/") {
+                let norm = normalize_path(rel);
+                if let (Some(old_src), Ok(new_doc)) = (
+                    base_view.read_text(path),
+                    paperclip::parse_document(content, &norm),
+                ) {
+                    if let Ok(old_doc) = paperclip::parse_document(&old_src, &norm) {
+                        let old_toks: BTreeMap<&str, &paperclip::ast::TokenDecl> =
+                            old_doc.tokens.iter().map(|t| (t.name.as_str(), t)).collect();
+                        for t in &new_doc.tokens {
+                            if t.is_public
+                                && old_toks.get(t.name.as_str()).map(|o| &o.value) != Some(&t.value)
+                            {
+                                touched_shared_tokens.push(format!("{norm}::{}", t.name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for entry in &prepared.blast_radius {
+        let ws = format!("pc/{}", entry.file);
+        if let Some(src) = base_view.read_text(&ws) {
+            if let Ok(doc) = paperclip::parse_document(&src, &entry.file) {
+                let t = doc.effective_target().to_string();
+                targets_seen.insert(t);
+            }
+        }
+    }
+    if targets_seen.len() > 1 {
+        for entry in &prepared.blast_radius {
+            if !cross_target_files.contains(&entry.file) {
+                cross_target_files.push(entry.file.clone());
+            }
+        }
+    }
+
+    match requested {
+        RequestedScope::SystemWide => BlastRadiusGateVerdict::AutoPass {
+            affected_components,
+            summary: format!(
+                "Expected system-wide update across {affected_components} component(s) (max hop {max_hop_depth})"
+            ),
+        },
+        RequestedScope::InstanceOnly {
+            file,
+            component_name,
+        } => {
+            let norm_req = normalize_path(file.strip_prefix("pc/").unwrap_or(file));
+            let spilled_outside = prepared
+                .blast_radius
+                .iter()
+                .any(|b| b.file != norm_req || b.component_name != *component_name);
+            if !spilled_outside && touched_shared_tokens.is_empty() {
+                BlastRadiusGateVerdict::AutoPass {
+                    affected_components,
+                    summary: format!(
+                        "Localized to `{norm_req}::{component_name}` (zero upstream spidering)"
+                    ),
+                }
+            } else {
+                let mut reason = format!(
+                    "Requested InstanceOnly on `{norm_req}::{component_name}`, but edit impacts {affected_components} component(s) across {max_hop_depth} hop(s)"
+                );
+                if !touched_shared_tokens.is_empty() {
+                    reason.push_str(&format!(
+                        " via shared token(s) [{}]",
+                        touched_shared_tokens.join(", ")
+                    ));
+                }
+                if targets_seen.len() > 1 {
+                    let ts: Vec<&str> = targets_seen.iter().map(String::as_str).collect();
+                    reason.push_str(&format!(" spanning targets [{}]", ts.join(", ")));
+                }
+                BlastRadiusGateVerdict::RequireReview {
+                    surprise_reason: reason,
+                    affected_components,
+                    max_hop_depth,
+                    cross_target_files,
+                    touched_shared_tokens,
+                    recommended_resolutions: vec![
+                        "Detach Instance (localize strictly here)".to_string(),
+                        "Fork Component (new variant-preserving copy)".to_string(),
+                        "Apply Upstream (update all affected screens)".to_string(),
+                    ],
+                }
+            }
+        }
+        RequestedScope::Component {
+            file,
+            component_name,
+        } => {
+            let norm_req = normalize_path(file.strip_prefix("pc/").unwrap_or(file));
+            // Editing the requested component + its natural callers is expected,
+            // UNLESS the edit ALSO mutated shared tokens or unrelated hop-0 components!
+            let unrelated_hop0 = prepared.blast_radius.iter().any(|b| {
+                b.hop_depth == 0 && (b.file != norm_req || b.component_name != *component_name)
+            });
+            if touched_shared_tokens.is_empty() && !unrelated_hop0 {
+                BlastRadiusGateVerdict::AutoPass {
+                    affected_components,
+                    summary: format!(
+                        "Expected component update to `{norm_req}::{component_name}` ({affected_components} consumer(s))"
+                    ),
+                }
+            } else {
+                let reason = format!(
+                    "Requested Component `{norm_req}::{component_name}`, but edit also modified shared token(s) [{}] or sibling component(s), impacting {affected_components} UI(s)",
+                    touched_shared_tokens.join(", ")
+                );
+                BlastRadiusGateVerdict::RequireReview {
+                    surprise_reason: reason,
+                    affected_components,
+                    max_hop_depth,
+                    cross_target_files,
+                    touched_shared_tokens,
+                    recommended_resolutions: vec![
+                        "Apply Upstream (component only, keep tokens)".to_string(),
+                        "Apply Upstream (include shared tokens)".to_string(),
+                        "Fork Component".to_string(),
+                    ],
+                }
+            }
+        }
+    }
+}
+
+/// Build a pure in-memory [`TreeView`] representing `target_ref + prepared.candidate_ops`
+/// (zero disk writes, zero mutation to Live!) so the Impact Gallery and `UniversalMux` can render
+/// every affected component Before (`target_ref`) vs After (`Candidate`) through any adapter.
+pub fn build_candidate_view<'a>(
+    store: &'a GraphHistoryStore,
+    prepared: &PreparedCommit,
+) -> Result<TreeView<'a>, String> {
+    let mut view = store
+        .project_ref(&prepared.target_ref)
+        .unwrap_or_else(|| store.live_view());
+    for op in &prepared.candidate_ops {
+        match op {
+            DocOp::PutText { path, content, .. } => {
+                view = view.with_text_overlay(path, content)?;
+            }
+            DocOp::PutBlob { path, bytes, .. } => {
+                view = view.with_blob_overlay(path, bytes)?;
+            }
+            DocOp::Delete { path } => {
+                view = view.with_delete_overlay(path)?;
+            }
+            DocOp::Move { from, to } => {
+                if let Some(bytes) = view.read_bytes(from) {
+                    view = view.with_delete_overlay(from)?;
+                    view = view.with_blob_overlay(to, &bytes)?;
+                }
+            }
+            DocOp::PatchText {
+                path,
+                start_byte,
+                end_byte,
+                replacement,
+            } => {
+                if let Some(cur) = view.read_text(path) {
+                    if *start_byte <= *end_byte && *end_byte <= cur.len() {
+                        let mut next = String::with_capacity(cur.len() + replacement.len());
+                        next.push_str(&cur[..*start_byte]);
+                        next.push_str(replacement);
+                        next.push_str(&cur[*end_byte..]);
+                        view = view.with_text_overlay(path, &next)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(view)
+}
+
+/// Phase 2 of Two-Phase Commit: Apply a [`PreparedCommit`] as ONE atomic forward beat (`1× Undo`)
+/// onto `prepared.target_ref` (`"main"` or any DAG Take), recording exact `merge_parents`.
+/// Supports path-level commutative merge when `"main"` advanced on disjoint paths since `base_rev`,
+/// and rejects cleanly if an overlapping path changed in the meantime!
+pub fn apply_prepared_commit(
+    store: &mut GraphHistoryStore,
+    prepared: PreparedCommit,
+    author: &str,
+    label: &str,
+) -> Result<HistoryCommitOutcome, String> {
+    if prepared.target_ref == MAIN_REF && store.rev() != prepared.base_rev {
+        // Check if any beat committed on main since `base_rev` touched an overlapping path
+        let target_set: BTreeSet<&str> = prepared.changed_paths.iter().map(String::as_str).collect();
+        for beat in store.beats().iter().filter(|b| b.rev > prepared.base_rev) {
+            for op in &beat.ops {
+                for p in op.touched_paths() {
+                    if target_set.contains(p) {
+                        return Err(format!(
+                            "Conflict: `{p}` was modified in beat `{}` after prepare_commit (base_rev={}, current_rev={}). Re-run prepare_commit.",
+                            beat.id,
+                            prepared.base_rev,
+                            store.rev()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut tx = WorkspaceTransaction::new(author, "user", label);
+    tx.ops = prepared.candidate_ops;
+    tx.next_meta = prepared.candidate_meta;
+    let render_ok = !prepared
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == DiagnosticSeverity::Error);
+    store.commit_tx_on(
+        &prepared.target_ref,
+        tx,
+        BeatKind::Restore,
+        render_ok,
+        None,
+        prepared.merge_parents,
+        None,
+    )
+}
+

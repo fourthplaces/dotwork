@@ -31,6 +31,8 @@ export interface BackingComponentContext {
    * `HTMLElement`, `data-pc-name`, `data-pc-mount-component`, `virtId`, or `'*'` (first mount).
    */
   controlMount?: (target: string | HTMLElement, control: MountControl) => boolean;
+  /** Resolve a workspace asset relative path pinned to the active live or historical `TreeView`. */
+  assetUrl?: (relPath: string) => string;
 }
 
 export interface BackingComponentInstance {
@@ -42,6 +44,10 @@ export interface BackingComponentInstance {
   ) => void;
   /** Optional per-frame tick (called only in `'preview'` or `'export'` modes unless opted in). */
   tick?: (dt: number, input: BehaviorInput) => void;
+  /** Optional state snapshot preserved across live HMR or History Mode script swaps. */
+  snapshot?: () => unknown;
+  /** Optional state restore invoked inside a guarded try/catch after a script swap. */
+  restore?: (state: unknown) => void;
   /** Tear down event listeners, animation frames, and GPU resources. */
   unmount?: () => void;
 }

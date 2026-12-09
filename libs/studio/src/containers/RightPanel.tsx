@@ -23,7 +23,7 @@ import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
 import { resolveEditableBatchPcTargets } from '../session/pcActions.ts';
 import { extractColorTokenSwatches } from '../session/pcExpr.ts';
-import { resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
+import { bareComponentName, resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import {
   filterDoodleStrokesForDoc,
   type PcEvaluatedValue,
@@ -361,20 +361,42 @@ export function RightPanel(props: {
     });
   };
 
-  // When an instance (e.g. `TheBoat boat`) is selected, offer a 1-click jump to its Component Workshop
+  // When an instance (including a root-is-instance wrapper component like `Density01_Current { render DensityColumn(...) }`
+  // or a deep-selected shadow child inside an instance) is selected, offer a 1-click jump to its Component Workshop.
   const instanceComponent = (() => {
-    if (!selectedPcNode || selectedPcNode.kind !== 'instance' || !selectedPcNode.componentRef) {
+    const ownerNode =
+      selectedPcNode &&
+      (selectedPcNode.kind === 'instance' || selectedPcNode.kind === 'component') &&
+      selectedPcNode.componentRef
+        ? selectedPcNode
+        : selectedEntityId && selectedEntityId.includes('.')
+          ? resolvePcNodeByRuntimeId(pcTree, selectedEntityId.split('.')[0]!, activeSceneIndex)
+          : null;
+    if (
+      !ownerNode ||
+      (ownerNode.kind !== 'instance' && ownerNode.kind !== 'component') ||
+      !ownerNode.componentRef
+    ) {
       return null;
     }
-    const compName = selectedPcNode.componentRef;
+    const compName = ownerNode.componentRef;
+    const inspectedMatches =
+      pcInspectedNode &&
+      (pcInspectedNode.virtId === ownerNode.virtId ||
+        pcInspectedNode.ownerInstanceVirtId === ownerNode.virtId);
     return {
       name: compName,
       onGoToComponent: () => {
         enterComponentWorkshop({
           componentName: compName,
-          componentSourceId: selectedPcNode.componentSourceId,
-          componentFile: selectedPcNode.sourceFile,
+          componentSourceId: ownerNode.componentSourceId,
+          componentFile:
+            (inspectedMatches ? pcInspectedNode.componentFile : null) ?? ownerNode.sourceFile,
           returnEntityId: selectedEntityId,
+          activeVariants:
+            inspectedMatches && pcInspectedNode.activeVariants?.length
+              ? pcInspectedNode.activeVariants
+              : undefined,
           activePcPath: activeEntryFile,
           pcTree,
           pcInterface,
@@ -445,7 +467,12 @@ export function RightPanel(props: {
     <StatesSection
       isEntityScope={isEntityScope && !selectedComponentInterface}
       scopeLabel={selectedComponentInterface?.name ?? null}
-      instanceComponent={selectedComponentInterface ? null : instanceComponent}
+      instanceComponent={
+        instanceComponent &&
+        bareComponentName(instanceComponent.name) !== selectedComponentInterface?.name
+          ? instanceComponent
+          : null
+      }
       entityStates={selectedComponentInterface ? null : entityStates}
       variants={mergedVariants}
       variantCombos={selectedComponentInterface ? [] : (playtest?.variantCombos ?? [])}

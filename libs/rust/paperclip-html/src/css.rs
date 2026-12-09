@@ -48,7 +48,24 @@ pub struct CssRule {
     pub container: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports: Option<String>,
+    /// When `true`, wraps this rule inside `@starting-style { ... }` and emits it strictly after
+    /// non-starting-style rules so entry animations fire reliably in browsers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting_style: bool,
+    /// Optional CSS `@position-try <name>` wrapper for anchor positioning fallbacks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_try: Option<String>,
     pub declarations: Vec<(String, String)>,
+}
+
+/// Exported `public style <name>` compiled into atomic class entries for deterministic
+/// last-wins composition via `pcStyle(...)` in TypeScript/React.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedStyle {
+    pub name: String,
+    /// Map from canonical `(condition_key|longhand_prop)` slot key -> deterministic atomic class name.
+    pub entries: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +322,8 @@ pub struct HtmlLowerOptions<'a> {
     /// CSS for components declared in `graph.entry` (wrapped in `@layer pc.base`), while keeping
     /// instance `override` rules unlayered so overrides beat kit variants regardless of CSS order.
     pub emit_imported_component_css: bool,
+    /// CSS emission mode (`Standard` scoped rules vs `Atomic` deduplicated classes).
+    pub css_mode: paperclip::CssMode,
 }
 
 static NOOP_ASSET_RESOLVER: NoopAssetResolver = NoopAssetResolver;
@@ -318,6 +337,7 @@ impl Default for HtmlLowerOptions<'static> {
             token_prefix: None,
             emit_imported_tokens: true,
             emit_imported_component_css: true,
+            css_mode: paperclip::CssMode::Standard,
         }
     }
 }
@@ -389,6 +409,12 @@ pub struct HtmlCssOutput {
     /// Public tokens declared directly in the entry file: `(name, css_var_name)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public_tokens: Vec<(String, String)>,
+    /// Public styles declared directly in the entry file, exported as composable `PcStyle` handles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub public_styles: Vec<ExportedStyle>,
+    /// CSS `@property` registrations emitted for explicitly typed animatable design tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub property_rules: Vec<String>,
     /// Compiled fonts from imported/local `.pc` `font` declarations and project config.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<CompiledFont>,
@@ -439,6 +465,8 @@ pub fn lower_html_css_with_options(
         emitted_asset_paths: BTreeSet::new(),
         rules: Vec::new(),
         keyframes: Vec::new(),
+        property_rules: Vec::new(),
+        emitted_atomic_classes: BTreeSet::new(),
         timelines: Vec::new(),
         current_dynamic_vars: BTreeMap::new(),
         current_dynamic_var_formats: BTreeMap::new(),
@@ -505,10 +533,16 @@ pub fn lower_html_css_with_options(
                 media: None,
                 container: None,
                 supports: None,
+                starting_style: false,
+                position_try: None,
                 declarations: decls,
             });
         }
     }
+
+    // Emit CSS `@property` registrations for explicitly typed animatable design tokens
+    // (`color`, `length`, `angle`, `percent`, `number`) so custom properties transition smoothly.
+    ctx.emit_typed_token_property_rules();
 
     // Emit global `token variant <combo> { ... }` CSS override rules (manual `data-pc-variant`
     // toggles + any CSS `@media`/`@container`/`@supports` triggers declared on document variants).
@@ -566,6 +600,11 @@ pub fn lower_html_css_with_options(
         for v in &comp.variants {
             if paperclip::is_blend_driven_variant(comp, v) {
                 if let VariantKind::Boolean { name, .. } = &v.kind {
+                    blend_driven_variants.insert(name.clone());
+                }
+            }
+            if let VariantKind::Boolean { name, .. } = &v.kind {
+                if paperclip::is_lifecycle_variant_name(name) {
                     blend_driven_variants.insert(name.clone());
                 }
             }
@@ -650,6 +689,7 @@ pub fn lower_html_css_with_options(
         id: "frame".to_string(),
         is_public: false,
         name: "Frame".to_string(),
+        implements: None,
         doc: None,
         scripts: Vec::new(),
         props: Vec::new(),
@@ -978,6 +1018,16 @@ pub fn lower_html_css_with_options(
         ));
     }
 
+    // Emit exported `public style` blocks AFTER component rules so caller-passed `pcStyle={...}`
+    // overrides deterministically win specificity ties against component rules.
+    let public_styles = ctx.emit_exported_public_styles(&graph.entry, doc);
+
+    // Optional atomic CSS deduplication pass (`css_mode = "atomic"`) preserving readable
+    // element marker classes on DOM nodes for DevTools/Studio while deduplicating declarations.
+    if options.css_mode == paperclip::CssMode::Atomic {
+        apply_atomic_css_pass(&mut ctx.rules, &mut components, &mut frames);
+    }
+
     // Emit `@font-face` / `@import` in this file's `.pc.css` ONLY for fonts owned directly by this
     // entry `.pc` file (so `tokens.pc.css` emits them once rather than duplicating in every screen).
     let entry_fonts: Vec<CompiledFont> = doc
@@ -986,7 +1036,7 @@ pub fn lower_html_css_with_options(
         .filter_map(|fdecl| ctx.compile_font_decl(&graph.entry, fdecl))
         .collect();
     let entry_font_css = render_fonts_css(&entry_fonts);
-    let body_css = render_css(&ctx.rules, &ctx.keyframes);
+    let body_css = render_css(&ctx.property_rules, &ctx.rules, &ctx.keyframes);
     let css = if entry_font_css.is_empty() {
         body_css
     } else if body_css.trim().is_empty() {
@@ -1003,6 +1053,8 @@ pub fn lower_html_css_with_options(
         types: doc.types.clone(),
         type_namespaces,
         public_tokens,
+        public_styles,
+        property_rules: ctx.property_rules,
         fonts,
         global_styles,
         components,
@@ -1070,6 +1122,8 @@ struct CssTriggerBranch {
     media: Vec<String>,
     container: Vec<String>,
     supports: Vec<String>,
+    starting_style: bool,
+    position_try: Option<String>,
     always_on: bool,
 }
 
@@ -1111,6 +1165,10 @@ impl CssTriggerBranch {
                 out.supports.push(s.clone());
             }
         }
+        out.starting_style = out.starting_style || other.starting_style;
+        if out.position_try.is_none() {
+            out.position_try = other.position_try.clone();
+        }
         out.always_on = out.always_on && other.always_on;
         out
     }
@@ -1126,6 +1184,8 @@ struct CssLowerCtx<'a> {
     emitted_asset_paths: BTreeSet<String>,
     rules: Vec<CssRule>,
     keyframes: Vec<String>,
+    property_rules: Vec<String>,
+    emitted_atomic_classes: BTreeSet<String>,
     timelines: Vec<CompiledHtmlTimeline>,
     current_dynamic_vars: BTreeMap<String, String>,
     current_dynamic_var_formats: BTreeMap<String, String>,
@@ -2273,6 +2333,21 @@ impl<'a> CssLowerCtx<'a> {
             for style in &el.styles {
                 self.emit_style_rule(file, owner_comp, root_class, &class_name, None, style);
             }
+            // Emit ambient & `style global` blocks authored directly inside direct `slot` children
+            for child in &el.children {
+                if let ChildNode::Slot { styles, .. } = child {
+                    for slot_style in styles {
+                        self.emit_style_rule(
+                            file,
+                            owner_comp,
+                            root_class,
+                            &class_name,
+                            None,
+                            slot_style,
+                        );
+                    }
+                }
+            }
         }
 
         // Apply any incoming instance-scoped overrides targeting this element
@@ -2341,9 +2416,26 @@ impl<'a> CssLowerCtx<'a> {
         }
         let class_name = final_class_name;
 
-        let mut attrs = BTreeMap::new();
+        let mut attrs: BTreeMap<String, String> = BTreeMap::new();
         let mut attr_props = BTreeMap::new();
         for (k, v) in &el.args {
+            if k == "surface" {
+                let resolved = self.graph.resolve_expr(file, v);
+                let surf = expr_to_plain_text(&resolved).trim().to_string();
+                if !surf.is_empty() {
+                    let clean = sanitize_ident(&surf);
+                    attrs
+                        .entry("data-pc-variant".to_string())
+                        .and_modify(|existing| {
+                            if !existing.split_whitespace().any(|t| t == clean) {
+                                existing.push(' ');
+                                existing.push_str(&clean);
+                            }
+                        })
+                        .or_insert(clean);
+                }
+                continue;
+            }
             if let Some(pname) = match_component_prop_name(owner_comp, v) {
                 attr_props.insert(k.clone(), pname.clone());
                 if let Some(bound) = prop_bindings.get(&pname) {
@@ -2619,10 +2711,146 @@ impl<'a> CssLowerCtx<'a> {
             return;
         }
         let mut declarations: Vec<(String, String)> = Vec::new();
+        let mut reduced_transparency_decls: Vec<(String, String)> = Vec::new();
+        let mut more_contrast_decls: Vec<(String, String)> = Vec::new();
         for (k, (raw_var, resolved)) in flat {
             let resolved = self.resolve_expr_assets(file, &resolved);
+            let css_prop = canonical_css_prop(&k);
+            // Layer 1 progressive capability fallbacks (glass, continuous/concentric, contrastEdge)
+            if css_prop == "contrast-edge" {
+                let edge_val = if let Some(ref var_name) = raw_var {
+                    format!(
+                        "var(--{}, {})",
+                        sanitize_css_var(var_name),
+                        format_css_prop_value(&k, &resolved)
+                    )
+                } else {
+                    format_css_prop_value(&k, &resolved)
+                };
+                more_contrast_decls.push(("outline".to_string(), format!("1px solid {edge_val}")));
+                more_contrast_decls.push(("outline-offset".to_string(), "-1px".to_string()));
+                continue;
+            }
+            if matches!(css_prop.as_str(), "background" | "background-color") {
+                if let Expr::FunctionCall { name, args } = &resolved {
+                    if name == "glass" {
+                        // Look up the unresolved raw declaration if present so token references like
+                        // `glass(fallback: t.overlay)` emit reactive `var(--overlay, ...)` instead of
+                        // freezing a static Light-mode literal!
+                        let raw_glass_args = style
+                            .declarations
+                            .iter()
+                            .rev()
+                            .find(|d| canonical_css_prop(&d.name) == css_prop)
+                            .and_then(|d| match &d.value {
+                                Expr::FunctionCall { name: n, args: a } if n == "glass" => Some(a.as_slice()),
+                                _ => None,
+                            });
+                        let fallback_val = raw_glass_args
+                            .and_then(|ra| {
+                                let raw_fb = ra
+                                    .iter()
+                                    .find(|a| a.name.as_deref() == Some("fallback"))
+                                    .or_else(|| ra.iter().find(|a| a.name.is_none()))?;
+                                match &raw_fb.value {
+                                    Expr::Var(path) | Expr::Reference(path) => self
+                                        .graph
+                                        .resolve_token_canonical(file, path)
+                                        .map(|(tok_owner, canonical, _)| {
+                                            let var_name = self.token_css_var(&tok_owner, &canonical);
+                                            let fb_lit = extract_glass_arg_css(args, "fallback")
+                                                .unwrap_or_else(|| "rgba(255, 255, 255, 0.88)".to_string());
+                                            format!("var(--{}, {fb_lit})", sanitize_css_var(&var_name))
+                                        }),
+                                    _ => None,
+                                }
+                            })
+                            .or_else(|| extract_glass_arg_css(args, "fallback"))
+                            .unwrap_or_else(|| "rgba(255, 255, 255, 0.88)".to_string());
+                        let blur_val = extract_glass_arg_css(args, "blur")
+                            .unwrap_or_else(|| "20px".to_string());
+                        declarations.push((
+                            "background".to_string(),
+                            format!("color-mix(in oklch, {fallback_val} 74%, transparent)"),
+                        ));
+                        let filter = format!("blur({blur_val}) saturate(1.4)");
+                        declarations.push(("-webkit-backdrop-filter".to_string(), filter.clone()));
+                        declarations.push(("backdrop-filter".to_string(), filter));
+                        reduced_transparency_decls.push(("background".to_string(), fallback_val));
+                        reduced_transparency_decls
+                            .push(("-webkit-backdrop-filter".to_string(), "none".to_string()));
+                        reduced_transparency_decls
+                            .push(("backdrop-filter".to_string(), "none".to_string()));
+                        continue;
+                    }
+                }
+            }
+            if css_prop == "border-radius" {
+                if let Expr::FunctionCall { name, args } = &resolved {
+                    if name == "continuous" {
+                        let r_val = args
+                            .first()
+                            .map(|a| format_css_value(&a.value))
+                            .unwrap_or_else(|| "12px".to_string());
+                        if let Some(ref var_name) = raw_var {
+                            declarations.push((
+                                css_prop,
+                                format!("var(--{}, {r_val})", sanitize_css_var(var_name)),
+                            ));
+                        } else {
+                            declarations.push((css_prop, r_val));
+                        }
+                        declarations.push(("corner-shape".to_string(), "superellipse(1.3)".to_string()));
+                        continue;
+                    }
+                    if name == "concentric" && args.len() >= 2 {
+                        let outer = format_css_value(&args[0].value);
+                        let inset = format_css_value(&args[1].value);
+                        declarations.push((
+                            css_prop,
+                            format!("max(4px, calc({outer} - {inset}))"),
+                        ));
+                        declarations.push(("corner-shape".to_string(), "superellipse(1.3)".to_string()));
+                        continue;
+                    }
+                }
+            }
+            if let Expr::FunctionCall { name, args } = &resolved {
+                if name == "prefer" && !args.is_empty() {
+                    // `prefer(100dvh, fallback: 100vh)` — preferred value first (matching T53's
+                    // `glass(fallback: ...)` convention); emit fallback first in CSS so modern
+                    // browsers override it with the preferred value if supported.
+                    for arg in order_prefer_args_for_css(args) {
+                        let resolved_arg = self.resolve_expr_assets(file, &arg.value);
+                        let token_var = match &arg.value {
+                            Expr::Var(path) | Expr::Reference(path) => self
+                                .graph
+                                .resolve_token_canonical(file, path)
+                                .map(|(tok_owner, canonical, _)| {
+                                    self.token_css_var(&tok_owner, &canonical)
+                                }),
+                            _ => None,
+                        };
+                        if let Some(tv) = token_var {
+                            declarations.push((
+                                css_prop.clone(),
+                                format!(
+                                    "var(--{}, {})",
+                                    sanitize_css_var(&tv),
+                                    format_css_prop_value(&k, &resolved_arg)
+                                ),
+                            ));
+                        } else {
+                            declarations.push((
+                                css_prop.clone(),
+                                format_css_prop_value(&k, &resolved_arg),
+                            ));
+                        }
+                    }
+                    continue;
+                }
+            }
             if let Some(var_name) = raw_var {
-                let css_prop = canonical_css_prop(&k);
                 declarations.push((
                     css_prop,
                     format!(
@@ -2637,29 +2865,80 @@ impl<'a> CssLowerCtx<'a> {
         }
 
         let style_pseudo = style.pseudo.as_deref().map(str::trim).unwrap_or("");
+        let global_target = style
+            .global_target
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
-        let rule_layer = if instance_scope.is_none() {
+        let rule_layer = if global_target.is_some() {
+            Some("pc.inner".to_string())
+        } else if instance_scope.is_none() {
             self.base_rule_layer()
         } else {
             None
         };
 
+        let attach_global = |sel: String| -> String {
+            match global_target {
+                Some(gt) => format!("{sel} :where({gt})"),
+                None => sel,
+            }
+        };
+
         if style.variant_combos.is_empty() {
-            let selector = match instance_scope {
+            let selector = attach_global(match instance_scope {
                 Some(scope) if elem_class == root_class => {
                     format!(".{root_class}.{scope}.{scope}.{scope}{style_pseudo}")
                 }
                 Some(scope) => format!(".{scope}.{scope}.{scope} .{elem_class}{style_pseudo}"),
                 None => format!(".{elem_class}{style_pseudo}"),
-            };
-            self.rules.push(CssRule {
-                selector,
-                layer: rule_layer,
-                media: None,
-                container: None,
-                supports: None,
-                declarations,
             });
+            if !declarations.is_empty() {
+                self.rules.push(CssRule {
+                    selector: selector.clone(),
+                    layer: rule_layer.clone(),
+                    media: None,
+                    container: None,
+                    supports: None,
+                    starting_style: false,
+                    position_try: None,
+                    declarations,
+                });
+            }
+            if !reduced_transparency_decls.is_empty() {
+                self.rules.push(CssRule {
+                    selector: selector.clone(),
+                    layer: rule_layer.clone(),
+                    media: Some("(prefers-reduced-transparency: reduce)".to_string()),
+                    container: None,
+                    supports: None,
+                    starting_style: false,
+                    position_try: None,
+                    declarations: reduced_transparency_decls,
+                });
+            }
+            if !more_contrast_decls.is_empty() {
+                self.rules.push(CssRule {
+                    selector,
+                    layer: rule_layer,
+                    media: Some("(prefers-contrast: more)".to_string()),
+                    container: None,
+                    supports: None,
+                    starting_style: false,
+                    position_try: None,
+                    declarations: more_contrast_decls,
+                });
+            }
+            // Also emit any nested state/pseudo/global styles inherited from extended `public style`s
+            self.emit_inherited_nested_styles(
+                file,
+                owner_comp,
+                root_class,
+                elem_class,
+                instance_scope,
+                style,
+            );
             return;
         }
 
@@ -2683,13 +2962,21 @@ impl<'a> CssLowerCtx<'a> {
             all_branches.extend(acc);
         }
 
-        // Group selectors that share identical (media, container, supports) into clean comma-separated lists
-        type AtRuleKey = (Option<String>, Option<String>, Option<String>);
+        // Group selectors that share identical (media, container, supports, starting_style, position_try)
+        type AtRuleKey = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+            Option<String>,
+        );
         let mut grouped: BTreeMap<AtRuleKey, Vec<String>> = BTreeMap::new();
         for branch in all_branches {
             let media = (!branch.media.is_empty()).then(|| branch.media.join(" and "));
             let container = (!branch.container.is_empty()).then(|| branch.container.join(" and "));
             let supports = (!branch.supports.is_empty()).then(|| branch.supports.join(" and "));
+            let starting_style = branch.starting_style;
+            let position_try = branch.position_try.clone();
 
             let mods = format!("{}{}", branch.classes.join(""), branch.pseudos.join(""));
             let elem_pseudos = format!("{}{}", branch.pseudo_elements.join(""), style_pseudo);
@@ -2702,7 +2989,7 @@ impl<'a> CssLowerCtx<'a> {
             } else {
                 format!("{root_with_scope} .{elem_class}{elem_pseudos}")
             };
-            let full_sel = if branch.ancestors.is_empty() {
+            let full_sel = attach_global(if branch.ancestors.is_empty() {
                 base_sel
             } else {
                 // Substitute `&` in ancestor context selectors like `".dark &"`
@@ -2715,23 +3002,132 @@ impl<'a> CssLowerCtx<'a> {
                     }
                 }
                 sel
-            };
+            });
 
-            let list = grouped.entry((media, container, supports)).or_default();
+            let list = grouped
+                .entry((media, container, supports, starting_style, position_try))
+                .or_default();
             if !list.contains(&full_sel) {
                 list.push(full_sel);
             }
         }
 
-        for ((media, container, supports), selectors) in grouped {
-            self.rules.push(CssRule {
-                selector: selectors.join(", "),
-                layer: rule_layer.clone(),
-                media,
-                container,
-                supports,
-                declarations: declarations.clone(),
-            });
+        for ((media, container, supports, starting_style, position_try), selectors) in grouped {
+            let joined = selectors.join(", ");
+            if !declarations.is_empty() {
+                self.rules.push(CssRule {
+                    selector: joined.clone(),
+                    layer: rule_layer.clone(),
+                    media: media.clone(),
+                    container: container.clone(),
+                    supports: supports.clone(),
+                    starting_style,
+                    position_try: position_try.clone(),
+                    declarations: declarations.clone(),
+                });
+            }
+            if !reduced_transparency_decls.is_empty() {
+                let rt_media = match &media {
+                    Some(m) => format!("{m} and (prefers-reduced-transparency: reduce)"),
+                    None => "(prefers-reduced-transparency: reduce)".to_string(),
+                };
+                self.rules.push(CssRule {
+                    selector: joined.clone(),
+                    layer: rule_layer.clone(),
+                    media: Some(rt_media),
+                    container: container.clone(),
+                    supports: supports.clone(),
+                    starting_style,
+                    position_try: position_try.clone(),
+                    declarations: reduced_transparency_decls.clone(),
+                });
+            }
+            if !more_contrast_decls.is_empty() {
+                let mc_media = match &media {
+                    Some(m) => format!("{m} and (prefers-contrast: more)"),
+                    None => "(prefers-contrast: more)".to_string(),
+                };
+                self.rules.push(CssRule {
+                    selector: joined,
+                    layer: rule_layer.clone(),
+                    media: Some(mc_media),
+                    container,
+                    supports,
+                    starting_style,
+                    position_try,
+                    declarations: more_contrast_decls.clone(),
+                });
+            }
+        }
+
+        self.emit_inherited_nested_styles(
+            file,
+            owner_comp,
+            root_class,
+            elem_class,
+            instance_scope,
+            style,
+        );
+    }
+
+    fn emit_inherited_nested_styles(
+        &mut self,
+        file: &str,
+        owner_comp: &ComponentDecl,
+        root_class: &str,
+        elem_class: &str,
+        instance_scope: Option<&str>,
+        style: &StyleBlock,
+    ) {
+        let mut collected: Vec<(String, StyleBlock)> = Vec::new();
+        let mut visited = BTreeSet::new();
+        self.collect_extended_nested_styles(file, style, &mut collected, &mut visited);
+        for (src_file, mut nested) in collected {
+            // Merge outer variant_combos if the element's `style extends` was itself variant-guarded
+            if !style.variant_combos.is_empty() {
+                if nested.variant_combos.is_empty() {
+                    nested.variant_combos = style.variant_combos.clone();
+                } else {
+                    let mut combined = Vec::new();
+                    for outer in &style.variant_combos {
+                        for inner in &nested.variant_combos {
+                            let mut merged = outer.clone();
+                            merged.extend(inner.iter().cloned());
+                            combined.push(merged);
+                        }
+                    }
+                    nested.variant_combos = combined;
+                }
+            }
+            self.emit_style_rule(
+                &src_file,
+                owner_comp,
+                root_class,
+                elem_class,
+                instance_scope,
+                &nested,
+            );
+        }
+    }
+
+    fn collect_extended_nested_styles(
+        &self,
+        from_file: &str,
+        style: &StyleBlock,
+        out: &mut Vec<(String, StyleBlock)>,
+        visited: &mut BTreeSet<String>,
+    ) {
+        for ext in &style.extends {
+            let key = format!("{from_file}::{}", ext.display());
+            if !visited.insert(key) {
+                continue;
+            }
+            if let Some((target_file, mixin)) = self.graph.resolve_style_mixin(from_file, ext) {
+                self.collect_extended_nested_styles(&target_file, mixin, out, visited);
+                for nested in &mixin.nested_styles {
+                    out.push((target_file.clone(), nested.clone()));
+                }
+            }
         }
     }
 
@@ -3186,9 +3582,266 @@ impl<'a> CssLowerCtx<'a> {
                     media,
                     container,
                     supports,
+                    starting_style: false,
+                    position_try: None,
                     declarations: declarations.clone(),
                 });
             }
+        }
+    }
+
+    /// Emit CSS `@property` registrations for explicitly typed scalar design tokens
+    /// (`color`, `length`, `angle`, `percent`, `number`) so browsers can smoothly animate them.
+    fn emit_typed_token_property_rules(&mut self) {
+        let mut seen = BTreeSet::new();
+        for (owner_file, doc) in &self.graph.documents {
+            if !self.emit_imported_tokens && owner_file != &self.graph.entry {
+                continue;
+            }
+            for (ns, tok) in paperclip::lower::collect_doc_tokens(doc) {
+                let Some(ref te) = tok.type_expr else {
+                    continue;
+                };
+                let syntax = match te {
+                    TypeExpr::Primitive { primitive } => match primitive {
+                        PrimitiveType::Color => "<color>",
+                        PrimitiveType::Length => "<length>",
+                        PrimitiveType::Angle => "<angle>",
+                        PrimitiveType::Percent => "<percentage>",
+                        PrimitiveType::Number => "<number>",
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                let canonical = match ns {
+                    Some(n) => format!("{n}.{}", tok.name),
+                    None => tok.name.clone(),
+                };
+                let css_var = format!("--{}", self.token_css_var(owner_file, &canonical));
+                if !seen.insert(css_var.clone()) {
+                    continue;
+                }
+                let resolved = self.graph.resolve_expr(owner_file, &tok.value);
+                let initial = format_css_value(&resolved);
+                if initial.trim().is_empty() || initial.contains("var(") {
+                    continue;
+                }
+                self.property_rules.push(format!(
+                    "@property {css_var} {{\n  syntax: \"{syntax}\";\n  inherits: true;\n  initial-value: {initial};\n}}"
+                ));
+            }
+        }
+    }
+
+    /// Lower every top-level `public style` in `entry_doc` into deterministic atomic CSS classes
+    /// so app code (`.tsx`) can `import { cardBase, pcStyle }` with guaranteed last-wins merging.
+    fn emit_exported_public_styles(
+        &mut self,
+        entry_file: &str,
+        entry_doc: &Document,
+    ) -> Vec<ExportedStyle> {
+        let mut exported = Vec::new();
+        let dummy_comp = ComponentDecl {
+            id: String::new(),
+            is_public: false,
+            name: String::new(),
+            implements: None,
+            scripts: Vec::new(),
+            props: Vec::new(),
+            namespaces: Vec::new(),
+            variants: Vec::new(),
+            transitions: Vec::new(),
+            blends: Vec::new(),
+            render: None,
+            doc: None,
+            span: Span::default(),
+        };
+
+        for st in &entry_doc.styles {
+            if !st.is_public {
+                continue;
+            }
+            let Some(ref name) = st.name else {
+                continue;
+            };
+            let mut entries: BTreeMap<String, String> = BTreeMap::new();
+            self.emit_exported_style_block(entry_file, &dummy_comp, st, &mut entries);
+            exported.push(ExportedStyle {
+                name: name.clone(),
+                entries,
+            });
+        }
+        exported
+    }
+
+    fn emit_exported_style_block(
+        &mut self,
+        file: &str,
+        dummy_comp: &ComponentDecl,
+        style: &StyleBlock,
+        entries: &mut BTreeMap<String, String>,
+    ) {
+        // 1. Base declarations (flattened with transitive `extends`)
+        let flat = self.flatten_style_for_css(file, dummy_comp, style);
+        let mut raw_decls: Vec<(String, String)> = Vec::new();
+        for (k, (raw_var, resolved)) in flat {
+            let resolved = self.resolve_expr_assets(file, &resolved);
+            let css_prop = canonical_css_prop(&k);
+            if let Expr::FunctionCall { name, args } = &resolved {
+                if name == "prefer" && !args.is_empty() {
+                    let vals: Vec<String> = order_prefer_args_for_css(args)
+                        .into_iter()
+                        .map(|a| format_css_prop_value(&k, &self.resolve_expr_assets(file, &a.value)))
+                        .collect();
+                    raw_decls.push((css_prop, vals.join("\x1f")));
+                    continue;
+                }
+            }
+            if let Some(var_name) = raw_var {
+                raw_decls.push((
+                    css_prop,
+                    format!(
+                        "var(--{}, {})",
+                        sanitize_css_var(&var_name),
+                        format_css_prop_value(&k, &resolved)
+                    ),
+                ));
+            } else {
+                expand_structured_css_decl(&k, &resolved, &mut raw_decls);
+            }
+        }
+        // Expand 4-side shorthands into canonical longhands so `padding: 16px` + `paddingTop: 4px`
+        // merges deterministically in BOTH directions inside `pcStyle(...)`!
+        let mut expanded_decls = Vec::new();
+        for (prop, val) in raw_decls {
+            expand_atomic_shorthand_for_pc_style(&prop, &val, &mut expanded_decls);
+        }
+
+        let style_pseudo = style.pseudo.as_deref().map(str::trim).unwrap_or("");
+        let global_target = style
+            .global_target
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if style.variant_combos.is_empty() {
+            for (prop, val) in expanded_decls {
+                let decls = split_fallback_decls(&prop, &val);
+                let cond_key = match (style_pseudo, global_target) {
+                    ("", None) => String::new(),
+                    (p, None) => format!("{p}|"),
+                    (p, Some(gt)) => format!("{p}|global({gt})|"),
+                };
+                let slot_key = format!("{cond_key}{prop}");
+                let hash = fnv1a_hash8(&format!("base|{slot_key}|{val}"));
+                let cls = format!("pc-s-{hash}");
+                if self.emitted_atomic_classes.insert(cls.clone()) {
+                    let (selector, layer) = match global_target {
+                        Some(gt) => (format!(".{cls}{style_pseudo} :where({gt})"), Some("pc.inner".to_string())),
+                        None => (format!(".{cls}.{cls}{style_pseudo}"), None),
+                    };
+                    self.rules.push(CssRule {
+                        selector,
+                        layer,
+                        media: None,
+                        container: None,
+                        supports: None,
+                        starting_style: false,
+                        position_try: None,
+                        declarations: decls,
+                    });
+                }
+                entries.insert(slot_key, cls);
+            }
+        } else {
+            let mut all_branches: Vec<CssTriggerBranch> = Vec::new();
+            for and_group in &style.variant_combos {
+                let mut acc = vec![CssTriggerBranch {
+                    always_on: true,
+                    ..CssTriggerBranch::default()
+                }];
+                for vname in and_group {
+                    let v_branches = self.expand_variant_to_css_branches(file, dummy_comp, vname);
+                    let mut next = Vec::new();
+                    for left in &acc {
+                        for right in &v_branches {
+                            next.push(left.merge(right));
+                        }
+                    }
+                    acc = next;
+                }
+                all_branches.extend(acc);
+            }
+            for (prop, val) in expanded_decls {
+                let decls = split_fallback_decls(&prop, &val);
+                let combo_label = style
+                    .variant_combos
+                    .iter()
+                    .map(|g| g.join("+"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let cond_key = match (style_pseudo, global_target) {
+                    ("", None) => format!("v({combo_label})|"),
+                    (p, None) => format!("v({combo_label}){p}|"),
+                    (p, Some(gt)) => format!("v({combo_label}){p}|global({gt})|"),
+                };
+                let slot_key = format!("{cond_key}{prop}");
+                let hash = fnv1a_hash8(&format!("var|{slot_key}|{val}"));
+                let cls = format!("pc-s-{hash}");
+                if self.emitted_atomic_classes.insert(cls.clone()) {
+                    for branch in &all_branches {
+                        let media = (!branch.media.is_empty()).then(|| branch.media.join(" and "));
+                        let container = (!branch.container.is_empty()).then(|| branch.container.join(" and "));
+                        let supports = (!branch.supports.is_empty()).then(|| branch.supports.join(" and "));
+                        let mods = format!("{}{}", branch.classes.join(""), branch.pseudos.join(""));
+                        let elem_pseudos = format!("{}{}", branch.pseudo_elements.join(""), style_pseudo);
+                        let base_sel = if global_target.is_some() {
+                            format!(".{cls}{mods}{elem_pseudos}")
+                        } else {
+                            format!(".{cls}.{cls}{mods}{elem_pseudos}")
+                        };
+                        let full_sel = if branch.ancestors.is_empty() {
+                            base_sel
+                        } else {
+                            let mut sel = base_sel;
+                            for anc in &branch.ancestors {
+                                if anc.contains('&') {
+                                    sel = anc.replace('&', &sel);
+                                } else {
+                                    sel = format!("{anc} {sel}");
+                                }
+                            }
+                            sel
+                        };
+                        let (selector, layer) = match global_target {
+                            Some(gt) => (format!("{full_sel} :where({gt})"), Some("pc.inner".to_string())),
+                            None => (full_sel, None),
+                        };
+                        self.rules.push(CssRule {
+                            selector,
+                            layer,
+                            media,
+                            container,
+                            supports,
+                            starting_style: branch.starting_style,
+                            position_try: branch.position_try.clone(),
+                            declarations: decls.clone(),
+                        });
+                    }
+                }
+                entries.insert(slot_key, cls);
+            }
+        }
+
+        // 2. Transitive nested styles from `extends` + own `nested_styles`
+        let mut inherited_nested = Vec::new();
+        let mut visited = BTreeSet::new();
+        self.collect_extended_nested_styles(file, style, &mut inherited_nested, &mut visited);
+        for (src_file, nested) in inherited_nested {
+            self.emit_exported_style_block(&src_file, dummy_comp, &nested, entries);
+        }
+        for nested in &style.nested_styles {
+            self.emit_exported_style_block(file, dummy_comp, nested, entries);
         }
     }
 
@@ -3229,6 +3882,36 @@ impl<'a> CssLowerCtx<'a> {
         });
 
         if !is_local {
+            // Built-in lifecycle `enter` pose: when paired with `transition enter -> <to>`,
+            // emit `@starting-style` on `<to>`'s trigger branches PLUS `.v-enter` for Studio preview!
+            if vname == "enter" {
+                let mut out = vec![CssTriggerBranch {
+                    classes: vec![".v-enter".to_string()],
+                    always_on: false,
+                    ..CssTriggerBranch::default()
+                }];
+                let enter_targets: Vec<String> = owner_comp
+                    .transitions
+                    .iter()
+                    .filter(|tr| tr.from == "enter")
+                    .map(|tr| tr.to.clone())
+                    .collect();
+                if enter_targets.is_empty() {
+                    out.push(CssTriggerBranch {
+                        starting_style: true,
+                        always_on: false,
+                        ..CssTriggerBranch::default()
+                    });
+                } else {
+                    for target_state in enter_targets {
+                        for mut b in self.expand_variant_to_css_branches(file, owner_comp, &target_state) {
+                            b.starting_style = true;
+                            out.push(b);
+                        }
+                    }
+                }
+                return out;
+            }
             let vpath = RefPath {
                 segments: vname.split('.').map(str::to_string).collect(),
             };
@@ -3253,6 +3936,20 @@ impl<'a> CssLowerCtx<'a> {
                     out.extend(self.expand_trigger_combo(&owner_file, combo, &mut visited));
                 }
                 return out;
+            }
+            // Named `public trigger` or built-in portable trigger (e.g. `style variant hover` inside `public style`)
+            if self.graph.resolve_trigger(file, &vpath).is_some()
+                || paperclip::is_portable_trigger_name(vname)
+            {
+                let mut visited = BTreeSet::new();
+                let branches = self.expand_trigger_atom(
+                    file,
+                    &TriggerAtom::Reference(vpath),
+                    &mut visited,
+                );
+                if !branches.is_empty() {
+                    return branches;
+                }
             }
         }
 
@@ -3345,6 +4042,13 @@ impl<'a> CssLowerCtx<'a> {
                     b.container.push(cq.trim().to_string());
                 } else if let Some(sq) = trimmed.strip_prefix("@supports") {
                     b.supports.push(sq.trim().to_string());
+                } else if trimmed == "@starting-style" {
+                    b.starting_style = true;
+                } else if let Some(pt) = trimmed.strip_prefix("@position-try") {
+                    let pt_name = pt.trim();
+                    if !pt_name.is_empty() {
+                        b.position_try = Some(pt_name.to_string());
+                    }
                 } else if trimmed.contains('&') {
                     b.ancestors.push(trimmed.to_string());
                 } else if trimmed.starts_with("::") {
@@ -3383,6 +4087,35 @@ impl<'a> CssLowerCtx<'a> {
                         "focus" => {
                             b.pseudos.push(":focus-visible".to_string());
                             out.push(b);
+                        }
+                        "focusWithin" => {
+                            let mut b1 = CssTriggerBranch::default();
+                            b1.pseudos.push(":focus-within".to_string());
+                            out.push(b1);
+                            let mut b2 = CssTriggerBranch::default();
+                            b2.pseudos.push(":has(:focus-visible)".to_string());
+                            out.push(b2);
+                        }
+                        "open" => {
+                            for p in [":open", ":popover-open", "[open]"] {
+                                let mut ob = CssTriggerBranch::default();
+                                ob.pseudos.push(p.to_string());
+                                out.push(ob);
+                            }
+                        }
+                        "disabled" => {
+                            for p in [":disabled", "[aria-disabled=\"true\"]"] {
+                                let mut db = CssTriggerBranch::default();
+                                db.pseudos.push(p.to_string());
+                                out.push(db);
+                            }
+                        }
+                        "checked" => {
+                            for p in [":checked", "[aria-checked=\"true\"]"] {
+                                let mut cb = CssTriggerBranch::default();
+                                cb.pseudos.push(p.to_string());
+                                out.push(cb);
+                            }
                         }
                         "dark" => {
                             b.media.push("(prefers-color-scheme: dark)".to_string());
@@ -3599,6 +4332,8 @@ impl<'a> CssLowerCtx<'a> {
             media,
             container: None,
             supports: None,
+            starting_style: false,
+            position_try: None,
             declarations: decls,
         });
     }
@@ -3631,6 +4366,8 @@ impl<'a> CssLowerCtx<'a> {
             media,
             container: None,
             supports: None,
+            starting_style: false,
+            position_try: None,
             declarations: vec![(prop.to_string(), value.to_string())],
         });
     }
@@ -3797,6 +4534,7 @@ impl<'a> CssLowerCtx<'a> {
             let mut duration_secs = 0.6_f64;
             let mut easing = "ease-in-out".to_string();
             let mut stagger_secs = 0.0_f64;
+            let mut has_duration = false;
             for (name, val) in self.collect_resolved_transition_props(file, tr) {
                 match name.as_str() {
                     "motion" => {
@@ -3806,6 +4544,7 @@ impl<'a> CssLowerCtx<'a> {
                     "duration" => {
                         if let Some(secs) = expr_to_seconds(&val) {
                             duration_secs = secs.max(0.05);
+                            has_duration = true;
                         }
                     }
                     "easing" => {
@@ -3818,6 +4557,12 @@ impl<'a> CssLowerCtx<'a> {
                     }
                     _ => {}
                 }
+            }
+            if css_transition.is_none() && (has_duration || tr.from == "enter") {
+                css_transition = Some(format!(
+                    "all {}s {easing}",
+                    format_number(duration_secs)
+                ));
             }
 
             // Directional multi-stage transition waypoints (`transition * -> done { duration: 1.4s; 25% -> ignite with spring(...); 70% -> blastoff }`)
@@ -3906,13 +4651,19 @@ impl<'a> CssLowerCtx<'a> {
 
             if let Some(t_val) = css_transition {
                 let layer = self.base_rule_layer();
+                let mut decls = vec![("transition".to_string(), t_val)];
+                if tr.from == "enter" {
+                    decls.push(("transition-behavior".to_string(), "allow-discrete".to_string()));
+                }
                 self.rules.push(CssRule {
                     selector: format!(".{root_class}"),
                     layer,
                     media: None,
                     container: None,
                     supports: None,
-                    declarations: vec![("transition".to_string(), t_val)],
+                    starting_style: false,
+                    position_try: None,
+                    declarations: decls,
                 });
             }
         }
@@ -4653,10 +5404,47 @@ fn expand_structured_css_decl(prop: &str, expr: &Expr, out: &mut Vec<(String, St
             out.push(("-webkit-backdrop-filter".to_string(), val.clone()));
             out.push((css_prop, val));
         }
+        ("border-width", expr) if expr.as_str_like() == Some("hairline") => {
+            out.push(("border-width".to_string(), "1px".to_string()));
+        }
+        ("text-style", expr) => {
+            if let Some(role) = expr.as_str_like() {
+                let (sz, lh, wt) = match role.trim().to_ascii_lowercase().as_str() {
+                    "largetitle" | "large-title" => ("30px", "36px", Some("700")),
+                    "title" | "title1" => ("24px", "30px", Some("700")),
+                    "title2" => ("20px", "26px", Some("600")),
+                    "title3" => ("17px", "22px", Some("600")),
+                    "headline" => ("15px", "20px", Some("600")),
+                    "callout" => ("15px", "20px", None),
+                    "subheadline" => ("13px", "18px", None),
+                    "footnote" => ("13px", "18px", None),
+                    "caption" | "caption2" => ("12px", "16px", None),
+                    _ => ("14px", "20px", None),
+                };
+                out.push(("font-size".to_string(), sz.to_string()));
+                out.push(("line-height".to_string(), lh.to_string()));
+                if let Some(w) = wt {
+                    out.push(("font-weight".to_string(), w.to_string()));
+                }
+            }
+        }
         _ => {
             out.push((css_prop, format_css_prop_value(prop, expr)));
         }
     }
+}
+
+fn extract_glass_arg_css(args: &[CallArg], key: &str) -> Option<String> {
+    if let Some(found) = args.iter().find(|a| a.name.as_deref() == Some(key)) {
+        return Some(format_css_value(&found.value));
+    }
+    if key == "fallback" {
+        return args
+            .iter()
+            .find(|a| a.name.is_none())
+            .map(|a| format_css_value(&a.value));
+    }
+    None
 }
 
 fn format_css_value(expr: &Expr) -> String {
@@ -4687,6 +5475,26 @@ fn format_css_value(expr: &Expr) -> String {
             }
             format_expr(expr)
         }
+        Expr::FunctionCall { name, args } if name == "continuous" => args
+            .first()
+            .map(|a| format_css_value(&a.value))
+            .unwrap_or_else(|| "12px".to_string()),
+        Expr::FunctionCall { name, args } if name == "concentric" && args.len() >= 2 => {
+            format!(
+                "max(4px, calc({} - {}))",
+                format_css_value(&args[0].value),
+                format_css_value(&args[1].value)
+            )
+        }
+        Expr::FunctionCall { name, args } if name == "icon" => {
+            let val = args
+                .iter()
+                .find(|a| matches!(a.name.as_deref(), Some("material" | "web")))
+                .or_else(|| args.first())
+                .map(|a| expr_to_plain_text(&a.value))
+                .unwrap_or_default();
+            format!("\"{val}\"")
+        }
         Expr::FunctionCall { name, args } => format!(
             "{}({})",
             css_function_name(name),
@@ -4702,6 +5510,12 @@ fn format_css_value(expr: &Expr) -> String {
 fn expr_to_plain_text(expr: &Expr) -> String {
     match expr {
         Expr::Str(s) | Expr::Keyword(s) | Expr::HexColor(s) | Expr::Raw(s) => s.clone(),
+        Expr::FunctionCall { name, args } if name == "icon" => args
+            .iter()
+            .find(|a| matches!(a.name.as_deref(), Some("material" | "web")))
+            .or_else(|| args.first())
+            .map(|a| expr_to_plain_text(&a.value))
+            .unwrap_or_default(),
         other => format_expr(other),
     }
 }
@@ -4727,38 +5541,481 @@ fn sanitize_css_var(s: &str) -> String {
         .collect()
 }
 
-fn render_css(rules: &[CssRule], keyframes: &[String]) -> String {
-    let mut out = String::new();
-    for rule in rules {
-        let mut wrappers = Vec::new();
-        if let Some(ref l) = rule.layer {
-            wrappers.push(format!("@layer {l}"));
+fn fnv1a_hash8(input: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in input.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
+}
+
+/// Order `prefer(preferred, ..., fallback: fb)` arguments for CSS progressive enhancement:
+/// named `fallback:` values emit FIRST, followed by positional preferences in reverse order
+/// so the most preferred value appears LAST in CSS (winning when supported).
+fn order_prefer_args_for_css(args: &[paperclip::CallArg]) -> Vec<&paperclip::CallArg> {
+    let mut fallbacks: Vec<&paperclip::CallArg> = Vec::new();
+    let mut preferred: Vec<&paperclip::CallArg> = Vec::new();
+    for a in args {
+        if a.name.as_deref() == Some("fallback") {
+            fallbacks.push(a);
+        } else {
+            preferred.push(a);
         }
-        if let Some(ref m) = rule.media {
-            wrappers.push(format!("@media {m}"));
+    }
+    preferred.reverse();
+    fallbacks.extend(preferred);
+    fallbacks
+}
+
+fn split_fallback_decls(prop: &str, val: &str) -> Vec<(String, String)> {
+    if val.contains('\x1f') {
+        val.split('\x1f')
+            .map(|v| (prop.to_string(), v.to_string()))
+            .collect()
+    } else {
+        vec![(prop.to_string(), val.to_string())]
+    }
+}
+
+/// Expand 4-side shorthands (`padding`, `margin`, `inset`, `border-radius`) into canonical longhands
+/// Expand CSS shorthands into their canonical longhand declarations so shorthand↔longhand
+/// merging is 100% deterministic in either direction (both in `pcStyle(...)` and `css_mode = "atomic"`).
+fn expand_atomic_shorthand_for_pc_style(
+    prop: &str,
+    val: &str,
+    out: &mut Vec<(String, String)>,
+) {
+    // Preserve multi-value `fallback(...)` declarations intact.
+    if val.contains('\x1f') {
+        out.push((prop.to_string(), val.to_string()));
+        return;
+    }
+    let trimmed = val.trim();
+    match prop {
+        "padding" | "margin" | "inset" => {
+            let parts = split_css_top_level_ws(trimmed);
+            if let Some([t, r, b, l]) = expand_4side_parts(&parts) {
+                let join = |side: &str| {
+                    if prop == "inset" {
+                        side.to_string()
+                    } else {
+                        format!("{prop}-{side}")
+                    }
+                };
+                out.push((join("top"), t));
+                out.push((join("right"), r));
+                out.push((join("bottom"), b));
+                out.push((join("left"), l));
+                return;
+            }
         }
-        if let Some(ref c) = rule.container {
-            wrappers.push(format!("@container {c}"));
+        "padding-inline" | "margin-inline" => {
+            let prefix = prop.trim_end_matches("-inline");
+            let parts = split_css_top_level_ws(trimmed);
+            if let Some([start, end]) = expand_2side_parts(&parts) {
+                out.push((format!("{prefix}-left"), start));
+                out.push((format!("{prefix}-right"), end));
+                return;
+            }
         }
-        if let Some(ref s) = rule.supports {
-            wrappers.push(format!("@supports {s}"));
+        "padding-block" | "margin-block" => {
+            let prefix = prop.trim_end_matches("-block");
+            let parts = split_css_top_level_ws(trimmed);
+            if let Some([start, end]) = expand_2side_parts(&parts) {
+                out.push((format!("{prefix}-top"), start));
+                out.push((format!("{prefix}-bottom"), end));
+                return;
+            }
         }
-        for (i, w) in wrappers.iter().enumerate() {
-            out.push_str(&"  ".repeat(i));
-            out.push_str(w);
-            out.push_str(" {\n");
+        "border-radius" if !trimmed.contains('/') => {
+            let parts = split_css_top_level_ws(trimmed);
+            if let Some([tl, tr, br, bl]) = expand_4side_parts(&parts) {
+                out.push(("border-top-left-radius".to_string(), tl));
+                out.push(("border-top-right-radius".to_string(), tr));
+                out.push(("border-bottom-right-radius".to_string(), br));
+                out.push(("border-bottom-left-radius".to_string(), bl));
+                return;
+            }
         }
-        let pad = "  ".repeat(wrappers.len());
-        out.push_str(&format!("{pad}{} {{\n", rule.selector));
+        "gap" => {
+            let parts = split_css_top_level_ws(trimmed);
+            if let Some([row, col]) = expand_2side_parts(&parts) {
+                out.push(("row-gap".to_string(), row));
+                out.push(("column-gap".to_string(), col));
+                return;
+            }
+        }
+        "overflow" => {
+            let parts = split_css_top_level_ws(trimmed);
+            if let Some([x, y]) = expand_2side_parts(&parts) {
+                out.push(("overflow-x".to_string(), x));
+                out.push(("overflow-y".to_string(), y));
+                return;
+            }
+        }
+        "place-items" => {
+            let parts = split_css_top_level_ws(trimmed);
+            if let Some([a, j]) = expand_2side_parts(&parts) {
+                out.push(("align-items".to_string(), a));
+                out.push(("justify-items".to_string(), j));
+                return;
+            }
+        }
+        "place-content" => {
+            let parts = split_css_top_level_ws(trimmed);
+            if let Some([a, j]) = expand_2side_parts(&parts) {
+                out.push(("align-content".to_string(), a));
+                out.push(("justify-content".to_string(), j));
+                return;
+            }
+        }
+        "place-self" => {
+            let parts = split_css_top_level_ws(trimmed);
+            if let Some([a, j]) = expand_2side_parts(&parts) {
+                out.push(("align-self".to_string(), a));
+                out.push(("justify-self".to_string(), j));
+                return;
+            }
+        }
+        _ => {}
+    }
+    out.push((prop.to_string(), val.to_string()));
+}
+
+fn expand_2side_parts(parts: &[String]) -> Option<[String; 2]> {
+    match parts.len() {
+        1 => Some([parts[0].clone(), parts[0].clone()]),
+        2 => Some([parts[0].clone(), parts[1].clone()]),
+        _ => None,
+    }
+}
+
+/// Cascade priority tier for atomic CSS emission:
+/// - `0`: broad multi-property shorthands (`border`, `background`, `font`, `flex`, `grid`, ...)
+/// - `1`: partial/directional shorthands (`border-top`, `border-width`, `text-decoration`, ...)
+/// - `2`: canonical longhands (`padding-top`, `background-color`, `border-top-width`, ...)
+/// Sorting atomic rules stably by tier guarantees shorthands never clobber longhands regardless
+/// of which component encountered which property first.
+fn css_atomic_cascade_tier(prop: &str) -> u8 {
+    match prop {
+        "all" | "animation" | "background" | "border" | "columns" | "container" | "flex"
+        | "font" | "grid" | "list-style" | "mask" | "offset" | "outline" | "overflow"
+        | "padding" | "margin" | "inset" | "gap" | "place-content" | "place-items"
+        | "place-self" | "scroll-margin" | "scroll-padding" | "transition" => 0,
+        "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline"
+        | "border-block" | "border-width" | "border-style" | "border-color" | "border-radius"
+        | "border-image" | "flex-flow" | "grid-area" | "grid-column" | "grid-row"
+        | "grid-template" | "text-decoration" | "text-emphasis" | "column-rule"
+        | "padding-inline" | "padding-block" | "margin-inline" | "margin-block" => 1,
+        _ => 2,
+    }
+}
+
+fn split_css_top_level_ws(s: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if !cur.is_empty() {
+                    parts.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
+
+fn expand_4side_parts(parts: &[String]) -> Option<[String; 4]> {
+    match parts.len() {
+        1 => Some([
+            parts[0].clone(),
+            parts[0].clone(),
+            parts[0].clone(),
+            parts[0].clone(),
+        ]),
+        2 => Some([
+            parts[0].clone(),
+            parts[1].clone(),
+            parts[0].clone(),
+            parts[1].clone(),
+        ]),
+        3 => Some([
+            parts[0].clone(),
+            parts[1].clone(),
+            parts[2].clone(),
+            parts[1].clone(),
+        ]),
+        4 => Some([
+            parts[0].clone(),
+            parts[1].clone(),
+            parts[2].clone(),
+            parts[3].clone(),
+        ]),
+        _ => None,
+    }
+}
+
+/// Optional atomic CSS deduplication pass (`css_mode = "atomic"`):
+/// Deduplicates plain single-element rules (`.Comp-tag-id { ... }`) into shared `.p-<hash8>`
+/// atomic rules while preserving each element's readable marker class on DOM nodes.
+fn apply_atomic_css_pass(
+    rules: &mut Vec<CssRule>,
+    components: &mut [LoweredComponent],
+    frames: &mut [(Option<FrameBounds>, HtmlNode)],
+) {
+    // Track per-element winning class per (at-rule-scope, property) so shorthand expansion
+    // followed by a later longhand on the same element emits only the winning class.
+    let mut elem_prop_class: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut emitted_atomic: BTreeSet<String> = BTreeSet::new();
+    let mut atomic_rules: Vec<(u8, usize, CssRule)> = Vec::new();
+    let mut preserved_rules: Vec<CssRule> = Vec::with_capacity(rules.len());
+
+    for rule in rules.drain(..) {
+        let is_plain_single_class = rule.selector.starts_with('.')
+            && !rule.selector.starts_with(".pc-s-")
+            && !rule.selector[1..].contains(|c: char| {
+                c.is_whitespace() || matches!(c, '.' | ':' | '[' | '>' | '+' | '~' | ',')
+            })
+            && rule.layer.is_none()
+            && !rule.starting_style
+            && rule.position_try.is_none();
+
+        if !is_plain_single_class {
+            preserved_rules.push(rule);
+            continue;
+        }
+
+        let elem_class = rule.selector[1..].to_string();
+        // Keep consecutive duplicate keys (e.g. `fallback(100vh, 100dvh)`) grouped together,
+        // while expanding single-value shorthands into canonical longhands so shorthands and
+        // longhands merge deterministically across components.
+        let mut grouped_decls: Vec<(String, Vec<String>)> = Vec::new();
         for (k, v) in &rule.declarations {
-            out.push_str(&format!("{pad}  {k}: {v};\n"));
+            if let Some((_, vals)) = grouped_decls.iter_mut().find(|(ek, _)| ek == k) {
+                vals.push(v.clone());
+            } else {
+                grouped_decls.push((k.clone(), vec![v.clone()]));
+            }
         }
-        out.push_str(&format!("{pad}}}\n"));
-        for i in (0..wrappers.len()).rev() {
-            out.push_str(&"  ".repeat(i));
-            out.push_str("}\n");
+
+        let mut expanded_groups: Vec<(String, Vec<String>)> = Vec::new();
+        for (k, vals) in grouped_decls {
+            if vals.len() == 1 {
+                let mut exp = Vec::new();
+                expand_atomic_shorthand_for_pc_style(&k, &vals[0], &mut exp);
+                for (ek, ev) in exp {
+                    if let Some(pos) = expanded_groups.iter().position(|(pk, _)| pk == &ek) {
+                        expanded_groups[pos].1 = vec![ev];
+                    } else {
+                        expanded_groups.push((ek, vec![ev]));
+                    }
+                }
+            } else if let Some(pos) = expanded_groups.iter().position(|(pk, _)| pk == &k) {
+                expanded_groups[pos].1 = vals;
+            } else {
+                expanded_groups.push((k, vals));
+            }
         }
-        out.push('\n');
+
+        let scope_prefix = format!(
+            "{}|{}|{}",
+            rule.media.as_deref().unwrap_or(""),
+            rule.container.as_deref().unwrap_or(""),
+            rule.supports.as_deref().unwrap_or(""),
+        );
+
+        for (k, vals) in expanded_groups {
+            let key_str = format!("{scope_prefix}|{k}|{}", vals.join("\x1f"));
+            let cls = format!("p-{}", fnv1a_hash8(&key_str));
+            if emitted_atomic.insert(cls.clone()) {
+                let tier = css_atomic_cascade_tier(&k);
+                let seq = atomic_rules.len();
+                atomic_rules.push((
+                    tier,
+                    seq,
+                    CssRule {
+                        selector: format!(".{cls}"),
+                        layer: rule.layer.clone(),
+                        media: rule.media.clone(),
+                        container: rule.container.clone(),
+                        supports: rule.supports.clone(),
+                        starting_style: false,
+                        position_try: None,
+                        declarations: vals.into_iter().map(|v| (k.clone(), v)).collect(),
+                    },
+                ));
+            }
+            let slot_key = format!("{scope_prefix}|{k}");
+            let slots = elem_prop_class.entry(elem_class.clone()).or_default();
+            if let Some((_, existing_cls)) = slots.iter_mut().find(|(sk, _)| sk == &slot_key) {
+                *existing_cls = cls;
+            } else {
+                slots.push((slot_key, cls));
+            }
+        }
+    }
+
+    // Sort atomic rules by cascade tier (broad shorthands → partial shorthands → longhands)
+    // and emit them BEFORE variant/pseudo/public-style rules.
+    atomic_rules.sort_by_key(|(tier, seq, _)| (*tier, *seq));
+    let mut next_rules: Vec<CssRule> =
+        Vec::with_capacity(atomic_rules.len() + preserved_rules.len());
+    for (_, _, r) in atomic_rules {
+        next_rules.push(r);
+    }
+    next_rules.extend(preserved_rules);
+    *rules = next_rules;
+
+    let atomic_by_elem: BTreeMap<String, Vec<String>> = elem_prop_class
+        .into_iter()
+        .map(|(elem, slots)| {
+            let mut classes = Vec::new();
+            for (_, cls) in slots {
+                if !classes.contains(&cls) {
+                    classes.push(cls);
+                }
+            }
+            (elem, classes)
+        })
+        .collect();
+
+    fn attach_atomic_classes(node: &mut HtmlNode, map: &BTreeMap<String, Vec<String>>) {
+        match node {
+            HtmlNode::Element {
+                class_name,
+                children,
+                ..
+            } => {
+                let existing: Vec<String> =
+                    class_name.split_whitespace().map(str::to_string).collect();
+                let mut extra = Vec::new();
+                for cls in &existing {
+                    if let Some(atomics) = map.get(cls) {
+                        for a in atomics {
+                            if !existing.contains(a) && !extra.contains(a) {
+                                extra.push(a.clone());
+                            }
+                        }
+                    }
+                }
+                if !extra.is_empty() {
+                    if !class_name.is_empty() {
+                        class_name.push(' ');
+                    }
+                    class_name.push_str(&extra.join(" "));
+                }
+                for ch in children {
+                    attach_atomic_classes(ch, map);
+                }
+            }
+            HtmlNode::Text {
+                class_name: Some(cls_str),
+                ..
+            } => {
+                let existing: Vec<String> =
+                    cls_str.split_whitespace().map(str::to_string).collect();
+                let mut extra = Vec::new();
+                for cls in &existing {
+                    if let Some(atomics) = map.get(cls) {
+                        for a in atomics {
+                            if !existing.contains(a) && !extra.contains(a) {
+                                extra.push(a.clone());
+                            }
+                        }
+                    }
+                }
+                if !extra.is_empty() {
+                    cls_str.push(' ');
+                    cls_str.push_str(&extra.join(" "));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for comp in components {
+        attach_atomic_classes(&mut comp.root, &atomic_by_elem);
+        if let Some(atomics) = atomic_by_elem.get(&comp.root_class) {
+            if !atomics.is_empty() {
+                comp.root_class = format!("{} {}", comp.root_class, atomics.join(" "));
+            }
+        }
+    }
+    for (_, frame_node) in frames {
+        attach_atomic_classes(frame_node, &atomic_by_elem);
+    }
+}
+
+fn render_single_css_rule(out: &mut String, rule: &CssRule) {
+    if let Some(ref pt) = rule.position_try {
+        out.push_str(&format!("@position-try {pt} {{\n"));
+        for (k, v) in &rule.declarations {
+            out.push_str(&format!("  {k}: {v};\n"));
+        }
+        out.push_str("}\n\n");
+        return;
+    }
+    let mut wrappers = Vec::new();
+    if let Some(ref l) = rule.layer {
+        wrappers.push(format!("@layer {l}"));
+    }
+    if let Some(ref m) = rule.media {
+        wrappers.push(format!("@media {m}"));
+    }
+    if let Some(ref c) = rule.container {
+        wrappers.push(format!("@container {c}"));
+    }
+    if let Some(ref s) = rule.supports {
+        wrappers.push(format!("@supports {s}"));
+    }
+    if rule.starting_style {
+        wrappers.push("@starting-style".to_string());
+    }
+    for (i, w) in wrappers.iter().enumerate() {
+        out.push_str(&"  ".repeat(i));
+        out.push_str(w);
+        out.push_str(" {\n");
+    }
+    let pad = "  ".repeat(wrappers.len());
+    out.push_str(&format!("{pad}{} {{\n", rule.selector));
+    for (k, v) in &rule.declarations {
+        out.push_str(&format!("{pad}  {k}: {v};\n"));
+    }
+    out.push_str(&format!("{pad}}}\n"));
+    for i in (0..wrappers.len()).rev() {
+        out.push_str(&"  ".repeat(i));
+        out.push_str("}\n");
+    }
+    out.push('\n');
+}
+
+fn render_css(property_rules: &[String], rules: &[CssRule], keyframes: &[String]) -> String {
+    let mut out = String::new();
+    for pr in property_rules {
+        out.push_str(pr);
+        out.push_str("\n\n");
+    }
+    // Emit regular rules first, then `@starting-style` rules strictly after so entry transitions work!
+    for rule in rules.iter().filter(|r| !r.starting_style) {
+        render_single_css_rule(&mut out, rule);
+    }
+    for rule in rules.iter().filter(|r| r.starting_style) {
+        render_single_css_rule(&mut out, rule);
     }
     for kf in keyframes {
         out.push_str(kf);
@@ -4950,6 +6207,7 @@ fn html_attr_type_for_tag(tag: &str) -> &'static str {
     match tag {
         "a" => "React.AnchorHTMLAttributes<HTMLAnchorElement>",
         "button" => "React.ButtonHTMLAttributes<HTMLButtonElement>",
+        "dialog" => "React.DialogHTMLAttributes<HTMLDialogElement>",
         "form" => "React.FormHTMLAttributes<HTMLFormElement>",
         "img" => "React.ImgHTMLAttributes<HTMLImageElement>",
         "input" => "React.InputHTMLAttributes<HTMLInputElement>",
@@ -4958,7 +6216,37 @@ fn html_attr_type_for_tag(tag: &str) -> &'static str {
         "textarea" => "React.TextareaHTMLAttributes<HTMLTextAreaElement>",
         "video" => "React.VideoHTMLAttributes<HTMLVideoElement>",
         "canvas" => "React.CanvasHTMLAttributes<HTMLCanvasElement>",
+        "svg" => "React.SVGAttributes<SVGSVGElement>",
         _ => "React.HTMLAttributes<HTMLElement>",
+    }
+}
+
+fn html_element_type_for_tag(tag: &str) -> &'static str {
+    match tag {
+        "a" => "HTMLAnchorElement",
+        "button" => "HTMLButtonElement",
+        "dialog" => "HTMLDialogElement",
+        "form" => "HTMLFormElement",
+        "img" => "HTMLImageElement",
+        "input" => "HTMLInputElement",
+        "label" => "HTMLLabelElement",
+        "select" => "HTMLSelectElement",
+        "textarea" => "HTMLTextAreaElement",
+        "video" => "HTMLVideoElement",
+        "canvas" => "HTMLCanvasElement",
+        "svg" => "SVGSVGElement",
+        _ => "HTMLElement",
+    }
+}
+
+fn component_root_tag(comp: &LoweredComponent) -> Option<&str> {
+    match &comp.root {
+        HtmlNode::Element {
+            tag,
+            react_instance: None,
+            ..
+        } => Some(tag.as_str()),
+        _ => None,
     }
 }
 
@@ -5068,6 +6356,7 @@ fn type_expr_to_react_ts(ty: &TypeExpr) -> String {
             PrimitiveType::Insets => "PcInsets".to_string(),
             PrimitiveType::Vec2 => "[number, number]".to_string(),
             PrimitiveType::Vec3 => "[number, number, number]".to_string(),
+            PrimitiveType::Slot => "React.ReactNode".to_string(),
         },
         TypeExpr::Literal { value } => value.format_inline(),
         TypeExpr::Named { path } => path.display(),
@@ -5291,7 +6580,45 @@ fn wrap_css_var_fmt(expr_ts: &str, fmt: Option<&str>) -> String {
     }
 }
 
-fn write_base_props_type(out: &mut String, comp: &LoweredComponent, meta: &ComponentReactMeta) {
+fn write_pc_style_ts_types(out: &mut String) {
+    out.push_str(
+        "export type PcStyle = Readonly<Record<string, string>>;\n\
+         export type PcStyleInput = PcStyle | string | false | null | undefined | readonly PcStyleInput[];\n\n",
+    );
+}
+
+fn write_pc_style_runtime_helper(out: &mut String) {
+    out.push_str(
+        "export function pcStyle(...inputs: PcStyleInput[]): string {\n\
+           const slots: Record<string, string> = {};\n\
+           const extra: string[] = [];\n\
+           const visit = (item: PcStyleInput): void => {\n\
+             if (!item) return;\n\
+             if (typeof item === \"string\") {\n\
+               if (item.trim()) extra.push(item.trim());\n\
+               return;\n\
+             }\n\
+             if (Array.isArray(item)) {\n\
+               for (const sub of item) visit(sub);\n\
+               return;\n\
+             }\n\
+             for (const k of Object.keys(item)) {\n\
+               const v = (item as PcStyle)[k];\n\
+               if (v) slots[k] = v;\n\
+             }\n\
+           };\n\
+           for (const inp of inputs) visit(inp);\n\
+           return [...Object.values(slots), ...extra].join(\" \");\n\
+         }\n\n",
+    );
+}
+
+fn write_base_props_type(
+    out: &mut String,
+    comp: &LoweredComponent,
+    meta: &ComponentReactMeta,
+) -> Vec<String> {
+    let root_tag = component_root_tag(comp);
     out.push_str(&format!("export type Base{}Props = {{\n", comp.name));
     let mut emitted_keys = BTreeSet::new();
     for (_ns, prop, inferred_ty) in &comp.props {
@@ -5370,9 +6697,26 @@ fn write_base_props_type(out: &mut String, comp: &LoweredComponent, meta: &Compo
     }
     out.push_str("  className?: string;\n");
     out.push_str("  style?: React.CSSProperties;\n");
+    out.push_str("  pcStyle?: PcStyleInput;\n");
     out.push_str("  $$scopeClassName?: string;\n");
     out.push_str("  children?: React.ReactNode;\n");
-    out.push_str("};\n\n");
+    for k in ["className", "style", "pcStyle", "$$scopeClassName", "children"] {
+        emitted_keys.insert(k.to_string());
+    }
+    if let Some(tag) = root_tag {
+        let attr_ty = html_attr_type_for_tag(tag);
+        let omit_union = emitted_keys
+            .iter()
+            .map(|k| serde_json::to_string(k).unwrap_or_else(|_| format!("\"{k}\"")))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        out.push_str(&format!(
+            "}} & Omit<{attr_ty}, {omit_union}> & {{ [dataAttr: `data-${{string}}`]: string | number | boolean | undefined }};\n\n"
+        ));
+    } else {
+        out.push_str("};\n\n");
+    }
+    emitted_keys.into_iter().collect()
 }
 
 /// One-way React/TSX codegen from a lowered [`HtmlCssOutput`] using default [`MountCodegen`].
@@ -5612,7 +6956,11 @@ pub fn emit_react_tsx_with_options(
         }
     }
 
-    if !css_import_path.is_empty() && (!output.components.is_empty() || !output.public_tokens.is_empty()) {
+    if !css_import_path.is_empty()
+        && (!output.components.is_empty()
+            || !output.public_tokens.is_empty()
+            || !output.public_styles.is_empty())
+    {
         out.push_str(&format!("import \"{css_import_path}\";\n"));
     }
 
@@ -5685,10 +7033,39 @@ pub fn emit_react_tsx_with_options(
         out.push('\n');
     }
 
+    // Emit `PcStyle` / `pcStyle(...)` helper when exporting `public style`s or React components
+    if !output.public_styles.is_empty() || !output.components.is_empty() {
+        write_pc_style_ts_types(&mut out);
+        write_pc_style_runtime_helper(&mut out);
+    }
+
     // Export public design tokens as CSS variable references (matching original Paperclip)
     if !output.public_tokens.is_empty() {
         for (name, css_var) in &output.public_tokens {
             out.push_str(&format!("export const {name} = \"var({css_var})\";\n"));
+        }
+        out.push('\n');
+    }
+
+    // Export public styles as deterministic atomic `PcStyle` handles (composable via `pcStyle(...)`)
+    if !output.public_styles.is_empty() {
+        for es in &output.public_styles {
+            let entries: Vec<String> = es
+                .entries
+                .iter()
+                .map(|(k, cls)| {
+                    format!(
+                        "{}: {}",
+                        serde_json::to_string(k).unwrap_or_else(|_| format!("\"{k}\"")),
+                        serde_json::to_string(cls).unwrap_or_else(|_| format!("\"{cls}\""))
+                    )
+                })
+                .collect();
+            out.push_str(&format!(
+                "export const {}: PcStyle = {{ {} }};\n",
+                es.name,
+                entries.join(", ")
+            ));
         }
         out.push('\n');
     }
@@ -5704,7 +7081,7 @@ pub fn emit_react_tsx_with_options(
         })
         .collect();
 
-    if metas.iter().any(|m| !m.named_nodes.is_empty()) {
+    if !output.components.is_empty() {
         out.push_str(
             "function _omit<T extends Record<string, unknown>>(obj: T | undefined, keys: readonly string[]): Record<string, unknown> {\n\
                if (!obj) return {};\n\
@@ -5718,13 +7095,16 @@ pub fn emit_react_tsx_with_options(
     }
 
     for (comp, meta) in output.components.iter().zip(metas.iter()) {
-        write_base_props_type(&mut out, comp, meta);
+        let own_prop_keys = write_base_props_type(&mut out, comp, meta);
+        let root_el_ty = component_root_tag(comp)
+            .map(html_element_type_for_tag)
+            .unwrap_or("HTMLElement");
 
         let react_script = react_script_for_component(comp);
         let export_kw = if comp.is_public { "export " } else { "" };
 
         out.push_str(&format!(
-            "const _{} = React.forwardRef<HTMLElement, Base{}Props>(function _{}(props, ref) {{\n",
+            "const _{} = React.forwardRef<{root_el_ty}, Base{}Props>(function _{}(props, ref) {{\n",
             comp.name, comp.name, comp.name
         ));
 
@@ -5815,11 +7195,11 @@ pub fn emit_react_tsx_with_options(
                 }
             }
         }
-        out.push_str(", props.$$scopeClassName, props.className");
+        out.push_str(", props.$$scopeClassName, props.pcStyle ? pcStyle(props.pcStyle) : \"\"");
         if let Some(rn) = root_named {
             out.push_str(&format!(", props.{rn}?.className"));
         }
-        out.push_str("].filter(Boolean).join(\" \");\n");
+        out.push_str(", props.className].filter(Boolean).join(\" \");\n");
 
         if !comp.dynamic_css_vars.is_empty() {
             out.push_str("  const rootStyle = {\n");
@@ -5877,6 +7257,7 @@ pub fn emit_react_tsx_with_options(
             2,
             true,
             !comp.dynamic_css_vars.is_empty(),
+            &own_prop_keys,
             &meta,
             &required_props,
             opts,
@@ -5977,11 +7358,30 @@ pub fn emit_react_dts_with_import_ext(
         out.push('\n');
     }
     write_ts_type_decls(&mut out, output, &ts_usage);
+    if !output.public_styles.is_empty() || !output.components.is_empty() {
+        write_pc_style_ts_types(&mut out);
+        out.push_str("export declare function pcStyle(...inputs: PcStyleInput[]): string;\n\n");
+    }
+    if !output.public_tokens.is_empty() {
+        for (name, _) in &output.public_tokens {
+            out.push_str(&format!("export declare const {name}: string;\n"));
+        }
+        out.push('\n');
+    }
+    if !output.public_styles.is_empty() {
+        for es in &output.public_styles {
+            out.push_str(&format!("export declare const {}: PcStyle;\n", es.name));
+        }
+        out.push('\n');
+    }
     for (comp, meta) in &comp_metas {
         write_base_props_type(&mut out, comp, meta);
+        let root_el_ty = component_root_tag(comp)
+            .map(html_element_type_for_tag)
+            .unwrap_or("HTMLElement");
         if comp.is_public {
             out.push_str(&format!(
-                "export declare const {}: React.ComponentType<Base{}Props & React.RefAttributes<HTMLElement>>;\n\n",
+                "export declare const {}: React.ComponentType<Base{}Props & React.RefAttributes<{root_el_ty}>>;\n\n",
                 comp.name, comp.name
             ));
         }
@@ -6124,6 +7524,7 @@ fn write_jsx_node(
     indent_lvl: usize,
     is_root: bool,
     has_dynamic_vars: bool,
+    root_own_keys: &[String],
     meta: &ComponentReactMeta,
     required_props: &BTreeSet<String>,
     opts: &ReactCodegenOptions,
@@ -6246,7 +7647,32 @@ fn write_jsx_node(
 
             out.push_str(&format!("{pad}<{jsx_tag}"));
             if is_root {
-                out.push_str(" ref={ref as React.Ref<never>}");
+                if exposed_name.is_some() {
+                    out.push_str(" ref={ref as React.Ref<never>}");
+                } else if html_element_type_for_tag(tag) != "HTMLElement" {
+                    out.push_str(" ref={ref}");
+                } else {
+                    let jsx_el = match tag.as_str() {
+                        "div" => "HTMLDivElement",
+                        "span" => "HTMLSpanElement",
+                        "p" => "HTMLParagraphElement",
+                        "ul" => "HTMLUListElement",
+                        "ol" => "HTMLOListElement",
+                        "li" => "HTMLLIElement",
+                        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "HTMLHeadingElement",
+                        "table" => "HTMLTableElement",
+                        "tr" => "HTMLTableRowElement",
+                        "td" | "th" => "HTMLTableCellElement",
+                        "hr" => "HTMLHRElement",
+                        "pre" => "HTMLPreElement",
+                        _ => "HTMLElement",
+                    };
+                    if jsx_el == "HTMLElement" {
+                        out.push_str(" ref={ref}");
+                    } else {
+                        out.push_str(&format!(" ref={{ref as React.Ref<{jsx_el}>}}"));
+                    }
+                }
             }
             for (k, v) in attrs {
                 if let Some(pname) = attr_props.get(k) {
@@ -6255,6 +7681,16 @@ fn write_jsx_node(
                 } else {
                     out.push_str(&format!(" {k}=\"{}\"", escape_html(v)));
                 }
+            }
+            if is_root {
+                let own_list = root_own_keys
+                    .iter()
+                    .map(|k| serde_json::to_string(k).unwrap_or_else(|_| format!("\"{k}\"")))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                out.push_str(&format!(
+                    " {{..._omit(props as Record<string, unknown>, [{own_list}])}}"
+                ));
             }
             if let Some(el_name) = exposed_name {
                 let omit_keys = match (is_root, !children.is_empty()) {
@@ -6475,6 +7911,7 @@ fn write_jsx_children(
                     indent_lvl,
                     false,
                     false,
+                    &[],
                     meta,
                     required_props,
                     opts,

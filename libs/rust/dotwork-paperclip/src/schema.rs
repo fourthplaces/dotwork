@@ -2,10 +2,10 @@
 //! `dotwork/brushwork`) registered onto [`paperclip::TargetSchemaRegistry`].
 
 use paperclip::{
-    ElementRole, ElementSchema, EmbedMode, MotionSchema, PointerMode, TargetRuntimeKind,
-    TargetSchema, TargetSchemaRegistry, TriggerSchema,
+    ElementRole, ElementSchema, EmbedMode, LinterRegistry, MotionSchema, PointerMode,
+    TargetRuntimeKind, TargetSchema, TargetSchemaRegistry, TriggerSchema,
 };
-use paperclip_html::html_target_schema;
+use paperclip_html::{html_target_schema, HtmlLinter};
 use paperclip_native::{compose_schema, swiftui_schema};
 
 /// Build a [`TargetSchemaRegistry`] preloaded with `html` (`paperclip-html`),
@@ -18,6 +18,13 @@ pub fn dotwork_schema_registry() -> TargetSchemaRegistry {
     reg.register(compose_schema());
     reg.register(skin_target_schema());
     reg.register(brushwork_target_schema());
+    reg
+}
+
+/// Build a [`LinterRegistry`] preloaded with first-party target linters (`HtmlLinter` for `target html`).
+pub fn dotwork_linter_registry() -> LinterRegistry {
+    let mut reg = LinterRegistry::new();
+    reg.register(HtmlLinter);
     reg
 }
 

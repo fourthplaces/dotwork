@@ -132,7 +132,24 @@ fn prepare_macos_swiftui_runner(
         })
         .unwrap_or_default();
 
-    let companion_sources = load_sibling_swift_controllers(req.pc_path.as_deref());
+    // Prefer virtual in-memory `TreeView` companion `.swift` controllers when supplied in
+    // `compiled_payload.companionSources` (zero `std::fs` read for historical beats & DAG Takes!),
+    // falling back to live sibling disk controllers only when absent.
+    let companion_sources = match req
+        .compiled_payload
+        .get("companionSources")
+        .and_then(Value::as_object)
+    {
+        Some(obj) if !obj.is_empty() => {
+            let mut list: Vec<(String, String)> = obj
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect();
+            list.sort_by(|a, b| a.0.cmp(&b.0));
+            list
+        }
+        _ => load_sibling_swift_controllers(req.pc_path.as_deref()),
+    };
     let has_interactive_root = companion_sources
         .iter()
         .any(|(_, src)| src.contains("struct DotworkPreviewRoot"));
@@ -411,5 +428,56 @@ mod tests {
         assert!(surface_stream::SWIFT_STREAM_CORE.contains("kVTProfileLevel_H264_Baseline_AutoLevel"));
         assert!(harness.contains("NSApp.postEvent"));
         assert!(harness.contains("restoreState"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prism_phone_compiles_real_studio_live_stream_binary() {
+        use crate::surface_runner::RunnerClientIdentity;
+        use dotwork_paperclip::paperclip_native;
+
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let ios_pc = repo_root.join("examples/prism-phone/pc/ios/app.pc");
+        let graph = paperclip::PcGraph::load_fs(&ios_pc).expect("load prism-phone ios/app.pc");
+        let compiled = paperclip_native::compile_swiftui_with_options(
+            &graph,
+            &paperclip_native::SwiftUiOptions {
+                instrument_bounds: true,
+                emit_previews: false,
+                ..Default::default()
+            },
+        )
+        .expect("compile instrumented prism-phone SwiftUI");
+
+        let launch = SurfaceRunnerLaunch {
+            target_id: "swiftui".to_string(),
+            pc_path: Some(ios_pc),
+            compiled_payload: json!({
+                "instrumentedSwift": compiled.swift,
+                "previewableComponents": compiled.previewable_components,
+                "defaultComponent": "FeedStoryCard",
+            }),
+            component: Some("DotworkPreviewRoot".to_string()),
+            width: 393,
+            height: 852,
+            scale: 2.0,
+            color_scheme: "light".to_string(),
+            client_identity: RunnerClientIdentity::default(),
+        };
+        let prepared = SWIFTUI_RUNNER_BACKEND
+            .prepare(&launch)
+            .expect("Studio SwiftUI live-stream binary for prism-phone must compile cleanly");
+        assert!(
+            prepared.program.is_file(),
+            "expected compiled live-stream runner binary at {:?}",
+            prepared.program
+        );
     }
 }

@@ -334,13 +334,37 @@ export function StatesSection(props: StatesSectionProps) {
     }
   }
 
+  const instanceLinkSection = props.instanceComponent ? (
+    <section className="dw-insp-section dw-states-section" data-testid="instance-component-section">
+      <div className="dw-insp-section-head">
+        <span className="dw-insp-section-title">Component</span>
+        <button
+          type="button"
+          className="dw-states-scope-tag"
+          data-testid="instance-go-to-component-btn"
+          title={`Open ${props.instanceComponent.name} component to edit or add variants`}
+          style={{
+            cursor: 'pointer',
+            background: 'transparent',
+            border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
+            borderRadius: 5,
+            padding: '2px 7px',
+          }}
+          onClick={props.instanceComponent.onGoToComponent}
+        >
+          {props.instanceComponent.name} ↗
+        </button>
+      </div>
+    </section>
+  ) : null;
+
   if (
     checkableVariants.length === 0 &&
     groupedVariants.size === 0 &&
     !props.supportsSave &&
     !props.supportsExplore
   ) {
-    return null;
+    return instanceLinkSection;
   }
 
   const activeGroupIds: string[] = [];
@@ -398,7 +422,9 @@ export function StatesSection(props: StatesSectionProps) {
   };
 
   return (
-    <VariantBarSection
+    <>
+      {instanceLinkSection}
+      <VariantBarSection
       root={{
         'data-testid': 'states-section',
         onKeyDown: (e) => {
@@ -804,5 +830,6 @@ export function StatesSection(props: StatesSectionProps) {
         ) : null
       }
     />
+    </>
   );
 }

@@ -31,7 +31,319 @@ pub(crate) const RESERVED_CHILD_KEYWORDS: &[&str] =
 /// Parse a `.pc` source string into a [`Document`] with deterministic node IDs.
 pub fn parse_document(source: &str, file_id: &str) -> Result<Document, ParseError> {
     let mut parser = Parser::new(source, file_id);
-    parser.parse_document()
+    let mut doc = parser.parse_document()?;
+    doc.lint_allows = extract_and_bind_lint_allows(source, &doc);
+    Ok(doc)
+}
+
+/// Extract `// pc-allow(<rules>): <reason>` comments from `.pc` source (ignoring strings and
+/// block comments) and bind each directive to its target AST node ID so serialization preserves it.
+fn extract_and_bind_lint_allows(source: &str, doc: &Document) -> Vec<LintAllowDirective> {
+    let mut directives: Vec<LintAllowDirective> = Vec::new();
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut col = 1usize;
+    let mut str_quote: Option<u8> = None;
+    let mut escape = false;
+    let mut in_block_comment = false;
+    let mut code_on_current_line = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+
+        if in_block_comment {
+            if b == b'*' && next == Some(b'/') {
+                in_block_comment = false;
+                i += 2;
+                col += 2;
+                continue;
+            }
+            if b == b'\n' {
+                line += 1;
+                col = 1;
+                code_on_current_line = false;
+            } else {
+                col += 1;
+            }
+            i += 1;
+            continue;
+        }
+
+        if let Some(q) = str_quote {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == q {
+                str_quote = None;
+            }
+            if b == b'\n' {
+                line += 1;
+                col = 1;
+                code_on_current_line = false;
+            } else {
+                col += 1;
+            }
+            i += 1;
+            continue;
+        }
+
+        if b == b'/' && next == Some(b'*') {
+            in_block_comment = true;
+            i += 2;
+            col += 2;
+            continue;
+        }
+
+        if b == b'/' && next == Some(b'/') {
+            let start_pos = i;
+            let start_line = line;
+            let start_col = col;
+            let mut end_pos = i + 2;
+            while end_pos < bytes.len() && bytes[end_pos] != b'\n' {
+                end_pos += 1;
+            }
+            let comment_body = source[i + 2..end_pos].trim();
+            if let Some(rest) = comment_body
+                .strip_prefix("pc-allow")
+                .or_else(|| comment_body.strip_prefix("pc-ignore"))
+            {
+                let rest_trimmed = rest.trim_start();
+                let is_directive = comment_body.starts_with("pc-allow")
+                    && (rest.is_empty()
+                        || rest.starts_with('(')
+                        || rest.starts_with(':')
+                        || rest.starts_with(char::is_whitespace))
+                    || comment_body.starts_with("pc-ignore")
+                        && (rest.is_empty()
+                            || rest.starts_with('(')
+                            || rest.starts_with(':')
+                            || rest.starts_with(char::is_whitespace));
+                if is_directive {
+                    let (rules, reason) = parse_pc_allow_body(comment_body, rest_trimmed);
+                    let target_line = if code_on_current_line {
+                        start_line
+                    } else {
+                        find_next_code_line(source, end_pos, start_line)
+                    };
+                    directives.push(LintAllowDirective {
+                        rules,
+                        reason,
+                        raw: Some(comment_body.to_string()),
+                        line: start_line,
+                        target_line,
+                        target_id: None,
+                        span: Span {
+                            start: start_pos,
+                            end: end_pos,
+                            line: start_line,
+                            col: start_col,
+                        },
+                    });
+                }
+            }
+            i = end_pos;
+            col += end_pos - start_pos;
+            continue;
+        }
+
+        if b == b'"' || b == b'\'' {
+            str_quote = Some(b);
+            code_on_current_line = true;
+            i += 1;
+            col += 1;
+            continue;
+        }
+
+        if b == b'\n' {
+            line += 1;
+            col = 1;
+            code_on_current_line = false;
+        } else {
+            if !b.is_ascii_whitespace() {
+                code_on_current_line = true;
+            }
+            col += 1;
+        }
+        i += 1;
+    }
+
+    if !directives.is_empty() {
+        let mut line_to_id: std::collections::HashMap<usize, String> =
+            std::collections::HashMap::new();
+        collect_ast_line_ids(doc, &mut line_to_id);
+        for d in &mut directives {
+            if let Some(id) = line_to_id.get(&d.target_line) {
+                d.target_id = Some(id.clone());
+            }
+        }
+    }
+
+    directives
+}
+
+fn parse_pc_allow_body(full: &str, rest: &str) -> (Vec<String>, String) {
+    // Canonical syntax: `pc-allow(rule-a, rule-b): reason`
+    if !full.starts_with("pc-allow") {
+        // Legacy/malformed `pc-ignore` -> leave empty so linter guides toward `pc-allow(<rule>): <reason>`.
+        return (Vec::new(), String::new());
+    }
+    let Some(after_open) = rest.strip_prefix('(') else {
+        return (Vec::new(), String::new());
+    };
+    let Some((rules_part, after_close)) = after_open.split_once(')') else {
+        return (Vec::new(), String::new());
+    };
+    let rules: Vec<String> = rules_part
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let after_close = after_close.trim_start();
+    let reason = after_close
+        .strip_prefix(':')
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    (rules, reason)
+}
+
+fn find_next_code_line(source: &str, from_byte: usize, current_line: usize) -> usize {
+    let tail = &source[from_byte..];
+    let mut line = current_line;
+    for raw_line in tail.split('\n').skip(1) {
+        line += 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        return line;
+    }
+    current_line + 1
+}
+
+fn collect_ast_line_ids(doc: &Document, out: &mut std::collections::HashMap<usize, String>) {
+    let mut record = |line: usize, id: &str| {
+        if line > 0 && !id.is_empty() {
+            out.entry(line).or_insert_with(|| id.to_string());
+        }
+    };
+    for imp in &doc.imports {
+        record(imp.span.line, &imp.id);
+    }
+    for td in &doc.types {
+        record(td.span.line, &td.id);
+    }
+    for tok in &doc.tokens {
+        record(tok.span.line, &tok.id);
+    }
+    for font in &doc.fonts {
+        record(font.span.line, &font.id);
+    }
+    for st in &doc.styles {
+        record(st.span.line, &st.id);
+        for d in &st.declarations {
+            record(d.span.line, &d.id);
+        }
+    }
+    for trig in &doc.triggers {
+        record(trig.span.line, &trig.id);
+    }
+    for tr in &doc.transitions {
+        record(tr.span.line, &tr.id);
+    }
+    for ns in &doc.namespaces {
+        collect_ns_line_ids(ns, out);
+    }
+    for comp in &doc.components {
+        out.entry(comp.span.line)
+            .or_insert_with(|| comp.id.clone());
+        for p in &comp.props {
+            out.entry(p.span.line).or_insert_with(|| p.id.clone());
+        }
+        for v in &comp.variants {
+            out.entry(v.span.line).or_insert_with(|| v.id.clone());
+        }
+        if let Some(ref el) = comp.render {
+            collect_el_line_ids(el, out);
+        }
+    }
+    for frame in &doc.frames {
+        collect_el_line_ids(frame, out);
+    }
+}
+
+fn collect_ns_line_ids(ns: &NamespaceDecl, out: &mut std::collections::HashMap<usize, String>) {
+    out.entry(ns.span.line).or_insert_with(|| ns.id.clone());
+    for tok in &ns.tokens {
+        out.entry(tok.span.line).or_insert_with(|| tok.id.clone());
+    }
+    for st in &ns.styles {
+        out.entry(st.span.line).or_insert_with(|| st.id.clone());
+        for d in &st.declarations {
+            out.entry(d.span.line).or_insert_with(|| d.id.clone());
+        }
+    }
+    for child in &ns.namespaces {
+        collect_ns_line_ids(child, out);
+    }
+}
+
+fn collect_el_line_ids(el: &ElementNode, out: &mut std::collections::HashMap<usize, String>) {
+    if el.span.line > 0 && !el.id.is_empty() {
+        out.entry(el.span.line).or_insert_with(|| el.id.clone());
+    }
+    for st in &el.styles {
+        if st.span.line > 0 && !st.id.is_empty() {
+            out.entry(st.span.line).or_insert_with(|| st.id.clone());
+        }
+        for d in &st.declarations {
+            if d.span.line > 0 && !d.id.is_empty() {
+                out.entry(d.span.line).or_insert_with(|| d.id.clone());
+            }
+        }
+    }
+    for ov in &el.overrides {
+        if ov.span.line > 0 && !ov.id.is_empty() {
+            out.entry(ov.span.line).or_insert_with(|| ov.id.clone());
+        }
+        for st in &ov.styles {
+            if st.span.line > 0 && !st.id.is_empty() {
+                out.entry(st.span.line).or_insert_with(|| st.id.clone());
+            }
+            for d in &st.declarations {
+                if d.span.line > 0 && !d.id.is_empty() {
+                    out.entry(d.span.line).or_insert_with(|| d.id.clone());
+                }
+            }
+        }
+    }
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(cel) => collect_el_line_ids(cel, out),
+            ChildNode::Text { styles, .. } => {
+                for st in styles {
+                    if st.span.line > 0 && !st.id.is_empty() {
+                        out.entry(st.span.line).or_insert_with(|| st.id.clone());
+                    }
+                    for d in &st.declarations {
+                        if d.span.line > 0 && !d.id.is_empty() {
+                            out.entry(d.span.line).or_insert_with(|| d.id.clone());
+                        }
+                    }
+                }
+            }
+            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        collect_el_line_ids(nel, out);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Close any unclosed string literal (`"..."` or `'...'`), block comment, or `(` / `[` / `{`
@@ -1302,19 +1614,28 @@ impl<'a> Parser<'a> {
         let mut name = None;
         let mut variant_combos = Vec::new();
         let mut pseudo = None;
+        let mut global_target = None;
         let mut extends = Vec::new();
 
-        // Optional name if next token is not `variant`, `extends`, `{`, or a quoted pseudo selector
+        // Optional name if next token is not `variant`, `extends`, `global`, `{`, or a quoted pseudo selector
         if !self.peek_keyword("variant")
             && !self.peek_keyword("extends")
+            && !self.peek_keyword("global")
             && !matches!(self.peek(), Some('{' | '"' | '\''))
         {
             name = Some(self.parse_ident()?);
             self.skip_ws_and_comments();
         }
 
+        // Optional `global "<target>"` before `variant` (e.g. `style global "blockquote" variant light { ... }`)
+        if self.eat_keyword("global") {
+            self.skip_ws_and_comments();
+            global_target = Some(self.parse_string()?);
+            self.skip_ws_and_comments();
+        }
+
         // Optional pseudo selector before `variant` (e.g. `style "::placeholder" variant dark { ... }`)
-        if matches!(self.peek(), Some('"' | '\'')) {
+        if global_target.is_none() && matches!(self.peek(), Some('"' | '\'')) {
             pseudo = Some(self.parse_string()?);
             self.skip_ws_and_comments();
         }
@@ -1343,8 +1664,15 @@ impl<'a> Parser<'a> {
             self.skip_ws_and_comments();
         }
 
+        // Optional `global "<target>"` after `variant` (canonical: `style variant light global "blockquote" { ... }`)
+        if global_target.is_none() && pseudo.is_none() && self.eat_keyword("global") {
+            self.skip_ws_and_comments();
+            global_target = Some(self.parse_string()?);
+            self.skip_ws_and_comments();
+        }
+
         // Optional pseudo selector after `variant` (canonical: `style variant dark "::placeholder" { ... }`)
-        if pseudo.is_none() && matches!(self.peek(), Some('"' | '\'')) {
+        if global_target.is_none() && pseudo.is_none() && matches!(self.peek(), Some('"' | '\'')) {
             pseudo = Some(self.parse_string()?);
             self.skip_ws_and_comments();
         }
@@ -1362,6 +1690,7 @@ impl<'a> Parser<'a> {
         }
 
         let mut declarations = Vec::new();
+        let mut nested_styles = Vec::new();
         self.skip_ws_and_comments();
         if self.peek() == Some('{') {
             self.advance();
@@ -1375,6 +1704,12 @@ impl<'a> Parser<'a> {
                     return Err(self.err("unterminated `style` block"));
                 }
                 let d_start = self.span_here();
+                // Support nested `style variant ...` / `style "::pseudo"` / `style global "..."` inside named styles
+                if self.peek_keyword("style") && !self.peek_is_decl_colon_after("style") {
+                    self.eat_keyword("style");
+                    nested_styles.push(self.parse_style_block(false, d_start)?);
+                    continue;
+                }
                 let key = self.parse_dotted_decl_key()?;
                 self.expect_char(':')?;
                 let value = self.parse_decl_value_until_line_or_semi(true)?;
@@ -1393,10 +1728,20 @@ impl<'a> Parser<'a> {
             name,
             variant_combos,
             pseudo,
+            global_target,
             extends,
             declarations,
+            nested_styles,
             span: self.span_from(start),
         })
+    }
+
+    fn peek_is_decl_colon_after(&self, kw: &str) -> bool {
+        if !self.peek_keyword(kw) {
+            return false;
+        }
+        let rest = &self.src[self.pos + kw.len()..];
+        rest.trim_start_matches([' ', '\t']).starts_with(':')
     }
 
     fn parse_component(
@@ -1406,6 +1751,12 @@ impl<'a> Parser<'a> {
         start: Span,
     ) -> Result<ComponentDecl, ParseError> {
         let name = self.parse_ident()?;
+        self.skip_ws_and_comments();
+        let implements = if self.eat_keyword("implements") {
+            Some(self.parse_ref_path()?)
+        } else {
+            None
+        };
         self.expect_char('{')?;
         self.id_scope.push(format!("comp:{name}"));
         let res = (|| {
@@ -1413,6 +1764,7 @@ impl<'a> Parser<'a> {
                 id: self.alloc_id("component"),
                 is_public,
                 name,
+                implements,
                 doc,
                 scripts: Vec::new(),
                 props: Vec::new(),
@@ -2102,15 +2454,36 @@ impl<'a> Parser<'a> {
 
     fn parse_slot(&mut self, start: Span) -> Result<ChildNode, ParseError> {
         let name = self.parse_ident()?;
+        let mut styles = Vec::new();
         let mut children = Vec::new();
         self.skip_ws_and_comments();
         if self.peek() == Some('{') {
             self.advance();
-            children = self.parse_child_list()?;
+            loop {
+                let child_doc = self.parse_optional_doc_comment()?;
+                self.skip_ws_and_comments();
+                if self.peek() == Some('}') {
+                    self.advance();
+                    break;
+                }
+                let c_start = self.span_here();
+                if self.eat_keyword("style") {
+                    styles.push(self.parse_style_block(false, c_start)?);
+                } else if self.eat_keyword("slot") {
+                    children.push(self.parse_slot(c_start)?);
+                } else if self.eat_keyword("insert") {
+                    children.push(self.parse_insert(c_start)?);
+                } else if !self.peek_is_text_element() && self.eat_keyword("text") {
+                    children.push(self.parse_text(c_start)?);
+                } else {
+                    children.push(ChildNode::Element(self.parse_element(child_doc)?));
+                }
+            }
         }
         Ok(ChildNode::Slot {
             id: self.alloc_id("slot"),
             name,
+            styles,
             children,
             span: self.span_from(start),
         })

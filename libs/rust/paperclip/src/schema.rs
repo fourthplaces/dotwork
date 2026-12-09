@@ -268,6 +268,14 @@ pub struct TargetSchema {
     /// Optional engine-provided motion vocabulary (drivers & motion functions for `blend`/`transition`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<MotionSchema>,
+    /// When `true` (e.g. `target html`), `style global "<target>"` accepts arbitrary non-empty
+    /// target selector strings (audited by `style-global-escape`).
+    #[serde(default)]
+    pub allow_arbitrary_global_style_targets: bool,
+    /// Explicit allowlist of `style global "<target>"` targets supported by this platform
+    /// (e.g. `["Button", "TextField", "Toggle"]` for SwiftUI, `["Text", "Link"]` for Compose).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global_style_targets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -492,6 +500,8 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                 graph,
                 file,
                 target,
+                Some(schema),
+                true,
                 st,
                 &BTreeSet::new(),
                 &known_prefixes,
@@ -503,6 +513,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
             graph,
             file,
             target,
+            Some(schema),
             &doc.namespaces,
             &known_prefixes,
             &mut used_imports,
@@ -559,6 +570,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
             }
 
             validate_component_triggers(graph, file, target, comp, &mut used_imports, &mut diags);
+            validate_component_contract(graph, file, comp, &mut used_imports, &mut diags);
             crate::typecheck::validate_component_types(
                 graph,
                 file,
@@ -706,6 +718,221 @@ fn collect_component_slots(el: &ElementNode, out: &mut BTreeSet<String>) {
     }
 }
 
+fn validate_component_contract(
+    graph: &PcGraph,
+    file: &str,
+    comp: &ComponentDecl,
+    used_imports: &mut BTreeSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let Some(ref contract_ref) = comp.implements else {
+        return;
+    };
+    if contract_ref.segments.len() > 1 {
+        used_imports.insert(contract_ref.segments[0].clone());
+    }
+    let Some((_t_file, td)) = graph.resolve_type(file, contract_ref) else {
+        diags.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Component,
+            file: file.to_string(),
+            line: comp.span.line,
+            col: comp.span.col,
+            code: "pc.contract_not_found".to_string(),
+            message: format!(
+                "Component `{}` implements unknown type `{}`.",
+                comp.name,
+                contract_ref.display()
+            ),
+            hint: Some(
+                "Import an untargeted `.pc` file declaring `public type ...Props = { ... }` and check the namespace/name."
+                    .to_string(),
+            ),
+        });
+        return;
+    };
+
+    let TypeExpr::Record { ref fields } = td.ty else {
+        diags.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            altitude: DiagnosticAltitude::Component,
+            file: file.to_string(),
+            line: comp.span.line,
+            col: comp.span.col,
+            code: "pc.contract_not_record".to_string(),
+            message: format!(
+                "Component `{}` implements `{}`, which must be a record `public type {} = {{ ... }}`.",
+                comp.name,
+                contract_ref.display(),
+                td.name
+            ),
+            hint: Some(format!("Define `public type {} = {{ ... }}` as a record of props/variants/slots.", td.name)),
+        });
+        return;
+    };
+
+    let comp_props: BTreeMap<&str, &PropDecl> = comp
+        .all_props()
+        .into_iter()
+        .map(|(_, p)| (p.name.as_str(), p))
+        .collect();
+    let mut actual_slots = BTreeSet::new();
+    if let Some(ref render) = comp.render {
+        collect_component_slots(render, &mut actual_slots);
+    }
+
+    for field in fields {
+        let (inner_ty, is_opt) = match &field.ty {
+            TypeExpr::Optional { inner } => (inner.as_ref(), true),
+            other => (other, field.optional),
+        };
+
+        // 1. Slot field (`trailing?: slot` or `children: slot`) -> must exist in `render` tree!
+        if matches!(
+            inner_ty,
+            TypeExpr::Primitive {
+                primitive: PrimitiveType::Slot
+            }
+        ) {
+            if !actual_slots.contains(&field.name) {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Component,
+                    file: file.to_string(),
+                    line: comp.span.line,
+                    col: comp.span.col,
+                    code: "pc.contract_missing_slot".to_string(),
+                    message: format!(
+                        "Component `{}` is missing `slot {}` required by `{}`.",
+                        comp.name, field.name, td.name
+                    ),
+                    hint: Some(format!(
+                        "Add `slot {}` inside `{}`'s render tree.",
+                        field.name, comp.name
+                    )),
+                });
+            }
+            continue;
+        }
+
+        // 2. Boolean field (`selected?: bool`) -> satisfied by boolean `variant selected` OR `prop selected: bool`!
+        if matches!(
+            inner_ty,
+            TypeExpr::Primitive {
+                primitive: PrimitiveType::Bool
+            }
+        ) {
+            let has_bool_variant = comp.variants.iter().any(|v| {
+                matches!(&v.kind, VariantKind::Boolean { name, .. } if name == &field.name)
+            });
+            if has_bool_variant {
+                continue;
+            }
+        }
+
+        // 3. String literal union (`size?: "sm" | "md"`) -> satisfied by exclusive `variant size = sm | md` OR matching prop!
+        if let Some(expected_literals) = crate::lower::literal_union_strings(inner_ty) {
+            let found_excl = comp.variants.iter().find_map(|v| match &v.kind {
+                VariantKind::Exclusive {
+                    group, states, ..
+                } if group == &field.name => Some((v.span, states)),
+                _ => None,
+            });
+            if let Some((vspan, actual_states)) = found_excl {
+                let missing: Vec<&str> = expected_literals
+                    .iter()
+                    .filter(|st| !actual_states.iter().any(|a| a == *st))
+                    .map(String::as_str)
+                    .collect();
+                if !missing.is_empty() {
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Error,
+                        altitude: DiagnosticAltitude::Component,
+                        file: file.to_string(),
+                        line: vspan.line,
+                        col: vspan.col,
+                        code: "pc.contract_variant_mismatch".to_string(),
+                        message: format!(
+                            "Variant `{}` on `{}` is missing state(s) [{}] required by `{}`.",
+                            field.name,
+                            comp.name,
+                            missing.join(", "),
+                            td.name
+                        ),
+                        hint: Some(format!(
+                            "Include all states: `variant {} = {}`.",
+                            field.name,
+                            expected_literals.join(" | ")
+                        )),
+                    });
+                }
+                continue;
+            }
+        }
+
+        // 4. Typed prop match (name + optionality + type compatibility)
+        let Some(actual) = comp_props.get(field.name.as_str()) else {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Component,
+                file: file.to_string(),
+                line: comp.span.line,
+                col: comp.span.col,
+                code: "pc.contract_missing_prop".to_string(),
+                message: format!(
+                    "Component `{}` is missing prop or variant `{}` required by `{}`.",
+                    comp.name, field.name, td.name
+                ),
+                hint: Some(format!(
+                    "Add `prop {}: {}` (or matching `variant {}`) on `{}`.",
+                    field.name,
+                    field.ty.format_inline(),
+                    field.name,
+                    comp.name
+                )),
+            });
+            continue;
+        };
+
+        let actual_ty = actual.effective_type_expr();
+        let actual_inner_opt = actual_ty.as_ref().map(|t| match t {
+            TypeExpr::Optional { inner } => (inner.as_ref(), true),
+            other => (other, actual.optional),
+        });
+        let optional_ok = if is_opt {
+            actual.optional || actual.default.is_some()
+        } else {
+            !actual.optional
+        };
+        let type_ok = match actual_inner_opt {
+            Some((a_inner, _)) => a_inner == inner_ty,
+            None => true,
+        };
+        if !optional_ok || !type_ok {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Component,
+                file: file.to_string(),
+                line: actual.span.line,
+                col: actual.span.col,
+                code: "pc.contract_prop_mismatch".to_string(),
+                message: format!(
+                    "Prop `{}` on `{}` does not match `{}` (expected `{}{}`).",
+                    field.name,
+                    comp.name,
+                    td.name,
+                    inner_ty.format_inline(),
+                    if is_opt { "?" } else { "" }
+                ),
+                hint: Some(format!(
+                    "Align `prop {}` on `{}` with `{}`.",
+                    field.name, comp.name, td.name
+                )),
+            });
+        }
+    }
+}
+
 fn collect_and_check_duplicate_slots(
     file: &str,
     comp_name: &str,
@@ -775,6 +1002,8 @@ fn validate_element(
             graph,
             file,
             target,
+            Some(schema),
+            false,
             st,
             declared_variants,
             known_prefixes,
@@ -848,6 +1077,7 @@ fn validate_element(
             graph,
             file,
             target,
+            Some(schema),
             el,
             &target_file,
             target_comp,
@@ -1046,6 +1276,8 @@ fn validate_element(
                         graph,
                         file,
                         target,
+                        Some(schema),
+                        false,
                         st,
                         declared_variants,
                         known_prefixes,
@@ -1054,7 +1286,41 @@ fn validate_element(
                     );
                 }
             }
-            ChildNode::Slot { children, .. } | ChildNode::Insert { children, .. } => {
+            ChildNode::Slot {
+                styles, children, ..
+            } => {
+                for st in styles {
+                    validate_style_block(
+                        graph,
+                        file,
+                        target,
+                        Some(schema),
+                        false,
+                        st,
+                        declared_variants,
+                        known_prefixes,
+                        used_imports,
+                        diags,
+                    );
+                }
+                for nested in children {
+                    if let ChildNode::Element(nel) = nested {
+                        validate_element(
+                            graph,
+                            file,
+                            doc,
+                            nel,
+                            schema,
+                            registry,
+                            declared_variants,
+                            known_prefixes,
+                            used_imports,
+                            diags,
+                        );
+                    }
+                }
+            }
+            ChildNode::Insert { children, .. } => {
                 for nested in children {
                     if let ChildNode::Element(nel) = nested {
                         validate_element(
@@ -1123,6 +1389,7 @@ fn validate_component_instance_overrides(
     graph: &PcGraph,
     file: &str,
     current_target: &str,
+    schema: Option<&TargetSchema>,
     el: &ElementNode,
     target_file: &str,
     target_comp: &ComponentDecl,
@@ -1188,6 +1455,8 @@ fn validate_component_instance_overrides(
                 graph,
                 file,
                 current_target,
+                schema,
+                false,
                 st,
                 &override_variants,
                 known_prefixes,
@@ -1524,6 +1793,7 @@ fn validate_namespace_decls(
     graph: &PcGraph,
     file: &str,
     target: &str,
+    schema: Option<&TargetSchema>,
     namespaces: &[NamespaceDecl],
     known_prefixes: &BTreeSet<String>,
     used_imports: &mut BTreeSet<String>,
@@ -1546,6 +1816,8 @@ fn validate_namespace_decls(
                 graph,
                 file,
                 target,
+                schema,
+                true,
                 st,
                 &BTreeSet::new(),
                 known_prefixes,
@@ -1557,6 +1829,7 @@ fn validate_namespace_decls(
             graph,
             file,
             target,
+            schema,
             &ns.namespaces,
             known_prefixes,
             used_imports,
@@ -1782,12 +2055,69 @@ fn validate_style_block(
     graph: &PcGraph,
     file: &str,
     current_target: &str,
+    schema: Option<&TargetSchema>,
+    is_document_root: bool,
     style: &StyleBlock,
     declared_variants: &BTreeSet<String>,
     known_prefixes: &BTreeSet<String>,
     used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
+    if let Some(ref gt) = style.global_target {
+        let trimmed = gt.trim();
+        if is_document_root {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Style,
+                file: file.to_string(),
+                line: style.span.line,
+                col: style.span.col,
+                code: "pc.top_level_global_style".to_string(),
+                message: format!(
+                    "Bare top-level `style global \"{trimmed}\"` is forbidden in Paperclip."
+                ),
+                hint: Some(
+                    "Anchor `style global` inside a `slot`, a named `public style`, or a host element so its scope stays bounded. For app-wide resets, use `global_styles` in `dotwork.toml`.".to_string(),
+                ),
+            });
+        } else if trimmed.is_empty() {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Style,
+                file: file.to_string(),
+                line: style.span.line,
+                col: style.span.col,
+                code: "pc.empty_global_style_target".to_string(),
+                message: "Empty target in `style global \"\"`.".to_string(),
+                hint: Some("Specify the descendant target to style, e.g. `style global \"blockquote\"`.".to_string()),
+            });
+        } else if let Some(sch) = schema {
+            let allowed = sch.allow_arbitrary_global_style_targets
+                || sch.global_style_targets.iter().any(|t| t == trimmed);
+            if !allowed {
+                let hint = if sch.global_style_targets.is_empty() {
+                    format!("Target `{current_target}` does not support `style global`. Use plain `style {{ ... }}` inside a `slot` for portable ambient styling.")
+                } else {
+                    format!(
+                        "Valid `style global` targets for `{current_target}`: {}.",
+                        sch.global_style_targets.join(", ")
+                    )
+                };
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Target,
+                    file: file.to_string(),
+                    line: style.span.line,
+                    col: style.span.col,
+                    code: "pc.unsupported_global_style_target".to_string(),
+                    message: format!(
+                        "`style global \"{trimmed}\"` is not supported on `target {current_target}`."
+                    ),
+                    hint: Some(hint),
+                });
+            }
+        }
+    }
     if let Some(ref pseudo) = style.pseudo {
         if current_target != "html" {
             diags.push(Diagnostic {
@@ -1824,7 +2154,15 @@ fn validate_style_block(
                 used_imports.insert(vpath.segments[0].clone());
             }
             let is_doc_variant = graph.resolve_doc_variant(file, &vpath).is_some();
-            if !is_doc_variant && !declared_variants.is_empty() && !declared_variants.contains(v) {
+            let is_trigger = graph.resolve_trigger(file, &vpath).is_some();
+            let is_builtin =
+                is_portable_trigger_name(v) || is_lifecycle_variant_name(v);
+            if !is_doc_variant
+                && !is_trigger
+                && !is_builtin
+                && !declared_variants.is_empty()
+                && !declared_variants.contains(v)
+            {
                 let mut available: Vec<String> = declared_variants.iter().cloned().collect();
                 available.extend(graph.available_doc_variants(file, None));
                 let dym = did_you_mean_suffix(v, &available);
@@ -1883,6 +2221,55 @@ fn validate_style_block(
             file,
             &decl.value,
             decl.span,
+            known_prefixes,
+            used_imports,
+            diags,
+        );
+    }
+    for nested in &style.nested_styles {
+        // Strict 1-level nesting invariant for clean Studio Inspector state-bar parity:
+        // nested `style variant ...` / `style "::..."` / `style global "..."` are only allowed
+        // inside named top-level styles (`public style cardBase { ... }`), never inside anonymous
+        // element/slot `style { ... }` blocks or >1 level deep.
+        if style.name.is_none() {
+            diags.push(Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                altitude: DiagnosticAltitude::Syntax,
+                file: file.to_string(),
+                line: nested.span.line,
+                col: nested.span.col,
+                code: "pc.nested_style_only_in_named_style".to_string(),
+                message: "Nested `style` blocks are only allowed inside named styles (e.g. `public style cardBase { ... }`).".to_string(),
+                hint: Some(
+                    "Place `style variant ...`, `style \"::...\"`, or `style global \"...\"` as a sibling block directly inside the element or `slot`.".to_string(),
+                ),
+            });
+            continue;
+        }
+        if !nested.nested_styles.is_empty() {
+            for deep in &nested.nested_styles {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Syntax,
+                    file: file.to_string(),
+                    line: deep.span.line,
+                    col: deep.span.col,
+                    code: "pc.nested_style_max_depth".to_string(),
+                    message: "Styles may only be nested one level deep inside a named style.".to_string(),
+                    hint: Some(
+                        "Combine modifiers on one line (e.g. `style variant hover \"::before\" { ... }`) so each state maps cleanly to a single Studio Inspector tab.".to_string(),
+                    ),
+                });
+            }
+        }
+        validate_style_block(
+            graph,
+            file,
+            current_target,
+            schema,
+            false,
+            nested,
+            declared_variants,
             known_prefixes,
             used_imports,
             diags,

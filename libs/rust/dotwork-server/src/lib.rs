@@ -15,6 +15,8 @@ mod embedded;
 pub mod engine_policy;
 pub mod feedback;
 pub mod filmstrip;
+pub mod history_engine;
+pub mod history_targets;
 pub mod ingest;
 pub mod live_views;
 pub mod mcp;

@@ -72,6 +72,11 @@ pub struct TargetEmitConfig {
     /// Outputs to emit, e.g. `["react.tsx", "css"]`, `["html"]`, `["react.d.ts"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emit: Vec<String>,
+    /// Explicit ordered fallback targets when a shared contract lacks a specialization for this target
+    /// (e.g. `mobile-web` declares `fallback = ["html"]`; native UI targets default to empty — zero
+    /// silent HTML-to-native translation).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
     /// Output directory relative to config root (defaults to co-located beside `.pc` sources).
     #[serde(default, alias = "out_dir", skip_serializing_if = "Option::is_none")]
     pub out_dir: Option<String>,
@@ -176,6 +181,25 @@ pub struct PackageMountConfig {
 }
 
 /// `[paperclip]` project configuration shared across `dotwork.toml` and `.dotproj/project.json`.
+/// CSS emission mode for `target html` (`standard` scoped rules vs. `atomic` deduplicated classes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CssMode {
+    #[default]
+    Standard,
+    Atomic,
+}
+
+impl CssMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard" | "scoped" => Some(Self::Standard),
+            "atomic" => Some(Self::Atomic),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaperclipProjectConfig {
@@ -194,6 +218,9 @@ pub struct PaperclipProjectConfig {
     pub target: String,
     #[serde(default, alias = "emit_dts")]
     pub emit_dts: bool,
+    /// Optional HTML CSS emission mode (`"standard"` default, or `"atomic"` for deduplicated CSS).
+    #[serde(default, alias = "css_mode")]
+    pub css_mode: CssMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<FontConfig>,
     #[serde(default, alias = "global_styles", skip_serializing_if = "Vec::is_empty")]
@@ -214,6 +241,9 @@ pub struct PaperclipProjectConfig {
     /// Directories searched when resolving bare package imports (defaults to `["node_modules"]`).
     #[serde(default, alias = "module_dirs", skip_serializing_if = "Vec::is_empty")]
     pub module_dirs: Vec<String>,
+    /// Multi-altitude static analysis & linting configuration (`[paperclip.lint]`).
+    #[serde(default)]
+    pub lint: crate::lint::LintConfig,
 }
 
 impl Default for PaperclipProjectConfig {
@@ -226,6 +256,7 @@ impl Default for PaperclipProjectConfig {
             token_prefix: None,
             target: default_paperclip_target(),
             emit_dts: false,
+            css_mode: CssMode::Standard,
             fonts: Vec::new(),
             global_styles: Vec::new(),
             assets: AssetPolicy::default(),
@@ -234,6 +265,7 @@ impl Default for PaperclipProjectConfig {
             packages: Vec::new(),
             resolve_node_modules: None,
             module_dirs: Vec::new(),
+            lint: crate::lint::LintConfig::default(),
         }
     }
 }
@@ -351,6 +383,13 @@ impl DotworkProjectConfig {
             PaperclipPackageSelf,
             PaperclipPackagesMap,
             PaperclipPackageArray,
+            PaperclipLint,
+            PaperclipLintRules,
+            PaperclipLintAltitudes,
+            PaperclipLintPropertyTokens,
+            PaperclipLintOverride,
+            PaperclipLintOverrideRules,
+            PaperclipLintLayer,
             Export,
             Mcp,
         }
@@ -380,6 +419,20 @@ impl DotworkProjectConfig {
                         self.paperclip.packages.push(PackageMountConfig::default());
                         ActiveTable::PaperclipPackageArray
                     }
+                    "paperclip.lint.overrides" => {
+                        self.paperclip
+                            .lint
+                            .overrides
+                            .push(crate::lint::PathLintOverride::default());
+                        ActiveTable::PaperclipLintOverride
+                    }
+                    "paperclip.lint.layers" => {
+                        self.paperclip
+                            .lint
+                            .layers
+                            .push(crate::lint::LayerRule::default());
+                        ActiveTable::PaperclipLintLayer
+                    }
                     _ => ActiveTable::None,
                 };
                 idx += 1;
@@ -397,6 +450,13 @@ impl DotworkProjectConfig {
                         ActiveTable::PaperclipPackageSelf
                     }
                     "paperclip.packages" => ActiveTable::PaperclipPackagesMap,
+                    "paperclip.lint" => ActiveTable::PaperclipLint,
+                    "paperclip.lint.rules" => ActiveTable::PaperclipLintRules,
+                    "paperclip.lint.altitudes" => ActiveTable::PaperclipLintAltitudes,
+                    "paperclip.lint.property_tokens" | "paperclip.lint.propertyTokens" => {
+                        ActiveTable::PaperclipLintPropertyTokens
+                    }
+                    "paperclip.lint.overrides.rules" => ActiveTable::PaperclipLintOverrideRules,
                     "export" => ActiveTable::Export,
                     "mcp" => ActiveTable::Mcp,
                     _ => ActiveTable::None,
@@ -429,8 +489,61 @@ impl DotworkProjectConfig {
                         },
                         ActiveTable::PaperclipTarget => {
                             if let Some(t) = self.paperclip.targets.last_mut() {
-                                if key == "emit" {
-                                    t.emit = items;
+                                match key {
+                                    "emit" => t.emit = items,
+                                    "fallback" | "fallbacks" => t.fallback = items,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        ActiveTable::PaperclipLint => match key {
+                            "tokens_only_in" | "tokensOnlyIn" => {
+                                self.paperclip.lint.tokens_only_in = items;
+                            }
+                            "mixins_only_in" | "mixinsOnlyIn" => {
+                                self.paperclip.lint.mixins_only_in = items;
+                            }
+                            "primitives_only_in" | "primitivesOnlyIn" => {
+                                self.paperclip.lint.primitives_only_in = items;
+                            }
+                            "global_style_allowed_in" | "globalStyleAllowedIn" => {
+                                self.paperclip.lint.global_style_allowed_in = items;
+                            }
+                            "primitive_tags" | "primitiveTags" => {
+                                self.paperclip.lint.primitive_tags = items;
+                            }
+                            "locked_rules" | "lockedRules" => {
+                                self.paperclip.lint.locked_rules = items;
+                            }
+                            "forbidden_css_props" | "forbiddenCssProps" => {
+                                self.paperclip.lint.forbidden_css_props = items;
+                            }
+                            "spacing_scale" | "spacingScale" => {
+                                let inner = val.trim().trim_start_matches('[').trim_end_matches(']');
+                                self.paperclip.lint.spacing_scale = inner
+                                    .split(',')
+                                    .filter_map(|s| s.trim().trim_end_matches("px").parse::<u32>().ok())
+                                    .collect();
+                            }
+                            _ => {}
+                        },
+                        ActiveTable::PaperclipLintPropertyTokens => {
+                            let k = parse_opt_string(key).unwrap_or_else(|| key.to_string());
+                            self.paperclip.lint.property_tokens.insert(k, items);
+                        }
+                        ActiveTable::PaperclipLintOverride => {
+                            if let Some(ov) = self.paperclip.lint.overrides.last_mut() {
+                                if key == "paths" {
+                                    ov.paths = items;
+                                }
+                            }
+                        }
+                        ActiveTable::PaperclipLintLayer => {
+                            if let Some(layer) = self.paperclip.lint.layers.last_mut() {
+                                match key {
+                                    "paths" => layer.paths = items,
+                                    "can_import" | "canImport" => layer.can_import = items,
+                                    _ => {}
                                 }
                             }
                         }
@@ -438,6 +551,101 @@ impl DotworkProjectConfig {
                     }
                 } else {
                     match active {
+                        ActiveTable::PaperclipLint => match key {
+                            "preset" => {
+                                if let Some(s) = parse_opt_string(&val) {
+                                    if let Some(p) = crate::lint::LintPreset::parse(&s) {
+                                        self.paperclip.lint.preset = p;
+                                    }
+                                }
+                            }
+                            "color_distance_threshold" | "colorDistanceThreshold" => {
+                                if let Ok(v) = val.trim().parse::<u32>() {
+                                    self.paperclip.lint.color_distance_threshold = v;
+                                }
+                            }
+                            "overlap_min_props" | "overlapMinProps" => {
+                                if let Ok(v) = val.trim().parse::<usize>() {
+                                    self.paperclip.lint.overlap_min_props = v;
+                                }
+                            }
+                            "overlap_min_percent" | "overlapMinPercent" => {
+                                if let Ok(v) = val.trim().parse::<u8>() {
+                                    self.paperclip.lint.overlap_min_percent = v;
+                                }
+                            }
+                            "max_depth" | "maxDepth" => {
+                                if let Ok(v) = val.trim().parse::<usize>() {
+                                    self.paperclip.lint.max_depth = v;
+                                }
+                            }
+                            "min_target_px" | "minTargetPx" => {
+                                if let Ok(v) = val.trim().parse::<u32>() {
+                                    self.paperclip.lint.min_target_px = v;
+                                }
+                            }
+                            "min_font_px" | "minFontPx" => {
+                                if let Ok(v) = val.trim().parse::<u32>() {
+                                    self.paperclip.lint.min_font_px = v;
+                                }
+                            }
+                            "box_sizing_border_box_global" | "boxSizingBorderBoxGlobal" => {
+                                self.paperclip.lint.box_sizing_border_box_global =
+                                    val.trim() == "true";
+                            }
+                            "require_logical_properties" | "requireLogicalProperties" => {
+                                self.paperclip.lint.require_logical_properties =
+                                    val.trim() == "true";
+                            }
+                            "check_unused_public" | "checkUnusedPublic" => {
+                                self.paperclip.lint.check_unused_public = val.trim() == "true";
+                            }
+                            "check_wcag_contrast" | "checkWcagContrast" => {
+                                self.paperclip.lint.check_wcag_contrast = val.trim() == "true";
+                            }
+                            _ => {}
+                        },
+                        ActiveTable::PaperclipLintRules => {
+                            let k = parse_opt_string(key).unwrap_or_else(|| key.to_string());
+                            let raw_lvl = parse_opt_string(&val).unwrap_or_else(|| val.clone());
+                            if let Some(lvl) = crate::lint::LintLevel::parse(&raw_lvl) {
+                                self.paperclip.lint.rules.insert(k, lvl);
+                            }
+                        }
+                        ActiveTable::PaperclipLintAltitudes => {
+                            let k = parse_opt_string(key).unwrap_or_else(|| key.to_string());
+                            let raw_lvl = parse_opt_string(&val).unwrap_or_else(|| val.clone());
+                            if let Some(lvl) = crate::lint::LintLevel::parse(&raw_lvl) {
+                                self.paperclip.lint.altitudes.insert(k, lvl);
+                            }
+                        }
+                        ActiveTable::PaperclipLintOverride => {
+                            if let Some(ov) = self.paperclip.lint.overrides.last_mut() {
+                                if key == "preset" {
+                                    if let Some(s) = parse_opt_string(&val) {
+                                        ov.preset = crate::lint::LintPreset::parse(&s);
+                                    }
+                                }
+                            }
+                        }
+                        ActiveTable::PaperclipLintOverrideRules => {
+                            if let Some(ov) = self.paperclip.lint.overrides.last_mut() {
+                                let k = parse_opt_string(key).unwrap_or_else(|| key.to_string());
+                                let raw_lvl = parse_opt_string(&val).unwrap_or_else(|| val.clone());
+                                if let Some(lvl) = crate::lint::LintLevel::parse(&raw_lvl) {
+                                    ov.rules.insert(k, lvl);
+                                }
+                            }
+                        }
+                        ActiveTable::PaperclipLintLayer => {
+                            if let Some(layer) = self.paperclip.lint.layers.last_mut() {
+                                if key == "name" {
+                                    if let Some(s) = parse_opt_string(&val) {
+                                        layer.name = s;
+                                    }
+                                }
+                            }
+                        }
                         ActiveTable::Paperclip => match key {
                             "tokens_entry" | "tokensEntry" => {
                                 self.paperclip.tokens_entry = parse_opt_string(&val);
@@ -452,6 +660,13 @@ impl DotworkProjectConfig {
                             }
                             "emit_dts" | "emitDts" => {
                                 self.paperclip.emit_dts = val.trim() == "true";
+                            }
+                            "css_mode" | "cssMode" => {
+                                if let Some(s) = parse_opt_string(&val) {
+                                    if let Some(m) = CssMode::parse(&s) {
+                                        self.paperclip.css_mode = m;
+                                    }
+                                }
                             }
                             "resolve_node_modules" | "resolveNodeModules" => {
                                 self.paperclip.resolve_node_modules = Some(val.trim() == "true");
@@ -594,6 +809,12 @@ impl DotworkProjectConfig {
                                 self.mcp.url = parse_opt_string(&val);
                             }
                         }
+                        ActiveTable::PaperclipLintPropertyTokens => {
+                            let k = parse_opt_string(key).unwrap_or_else(|| key.to_string());
+                            if let Some(s) = parse_opt_string(&val) {
+                                self.paperclip.lint.property_tokens.insert(k, vec![s]);
+                            }
+                        }
                         ActiveTable::None => {}
                     }
                 }
@@ -657,6 +878,7 @@ impl DotworkProjectConfig {
                 "tokensEntry": self.paperclip.tokens_entry,
                 "target": self.paperclip.target,
                 "emitDts": self.paperclip.emit_dts,
+                "cssMode": self.paperclip.css_mode,
                 "fonts": self.paperclip.fonts,
                 "globalStyles": self.paperclip.global_styles,
                 "assets": self.paperclip.assets,

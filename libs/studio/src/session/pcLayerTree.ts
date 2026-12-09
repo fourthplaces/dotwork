@@ -205,8 +205,9 @@ function countComponentUsages(nodes: PcLayerNode[]): Map<string, number> {
   const counts = new Map<string, number>();
   const walk = (list: PcLayerNode[]) => {
     for (const n of list) {
-      if (n.kind === 'instance' && n.componentRef) {
-        counts.set(n.componentRef, (counts.get(n.componentRef) ?? 0) + 1);
+      if ((n.kind === 'instance' || n.kind === 'component') && n.componentRef) {
+        const key = bareComponentName(n.componentRef) ?? n.componentRef;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
       }
       if (n.children && n.children.length > 0) walk(n.children);
     }
@@ -483,9 +484,11 @@ function projectNodes(
         ? 'Active'
         : mountCategoryBadge ??
           slotBadge ??
-          (insertChildren.length > 0 && node.kind === 'instance'
-            ? `${insertChildren.length} slot${insertChildren.length === 1 ? '' : 's'}`
-            : null),
+          (node.kind === 'component' && node.componentRef && effectiveChildren.length === 0
+            ? (bareComponentName(node.componentRef) ?? node.componentRef)
+            : insertChildren.length > 0 && node.kind === 'instance'
+              ? `${insertChildren.length} slot${insertChildren.length === 1 ? '' : 's'}`
+              : null),
       sceneIndex: node.sceneIndex ?? null,
       componentRef: node.componentRef ?? null,
       componentSourceId: node.componentSourceId ?? null,

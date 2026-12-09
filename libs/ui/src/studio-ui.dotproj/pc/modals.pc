@@ -3,7 +3,7 @@ target html
 import "./tokens.pc" as theme
 
 /**
- * Modals, Pill Buttons, Circular Icon Buttons, Shortcuts, and Code/JSON Viewer.
+ * Modals, Pill Buttons, Circular Icon Buttons, and Shortcuts.
  * Compiled via `pc-react` into `modals.pc.tsx` + hash-scoped `modals.pc.css`.
  */
 public component ModalBackdrop {
@@ -231,24 +231,5 @@ public component ShortcutRow {
         text "⌘P"
       }
     }
-  }
-}
-
-public component JsonPreBox {
-  render pre root {
-    style {
-      margin: { top: theme.space02, right: 0, bottom: 0, left: 0 }
-      padding: theme.space04
-      radius: theme.radiusMd
-      background: theme.surface
-      border: { width: 1px, style: solid, color: theme.border }
-      font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 11px, lineHeight: 1.5 }
-      color: theme.prose
-      maxHeight: 55vh
-      overflow: auto
-      whiteSpace: pre
-    }
-
-    slot children
   }
 }

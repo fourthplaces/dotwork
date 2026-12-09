@@ -73,6 +73,82 @@ private struct _DWLinearProgressStyle: ProgressViewStyle {
     }
 }
 
+#if !canImport(DotworkPlayer)
+// Lightweight Studio live-stream preview bridge for `DotworkView` when `swiftui_stream_harness`
+// compiles standalone without linking the native `DotworkPlayer` XCFramework. Real Xcode / iOS
+// Simulator builds link `DotworkPlayer` directly for pure-Metal rendering.
+public struct DotworkView: View {
+    public let bundleName: String
+    private var roleColors: [String: Color] = [:]
+    private var params: [String: Double] = [:]
+    private var isCalm: Bool = false
+
+    public enum BundleSource: Sendable {
+        case module(String)
+    }
+
+    public init(_ name: String) {
+        self.bundleName = name
+    }
+
+    public init(bundle: BundleSource, params: [String: Any] = [:]) {
+        switch bundle {
+        case .module(let name): self.bundleName = name
+        }
+    }
+
+    public func role(_ name: String, _ hex: String) -> DotworkView {
+        var copy = self
+        copy.roleColors[name] = Self.parseHex(hex)
+        return copy
+    }
+
+    public func param(_ name: String, _ value: Double) -> DotworkView {
+        var copy = self
+        copy.params[name] = value
+        return copy
+    }
+
+    public func calm(_ enabled: Bool) -> DotworkView {
+        var copy = self
+        copy.isCalm = enabled
+        return copy
+    }
+
+    public var body: some View {
+        let accent = roleColors["accent"] ?? Color.accentColor
+        let ground = roleColors["ground"] ?? Color.black.opacity(0.15)
+        ZStack {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [ground, accent.opacity(isCalm ? 0.35 : 0.65), ground],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 8, height: 8)
+                Text("\(bundleName) · Metal")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.primary.opacity(0.85))
+            }
+        }
+    }
+
+    private static func parseHex(_ raw: String) -> Color {
+        let s = raw.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+        guard s.count == 6, let n = UInt64(s, radix: 16) else { return .accentColor }
+        let r = Double((n >> 16) & 0xFF) / 255.0
+        let g = Double((n >> 8) & 0xFF) / 255.0
+        let b = Double(n & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
+    }
+}
+#endif
+
 // --- Generated Paperclip SwiftUI Source ---
 /*__DW_GENERATED_SWIFT__*/
 

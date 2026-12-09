@@ -1,0 +1,239 @@
+//! Git-clean local disk persistence (`blobs/`, `trees/`, `journal.jsonl`, `head.json`)
+//! for [`GraphHistoryStore`].
+//!
+//! Strictly separated so `store.rs` stays 100% pure zero-I/O memory (WASM-ready!).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::workspace_store::BlobStore;
+
+use super::store::{GraphHistoryStore, HistoryBeat, TreeSnapshot, MAIN_REF};
+
+impl GraphHistoryStore {
+    // ── Git-clean Local Disk Persistence (`blobs/`, `trees/`, `journal.jsonl`, `head.json`) ──
+
+    pub fn save_to_dir(&self, dir: &Path) -> Result<(), String> {
+        let blobs_dir = dir.join("blobs");
+        let trees_dir = dir.join("trees");
+        fs::create_dir_all(&blobs_dir).map_err(|e| format!("create blobs dir: {e}"))?;
+        fs::create_dir_all(&trees_dir).map_err(|e| format!("create trees dir: {e}"))?;
+
+        for sha in self.blobs.all_hashes() {
+            let p = blobs_dir.join(&sha);
+            if !p.exists() {
+                if let Some(bytes) = self.blobs.get(&sha) {
+                    fs::write(&p, bytes.as_ref()).map_err(|e| format!("write blob {sha}: {e}"))?;
+                }
+            }
+        }
+        for (sha, tree) in &self.trees {
+            let p = trees_dir.join(format!("{sha}.json"));
+            if !p.exists() {
+                let raw = serde_json::to_vec(tree.as_ref())
+                    .map_err(|e| format!("serialize tree {sha}: {e}"))?;
+                fs::write(&p, raw).map_err(|e| format!("write tree {sha}: {e}"))?;
+            }
+        }
+        let mut journal = String::new();
+        for beat in &self.beats {
+            let line = serde_json::to_string(beat)
+                .map_err(|e| format!("serialize beat {}: {e}", beat.id))?;
+            journal.push_str(&line);
+            journal.push('\n');
+        }
+        fs::write(dir.join("journal.jsonl"), journal).map_err(|e| format!("write journal: {e}"))?;
+
+        #[derive(Serialize)]
+        struct HeadMeta<'a> {
+            live_beat_id: &'a str,
+            live_tree_sha256: &'a str,
+            refs: &'a BTreeMap<String, String>,
+            undo_stack: &'a [String],
+            undo_cursor: usize,
+            rev: u64,
+            next_seq: u64,
+        }
+        let head_json = serde_json::to_vec_pretty(&HeadMeta {
+            live_beat_id: &self.live_beat_id,
+            live_tree_sha256: &self.live_tree_sha256,
+            refs: &self.refs,
+            undo_stack: &self.undo_stack,
+            undo_cursor: self.undo_cursor,
+            rev: self.rev,
+            next_seq: self.next_seq,
+        })
+        .map_err(|e| format!("serialize head.json: {e}"))?;
+        fs::write(dir.join("head.json"), head_json).map_err(|e| format!("write head.json: {e}"))?;
+        Ok(())
+    }
+
+    /// O(1) incremental persistence: writes ONLY newly added blobs/tree for the latest beat,
+    /// appends a single line to `journal.jsonl`, and updates `head.json` without rewriting history.
+    pub fn append_latest_beat_to_dir(&self, dir: &Path) -> Result<(), String> {
+        use std::io::Write as _;
+        let blobs_dir = dir.join("blobs");
+        let trees_dir = dir.join("trees");
+        if !dir.join("journal.jsonl").exists() {
+            return self.save_to_dir(dir);
+        }
+        let Some(latest) = self.beats.last() else {
+            return Ok(());
+        };
+        if let Some(tree) = self.trees.get(&latest.tree_sha256) {
+            for doc in tree.docs.values() {
+                let bp = blobs_dir.join(&doc.sha256);
+                if !bp.exists() {
+                    if let Some(bytes) = self.blobs.get(&doc.sha256) {
+                        fs::write(&bp, bytes.as_ref())
+                            .map_err(|e| format!("write blob {}: {e}", doc.sha256))?;
+                    }
+                }
+            }
+            let tp = trees_dir.join(format!("{}.json", latest.tree_sha256));
+            if !tp.exists() {
+                let raw = serde_json::to_vec(tree.as_ref())
+                    .map_err(|e| format!("serialize tree: {e}"))?;
+                fs::write(&tp, raw).map_err(|e| format!("write tree: {e}"))?;
+            }
+        }
+        for snap in &latest.surface_snaps {
+            for sha in std::iter::once(&snap.png_sha256).chain(snap.rects_sha256.iter()) {
+                let bp = blobs_dir.join(sha);
+                if !bp.exists() {
+                    if let Some(bytes) = self.blobs.get(sha) {
+                        fs::write(&bp, bytes.as_ref())
+                            .map_err(|e| format!("write snap blob {sha}: {e}"))?;
+                    }
+                }
+            }
+        }
+        let mut line = serde_json::to_string(latest)
+            .map_err(|e| format!("serialize beat {}: {e}", latest.id))?;
+        line.push('\n');
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("journal.jsonl"))
+            .map_err(|e| format!("open journal for append: {e}"))?;
+        f.write_all(line.as_bytes())
+            .map_err(|e| format!("append journal: {e}"))?;
+
+        #[derive(Serialize)]
+        struct HeadMeta<'a> {
+            live_beat_id: &'a str,
+            live_tree_sha256: &'a str,
+            refs: &'a BTreeMap<String, String>,
+            undo_stack: &'a [String],
+            undo_cursor: usize,
+            rev: u64,
+            next_seq: u64,
+        }
+        let head_json = serde_json::to_vec_pretty(&HeadMeta {
+            live_beat_id: &self.live_beat_id,
+            live_tree_sha256: &self.live_tree_sha256,
+            refs: &self.refs,
+            undo_stack: &self.undo_stack,
+            undo_cursor: self.undo_cursor,
+            rev: self.rev,
+            next_seq: self.next_seq,
+        })
+        .map_err(|e| format!("serialize head.json: {e}"))?;
+        fs::write(dir.join("head.json"), head_json).map_err(|e| format!("write head.json: {e}"))?;
+        Ok(())
+    }
+
+    pub fn load_from_dir(dir: &Path) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct HeadMeta {
+            live_beat_id: String,
+            live_tree_sha256: String,
+            #[serde(default)]
+            refs: BTreeMap<String, String>,
+            undo_stack: Vec<String>,
+            undo_cursor: usize,
+            rev: u64,
+            next_seq: u64,
+        }
+        let head_raw = fs::read(dir.join("head.json")).map_err(|e| format!("read head.json: {e}"))?;
+        let mut head: HeadMeta =
+            serde_json::from_slice(&head_raw).map_err(|e| format!("parse head.json: {e}"))?;
+        head.refs
+            .entry(MAIN_REF.to_string())
+            .or_insert_with(|| head.live_beat_id.clone());
+
+        let journal_raw =
+            fs::read_to_string(dir.join("journal.jsonl")).map_err(|e| format!("read journal: {e}"))?;
+        let mut beats = Vec::new();
+        let mut beat_index = HashMap::new();
+        for (line_no, line) in journal_raw.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let beat: HistoryBeat = serde_json::from_str(line)
+                .map_err(|e| format!("parse journal line {}: {e}", line_no + 1))?;
+            beat_index.insert(beat.id.clone(), beats.len());
+            beats.push(beat);
+        }
+
+        let mut trees = HashMap::new();
+        let mut needed_blobs = BTreeSet::new();
+        let mut load_tree = |sha: &str, blobs_out: &mut BTreeSet<String>| -> Result<(), String> {
+            if trees.contains_key(sha) {
+                return Ok(());
+            }
+            let raw = fs::read(dir.join("trees").join(format!("{sha}.json")))
+                .map_err(|e| format!("read tree {sha}: {e}"))?;
+            let tree: TreeSnapshot =
+                serde_json::from_slice(&raw).map_err(|e| format!("parse tree {sha}: {e}"))?;
+            for doc in tree.docs.values() {
+                blobs_out.insert(doc.sha256.clone());
+            }
+            trees.insert(sha.to_string(), Arc::new(tree));
+            Ok(())
+        };
+
+        load_tree(&head.live_tree_sha256, &mut needed_blobs)?;
+        for beat in &beats {
+            load_tree(&beat.tree_sha256, &mut needed_blobs)?;
+            for snap in &beat.surface_snaps {
+                needed_blobs.insert(snap.png_sha256.clone());
+                if let Some(ref r) = snap.rects_sha256 {
+                    needed_blobs.insert(r.clone());
+                }
+            }
+        }
+
+        let mut blobs = BlobStore::default();
+        for sha in needed_blobs {
+            let bytes = fs::read(dir.join("blobs").join(&sha))
+                .map_err(|e| format!("read blob {sha}: {e}"))?;
+            blobs.put_with_hash(sha, bytes);
+        }
+
+        let live_tree = trees
+            .get(&head.live_tree_sha256)
+            .ok_or_else(|| "Missing live tree after reload".to_string())?
+            .clone();
+
+        Ok(Self {
+            blobs,
+            trees,
+            beats,
+            beat_index,
+            live_docs: live_tree.docs.clone(),
+            live_meta: live_tree.meta.clone(),
+            live_beat_id: head.live_beat_id,
+            live_tree_sha256: head.live_tree_sha256,
+            refs: head.refs,
+            undo_stack: head.undo_stack,
+            undo_cursor: head.undo_cursor,
+            rev: head.rev,
+            next_seq: head.next_seq,
+            last_coalesce_key: None,
+        })
+    }
+}

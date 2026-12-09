@@ -127,7 +127,8 @@ pub fn tools_list() -> Value {
                 "properties": {
                     "sessionId": { "type": "string", "description": "Optional id to open under: 1-64 letters, digits, '-', '_' or '.'." },
                     "path": { "type": "string", "description": "Optional absolute path to a .dotproj folder/archive, .dotwork bundle, .pc file, or skin folder." },
-                    "title": { "type": "string", "description": "Optional display title override." }
+                    "title": { "type": "string", "description": "Optional display title override." },
+                    "windowId": { "type": "string", "description": "Optional explicit Studio windowId (`?window=...`) to embed in studioUrl." }
                 }
             }
         }),
@@ -158,6 +159,8 @@ pub fn tools_list() -> Value {
                     "label": { "type": "string", "description": "Optional human-readable activity label (e.g. \"Showing DiagnosticsBadge\")." },
                     "status": { "type": "string", "enum": ["idle", "observing", "thinking", "proposing", "previewing"], "description": "Optional collaborator activity status (default \"proposing\")." },
                     "focusUser": { "type": "boolean", "description": "When true, immediately guides the asking user's active Designer window to frame and illuminate targetId." },
+                    "targetSessionId": { "type": "string", "description": "Optional specific Designer window sessionId owned by the asking principal." },
+                    "windowId": { "type": "string", "description": "Optional explicit Studio windowId (`?window=...`) to bind/target." },
                     "threadId": { "type": "string", "description": "Optional Room threadId when replying to a specific human's question in multiplayer." }
                 },
                 "required": ["sessionId"]
@@ -198,6 +201,7 @@ pub fn tools_list() -> Value {
                         }
                     },
                     "targetSessionId": { "type": "string", "description": "Optional specific Designer window sessionId owned by the asking principal." },
+                    "windowId": { "type": "string", "description": "Optional explicit Studio windowId (`?window=...`) to bind/target." },
                     "threadId": { "type": "string", "description": "Optional Room threadId when replying to a specific human's question in multiplayer." },
                     "ttlMs": { "type": "integer", "minimum": 1500, "maximum": 120000 }
                 },
@@ -838,6 +842,141 @@ pub fn tools_list() -> Value {
             }
         }),
         json!({
+            "name": "dotwork_history_beats",
+            "description": "Read the workspace Merkle DAG history: all beats, named Takes (`refs`), `liveBeatId`, `liveTreeSha256`, and undo cursor.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" }
+                },
+                "required": ["sessionId"]
+            }
+        }),
+        json!({
+            "name": "dotwork_history_element_beats",
+            "description": "Filter history beats to strictly those where a specific element's transitive dependency cone changed (Element-Scoped Time Machine).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "file": { "type": "string", "description": "Relative .pc path (e.g. \"checkout.pc\")." },
+                    "elementId": { "type": "string" }
+                },
+                "required": ["sessionId", "file", "elementId"]
+            }
+        }),
+        json!({
+            "name": "dotwork_take_create",
+            "description": "Fork a zero-copy isolated DAG Take (`refName`) from `fromBeatId` (defaults to live `main`) so parallel agents or explorations never clobber `main` or each other.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "refName": { "type": "string", "description": "Take name (e.g. \"ai/hero-editorial\")." },
+                    "fromBeatId": { "type": "string", "description": "Optional base beat ID (defaults to live `main`)." }
+                },
+                "required": ["sessionId", "refName"]
+            }
+        }),
+        json!({
+            "name": "dotwork_take_commit",
+            "description": "Commit an atomic multi-file transaction strictly onto an isolated DAG Take (`refName`) without mutating `main` or flickering the live canvas.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "refName": { "type": "string" },
+                    "label": { "type": "string" },
+                    "externalRef": { "type": "string", "description": "Optional external VCS ref (e.g. git commit SHA)." },
+                    "ops": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": { "type": "string", "enum": ["put_text", "patch_text", "put_blob", "delete", "move"] },
+                                "path": { "type": "string" },
+                                "content": { "type": "string" },
+                                "startByte": { "type": "integer" },
+                                "endByte": { "type": "integer" },
+                                "replacement": { "type": "string" },
+                                "dataBase64": { "type": "string" },
+                                "mediaType": { "type": "string" },
+                                "from": { "type": "string" },
+                                "to": { "type": "string" }
+                            },
+                            "required": ["op"]
+                        }
+                    }
+                },
+                "required": ["sessionId", "refName", "ops"]
+            }
+        }),
+        json!({
+            "name": "dotwork_take_delete",
+            "description": "Dismiss an ephemeral DAG Take ref (never deletes `main`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "refName": { "type": "string" }
+                },
+                "required": ["sessionId", "refName"]
+            }
+        }),
+        json!({
+            "name": "dotwork_take_overlap",
+            "description": "$0 static transitive blast-radius overlap check between two parallel DAG Takes (`refA`, `refB`). Returns `disjoint: true` or the exact overlapping files, components, and downstream screens so parallel agents know when to handshake.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "refA": { "type": "string" },
+                    "refB": { "type": "string" }
+                },
+                "required": ["sessionId", "refA", "refB"]
+            }
+        }),
+        json!({
+            "name": "dotwork_inspect_impact",
+            "description": "Opt-in $0 dry-run refactor radar: simulates composing 1 or N historical/Take picks onto `targetRef` (default `main`) with AST 3-way merge, live FieldLock checks, full transitive N-hop blast radius across all targets, optional contextual `requestedScope` surprise check, and optional isolated Impact Gallery cards.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "targetRef": { "type": "string", "description": "Target ref (defaults to \"main\")." },
+                    "picks": {
+                        "type": "array",
+                        "description": "Ordered DraftPick list `{ beatId, scope }` to compose in memory.",
+                        "items": { "type": "object" }
+                    },
+                    "requestedScope": {
+                        "type": "object",
+                        "description": "Optional contextual scope (`instanceOnly`, `component`, or `systemWide`) to evaluate scope-surprise recommendations."
+                    },
+                    "includeGallery": { "type": "boolean", "description": "Render isolated HTML before/after Impact Gallery cards (default false)." }
+                },
+                "required": ["sessionId", "picks"]
+            }
+        }),
+        json!({
+            "name": "dotwork_history_apply",
+            "description": "Atomically land 1 or N historical/Take picks (using AST 3-way merge + `Detach`/`Fork`/`Upstream` strategies) onto `targetRef` (default `main`) as ONE atomic undoable beat with exact `mergeParents` provenance.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "targetRef": { "type": "string" },
+                    "picks": {
+                        "type": "array",
+                        "items": { "type": "object" }
+                    },
+                    "label": { "type": "string" },
+                    "allowWarnings": { "type": "boolean" }
+                },
+                "required": ["sessionId", "picks"]
+            }
+        }),
+        json!({
             "name": "dotwork_workspace_tx",
             "description": "Apply an atomic multi-file transaction to the Studio WorkspaceDocumentStore across ANY file types (.pc, JS/TS, shaders, custom engines, assets). Automatically records ONE undoable delta history step and triggers all interested engine reactors (JS bundler, HTML VDOM differ, Brushwork lowering, Skin tokens).",
             "inputSchema": {
@@ -1133,6 +1272,25 @@ pub async fn handle_rpc_with_proxy(
     verified_proxy: Option<&collab_guard::ProxyPrincipal>,
     body: Value,
 ) -> Value {
+    handle_rpc_with_proxy_and_window(
+        store,
+        session_client_name,
+        mcp_session_id,
+        verified_proxy,
+        None,
+        body,
+    )
+    .await
+}
+
+pub async fn handle_rpc_with_proxy_and_window(
+    store: Arc<SessionStore>,
+    session_client_name: Option<&str>,
+    mcp_session_id: Option<&str>,
+    verified_proxy: Option<&collab_guard::ProxyPrincipal>,
+    explicit_window_id: Option<&str>,
+    body: Value,
+) -> Value {
     let arg_hint = body
         .get("params")
         .and_then(|p| p.get("arguments"))
@@ -1149,11 +1307,17 @@ pub async fn handle_rpc_with_proxy(
         .or(session_client_name.filter(|s| !s.trim().is_empty()))
         .or(init_hint)
         .unwrap_or("MCP Agent");
-    let conn = mcp_session_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("mcp-http");
-    let mut ctx = CallContext::mcp_agent(client_hint, client_hint, conn, ToolPolicy::Owner);
+    let clean_mcp_sid = mcp_session_id.map(str::trim).filter(|s| !s.is_empty());
+    let conn = clean_mcp_sid.unwrap_or("mcp-http");
+    let derived_window_id = explicit_window_id
+        .and_then(crate::channel::sanitize_window_id)
+        .or_else(|| {
+            clean_mcp_sid
+                .filter(|sid| *sid != "mcp-http")
+                .map(crate::channel::derive_mcp_window_id)
+        });
+    let mut ctx = CallContext::mcp_agent(client_hint, client_hint, conn, ToolPolicy::Owner)
+        .with_window_id(derived_window_id);
     if let Some(proxy) = verified_proxy {
         ctx = ctx.with_proxy_principal(proxy);
     }
@@ -1380,9 +1544,18 @@ pub async fn dispatch_session_tool(
             let endpoint = store
                 .session_endpoint_for(&session_id)
                 .unwrap_or_else(|| format!("/api/dotwork/sessions/{session_id}"));
-            let studio_url = store
+            let raw_studio_url = store
                 .studio_url_for(&session_id)
                 .unwrap_or_else(|| format!("/studio/?session={session_id}&layout=slim"));
+            let effective_window_id = args
+                .get("windowId")
+                .and_then(Value::as_str)
+                .and_then(crate::channel::sanitize_window_id)
+                .or_else(|| ctx.window_id.clone());
+            let studio_url = crate::channel::append_window_param(
+                &raw_studio_url,
+                effective_window_id.as_deref(),
+            );
             Ok(ToolReply::json(&json!({
                 "sessionId": session_id,
                 "rev": rev,
@@ -1391,6 +1564,7 @@ pub async fn dispatch_session_tool(
                 "sourcePath": raw_path,
                 "endpoint": endpoint,
                 "studioUrl": studio_url,
+                "windowId": effective_window_id,
             })))
         }
         "session_brief" => {
@@ -1400,12 +1574,20 @@ pub async fn dispatch_session_tool(
             let max_chars = args.get("maxChars").and_then(Value::as_u64).map(|n| n as usize);
             let (mut brief, cached_png) = store.brief_session(&sid, focus, max_chars)?;
             if let Some(obj) = brief.as_object_mut() {
-                let studio_url = store
+                let raw_studio_url = store
                     .studio_url_for(&sid)
                     .unwrap_or_else(|| format!("/studio/?session={sid}&layout=slim"));
+                let studio_url = crate::channel::append_window_param(
+                    &raw_studio_url,
+                    ctx.window_id.as_deref(),
+                );
                 obj.insert("studioUrl".to_string(), json!(studio_url));
+                obj.insert("windowId".to_string(), json!(ctx.window_id));
                 obj.insert("deepLinkBase".to_string(), json!(format!("dotwork://session/{sid}")));
                 obj.insert("pairedPrincipalId".to_string(), json!("p:local-owner"));
+                if let Some(hist) = store.history_brief_summary(&sid) {
+                    obj.insert("history".to_string(), hist);
+                }
             }
             let mut png_out = cached_png;
             if include_image && brief.get("liveStudioAttached").and_then(Value::as_bool) == Some(true) {
@@ -1413,7 +1595,10 @@ pub async fn dispatch_session_tool(
                     at_secs: None,
                     preview_patch: None,
                 };
-                if let Ok(cap) = store.capture_visual(&sid, &plan).await {
+                if let Ok(cap) = store
+                    .capture_visual_for_window(&sid, ctx.window_id.as_deref(), &plan)
+                    .await
+                {
                     if let Some(png) = cap.contact_sheet_png {
                         png_out = Some(png);
                     }
@@ -1476,12 +1661,26 @@ pub async fn dispatch_session_tool(
                 },
                 Some(300_000),
             );
-            let studio_url = store
+            let requested_target_session_id = args
+                .get("targetSessionId")
+                .or_else(|| args.get("forSessionId"))
+                .and_then(Value::as_str);
+            let effective_window_id = args
+                .get("windowId")
+                .and_then(Value::as_str)
+                .and_then(crate::channel::sanitize_window_id)
+                .or_else(|| ctx.window_id.clone());
+            let raw_studio_url = store
                 .studio_url_for(&sid)
                 .unwrap_or_else(|| format!("/studio/?session={sid}&layout=slim"));
+            let studio_url = crate::channel::append_window_param(
+                &raw_studio_url,
+                effective_window_id.as_deref(),
+            );
             let mut pointer_id: Option<String> = None;
             let mut target_session_id: Option<String> = None;
             let mut live_target_windows: usize = 0;
+            let mut downgraded_reason: Option<&'static str> = None;
             let mut effective_intent = if focus_user { "show" } else { "ambient" };
             let mut focus_url = studio_url.clone();
             let mut deep_link = format!("dotwork://session/{sid}");
@@ -1501,13 +1700,14 @@ pub async fn dispatch_session_tool(
                 focus_url = fu;
                 deep_link = dl;
                 let mcp_key = conn_id.unwrap_or(&mcp_agent_id);
-                if let Ok(ch_sid) = store.ensure_mcp_channel_session_for(
+                if let Ok(ch_sid) = store.ensure_mcp_channel_session_with_window(
                     &sid,
                     mcp_key,
                     &mcp_client_name,
                     crate::channel::ChannelPolicy::Owner,
                     ctx.principal_kind,
                     ctx.on_behalf_of.as_deref(),
+                    effective_window_id.as_deref(),
                 ) {
                     let intent = if focus_user {
                         crate::channel::PointerIntent::Show
@@ -1519,13 +1719,14 @@ pub async fn dispatch_session_tool(
                         &ch_sid,
                         vec![stop],
                         intent,
-                        None,
+                        requested_target_session_id,
                         thread_id,
                         None,
                     ) {
                         pointer_id = Some(res.pointer.id.clone());
                         target_session_id = res.pointer.target_session_id.clone();
                         live_target_windows = res.live_target_windows;
+                        downgraded_reason = res.downgraded_reason;
                         effective_intent = match res.pointer.intent {
                             crate::channel::PointerIntent::Show => "show",
                             crate::channel::PointerIntent::Ambient => "ambient",
@@ -1538,11 +1739,13 @@ pub async fn dispatch_session_tool(
                 "ok": true,
                 "sessionId": sid,
                 "selectedTarget": target_id,
-                "focusedUser": focus_user && target_id.is_some() && live_target_windows > 0,
+                "focusedUser": effective_intent == "show" && target_session_id.is_some(),
                 "pointerId": pointer_id,
                 "intent": effective_intent,
                 "targetSessionId": target_session_id,
+                "windowId": effective_window_id,
                 "liveTargetWindows": live_target_windows,
+                "downgradedReason": downgraded_reason,
                 "focusUrl": focus_url,
                 "deepLink": deep_link,
                 "awareness": awareness,
@@ -1562,16 +1765,22 @@ pub async fn dispatch_session_tool(
                 .get("targetSessionId")
                 .or_else(|| args.get("forSessionId"))
                 .and_then(Value::as_str);
+            let effective_window_id = args
+                .get("windowId")
+                .and_then(Value::as_str)
+                .and_then(crate::channel::sanitize_window_id)
+                .or_else(|| ctx.window_id.clone());
             let thread_id = args.get("threadId").and_then(Value::as_str);
             let ttl_ms = args.get("ttlMs").and_then(Value::as_u64);
             let mcp_key = conn_id.unwrap_or(&mcp_agent_id);
-            let ch_sid = store.ensure_mcp_channel_session_for(
+            let ch_sid = store.ensure_mcp_channel_session_with_window(
                 &sid,
                 mcp_key,
                 &mcp_client_name,
                 crate::channel::ChannelPolicy::Owner,
                 ctx.principal_kind,
                 ctx.on_behalf_of.as_deref(),
+                effective_window_id.as_deref(),
             )?;
             let res = store.set_channel_pointer(
                 &sid,
@@ -1582,9 +1791,13 @@ pub async fn dispatch_session_tool(
                 thread_id,
                 ttl_ms,
             )?;
-            let studio_url = store
+            let raw_studio_url = store
                 .studio_url_for(&sid)
                 .unwrap_or_else(|| format!("/studio/?session={sid}&layout=slim"));
+            let studio_url = crate::channel::append_window_param(
+                &raw_studio_url,
+                effective_window_id.as_deref(),
+            );
             let (focus_url, deep_link) = res
                 .pointer
                 .stops
@@ -1598,6 +1811,7 @@ pub async fn dispatch_session_tool(
                 "intent": res.pointer.intent,
                 "targetPrincipalId": res.pointer.target_principal_id,
                 "targetSessionId": res.pointer.target_session_id,
+                "windowId": effective_window_id,
                 "liveTargetWindows": res.live_target_windows,
                 "downgradedReason": res.downgraded_reason,
                 "focusUrl": focus_url,
@@ -1608,7 +1822,12 @@ pub async fn dispatch_session_tool(
         "session_observe" => {
             let sid = str_arg("sessionId")?;
             let include_image = args.get("includeImage").and_then(Value::as_bool).unwrap_or(true);
-            let mut obs = store.observe(&sid)?;
+            let effective_window_id = args
+                .get("windowId")
+                .and_then(Value::as_str)
+                .and_then(crate::channel::sanitize_window_id)
+                .or_else(|| ctx.window_id.clone());
+            let mut obs = store.observe_for_window(&sid, effective_window_id.as_deref())?;
             let target_scope = obs
                 .focus
                 .selected_layer_name
@@ -1632,7 +1851,10 @@ pub async fn dispatch_session_tool(
                     at_secs: None,
                     preview_patch: None,
                 };
-                if let Ok(cap) = store.capture_visual(&sid, &plan).await {
+                if let Ok(cap) = store
+                    .capture_visual_for_window(&sid, effective_window_id.as_deref(), &plan)
+                    .await
+                {
                     if let Some(png) = cap.contact_sheet_png {
                         obs.preview_png = Some(png);
                         image_source = "live-studio";
@@ -1646,12 +1868,17 @@ pub async fn dispatch_session_tool(
                 .into_iter()
                 .map(|s| s.to_ai_json())
                 .collect();
-            let studio_url = store
+            let raw_studio_url = store
                 .studio_url_for(&sid)
                 .unwrap_or_else(|| format!("/studio/?session={sid}&layout=slim"));
+            let studio_url = crate::channel::append_window_param(
+                &raw_studio_url,
+                effective_window_id.as_deref(),
+            );
             let payload = json!({
                 "sessionId": sid,
                 "studioUrl": studio_url,
+                "windowId": effective_window_id,
                 "deepLinkBase": format!("dotwork://session/{sid}"),
                 "pairedPrincipalId": "p:local-owner",
                 "liveStudioAttached": obs.live_studio_attached,
@@ -1712,7 +1939,9 @@ pub async fn dispatch_session_tool(
                 loop_period_secs: None,
                 preview_patch,
             };
-            let cap = store.capture_visual(&sid, &plan).await?;
+            let cap = store
+                .capture_visual_for_window(&sid, ctx.window_id.as_deref(), &plan)
+                .await?;
             let meta = json!({
                 "sessionId": sid,
                 "source": cap.source,
@@ -1747,7 +1976,9 @@ pub async fn dispatch_session_tool(
                 samples: samples.clone(),
                 preview_patch,
             };
-            let cap = store.capture_visual(&sid, &plan).await?;
+            let cap = store
+                .capture_visual_for_window(&sid, ctx.window_id.as_deref(), &plan)
+                .await?;
             let meta = json!({
                 "sessionId": sid,
                 "driver": driver,
@@ -1793,7 +2024,9 @@ pub async fn dispatch_session_tool(
                 capture_after_each,
                 preview_patch,
             };
-            let cap = store.capture_visual(&sid, &plan).await?;
+            let cap = store
+                .capture_visual_for_window(&sid, ctx.window_id.as_deref(), &plan)
+                .await?;
             let meta = json!({
                 "sessionId": sid,
                 "source": cap.source,
@@ -1852,7 +2085,10 @@ pub async fn dispatch_session_tool(
                         at_secs: None,
                         preview_patch: Some(p.patch.clone()),
                     };
-                    if let Ok(cap) = store.capture_visual(&sid, &plan).await {
+                    if let Ok(cap) = store
+                        .capture_visual_for_window(&sid, ctx.window_id.as_deref(), &plan)
+                        .await
+                    {
                         if let Some(png) = cap.contact_sheet_png {
                             frames.push(crate::filmstrip::CapturedFrame {
                                 label: p.label.clone(),
@@ -1986,22 +2222,24 @@ pub async fn dispatch_session_tool(
                 }
                 crate::room::ToolPolicy::Commenter => crate::channel::ChannelPolicy::Commenter,
             };
-            let _ = store.ensure_mcp_channel_session_for(
+            let _ = store.ensure_mcp_channel_session_with_window(
                 &sid,
                 &ctx.connection_id,
                 &ctx.actor.name,
                 channel_policy,
                 ctx.principal_kind,
                 ctx.on_behalf_of.as_deref(),
+                ctx.window_id.as_deref(),
             );
             if tx_group_id.is_some() || thread_id.is_some() {
-                let ch_sess = store.ensure_mcp_channel_session_for(
+                let ch_sess = store.ensure_mcp_channel_session_with_window(
                     &sid,
                     &ctx.connection_id,
                     &ctx.actor.name,
                     channel_policy,
                     ctx.principal_kind,
                     ctx.on_behalf_of.as_deref(),
+                    ctx.window_id.as_deref(),
                 )?;
                 let out = store.reconcile_channel_batch(
                     &sid,
@@ -2863,6 +3101,109 @@ export default plugin;
                 "snapshot": snap,
             })))
         }
+        "dotwork_history_beats" => {
+            let sid = str_arg("sessionId")?;
+            let dag = store.history_beats(&sid)?;
+            Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "dag": dag })))
+        }
+        "dotwork_history_element_beats" => {
+            let sid = str_arg("sessionId")?;
+            let file = str_arg("file")?;
+            let element_id = str_arg("elementId")?;
+            let beats = store.history_element_beats(&sid, &file, &element_id)?;
+            Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "beats": beats })))
+        }
+        "dotwork_take_create" => {
+            let sid = str_arg("sessionId")?;
+            let ref_name = str_arg("refName")?;
+            let from_beat_id = args.get("fromBeatId").and_then(Value::as_str);
+            let take = store.history_create_take(&sid, &ref_name, from_beat_id)?;
+            Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "take": take })))
+        }
+        "dotwork_take_commit" => {
+            let sid = str_arg("sessionId")?;
+            let ref_name = str_arg("refName")?;
+            let external_ref = args
+                .get("externalRef")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let tx = crate::workspace_store::parse_workspace_tx_from_json(
+                &args,
+                &mcp_client_name,
+                "ai",
+            )?;
+            let commit = store.history_commit_on_take(&sid, &ref_name, tx, external_ref)?;
+            Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "commit": commit })))
+        }
+        "dotwork_take_delete" => {
+            let sid = str_arg("sessionId")?;
+            let ref_name = str_arg("refName")?;
+            let res = store.history_delete_take(&sid, &ref_name)?;
+            Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "take": res })))
+        }
+        "dotwork_take_overlap" => {
+            let sid = str_arg("sessionId")?;
+            let ref_a = str_arg("refA")?;
+            let ref_b = str_arg("refB")?;
+            let overlap = store.history_check_take_overlap(&sid, &ref_a, &ref_b)?;
+            Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "overlap": overlap })))
+        }
+        "dotwork_inspect_impact" => {
+            let sid = str_arg("sessionId")?;
+            let target_ref = args.get("targetRef").and_then(Value::as_str);
+            let picks: Vec<crate::history_engine::DraftPick> = args
+                .get("picks")
+                .cloned()
+                .ok_or_else(|| "Missing `picks` array.".to_string())
+                .and_then(|v| serde_json::from_value(v).map_err(|e| format!("Invalid `picks`: {e}")))?;
+            let requested_scope: Option<crate::history_engine::RequestedScope> = match args
+                .get("requestedScope")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+            {
+                Ok(s) => s,
+                Err(e) => return Err(format!("Invalid `requestedScope`: {e}")),
+            };
+            let include_gallery = args
+                .get("includeGallery")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let prepared = store.history_prepare(
+                &sid,
+                target_ref,
+                &picks,
+                requested_scope.as_ref(),
+                include_gallery,
+            )?;
+            Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "prepared": prepared })))
+        }
+        "dotwork_history_apply" => {
+            let sid = str_arg("sessionId")?;
+            let target_ref = args.get("targetRef").and_then(Value::as_str);
+            let picks: Vec<crate::history_engine::DraftPick> = args
+                .get("picks")
+                .cloned()
+                .ok_or_else(|| "Missing `picks` array.".to_string())
+                .and_then(|v| serde_json::from_value(v).map_err(|e| format!("Invalid `picks`: {e}")))?;
+            let label = args
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Apply history commit");
+            let allow_warnings = args
+                .get("allowWarnings")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let applied = store.history_apply(
+                &sid,
+                target_ref,
+                &picks,
+                &mcp_client_name,
+                label,
+                allow_warnings,
+            )?;
+            Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "applied": applied })))
+        }
         "dotwork_workspace_tx" => {
             let sid = str_arg("sessionId")?;
             let tx = crate::workspace_store::parse_workspace_tx_from_json(
@@ -3386,17 +3727,14 @@ async fn handle_paperclip_verify(
         }
     };
 
-    // 4. Full multi-altitude semantic & TargetSchema validation (with suggestive diagnostics).
+    // 4. Full multi-altitude semantic, TargetSchema, and configurable lint validation.
     let registry = dotwork_paperclip::dotwork_schema_registry();
-    let diagnostics = paperclip::validate_graph(&graph, &registry);
-    let error_count = diagnostics
-        .iter()
-        .filter(|d| d.severity == paperclip::DiagnosticSeverity::Error)
-        .count();
-    let warning_count = diagnostics
-        .iter()
-        .filter(|d| d.severity == paperclip::DiagnosticSeverity::Warning)
-        .count();
+    let linters = dotwork_paperclip::dotwork_linter_registry();
+    let lint_cfg = paperclip::LintConfig::default();
+    let report = paperclip::validate_graph_with_lint(&graph, &registry, &linters, &lint_cfg);
+    let diagnostics = report.all_diagnostics();
+    let error_count = report.error_count();
+    let warning_count = report.warning_count();
 
     if error_count > 0 {
         return Ok(ToolReply::json(&json!({
@@ -3639,7 +3977,10 @@ async fn handle_paperclip_verify(
                     preview_patch: None,
                 }
             };
-            if let Ok(cap) = store.capture_visual(sid, &plan).await {
+            if let Ok(cap) = store
+                .capture_visual_for_window(sid, ctx.window_id.as_deref(), &plan)
+                .await
+            {
                 capture_metrics = serde_json::to_value(&cap.metrics).ok();
                 if let Some(png) = cap.contact_sheet_png {
                     captured_png = Some(png);
@@ -3775,4 +4116,299 @@ async fn handle_paperclip_verify(
         reply = reply.with_png(png);
     }
     Ok(reply)
+}
+
+#[cfg(test)]
+mod window_pairing_tests {
+    use super::*;
+    use crate::channel::{FeedTopic, HelloProfile, HelloRequest, Principal};
+    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn two_mcp_sessions_sharing_workspace_get_distinct_window_ids_and_never_cross_streams() {
+        let store = SessionStore::new(
+            crate::designer::LlmDesignerProvider::from_env(),
+            crate::vision::AutoVisionProvider::from_env(),
+            false,
+        );
+        store.set_http_base("http://127.0.0.1:8651".to_string());
+
+        let open_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "session_open", "arguments": { "title": "Shared Board" } }
+        });
+
+        // Chat A opens workspace
+        let reply_a = handle_rpc_with_proxy_and_window(
+            store.clone(),
+            Some("Antigravity A"),
+            Some("mcp-sess-alpha"),
+            None,
+            None,
+            open_body,
+        )
+        .await;
+        let text_a = reply_a["result"]["content"][0]["text"].as_str().unwrap();
+        let data_a: Value = serde_json::from_str(text_a).unwrap();
+        let ws_id = data_a["sessionId"].as_str().unwrap().to_string();
+        let win_a = data_a["windowId"].as_str().unwrap().to_string();
+        assert!(data_a["studioUrl"].as_str().unwrap().contains(&format!("window={win_a}")));
+
+        // Chat B opens the SAME workspace (`sessionId: ws_id`) with its own `Mcp-Session-Id`
+        let open_b = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "session_open", "arguments": { "sessionId": ws_id } }
+        });
+        let reply_b = handle_rpc_with_proxy_and_window(
+            store.clone(),
+            Some("Antigravity B"),
+            Some("mcp-sess-beta"),
+            None,
+            None,
+            open_b,
+        )
+        .await;
+        let text_b = reply_b["result"]["content"][0]["text"].as_str().unwrap();
+        let data_b: Value = serde_json::from_str(text_b).unwrap();
+        let win_b = data_b["windowId"].as_str().unwrap().to_string();
+        assert_ne!(win_a, win_b);
+        assert!(data_b["studioUrl"].as_str().unwrap().contains(&format!("window={win_b}")));
+
+        // Join two Studio UI windows using their respective `?window=` keys
+        let ui_a = store
+            .join_channel(
+                &ws_id,
+                Principal::local_owner("p:local-owner"),
+                &HelloRequest {
+                    protocol_version: 1,
+                    workspace_id: ws_id.clone(),
+                    resume_token: None,
+                    profile: HelloProfile {
+                        name: "Studio A".into(),
+                        capabilities: vec!["ui".into()],
+                        window_id: Some(win_a.clone()),
+                        window_bound: true,
+                        ..Default::default()
+                    },
+                    topics: vec![FeedTopic::Presence],
+                    cursors: BTreeMap::new(),
+                    stateless: false,
+                },
+            )
+            .expect("join ui A");
+        let ui_b = store
+            .join_channel(
+                &ws_id,
+                Principal::local_owner("p:local-owner"),
+                &HelloRequest {
+                    protocol_version: 1,
+                    workspace_id: ws_id.clone(),
+                    resume_token: None,
+                    profile: HelloProfile {
+                        name: "Studio B".into(),
+                        capabilities: vec!["ui".into()],
+                        window_id: Some(win_b.clone()),
+                        window_bound: true,
+                        ..Default::default()
+                    },
+                    topics: vec![FeedTopic::Presence],
+                    cursors: BTreeMap::new(),
+                    stateless: false,
+                },
+            )
+            .expect("join ui B");
+
+        // Chat A calls `session_select(focusUser: true)` -> steers strictly Studio A (even though Studio B joined later!)
+        let sel_a = handle_rpc_with_proxy_and_window(
+            store.clone(),
+            Some("Antigravity A"),
+            Some("mcp-sess-alpha"),
+            None,
+            None,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "session_select",
+                    "arguments": { "sessionId": ws_id, "targetId": "Hero", "focusUser": true }
+                }
+            }),
+        )
+        .await;
+        let sel_a_data: Value =
+            serde_json::from_str(sel_a["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sel_a_data["intent"], "show");
+        assert_eq!(sel_a_data["targetSessionId"], ui_a.session_id);
+        assert_eq!(sel_a_data["windowId"], win_a);
+        assert!(sel_a_data["focusUrl"].as_str().unwrap().contains(&format!("window={win_a}")));
+
+        // Chat B calls `session_point(intent: "show")` -> steers strictly Studio B
+        let pt_b = handle_rpc_with_proxy_and_window(
+            store.clone(),
+            Some("Antigravity B"),
+            Some("mcp-sess-beta"),
+            None,
+            None,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "session_point",
+                    "arguments": {
+                        "sessionId": ws_id,
+                        "intent": "show",
+                        "stops": [{ "target": { "kind": "node", "id": "Footer" } }]
+                    }
+                }
+            }),
+        )
+        .await;
+        let pt_b_data: Value =
+            serde_json::from_str(pt_b["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(pt_b_data["intent"], "show");
+        assert_eq!(pt_b_data["targetSessionId"], ui_b.session_id);
+        assert_eq!(pt_b_data["windowId"], win_b);
+    }
+
+    #[tokio::test]
+    async fn playground_mcp_bridge_takes_overlap_impact_and_apply() {
+        let store = SessionStore::new(
+            crate::designer::LlmDesignerProvider::from_env(),
+            crate::vision::AutoVisionProvider::from_env(),
+            false,
+        );
+        let (sid, _, _) = store
+            .open_session(crate::sessions::OpenSessionInput {
+                title: Some("MCP Playground".into()),
+                session_id: Some("mcp-play".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let call = |id: u64, name: &str, arguments: Value| {
+            let s = store.clone();
+            let name_owned = name.to_string();
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            });
+            async move {
+                let res = handle_rpc_with_proxy_and_window(
+                    s,
+                    Some("Codex"),
+                    Some("mcp-codex-1"),
+                    None,
+                    None,
+                    req,
+                )
+                .await;
+                let txt = res["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("unexpected MCP reply for {name_owned}: {res}"));
+                serde_json::from_str::<Value>(txt).unwrap()
+            }
+        };
+
+        // 1. Seed initial graph via standard dotwork_workspace_tx
+        let seed = call(
+            1,
+            "dotwork_workspace_tx",
+            json!({
+                "sessionId": sid,
+                "label": "Seed",
+                "ops": [
+                    { "op": "put_text", "path": "pc/btn.pc", "content": "target html\npublic component Btn { render button b { text \"Go\" } }\n" },
+                    { "op": "put_text", "path": "pc/hero.pc", "content": "target html\nimport \"./btn.pc\" as bt\npublic component Hero { render section h { bt.Btn cta() } }\n" },
+                    { "op": "put_text", "path": "pc/footer.pc", "content": "target html\npublic component Footer { render footer f { text \"©\" } }\n" }
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(seed["ok"], true);
+
+        // 2. Two parallel agents fork isolated Takes & commit without mutating `main`!
+        assert_eq!(
+            call(2, "dotwork_take_create", json!({ "sessionId": sid, "refName": "ai/btn" })).await["ok"],
+            true
+        );
+        assert_eq!(
+            call(3, "dotwork_take_create", json!({ "sessionId": sid, "refName": "ai/footer" })).await["ok"],
+            true
+        );
+        let c_btn = call(
+            4,
+            "dotwork_take_commit",
+            json!({
+                "sessionId": sid,
+                "refName": "ai/btn",
+                "label": "Update Btn",
+                "ops": [{ "op": "put_text", "path": "pc/btn.pc", "content": "target html\npublic component Btn { render button b { text \"Buy Now\" } }\n" }]
+            }),
+        )
+        .await;
+        let btn_bid = c_btn["commit"]["beatId"].as_str().unwrap().to_string();
+
+        let c_foot = call(
+            5,
+            "dotwork_take_commit",
+            json!({
+                "sessionId": sid,
+                "refName": "ai/footer",
+                "label": "Update Footer",
+                "ops": [{ "op": "put_text", "path": "pc/footer.pc", "content": "target html\npublic component Footer { render footer f { text \"© 2026\" } }\n" }]
+            }),
+        )
+        .await;
+        let foot_bid = c_foot["commit"]["beatId"].as_str().unwrap().to_string();
+
+        // 3. $0 Overlap radar confirms `ai/btn` and `ai/footer` are strictly disjoint!
+        let ov = call(
+            6,
+            "dotwork_take_overlap",
+            json!({ "sessionId": sid, "refA": "ai/btn", "refB": "ai/footer" }),
+        )
+        .await;
+        assert_eq!(ov["overlap"]["disjoint"], true);
+
+        // 4. Opt-in `dotwork_inspect_impact` surfaces transitive Hero consumer on `ai/btn`!
+        let impact = call(
+            7,
+            "dotwork_inspect_impact",
+            json!({
+                "sessionId": sid,
+                "picks": [{ "beatId": btn_bid, "scope": { "kind": "view", "path": "btn.pc", "includeDependencies": false } }],
+                "requestedScope": { "kind": "instanceOnly", "file": "hero.pc", "componentName": "Hero" },
+                "includeGallery": true
+            }),
+        )
+        .await;
+        assert_eq!(impact["prepared"]["gateVerdict"]["status"], "requireReview");
+        assert_eq!(impact["prepared"]["impactGallery"].as_array().unwrap().len(), 2);
+
+        // 5. Land BOTH Takes onto `main` in 1 atomic beat via `dotwork_history_apply`!
+        let applied = call(
+            8,
+            "dotwork_history_apply",
+            json!({
+                "sessionId": sid,
+                "label": "Land Btn + Footer Takes",
+                "picks": [
+                    { "beatId": btn_bid, "scope": { "kind": "view", "path": "btn.pc", "includeDependencies": false } },
+                    { "beatId": foot_bid, "scope": { "kind": "view", "path": "footer.pc", "includeDependencies": false } }
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(applied["ok"], true);
+        let beats = call(9, "dotwork_history_beats", json!({ "sessionId": sid })).await;
+        assert_eq!(beats["dag"]["refs"]["main"].as_str(), applied["applied"]["outcome"]["beatId"].as_str());
+    }
 }

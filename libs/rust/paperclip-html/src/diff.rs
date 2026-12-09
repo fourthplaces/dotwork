@@ -11,7 +11,7 @@ use paperclip::engine::{BindingSource, RenderedNode, VariantPin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::css::{CssRule, FrameBounds, HtmlCssOutput, HtmlNode};
+use crate::css::{ComponentRefMeta, CssRule, FrameBounds, HtmlCssOutput, HtmlNode};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -105,7 +105,13 @@ pub fn format_css_rule(rule: &CssRule) -> String {
         .map(|(k, v)| format!("{k}: {v};"))
         .collect::<Vec<_>>()
         .join(" ");
+    if let Some(ref pt) = rule.position_try {
+        return format!("@position-try {pt} {{ {decls} }}");
+    }
     let mut inner = format!("{} {{ {decls} }}", rule.selector);
+    if rule.starting_style {
+        inner = format!("@starting-style {{ {inner} }}");
+    }
     if let Some(ref supports) = rule.supports {
         let s = supports.trim();
         inner = if s.starts_with("@supports") {
@@ -129,6 +135,9 @@ pub fn format_css_rule(rule: &CssRule) -> String {
         } else {
             format!("@media {m} {{ {inner} }}")
         };
+    }
+    if let Some(ref layer) = rule.layer {
+        inner = format!("@layer {layer} {{ {inner} }}");
     }
     inner
 }
@@ -752,6 +761,358 @@ fn build_node(frame: usize, path: &[usize], node: &HtmlNode) -> RenderedNode {
                 children: Vec::new(),
             }
         }
+    }
+}
+
+/// Canonical DOM/CSSOM-visible projection of an [`HtmlNode`] used to prove
+/// `apply_patches(from_output(prev), diff_html(prev, next)) == from_output(next)`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DomParityNode {
+    Element {
+        source_id: String,
+        virt_id: String,
+        component_ref: Option<ComponentRefMeta>,
+        tag: String,
+        class_name: String,
+        attrs: BTreeMap<String, String>,
+        children: Vec<DomParityNode>,
+    },
+    Text {
+        source_id: String,
+        virt_id: String,
+        value: String,
+        class_name: Option<String>,
+    },
+    MountedTarget {
+        virt_id: String,
+        target: String,
+        component_name: String,
+        source_file: String,
+        class_name: String,
+        params: Map<String, Value>,
+        bindings: BTreeMap<String, BindingSource>,
+        pins: BTreeMap<String, VariantPin>,
+        variants: BTreeMap<String, bool>,
+    },
+    SlotStart {
+        virt_id: String,
+        source_id: Option<String>,
+        name: String,
+        owner_virt_id: Option<String>,
+        state: paperclip::expand::SlotState,
+    },
+    SlotEnd {
+        virt_id: String,
+        name: String,
+    },
+}
+
+impl DomParityNode {
+    pub fn from_html_node(node: &HtmlNode) -> Self {
+        match node {
+            HtmlNode::Element {
+                source_id,
+                virt_id,
+                component_ref,
+                tag,
+                class_name,
+                attrs,
+                children,
+                ..
+            } => Self::Element {
+                source_id: source_id.clone(),
+                virt_id: virt_id.clone(),
+                component_ref: component_ref.clone(),
+                tag: tag.clone(),
+                class_name: class_name.clone(),
+                attrs: attrs.clone(),
+                children: children.iter().map(Self::from_html_node).collect(),
+            },
+            HtmlNode::Text {
+                source_id,
+                virt_id,
+                value,
+                class_name,
+                ..
+            } => Self::Text {
+                source_id: source_id.clone(),
+                virt_id: virt_id.clone(),
+                value: value.clone(),
+                class_name: class_name.clone(),
+            },
+            HtmlNode::MountedTarget {
+                virt_id,
+                target,
+                component_name,
+                source_file,
+                class_name,
+                params,
+                bindings,
+                pins,
+                variants,
+                ..
+            } => Self::MountedTarget {
+                virt_id: virt_id.clone(),
+                target: target.clone(),
+                component_name: component_name.clone(),
+                source_file: source_file.clone(),
+                class_name: class_name.clone(),
+                params: params.clone(),
+                bindings: bindings.clone(),
+                pins: pins.clone(),
+                variants: variants.clone(),
+            },
+            HtmlNode::SlotStart {
+                virt_id,
+                source_id,
+                name,
+                owner_virt_id,
+                state,
+            } => Self::SlotStart {
+                virt_id: virt_id.clone(),
+                source_id: source_id.clone(),
+                name: name.clone(),
+                owner_virt_id: owner_virt_id.clone(),
+                state: *state,
+            },
+            HtmlNode::SlotEnd { virt_id, name } => Self::SlotEnd {
+                virt_id: virt_id.clone(),
+                name: name.clone(),
+            },
+        }
+    }
+}
+
+/// Pure in-Rust mirror of `HtmlStageHost`'s live patched VDOM + CSSOM state.
+///
+/// Applying [`HtmlPatch`] slices generated by [`diff_html`] mutates this state identically
+/// to the browser patcher, enabling deterministic bidirectional patch-tape verification
+/// across arbitrary histories and fuzz seeds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatchedHtmlState {
+    pub root_tokens: BTreeMap<String, String>,
+    pub css_rules: Vec<String>,
+    pub frames: Vec<(Option<FrameBounds>, DomParityNode)>,
+}
+
+impl PatchedHtmlState {
+    pub fn from_output(output: &HtmlCssOutput) -> Self {
+        Self {
+            root_tokens: extract_root_tokens(&output.rules),
+            css_rules: collect_non_root_css_rules(output),
+            frames: effective_frames(output)
+                .into_iter()
+                .map(|(bounds, node)| (bounds, DomParityNode::from_html_node(&node)))
+                .collect(),
+        }
+    }
+
+    pub fn apply_patches(&mut self, patches: &[HtmlPatch]) -> Result<(), String> {
+        for (idx, patch) in patches.iter().enumerate() {
+            self.apply_patch(patch)
+                .map_err(|e| format!("patch[{idx}] ({patch:?}) failed: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn apply_patch(&mut self, patch: &HtmlPatch) -> Result<(), String> {
+        match patch {
+            HtmlPatch::SetRootTokens { tokens } => {
+                self.root_tokens = tokens.clone();
+            }
+            HtmlPatch::InsertCssRule { index, css_text } => {
+                if *index > self.css_rules.len() {
+                    return Err(format!(
+                        "InsertCssRule index {} out of bounds (len {})",
+                        index,
+                        self.css_rules.len()
+                    ));
+                }
+                self.css_rules.insert(*index, css_text.clone());
+            }
+            HtmlPatch::DeleteCssRule { index } => {
+                if *index >= self.css_rules.len() {
+                    return Err(format!(
+                        "DeleteCssRule index {} out of bounds (len {})",
+                        index,
+                        self.css_rules.len()
+                    ));
+                }
+                self.css_rules.remove(*index);
+            }
+            HtmlPatch::ReplaceCssRule { index, css_text } => {
+                let len = self.css_rules.len();
+                let slot = self.css_rules.get_mut(*index).ok_or_else(|| {
+                    format!("ReplaceCssRule index {index} out of bounds (len {len})")
+                })?;
+                *slot = css_text.clone();
+            }
+            HtmlPatch::AddFrame {
+                index,
+                bounds,
+                node,
+            } => {
+                if *index > self.frames.len() {
+                    return Err(format!(
+                        "AddFrame index {} out of bounds (len {})",
+                        index,
+                        self.frames.len()
+                    ));
+                }
+                self.frames
+                    .insert(*index, (bounds.clone(), DomParityNode::from_html_node(node)));
+            }
+            HtmlPatch::RemoveFrame { index } => {
+                if *index >= self.frames.len() {
+                    return Err(format!(
+                        "RemoveFrame index {} out of bounds (len {})",
+                        index,
+                        self.frames.len()
+                    ));
+                }
+                self.frames.remove(*index);
+            }
+            HtmlPatch::UpdateFrameBounds { index, bounds } => {
+                let len = self.frames.len();
+                let frame = self.frames.get_mut(*index).ok_or_else(|| {
+                    format!("UpdateFrameBounds index {index} out of bounds (len {len})")
+                })?;
+                frame.0 = bounds.clone();
+            }
+            HtmlPatch::SetAttr {
+                frame,
+                path,
+                name,
+                value,
+            } => {
+                let target = self.node_mut(*frame, path)?;
+                let DomParityNode::Element { attrs, .. } = target else {
+                    return Err("SetAttr target is not an Element".to_string());
+                };
+                match value {
+                    Some(v) => {
+                        attrs.insert(name.clone(), v.clone());
+                    }
+                    None => {
+                        attrs.remove(name);
+                    }
+                }
+            }
+            HtmlPatch::SetClass {
+                frame,
+                path,
+                class_name,
+            } => {
+                let target = self.node_mut(*frame, path)?;
+                match target {
+                    DomParityNode::Element { class_name: c, .. }
+                    | DomParityNode::MountedTarget { class_name: c, .. } => {
+                        *c = class_name.clone();
+                    }
+                    DomParityNode::Text { class_name: c, .. } => {
+                        *c = Some(class_name.clone());
+                    }
+                    _ => {
+                        return Err("SetClass target does not carry a class_name".to_string());
+                    }
+                }
+            }
+            HtmlPatch::SetText { frame, path, value } => {
+                let target = self.node_mut(*frame, path)?;
+                let DomParityNode::Text { value: v, .. } = target else {
+                    return Err("SetText target is not a Text node".to_string());
+                };
+                *v = value.clone();
+            }
+            HtmlPatch::InsertChild {
+                frame,
+                parent_path,
+                index,
+                node,
+            } => {
+                let parent = self.node_mut(*frame, parent_path)?;
+                let DomParityNode::Element { children, .. } = parent else {
+                    return Err("InsertChild parent is not an Element".to_string());
+                };
+                if *index > children.len() {
+                    return Err(format!(
+                        "InsertChild index {} out of bounds (len {})",
+                        index,
+                        children.len()
+                    ));
+                }
+                children.insert(*index, DomParityNode::from_html_node(node));
+            }
+            HtmlPatch::RemoveChild {
+                frame,
+                parent_path,
+                index,
+            } => {
+                let parent = self.node_mut(*frame, parent_path)?;
+                let DomParityNode::Element { children, .. } = parent else {
+                    return Err("RemoveChild parent is not an Element".to_string());
+                };
+                if *index >= children.len() {
+                    return Err(format!(
+                        "RemoveChild index {} out of bounds (len {})",
+                        index,
+                        children.len()
+                    ));
+                }
+                children.remove(*index);
+            }
+            HtmlPatch::ReplaceNode { frame, path, node } => {
+                let target = self.node_mut(*frame, path)?;
+                *target = DomParityNode::from_html_node(node);
+            }
+            HtmlPatch::UpdateMount {
+                frame,
+                path,
+                params,
+                bindings,
+                pins,
+                variants,
+                ..
+            } => {
+                let target = self.node_mut(*frame, path)?;
+                let DomParityNode::MountedTarget {
+                    params: p,
+                    bindings: b,
+                    pins: pi,
+                    variants: v,
+                    ..
+                } = target
+                else {
+                    return Err("UpdateMount target is not a MountedTarget".to_string());
+                };
+                *p = params.clone();
+                *b = bindings.clone();
+                *pi = pins.clone();
+                *v = variants.clone();
+            }
+        }
+        Ok(())
+    }
+
+    fn node_mut(&mut self, frame: usize, path: &[usize]) -> Result<&mut DomParityNode, String> {
+        let frames_len = self.frames.len();
+        let mut cur = &mut self
+            .frames
+            .get_mut(frame)
+            .ok_or_else(|| format!("frame {frame} out of bounds (len {frames_len})"))?
+            .1;
+        for &child_idx in path {
+            let DomParityNode::Element { children, .. } = cur else {
+                return Err(format!(
+                    "path step {child_idx} attempted to descend into non-Element node"
+                ));
+            };
+            let len = children.len();
+            cur = children
+                .get_mut(child_idx)
+                .ok_or_else(|| format!("child index {child_idx} out of bounds (len {len})"))?;
+        }
+        Ok(cur)
     }
 }
 

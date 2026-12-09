@@ -7,18 +7,61 @@ impl SessionStore {
 
     /// Observe live Studio focus/selection, collaborator awareness, staged variations, and latest canvas preview PNG.
     pub fn observe(&self, session_id: &str) -> Result<SessionObservation, String> {
+        self.observe_for_window(session_id, None)
+    }
+
+    /// Observe live Studio state, strictly scoping focus & `live_studio_attached` to the
+    /// live UI window eligible for `window_id` so headless/paired agents never read another
+    /// bound window's active file, selection, or canvas.
+    pub fn observe_for_window(
+        &self,
+        session_id: &str,
+        window_id: Option<&str>,
+    ) -> Result<SessionObservation, String> {
         let now = now_epoch_ms();
         let guard = self.sessions.read();
         let s = guard
             .get(session_id)
             .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+        let mut focus = s.focus.clone();
+        let mut live_studio_attached = self.live_bridge.has_live_client(session_id);
+        if s.roster.has_any_live_ui_session() {
+            if let Some(sess) = s.roster.resolve_ui_session_for_caller(window_id) {
+                live_studio_attached = self.live_bridge.has_client(session_id, &sess.session_id);
+                if let Some(tab_focus) = s
+                    .awareness
+                    .active_list(now)
+                    .into_iter()
+                    .find(|p| p.id == sess.session_id)
+                    .and_then(|p| p.focus)
+                {
+                    focus = tab_focus;
+                }
+                if let Some(pres) = sess.presence.as_ref() {
+                    if let Some(ref doc) = pres.active_document {
+                        let norm = Self::normalize_pc_focus_path(doc).unwrap_or_else(|| doc.clone());
+                        focus.active_pc_path = Some(norm);
+                    }
+                    if !pres.selection.is_empty() {
+                        focus.selected_entity_ids = pres.selection.clone();
+                        focus.selected_entity_id = pres.selection.first().cloned();
+                        focus.selected_layer_id = pres.selection.first().cloned();
+                    }
+                }
+            } else {
+                // Fail closed: live UI windows exist, but none belong to `window_id` (e.g. all
+                // open tabs are bound to other agents or 2+ manual tabs are ambiguous).
+                live_studio_attached = false;
+                focus = StudioFocus::default();
+            }
+        }
         Ok(SessionObservation {
             snapshot: s.snapshot_json(),
-            focus: s.focus.clone(),
+            focus,
             awareness: s.unified_presence_list(now),
             staging: s.staging.clone(),
             preview_png: s.preview_png(),
-            live_studio_attached: self.live_bridge.has_live_client(session_id),
+            live_studio_attached,
         })
     }
 
@@ -365,8 +408,52 @@ impl SessionStore {
         session_id: &str,
         plan: &CapturePlan,
     ) -> Result<CaptureOutput, String> {
-        if self.live_bridge.has_live_client(session_id) {
-            if let Ok(out) = self.live_bridge.capture(session_id, plan).await {
+        self.capture_visual_for_window(session_id, None, plan).await
+    }
+
+    /// Capture live visual frames strictly from the live Studio tab eligible for `window_id`
+    /// (falling back to headless/cached renderers rather than borrowing another agent's bound tab).
+    pub async fn capture_visual_for_window(
+        &self,
+        session_id: &str,
+        window_id: Option<&str>,
+        plan: &CapturePlan,
+    ) -> Result<CaptureOutput, String> {
+        let (has_channel_ui, eligible_client_id) = {
+            let guard = self.sessions.read();
+            guard
+                .get(session_id)
+                .map(|s| {
+                    let has_ui = s.roster.has_any_live_ui_session();
+                    let eligible = if has_ui {
+                        s.roster
+                            .resolve_ui_session_for_caller(window_id)
+                            .map(|sess| sess.session_id.clone())
+                    } else {
+                        None
+                    };
+                    (has_ui, eligible)
+                })
+                .unwrap_or((false, None))
+        };
+        let can_capture_live = if has_channel_ui {
+            eligible_client_id
+                .as_deref()
+                .is_some_and(|cid| self.live_bridge.has_client(session_id, cid))
+        } else {
+            self.live_bridge.has_live_client(session_id)
+        };
+        if can_capture_live {
+            if let Ok(out) = self
+                .live_bridge
+                .capture_for_client(
+                    session_id,
+                    eligible_client_id.as_deref(),
+                    has_channel_ui,
+                    plan,
+                )
+                .await
+            {
                 if let Some(first) = out.frames.first() {
                     if matches!(plan, CapturePlan::Single { preview_patch: None, .. }) {
                         let mut guard = self.sessions.write();

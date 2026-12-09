@@ -300,13 +300,43 @@ impl SessionStore {
                 }
                 match paperclip::PcGraph::load(clean, &loader) {
                     Ok(graph) => {
-                        for d in paperclip::validate_graph(&graph, &schemas) {
+                        let linters = dotwork_paperclip::dotwork_linter_registry();
+                        let lint_cfg = s
+                            .project_root
+                            .as_deref()
+                            .map(|r| paperclip::DotworkProjectConfig::load(r).paperclip.lint)
+                            .unwrap_or_default();
+                        let report =
+                            paperclip::validate_graph_with_lint(&graph, &schemas, &linters, &lint_cfg);
+                        for d in report.compiler_diagnostics {
                             if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
                                 diagnostics.push(json!({
                                     "severity": "error",
                                     "file": d.file,
                                     "code": d.code,
                                     "message": d.message,
+                                    "hint": d.hint,
+                                    "line": d.line,
+                                    "col": d.col,
+                                }));
+                            }
+                        }
+                        for f in report.lint.findings {
+                            let d = f.diagnostic;
+                            if matches!(
+                                d.severity,
+                                paperclip::DiagnosticSeverity::Error
+                                    | paperclip::DiagnosticSeverity::Warning
+                            ) {
+                                diagnostics.push(json!({
+                                    "severity": d.severity,
+                                    "file": d.file,
+                                    "code": d.code,
+                                    "ruleId": f.rule_id,
+                                    "message": d.message,
+                                    "hint": d.hint,
+                                    "related": f.related,
+                                    "fixContext": f.fix_context,
                                     "line": d.line,
                                     "col": d.col,
                                 }));
@@ -330,7 +360,9 @@ impl SessionStore {
                 }));
             }
         }
-        let ok = diagnostics.is_empty();
+        let ok = !diagnostics
+            .iter()
+            .any(|d| d.get("severity").and_then(Value::as_str) == Some("error"));
         Ok(json!({
             "ok": ok,
             "path": clean,
@@ -467,16 +499,29 @@ impl SessionStore {
         for (rel, src) in &pc_sources {
             loader = loader.with_file(rel.clone(), src.clone());
         }
+        let linters = dotwork_paperclip::dotwork_linter_registry();
+        let lint_cfg = s
+            .project_root
+            .as_deref()
+            .map(|r| paperclip::DotworkProjectConfig::load(r).paperclip.lint)
+            .unwrap_or_default();
         for clean in staged_docs.keys() {
             match paperclip::PcGraph::load(clean, &loader) {
                 Ok(graph) => {
-                    for d in paperclip::validate_graph(&graph, &schemas) {
-                        if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
+                    let report =
+                        paperclip::validate_graph_with_lint(&graph, &schemas, &linters, &lint_cfg);
+                    for d in report.all_diagnostics() {
+                        if matches!(
+                            d.severity,
+                            paperclip::DiagnosticSeverity::Error
+                                | paperclip::DiagnosticSeverity::Warning
+                        ) {
                             diagnostics.push(json!({
-                                "severity": "error",
+                                "severity": d.severity,
                                 "file": d.file,
                                 "code": d.code,
                                 "message": d.message,
+                                "hint": d.hint,
                                 "line": d.line,
                                 "col": d.col,
                             }));

@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cli;
+pub mod color;
 pub mod compose;
 pub mod engine;
 pub mod schema;
@@ -27,3 +28,19 @@ pub use swift::{
     compile_swiftui, compile_swiftui_app, compile_swiftui_with_options, swift_paperclip_runtime,
     SwiftUiAppFile, SwiftUiAppOutput, SwiftUiOptions, SwiftUiOutput,
 };
+
+pub(crate) fn type_expr_contains_slot(ty: &paperclip::TypeExpr) -> bool {
+    match ty {
+        paperclip::TypeExpr::Primitive {
+            primitive: paperclip::PrimitiveType::Slot,
+        } => true,
+        paperclip::TypeExpr::Optional { inner } | paperclip::TypeExpr::Array { element: inner } => {
+            type_expr_contains_slot(inner)
+        }
+        paperclip::TypeExpr::Union { variants } => variants.iter().any(type_expr_contains_slot),
+        paperclip::TypeExpr::Record { fields } => {
+            fields.iter().any(|f| type_expr_contains_slot(&f.ty))
+        }
+        _ => false,
+    }
+}

@@ -29,6 +29,7 @@ fn main() {
         token_prefix: cfg.paperclip.token_prefix.as_deref(),
         emit_imported_tokens: true,
         emit_imported_component_css: true,
+        css_mode: cfg.paperclip.css_mode,
     };
     let out = lower_html_css_with_options(&graph, &opts).expect("lower");
     let html = emit_html_preview(&out, "preview");

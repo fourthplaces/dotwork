@@ -13,7 +13,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -21,13 +20,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::dotproj::{sha256_hex, PcEntrypoint};
-
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 /// Normalize a virtual workspace document path (e.g. `"code/behavior.ts"`, `"pc/theme.pc"`).
 pub fn normalize_doc_path(raw: &str) -> Result<String, String> {
@@ -120,16 +112,93 @@ pub struct WorkspaceDocListing {
     pub retention: RetentionPolicy,
 }
 
+/// Spill large binary blobs (`>= 64 KB`) transparently to content-addressed disk CAS so
+/// dropping heavy PNGs/videos/fonts across hundreds of beats keeps RAM bounded.
+pub const BLOB_DISK_SPILL_THRESHOLD: usize = 64 * 1024;
+
+fn default_cas_dir() -> std::path::PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed)
+                .join("Library")
+                .join("Caches")
+                .join("Dotwork")
+                .join("cas-blobs");
+        }
+    }
+    std::env::temp_dir().join("dotwork-cas-blobs")
+}
+
 /// Content-addressed immutable blob pool shared across live documents and history entries.
-#[derive(Debug, Clone, Default)]
+///
+/// Small blobs (`< 64 KB`, e.g. `.pc`, `.ts`, `.swift`, `.json`) stay hot in RAM for nanosecond
+/// lookups; large binary blobs (`>= 64 KB`) spill transparently to content-addressed disk CAS.
+#[derive(Debug, Clone)]
 pub struct BlobStore {
     blobs: HashMap<String, Arc<[u8]>>,
+    spilled: std::collections::HashSet<String>,
+    cas_dir: std::path::PathBuf,
+}
+
+impl Default for BlobStore {
+    fn default() -> Self {
+        Self {
+            blobs: HashMap::new(),
+            spilled: std::collections::HashSet::new(),
+            cas_dir: default_cas_dir(),
+        }
+    }
 }
 
 impl BlobStore {
+    pub fn with_cas_dir(cas_dir: std::path::PathBuf) -> Self {
+        Self {
+            blobs: HashMap::new(),
+            spilled: std::collections::HashSet::new(),
+            cas_dir,
+        }
+    }
+
+    fn cas_path_for(&self, sha256: &str) -> std::path::PathBuf {
+        let prefix = if sha256.len() >= 2 { &sha256[..2] } else { "00" };
+        self.cas_dir.join(prefix).join(sha256)
+    }
+
+    fn write_spilled(&self, sha256: &str, bytes: &[u8]) -> bool {
+        let target = self.cas_path_for(sha256);
+        if target.is_file() {
+            return true;
+        }
+        let Some(parent) = target.parent() else {
+            return false;
+        };
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+        let tmp = parent.join(format!(".{sha256}.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, bytes).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        if std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return target.is_file();
+        }
+        true
+    }
+
     pub fn put(&mut self, bytes: &[u8]) -> (String, u64) {
         let hash = sha256_hex(bytes);
         let len = bytes.len() as u64;
+        if bytes.len() >= BLOB_DISK_SPILL_THRESHOLD {
+            if self.spilled.contains(&hash) || self.write_spilled(&hash, bytes) {
+                self.spilled.insert(hash.clone());
+                self.blobs.remove(&hash);
+                return (hash, len);
+            }
+        }
         self.blobs
             .entry(hash.clone())
             .or_insert_with(|| Arc::from(bytes));
@@ -137,34 +206,99 @@ impl BlobStore {
     }
 
     pub fn get(&self, sha256: &str) -> Option<Arc<[u8]>> {
-        self.blobs.get(sha256).cloned()
+        if let Some(mem) = self.blobs.get(sha256) {
+            return Some(mem.clone());
+        }
+        if self.spilled.contains(sha256) {
+            if let Ok(bytes) = std::fs::read(self.cas_path_for(sha256)) {
+                return Some(Arc::from(bytes.into_boxed_slice()));
+            }
+        }
+        None
+    }
+
+    /// Return the content-addressed disk CAS file path if this blob is spilled on disk (enables
+    /// zero-copy hardlink/symlink materialization into SwiftUI/Compose preview bundles).
+    pub fn disk_path(&self, sha256: &str) -> Option<std::path::PathBuf> {
+        if self.spilled.contains(sha256) {
+            let p = self.cas_path_for(sha256);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
     }
 
     pub fn len(&self) -> usize {
-        self.blobs.len()
+        self.blobs.len() + self.spilled.len()
+    }
+
+    pub fn spilled_count(&self) -> usize {
+        self.spilled.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.blobs.is_empty()
+        self.blobs.is_empty() && self.spilled.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Arc<[u8]>)> {
+        self.blobs.iter()
+    }
+
+    pub fn all_hashes(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.blobs.keys().cloned().collect();
+        out.extend(self.spilled.iter().cloned());
+        out
+    }
+
+    pub fn retain<F>(&mut self, mut keep: F)
+    where
+        F: FnMut(&str) -> bool,
+    {
+        self.blobs.retain(|k, _| keep(k));
+        self.spilled.retain(|k| keep(k));
+    }
+
+    pub fn put_with_hash(&mut self, sha256: String, bytes: Vec<u8>) {
+        if bytes.len() >= BLOB_DISK_SPILL_THRESHOLD && self.write_spilled(&sha256, &bytes) {
+            self.spilled.insert(sha256.clone());
+            self.blobs.remove(&sha256);
+            return;
+        }
+        self.blobs
+            .entry(sha256)
+            .or_insert_with(|| Arc::from(bytes.into_boxed_slice()));
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesignMetaState {
+    #[serde(default)]
     pub params: Map<String, Value>,
+    #[serde(default)]
     pub roles: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_trigger: Option<String>,
 }
 
 /// Lightweight structured project metadata versioned atomically alongside workspace documents.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectMetaState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_module_id: Option<String>,
+    #[serde(default)]
     pub active_design_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_style_id: Option<String>,
+    #[serde(default)]
     pub pc_entries: Vec<PcEntrypoint>,
+    #[serde(default)]
     pub design_states: BTreeMap<String, DesignMetaState>,
 }
 
@@ -228,27 +362,6 @@ impl WorkspaceTransaction {
     }
 }
 
-#[derive(Debug, Clone)]
-struct DocDelta {
-    path: String,
-    before: Option<DocRef>,
-    after: Option<DocRef>,
-}
-
-#[derive(Debug, Clone)]
-struct DeltaHistoryEntry {
-    id: String,
-    rev: u64,
-    at_ms: u64,
-    label: String,
-    by: String,
-    author: String,
-    style_id: Option<String>,
-    doc_deltas: Vec<DocDelta>,
-    meta_before: ProjectMetaState,
-    meta_after: ProjectMetaState,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectCheckpointSummary {
@@ -264,20 +377,24 @@ pub struct ProjectCheckpointSummary {
     pub changed_paths: Vec<String>,
 }
 
-impl DeltaHistoryEntry {
-    fn summary(&self) -> ProjectCheckpointSummary {
-        ProjectCheckpointSummary {
-            id: self.id.clone(),
-            rev: self.rev,
-            at_ms: self.at_ms,
-            label: self.label.clone(),
-            by: self.by.clone(),
-            author: self.author.clone(),
-            style_id: self.style_id.clone(),
-            engine: self.meta_after.engine.clone(),
-            render_module_id: self.meta_after.render_module_id.clone(),
-            changed_paths: self.doc_deltas.iter().map(|d| d.path.clone()).collect(),
+fn beat_to_checkpoint_summary(beat: &crate::history_engine::HistoryBeat) -> ProjectCheckpointSummary {
+    let mut paths = BTreeSet::new();
+    for op in &beat.ops {
+        for p in op.touched_paths() {
+            paths.insert(p.to_string());
         }
+    }
+    ProjectCheckpointSummary {
+        id: beat.id.clone(),
+        rev: beat.rev,
+        at_ms: beat.at_ms,
+        label: beat.label.clone(),
+        by: beat.by.clone(),
+        author: beat.author.clone(),
+        style_id: beat.style_id.clone(),
+        engine: beat.meta_after.engine.clone(),
+        render_module_id: beat.meta_after.render_module_id.clone(),
+        changed_paths: paths.into_iter().collect(),
     }
 }
 
@@ -311,71 +428,51 @@ pub trait WorkspaceReader {
     fn bytes_map_under(&self, prefix: &str) -> BTreeMap<String, Vec<u8>>;
 }
 
-/// Unified workspace document store + content-addressed blob pool + atomic delta history.
+/// Unified workspace document store backed directly by [`crate::history_engine::GraphHistoryStore`]
+/// (single canonical BlobStore, Merkle `TreeSnapshot` keyframes, lossless `Move` ops, and DAG Takes —
+/// zero duplicate state!).
 #[derive(Debug, Clone)]
 pub struct WorkspaceDocumentStore {
-    blobs: BlobStore,
-    docs: BTreeMap<String, DocRef>,
-    meta: ProjectMetaState,
-    history: Vec<DeltaHistoryEntry>,
-    cursor: usize,
-    next_seq: u64,
-    rev: u64,
+    inner: crate::history_engine::GraphHistoryStore,
 }
 
 impl WorkspaceDocumentStore {
     pub fn new(initial_meta: ProjectMetaState) -> Self {
-        let mut store = Self {
-            blobs: BlobStore::default(),
-            docs: BTreeMap::new(),
-            meta: initial_meta.clone(),
-            history: Vec::new(),
-            cursor: 0,
-            next_seq: 1,
-            rev: 1,
-        };
-        store.history.push(DeltaHistoryEntry {
-            id: "cp-1".to_string(),
-            rev: 1,
-            at_ms: now_epoch_ms(),
-            label: "Original".to_string(),
-            by: "user".to_string(),
-            author: "system".to_string(),
-            style_id: None,
-            doc_deltas: Vec::new(),
-            meta_before: initial_meta.clone(),
-            meta_after: initial_meta,
-        });
-        store
+        Self {
+            inner: crate::history_engine::GraphHistoryStore::new(initial_meta),
+        }
+    }
+
+    /// Direct read access to the canonical underlying [`GraphHistoryStore`] (DAG Takes, beats, TreeViews).
+    pub fn history(&self) -> &crate::history_engine::GraphHistoryStore {
+        &self.inner
+    }
+
+    /// Direct mutable access to the canonical underlying [`GraphHistoryStore`].
+    pub fn history_mut(&mut self) -> &mut crate::history_engine::GraphHistoryStore {
+        &mut self.inner
     }
 
     pub fn rev(&self) -> u64 {
-        self.rev
+        self.inner.rev()
     }
 
     pub fn bump_rev(&mut self) -> u64 {
-        self.rev += 1;
-        self.rev
+        self.inner.bump_rev()
     }
 
     pub fn meta(&self) -> &ProjectMetaState {
-        &self.meta
+        self.inner.live_meta()
     }
 
     /// Explicitly clear `sources/*` (used only when the user replaces sources on a blank/fresh canvas drop).
     /// Artistic Undo/Redo still strictly preserves `RetentionPolicy::ImmutableSource`.
     pub fn clear_sources(&mut self) {
-        self.docs.retain(|k, _| !k.starts_with("sources/") && k != "preview.png");
+        self.inner.clear_sources();
     }
 
     pub fn set_meta_silent(&mut self, meta: ProjectMetaState) {
-        self.meta = meta;
-        if self.history.len() == 1 {
-            if let Some(first) = self.history.first_mut() {
-                first.meta_before = self.meta.clone();
-                first.meta_after = self.meta.clone();
-            }
-        }
+        self.inner.set_meta_silent(meta);
     }
 
     /// Seed an initial document during session open without creating a history step.
@@ -385,17 +482,7 @@ impl WorkspaceDocumentStore {
         content: &str,
         retention: Option<RetentionPolicy>,
     ) -> Result<(), String> {
-        let norm = normalize_doc_path(path)?;
-        let (sha256, bytes_len) = self.blobs.put(content.as_bytes());
-        let doc = DocRef {
-            kind: DocKind::Text,
-            sha256,
-            media_type: guess_media_type(&norm),
-            bytes_len,
-            retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
-        };
-        self.docs.insert(norm, doc);
-        Ok(())
+        self.inner.seed_text_with_retention(path, content, retention)
     }
 
     /// Seed an initial binary blob during session open without creating a history step.
@@ -406,24 +493,13 @@ impl WorkspaceDocumentStore {
         media_type: Option<&str>,
         retention: Option<RetentionPolicy>,
     ) -> Result<(), String> {
-        let norm = normalize_doc_path(path)?;
-        let (sha256, bytes_len) = self.blobs.put(bytes);
-        let doc = DocRef {
-            kind: DocKind::Blob,
-            sha256,
-            media_type: media_type
-                .map(str::to_string)
-                .unwrap_or_else(|| guess_media_type(&norm)),
-            bytes_len,
-            retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
-        };
-        self.docs.insert(norm, doc);
-        Ok(())
+        self.inner
+            .seed_blob_with_media(path, bytes, media_type, retention)
     }
 
     /// Quietly write or update a derived/ephemeral document (e.g. reactor output) without
     /// adding a separate history step. If `attach_to_current_checkpoint` is true, folds the
-    /// derived output into the active history entry so Undo/Redo restores it instantaneously!
+    /// derived output into the active beat's Merkle keyframe so Undo/Redo restores it instantaneously!
     pub fn put_derived_blob(
         &mut self,
         path: &str,
@@ -431,277 +507,60 @@ impl WorkspaceDocumentStore {
         media_type: Option<&str>,
         attach_to_current_checkpoint: bool,
     ) -> Result<(), String> {
-        let norm = normalize_doc_path(path)?;
-        let before = self.docs.get(&norm).cloned();
-        let (sha256, bytes_len) = self.blobs.put(bytes);
-        let after = DocRef {
-            kind: DocKind::Blob,
-            sha256,
-            media_type: media_type
-                .map(str::to_string)
-                .unwrap_or_else(|| guess_media_type(&norm)),
-            bytes_len,
-            retention: RetentionPolicy::Versioned,
-        };
-        if before.as_ref() == Some(&after) {
-            return Ok(());
-        }
-        self.docs.insert(norm.clone(), after.clone());
-        if attach_to_current_checkpoint {
-            if let Some(entry) = self.history.get_mut(self.cursor) {
-                if self.cursor > 0 {
-                    if let Some(existing) = entry.doc_deltas.iter_mut().find(|d| d.path == norm) {
-                        existing.after = Some(after);
-                    } else {
-                        entry.doc_deltas.push(DocDelta {
-                            path: norm,
-                            before,
-                            after: Some(after),
-                        });
-                    }
-                }
-            }
-        }
-        Ok(())
+        self.inner
+            .put_derived_blob(path, bytes, media_type, attach_to_current_checkpoint)
     }
 
-    /// Fold updated metadata from a reactor (e.g. Brushwork engine switch) into the current checkpoint.
+    /// Fold updated metadata from a reactor (e.g. Brushwork engine switch) into the current beat.
     pub fn update_current_meta(&mut self, next_meta: ProjectMetaState) {
-        self.meta = next_meta.clone();
-        if let Some(entry) = self.history.get_mut(self.cursor) {
-            entry.meta_after = next_meta;
-        }
+        self.inner.update_current_meta(next_meta);
     }
 
-    /// Apply an atomic multi-file transaction, updating the virtual document store,
-    /// recording a single delta history entry, and returning every changed path.
+    /// Apply an atomic multi-file transaction onto `"main"`, updating the virtual document store,
+    /// recording a lossless Merkle beat, and returning every changed path.
     pub fn commit(&mut self, tx: WorkspaceTransaction) -> Result<TransactionCommit, String> {
-        // Validate & prepare all operations against a scratch clone of docs so errors are atomic.
-        let mut staged_docs = self.docs.clone();
-        let mut touched_order: Vec<String> = Vec::new();
-        let mut touched_set: BTreeSet<String> = BTreeSet::new();
-        let mut mark_touched = |p: &str| {
-            if touched_set.insert(p.to_string()) {
-                touched_order.push(p.to_string());
-            }
+        let kind = if tx.by == "ai" {
+            crate::history_engine::BeatKind::AiTurn
+        } else {
+            crate::history_engine::BeatKind::Edit
         };
-
-        for op in tx.ops {
-            match op {
-                DocOp::PutText {
-                    path,
-                    content,
-                    media_type,
-                    retention,
-                } => {
-                    let norm = normalize_doc_path(&path)?;
-                    let (sha256, bytes_len) = self.blobs.put(content.as_bytes());
-                    let ret = retention.unwrap_or_else(|| default_retention_for_path(&norm));
-                    let doc = DocRef {
-                        kind: DocKind::Text,
-                        sha256,
-                        media_type: media_type.unwrap_or_else(|| guess_media_type(&norm)),
-                        bytes_len,
-                        retention: ret,
-                    };
-                    staged_docs.insert(norm.clone(), doc);
-                    mark_touched(&norm);
-                }
-                DocOp::PatchText {
-                    path,
-                    start_byte,
-                    end_byte,
-                    replacement,
-                } => {
-                    let norm = normalize_doc_path(&path)?;
-                    let existing = staged_docs
-                        .get(&norm)
-                        .cloned()
-                        .ok_or_else(|| format!("Document \"{norm}\" not found for patch."))?;
-                    if existing.kind != DocKind::Text {
-                        return Err(format!("Document \"{norm}\" is binary and cannot be text-patched."));
-                    }
-                    if existing.retention == RetentionPolicy::ImmutableSource {
-                        return Err(format!("Immutable source \"{norm}\" cannot be patched."));
-                    }
-                    let raw = self
-                        .blobs
-                        .get(&existing.sha256)
-                        .ok_or_else(|| format!("Blob missing for \"{norm}\"."))?;
-                    let cur = std::str::from_utf8(&raw)
-                        .map_err(|e| format!("Invalid UTF-8 in \"{norm}\": {e}"))?;
-                    if start_byte > end_byte || end_byte > cur.len() {
-                        return Err(format!(
-                            "Patch range {start_byte}..{end_byte} out of bounds for \"{norm}\" (len {}).",
-                            cur.len()
-                        ));
-                    }
-                    if !cur.is_char_boundary(start_byte) || !cur.is_char_boundary(end_byte) {
-                        return Err(format!(
-                            "Patch range {start_byte}..{end_byte} is not on UTF-8 char boundaries for \"{norm}\"."
-                        ));
-                    }
-                    let mut next = String::with_capacity(cur.len() + replacement.len());
-                    next.push_str(&cur[..start_byte]);
-                    next.push_str(&replacement);
-                    next.push_str(&cur[end_byte..]);
-                    let (sha256, bytes_len) = self.blobs.put(next.as_bytes());
-                    let doc = DocRef {
-                        kind: DocKind::Text,
-                        sha256,
-                        media_type: existing.media_type,
-                        bytes_len,
-                        retention: existing.retention,
-                    };
-                    staged_docs.insert(norm.clone(), doc);
-                    mark_touched(&norm);
-                }
-                DocOp::PutBlob {
-                    path,
-                    bytes,
-                    media_type,
-                    retention,
-                } => {
-                    let norm = normalize_doc_path(&path)?;
-                    let (sha256, bytes_len) = self.blobs.put(&bytes);
-                    let ret = retention.unwrap_or_else(|| default_retention_for_path(&norm));
-                    let doc = DocRef {
-                        kind: DocKind::Blob,
-                        sha256,
-                        media_type: media_type.unwrap_or_else(|| guess_media_type(&norm)),
-                        bytes_len,
-                        retention: ret,
-                    };
-                    staged_docs.insert(norm.clone(), doc);
-                    mark_touched(&norm);
-                }
-                DocOp::Delete { path } => {
-                    let norm = normalize_doc_path(&path)?;
-                    if let Some(existing) = staged_docs.get(&norm) {
-                        if existing.retention == RetentionPolicy::ImmutableSource {
-                            return Err(format!(
-                                "Immutable source \"{norm}\" cannot be deleted by a transaction."
-                            ));
-                        }
-                    }
-                    staged_docs.remove(&norm);
-                    mark_touched(&norm);
-                }
-                DocOp::Move { from, to } => {
-                    let from_norm = normalize_doc_path(&from)?;
-                    let to_norm = normalize_doc_path(&to)?;
-                    let doc = staged_docs
-                        .remove(&from_norm)
-                        .ok_or_else(|| format!("Document \"{from_norm}\" not found for move."))?;
-                    if doc.retention == RetentionPolicy::ImmutableSource {
-                        return Err(format!(
-                            "Immutable source \"{from_norm}\" cannot be moved."
-                        ));
-                    }
-                    staged_docs.insert(to_norm.clone(), doc);
-                    mark_touched(&from_norm);
-                    mark_touched(&to_norm);
-                }
-            }
-        }
-
-        // Compute minimal deltas against previous docs (excluding ImmutableSource from undo deltas).
-        let mut changed_paths = Vec::new();
-        let mut versioned_deltas = Vec::new();
-        for path in touched_order {
-            let before = self.docs.get(&path).cloned();
-            let after = staged_docs.get(&path).cloned();
-            if before == after {
-                continue;
-            }
-            changed_paths.push(path.clone());
-            let is_immutable = after
-                .as_ref()
-                .or(before.as_ref())
-                .is_some_and(|d| d.retention == RetentionPolicy::ImmutableSource);
-            if !is_immutable {
-                versioned_deltas.push(DocDelta {
-                    path,
-                    before,
-                    after,
-                });
-            }
-        }
-
-        let meta_before = self.meta.clone();
-        let meta_after = tx.next_meta.unwrap_or_else(|| self.meta.clone());
-        let meta_changed = meta_before != meta_after;
-        let mutated = !changed_paths.is_empty() || meta_changed;
-
-        self.docs = staged_docs;
-        self.meta = meta_after.clone();
-
-        if mutated {
-            self.rev += 1;
-        }
-
-        let mut checkpoint_id = None;
-        if tx.record_history && (!versioned_deltas.is_empty() || meta_changed) {
-            if !self.history.is_empty() && self.cursor + 1 < self.history.len() {
-                self.history.truncate(self.cursor + 1);
-            }
-            self.next_seq += 1;
-            let id = format!("cp-{}", self.next_seq);
-            self.history.push(DeltaHistoryEntry {
-                id: id.clone(),
-                rev: self.rev,
-                at_ms: now_epoch_ms(),
-                label: tx.label,
-                by: tx.by,
-                author: tx.author,
-                style_id: tx.style_id,
-                doc_deltas: versioned_deltas,
-                meta_before,
-                meta_after,
-            });
-            // Cap history at 100 entries while keeping entry 0 ("Original") anchored.
-            // When dropping entry 1, fold its doc deltas forward? Actually keep history bounded cleanly at 100:
-            if self.history.len() > 100 {
-                // Merge entry 1 into entry 0's meta_after so stepping back to 0 remains consistent.
-                let dropped = self.history.remove(1);
-                if let Some(root) = self.history.first_mut() {
-                    root.meta_after = dropped.meta_after;
-                }
-            }
-            self.cursor = self.history.len().saturating_sub(1);
-            checkpoint_id = Some(id);
-        }
-
+        let outcome = self.inner.commit_tx(tx, kind, true, None)?;
         Ok(TransactionCommit {
-            rev: self.rev,
-            checkpoint_id,
-            changed_paths,
-            mutated,
+            rev: outcome.rev,
+            checkpoint_id: outcome.beat_id,
+            changed_paths: outcome.changed_paths,
+            mutated: outcome.mutated,
         })
     }
 
     pub fn can_undo(&self) -> bool {
-        self.cursor > 0 && !self.history.is_empty()
+        self.inner.can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.history.is_empty() && self.cursor + 1 < self.history.len()
+        self.inner.can_redo()
     }
 
     pub fn history_cursor(&self) -> usize {
-        self.cursor
+        self.inner.undo_cursor()
     }
 
     pub fn history_summaries(&self) -> Vec<ProjectCheckpointSummary> {
-        self.history.iter().map(DeltaHistoryEntry::summary).collect()
+        self.inner
+            .undo_stack()
+            .iter()
+            .filter_map(|id| self.inner.get_beat(id))
+            .map(beat_to_checkpoint_summary)
+            .collect()
     }
 
     pub fn blob_count(&self) -> usize {
-        self.blobs.len()
+        self.inner.blob_count()
     }
 
     pub fn list_all(&self) -> Vec<WorkspaceDocListing> {
-        self.docs
+        self.inner
+            .live_docs()
             .iter()
             .map(|(path, d)| WorkspaceDocListing {
                 path: path.clone(),
@@ -715,19 +574,27 @@ impl WorkspaceDocumentStore {
     }
 
     pub fn undo(&mut self) -> Option<HistoryRestoreOutcome> {
-        if !self.can_undo() {
-            return None;
-        }
-        let target = self.cursor - 1;
-        self.restore_to_index(target)
+        let (beat_id, cursor, changed_paths) = self.inner.undo_with_changes()?;
+        let checkpoint = beat_to_checkpoint_summary(self.inner.get_beat(&beat_id)?);
+        Some(HistoryRestoreOutcome {
+            rev: self.inner.rev(),
+            cursor,
+            checkpoint,
+            meta: self.inner.live_meta().clone(),
+            changed_paths,
+        })
     }
 
     pub fn redo(&mut self) -> Option<HistoryRestoreOutcome> {
-        if !self.can_redo() {
-            return None;
-        }
-        let target = self.cursor + 1;
-        self.restore_to_index(target)
+        let (beat_id, cursor, changed_paths) = self.inner.redo_with_changes()?;
+        let checkpoint = beat_to_checkpoint_summary(self.inner.get_beat(&beat_id)?);
+        Some(HistoryRestoreOutcome {
+            rev: self.inner.rev(),
+            cursor,
+            checkpoint,
+            meta: self.inner.live_meta().clone(),
+            changed_paths,
+        })
     }
 
     pub fn restore(
@@ -735,77 +602,24 @@ impl WorkspaceDocumentStore {
         checkpoint_id: Option<&str>,
         cursor: Option<usize>,
     ) -> Option<HistoryRestoreOutcome> {
-        let idx = if let Some(id) = checkpoint_id.filter(|s| !s.is_empty()) {
-            self.history.iter().position(|h| h.id == id)?
-        } else if let Some(c) = cursor {
-            if c >= self.history.len() {
-                return None;
-            }
-            c
-        } else {
-            return None;
-        };
-        self.restore_to_index(idx)
-    }
-
-    fn restore_to_index(&mut self, target_idx: usize) -> Option<HistoryRestoreOutcome> {
-        if target_idx >= self.history.len() {
-            return None;
-        }
-        let mut changed = BTreeSet::new();
-
-        if target_idx < self.cursor {
-            // Walk backward from self.cursor down to target_idx + 1, applying `before`.
-            for i in (target_idx + 1..=self.cursor).rev() {
-                let entry = &self.history[i];
-                for delta in entry.doc_deltas.iter().rev() {
-                    apply_doc_ref(&mut self.docs, &delta.path, delta.before.clone());
-                    changed.insert(delta.path.clone());
-                }
-            }
-        } else if target_idx > self.cursor {
-            // Walk forward from self.cursor + 1 up to target_idx, applying `after`.
-            for i in (self.cursor + 1)..=target_idx {
-                let entry = &self.history[i];
-                for delta in &entry.doc_deltas {
-                    apply_doc_ref(&mut self.docs, &delta.path, delta.after.clone());
-                    changed.insert(delta.path.clone());
-                }
-            }
-        }
-
-        self.cursor = target_idx;
-        let target_meta = self.history[target_idx].meta_after.clone();
-        self.meta = target_meta.clone();
-        self.rev += 1;
-        let checkpoint = self.history[target_idx].summary();
-
+        let (beat_id, next_cursor, changed_paths) =
+            self.inner.restore_to_beat_or_cursor(checkpoint_id, cursor)?;
+        let checkpoint = beat_to_checkpoint_summary(self.inner.get_beat(&beat_id)?);
         Some(HistoryRestoreOutcome {
-            rev: self.rev,
-            cursor: self.cursor,
+            rev: self.inner.rev(),
+            cursor: next_cursor,
             checkpoint,
-            meta: target_meta,
-            changed_paths: changed.into_iter().collect(),
+            meta: self.inner.live_meta().clone(),
+            changed_paths,
         })
-    }
-}
-
-fn apply_doc_ref(docs: &mut BTreeMap<String, DocRef>, path: &str, next: Option<DocRef>) {
-    match next {
-        Some(doc) => {
-            docs.insert(path.to_string(), doc);
-        }
-        None => {
-            docs.remove(path);
-        }
     }
 }
 
 impl WorkspaceReader for WorkspaceDocumentStore {
     fn read_bytes(&self, path: &str) -> Option<Arc<[u8]>> {
         let norm = normalize_doc_path(path).ok()?;
-        let doc = self.docs.get(&norm)?;
-        self.blobs.get(&doc.sha256)
+        let doc = self.inner.live_docs().get(&norm)?;
+        self.inner.blob_store().get(&doc.sha256)
     }
 
     fn read_text(&self, path: &str) -> Option<String> {
@@ -815,18 +629,19 @@ impl WorkspaceReader for WorkspaceDocumentStore {
 
     fn doc_ref(&self, path: &str) -> Option<&DocRef> {
         let norm = normalize_doc_path(path).ok()?;
-        self.docs.get(&norm)
+        self.inner.live_docs().get(&norm)
     }
 
     fn exists(&self, path: &str) -> bool {
         normalize_doc_path(path)
             .ok()
-            .is_some_and(|norm| self.docs.contains_key(&norm))
+            .is_some_and(|norm| self.inner.live_docs().contains_key(&norm))
     }
 
     fn list_prefix(&self, prefix: &str) -> Vec<(String, DocRef)> {
         let clean = prefix.trim_start_matches('/');
-        self.docs
+        self.inner
+            .live_docs()
             .iter()
             .filter(|(k, _)| k.starts_with(clean))
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -836,9 +651,9 @@ impl WorkspaceReader for WorkspaceDocumentStore {
     fn text_map_under(&self, prefix: &str) -> BTreeMap<String, String> {
         let clean = prefix.trim_start_matches('/');
         let mut out = BTreeMap::new();
-        for (path, doc) in &self.docs {
+        for (path, doc) in self.inner.live_docs() {
             if let Some(rel) = path.strip_prefix(clean) {
-                if let Some(bytes) = self.blobs.get(&doc.sha256) {
+                if let Some(bytes) = self.inner.blob_store().get(&doc.sha256) {
                     if let Ok(text) = String::from_utf8(bytes.to_vec()) {
                         out.insert(rel.to_string(), text);
                     }
@@ -851,9 +666,9 @@ impl WorkspaceReader for WorkspaceDocumentStore {
     fn bytes_map_under(&self, prefix: &str) -> BTreeMap<String, Vec<u8>> {
         let clean = prefix.trim_start_matches('/');
         let mut out = BTreeMap::new();
-        for (path, doc) in &self.docs {
+        for (path, doc) in self.inner.live_docs() {
             if let Some(rel) = path.strip_prefix(clean) {
-                if let Some(bytes) = self.blobs.get(&doc.sha256) {
+                if let Some(bytes) = self.inner.blob_store().get(&doc.sha256) {
                     out.insert(rel.to_string(), bytes.to_vec());
                 }
             }

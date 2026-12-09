@@ -20,6 +20,13 @@ pub(crate) struct ResolvedDecl<'a> {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedTypography<'a> {
+    /// Semantic Dynamic Type text style (`largeTitle`, `title`, `title2`, `title3`, `headline`,
+    /// `subheadline`, `body`, `callout`, `footnote`, `caption`, `caption2`).
+    pub text_style: Option<String>,
+    /// Optional SwiftUI font design (`default`, `serif`, `monospaced`, `rounded`).
+    pub font_design: Option<String>,
+    /// True when `fontVariantNumeric: tabular-nums` (emits `.monospacedDigit()` on SwiftUI).
+    pub tabular_nums: bool,
     pub font_family: Option<String>,
     pub font_size_pt: Option<f64>,
     pub font_weight: Option<u16>,
@@ -39,7 +46,10 @@ pub(crate) struct ResolvedTypography<'a> {
 
 impl<'a> ResolvedTypography<'a> {
     pub fn is_empty(&self) -> bool {
-        self.font_family.is_none()
+        self.text_style.is_none()
+            && self.font_design.is_none()
+            && !self.tabular_nums
+            && self.font_family.is_none()
             && self.font_size_pt.is_none()
             && self.font_weight.is_none()
             && self.line_height.is_none()
@@ -56,6 +66,9 @@ impl<'a> ResolvedTypography<'a> {
     /// Note: `line_clamp` is NOT inherited (matching CSS `line-clamp` / `-webkit-line-clamp`).
     pub fn merged_with(&self, child: &Self) -> Self {
         Self {
+            text_style: child.text_style.clone().or_else(|| self.text_style.clone()),
+            font_design: child.font_design.clone().or_else(|| self.font_design.clone()),
+            tabular_nums: child.tabular_nums || self.tabular_nums,
             font_family: child.font_family.clone().or_else(|| self.font_family.clone()),
             font_size_pt: child.font_size_pt.or(self.font_size_pt),
             font_weight: child.font_weight.or(self.font_weight),
@@ -155,6 +168,28 @@ pub(crate) fn extract_typography<'a>(
                     }
                     _ => {}
                 }
+            }
+        }
+    }
+
+    // Explicit Dynamic Type `textStyle` / `fontDesign` / `fontVariantNumeric`
+    if let Some(d) = flat.get("text-style") {
+        let r = graph.resolve_expr(&d.file, d.expr);
+        if let Some(s) = r.as_str_like() {
+            out.text_style = Some(s.trim().to_string());
+        }
+    }
+    if let Some(d) = flat.get("font-design") {
+        let r = graph.resolve_expr(&d.file, d.expr);
+        if let Some(s) = r.as_str_like() {
+            out.font_design = Some(s.trim().to_ascii_lowercase());
+        }
+    }
+    if let Some(d) = flat.get("font-variant-numeric") {
+        let r = graph.resolve_expr(&d.file, d.expr);
+        if let Some(s) = r.as_str_like() {
+            if s.to_ascii_lowercase().contains("tabular") {
+                out.tabular_nums = true;
             }
         }
     }
@@ -297,6 +332,15 @@ fn normalize_key(name: &str) -> String {
 fn extract_primary_font_family(expr: &Expr) -> Option<String> {
     let raw = match expr {
         Expr::Str(s) | Expr::Keyword(s) | Expr::Raw(s) => s.clone(),
+        Expr::Comma(items) => {
+            // First-class comma-separated font stack (`"Geist", -apple-system, sans-serif`).
+            for item in items {
+                if let Some(fam) = extract_primary_font_family(item) {
+                    return Some(fam);
+                }
+            }
+            return None;
+        }
         Expr::Spaced(items) => items
             .iter()
             .filter_map(|e| e.as_str_like())

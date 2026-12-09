@@ -1962,8 +1962,10 @@ fn push_behavior_children(
                 name: None,
                 variant_combos: vec![vec![vname.to_string()]],
                 pseudo: None,
+                global_target: None,
                 extends: Vec::new(),
                 declarations: style_decls,
+                nested_styles: Vec::new(),
                 span: Span::default(),
             }]
         } else {
@@ -2108,6 +2110,7 @@ pub fn book_theme_to_pc(book: &BookDocument) -> Document {
         transitions: Vec::new(),
         components: Vec::new(),
         frames: Vec::new(),
+        lint_allows: Vec::new(),
     }
 }
 
@@ -2380,8 +2383,10 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
                 name: None,
                 variant_combos: Vec::new(),
                 pseudo: None,
+                global_target: None,
                 extends: Vec::new(),
                 declarations: base_style_decls,
+                nested_styles: Vec::new(),
                 span: Span::default(),
             });
         }
@@ -2486,8 +2491,10 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
                     name: None,
                     variant_combos: vec![vec![vname.clone()]],
                     pseudo: None,
+                    global_target: None,
                     extends: Vec::new(),
                     declarations: v_decls,
+                    nested_styles: Vec::new(),
                     span: Span::default(),
                 });
             }
@@ -2510,6 +2517,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
             id: format!("comp-{seq}"),
             is_public: true,
             name: comp_name.clone(),
+            implements: None,
             doc,
             scripts: Vec::new(),
             props: Vec::new(),
@@ -2773,8 +2781,10 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
             name: None,
             variant_combos: Vec::new(),
             pseudo: None,
+            global_target: None,
             extends: Vec::new(),
             declarations: book_style_decls,
+            nested_styles: Vec::new(),
             span: Span::default(),
         }]
     };
@@ -2877,8 +2887,10 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
                 name: None,
                 variant_combos: Vec::new(),
                 pseudo: None,
+                global_target: None,
                 extends: Vec::new(),
                 declarations: sc_style_decls,
+                nested_styles: Vec::new(),
                 span: Span::default(),
             }]
         };
@@ -2922,6 +2934,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         id: format!("comp-book-{seq}"),
         is_public: true,
         name: book_comp_name,
+        implements: None,
         doc: None,
         scripts: Vec::new(),
         props: Vec::new(),
@@ -2965,6 +2978,7 @@ pub fn book_to_pc(book: &BookDocument) -> Document {
         transitions: Vec::new(),
         components,
         frames: Vec::new(),
+        lint_allows: Vec::new(),
     }
 }
 

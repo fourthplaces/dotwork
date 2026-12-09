@@ -36,6 +36,10 @@ export interface AttentionControllerDeps {
   getHost: () => StageHost | null;
   getMySessionId: () => string | null;
   getMyPrincipalId: () => string | null;
+  /** Optional stable `windowId` for this Studio viewport (`?window=<id>` or tab-minted on load). */
+  getMyWindowId?: () => string | null;
+  /** True when `getMyWindowId()` came from an explicit `?window=<id>` host/agent binding. */
+  isMyWindowBound?: () => boolean;
   getSessionWorkspaceId: () => string | null;
   getDraggingControls: () => ReadonlySet<string>;
   selectPcPage: (
@@ -575,7 +579,12 @@ export function createStudioAttentionController(
     return false;
   };
 
-  const handlePresencePointer = (peerId: string, peerName: string, pointer: PresencePointer) => {
+  const handlePresencePointer = (
+    peerId: string,
+    peerName: string,
+    pointer: PresencePointer,
+    peerWindowId: string | null = null,
+  ) => {
     if (seenPointerIds.has(pointer.id)) return;
     seenPointerIds.add(pointer.id);
     if (seenPointerIds.size > 200) {
@@ -586,6 +595,8 @@ export function createStudioAttentionController(
     const st = deps.getState();
     const mySid = deps.getMySessionId();
     const myPid = deps.getMyPrincipalId();
+    const myWindowId = deps.getMyWindowId?.() ?? null;
+    const myWindowBound = Boolean(deps.isMyWindowBound?.() && myWindowId);
     const color = peerNameColor(peerName, peerId).stroke;
     const firstStop = pointer.stops[0];
     if (!firstStop) return;
@@ -595,7 +606,11 @@ export function createStudioAttentionController(
       pointer.intent === 'show' &&
       (pointer.targetSessionId
         ? pointer.targetSessionId === mySid
-        : Boolean(pointer.targetPrincipalId && pointer.targetPrincipalId === myPid));
+        : Boolean(
+            pointer.targetPrincipalId &&
+              pointer.targetPrincipalId === myPid &&
+              (!myWindowBound || !peerWindowId || peerWindowId === myWindowId),
+          ));
 
     const isMuted = st.session.mutedSteeringPeers.includes(peerId);
 
@@ -623,7 +638,16 @@ export function createStudioAttentionController(
       return;
     }
 
+    // Window-paired Auto-Follow scoping: when this window is explicitly bound via `?window=<id>`,
+    // Auto-Follow follows ONLY its paired peer (never letting another agent's ambient pointer drag
+    // this window). Explicit manual `followMode.kind === 'peer'` still follows whichever peer the user picked.
+    const blockedByPairedWindow =
+      myWindowBound &&
+      st.session.followMode.kind === 'auto' &&
+      peerWindowId !== myWindowId;
+
     if (
+      !blockedByPairedWindow &&
       runFollowArbiter({
         peerId,
         peerName,
@@ -633,6 +657,11 @@ export function createStudioAttentionController(
         pointerId: pointer.id,
       })
     ) {
+      return;
+    }
+
+    // Don't spam cross-window nudges from an agent explicitly bound to a DIFFERENT window!
+    if (myWindowBound && peerWindowId && peerWindowId !== myWindowId) {
       return;
     }
 
@@ -799,11 +828,13 @@ export function createStudioAttentionController(
     onCollaboratorsChanged() {
       const st = deps.getState();
       const mySid = deps.getMySessionId();
+      const myWindowId = deps.getMyWindowId?.() ?? null;
+      const myWindowBound = Boolean(deps.isMyWindowBound?.() && myWindowId);
       const followActive = st.session.followMode.kind !== 'off' && !st.session.followMode.paused;
       for (const peer of st.session.collaborators) {
         if (mySid && peer.id === mySid) continue;
         if (peer.pointer && peer.pointer.stops.length > 0) {
-          handlePresencePointer(peer.id, peer.name, peer.pointer);
+          handlePresencePointer(peer.id, peer.name, peer.pointer, peer.windowId ?? null);
           continue;
         }
         // Unify Auto-Follow across implicit edit/selection presence (not just explicit `presence.point`).
@@ -818,6 +849,7 @@ export function createStudioAttentionController(
         if (sig === '|' || sig === prevSig) continue;
         lastImplicitFocusByPeer.set(peer.id, sig);
         if (!followActive || st.session.followMode.kind !== 'auto') continue;
+        if (myWindowBound && peer.windowId !== myWindowId) continue;
         const implicitStop: AttentionStop = targetId
           ? {
               target: { kind: 'node', ...(doc ? { file: doc } : {}), id: targetId },

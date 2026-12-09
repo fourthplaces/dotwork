@@ -1653,8 +1653,14 @@ fn materialize_style_block(
         name: st.name.clone(),
         variant_combos: st.variant_combos.clone(),
         pseudo: st.pseudo.clone(),
+        global_target: st.global_target.clone(),
         extends,
         declarations,
+        nested_styles: st
+            .nested_styles
+            .iter()
+            .map(|n| materialize_style_block(graph, caller_file, def_file, n, bindings))
+            .collect(),
         span: Span::default(),
     }
 }
@@ -1762,9 +1768,18 @@ fn materialize_child(
                 .collect(),
             span: Span::default(),
         },
-        ChildNode::Slot { name, children, .. } => ChildNode::Slot {
+        ChildNode::Slot {
+            name,
+            styles,
+            children,
+            ..
+        } => ChildNode::Slot {
             id: String::new(),
             name: name.clone(),
+            styles: styles
+                .iter()
+                .map(|st| materialize_style_block(graph, caller_file, def_file, st, bindings))
+                .collect(),
             children: children
                 .iter()
                 .map(|ch| materialize_child(graph, caller_file, def_file, ch, bindings))

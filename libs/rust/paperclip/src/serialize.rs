@@ -2,9 +2,34 @@
 //!
 //! Used for AST mutation write-back, round-trip testing, and `.pc` export from Dotwork sessions.
 
+use std::collections::HashMap;
+
 use crate::ast::*;
 
+type AllowMap<'a> = HashMap<&'a str, Vec<&'a LintAllowDirective>>;
+
+fn build_allow_map(doc: &Document) -> AllowMap<'_> {
+    let mut map: AllowMap<'_> = HashMap::new();
+    for allow in &doc.lint_allows {
+        if let Some(ref tid) = allow.target_id {
+            map.entry(tid.as_str()).or_default().push(allow);
+        }
+    }
+    map
+}
+
+fn write_allows(out: &mut String, allows: &AllowMap<'_>, id: &str, level: usize) {
+    if let Some(list) = allows.get(id) {
+        for allow in list {
+            indent(out, level);
+            out.push_str(&allow.format_comment());
+            out.push('\n');
+        }
+    }
+}
+
 pub fn serialize_document(doc: &Document) -> String {
+    let allows = build_allow_map(doc);
     let mut out = String::new();
 
     if let Some(ref target) = doc.target {
@@ -26,6 +51,7 @@ pub fn serialize_document(doc: &Document) -> String {
     }
 
     for imp in &doc.imports {
+        write_allows(&mut out, &allows, &imp.id, 0);
         out.push_str(&format!(
             "import {} as {}\n",
             quote_str(&imp.path),
@@ -37,6 +63,7 @@ pub fn serialize_document(doc: &Document) -> String {
     }
 
     for td in &doc.types {
+        write_allows(&mut out, &allows, &td.id, 0);
         write_type_decl(&mut out, td, 0);
     }
     if !doc.types.is_empty() {
@@ -51,6 +78,7 @@ pub fn serialize_document(doc: &Document) -> String {
     }
 
     for tok in &doc.tokens {
+        write_allows(&mut out, &allows, &tok.id, 0);
         write_doc(&mut out, tok.doc.as_ref(), 0);
         if tok.is_public {
             out.push_str("public ");
@@ -71,6 +99,7 @@ pub fn serialize_document(doc: &Document) -> String {
     }
 
     for font in &doc.fonts {
+        write_allows(&mut out, &allows, &font.id, 0);
         write_font(&mut out, font, 0);
         out.push('\n');
     }
@@ -81,31 +110,42 @@ pub fn serialize_document(doc: &Document) -> String {
     }
 
     for ns in &doc.namespaces {
-        write_namespace(&mut out, ns, 0);
+        write_namespace(&mut out, ns, &allows, 0);
         out.push('\n');
     }
 
     for style in &doc.styles {
-        write_style(&mut out, style, 0);
+        write_style(&mut out, style, &allows, 0);
         out.push('\n');
     }
 
     for trig in &doc.triggers {
+        write_allows(&mut out, &allows, &trig.id, 0);
         write_trigger(&mut out, trig, 0);
         out.push('\n');
     }
 
     for tr in &doc.transitions {
+        write_allows(&mut out, &allows, &tr.id, 0);
         write_named_transition(&mut out, tr, 0);
         out.push('\n');
     }
 
     for comp in &doc.components {
+        write_allows(&mut out, &allows, &comp.id, 0);
         write_doc(&mut out, comp.doc.as_ref(), 0);
         if comp.is_public {
             out.push_str("public ");
         }
-        out.push_str(&format!("component {} {{\n", comp.name));
+        if let Some(ref impl_ref) = comp.implements {
+            out.push_str(&format!(
+                "component {} implements {} {{\n",
+                comp.name,
+                impl_ref.display()
+            ));
+        } else {
+            out.push_str(&format!("component {} {{\n", comp.name));
+        }
 
         for sc in &comp.scripts {
             indent(&mut out, 1);
@@ -253,10 +293,11 @@ pub fn serialize_document(doc: &Document) -> String {
             {
                 out.push('\n');
             }
+            write_allows(&mut out, &allows, &render.id, 1);
             write_doc(&mut out, render.doc.as_ref(), 1);
             indent(&mut out, 1);
             out.push_str("render ");
-            write_element_inline(&mut out, render, 1);
+            write_element_inline(&mut out, render, &allows, 1);
             out.push('\n');
         }
 
@@ -264,8 +305,9 @@ pub fn serialize_document(doc: &Document) -> String {
     }
 
     for frame in &doc.frames {
+        write_allows(&mut out, &allows, &frame.id, 0);
         write_doc(&mut out, frame.doc.as_ref(), 0);
-        write_element_inline(&mut out, frame, 0);
+        write_element_inline(&mut out, frame, &allows, 0);
         out.push_str("\n\n");
     }
 
@@ -491,7 +533,8 @@ fn write_type_decl(out: &mut String, td: &TypeDecl, level: usize) {
     }
 }
 
-fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
+fn write_namespace(out: &mut String, ns: &NamespaceDecl, allows: &AllowMap<'_>, level: usize) {
+    write_allows(out, allows, &ns.id, level);
     indent(out, level);
     if ns.is_public {
         out.push_str("public ");
@@ -504,6 +547,7 @@ fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
         write_doc_variant(out, dv, level + 1);
     }
     for tok in &ns.tokens {
+        write_allows(out, allows, &tok.id, level + 1);
         write_doc(out, tok.doc.as_ref(), level + 1);
         indent(out, level + 1);
         if let Some(ref ty) = tok.type_expr {
@@ -524,7 +568,7 @@ fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
         write_token_variant_block(out, tv, level + 1);
     }
     for style in &ns.styles {
-        write_style(out, style, level + 1);
+        write_style(out, style, allows, level + 1);
     }
     for trig in &ns.triggers {
         write_trigger(out, trig, level + 1);
@@ -533,7 +577,7 @@ fn write_namespace(out: &mut String, ns: &NamespaceDecl, level: usize) {
         write_named_transition(out, tr, level + 1);
     }
     for child in &ns.namespaces {
-        write_namespace(out, child, level + 1);
+        write_namespace(out, child, allows, level + 1);
     }
     indent(out, level);
     out.push_str("}\n");
@@ -596,7 +640,8 @@ fn write_font(out: &mut String, font: &FontDecl, level: usize) {
     out.push_str("}\n");
 }
 
-fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
+fn write_style(out: &mut String, style: &StyleBlock, allows: &AllowMap<'_>, level: usize) {
+    write_allows(out, allows, &style.id, level);
     indent(out, level);
     if style.is_public {
         out.push_str("public ");
@@ -621,6 +666,10 @@ fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
         out.push(' ');
         out.push_str(&quote_str(pseudo));
     }
+    if let Some(ref gt) = style.global_target {
+        out.push_str(" global ");
+        out.push_str(&quote_str(gt));
+    }
     if !style.extends.is_empty() {
         out.push_str(" extends ");
         out.push_str(
@@ -632,7 +681,7 @@ fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
                 .join(", "),
         );
     }
-    if style.declarations.is_empty() {
+    if style.declarations.is_empty() && style.nested_styles.is_empty() {
         if style.extends.is_empty() {
             out.push_str(" {}\n");
         } else {
@@ -642,14 +691,18 @@ fn write_style(out: &mut String, style: &StyleBlock, level: usize) {
     }
     out.push_str(" {\n");
     for decl in &style.declarations {
+        write_allows(out, allows, &decl.id, level + 1);
         indent(out, level + 1);
         out.push_str(&format!("{}: {}\n", decl.name, format_expr(&decl.value)));
+    }
+    for nested in &style.nested_styles {
+        write_style(out, nested, allows, level + 1);
     }
     indent(out, level);
     out.push_str("}\n");
 }
 
-fn write_element_inline(out: &mut String, el: &ElementNode, level: usize) {
+fn write_element_inline(out: &mut String, el: &ElementNode, allows: &AllowMap<'_>, level: usize) {
     if let Some(ref ns) = el.namespace {
         out.push_str(ns);
         out.push('.');
@@ -685,9 +738,10 @@ fn write_element_inline(out: &mut String, el: &ElementNode, level: usize) {
     }
     out.push_str(" {\n");
     for style in &el.styles {
-        write_style(out, style, level + 1);
+        write_style(out, style, allows, level + 1);
     }
     for ov in &el.overrides {
+        write_allows(out, allows, &ov.id, level + 1);
         indent(out, level + 1);
         out.push_str(&format!("override {} {{\n", ov.path.join(".")));
         for v in &ov.variants {
@@ -703,24 +757,25 @@ fn write_element_inline(out: &mut String, el: &ElementNode, level: usize) {
             out.push_str(&format!("{k}: {}\n", format_expr(v)));
         }
         for style in &ov.styles {
-            write_style(out, style, level + 2);
+            write_style(out, style, allows, level + 2);
         }
         indent(out, level + 1);
         out.push_str("}\n");
     }
     for child in &el.children {
-        write_child(out, child, level + 1);
+        write_child(out, child, allows, level + 1);
     }
     indent(out, level);
     out.push('}');
 }
 
-fn write_child(out: &mut String, child: &ChildNode, level: usize) {
+fn write_child(out: &mut String, child: &ChildNode, allows: &AllowMap<'_>, level: usize) {
     match child {
         ChildNode::Element(el) => {
+            write_allows(out, allows, &el.id, level);
             write_doc(out, el.doc.as_ref(), level);
             indent(out, level);
-            write_element_inline(out, el, level);
+            write_element_inline(out, el, allows, level);
             out.push('\n');
         }
         ChildNode::Text {
@@ -738,20 +793,28 @@ fn write_child(out: &mut String, child: &ChildNode, level: usize) {
             if !styles.is_empty() {
                 out.push_str(" {\n");
                 for style in styles {
-                    write_style(out, style, level + 1);
+                    write_style(out, style, allows, level + 1);
                 }
                 indent(out, level);
                 out.push('}');
             }
             out.push('\n');
         }
-        ChildNode::Slot { name, children, .. } => {
+        ChildNode::Slot {
+            name,
+            styles,
+            children,
+            ..
+        } => {
             indent(out, level);
             out.push_str(&format!("slot {name}"));
-            if !children.is_empty() {
+            if !styles.is_empty() || !children.is_empty() {
                 out.push_str(" {\n");
+                for st in styles {
+                    write_style(out, st, allows, level + 1);
+                }
                 for c in children {
-                    write_child(out, c, level + 1);
+                    write_child(out, c, allows, level + 1);
                 }
                 indent(out, level);
                 out.push('}');
@@ -762,7 +825,7 @@ fn write_child(out: &mut String, child: &ChildNode, level: usize) {
             indent(out, level);
             out.push_str(&format!("insert {name} {{\n"));
             for c in children {
-                write_child(out, c, level + 1);
+                write_child(out, c, allows, level + 1);
             }
             indent(out, level);
             out.push_str("}\n");

@@ -18,6 +18,7 @@ import {
   COMPACT_CANVAS_BREAKPOINT_PX,
   DEFAULT_SERVER_BASE,
   parseEmbedParams,
+  resolveBrowserWindowIdentity,
   type EmbedParams,
 } from '../embedParams';
 import {
@@ -126,13 +127,18 @@ function waitMs(ms: number, signal: AbortSignal): Promise<void> {
  * - Unified `?chat=1|true|shown|0|false|hidden` contract (defaulting hidden when `?embed=` is present)
  */
 export function EmbedStudioView(): React.ReactElement {
-  const { params, target } = useMemo(() => {
+  const { params, target, windowIdentity } = useMemo(() => {
     const search = typeof window !== 'undefined' ? window.location.search : '';
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
+    const parsed = parseEmbedParams(
+      search,
+      typeof window !== 'undefined' ? { origin, pathname } : null,
+    );
     return {
-      params: parseEmbedParams(search, typeof window !== 'undefined' ? { origin, pathname } : null),
+      params: parsed,
       target: readEmbedTarget(search, origin, pathname),
+      windowIdentity: resolveBrowserWindowIdentity(parsed.windowId),
     };
   }, []);
 
@@ -524,6 +530,8 @@ export function EmbedStudioView(): React.ReactElement {
           project={studioConfig.project}
           sessionId={resolved.sessionId}
           endpoint={resolved.endpoint}
+          windowId={windowIdentity.windowId}
+          windowBound={windowIdentity.windowBound}
           layout={effectiveLayout}
           hideChat={!params.showChat}
           initialRightTab={params.rightTab}

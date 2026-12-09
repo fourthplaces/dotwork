@@ -68,6 +68,7 @@ mod coordination;
 mod designer;
 mod export;
 mod helpers;
+mod history;
 mod pc_live;
 mod presence;
 mod room_commands;

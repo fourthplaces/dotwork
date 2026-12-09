@@ -219,8 +219,9 @@ export function LayerMenus(props: LayerMenusProps) {
               </MenuRow>
             ) : null}
 
-            {contextMenu.layer.kind === 'instance' &&
-            contextMenu.layer.componentSourceId ? (
+            {(contextMenu.layer.kind === 'instance' || contextMenu.layer.kind === 'component') &&
+            contextMenu.layer.componentSourceId &&
+            contextMenu.layer.componentRef ? (
               <MenuRow
                 root={{
                   role: 'menuitem',

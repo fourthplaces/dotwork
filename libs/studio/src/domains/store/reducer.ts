@@ -40,6 +40,10 @@ export const storeReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.notice = { kind: event.ok ? 'info' : 'error', text: event.text };
       return;
     }
+    case 'store/noticeShown': {
+      st.notice = { kind: event.kind, text: event.text };
+      return;
+    }
     case 'ui/projectOpened':
     case 'catalog/bookLoadStarted':
     case 'stage/loaded':

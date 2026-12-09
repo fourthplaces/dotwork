@@ -10,7 +10,12 @@ import {
   selectActiveVariantCombo,
   selectInspectorSections,
 } from '../src/app/selectors.ts';
-import { normalizePcRelPath, toVariantIdentifier } from '../src/app/componentWorkshop.ts';
+import {
+  enterComponentWorkshop,
+  normalizePcRelPath,
+  toVariantIdentifier,
+} from '../src/app/componentWorkshop.ts';
+import { splitPcLayerTree } from '../src/session/pcLayerTree.ts';
 import { buildPcControlMutations, buildPcResetMutations } from '../src/session/pcMutations.ts';
 import { stageEngine } from '../src/domains/stage/engine.ts';
 import { registerInspectorAdapter } from '../src/app/inspector.ts';
@@ -461,4 +466,124 @@ test('buildPcControlMutations & buildPcResetMutations rewrite instance shadow-ch
       property: 'color',
     },
   ]);
+});
+
+test('wrapper components rendering a base component count as usages, badge their target, and enter its Component Workshop', () => {
+  const tree: PcLayerTree = {
+    entry: 'previews/spacing-variations.pc',
+    target: 'html',
+    nodes: [
+      {
+        virtId: 'col-root',
+        sourceId: 'comp-density-col',
+        sourceFile: 'previews/spacing-variations.pc',
+        kind: 'component',
+        label: 'DensityColumn',
+        tagType: 'div',
+        isPublic: false,
+        children: [
+          {
+            virtId: 'stage-bg',
+            sourceId: 'stage-bg',
+            sourceFile: 'previews/spacing-variations.pc',
+            kind: 'element',
+            label: 'stageBg',
+            tagType: 'div',
+            children: [],
+          },
+        ],
+      },
+      {
+        virtId: 'inst-current',
+        sourceId: 'comp-density-01',
+        sourceFile: 'previews/spacing-variations.pc',
+        kind: 'component',
+        label: 'Density01_Current',
+        tagType: 'DensityColumn',
+        componentRef: 'DensityColumn',
+        componentSourceId: 'comp-density-col',
+        isPublic: true,
+        children: [],
+      },
+      {
+        virtId: 'inst-studio',
+        sourceId: 'comp-density-02',
+        sourceFile: 'previews/spacing-variations.pc',
+        kind: 'component',
+        label: 'Density02_StudioBalanced',
+        tagType: 'DensityColumn',
+        componentRef: 'DensityColumn',
+        componentSourceId: 'comp-density-col',
+        isPublic: true,
+        children: [],
+      },
+    ],
+  };
+
+  const pcInterface: PcGraphInterface = {
+    entry: 'previews/spacing-variations.pc',
+    target: 'html',
+    tokens: [],
+    components: [
+      {
+        name: 'DensityColumn',
+        file: 'previews/spacing-variations.pc',
+        target: 'html',
+        isPublic: false,
+        props: [],
+        slots: [],
+        variants: [{ name: 'density', kind: 'exclusive', group: 'density', states: ['current', 'studio'] }],
+      },
+      {
+        name: 'Density01_Current',
+        file: 'previews/spacing-variations.pc',
+        target: 'html',
+        isPublic: true,
+        props: [],
+        slots: [],
+        variants: [],
+      },
+    ],
+  };
+
+  const split = splitPcLayerTree(tree, pcInterface, {
+    entities: [],
+    selectedEntityId: null,
+    focusedEntityId: null,
+    activeSceneIndex: 0,
+  });
+
+  const densityColDef = split.components.find((c) => c.name === 'DensityColumn');
+  assert.equal(densityColDef?.usageCount, 2);
+
+  const wrapperLayer = split.canvasLayers.find((l) => l.name === 'Density01_Current');
+  assert.equal(wrapperLayer?.badge, 'DensityColumn');
+  assert.equal(wrapperLayer?.componentRef, 'DensityColumn');
+  assert.equal(wrapperLayer?.componentSourceId, 'comp-density-col');
+
+  const dispatched: Array<{ type: string; [k: string]: unknown }> = [];
+  const entered = enterComponentWorkshop({
+    componentName: 'ns.DensityColumn',
+    componentSourceId: 'comp-density-col',
+    returnEntityId: 'inst-studio',
+    activeVariants: ['studio'],
+    activePcPath: 'previews/spacing-variations.pc',
+    pcTree: tree,
+    pcInterface,
+    entityRows: [],
+    project: null,
+    stageRects: { 'col-root': { x: 2188, y: 0, width: 680, height: 610 } },
+    send: (ev) => dispatched.push(ev as { type: string; [k: string]: unknown }),
+  });
+
+  assert.equal(entered, true);
+  const scopeEv = dispatched.find((e) => e.type === 'ui/componentScopeEntered') as
+    | { scope?: { componentName?: string; componentVirtId?: string; usageCount?: number; activeVariants?: string[]; returnEntityId?: string } }
+    | undefined;
+  assert.equal(scopeEv?.scope?.componentName, 'DensityColumn');
+  assert.equal(scopeEv?.scope?.componentVirtId, 'col-root');
+  assert.equal(scopeEv?.scope?.usageCount, 2);
+  assert.deepEqual(scopeEv?.scope?.activeVariants, ['studio']);
+  assert.equal(scopeEv?.scope?.returnEntityId, 'inst-studio');
+  assert.ok(dispatched.some((e) => e.type === 'ui/canvasCenterBox'));
 });

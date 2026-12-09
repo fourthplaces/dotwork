@@ -460,12 +460,16 @@ export function buildComponentScopeFromParts(
 ): { root: EditingScope; scope: EditingScope } | null {
   const { pcTree, pcInterface, entityRows, project } = parts;
   if (!pcTree) return null;
+  const bareName = componentName.includes('.')
+    ? componentName.slice(componentName.lastIndexOf('.') + 1)
+    : componentName;
   const compNode = pcTree.nodes.find(
     (n) =>
       n.kind === 'component' &&
       !n.isDocumentRoot &&
       ((options?.componentSourceId && n.sourceId === options.componentSourceId) ||
-        n.label === componentName),
+        n.label === componentName ||
+        n.label === bareName),
   );
   if (!compNode) return null;
 
@@ -477,9 +481,15 @@ export function buildComponentScopeFromParts(
   let instanceCount = 0;
   const scanInstances = (nodes: typeof pcTree.nodes) => {
     for (const n of nodes) {
+      const refBare = n.componentRef
+        ? n.componentRef.includes('.')
+          ? n.componentRef.slice(n.componentRef.lastIndexOf('.') + 1)
+          : n.componentRef
+        : null;
       if (
-        n.kind === 'instance' &&
+        (n.kind === 'instance' || n.kind === 'component') &&
         (n.componentRef === compNode.label ||
+          refBare === compNode.label ||
           (compNode.sourceId && n.componentSourceId === compNode.sourceId))
       ) {
         instanceCount += 1;

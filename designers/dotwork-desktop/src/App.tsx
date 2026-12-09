@@ -8,6 +8,7 @@ import { EmbedStudioView } from './components/EmbedStudioView';
 import { ExportPopover } from './components/ExportPopover';
 import { GalleryView } from './components/GalleryView';
 import { TabBar } from './components/TabBar';
+import { parseEmbedParams, resolveBrowserWindowIdentity } from './embedParams';
 import type { DesktopEvent } from './machine/events';
 import { useDesktop, useDesktopSend } from './machine/hooks';
 import { desktopReducer } from './machine/reducer';
@@ -36,6 +37,11 @@ function WorkspacePanes(props: {
   const ingestingMedia = useDesktop((s) => s.ingestingMedia);
   const pendingDropAction = useDesktop((s) => s.pendingDropAction);
   const pipelineRun = useDesktop((s) => s.pipelineRun);
+  const windowIdentity = useMemo(() => {
+    const search = typeof window !== 'undefined' ? window.location.search : '';
+    const parsed = parseEmbedParams(search, null);
+    return resolveBrowserWindowIdentity(parsed.windowId, 'dw_desktop_window_id');
+  }, []);
 
   return (
     <div className="desk-workspace">
@@ -144,6 +150,8 @@ function WorkspacePanes(props: {
                     project={projectEntry}
                     sessionId={tab.sessionId}
                     endpoint={tab.endpoint}
+                    windowId={windowIdentity.windowId}
+                    windowBound={windowIdentity.windowBound}
                     layout="full"
                     enginePlugins={customPluginsBySession[tab.sessionId]}
                     engines={registeredEngines.map((eng) => ({

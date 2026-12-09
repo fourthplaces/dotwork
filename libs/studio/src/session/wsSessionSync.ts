@@ -76,6 +76,15 @@ export interface StudioSessionWsDeps {
     selectNodeId?: string,
     options?: { preserveFollow?: boolean },
   ) => void;
+  /** When true, StageHost is displaying a History Mode draft; shield it from live WS patches. */
+  isHistoryModeActive?: () => boolean;
+  /** Invoked whenever live workspace updates arrive while History Mode is active (`Live +N`). */
+  onLiveUpdateDuringHistoryMode?: () => void;
+  /** Invoked whenever an AI or human creates, updates, or deletes an isolated DAG Take (`ai/*`). */
+  onTakesUpdated?: (
+    takes: Array<{ refName: string; beatId: string; label?: string; author?: string }>,
+    refs: Record<string, string>,
+  ) => void;
 }
 
 /**
@@ -485,6 +494,23 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
         return;
       }
 
+      if (ev.eventType === 'takes_updated') {
+        const takes = Array.isArray(payload.activeTakes)
+          ? (payload.activeTakes as Array<{
+              refName: string;
+              beatId: string;
+              label?: string;
+              author?: string;
+            }>)
+          : [];
+        const refs =
+          payload.refs && typeof payload.refs === 'object'
+            ? (payload.refs as Record<string, string>)
+            : {};
+        deps.onTakesUpdated?.(takes, refs);
+        return;
+      }
+
       if (ev.eventType === 'engine_updated') {
         const relPath = typeof payload.path === 'string' ? payload.path : '';
         const entryPath =
@@ -590,6 +616,13 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
             .catch(() => {});
         }
         const host = deps.getHost();
+        if (deps.isHistoryModeActive?.()) {
+          // Shield the active Change Reel draft from live background updates; bump `Live +N` instead.
+          if (payload.streaming !== true) {
+            deps.onLiveUpdateDuringHistoryMode?.();
+          }
+          return;
+        }
         const projCaps = activeProj.targetId
           ? deps.engineRegistry.get(activeProj.targetId)?.capabilities
           : undefined;
@@ -694,6 +727,10 @@ export function attachStudioSessionWs(deps: StudioSessionWsDeps): () => void {
       }
 
       const host = deps.getHost();
+      if (deps.isHistoryModeActive?.()) {
+        deps.onLiveUpdateDuringHistoryMode?.();
+        return;
+      }
       const lockedSet = new Set(buildStudioFocus(deps.getState()).lockedParams);
       const politeness: PatchPoliteness = {
         lockedParams: lockedSet,

@@ -26,6 +26,10 @@ export interface GuardedBackingHandle {
     renderMode: RenderMode,
   ) => void;
   tick: (dt: number, input: BehaviorInput) => void;
+  /** Capture optional ephemeral UI state (e.g. open dropdown) safely before a script swap. */
+  snapshot: () => unknown;
+  /** Restore optional state safely after a script swap (swallows schema-mismatch throws). */
+  restore: (state: unknown) => void;
   unmount: () => void;
   getError: () => CodeRuntimeError | null;
 }
@@ -302,6 +306,22 @@ export function mountGuardedBackingComponent(
         fail('tick', err);
       }
     },
+    snapshot() {
+      if (disposed || currentError) return undefined;
+      try {
+        return instance?.snapshot?.();
+      } catch {
+        return undefined;
+      }
+    },
+    restore(state) {
+      if (disposed || currentError || state === undefined) return;
+      try {
+        instance?.restore?.(state);
+      } catch {
+        // Ignore state-shape drift across historical script versions; keep clean default state.
+      }
+    },
     unmount() {
       if (disposed) return;
       disposed = true;
@@ -317,44 +337,100 @@ export function mountGuardedBackingComponent(
   };
 }
 
+const MAX_CACHED_CODE_MODULES = 128;
+const CODE_MODULE_BY_KEY = new Map<string, Promise<BackingComponentModule>>();
+const CODE_MODULE_BY_SOURCE_HASH = new Map<string, BackingComponentModule>();
+
+function hashSourceText(src: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 2246822519) >>> 0;
+  }
+  return `${src.length.toString(36)}:${h1.toString(36)}:${h2.toString(36)}`;
+}
+
+function cacheInsert<K, V>(map: Map<K, V>, key: K, value: V): void {
+  if (map.size >= MAX_CACHED_CODE_MODULES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
 /**
- * Load a live ESM backing component from a bundled server URL (`code-esm/<path>`)
- * with cache-busting revision tag and structured diagnostic errors.
+ * Load a live or historical ESM backing component from a bundled server URL (`code-esm/<path>`).
+ *
+ * Deduplicates BOTH by content hash (`contentHash`) and by fetched JS source hash so scrubbing
+ * across 1,000 beats never leaks duplicate V8/JSC `import(blobUrl)` module graphs!
  */
 export async function loadCodeModule(
   esmUrl: string,
-  cacheBust?: string | number,
+  contentHash?: string | number,
 ): Promise<BackingComponentModule> {
-  const sep = esmUrl.includes('?') ? '&' : '?';
-  const finalUrl = cacheBust !== undefined ? `${esmUrl}${sep}v=${encodeURIComponent(String(cacheBust))}` : esmUrl;
-  const resp = await fetch(finalUrl, { cache: 'no-store' });
-  if (!resp.ok) {
-    let detail = `HTTP ${resp.status}`;
-    try {
-      const json = (await resp.json()) as { error?: string; diagnostics?: Array<{ message: string }> };
-      if (json.diagnostics && json.diagnostics.length > 0) {
-        detail = json.diagnostics.map((d) => d.message).join('; ');
-      } else if (json.error) {
-        detail = json.error;
+  const hashKey =
+    typeof contentHash === 'string' && contentHash.trim().length > 0
+      ? `${esmUrl}::${contentHash.trim()}`
+      : null;
+  if (hashKey) {
+    const cached = CODE_MODULE_BY_KEY.get(hashKey);
+    if (cached) return cached;
+  }
+
+  const loader = (async (): Promise<BackingComponentModule> => {
+    const sep = esmUrl.includes('?') ? '&' : '?';
+    const finalUrl =
+      contentHash !== undefined
+        ? `${esmUrl}${sep}h=${encodeURIComponent(String(contentHash))}`
+        : esmUrl;
+    const resp = await fetch(finalUrl, { cache: hashKey ? 'force-cache' : 'no-store' });
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const json = (await resp.json()) as { error?: string; diagnostics?: Array<{ message: string }> };
+        if (json.diagnostics && json.diagnostics.length > 0) {
+          detail = json.diagnostics.map((d) => d.message).join('; ');
+        } else if (json.error) {
+          detail = json.error;
+        }
+      } catch {
+        // keep status fallback
       }
-    } catch {
-      // keep status fallback
+      throw new Error(`Failed to load ${esmUrl}: ${detail}`);
     }
-    throw new Error(`Failed to load ${esmUrl}: ${detail}`);
-  }
-  const source = await resp.text();
-  const blob = new Blob([source], { type: 'application/javascript' });
-  const blobUrl = URL.createObjectURL(blob);
-  try {
-    const mod = (await import(/* @vite-ignore */ blobUrl)) as Partial<BackingComponentModule> & {
-      default?: Partial<BackingComponentModule>;
-    };
-    const resolved = typeof mod.mount === 'function' ? mod : mod.default;
-    if (!resolved || typeof resolved.mount !== 'function') {
-      throw new Error(`Module ${esmUrl} does not export a mount(ctx, props, variants) function.`);
+    const source = await resp.text();
+    const srcHash = hashSourceText(source);
+    const existing = CODE_MODULE_BY_SOURCE_HASH.get(srcHash);
+    if (existing) {
+      return existing;
     }
-    return { mount: resolved.mount };
-  } finally {
-    URL.revokeObjectURL(blobUrl);
+    const blob = new Blob([source], { type: 'application/javascript' });
+    const blobUrl = URL.createObjectURL(blob);
+    try {
+      const mod = (await import(/* @vite-ignore */ blobUrl)) as Partial<BackingComponentModule> & {
+        default?: Partial<BackingComponentModule>;
+      };
+      const resolved = typeof mod.mount === 'function' ? mod : mod.default;
+      if (!resolved || typeof resolved.mount !== 'function') {
+        throw new Error(`Module ${esmUrl} does not export a mount(ctx, props, variants) function.`);
+      }
+      const wrapped: BackingComponentModule = { mount: resolved.mount };
+      cacheInsert(CODE_MODULE_BY_SOURCE_HASH, srcHash, wrapped);
+      return wrapped;
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  })();
+
+  if (hashKey) {
+    cacheInsert(CODE_MODULE_BY_KEY, hashKey, loader);
+    loader.catch(() => {
+      if (CODE_MODULE_BY_KEY.get(hashKey) === loader) {
+        CODE_MODULE_BY_KEY.delete(hashKey);
+      }
+    });
   }
+  return loader;
 }

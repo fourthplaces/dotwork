@@ -1324,6 +1324,13 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           } else if (command.kind === 'applyPayload') {
             revision += 1;
             payload = command.payload;
+            // Reset transient beat overrides back to mount-provided base params so History Mode
+            // scrubbing never bleeds stale per-beat controls across revisions.
+            for (const k of Object.keys(params)) {
+              if (!ctx.mount?.params || !(k in ctx.mount.params)) {
+                delete params[k];
+              }
+            }
             scene = buildWebEngineScene(payload, drivers, variants, params);
             spec.onSceneUpdate?.(scene, state);
             if (runtime !== null) {

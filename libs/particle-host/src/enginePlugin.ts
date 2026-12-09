@@ -827,6 +827,9 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
             stageHeight = Math.max(1, command.height);
           } else if (command.kind === 'applyPayload' && isBookDocument(command.payload)) {
             documentRevision += 1;
+            // Clear stale per-beat overrides so History Mode scrubbing is 100% idempotent.
+            pendingRoleOverrides.clear();
+            pendingParamOverrides.clear();
             pendingBook = command.payload;
             inner?.send({ kind: 'setBook', book: pendingBook });
             return;

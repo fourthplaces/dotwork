@@ -259,8 +259,33 @@ async function resolveInitialSession(): Promise<ActiveSession> {
   };
 }
 
+function resolveWebWindowIdentity(): { windowId: string | null; windowBound: boolean } {
+  if (typeof window === 'undefined') return { windowId: null, windowBound: false };
+  const qs = new URLSearchParams(window.location.search);
+  const raw = (qs.get('window') ?? '').trim().replace(/[^A-Za-z0-9_.-]+/g, '').slice(0, 64);
+  if (raw) return { windowId: raw, windowBound: true };
+  const key = 'dw_studio_window_id';
+  try {
+    const existing = (window.sessionStorage.getItem(key) ?? '')
+      .trim()
+      .replace(/[^A-Za-z0-9_.-]+/g, '')
+      .slice(0, 64);
+    if (existing) return { windowId: existing, windowBound: false };
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+        : Math.random().toString(36).slice(2, 14);
+    const minted = `tab_${rand}`;
+    window.sessionStorage.setItem(key, minted);
+    return { windowId: minted, windowBound: false };
+  } catch {
+    return { windowId: `tab_${Math.random().toString(36).slice(2, 14)}`, windowBound: false };
+  }
+}
+
 function WebStudioApp(): React.ReactElement {
   const [active, setActive] = useState<ActiveSession | null>(null);
+  const [windowIdentity] = useState(resolveWebWindowIdentity);
 
   useEffect(() => {
     let cancelled = false;
@@ -286,6 +311,8 @@ function WebStudioApp(): React.ReactElement {
         project={active.project}
         sessionId={active.sessionId}
         endpoint={active.endpoint}
+        windowId={windowIdentity.windowId}
+        windowBound={windowIdentity.windowBound}
         enginePlugins={active.enginePlugins}
         initialRightTab="design"
       />

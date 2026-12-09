@@ -16,7 +16,9 @@ use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use dotwork_compiler::export::{parse_platforms, Container, Remix};
@@ -43,6 +45,17 @@ const LOCAL_TOOL_NAMES: &[&str] = &[
     "dotwork_pc_inspect",
 ];
 
+static NEXT_BRIDGE_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn generate_bridge_mcp_session_id() -> String {
+    let seq = NEXT_BRIDGE_ID.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("mcp-cli-{}-{seq}-{:x}", std::process::id(), nanos & 0xffff_ffff)
+}
+
 #[derive(Debug, Clone)]
 pub struct McpBridgeConfig {
     pub remote_url: Option<String>,
@@ -50,6 +63,25 @@ pub struct McpBridgeConfig {
     pub cwd: PathBuf,
     /// The session this bridge is bound to, injected into remote calls that name none.
     pub session_id: Option<String>,
+    /// Optional explicit Studio window ID (`--window` / `DOTWORK_WINDOW_ID`) forwarded as `X-Dotwork-Window`.
+    pub window_id: Option<String>,
+    /// Stable per-bridge `Mcp-Session-Id` sent to `dotwork-server` (updated if server issues one on `initialize`).
+    pub mcp_session_id: Arc<Mutex<String>>,
+}
+
+impl McpBridgeConfig {
+    pub fn current_mcp_session_id(&self) -> String {
+        self.mcp_session_id
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_mcp_session_id(&self, sid: String) {
+        if let Ok(mut g) = self.mcp_session_id.lock() {
+            *g = sid;
+        }
+    }
 }
 
 /// A remote `tools/call` with the bound session filled in where the caller named none.
@@ -219,6 +251,9 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
 
     let reply = match method {
         "initialize" => {
+            if let Some(ref url) = cfg.remote_url {
+                let _ = http_post_json(url, cfg, body);
+            }
             let mut server_info = json!({
                 "name": SERVER_NAME,
                 "version": env!("CARGO_PKG_VERSION"),
@@ -249,7 +284,7 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
             let mut merged = Vec::new();
             let mut seen = BTreeSet::new();
             if let Some(ref url) = cfg.remote_url {
-                match http_post_json(url, cfg.bearer_token.as_deref(), body) {
+                match http_post_json(url, cfg, body) {
                     Ok(remote) => {
                         if let Some(arr) = remote
                             .get("result")
@@ -309,7 +344,7 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
                     }),
                 }
             } else if let Some(ref url) = cfg.remote_url {
-                match http_post_json(url, cfg.bearer_token.as_deref(), &{
+                match http_post_json(url, cfg, &{
                     let mut b = bind_session(body, cfg.session_id.as_deref());
                     absolutize_open_path(&mut b, &cfg.cwd);
                     b
@@ -342,7 +377,7 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
         }
         "resources/list" => {
             if let Some(ref url) = cfg.remote_url {
-                forward_or_fallback(url, cfg.bearer_token.as_deref(), body, id, json!({ "resources": [] }))
+                forward_or_fallback(url, cfg, body, id, json!({ "resources": [] }))
             } else {
                 json!({
                     "jsonrpc": "2.0",
@@ -353,7 +388,7 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
         }
         "prompts/list" => {
             if let Some(ref url) = cfg.remote_url {
-                forward_or_fallback(url, cfg.bearer_token.as_deref(), body, id, json!({ "prompts": [] }))
+                forward_or_fallback(url, cfg, body, id, json!({ "prompts": [] }))
             } else {
                 json!({
                     "jsonrpc": "2.0",
@@ -364,7 +399,7 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
         }
         "resources/read" | "prompts/get" => {
             if let Some(ref url) = cfg.remote_url {
-                match http_post_json(url, cfg.bearer_token.as_deref(), body) {
+                match http_post_json(url, cfg, body) {
                     Ok(mut remote) => {
                         if let Some(obj) = remote.as_object_mut() {
                             obj.insert("id".to_string(), id);
@@ -387,7 +422,7 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
         }
         other => {
             if let Some(ref url) = cfg.remote_url {
-                match http_post_json(url, cfg.bearer_token.as_deref(), body) {
+                match http_post_json(url, cfg, body) {
                     Ok(mut remote) => {
                         if let Some(obj) = remote.as_object_mut() {
                             obj.insert("id".to_string(), id);
@@ -414,12 +449,12 @@ pub fn handle_rpc(cfg: &McpBridgeConfig, body: &Value) -> Option<Value> {
 
 fn forward_or_fallback(
     url: &str,
-    token: Option<&str>,
+    cfg: &McpBridgeConfig,
     body: &Value,
     id: Value,
     fallback_result: Value,
 ) -> Value {
-    match http_post_json(url, token, body) {
+    match http_post_json(url, cfg, body) {
         Ok(mut remote) => {
             if let Some(obj) = remote.as_object_mut() {
                 obj.insert("id".to_string(), id);
@@ -670,7 +705,7 @@ fn remix_from_json(args: &Value) -> Remix {
 
 /// Minimal zero-dependency HTTP/1.1 JSON POST client over `std::net::TcpStream`.
 /// Supports `http://host[:port]/path`, `Content-Length`, and `Transfer-Encoding: chunked`.
-fn http_post_json(url: &str, bearer_token: Option<&str>, payload: &Value) -> Result<Value, String> {
+fn http_post_json(url: &str, cfg: &McpBridgeConfig, payload: &Value) -> Result<Value, String> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| format!("MCP bridge currently supports http:// URLs, got \"{url}\"."))?;
@@ -725,8 +760,23 @@ fn http_post_json(url: &str, bearer_token: Option<&str>, payload: &Value) -> Res
         "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
         body_bytes.len()
     );
-    if let Some(tok) = bearer_token.filter(|t| !t.trim().is_empty()) {
+    if let Some(tok) = cfg.bearer_token.as_deref().filter(|t| !t.trim().is_empty()) {
         req.push_str(&format!("Authorization: Bearer {}\r\n", tok.trim()));
+    }
+    let mcp_sid = cfg.current_mcp_session_id();
+    if !mcp_sid.trim().is_empty() {
+        req.push_str(&format!("Mcp-Session-Id: {}\r\n", mcp_sid.trim()));
+    }
+    if let Some(wid) = cfg.window_id.as_deref() {
+        let clean: String = wid
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            .take(64)
+            .collect();
+        if !clean.is_empty() {
+            req.push_str(&format!("X-Dotwork-Window: {clean}\r\n"));
+        }
     }
     req.push_str("\r\n");
 
@@ -753,6 +803,17 @@ fn http_post_json(url: &str, bearer_token: Option<&str>, payload: &Value) -> Res
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
+
+    for line in headers_str.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("mcp-session-id") {
+                let sid = v.trim();
+                if !sid.is_empty() {
+                    cfg.set_mcp_session_id(sid.to_string());
+                }
+            }
+        }
+    }
 
     let is_chunked = headers_str.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
@@ -853,6 +914,7 @@ fn read_next_message<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
 pub fn run_mcp_cli(arguments: &[String]) -> u8 {
     let mut url_arg: Option<String> = None;
     let mut session_arg: Option<String> = None;
+    let mut window_arg: Option<String> = None;
     let mut worktree_arg: Option<PathBuf> = None;
     let mut standalone = false;
 
@@ -867,7 +929,7 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
                 };
                 url_arg = Some(val.clone());
             }
-            "--session" | "--worktree" => {
+            "--session" | "--window" | "--worktree" => {
                 let flag = arguments[i].clone();
                 i += 1;
                 let Some(val) = arguments.get(i).filter(|v| !v.trim().is_empty()) else {
@@ -876,6 +938,8 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
                 };
                 if flag == "--session" {
                     session_arg = Some(val.trim().to_string());
+                } else if flag == "--window" {
+                    window_arg = Some(val.trim().to_string());
                 } else {
                     worktree_arg = Some(PathBuf::from(val));
                 }
@@ -883,7 +947,7 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
             "--standalone" => standalone = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: dotwork mcp [--url <http://127.0.0.1:8651/mcp>] [--session <id>] [--worktree <path>] [--standalone]\n\
+                    "Usage: dotwork mcp [--url <http://127.0.0.1:8651/mcp>] [--session <id>] [--window <id>] [--worktree <path>] [--standalone]\n\
                      Serve JSON-RPC 2.0 MCP over stdin/stdout (standalone CLI tools + optional dotwork-server HTTP bridge)."
                 );
                 return 0;
@@ -928,11 +992,20 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
                 .filter(|s| !s.trim().is_empty())
         });
 
+    let window_id = window_arg.or_else(|| {
+        std::env::var("DOTWORK_WINDOW_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+
     let bridge_cfg = McpBridgeConfig {
         remote_url,
         bearer_token,
         cwd,
         session_id,
+        window_id,
+        mcp_session_id: Arc::new(Mutex::new(generate_bridge_mcp_session_id())),
     };
 
     let stdin = io::stdin();
@@ -1007,5 +1080,93 @@ mod session_binding_tests {
         let mut other = json!({"params": {"name": "dotwork_check", "arguments": {"path": "x.pc"}}});
         absolutize_open_path(&mut other, Path::new("/work/tree"));
         assert_eq!(other["params"]["arguments"]["path"], "x.pc");
+    }
+
+    #[test]
+    fn mcp_bridge_persists_distinct_session_ids_and_forwards_window_header() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock mcp server");
+        let addr = listener.local_addr().unwrap();
+        let captured: Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = captured.clone();
+
+        let srv = thread::spawn(move || {
+            for i in 0..4 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (hdrs, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, "{}"));
+                let mut mcp_sid = None;
+                let mut win_hdr = None;
+                for line in hdrs.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("mcp-session-id") {
+                            mcp_sid = Some(v.trim().to_string());
+                        } else if k.trim().eq_ignore_ascii_case("x-dotwork-window") {
+                            win_hdr = Some(v.trim().to_string());
+                        }
+                    }
+                }
+                let val: Value = serde_json::from_str(body.trim()).unwrap_or(Value::Null);
+                let method = val.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+                captured_srv.lock().unwrap().push((method.clone(), mcp_sid.clone(), win_hdr));
+                let issued = if method == "initialize" {
+                    format!("srv-mcp-sess-{}", i + 1)
+                } else {
+                    mcp_sid.unwrap_or_default()
+                };
+                let resp_body = json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}],"isError":false}}).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: {issued}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let url = format!("http://{addr}/mcp");
+        let cfg_a = McpBridgeConfig {
+            remote_url: Some(url.clone()),
+            bearer_token: None,
+            cwd: PathBuf::from("."),
+            session_id: None,
+            window_id: Some("win-chat-a".to_string()),
+            mcp_session_id: Arc::new(Mutex::new(generate_bridge_mcp_session_id())),
+        };
+        let cfg_b = McpBridgeConfig {
+            remote_url: Some(url),
+            bearer_token: None,
+            cwd: PathBuf::from("."),
+            session_id: None,
+            window_id: Some("win-chat-b".to_string()),
+            mcp_session_id: Arc::new(Mutex::new(generate_bridge_mcp_session_id())),
+        };
+        assert_ne!(cfg_a.current_mcp_session_id(), cfg_b.current_mcp_session_id());
+
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"Antigravity"}}});
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sessions_list","arguments":{}}});
+
+        let _ = handle_rpc(&cfg_a, &init);
+        let _ = handle_rpc(&cfg_a, &call);
+        let _ = handle_rpc(&cfg_b, &init);
+        let _ = handle_rpc(&cfg_b, &call);
+        srv.join().expect("server thread");
+
+        let log = captured.lock().unwrap();
+        assert_eq!(log.len(), 4);
+        assert_eq!(log[0].0, "initialize");
+        assert_eq!(log[0].2.as_deref(), Some("win-chat-a"));
+        assert_eq!(log[1].0, "tools/call");
+        assert_eq!(log[1].1.as_deref(), Some("srv-mcp-sess-1"));
+        assert_eq!(log[1].2.as_deref(), Some("win-chat-a"));
+        assert_eq!(log[2].0, "initialize");
+        assert_eq!(log[2].2.as_deref(), Some("win-chat-b"));
+        assert_eq!(log[3].0, "tools/call");
+        assert_eq!(log[3].1.as_deref(), Some("srv-mcp-sess-3"));
+        assert_eq!(log[3].2.as_deref(), Some("win-chat-b"));
     }
 }

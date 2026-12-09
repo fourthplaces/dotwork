@@ -1,0 +1,188 @@
+target any
+
+/**
+ * Webfont declarations — automatically emitted into Paperclip HTML previews and live canvas.
+ */
+public font Geist {
+  url: "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap"
+}
+
+public font "Geist Mono" {
+  url: "https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&display=swap"
+}
+
+/**
+ * Light appearance — crisp editorial paper surfaces and high-contrast ink.
+ */
+public variant light
+
+/**
+ * Compact density — tightens spacing and control heights across pro-tool panels.
+ */
+public variant compact
+
+/**
+ * 00 · Foundations — Unified Neutral Surface Elevation Ladder & Semantic Color Tokens.
+ * Every neutral surface shares ONE neutral-zinc temperature (zero blue-slate vs charcoal drift):
+ *   L0 · bgCanvas   — Infinite stage / app backdrop
+ *   L1 · bgChrome   — Panels, sidebars, grouped cards (+ bgChromeGlass)
+ *   L2 · bgOverlay  — ALL floating overlays: Modals, Popovers, Menus, Toasts, Floating Bars (+ bgOverlayGlass)
+ *   L3 · bgControl  — Interactive controls: Inputs, subtle Buttons, Selects, Toggles
+ */
+public token {
+  // L0 · Stage / Canvas Backdrop
+  bgCanvas: #09090b
+
+  // L1 · Panels, Sidebars & Cards
+  bgChrome: #111114
+  bgChromeGlass: rgba(17, 17, 20, 0.84)
+  bgSubtle: #141418
+
+  // L2 · Unified Floating Overlays (Modals, Menus, Popovers, Toasts, Floating Bars)
+  bgOverlay: #16161a
+  bgOverlayGlass: rgba(22, 22, 26, 0.94)
+
+  // L3 · Interactive Control Fills
+  bgControl: #1c1c21
+  bgControlHover: #24242b
+  bgControlActive: #2c2c35
+
+  // Translucent State Tints (neutral white overlay, works uniformly on L1/L2/L3)
+  tintSubtle: rgba(255, 255, 255, 0.04)
+  tintHover: rgba(255, 255, 255, 0.08)
+  tintActive: rgba(255, 255, 255, 0.14)
+  bgScrim: rgba(0, 0, 0, 0.6)
+
+  // Borders (same neutral-zinc family)
+  borderSubtle: rgba(255, 255, 255, 0.06)
+  border: #25252b
+  borderStrong: #35353e
+  borderFocus: rgba(129, 140, 248, 0.65)
+
+  // Ink Hierarchy
+  inkPrimary: #f3f2ed
+  inkSecondary: #c8c7c2
+  inkMuted: #8c8b87
+  inkFaint: #5f5e5b
+  inkOnSolid: #101114
+  solidFill: #f2f0e8
+
+  // Brand & Domain Semantics
+  accent: #818cf8
+  accentSoft: rgba(129, 140, 248, 0.14)
+  accentSoftHover: rgba(129, 140, 248, 0.22)
+  accentBorder: rgba(129, 140, 248, 0.44)
+
+  component: #d8b4fe
+  componentSoft: rgba(192, 132, 252, 0.14)
+  slot: #60a5fa
+  slotSoft: rgba(96, 165, 250, 0.14)
+  success: #6ee7b7
+  successSoft: rgba(110, 231, 183, 0.14)
+  warning: #fbbf24
+  warningSoft: rgba(251, 191, 36, 0.14)
+  danger: #f87171
+  dangerSoft: rgba(248, 113, 113, 0.16)
+}
+
+/**
+ * 00 · Foundations — Typography, Complete 12-Step Spacing Ladder & Shape Scales.
+ */
+public token {
+  // Font Stacks (unquoted CSS font-family lists)
+  fontSans: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif
+  fontMono: "Geist Mono", ui-monospace, "SF Mono", SFMono-Regular, monospace
+
+  // Strict 6-step Type Ramp (weights limited to 400 / 500 / 600)
+  textMicro: 10px
+  textCaption: 11px
+  textBody: 12px
+  textCallout: 13px
+  textTitle: 15px
+  textHeadline: 19px
+
+  // Complete 12-Step Spacing Scale (micro 2–6px, control 8–20px, layout 24–64px)
+  space1: 2px
+  space2: 4px
+  space3: 6px
+  space4: 8px
+  space5: 12px
+  space6: 16px
+  space7: 20px
+  space8: 24px
+  space9: 32px
+  space10: 40px
+  space11: 48px
+  space12: 64px
+
+  // Shape / Radii
+  radiusXs: 4px
+  radiusSm: 6px
+  radiusMd: 8px
+  radiusLg: 12px
+  radiusXl: 14px
+  radiusPill: 999px
+
+  // Control Heights
+  controlXs: 22px
+  controlSm: 26px
+  controlMd: 32px
+}
+
+token variant light {
+  bgCanvas: #eeeff2
+  bgChrome: #ffffff
+  bgChromeGlass: rgba(255, 255, 255, 0.88)
+  bgSubtle: #f6f7f9
+  bgOverlay: #ffffff
+  bgOverlayGlass: rgba(255, 255, 255, 0.96)
+  bgControl: #f2f3f6
+  bgControlHover: #e8eaef
+  bgControlActive: #dde0e8
+
+  tintSubtle: rgba(15, 23, 42, 0.035)
+  tintHover: rgba(15, 23, 42, 0.07)
+  tintActive: rgba(15, 23, 42, 0.12)
+  bgScrim: rgba(15, 23, 42, 0.28)
+
+  borderSubtle: rgba(15, 23, 42, 0.06)
+  border: rgba(15, 23, 42, 0.1)
+  borderStrong: rgba(15, 23, 42, 0.18)
+  borderFocus: rgba(79, 70, 229, 0.55)
+
+  inkPrimary: #111318
+  inkSecondary: #3b404c
+  inkMuted: #676d7c
+  inkFaint: #989fae
+  inkOnSolid: #ffffff
+  solidFill: #111318
+
+  accent: #4f46e5
+  accentSoft: rgba(79, 70, 229, 0.1)
+  accentSoftHover: rgba(79, 70, 229, 0.16)
+  accentBorder: rgba(79, 70, 229, 0.36)
+
+  component: #7c3aed
+  componentSoft: rgba(124, 58, 237, 0.12)
+  slot: #2563eb
+  slotSoft: rgba(37, 99, 235, 0.12)
+  success: #059669
+  successSoft: rgba(5, 150, 105, 0.12)
+  warning: #b45309
+  warningSoft: rgba(180, 83, 9, 0.12)
+  danger: #dc2626
+  dangerSoft: rgba(220, 38, 38, 0.12)
+}
+
+token variant compact {
+  space3: 4px
+  space4: 6px
+  space5: 10px
+  space6: 12px
+  space7: 16px
+  space8: 20px
+  space9: 24px
+  controlXs: 20px
+  controlSm: 24px
+  controlMd: 28px
+}

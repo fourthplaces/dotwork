@@ -182,6 +182,7 @@ fn main() {
     let mut emit_html = false;
     let mut check_only = false;
     let mut json_output = false;
+    let mut atomic_css = false;
     let mut target_filter: Option<String> = None;
     let mut changed_filter: BTreeSet<String> = BTreeSet::new();
     let mut files: Vec<String> = Vec::new();
@@ -192,6 +193,7 @@ fn main() {
             "--emit-html" => emit_html = true,
             "--check" => check_only = true,
             "--json" => json_output = true,
+            "--atomic" => atomic_css = true,
             "--target" => {
                 let Some(t) = args.next() else {
                     eprintln!("pc-react: --target requires a target name");
@@ -321,6 +323,11 @@ fn main() {
             token_prefix: project_cfg.paperclip.token_prefix.as_deref(),
             emit_imported_tokens: want_html && !want_tsx,
             emit_imported_component_css: want_html && !want_tsx,
+            css_mode: if atomic_css {
+                paperclip::CssMode::Atomic
+            } else {
+                project_cfg.paperclip.css_mode
+            },
         };
 
         let mut main_css_chunks: Vec<String> = Vec::new();

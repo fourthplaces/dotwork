@@ -214,6 +214,7 @@ pub enum PrimitiveType {
     Vec3,
     Seed,
     Asset,
+    Slot,
 }
 
 impl PrimitiveType {
@@ -232,6 +233,7 @@ impl PrimitiveType {
             "vec3" => Some(Self::Vec3),
             "seed" => Some(Self::Seed),
             "asset" => Some(Self::Asset),
+            "slot" => Some(Self::Slot),
             _ => None,
         }
     }
@@ -251,6 +253,7 @@ impl PrimitiveType {
             Self::Vec3 => "vec3",
             Self::Seed => "seed",
             Self::Asset => "asset",
+            Self::Slot => "slot",
         }
     }
 }
@@ -549,17 +552,55 @@ pub struct StyleBlock {
     /// (e.g. `"::placeholder"`, `"::before"`, `":focus-visible"`). Zero combinators / zero cascade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pseudo: Option<String>,
+    /// Optional explicit boundary-piercing descendant target (`style global "blockquote"` on HTML,
+    /// `style global "Button"` on SwiftUI, `style global "Text"` on Compose). Always host-anchored
+    /// and validated per `TargetSchema` + audited by `style-global-escape`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_target: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extends: Vec<RefPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declarations: Vec<Decl>,
+    /// Optional nested `style variant ...` / `style "::pseudo"` / `style global "..."` blocks
+    /// declared inside a named `public style` block so exported styles carry their full state matrix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_styles: Vec<StyleBlock>,
     pub span: Span,
 }
 
 impl StyleBlock {
     pub fn is_base(&self) -> bool {
-        self.variant_combos.is_empty() && self.pseudo.is_none()
+        self.variant_combos.is_empty() && self.pseudo.is_none() && self.global_target.is_none()
     }
+}
+
+/// Built-in target-agnostic portable trigger names accepted without declaration across
+/// `target html`, `target swiftui`, `target compose`, and `public style` nested variants.
+pub fn is_portable_trigger_name(name: &str) -> bool {
+    matches!(
+        name,
+        "hover"
+            | "press"
+            | "active"
+            | "focus"
+            | "focusWithin"
+            | "disabled"
+            | "checked"
+            | "open"
+            | "dark"
+            | "light"
+            | "reducedMotion"
+            | "reduced_motion"
+            | "compact"
+            | "expanded"
+    )
+}
+
+/// Built-in lifecycle pose variant names (e.g. `style variant enter` paired with
+/// `transition enter -> open`) that lower to `@starting-style` / SwiftUI `.transition` /
+/// Compose `AnimatedVisibility` and are never exposed as manual public boolean props.
+pub fn is_lifecycle_variant_name(name: &str) -> bool {
+    matches!(name, "enter" | "exit")
 }
 
 /// Strictly validate an element-local `style "<pseudo>"` suffix: only self-targeting
@@ -573,10 +614,19 @@ pub fn validate_style_pseudo(pseudo: &str) -> Result<(), (String, Option<String>
             Some("Use a self-targeting pseudo-element or pseudo-class such as `\"::placeholder\"` or `\":focus-visible\"`.".to_string()),
         ));
     }
-    if trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '>' | '+' | '~' | ',' | '.' | '#' | '*' | '[' | ']' | '&')) {
+    let is_functional_pseudo_el = (trimmed.starts_with("::part(")
+        || trimmed.starts_with("::highlight(")
+        || trimmed.starts_with("::view-transition-group(")
+        || trimmed.starts_with("::view-transition-image-pair(")
+        || trimmed.starts_with("::view-transition-old(")
+        || trimmed.starts_with("::view-transition-new("))
+        && trimmed.ends_with(')');
+    if !is_functional_pseudo_el
+        && trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '>' | '+' | '~' | ',' | '.' | '#' | '*' | '[' | ']' | '&'))
+    {
         return Err((
             format!("Invalid pseudo selector `\"{trimmed}\"`: combinators and cascade selectors are forbidden in Paperclip."),
-            Some("Only self-targeting pseudo-elements (`::placeholder`, `::before`, `::after`) and pseudo-classes (`:hover`, `:focus-visible`) are allowed.".to_string()),
+            Some("Only self-targeting pseudo-elements (`::placeholder`, `::before`, `::after`) and pseudo-classes (`:hover`, `:focus-visible`) are allowed. For explicit third-party descendant styling inside a slot or public style, use `style global \"...\"`.".to_string()),
         ));
     }
     if let Some(hint) = match trimmed {
@@ -594,21 +644,26 @@ pub fn validate_style_pseudo(pseudo: &str) -> Result<(), (String, Option<String>
             Some(format!("Change `style \"{trimmed}\"` to `style \"{hint}\"`.")),
         ));
     }
-    let valid_pseudo_element = matches!(
-        trimmed,
-        "::placeholder"
-            | "::before"
-            | "::after"
-            | "::selection"
-            | "::marker"
-            | "::first-line"
-            | "::first-letter"
-            | "::backdrop"
-            | "::file-selector-button"
-    ) || ((trimmed.starts_with("::-webkit-") || trimmed.starts_with("::-moz-"))
-        && trimmed[2..]
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    let valid_pseudo_element = is_functional_pseudo_el
+        || matches!(
+            trimmed,
+            "::placeholder"
+                | "::before"
+                | "::after"
+                | "::selection"
+                | "::marker"
+                | "::first-line"
+                | "::first-letter"
+                | "::backdrop"
+                | "::file-selector-button"
+                | "::details-content"
+                | "::cue"
+                | "::view-transition"
+        )
+        || ((trimmed.starts_with("::-webkit-") || trimmed.starts_with("::-moz-"))
+            && trimmed[2..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-'));
 
     let valid_pseudo_class = matches!(
         trimmed,
@@ -625,10 +680,26 @@ pub fn validate_style_pseudo(pseudo: &str) -> Result<(), (String, Option<String>
             | ":read-only"
             | ":invalid"
             | ":valid"
+            | ":user-invalid"
+            | ":user-valid"
+            | ":required"
+            | ":optional"
+            | ":default"
+            | ":in-range"
+            | ":out-of-range"
+            | ":autofill"
+            | ":open"
+            | ":popover-open"
+            | ":modal"
+            | ":fullscreen"
+            | ":target"
             | ":empty"
             | ":first-child"
             | ":last-child"
             | ":only-child"
+            | ":first-of-type"
+            | ":last-of-type"
+            | ":only-of-type"
             | ":visited"
             | ":link"
     );
@@ -638,7 +709,7 @@ pub fn validate_style_pseudo(pseudo: &str) -> Result<(), (String, Option<String>
     } else {
         Err((
             format!("Unsupported pseudo selector `\"{trimmed}\"` in `style` block."),
-            Some("Supported pseudo-elements include `::placeholder`, `::before`, `::after`, `::selection`, `::-webkit-scrollbar*`; supported pseudo-classes include `:hover`, `:focus`, `:focus-visible`, `:active`, `:disabled`, `:checked`.".to_string()),
+            Some("Supported pseudo-elements include `::placeholder`, `::before`, `::after`, `::details-content`, `::part(...)`, `::view-transition-*`, `::-webkit-scrollbar*`; for state/structural selectors like `:nth-child(2n)` or `:has(...)`, define a named `variant` with `trigger { ... }`.".to_string()),
         ))
     }
 }
@@ -845,6 +916,8 @@ pub enum ChildNode {
         id: String,
         name: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        styles: Vec<StyleBlock>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         children: Vec<ChildNode>,
         #[serde(default)]
         span: Span,
@@ -859,12 +932,16 @@ pub enum ChildNode {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentDecl {
     pub id: String,
     pub is_public: bool,
     pub name: String,
+    /// Optional shared `public type <Name>Props = { ... }` contract implemented by this
+    /// target-specialized component (`public component FilterChip implements api.FilterChipProps`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implements: Option<RefPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<DocComment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -926,6 +1003,42 @@ pub struct NamespaceDecl {
     pub span: Span,
 }
 
+/// Inline lint allowance directive parsed from `// pc-allow(<rule1>, <rule2>): <reason>` comments.
+/// Preserved across AST mutations and deterministic serialization (`pc-fmt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LintAllowDirective {
+    /// Rule IDs explicitly allowed (e.g. `["no-magic-spacing"]`). Empty when malformed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    /// Required human-readable justification after `:`. Empty when malformed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// Original raw comment body (without leading `//`) for diagnostics when malformed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
+    /// 1-based line where the comment appeared.
+    pub line: usize,
+    /// 1-based line the directive applies to (same line if trailing, or next non-empty code line).
+    pub target_line: usize,
+    /// Optional AST node id this directive is bound to so `serialize_document` round-trips it cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub span: Span,
+}
+
+impl LintAllowDirective {
+    pub fn format_comment(&self) -> String {
+        if let Some(ref raw) = self.raw {
+            if self.rules.is_empty() || self.reason.is_empty() {
+                return format!("// {raw}");
+            }
+        }
+        format!("// pc-allow({}): {}", self.rules.join(", "), self.reason)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
@@ -960,6 +1073,9 @@ pub struct Document {
     /// Top-level standalone frames/instances rendered directly on the canvas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<ElementNode>,
+    /// Inline `// pc-allow(<rule>): <reason>` directives captured for linting and round-trip formatting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lint_allows: Vec<LintAllowDirective>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

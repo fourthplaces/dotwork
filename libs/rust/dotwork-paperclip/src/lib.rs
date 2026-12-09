@@ -33,7 +33,9 @@ pub use scaffold::{
     app_starters, component_name_from_title, find_app_starter, sanitize_slug, scaffold_app_files,
     title_from_slug, AppStarterInfo, AppStarterSpec, ScaffoldFile, ScaffoldedApp,
 };
-pub use schema::{brushwork_target_schema, dotwork_schema_registry, skin_target_schema};
+pub use schema::{
+    brushwork_target_schema, dotwork_linter_registry, dotwork_schema_registry, skin_target_schema,
+};
 pub use skin::{
     lower_skin, lower_skin_with_overrides, prepare_virtual_skin_entries, skin_from_module_json,
     skin_to_pc, skin_to_pc_with_theme,

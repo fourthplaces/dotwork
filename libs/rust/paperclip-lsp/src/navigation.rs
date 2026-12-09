@@ -181,7 +181,55 @@ pub fn hover(ws: &mut Workspace, doc_path: &str, pos: Position) -> Option<Hover>
         });
     }
 
+    // 9. Built-in Paperclip keyword / portable trigger / lifecycle pose hover docs
+    if let Some(md) = builtin_keyword_hover(&full_path, before_on_line) {
+        return Some(Hover {
+            contents: MarkupContent::markdown(md),
+            range: Some(full_range),
+        });
+    }
+
     None
+}
+
+fn builtin_keyword_hover(word: &str, before_on_line: &str) -> Option<String> {
+    match word {
+        "global" if before_on_line.contains("style") => Some(
+            "```paperclip\nstyle global \"<target>\" { ... }\n```\n\n\
+             Explicitly pierces Paperclip encapsulation for unowned descendants (slotted prose/markdown or third-party widgets).\n\n\
+             - **HTML:** lowers into `@layer pc.inner { .Host :where(<target>) { ... } }` (zero specificity, never clobbers nested Paperclip components).\n\
+             - **SwiftUI / Compose:** validated against each target's supported descendant controls (e.g. `Button`, `TextField`, `Text`, `Link`).\n\
+             - **Lint:** audited by `style-global-escape` (`[paperclip.lint] global_style_allowed_in`)."
+                .to_string(),
+        ),
+        "enter" if before_on_line.contains("variant") || before_on_line.contains("transition") => {
+            Some(
+                "```paperclip\nstyle variant enter { ... }\ntransition enter -> open { duration: 0.18s; easing: easeOut }\n```\n\n\
+                 Lifecycle entry pose. On `target html`, lowers to `@starting-style` strictly after active rules plus `transition-behavior: allow-discrete`."
+                    .to_string(),
+            )
+        }
+        "open" if before_on_line.contains("variant") || before_on_line.contains("trigger") || before_on_line.contains("transition") => {
+            Some("Built-in portable trigger `open` — lowers to `:open` / `[open]` on `target html`.".to_string())
+        }
+        "focusWithin" => {
+            Some("Built-in portable trigger `focusWithin` — lowers to `:focus-within` on `target html`.".to_string())
+        }
+        "disabled" if before_on_line.contains("variant") || before_on_line.contains("trigger") => {
+            Some("Built-in portable trigger `disabled` — lowers to `:disabled` on `target html`.".to_string())
+        }
+        "checked" if before_on_line.contains("variant") || before_on_line.contains("trigger") => {
+            Some("Built-in portable trigger `checked` — lowers to `:checked` on `target html`.".to_string())
+        }
+        "prefer" => Some(
+            "```paperclip\nheight: prefer(100dvh, fallback: 100vh)\n```\n\n\
+             Preferred-first progressive value matching Paperclip's `glass(fallback: ...)` convention. \
+             On `target html`, emits the fallback declaration first and the preferred value last so modern browsers use the preferred value. \
+             On `target swiftui` / `target compose`, resolves cleanly to a native value."
+                .to_string(),
+        ),
+        _ => None,
+    }
 }
 
 fn format_token_hover(

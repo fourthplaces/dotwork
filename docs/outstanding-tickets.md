@@ -994,3 +994,51 @@ Implement the native Apple client projection for the already-shipped platform-ag
 
 ### Done when
 A native SwiftUI/Metal client decodes live `session_point` pointers over `WorkspaceChannel` and cold `dotwork://` deep links with parity against `@dotwork/studio` (`PF6–PF10`), with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test` passing.
+
+---
+
+## T53 — Paperclip Multi-Target Platform Fallbacks & Native iOS "Zero-Webbyness" Affordances (Prism UI Proof Point) `[experiment]`
+**Priority:** High (P1 — Explore alongside Prism UI) · **Size:** M (Audit + Design Homework + Scoped iOS Prototype)  
+**Scope:** `libs/rust/paperclip`, `libs/rust/paperclip-native`, `libs/rust/paperclip-html`, `libs/rust/dotwork-server/src/runners/swiftui.rs`, `libs/swift/Examples/DotworkIOSDemo/`, `docs/`
+
+### Goal
+Explore a clean **Shared Contract + Platform Specialization + Progressive Capability Fallback** model in Paperclip so one UI kit (**Prism UI**) can deliver an **unapologetically native iOS SwiftUI 6 experience** (zero webbyness, zero WebView, zero React Strict DOM) alongside **full-power Desktop Web & Mobile Web** — sharing typed contracts, tokens, and portable visual engines without degrading either platform to a lowest common denominator.
+
+### Requirements
+- [x] **Three-Layer Fallback Model (Design Homework):**
+  - **Layer 1 — Token & Capability Fallbacks:** Semantic intent + target fallback chains in `tokens.pc` / styles (`glass` → iOS 26 `.glassEffect()` → `.ultraThinMaterial` → Web `backdrop-filter` → reduced-transparency solid; `continuous(r)` → SwiftUI `.continuous` → Chrome `superellipse(1.3)` → standard `border-radius`; Dynamic Type `Font.TextStyle` ↔ Mobile Web `17/22` ↔ Desktop Web `13/16`; SF Symbols ↔ Material Symbols; interruptible `.spring(duration, bounce)` ↔ CSS `linear(...)`).
+  - **Layer 2 — Shared Component Contracts + Target Implementations:** One shared typed contract (`prop`s, `variant`s, `slot`s, tokens — also directly exportable to A2UI `catalog.json`) backed by platform-specialized implementations (`target swiftui`, `target html` desktop & mobile-web) with an explicit opt-in fallback chain — *never* silently translating arbitrary HTML/CSS into fake native views.
+  - **Layer 3 — Portable Visual Engine Fallbacks:** Evaluate extracting Prism UI's standalone rendering/geometry engines (`Marker` in `src/components/Marker/shapes.ts`, GPU chart marks `dotGL`/`heatmapGL`/`streamGL`, and `Constellation`/`layoutGraph.ts`) into Dotwork engines with graceful renderer fallbacks (`Metal` → `WebGPU` → `WebGL2` → `SVG`/reduced-motion).
+- [x] **Native iOS "Zero-Webbyness" Affordances (`paperclip-native`):**
+  - Audit and specify first-class SwiftUI 6 affordances in `schema.rs` & `swift.rs`:
+    - Real chrome & presentations: `NavigationStack` (collapsing large title + `.toolbar`), `.sheet` (detents), `TabView`, `.safeAreaInset`, `.scrollDismissesKeyboard(.interactively)`, `.refreshable`.
+    - Real native controls (configured, not redrawn): `Button` (`buttonStyle`, `controlSize`, `tint`), `Toggle`, `Slider`, `Picker` (`.segmented`), `Menu`, `TextField`, `List` (`.insetGrouped`).
+    - Apple geometry, typography & feel: `RoundedRectangle(..., style: .continuous)`, capsules/concentric radii, system materials, `1 / displayScale` hairlines, `Font.TextStyle` Dynamic Type, SF Symbols, `.contentTransition(.numericText())`, interruptible `.spring`, `.sensoryFeedback` haptics, `.swipeActions`, `.contextMenu`, 44pt hit targets.
+    - Reactive `@Environment` theming for Prism UI's `v0.178.0` OKLCH token model (12 Page Colors × 12 Accents × Light/Dark + `surfaces.block` contextual token remapping).
+- [x] **Prism UI Native iOS Proof Point (1:1 Benchmark):**
+  - Benchmark against `fourthplaces/prism-ui`'s existing Expo/RSD Phone Template (**Feed**, **Story**, **Filters**, **Ask**) compiled from `.pc` → SwiftUI 6, running natively in iOS Simulator + live-streamed inside Dotwork Studio (`runners/swiftui.rs`), with an embedded pure-Metal `DotworkView` (`AgentThinking`) tinted by active Prism OKLCH tokens.
+
+### Done when
+The gap audit & fallback design homework are reviewed, open architectural calls (shared contract syntax, OKLCH `roots.json` → `tokens.pc` flow, `surfaces.block` in SwiftUI `@Environment`, and fallback policy) are settled, and a runnable native iOS Simulator prototype demonstrates zero-webbyness iOS feel alongside Web fallback parity from shared Prism UI tokens and contracts.
+
+---
+
+## T54 — Explore A2UI v1.0 Interop (Agent-Card Protocol & Paperclip Catalog Export) `[exploration]`
+**Priority:** Medium (P2) · **Size:** S (Research + Decision Memo)  
+**Scope:** `docs/agentic-canvas-capabilities-homework.md`, `libs/rust/paperclip`, `libs/code-runtime`, `libs/studio`
+
+### Goal
+Evaluate [A2UI v1.0](https://a2ui.org/) as both **(1)** a standard declarative wire protocol for cross-host interactive agent cards across Dotwork Studio, Mothership, and Omono, and **(2)** a Paperclip export target for authoring/maintaining multi-platform A2UI Component Catalogs (React, SwiftUI, Jetpack Compose).
+
+### Questions & Exploration Areas
+- [ ] **Agent-card wire protocol (`agentic-canvas-capabilities-homework.md` Family B / C / E):**
+  - Evaluate adopting A2UI's **negotiated Component Catalogs** (`supportedCatalogIds`, `@catalogId` catalog mixing, `allowedParents`/`allowedChildren`, callable functions, and bundled LLM prompt instructions) instead of a bespoke widget protocol so Dotwork Studio (`dotwork/spatial`), Mothership (`core/cards`), Omono (`core/choices`), and external agents (Claude, Codex, Gemini, MCP Apps) interoperate cleanly with guaranteed plain-text fallback.
+  - Evaluate adopting A2UI's **flat adjacency-list component stream** (`updateComponents`) + **isolated reactive JSON data model** (`updateDataModel` with RFC 6901 `@path` pointers and two-way bindings) for streaming pipeline progress, taste sliders, multi-take galleries, and approval cards without re-streaming full UI trees.
+  - Assess A2UI **server-side macros** and **MCP Apps embedding** alongside Dotwork's `<Mount>` model for mixing native catalog widgets with sandboxed visual engines.
+- [ ] **Paperclip → A2UI Catalog export (synergy with T53):**
+  - Assess compiling `.pc` component contracts (`prop`s, `variant`s, `slot`s, inspector docco `@group`/`@min`/`@max`, and `tokens.pc`) into an A2UI `catalog.json` + LLM prompt instructions + native React / SwiftUI / Jetpack Compose renderer bindings.
+- [ ] **Build vs. Adopt boundary:**
+  - Confirm where A2UI stops and Dotwork's own protocols remain canonical (spatial pointing/doodling, AST mutations, 60fps GPU/motion engines, and `SURFACE_STREAM_PROTOCOL`).
+
+### Done when
+A short decision memo in `docs/` settles whether to adopt A2UI (full or subset) for cross-app interactive agent cards, whether to add a Paperclip `a2ui-catalog` export target, and any follow-up implementation tickets.

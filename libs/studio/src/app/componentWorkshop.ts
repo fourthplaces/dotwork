@@ -28,6 +28,7 @@ export type EnterComponentWorkshopArgs = {
   componentSourceId?: string | null;
   componentFile?: string | null;
   returnEntityId?: string | null;
+  activeVariants?: string[];
   activePcPath?: string | null;
   pcTree: DotworkState['session']['pcTree'];
   pcInterface: DotworkState['stage']['pcInterface'];
@@ -50,6 +51,7 @@ export function enterComponentWorkshop(args: EnterComponentWorkshopArgs): boolea
     componentSourceId,
     componentFile,
     returnEntityId,
+    activeVariants,
     activePcPath,
     pcTree,
     pcInterface,
@@ -61,20 +63,28 @@ export function enterComponentWorkshop(args: EnterComponentWorkshopArgs): boolea
     fallbackSelectEntity,
   } = args;
 
+  const bareName = componentName.includes('.')
+    ? componentName.slice(componentName.lastIndexOf('.') + 1)
+    : componentName;
   const activeEntry = normalizePcRelPath(activePcPath ?? pcTree?.entry ?? pcInterface?.entry);
-  const compIface = pcInterface?.components?.find((c) => c.name === componentName) ?? null;
+  const compIface =
+    pcInterface?.components?.find((c) => c.name === componentName || c.name === bareName) ?? null;
   const rawFile = compIface?.file ?? componentFile ?? '';
   const targetFile = normalizePcRelPath(rawFile);
 
   if (targetFile && activeEntry && targetFile !== activeEntry && onSelectPcPage) {
-    onSelectPcPage(rawFile, componentName);
+    onSelectPcPage(rawFile, bareName);
     return true;
   }
 
   const built = buildComponentScopeFromParts(
     { pcTree, pcInterface, entityRows, project },
-    componentName,
-    { componentSourceId: componentSourceId ?? null, returnEntityId: returnEntityId ?? null },
+    bareName,
+    {
+      componentSourceId: componentSourceId ?? null,
+      returnEntityId: returnEntityId ?? null,
+      activeVariants,
+    },
   );
   if (built) {
     send({ type: 'ui/componentScopeEntered', root: built.root, scope: built.scope });
@@ -89,11 +99,13 @@ export function enterComponentWorkshop(args: EnterComponentWorkshopArgs): boolea
     const compNode = pcTree?.nodes.find(
       (n) =>
         n.kind === 'component' &&
-        ((componentSourceId && n.sourceId === componentSourceId) || n.label === componentName),
+        ((componentSourceId && n.sourceId === componentSourceId) ||
+          n.label === componentName ||
+          n.label === bareName),
     );
     send({
       type: 'ui/entitySelected',
-      entityId: compNode?.virtId ?? componentSourceId ?? componentName,
+      entityId: compNode?.virtId ?? componentSourceId ?? bareName,
     });
     return true;
   }

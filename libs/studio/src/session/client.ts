@@ -13,6 +13,16 @@ import {
   type StagingLiveView,
 } from './liveViews.ts';
 import type {
+  AppliedHistoryCommitResult,
+  DraftPick,
+  ElementTimeMachinePreview,
+  HistoryDagState,
+  PatchTapeWindow,
+  PreparedHistoryCommit,
+  RequestedScope,
+  TakeOverlapReport,
+} from '../domains/history/types.ts';
+import type {
   CapturePlan,
   CapturedFramePayload,
   DesignerTurnResult,
@@ -521,6 +531,251 @@ export class DotworkSessionClient {
     return { restored: body.restored ?? null, snapshot: body.snapshot };
   }
 
+  // ── Non-Destructive DAG History Mode, Takes & Two-Phase Impact Commit ─────
+
+  historyBlobUrl(sha256: string): string {
+    return `${this.endpoint}/history/blobs/${encodeURIComponent(sha256)}`;
+  }
+
+  async getHistoryBeats(): Promise<HistoryDagState> {
+    const res = await this.http(`${this.endpoint}/history/beats`, { method: 'GET' });
+    const body = (await res.json()) as { ok?: boolean; error?: string; dag?: HistoryDagState };
+    if (!body.ok || !body.dag) {
+      throw new Error(body.error ?? 'Failed to load history DAG');
+    }
+    return body.dag;
+  }
+
+  async getHistoryPatchTape(canvasPath: string, beatIds?: string[]): Promise<PatchTapeWindow> {
+    const res = await this.http(`${this.endpoint}/history/tape`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ canvasPath, ...(beatIds ? { beatIds } : {}) }),
+    });
+    const body = (await res.json()) as { ok?: boolean; error?: string; tape?: PatchTapeWindow };
+    if (!body.ok || !body.tape) {
+      throw new Error(body.error ?? 'Failed to build history patch tape');
+    }
+    return body.tape;
+  }
+
+  async getHistoryElementBeats(file: string, elementId: string): Promise<string[]> {
+    const res = await this.http(`${this.endpoint}/history/element/beats`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file, elementId }),
+    });
+    const body = (await res.json()) as { ok?: boolean; error?: string; beatIds?: string[] };
+    if (!body.ok || !Array.isArray(body.beatIds)) {
+      throw new Error(body.error ?? 'Failed to load element timeline');
+    }
+    return body.beatIds;
+  }
+
+  async getHistoryElementPreview(
+    beatId: string,
+    file: string,
+    elementId: string,
+    canvasPath?: string,
+  ): Promise<ElementTimeMachinePreview> {
+    const res = await this.http(`${this.endpoint}/history/element/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        beatId,
+        file,
+        elementId,
+        ...(canvasPath ? { canvasPath } : {}),
+      }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      preview?: ElementTimeMachinePreview;
+    };
+    if (!body.ok || !body.preview) {
+      throw new Error(body.error ?? 'Failed to preview element beat');
+    }
+    return body.preview;
+  }
+
+  async createHistoryTake(
+    refName: string,
+    fromBeatId?: string,
+  ): Promise<{ refName: string; beatId: string; refs: Record<string, string> }> {
+    const res = await this.http(`${this.endpoint}/history/takes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refName, ...(fromBeatId ? { fromBeatId } : {}) }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      take?: { refName: string; beatId: string; refs: Record<string, string> };
+    };
+    if (!body.ok || !body.take) {
+      throw new Error(body.error ?? 'Failed to create take');
+    }
+    return body.take;
+  }
+
+  async deleteHistoryTake(
+    refName: string,
+  ): Promise<{ refName: string; deleted: boolean; refs: Record<string, string> }> {
+    const encoded = refName
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    const res = await this.http(`${this.endpoint}/history/takes/${encoded}`, {
+      method: 'DELETE',
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      take?: { refName: string; deleted: boolean; refs: Record<string, string> };
+    };
+    if (!body.ok || !body.take) {
+      throw new Error(body.error ?? 'Failed to delete take');
+    }
+    return body.take;
+  }
+
+  async checkTakeOverlap(refA: string, refB: string): Promise<TakeOverlapReport> {
+    const res = await this.http(`${this.endpoint}/history/takes/overlap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refA, refB }),
+    });
+    const body = (await res.json()) as { ok?: boolean; error?: string; overlap?: TakeOverlapReport };
+    if (!body.ok || !body.overlap) {
+      throw new Error(body.error ?? 'Failed to check take overlap');
+    }
+    return body.overlap;
+  }
+
+  async prepareHistoryCommit(opts: {
+    targetRef?: string;
+    picks: DraftPick[];
+    requestedScope?: RequestedScope;
+    includeGallery?: boolean;
+  }): Promise<PreparedHistoryCommit> {
+    const res = await this.http(`${this.endpoint}/history/prepare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(opts.targetRef ? { targetRef: opts.targetRef } : {}),
+        picks: opts.picks,
+        ...(opts.requestedScope ? { requestedScope: opts.requestedScope } : {}),
+        includeGallery: opts.includeGallery ?? true,
+      }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      prepared?: PreparedHistoryCommit;
+    };
+    if (!body.ok || !body.prepared) {
+      throw new Error(body.error ?? 'Failed to prepare history commit');
+    }
+    return body.prepared;
+  }
+
+  async applyHistoryCommit(opts: {
+    targetRef?: string;
+    picks: DraftPick[];
+    author?: string;
+    label?: string;
+    allowWarnings?: boolean;
+  }): Promise<AppliedHistoryCommitResult> {
+    const res = await this.http(`${this.endpoint}/history/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      applied?: AppliedHistoryCommitResult;
+    };
+    if (!body.ok || !body.applied) {
+      throw new Error(body.error ?? 'Failed to apply history commit');
+    }
+    return body.applied;
+  }
+
+  async bookmarkHistoryBeat(beatId: string, bookmarked: boolean, note?: string): Promise<boolean> {
+    const res = await this.http(`${this.endpoint}/history/bookmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ beatId, bookmarked, ...(note !== undefined ? { note } : {}) }),
+    });
+    const body = (await res.json()) as { ok?: boolean; error?: string; updated?: boolean };
+    if (!body.ok) {
+      throw new Error(body.error ?? 'Failed to update beat bookmark');
+    }
+    return Boolean(body.updated);
+  }
+
+  async addHistoryBeatNote(
+    beatId: string,
+    text: string,
+    opts?: { author?: string; sourceId?: string | null; path?: string | null },
+  ): Promise<{ added: boolean; noteId: string }> {
+    const res = await this.http(`${this.endpoint}/history/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        beatId,
+        text,
+        ...(opts?.author ? { author: opts.author } : {}),
+        ...(opts?.sourceId ? { sourceId: opts.sourceId } : {}),
+        ...(opts?.path ? { path: opts.path } : {}),
+      }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      added?: boolean;
+      noteId?: string;
+    };
+    if (!body.ok) {
+      throw new Error(body.error ?? 'Failed to add history beat note');
+    }
+    return { added: Boolean(body.added), noteId: body.noteId ?? '' };
+  }
+
+  async compileHistoryBeat(
+    beatId: string,
+    path?: string | null,
+  ): Promise<{
+    beatId: string;
+    path: string;
+    targetId: string;
+    payload: unknown;
+    mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
+  }> {
+    const res = await this.http(`${this.endpoint}/history/beat/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ beatId, ...(path ? { path } : {}) }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      compiled?: {
+        beatId: string;
+        path: string;
+        targetId: string;
+        payload: unknown;
+        mountedArtifacts?: Record<string, import('@dotwork/stage-protocol').CompiledMountArtifact>;
+      };
+    };
+    if (!body.ok || !body.compiled) {
+      throw new Error(body.error ?? 'Failed to compile historical beat');
+    }
+    return body.compiled;
+  }
+
   async getConversation(thread = 'main'): Promise<SessionConversationMessage[]> {
     const res = await this.http(`${this.endpoint}/conversations/${encodeURIComponent(thread)}`, {
       method: 'GET',
@@ -844,14 +1099,29 @@ export class DotworkSessionClient {
     return body.ok && body.compiled ? body.compiled : null;
   }
 
-  /** Build the live bundled ESM URL for a `code/` backing script inside this session. */
-  codeEsmUrl(codePath: string): string {
+  /** Build the live or historical (`?beatId=&h=`) bundled ESM URL for a `code/` backing script. */
+  codeEsmUrl(codePath: string, opts?: { beatId?: string; hash?: string }): string {
     const clean = codePath
       .replace(/^\.\.\//, '')
       .replace(/^\.\//, '')
       .replace(/^\/+/, '')
       .replace(/^code\//, '');
-    return `${this.endpoint}/code-esm/${encodeURI(clean)}`;
+    const qs = new URLSearchParams();
+    if (opts?.beatId) qs.set('beatId', opts.beatId);
+    if (opts?.hash) qs.set('h', opts.hash);
+    const suffix = qs.toString();
+    return `${this.endpoint}/code-esm/${encodeURI(clean)}${suffix ? `?${suffix}` : ''}`;
+  }
+
+  /** Build the live or historical (`?beatId=`) asset URL pinned to the active `TreeView`. */
+  assetUrl(relPath: string, beatId?: string): string {
+    const clean = relPath
+      .replace(/^\.\.\//, '')
+      .replace(/^\.\//, '')
+      .replace(/^\/+/, '')
+      .replace(/^assets\//, '');
+    const qs = beatId ? `?beatId=${encodeURIComponent(beatId)}` : '';
+    return `${this.endpoint}/assets/${encodeURI(clean)}${qs}`;
   }
 
   /** Run single-call `.pc` + `code/` validation & schema introspection for AI / editor tooling. */
@@ -862,44 +1132,6 @@ export class DotworkSessionClient {
       body: JSON.stringify({ checkCode }),
     });
     return (await res.json()) as Record<string, unknown>;
-  }
-
-  /** Compile an open session's `.pc` entry directly to React TSX/CSS/d.ts, SwiftUI, Jetpack Compose, or design tokens. */
-  async compilePcTarget(
-    target: 'react' | 'swiftui' | 'swiftui-app' | 'compose' | 'tokens:json' | 'tokens:swift',
-    options?: { entry?: string; packageName?: string },
-  ): Promise<{
-    ok: boolean;
-    entry: string;
-    target: string;
-    revision: number;
-    files: Array<{ filename: string; language: string; code: string }>;
-    emittedTypes: string[];
-    emittedComponents: string[];
-  }> {
-    const params = new URLSearchParams({ target });
-    if (options?.entry) params.set('entry', options.entry);
-    if (options?.packageName) params.set('package', options.packageName);
-    const res = await this.http(`${this.endpoint}/pc/compile?${params.toString()}`, {
-      method: 'GET',
-    });
-    const body = (await res.json()) as Record<string, unknown>;
-    if (!res.ok || body.ok === false) {
-      throw new Error(typeof body.error === 'string' ? body.error : `Compile failed (${res.status})`);
-    }
-    return {
-      ok: true,
-      entry: String(body.entry ?? options?.entry ?? ''),
-      target: String(body.target ?? target),
-      revision: typeof body.revision === 'number' ? body.revision : 0,
-      files: Array.isArray(body.files)
-        ? (body.files as Array<{ filename: string; language: string; code: string }>)
-        : [],
-      emittedTypes: Array.isArray(body.emittedTypes) ? (body.emittedTypes as string[]) : [],
-      emittedComponents: Array.isArray(body.emittedComponents)
-        ? (body.emittedComponents as string[])
-        : [],
-    };
   }
 
   /** Fetch the target-agnostic inferred Paperclip component, prop, variant, and token interface. */

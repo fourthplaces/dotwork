@@ -8,6 +8,7 @@ mod build_cmd;
 mod catalog;
 mod config;
 mod export_cmd;
+mod lint_cmd;
 mod mcp_cmd;
 mod preview_cmd;
 mod render_cmd;
@@ -81,6 +82,7 @@ fn main() -> ExitCode {
         Some("compile") => run_compile(rest),
         Some("commands") => list_commands(rest),
         Some("check") => check(rest),
+        Some("lint") => lint_cmd::run_lint_cli(rest),
         Some("config") => show_config(rest),
         Some("export") => export_cmd::run_export_cli(rest),
         Some("render") => render_cmd::run_render_cli(rest),
@@ -870,11 +872,23 @@ fn pc_check(path: &Path) -> Value {
             };
             let target = doc.target.as_deref().unwrap_or("html");
             let reg = dotwork_paperclip::dotwork_schema_registry();
-            let diags = paperclip::validate_graph(&graph, &reg);
+            let linters = dotwork_paperclip::dotwork_linter_registry();
+            let project_cfg = DotworkConfig::load(path);
+            let report = paperclip::validate_graph_with_lint(
+                &graph,
+                &reg,
+                &linters,
+                &project_cfg.paperclip.lint,
+            );
             let mut problems: Vec<String> = Vec::new();
             let mut warnings: Vec<String> = Vec::new();
-            for d in diags {
-                let msg = format!("{}:{}:{}: [{}] {}", d.file, d.line, d.col, d.code, d.message);
+            for d in report.all_diagnostics() {
+                let msg = match d.hint {
+                    Some(ref h) if !h.is_empty() => {
+                        format!("{}:{}:{}: [{}] {} ({h})", d.file, d.line, d.col, d.code, d.message)
+                    }
+                    _ => format!("{}:{}:{}: [{}] {}", d.file, d.line, d.col, d.code, d.message),
+                };
                 match d.severity {
                     paperclip::DiagnosticSeverity::Error => problems.push(msg),
                     paperclip::DiagnosticSeverity::Warning => warnings.push(msg),

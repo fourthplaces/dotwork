@@ -558,6 +558,10 @@ export interface ParticipantActivity {
 export interface ParticipantPresence {
   id: string;
   principalId?: string | null;
+  /** Stable per-window identity (`?window=<id>` or per-tab ID, or an agent's paired window key). */
+  windowId?: string | null;
+  /** True when `windowId` was explicitly bound via `?window=<id>` (or belongs to an agent). */
+  windowBound?: boolean;
   kind: ParticipantKind;
   name: string;
   focus?: StudioFocus | null;

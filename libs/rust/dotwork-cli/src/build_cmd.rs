@@ -517,6 +517,7 @@ fn run_build_once(
                     token_prefix: effective_token_prefix,
                     emit_imported_tokens: want_html && !want_tsx && !want_js,
                     emit_imported_component_css: want_html && !want_tsx && !want_js,
+                    css_mode: project_cfg.paperclip.css_mode,
                 };
                 match lower_html_css_with_options(graph, &lower_opts) {
                     Ok(lowered) => {

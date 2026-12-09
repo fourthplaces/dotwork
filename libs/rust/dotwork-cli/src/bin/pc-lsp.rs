@@ -7,7 +7,7 @@
 use std::io::{self, BufReader, BufWriter};
 use std::process::ExitCode;
 
-use dotwork_paperclip::dotwork_schema_registry;
+use dotwork_paperclip::{dotwork_linter_registry, dotwork_schema_registry};
 use paperclip_lsp::LspServer;
 
 fn main() -> ExitCode {
@@ -36,7 +36,8 @@ fn main() -> ExitCode {
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = BufWriter::new(stdout.lock());
-    let mut server = LspServer::with_registry(dotwork_schema_registry());
+    let mut server =
+        LspServer::with_registries(dotwork_schema_registry(), dotwork_linter_registry());
 
     match server.run_stdio(&mut reader, &mut writer) {
         Ok(code) => ExitCode::from(code),

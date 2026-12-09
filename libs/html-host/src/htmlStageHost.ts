@@ -137,7 +137,9 @@ export interface HtmlStageHostOptions {
   resolveBackingModule?: (
     src: string,
     target: string,
+    opts?: { beatId?: string; scriptHash?: string },
   ) => Promise<BackingComponentModule | null> | BackingComponentModule | null;
+  resolveAssetUrl?: (relPath: string, beatId?: string) => string;
   onCodeError?: (err: CodeRuntimeError) => void;
   onRequestAiFix?: (err: CodeRuntimeError) => void;
   /** Invoked if a patch-only `applyPatches` arrives before initial payload hydration. */
@@ -494,6 +496,7 @@ export function createHtmlStageHost(
       renderMode: options?.renderMode,
       initialMountedArtifacts: latestMountedArtifacts,
       resolveBackingModule: options?.resolveBackingModule,
+      resolveAssetUrl: options?.resolveAssetUrl,
       onCodeError: options?.onCodeError,
       onRequestAiFix: options?.onRequestAiFix,
       onVariantsChanged: (next) => {
@@ -610,6 +613,20 @@ export function createHtmlStageHost(
     if (disposed) return;
     switch (command.kind) {
       case 'applyPayload': {
+        if (
+          command.payload &&
+          typeof command.payload === 'object' &&
+          (command.payload as { __dwScriptContext?: unknown }).__dwScriptContext === true
+        ) {
+          const sc = command.payload as {
+            historyBeatId?: string;
+            scriptHashes?: Record<string, string>;
+          };
+          for (const s of surfaces.values()) {
+            s.setScriptContext({ beatId: sc.historyBeatId, scriptHashes: sc.scriptHashes });
+          }
+          break;
+        }
         if (isHtmlCssOutput(command.payload)) {
           documentRevision += 1;
           latestPayload = command.payload;

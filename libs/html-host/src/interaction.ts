@@ -973,8 +973,35 @@ export function createHtmlInteractionHost(opts: {
             deepestEl.ref.instancePath.length > 0 &&
             outerInstance
           ) {
-            // Tier 3: internal non-slot shadow chrome -> select outermost owning Instance
-            winning = outerInstance;
+            // If `currentSelection` is already drilled into a shadow descendant of `outerInstance`
+            // (via Cmd-click deep-select or drill-in), keep hover/click selection inside that
+            // instance instead of snapping back out to the outer instance boundary.
+            const curInstPath = request.currentSelection?.instancePath;
+            const alreadyInsideOuter = Boolean(
+              outerInstance.ref.virtId &&
+                curInstPath &&
+                curInstPath.length > 0 &&
+                curInstPath[0] === outerInstance.ref.virtId &&
+                deepestEl.ref.instancePath[0] === outerInstance.ref.virtId,
+            );
+            if (alreadyInsideOuter) {
+              const curDepth = curInstPath!.length;
+              if (deepestEl.ref.instancePath.length > curDepth) {
+                const subInstVirtId = deepestEl.ref.instancePath.slice(0, curDepth + 1).join('.');
+                const subInstId = deepestEl.ref.instancePath[curDepth];
+                const subInstCand = path.find(
+                  (c) =>
+                    c.role === 'instance' &&
+                    (c.ref.virtId === subInstVirtId || c.ref.sourceId === subInstId),
+                );
+                winning = subInstCand ?? deepestEl;
+              } else {
+                winning = deepestEl;
+              }
+            } else {
+              // Tier 3: internal non-slot shadow chrome -> select outermost owning Instance
+              winning = outerInstance;
+            }
           } else if (deepestEl) {
             winning = deepestEl;
           }

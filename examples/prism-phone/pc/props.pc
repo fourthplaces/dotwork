@@ -1,0 +1,40 @@
+// Shared Layer 2 Component Props Types for the Prism UI Phone Template (`target any`).
+// Uses Paperclip's standard `public type` system — zero extra keywords — statically checked
+// against both `target swiftui` (`ios/app.pc`) and `target html` (`web/app.pc`).
+
+public type FeedStoryCardProps = {
+  title: string
+  summary: string
+  source: string
+  timestamp: string
+  claimCount: int
+  saved?: bool
+}
+
+public type FilterChipProps = {
+  label: string
+  count: int
+  selected?: bool
+  size?: "sm" | "md"
+}
+
+public type StoryCalloutProps = {
+  eyebrow: string
+  heading: string
+  notePlaceholder: string
+  noteText: string
+  actionLabel: string
+}
+
+public type AskComposerBarProps = {
+  prompt: string
+  placeholder: string
+  thinking?: bool
+}
+
+public type AgentThinkingBannerProps = {
+  statusText: string
+  accentHex: string
+  groundHex: string
+  active?: bool
+}

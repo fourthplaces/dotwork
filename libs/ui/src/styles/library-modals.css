@@ -88,7 +88,7 @@
   white-space: nowrap;
 }
 
-/* Modals, PaletteTile, and JsonPreBox migrated to studio-ui.dotproj/pc/modals.pc & board-home.pc */
+/* Modals and PaletteTile migrated to studio-ui.dotproj/pc/modals.pc & board-home.pc */
 .dw-palette-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -96,23 +96,9 @@
   margin-top: 14px;
 }
 
-/* Status Toast (Unplug Rule 5 visible refusals) */
+/* Status Toast (Unplug Rule 5 visible refusals — positioning owned by StatusToast.pc.css) */
 .dw-toast {
-  position: fixed;
-  top: 72px;
-  left: 50%;
-  transform: translateX(-50%);
   z-index: var(--z-toast);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 14px;
-  border-radius: var(--dw-radius-pill);
-  background: var(--dw-panel-strong);
-  border: 1px solid var(--dw-border-strong);
-  color: var(--dw-ink);
-  font-size: 12px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
 }
 
 .dw-toast--error {

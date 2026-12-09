@@ -1250,13 +1250,19 @@ public component {comp_name} {{\n\
             Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/assets"),
             None => format!("/api/dotwork/sessions/{session_id}/assets"),
         };
-        let asset_keys: Vec<String> = s
-            .workspace
-            .bytes_map_under("assets/")
-            .into_keys()
-            .collect();
+        let blob_base = match self.http_base() {
+            Some(base) => format!("{base}/api/dotwork/sessions/{session_id}/history/blob"),
+            None => format!("/api/dotwork/sessions/{session_id}/history/blob"),
+        };
+        let live_view = s.workspace.history().live_view();
+        let mut asset_blob_entries: Vec<(String, String)> = Vec::new();
+        for (ws_path, doc) in live_view.list_prefix("assets/") {
+            let rel = ws_path.strip_prefix("assets/").unwrap_or(&ws_path).to_string();
+            asset_blob_entries.push((rel, doc.sha256.clone()));
+            asset_blob_entries.push((ws_path, doc.sha256.clone()));
+        }
         let resolver = paperclip::HttpUrlAssetResolver::new(asset_base, s.project_root.clone())
-            .with_keys(asset_keys);
+            .with_blob_hashes(blob_base, asset_blob_entries);
         let global_styles: Vec<String> = s
             .project_global_styles
             .iter()
@@ -1277,6 +1283,11 @@ public component {comp_name} {{\n\
             global_styles: &global_styles,
         };
         let mut compiled = reg.compile_with_mounts(&graph, &compile_ctx)?;
+        super::history::attach_view_companions_and_assets(
+            &mut compiled.payload,
+            &compiled.target_id,
+            &live_view,
+        );
         // Hydrate session dot-paintings (`assets/book.json` + `assets/paintings/*.json`)
         // into Brushwork payloads so AI-painted assets (`dotwork_paint_asset`) render live!
         {
@@ -2588,7 +2599,7 @@ public component {comp_name} {{\n\
         session_id: &str,
         check_code: bool,
     ) -> Result<Value, String> {
-        let (pc_files, code_files, engine_files) = {
+        let (pc_files, code_files, engine_files, project_root) = {
             let guard = self.sessions.read();
             let s = guard
                 .get(session_id)
@@ -2597,6 +2608,7 @@ public component {comp_name} {{\n\
                 s.workspace.text_map_under("pc/"),
                 s.workspace.text_map_under("code/"),
                 s.workspace.text_map_under("engines/"),
+                s.project_root.clone(),
             )
         };
 
@@ -2608,13 +2620,19 @@ public component {comp_name} {{\n\
             loader = loader.with_file(k.clone(), v.clone());
         }
 
+        let linters = dotwork_paperclip::dotwork_linter_registry();
+        let lint_cfg = project_root
+            .as_deref()
+            .map(|r| paperclip::DotworkProjectConfig::load(r).paperclip.lint)
+            .unwrap_or_default();
         let mut pc_diagnostics = Vec::new();
         let mut all_ok = true;
         for path in pc_files.keys() {
             match paperclip::PcGraph::load(path, &loader) {
                 Ok(graph) => {
-                    let diags = paperclip::validate_graph(&graph, &schemas);
-                    for d in diags {
+                    let report =
+                        paperclip::validate_graph_with_lint(&graph, &schemas, &linters, &lint_cfg);
+                    for d in report.compiler_diagnostics {
                         if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
                             all_ok = false;
                         }
@@ -2623,6 +2641,25 @@ public component {comp_name} {{\n\
                             "severity": d.severity,
                             "code": d.code,
                             "message": d.message,
+                            "hint": d.hint,
+                            "line": d.line,
+                            "col": d.col,
+                        }));
+                    }
+                    for f in report.lint.findings {
+                        let d = f.diagnostic;
+                        if matches!(d.severity, paperclip::DiagnosticSeverity::Error) {
+                            all_ok = false;
+                        }
+                        pc_diagnostics.push(json!({
+                            "file": d.file,
+                            "severity": d.severity,
+                            "code": d.code,
+                            "ruleId": f.rule_id,
+                            "message": d.message,
+                            "hint": d.hint,
+                            "related": f.related,
+                            "fixContext": f.fix_context,
                             "line": d.line,
                             "col": d.col,
                         }));

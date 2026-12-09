@@ -626,7 +626,7 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
       {showSearchInput ? (
         <div style={{ padding: '4px 12px 6px' }}>
           <FileNavSearch
-            ref={searchInputRef as React.Ref<HTMLElement>}
+            ref={searchInputRef}
             root={{
               autoFocus: ui.searchOpen,
               placeholder: 'Filter pages, components, tokens… (⌘P)',

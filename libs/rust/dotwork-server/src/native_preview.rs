@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_BINARY_CACHE_ENTRIES: usize = 12;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -51,6 +51,11 @@ pub struct NativePreviewRequest {
     pub height: u32,
     pub scale: f64,
     pub color_scheme: String,
+    /// Companion `.swift` controller files projected directly from `TreeView` (zero `std::fs`!).
+    pub companion_sources: Vec<(String, String)>,
+    /// Referenced `assets/*` blobs projected directly from `TreeView` and materialized into
+    /// `DOTWORK_ASSETS_DIR` for sandboxed SwiftUI preview execution.
+    pub asset_files: Vec<(String, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,13 +287,31 @@ fn normalized_dispatch_components(req: &NativePreviewRequest) -> Vec<String> {
             set.insert(c.clone());
         }
     }
+    if req
+        .companion_sources
+        .iter()
+        .any(|(_, src)| src.contains("struct DotworkPreviewRoot"))
+    {
+        set.insert("DotworkPreviewRoot".to_string());
+    }
     if is_valid_swift_ident(&req.component) {
         set.insert(req.component.clone());
     }
     set.into_iter().collect()
 }
 
-fn build_shared_harness_source(instrumented_swift: &str, components: &[String]) -> String {
+fn build_shared_harness_source(
+    instrumented_swift: &str,
+    companion_sources: &[(String, String)],
+    components: &[String],
+) -> String {
+    let mut combined_swift = instrumented_swift.to_string();
+    for (name, src) in companion_sources {
+        combined_swift.push_str(&format!("\n// --- Companion Controller: {name} ---\n"));
+        combined_swift.push_str(&strip_swift_imports(src));
+        combined_swift.push('\n');
+    }
+    let instrumented_swift = combined_swift.as_str();
     let fallback = components
         .first()
         .map(String::as_str)
@@ -669,15 +692,32 @@ pub fn render_swiftui_native_preview(
         });
     }
 
+    let mut companion_fp = String::new();
+    for (name, src) in &req.companion_sources {
+        companion_fp.push_str(name);
+        companion_fp.push(':');
+        companion_fp.push_str(&crate::dotproj::sha256_hex(src.as_bytes()));
+        companion_fp.push('\n');
+    }
+    let mut asset_fp = String::new();
+    for (name, bytes) in &req.asset_files {
+        asset_fp.push_str(name);
+        asset_fp.push(':');
+        asset_fp.push_str(&crate::dotproj::sha256_hex(bytes));
+        asset_fp.push('\n');
+    }
+
     let cache_key = crate::dotproj::sha256_hex(
         format!(
-            "v2|{}|{}|{}x{}@{:.2}|{}",
+            "v3|{}|{}|{}x{}@{:.2}|{}|{}|{}",
             req.component,
             req.color_scheme,
             req.width,
             req.height,
             req.scale,
-            req.instrumented_swift
+            req.instrumented_swift,
+            companion_fp,
+            asset_fp,
         )
         .as_bytes(),
     );
@@ -701,9 +741,10 @@ pub fn render_swiftui_native_preview(
         let dispatch_components = normalized_dispatch_components(&req);
         let module_key = crate::dotproj::sha256_hex(
             format!(
-                "v3-bin|{}|{}",
+                "v4-bin|{}|{}|{}",
                 dispatch_components.join(","),
-                req.instrumented_swift
+                req.instrumented_swift,
+                companion_fp,
             )
             .as_bytes(),
         );
@@ -739,8 +780,11 @@ pub fn render_swiftui_native_preview(
                     &module_key[..24.min(module_key.len())]
                 ));
 
-                let source =
-                    build_shared_harness_source(&req.instrumented_swift, &dispatch_components);
+                let source = build_shared_harness_source(
+                    &req.instrumented_swift,
+                    &req.companion_sources,
+                    &dispatch_components,
+                );
                 std::fs::write(&swift_path, source).map_err(|e| NativePreviewError {
                     error: format!("Failed to write Swift preview source: {e}"),
                     diagnostics: Vec::new(),
@@ -815,6 +859,24 @@ pub fn render_swiftui_native_preview(
         })?;
         let png_path = tmp.path().join("preview.png");
         let rects_path = tmp.path().join("rects.json");
+        let assets_dir = tmp.path().join("assets");
+        if !req.asset_files.is_empty() {
+            let _ = std::fs::create_dir_all(&assets_dir);
+            for (rel, bytes) in &req.asset_files {
+                let clean = rel
+                    .trim_start_matches('/')
+                    .trim_start_matches("assets/")
+                    .replace("..", "");
+                if clean.is_empty() {
+                    continue;
+                }
+                let dest = assets_dir.join(&clean);
+                if let Some(parent) = dest.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&dest, bytes);
+            }
+        }
 
         let t_render = Instant::now();
         let mut run_cmd = if Path::new("/usr/bin/sandbox-exec").is_file() {
@@ -826,6 +888,9 @@ pub fn render_swiftui_native_preview(
         } else {
             Command::new(&bin_path)
         };
+        if !req.asset_files.is_empty() {
+            run_cmd.env("DOTWORK_ASSETS_DIR", &assets_dir);
+        }
         run_cmd
             .arg(&req.component)
             .arg(req.width.to_string())
@@ -967,6 +1032,8 @@ public component NativePreviewSecondScreen {
             height: 852,
             scale: 2.0,
             color_scheme: "dark".to_string(),
+            companion_sources: Vec::new(),
+            asset_files: Vec::new(),
         };
 
         let first = render_swiftui_native_preview(req.clone()).expect("render native swiftui");
@@ -995,6 +1062,8 @@ public component NativePreviewSecondScreen {
             height: 852,
             scale: 2.0,
             color_scheme: "light".to_string(),
+            companion_sources: Vec::new(),
+            asset_files: Vec::new(),
         })
         .expect("render 2nd screen from shared binary");
         assert!(!other_screen.cached);

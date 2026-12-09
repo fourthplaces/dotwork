@@ -299,7 +299,10 @@ export interface HtmlPatchSurfaceOptions {
   resolveBackingModule?: (
     src: string,
     target: string,
+    opts?: { beatId?: string; scriptHash?: string },
   ) => Promise<BackingComponentModule | null> | BackingComponentModule | null;
+  /** Optional resolver mapping relative asset paths to live or historical `TreeView` URLs. */
+  resolveAssetUrl?: (relPath: string, beatId?: string) => string;
   onCodeError?: (err: CodeRuntimeError) => void;
   onRequestAiFix?: (err: CodeRuntimeError) => void;
   /** Called when backing component logic toggles a variant via `ctx.setVariant(...)`. */
@@ -367,9 +370,15 @@ export class HtmlPatchSurface {
     handle: GuardedBackingHandle;
     props: Record<string, unknown>;
     frameIndex: number;
+    src: string;
+    scriptHash?: string;
+    mountContainer: HTMLElement;
   }> = [];
+  private activeBeatId: string | undefined = undefined;
+  private activeScriptHashes: Record<string, string> = {};
   private renderMode: RenderMode;
   private readonly resolveBackingModule?: HtmlPatchSurfaceOptions['resolveBackingModule'];
+  private readonly resolveAssetUrl?: HtmlPatchSurfaceOptions['resolveAssetUrl'];
   private readonly onCodeError?: HtmlPatchSurfaceOptions['onCodeError'];
   private readonly onRequestAiFix?: HtmlPatchSurfaceOptions['onRequestAiFix'];
   private readonly onVariantsChanged?: HtmlPatchSurfaceOptions['onVariantsChanged'];
@@ -405,6 +414,7 @@ export class HtmlPatchSurface {
     });
     this.renderMode = options.renderMode ?? 'canvas';
     this.resolveBackingModule = options.resolveBackingModule;
+    this.resolveAssetUrl = options.resolveAssetUrl;
     this.onCodeError = options.onCodeError;
     this.onRequestAiFix = options.onRequestAiFix;
     this.onVariantsChanged = options.onVariantsChanged;
@@ -459,6 +469,13 @@ export class HtmlPatchSurface {
   }
 
   renderInitial(output: HtmlCssOutput): void {
+    const prevSnapshots = new Map<string, unknown>();
+    for (const bm of this.backingMounts) {
+      const snap = bm.handle.snapshot();
+      if (snap !== undefined) {
+        prevSnapshots.set(`${bm.frameIndex}:${bm.src}`, snap);
+      }
+    }
     this.lastOutput = output;
     this.mountGeneration += 1;
     this.disposeBackingMounts();
@@ -503,7 +520,49 @@ export class HtmlPatchSurface {
     this.syncDocVariants();
     this.syncForcedVariants();
     this.syncHighlight();
-    this.mountComponentBackingScripts(output);
+    this.mountComponentBackingScripts(output, prevSnapshots);
+  }
+
+  /**
+   * Update active History Mode / live `TreeView` script context without tearing down DOM frames:
+   * only backing controllers whose content hash actually changed are swapped (preserving open
+   * dropdowns and other ephemeral state via guarded `snapshot()/restore()`!).
+   */
+  setScriptContext(opts: { beatId?: string; scriptHashes?: Record<string, string> }): void {
+    const nextBeatId = opts.beatId;
+    const nextHashes = opts.scriptHashes ?? {};
+    this.activeBeatId = nextBeatId;
+    this.activeScriptHashes = { ...nextHashes };
+    if (!this.lastOutput || !this.resolveBackingModule) return;
+
+    const output = this.lastOutput;
+    const changedSnapshots = new Map<string, unknown>();
+    let anyChanged = false;
+    const retained: typeof this.backingMounts = [];
+
+    for (const bm of this.backingMounts) {
+      const normKey = bm.src
+        .replace(/^\.\.\//, '')
+        .replace(/^\.\//, '')
+        .replace(/^\/+/, '')
+        .replace(/^code\//, '');
+      const nextHash = nextHashes[normKey];
+      if (bm.scriptHash === nextHash) {
+        retained.push(bm);
+      } else {
+        anyChanged = true;
+        const snap = bm.handle.snapshot();
+        if (snap !== undefined) {
+          changedSnapshots.set(`${bm.frameIndex}:${bm.src}`, snap);
+        }
+        bm.handle.unmount();
+      }
+    }
+    if (!anyChanged && this.backingMounts.length > 0) return;
+
+    this.backingMounts = retained;
+    const mountedKeys = new Set(retained.map((bm) => `${bm.frameIndex}:${bm.src}`));
+    this.mountComponentBackingScripts(output, changedSnapshots, mountedKeys);
   }
 
   /** Activate or clear document-level global theme/mode variants (`data-pc-variant="light compact"`). */
@@ -1530,13 +1589,27 @@ export class HtmlPatchSurface {
     this.rulesStyleEl.remove();
   }
 
-  private mountComponentBackingScripts(output: HtmlCssOutput): void {
+  private mountComponentBackingScripts(
+    output: HtmlCssOutput,
+    restoreSnapshots?: Map<string, unknown>,
+    skipMountedKeys?: Set<string>,
+  ): void {
     const resolver = this.resolveBackingModule;
     if (!resolver) return;
     const gen = this.mountGeneration;
+    const beatId = this.activeBeatId;
+    const scriptHashes = this.activeScriptHashes;
     output.components.forEach((comp, idx) => {
       const webScript = (comp.scripts ?? []).find((s) => s.target === 'web');
       if (!webScript) return;
+      const mountKey = `${idx}:${webScript.src}`;
+      if (skipMountedKeys?.has(mountKey)) return;
+      const normKey = webScript.src
+        .replace(/^\.\.\//, '')
+        .replace(/^\.\//, '')
+        .replace(/^\/+/, '')
+        .replace(/^code\//, '');
+      const scriptHash = scriptHashes[normKey];
       const frameEl = this.frameEls[idx];
       const rootNode = frameEl?.firstChild;
       if (!rootNode || rootNode.nodeType !== 1) return;
@@ -1600,6 +1673,9 @@ export class HtmlPatchSurface {
                   height: r.bounds.height,
                 },
               })),
+            assetUrl: this.resolveAssetUrl
+              ? (relPath: string) => this.resolveAssetUrl!(relPath, beatId)
+              : undefined,
             controlMount: (target, control) => {
               let live =
                 typeof target !== 'string'
@@ -1631,11 +1707,22 @@ export class HtmlPatchSurface {
           onError: this.onCodeError,
           onRequestAiFix: this.onRequestAiFix,
         });
-        this.backingMounts.push({ handle, props: {}, frameIndex: idx });
+        const prevSnap = restoreSnapshots?.get(mountKey);
+        if (prevSnap !== undefined) {
+          handle.restore(prevSnap);
+        }
+        this.backingMounts.push({
+          handle,
+          props: {},
+          frameIndex: idx,
+          src: webScript.src,
+          scriptHash,
+          mountContainer,
+        });
       };
 
       try {
-        const resolved = resolver(webScript.src, webScript.target);
+        const resolved = resolver(webScript.src, webScript.target, { beatId, scriptHash });
         if (resolved && typeof (resolved as Promise<BackingComponentModule | null>).then === 'function') {
           void (resolved as Promise<BackingComponentModule | null>)
             .then(mountWithModule)

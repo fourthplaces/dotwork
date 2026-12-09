@@ -95,6 +95,8 @@ export type ToolsLayerProps = {
     label?: string | null;
     accentColor?: SelectableAccentColor;
   }>;
+  /** Non-interactive amber spotlight boxes highlighting elements changed at the active History Mode beat. */
+  historySpotlightBoxes?: Array<{ id: string; box: Box }>;
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
   onCanvasClick: (
@@ -1400,6 +1402,28 @@ export function ToolsLayer(props: ToolsLayerProps) {
           onNudge={props.onNudgeSelected}
         />
       ) : null}
+
+      {/* Non-interactive amber Change-Spotlight rings during History Mode scrub/playback */}
+      {(props.historySpotlightBoxes ?? []).map((item) => {
+        const left = item.box.x * props.transform.z + props.transform.x;
+        const top = item.box.y * props.transform.z + props.transform.y;
+        const width = Math.max(4, item.box.width * props.transform.z);
+        const height = Math.max(4, item.box.height * props.transform.z);
+        return (
+          <div
+            key={`history-spot-${item.id}`}
+            className="dw-history-spotlight-box"
+            data-testid="history-spotlight-box"
+            aria-hidden="true"
+            style={{
+              left: `${left}px`,
+              top: `${top}px`,
+              width: `${width}px`,
+              height: `${height}px`,
+            }}
+          />
+        );
+      })}
 
       {/* Secondary outlines + subtle group bounding frame during Batch/AI multi-selection */}
       {(props.extraSelected ?? []).map((item) => (

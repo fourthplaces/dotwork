@@ -46,6 +46,20 @@ export {
   type WorkshopFlagVariant,
 } from './views/stage/ComponentWorkshopBar.tsx';
 export {
+  HistoryTopBanner,
+  HistoryReelBar,
+  type HistoryTopBannerProps,
+  type HistoryReelBarProps,
+  type HistoryReelBeatItem,
+} from './views/stage/HistoryReelBar.tsx';
+export {
+  ImpactGalleryDrawer,
+  type ImpactGalleryDrawerProps,
+  type ImpactGalleryCardItem,
+  type ImpactGateBanner,
+  type ImpactGraftStrategy,
+} from './views/stage/ImpactGalleryDrawer.tsx';
+export {
   PreviewHud,
   type PreviewHudProps,
   type PreviewCanvasOption,
@@ -183,12 +197,6 @@ export {
 } from './views/panels/HomeLibrary.tsx';
 
 export { ColoursModal } from './views/modals/ColoursModal.tsx';
-export { JsonDrawer } from './views/modals/JsonDrawer.tsx';
-export {
-  PcCodeModal,
-  type PcCodeTarget,
-  type PcCompiledFileView,
-} from './views/modals/PcCodeModal.tsx';
 export { DoodleOverlay } from './views/modals/DoodleOverlay.tsx';
 export { NewProjectModal } from './views/modals/NewProjectModal.tsx';
 export { RefinementsModal, type RefinementItem } from './views/modals/RefinementsModal.tsx';

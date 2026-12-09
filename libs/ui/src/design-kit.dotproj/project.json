@@ -1,0 +1,76 @@
+{
+  "format": "dotwork.project",
+  "version": 1,
+  "id": "design-kit",
+  "title": "Dotwork Design Kit",
+  "engine": "html",
+  "designs": [],
+  "pcEntries": [
+    {
+      "id": "kit-board",
+      "path": "kit-board.pc",
+      "target": "html",
+      "label": "Design Kit Canvas",
+      "active": true
+    },
+    {
+      "id": "tokens",
+      "path": "tokens.pc",
+      "target": "any",
+      "label": "00 · Foundations & Tokens",
+      "active": false
+    },
+    {
+      "id": "icons",
+      "path": "icons.pc",
+      "target": "html",
+      "label": "00b · Icons (Lucide)",
+      "active": false
+    },
+    {
+      "id": "atoms",
+      "path": "atoms.pc",
+      "target": "html",
+      "label": "01 · Atoms",
+      "active": false
+    },
+    {
+      "id": "molecules",
+      "path": "molecules.pc",
+      "target": "html",
+      "label": "02 · Molecules",
+      "active": false
+    },
+    {
+      "id": "organisms",
+      "path": "organisms.pc",
+      "target": "html",
+      "label": "03 · Organisms",
+      "active": false
+    },
+    {
+      "id": "bar-compositions",
+      "path": "bar-compositions.pc",
+      "target": "html",
+      "label": "04 · Top & Bottom Bar Demo",
+      "active": false
+    },
+    {
+      "id": "stage-composition",
+      "path": "stage-composition.pc",
+      "target": "html",
+      "label": "05 · Full Design Stage",
+      "active": false
+    },
+    {
+      "id": "icon-sets",
+      "path": "icon-sets.pc",
+      "target": "html",
+      "label": "06 · Icon Set Comparison",
+      "active": false
+    }
+  ],
+  "conversations": [
+    "main"
+  ]
+}

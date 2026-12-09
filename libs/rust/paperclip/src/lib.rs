@@ -16,10 +16,12 @@ pub mod doc_diff;
 pub mod engine;
 pub mod eval;
 pub mod expand;
+pub mod graft;
 pub mod graph_mutate;
 pub mod index;
 pub mod infer;
 pub mod inspect;
+pub mod lint;
 pub mod live;
 pub mod lower;
 pub mod mutate;
@@ -42,15 +44,23 @@ pub use assets::{
     ResolvedAsset,
 };
 pub use ast::{
-    expr_to_json_value, expr_to_seconds, validate_style_pseudo, BlendDecl, BlendStopDecl, CallArg,
-    ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment, DocVariantDecl, Document,
-    ElementNode, Expr, FontDecl, ImportDecl, NamespaceDecl, OverrideNode, PcFileKind,
-    PrimitiveType, PropDecl, PropNamespaceDecl, RefPath, ScriptDecl, Span, StyleBlock, TokenDecl,
-    TokenVariantBlock, TokenVariantOverride, TransitionDecl, TriggerAtom, TriggerDecl, TypeDecl,
-    TypeExpr, TypeField, TypeLiteral, VariantDecl, VariantKind,
+    expr_to_json_value, expr_to_seconds, is_lifecycle_variant_name, is_portable_trigger_name,
+    validate_style_pseudo, BlendDecl, BlendStopDecl, CallArg,
+    ChildNode, ComponentDecl, Decl, DocAnnotation, DocComment,
+    DocVariantDecl, Document, ElementNode, Expr, FontDecl, ImportDecl, LintAllowDirective,
+    NamespaceDecl, OverrideNode, PcFileKind, PrimitiveType, PropDecl, PropNamespaceDecl, RefPath,
+    ScriptDecl, Span, StyleBlock, TokenDecl, TokenVariantBlock, TokenVariantOverride,
+    TransitionDecl, TriggerAtom, TriggerDecl, TypeDecl, TypeExpr, TypeField, TypeLiteral,
+    VariantDecl, VariantKind,
+};
+pub use lint::{
+    apply_safe_fixes, lint_graph, lookup_rule_meta, validate_graph_with_lint, ActiveAllowance,
+    DesignSystemReport, DiagnosticSpan, LayerRule, LintConfig, LintContext, LintFinding, LintFix,
+    LintLevel, LintPreset, LintReport, LinterRegistry, PathLintOverride, RawLintFinding,
+    RuleCategory, RuleMeta, TargetLinter, ValidationReport, ALL_RULES,
 };
 pub use config::{
-    AssetPolicy, DotworkProjectConfig, ExportProjectConfig, FontConfig, McpProjectConfig,
+    AssetPolicy, CssMode, DotworkProjectConfig, ExportProjectConfig, FontConfig, McpProjectConfig,
     PackageMountConfig, PackageSelfConfig, PaperclipProjectConfig, TargetEmitConfig,
     DOTWORK_CONFIG_FILENAME,
 };
@@ -72,6 +82,12 @@ pub use expand::{
     collect_declared_slots, make_virt_id, partition_instance_slots, resolve_instance_component,
     CycleStack, DeclaredSlot, InstanceSlotPartition, ResolvedInstanceSlot, SlotFillWarning,
     SlotState, UnmatchedInstanceChild, MAX_EXPANSION_DEPTH,
+};
+pub use graft::{
+    analyze_blast_radius, collect_element_dependency_cone, diff_graphs,
+    find_element_across_graphs, graft_element_from_history, BlastRadiusEntry,
+    ElementDependencyCone, ElementLocation, ElementMatchKind, GraftOutcome, GraftStrategy,
+    GraftWarning, GraphDiffReport, ModifiedSymbol,
 };
 pub use graph_mutate::{
     apply_graph_inverse, apply_graph_op, check_acyclic, compute_relative_import, AnchorRewrite,
@@ -109,7 +125,10 @@ pub use schema::{
     ElementSchema, EmbedMode, InstanceFieldSpec, MotionSchema, PlatformAdapterBinding, PointerMode,
     TargetRuntimeKind, TargetSchema, TargetSchemaRegistry, TriggerSchema,
 };
-pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, ParsedDocCache, PcGraph};
+pub use semantic::{
+    is_cross_paradigm_fallback, ContractCoverageEntry, ContractTargetStatus, FileLoader,
+    FsFileLoader, MemoryFileLoader, ParsedDocCache, PcGraph,
+};
 pub use serialize::{format_source, serialize_document};
 pub use spec::{
     estimate_token_count, render_language_card, render_language_card_with_schemas,

@@ -137,6 +137,9 @@ export function Stage(props: {
   resolveBlobUrl?: (sha256: string) => string;
   selectedCanvasToolId?: string;
   onSelectCanvasTool?: (toolId: string) => void;
+  historySpotlightIds?: string[];
+  historyCommentContext?: { beatId: string; beatLabel: string; refName: string } | null;
+  onRecordHistoryBeatNote?: (beatId: string, text: string, sourceId?: string | null) => void;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -334,6 +337,64 @@ export function Stage(props: {
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
 
   const stageRects = useDotwork((s) => s.stage.rects);
+  const stageNodeRects = useDotwork((s) => s.stage.nodeRects);
+  const historySpotlightBoxes = useMemo(() => {
+    const ids = props.historySpotlightIds;
+    if (!ids || ids.length === 0) return undefined;
+    const nodeEntries = Object.entries(stageNodeRects);
+    const rectEntries = Object.entries(stageRects);
+    // Map bare `Text` node virtIds to their owning parent element's virtId so text edits
+    // highlight the rendered parent element box cleanly (bare DOM #text nodes lack [data-pc-id]).
+    const parentByVirtId = new Map<string, string>();
+    const indexParents = (nodes: readonly import('../session/types.ts').PcLayerNode[] | undefined, parentId: string | null) => {
+      if (!nodes) return;
+      for (const n of nodes) {
+        if (parentId && n.virtId) parentByVirtId.set(n.virtId, parentId);
+        indexParents(n.children, n.virtId || parentId);
+      }
+    };
+    if (pcTree?.nodes) indexParents(pcTree.nodes, null);
+
+    const resolveBox = (targetId: string): Box | undefined => {
+      let box = stageNodeRects[targetId]?.bounds ?? stageRects[targetId];
+      if (!box) {
+        const matchedNode = nodeEntries.find(
+          ([k, r]) =>
+            r.sourceId === targetId ||
+            k === targetId ||
+            k.endsWith(`/${targetId}`) ||
+            k.endsWith(`::${targetId}`),
+        );
+        if (matchedNode) box = matchedNode[1].bounds;
+      }
+      if (!box) {
+        const matchedRect = rectEntries.find(
+          ([k]) => k === targetId || k.endsWith(`/${targetId}`) || k.endsWith(`::${targetId}`),
+        );
+        if (matchedRect) box = matchedRect[1];
+      }
+      return box;
+    };
+
+    const seen = new Set<string>();
+    const boxes: Array<{ id: string; box: Box }> = [];
+    for (const rawId of ids) {
+      let id = rawId;
+      let box = resolveBox(id);
+      if (!box) {
+        const parentId = parentByVirtId.get(rawId);
+        if (parentId) {
+          id = parentId;
+          box = resolveBox(parentId);
+        }
+      }
+      if (box && box.width > 0 && box.height > 0 && !seen.has(id)) {
+        seen.add(id);
+        boxes.push({ id, box });
+      }
+    }
+    return boxes.length > 0 ? boxes : undefined;
+  }, [pcTree?.nodes, props.historySpotlightIds, stageNodeRects, stageRects]);
 
   const manipulatorCtx: SelectionManipulatorContext | null = selected
     ? {
@@ -669,6 +730,7 @@ export function Stage(props: {
       componentSourceId?: string | null;
       componentFile?: string | null;
       returnEntityId?: string | null;
+      activeVariants?: string[];
     },
   ): boolean =>
     enterComponentWorkshop({
@@ -676,6 +738,7 @@ export function Stage(props: {
       componentSourceId: options?.componentSourceId,
       componentFile: options?.componentFile,
       returnEntityId: options?.returnEntityId,
+      activeVariants: options?.activeVariants,
       activePcPath: localActivePcPath,
       pcTree,
       pcInterface,
@@ -690,11 +753,21 @@ export function Stage(props: {
     if (!pcTree) return false;
     const node = resolvePcNodeByRuntimeId(pcTree, lookupId, activeSceneIndex);
     if (!node || node.isFallbackPreview) return false;
-    if (node.kind === 'instance' && node.componentRef) {
+    const inspectedMatches =
+      pcInspectedNode &&
+      (pcInspectedNode.virtId === node.virtId ||
+        pcInspectedNode.ownerInstanceVirtId === node.virtId);
+    const activeVariants =
+      inspectedMatches && pcInspectedNode.activeVariants?.length
+        ? pcInspectedNode.activeVariants
+        : undefined;
+    if ((node.kind === 'instance' || node.kind === 'component') && node.componentRef) {
       return enterComponentWorkshopByName(node.componentRef, {
         componentSourceId: node.componentSourceId ?? null,
-        componentFile: node.sourceFile ?? null,
+        componentFile:
+          (inspectedMatches ? pcInspectedNode.componentFile : null) ?? node.sourceFile ?? null,
         returnEntityId: node.virtId ?? lookupId,
+        activeVariants,
       });
     }
     if (node.kind === 'component' && !node.isDocumentRoot) {
@@ -702,6 +775,7 @@ export function Stage(props: {
         componentSourceId: node.sourceId ?? null,
         componentFile: node.sourceFile ?? null,
         returnEntityId: node.virtId ?? lookupId,
+        activeVariants,
       });
     }
     return false;
@@ -730,6 +804,8 @@ export function Stage(props: {
             style={{
               width: '100%',
               height: '100%',
+              boxSizing: 'border-box',
+              paddingBottom: props.historyCommentContext ? '96px' : undefined,
               overflow: 'visible',
               display: canvases.length > 0 ? 'none' : 'block',
             }}
@@ -821,6 +897,7 @@ export function Stage(props: {
           doodleMode === 'off' &&
           doodleStrokes.length === 0 &&
           liveDoodleStrokes.length === 0 &&
+          !historySpotlightBoxes?.length &&
           !selected &&
           !highlighted) ? null : (
           <ToolsLayer
@@ -858,6 +935,7 @@ export function Stage(props: {
             peerSelections={peerSelections}
             peerCursors={peerCursors}
             peerSpotlights={peerSpotlights}
+            historySpotlightBoxes={historySpotlightBoxes}
             pins={pinItems}
             draftPin={
               draftPin
@@ -1049,6 +1127,11 @@ export function Stage(props: {
                   enterComponentWorkshopByName(ref.componentRef.name, {
                     componentFile: ref.componentRef.file ?? null,
                     returnEntityId: mountLookupId,
+                    activeVariants:
+                      pcInspectedNode?.virtId === mountLookupId &&
+                      pcInspectedNode.activeVariants?.length
+                        ? pcInspectedNode.activeVariants
+                        : undefined,
                   })
                 ) {
                   return;
@@ -1100,6 +1183,7 @@ export function Stage(props: {
                 !/^\{[\s\S]*\}$/.test(textChild.label.trim())
               ) {
                 const box =
+                  stageNodeRects[ref.runtimeId]?.bounds ??
                   (ref.virtId ? stageRects[ref.virtId] : undefined) ??
                   stageRects[ref.runtimeId] ??
                   selected?.box;
@@ -1519,10 +1603,17 @@ export function Stage(props: {
                       entityId: draftPin.entityId,
                       localUv: [draftPin.x, draftPin.y] as [number, number],
                     };
+              const hctx = props.historyCommentContext;
+              const enrichedText = hctx
+                ? `[History ${hctx.beatId} · "${hctx.beatLabel}" · ${hctx.refName}] ${text}`
+                : text;
+              if (hctx) {
+                props.onRecordHistoryBeatNote?.(hctx.beatId, text, draftPin.entityId);
+              }
               send({
                 type: 'ui/pinSubmitted',
                 projectId: project.id,
-                text,
+                text: enrichedText,
                 isRule,
                 x: draftPin.x,
                 y: draftPin.y,

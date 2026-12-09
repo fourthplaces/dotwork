@@ -456,6 +456,64 @@ pub fn encode_attention_params(stop: &AttentionStop) -> String {
         .join("&")
 }
 
+/// Sanitize a caller- or host-supplied Studio `windowId` (1..=64 ASCII `[A-Za-z0-9_.-]`).
+pub fn sanitize_window_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean: String = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Derive a deterministic opaque public `windowId` (`win_<12 hex>`) from a private `Mcp-Session-Id`
+/// so browser URLs (`?window=...`) pair cleanly with an MCP session without ever leaking the raw
+/// `Mcp-Session-Id` into URLs, bookmarks, or referrer headers.
+pub fn derive_mcp_window_id(mcp_session_id: &str) -> String {
+    let digest = Sha256::digest(format!("dotwork-window-v1:{mcp_session_id}").as_bytes());
+    let mut hex = String::with_capacity(12);
+    for b in &digest[..6] {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    format!("win_{hex}")
+}
+
+/// Append `&window=<windowId>` (or `?window=<windowId>`) to a Studio URL, preserving any `#hash`
+/// fragment and replacing any prior `window=` query parameter cleanly.
+pub fn append_window_param(studio_url: &str, window_id: Option<&str>) -> String {
+    let Some(wid) = window_id.and_then(sanitize_window_id) else {
+        return studio_url.to_string();
+    };
+    let (without_hash, hash) = match studio_url.split_once('#') {
+        Some((pre, frag)) => (pre, Some(frag)),
+        None => (studio_url, None),
+    };
+    let (base, existing_q) = match without_hash.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (without_hash, None),
+    };
+    let mut params: Vec<String> = existing_q
+        .unwrap_or("")
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.starts_with("window="))
+        .map(str::to_string)
+        .collect();
+    params.push(format!("window={}", percent_encode_param(&wid)));
+    let rebuilt = format!("{base}?{}", params.join("&"));
+    match hash {
+        Some(frag) => format!("{rebuilt}#{frag}"),
+        None => rebuilt,
+    }
+}
+
 /// Build both the Web `#hash` URL (`focusUrl`) and native `dotwork://` deep link (`deepLink`).
 pub fn build_focus_urls(
     studio_url: &str,
@@ -655,6 +713,13 @@ pub struct ParticipantSession {
     pub state: SessionLifecycleState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
+    /// Stable per-window identity (`?window=<id>` or tab-minted on load, or agent's paired window key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
+    /// True when this window was explicitly bound via `?window=<id>` (or belongs to an agent's window key),
+    /// preventing unrelated agents from hijacking it.
+    #[serde(default)]
+    pub window_bound: bool,
     pub joined_at_ms: u64,
     pub last_seen_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -672,6 +737,13 @@ pub struct HelloProfile {
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub features: ParticipantFeatures,
+    /// Stable per-window identity (`?window=<id>` or tab-minted on load).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
+    /// True when `window_id` came from an explicit `?window=<id>` URL/host binding rather than a
+    /// local load-time tab ID.
+    #[serde(default)]
+    pub window_bound: bool,
     /// Server-attested palette slot from a verified `X-Fourthplaces-Principal` proxy header
     /// (skipped during JSON deserialization so untrusted clients can never spoof colors).
     #[serde(skip)]
@@ -1489,6 +1561,13 @@ impl SessionRoster {
             hello.topics.iter().copied().collect()
         };
 
+        let sanitized_window_id = hello
+            .profile
+            .window_id
+            .as_deref()
+            .and_then(sanitize_window_id);
+        let window_bound = hello.profile.window_bound && sanitized_window_id.is_some();
+
         // Attempt lossless resume if token matches and principal matches.
         if let Some(tok) = hello.resume_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(sid) = self.resume_to_session.get(tok).cloned() {
@@ -1501,6 +1580,10 @@ impl SessionRoster {
                         entry.session.channel_id = Some(ch_id.clone());
                         entry.session.state = SessionLifecycleState::Connected;
                         entry.session.last_seen_ms = now_ms;
+                        if sanitized_window_id.is_some() {
+                            entry.session.window_id = sanitized_window_id;
+                            entry.session.window_bound = window_bound;
+                        }
                         entry.suspended_until_ms = None;
                         entry.topics = topics;
                         self.channel_to_session.insert(ch_id.clone(), sid.clone());
@@ -1536,6 +1619,8 @@ impl SessionRoster {
             features: hello.profile.features.clone(),
             state: SessionLifecycleState::Connected,
             channel_id: Some(channel_id.clone()),
+            window_id: sanitized_window_id,
+            window_bound,
             joined_at_ms: now_ms,
             last_seen_ms: now_ms,
             presence: None,
@@ -1891,6 +1976,175 @@ impl SessionRoster {
             .map(|e| e.session.session_id.clone())
     }
 
+    /// Update the `window_id` / `window_bound` metadata on an existing session (e.g. MCP session).
+    pub fn set_session_window(
+        &mut self,
+        session_id: &str,
+        window_id: Option<&str>,
+        window_bound: bool,
+    ) {
+        if let Some(entry) = self.sessions.get_mut(session_id) {
+            let clean = window_id.and_then(sanitize_window_id);
+            entry.session.window_bound = window_bound && clean.is_some();
+            entry.session.window_id = clean;
+        }
+    }
+
+    /// Resolve the live connected UI session matching `window_id` (most recently active if duplicated).
+    pub fn resolve_ui_session_for_window(&self, window_id: &str) -> Option<&ParticipantSession> {
+        let clean = sanitize_window_id(window_id)?;
+        self.sessions
+            .values()
+            .filter(|e| {
+                Self::is_live_ui_session(&e.session)
+                    && e.session.window_id.as_deref() == Some(clean.as_str())
+            })
+            .max_by_key(|e| (e.session.last_seen_ms, e.session.joined_at_ms))
+            .map(|e| &e.session)
+    }
+
+    /// Return true if at least one live connected UI session is present in the channel roster.
+    pub fn has_any_live_ui_session(&self) -> bool {
+        self.sessions
+            .values()
+            .any(|e| Self::is_live_ui_session(&e.session))
+    }
+
+    /// Resolve the single live connected UI session eligible for `caller_window_id` to observe or
+    /// visually capture, using the same fail-closed isolation boundary as steering:
+    /// 1. Exact `window_id` match when `caller_window_id` is set.
+    /// 2. Unclaimed (`!window_bound`) live UI sessions:
+    ///    - When `caller_window_id` is set: eligible ONLY when unambiguously 1 unclaimed tab exists
+    ///      (0 or 2+ -> `None`, never borrowing a tab bound to another agent or guessing among tabs).
+    ///    - When `caller_window_id` is `None`: most recently active unclaimed UI session (still never
+    ///      borrowing a tab explicitly bound to an agent).
+    pub fn resolve_ui_session_for_caller(
+        &self,
+        caller_window_id: Option<&str>,
+    ) -> Option<&ParticipantSession> {
+        let clean_caller = caller_window_id.and_then(sanitize_window_id);
+        if let Some(ref cwid) = clean_caller {
+            if let Some(matched) = self.resolve_ui_session_for_window(cwid) {
+                return Some(matched);
+            }
+        }
+        let unclaimed: Vec<&SessionEntry> = self
+            .sessions
+            .values()
+            .filter(|e| Self::is_live_ui_session(&e.session) && !e.session.window_bound)
+            .collect();
+        if clean_caller.is_some() {
+            if unclaimed.len() == 1 {
+                Some(&unclaimed[0].session)
+            } else {
+                None
+            }
+        } else {
+            unclaimed
+                .into_iter()
+                .max_by_key(|e| (e.session.last_seen_ms, e.session.joined_at_ms))
+                .map(|e| &e.session)
+        }
+    }
+
+    /// Resolve the target live UI `sessionId` for a delegated personal agent (`Rule B`) using the
+    /// fail-closed window-isolation ladder:
+    /// 1. Live UI window owned by `owner_pid` whose `window_id` matches `caller_window_id`.
+    /// 2. Live UI window owned by `owner_pid` (not bound to a *different* window) explicitly
+    ///    following `caller_session_id`.
+    /// 3. Unclaimed live UI windows owned by `owner_pid` (`!window_bound` and not following a
+    ///    different peer):
+    ///    - When `caller_window_id` is set: steer ONLY if unambiguously 1 unclaimed window exists
+    ///      (0 -> `no_matching_window`, 2+ -> `ambiguous_target_window` so unrelated windows are
+    ///      never hijacked).
+    ///    - When `caller_window_id` is None (non-window-scoped personal agent): steer the most
+    ///      recent unclaimed window (preserving Mac↔iPad handoff while still respecting windows
+    ///      explicitly bound to other agents).
+    fn resolve_delegated_ui_session(
+        &self,
+        owner_pid: &str,
+        caller_session_id: &str,
+        caller_window_id: Option<&str>,
+    ) -> (Option<String>, Option<&'static str>) {
+        let live_owned: Vec<&SessionEntry> = self
+            .sessions
+            .values()
+            .filter(|e| e.session.principal.id == owner_pid && Self::is_live_ui_session(&e.session))
+            .collect();
+        if live_owned.is_empty() {
+            return if caller_window_id.is_some() {
+                (None, Some("no_matching_window"))
+            } else {
+                (None, None)
+            };
+        }
+
+        // 1. Exact `windowId` match (hard window pairing).
+        if let Some(cwid) = caller_window_id {
+            if let Some(matched) = live_owned
+                .iter()
+                .filter(|e| e.session.window_id.as_deref() == Some(cwid))
+                .max_by_key(|e| (e.session.last_seen_ms, e.session.joined_at_ms))
+            {
+                return (Some(matched.session.session_id.clone()), None);
+            }
+        }
+
+        // 2. Live UI window explicitly following this calling agent (and not bound to another window).
+        if let Some(follower) = live_owned
+            .iter()
+            .filter(|e| {
+                let bound_elsewhere = e.session.window_bound
+                    && e.session.window_id.as_deref() != caller_window_id;
+                !bound_elsewhere
+                    && e.session
+                        .presence
+                        .as_ref()
+                        .and_then(|p| p.following_session_id.as_deref())
+                        == Some(caller_session_id)
+            })
+            .max_by_key(|e| (e.session.last_seen_ms, e.session.joined_at_ms))
+        {
+            return (Some(follower.session.session_id.clone()), None);
+        }
+
+        // 3. Unclaimed live UI windows (never steal a window bound to a different agent or
+        //    actively following a different peer).
+        let unclaimed: Vec<&&SessionEntry> = live_owned
+            .iter()
+            .filter(|e| {
+                if e.session.window_bound {
+                    return false;
+                }
+                let following_other = e
+                    .session
+                    .presence
+                    .as_ref()
+                    .and_then(|p| p.following_session_id.as_deref())
+                    .is_some_and(|fid| fid != caller_session_id);
+                !following_other
+            })
+            .collect();
+
+        if caller_window_id.is_some() {
+            match unclaimed.len() {
+                0 => (None, Some("no_matching_window")),
+                1 => (Some(unclaimed[0].session.session_id.clone()), None),
+                _ => (None, Some("ambiguous_target_window")),
+            }
+        } else {
+            let best = unclaimed
+                .into_iter()
+                .max_by_key(|e| (e.session.last_seen_ms, e.session.joined_at_ms))
+                .map(|e| e.session.session_id.clone());
+            if best.is_some() {
+                (best, None)
+            } else {
+                (None, Some("no_matching_window"))
+            }
+        }
+    }
+
     /// Set a server-gated platform-agnostic [`PresencePointer`] on `session_id` with fail-closed
     /// requester scoping:
     /// - **Rule A (Thread asker):** If `thread_asker` `(principal_id, optional session_id)` is provided
@@ -1918,13 +2172,16 @@ impl SessionRoster {
         if raw_stops.is_empty() {
             return Err("Pointer requires at least 1 stop.".to_string());
         }
-        let caller_principal = self
-            .sessions
-            .get(session_id)
-            .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?
-            .session
-            .principal
-            .clone();
+        let (caller_principal, caller_window_id) = {
+            let entry = self
+                .sessions
+                .get(session_id)
+                .ok_or_else(|| format!("Unknown session \"{session_id}\"."))?;
+            (
+                entry.session.principal.clone(),
+                entry.session.window_id.clone(),
+            )
+        };
 
         // Sanitize stops (cap count & caption length).
         let stops: Vec<AttentionStop> = raw_stops
@@ -1992,8 +2249,18 @@ impl SessionRoster {
                     }
                 } else {
                     live_target_windows = self.count_live_ui_sessions_for(&owner_pid);
-                    target_session_id = self.most_recent_ui_session_for(&owner_pid);
-                    target_principal_id = Some(owner_pid);
+                    let (chosen_sid, reason) = self.resolve_delegated_ui_session(
+                        &owner_pid,
+                        session_id,
+                        caller_window_id.as_deref(),
+                    );
+                    if let Some(reason) = reason {
+                        effective_intent = PointerIntent::Ambient;
+                        downgraded_reason = Some(reason);
+                    } else {
+                        target_session_id = chosen_sid;
+                        target_principal_id = Some(owner_pid);
+                    }
                 }
             } else if let Some(ts) = req_target_sid {
                 // Rule C: Self cross-device handoff (human Mac → own iPad).
@@ -2814,5 +3081,169 @@ mod tests {
             .expect("PF4 peer rejection");
         assert_eq!(r_other.pointer.intent, PointerIntent::Ambient);
         assert_eq!(r_other.downgraded_reason, Some("consent_required"));
+    }
+
+    #[test]
+    fn window_id_isolation_fail_closed_ladder_prevents_cross_stream_hijacking() {
+        let mut roster = SessionRoster::default();
+        let make_ui = |name: &str, wid: Option<&str>, bound: bool| HelloRequest {
+            protocol_version: 1,
+            workspace_id: "ws-win".into(),
+            resume_token: None,
+            profile: HelloProfile {
+                name: name.into(),
+                capabilities: vec!["ui".into(), "stage".into()],
+                window_id: wid.map(str::to_string),
+                window_bound: bound,
+                ..Default::default()
+            },
+            topics: vec![FeedTopic::Presence],
+            cursors: BTreeMap::new(),
+            stateless: false,
+        };
+        let make_agent = |name: &str, wid: &str| HelloRequest {
+            protocol_version: 1,
+            workspace_id: "ws-win".into(),
+            resume_token: None,
+            profile: HelloProfile {
+                name: name.into(),
+                capabilities: vec!["headless".into()],
+                window_id: Some(wid.into()),
+                window_bound: true,
+                ..Default::default()
+            },
+            topics: vec![FeedTopic::Presence],
+            cursors: BTreeMap::new(),
+            stateless: true,
+        };
+        let stop = || AttentionStop {
+            target: TargetRef::Node {
+                file: Some("spacing-variations.pc".into()),
+                id: "Density01_Current".into(),
+                instance: None,
+            },
+            caption: Some("Density card".into()),
+            preview: None,
+            select: Some(true),
+        };
+
+        let win_a_key = derive_mcp_window_id("mcp-chat-a");
+        let win_b_key = derive_mcp_window_id("mcp-chat-b");
+        assert_ne!(win_a_key, win_b_key);
+        assert!(win_a_key.starts_with("win_"));
+        assert!(!win_a_key.contains("mcp-chat-a"), "opaque windowId must not leak raw Mcp-Session-Id");
+        assert_eq!(
+            append_window_param("http://127.0.0.1:8651/studio/?session=s1&layout=slim#node=Hero", Some(&win_a_key)),
+            format!("http://127.0.0.1:8651/studio/?session=s1&layout=slim&window={win_a_key}#node=Hero"),
+        );
+
+        let chat_a = roster.join_or_resume(
+            Principal::delegated("mcp:chat-a", "p:local-owner", ChannelPolicy::Owner),
+            &make_agent("Antigravity A", &win_a_key),
+            1_000,
+        );
+        let chat_b = roster.join_or_resume(
+            Principal::delegated("mcp:chat-b", "p:local-owner", ChannelPolicy::Owner),
+            &make_agent("Antigravity B", &win_b_key),
+            1_050,
+        );
+
+        // 1. Two URL-bound windows: even when Window B is touched MORE RECENTLY, Chat A steers ONLY Window A.
+        let win_a = roster.join_or_resume(
+            Principal::local_owner("p:local-owner"),
+            &make_ui("Designer A", Some(&win_a_key), true),
+            1_100,
+        );
+        let win_b = roster.join_or_resume(
+            Principal::local_owner("p:local-owner"),
+            &make_ui("Designer B", Some(&win_b_key), true),
+            2_500,
+        );
+        roster.touch(&win_b.session.session_id, 3_000);
+
+        let r_a = roster
+            .set_pointer(&chat_a.session.session_id, vec![stop()], PointerIntent::Show, None, None, None, false, 1, 1, 3_100)
+            .expect("Chat A show");
+        assert_eq!(r_a.pointer.intent, PointerIntent::Show);
+        assert_eq!(r_a.pointer.target_session_id.as_deref(), Some(win_a.session.session_id.as_str()));
+
+        let r_b = roster
+            .set_pointer(&chat_b.session.session_id, vec![stop()], PointerIntent::Show, None, None, None, false, 1, 2, 3_200)
+            .expect("Chat B show");
+        assert_eq!(r_b.pointer.intent, PointerIntent::Show);
+        assert_eq!(r_b.pointer.target_session_id.as_deref(), Some(win_b.session.session_id.as_str()));
+
+        // 2. Hard isolation: if Window A closes while Window B (bound to Chat B) stays open,
+        //    Chat A MUST NOT hijack Window B — fails closed to Ambient (`no_matching_window`).
+        roster.evict_session(&win_a.session.session_id);
+        let r_closed = roster
+            .set_pointer(&chat_a.session.session_id, vec![stop()], PointerIntent::Show, None, None, None, false, 1, 3, 3_300)
+            .expect("Chat A with closed window");
+        assert_eq!(r_closed.pointer.intent, PointerIntent::Ambient);
+        assert_eq!(r_closed.pointer.target_session_id, None);
+        assert_eq!(r_closed.downgraded_reason, Some("no_matching_window"));
+
+        // 3. Reopening Window A with the same `?window=` key immediately re-pairs to Chat A.
+        let win_a_reopened = roster.join_or_resume(
+            Principal::local_owner("p:local-owner"),
+            &make_ui("Designer A2", Some(&win_a_key), true),
+            3_400,
+        );
+        let r_reopened = roster
+            .set_pointer(&chat_a.session.session_id, vec![stop()], PointerIntent::Show, None, None, None, false, 1, 4, 3_500)
+            .expect("Chat A after reopen");
+        assert_eq!(r_reopened.pointer.intent, PointerIntent::Show);
+        assert_eq!(
+            r_reopened.pointer.target_session_id.as_deref(),
+            Some(win_a_reopened.session.session_id.as_str()),
+        );
+
+        // 4. Close both bound windows -> test manual tabs (unclaimed `window_bound: false`).
+        roster.evict_session(&win_a_reopened.session.session_id);
+        roster.evict_session(&win_b.session.session_id);
+
+        // 4a. Single manual tab -> zero-friction steering works!
+        let tab1 = roster.join_or_resume(
+            Principal::local_owner("p:local-owner"),
+            &make_ui("Tab 1", Some("tab_111"), false),
+            4_000,
+        );
+        let r_single = roster
+            .set_pointer(&chat_a.session.session_id, vec![stop()], PointerIntent::Show, None, None, None, false, 1, 5, 4_100)
+            .expect("single unclaimed tab");
+        assert_eq!(r_single.pointer.intent, PointerIntent::Show);
+        assert_eq!(r_single.pointer.target_session_id.as_deref(), Some(tab1.session.session_id.as_str()));
+
+        // 4b. Open a second manual tab -> 2 unclaimed tabs is AMBIGUOUS -> fail closed instead of hijacking!
+        let tab2 = roster.join_or_resume(
+            Principal::local_owner("p:local-owner"),
+            &make_ui("Tab 2", Some("tab_222"), false),
+            4_200,
+        );
+        let r_ambig = roster
+            .set_pointer(&chat_a.session.session_id, vec![stop()], PointerIntent::Show, None, None, None, false, 1, 6, 4_300)
+            .expect("ambiguous unclaimed tabs");
+        assert_eq!(r_ambig.pointer.intent, PointerIntent::Ambient);
+        assert_eq!(r_ambig.pointer.target_session_id, None);
+        assert_eq!(r_ambig.downgraded_reason, Some("ambiguous_target_window"));
+
+        // 4c. User follows Chat A in Tab 1 while designing in Tab 2 (Tab 2 touched more recently):
+        //     Chat A steers ONLY Tab 1, and Chat B steers ONLY Tab 2 (the sole tab not following Chat A)!
+        roster
+            .set_following(&tab1.session.session_id, Some(chat_a.session.session_id.clone()), 1, 6, 4_350)
+            .expect("tab1 follows chat_a");
+        roster.touch(&tab2.session.session_id, 4_400);
+
+        let r_follow_a = roster
+            .set_pointer(&chat_a.session.session_id, vec![stop()], PointerIntent::Show, None, None, None, false, 1, 7, 4_500)
+            .expect("Chat A steers follower Tab 1");
+        assert_eq!(r_follow_a.pointer.intent, PointerIntent::Show);
+        assert_eq!(r_follow_a.pointer.target_session_id.as_deref(), Some(tab1.session.session_id.as_str()));
+
+        let r_chat_b_tab2 = roster
+            .set_pointer(&chat_b.session.session_id, vec![stop()], PointerIntent::Show, None, None, None, false, 1, 8, 4_600)
+            .expect("Chat B does not steal Tab 1 (following Chat A), steers unclaimed Tab 2");
+        assert_eq!(r_chat_b_tab2.pointer.intent, PointerIntent::Show);
+        assert_eq!(r_chat_b_tab2.pointer.target_session_id.as_deref(), Some(tab2.session.session_id.as_str()));
     }
 }

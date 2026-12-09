@@ -5,8 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use paperclip::{
-    parse_document, parse_document_streaming, Document, FileLoader, PackageFileLoader, PackageMeta,
-    ParseError, ParsedDocCache, PcGraph, ResolvedImportTarget, TargetSchemaRegistry,
+    parse_document, parse_document_streaming, Document, DotworkProjectConfig, FileLoader,
+    LintConfig, LinterRegistry, PackageFileLoader, PackageMeta, ParseError, ParsedDocCache,
+    PcGraph, ResolvedImportTarget, TargetSchemaRegistry,
 };
 
 use crate::protocol::Range;
@@ -115,6 +116,8 @@ pub struct Workspace {
     pub open_docs: BTreeMap<String, OpenDocument>,
     pub workspace_roots: Vec<PathBuf>,
     pub registry: TargetSchemaRegistry,
+    pub linters: LinterRegistry,
+    pub lint_config: LintConfig,
     pub cache: ParsedDocCache,
 }
 
@@ -130,10 +133,16 @@ impl Workspace {
     }
 
     pub fn with_registry(registry: TargetSchemaRegistry) -> Self {
+        Self::with_registries(registry, LinterRegistry::new())
+    }
+
+    pub fn with_registries(registry: TargetSchemaRegistry, linters: LinterRegistry) -> Self {
         Self {
             open_docs: BTreeMap::new(),
             workspace_roots: Vec::new(),
             registry,
+            linters,
+            lint_config: LintConfig::default(),
             cache: ParsedDocCache::new(),
         }
     }
@@ -142,6 +151,10 @@ impl Workspace {
         let norm = PathBuf::from(normalize_path(&root.to_string_lossy()));
         if !self.workspace_roots.contains(&norm) {
             self.load_engine_schemas_under(&norm);
+            let cfg = DotworkProjectConfig::load(&norm);
+            if cfg.config_path.is_some() {
+                self.lint_config = cfg.paperclip.lint;
+            }
             self.workspace_roots.push(norm);
         }
     }

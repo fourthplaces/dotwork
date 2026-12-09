@@ -542,6 +542,29 @@ impl SessionStore {
         principal_kind: collab_guard::PrincipalKind,
         on_behalf_of: Option<&str>,
     ) -> Result<String, String> {
+        self.ensure_mcp_channel_session_with_window(
+            workspace_id,
+            mcp_session_id,
+            client_name,
+            policy,
+            principal_kind,
+            on_behalf_of,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_mcp_channel_session_with_window(
+        &self,
+        workspace_id: &str,
+        mcp_session_id: &str,
+        client_name: &str,
+        policy: ChannelPolicy,
+        principal_kind: collab_guard::PrincipalKind,
+        on_behalf_of: Option<&str>,
+        window_id: Option<&str>,
+    ) -> Result<String, String> {
+        let clean_window_id = window_id.and_then(crate::channel::sanitize_window_id);
         let obo_key = on_behalf_of
             .map(crate::channel_routes::dotwork_principal_id)
             .unwrap_or_default();
@@ -565,6 +588,9 @@ impl SessionStore {
             if alive {
                 if let Some(s) = self.sessions.write().get_mut(workspace_id) {
                     s.roster.touch(&existing, now_epoch_ms());
+                    if let Some(ref wid) = clean_window_id {
+                        s.roster.set_session_window(&existing, Some(wid), true);
+                    }
                 }
                 return Ok(existing);
             }
@@ -606,6 +632,8 @@ impl SessionStore {
                         can_handle_cancel: true,
                         ..Default::default()
                     },
+                    window_bound: clean_window_id.is_some(),
+                    window_id: clean_window_id,
                     ..Default::default()
                 },
                 topics: vec![FeedTopic::Docs, FeedTopic::Threads, FeedTopic::Presence],

@@ -1328,3 +1328,136 @@ fn lsp_resolves_bare_package_imports_for_diagnostics_definition_hover_and_comple
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn completes_and_hovers_style_global_portable_triggers_and_enter_pose() {
+    let tmp = std::env::temp_dir().join(format!(
+        "pc_lsp_dev_unblocking_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let mut reg = TargetSchemaRegistry::new();
+    reg.register(html_target_schema());
+    reg.register(paperclip::TargetSchema {
+        id: "swiftui".to_string(),
+        label: "SwiftUI".to_string(),
+        global_style_targets: vec!["Button".to_string(), "TextField".to_string()],
+        ..Default::default()
+    });
+    let mut server = LspServer::with_registry(reg);
+    init_server(&mut server, &tmp);
+
+    let pc_path = tmp.join("panel.pc");
+    let pc_src = concat!(
+        "target html\n",
+        "public component DialogPanel {\n",
+        "  render dialog {\n",
+        "    style variant enter {\n",
+        "      opacity: 0\n",
+        "    }\n",
+        "    slot children {\n",
+        "      style global \"a\" {\n",
+        "        color: #2563eb\n",
+        "      }\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+    );
+    fs::write(&pc_path, pc_src).unwrap();
+    let (uri, _, _) = open_file(&mut server, &pc_path);
+
+    // 1. Hover on `enter` inside `style variant enter`
+    let hover_enter = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 201,
+        "method": "textDocument/hover",
+        "params": {
+            "textDocument": { "uri": uri },
+            "position": { "line": 3, "character": 20 }
+        }
+    }));
+    let enter_md = hover_enter[0]["result"]["contents"]["value"]
+        .as_str()
+        .expect("hover for enter pose");
+    assert!(
+        enter_md.contains("@starting-style"),
+        "expected @starting-style docs on `enter` hover, got: {enter_md}"
+    );
+
+    // 2. Hover on `global` inside `style global "a"`
+    let hover_global = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 202,
+        "method": "textDocument/hover",
+        "params": {
+            "textDocument": { "uri": uri },
+            "position": { "line": 7, "character": 14 }
+        }
+    }));
+    let global_md = hover_global[0]["result"]["contents"]["value"]
+        .as_str()
+        .expect("hover for style global");
+    assert!(
+        global_md.contains("@layer pc.inner") && global_md.contains("style-global-escape"),
+        "expected @layer pc.inner + lint rule docs on `global` hover, got: {global_md}"
+    );
+
+    // 3. Target-aware `style global "` completions on `target swiftui`
+    let swift_path = tmp.join("ios_panel.pc");
+    let swift_src = concat!(
+        "target swiftui\n",
+        "public component Sheet {\n",
+        "  render VStack {\n",
+        "    slot children {\n",
+        "      style global \"\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+    );
+    fs::write(&swift_path, swift_src).unwrap();
+    let (swift_uri, _, _) = open_file(&mut server, &swift_path);
+    let comp_global = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 203,
+        "method": "textDocument/completion",
+        "params": {
+            "textDocument": { "uri": swift_uri },
+            "position": { "line": 4, "character": 20 }
+        }
+    }));
+    let g_items = comp_global[0]["result"]
+        .as_array()
+        .expect("style global completions");
+    assert!(
+        g_items.iter().any(|i| i["label"].as_str() == Some("Button"))
+            && g_items.iter().any(|i| i["label"].as_str() == Some("TextField")),
+        "expected SwiftUI style global target completions, got: {g_items:?}"
+    );
+
+    // 4. `style variant ` completions include `open`, `focusWithin`, and `enter`
+    let var_path = tmp.join("variants.pc");
+    let var_src = "target html\npublic component Box {\n  render div {\n    style variant \n  }\n}\n";
+    fs::write(&var_path, var_src).unwrap();
+    let (var_uri, _, _) = open_file(&mut server, &var_path);
+    let comp_var = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 204,
+        "method": "textDocument/completion",
+        "params": {
+            "textDocument": { "uri": var_uri },
+            "position": { "line": 3, "character": 18 }
+        }
+    }));
+    let v_items = comp_var[0]["result"]
+        .as_array()
+        .expect("variant completions");
+    for expected in ["open", "focusWithin", "disabled", "checked", "enter"] {
+        assert!(
+            v_items.iter().any(|i| i["label"].as_str() == Some(expected)),
+            "expected `{expected}` in variant completions, got: {v_items:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}

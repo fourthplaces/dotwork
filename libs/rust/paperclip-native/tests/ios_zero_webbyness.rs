@@ -1,0 +1,742 @@
+use std::process::Command;
+
+use paperclip::schema::TargetSchemaRegistry;
+use paperclip::semantic::{MemoryFileLoader, PcGraph};
+use paperclip::{validate_graph, DiagnosticSeverity};
+use paperclip_native::{compile_swiftui, swiftui_schema};
+
+#[test]
+fn ios_zero_webbyness_oklch_env_theming_and_controls_typecheck_on_macos_and_ios26_simulator() {
+    let tokens = r#"
+public variant dark
+public variant sage
+public variant cobalt
+public variant block
+
+public token ground = oklch(0.985 0.004 85)
+public token blockBg = oklch(0.94 0.005 85)
+public token well = oklch(0.93 0.005 85)
+public token blockWell = oklch(0.88 0.005 85)
+public token field = oklch(0.93 0.005 85)
+public token blockField = oklch(0.996 0.002 85)
+public token fill = oklch(0.93 0.005 85)
+public token blockFill = oklch(0.88 0.005 85)
+public token text = oklch(0.21 0.008 60)
+public token textSecondary = oklch(0.42 0.008 60)
+public token borderSubtle = oklch(0.87 0.006 85)
+public token blockBorder = oklch(0.82 0.006 85)
+public token borderStrong = oklch(0.71 0.006 85)
+public token accent = oklch(0.56 0.14 48)
+public token overlay = oklch(0.995 0.002 85)
+public token radiusMd = continuous(14px)
+public token radiusPill = 9999px
+public token filterIcon = icon(sf: "line.3.horizontal.decrease", material: "tune")
+
+token variant dark {
+  ground: oklch(0.18 0.006 60)
+  blockBg: oklch(0.24 0.006 60)
+  well: oklch(0.14 0.006 60)
+  blockWell: oklch(0.14 0.006 60)
+  field: oklch(0.14 0.006 60)
+  blockField: oklch(0.30 0.006 60)
+  fill: oklch(0.28 0.006 60)
+  blockFill: oklch(0.28 0.006 60)
+  text: oklch(0.96 0.004 85)
+  textSecondary: oklch(0.74 0.006 85)
+  borderSubtle: oklch(0.30 0.006 60)
+  blockBorder: oklch(0.30 0.006 60)
+  borderStrong: oklch(0.51 0.006 60)
+  accent: oklch(0.78 0.13 58)
+  overlay: oklch(0.32 0.006 60)
+}
+
+token variant sage {
+  ground: oklch(0.975 0.012 145)
+  blockBg: oklch(0.935 0.014 145)
+}
+
+token variant cobalt {
+  accent: oklch(0.55 0.18 255)
+}
+
+token variant block {
+  well: blockWell
+  fill: blockFill
+  field: blockField
+  borderSubtle: blockBorder
+}
+"#;
+
+    let props = r#"
+public type PrismChipProps = {
+  label: string,
+  count: int,
+  selected?: bool,
+}
+"#;
+
+    let ios = r##"
+target swiftui
+
+import "./tokens.pc" as t
+import "./props.pc" as api
+
+public component PrismChip implements api.PrismChipProps {
+  prop label: string = "Filters"
+  prop count: int = 3
+  variant selected
+
+  render Button(buttonStyle: "plain", controlSize: "small", tint: t.accent, sensoryFeedback: "selection", feedbackTrigger: selected) {
+    style {
+      hitTarget: 44px
+    }
+    HStack {
+      style {
+        gap: 6px
+        padding: 8px 14px
+        background: t.fill
+        borderRadius: t.radiusPill
+        contrastEdge: t.borderStrong
+      }
+      Image(systemName: t.filterIcon)
+      Text {
+        style {
+          textStyle: footnote
+          fontWeight: 600
+          color: t.text
+        }
+        text label
+      }
+      Text {
+        style {
+          textStyle: caption
+          fontVariantNumeric: tabular-nums
+          contentTransition: numericText
+          color: t.accent
+        }
+        text "3"
+      }
+    }
+  }
+}
+
+public component PrismPhoneBench {
+  prop query: string = ""
+  prop onlySaved: bool = true
+  prop threshold: number = 0.65
+  prop sortBy: string = "Recent"
+
+  render TabView {
+    NavigationStack(navigationTitle: "Feed", navigationBarTitleDisplayMode: "large", tabTitle: "Feed", tabIcon: "newspaper") {
+      List(listStyle: "insetGrouped", scrollDismissesKeyboard: "interactively") {
+        Section(header: "Filters") {
+          VStack(surface: "block") {
+            style {
+              padding: 16px
+              gap: 12px
+              background: t.blockBg
+              borderRadius: t.radiusMd
+              borderColor: t.borderSubtle
+              borderWidth: hairline
+              contrastEdge: t.borderStrong
+            }
+            TextField(placeholder: "Ask or filter stories...", text: query, submitLabel: "search") {
+              style {
+                padding: 10px 12px
+                background: t.field
+                borderRadius: concentric(28px, 16px)
+              }
+            }
+            Toggle(label: "Saved only", isOn: onlySaved, tint: t.accent)
+            Slider(value: threshold, min: 0, max: 1, tint: t.accent)
+            Picker(label: "Sort", selection: sortBy, pickerStyle: "segmented")
+            Menu(label: "More", systemImage: "ellipsis.circle") {
+              Label(title: "Export", systemImage: "square.and.arrow.up")
+            }
+            PrismChip(label: "Active", count: 3, selected: true)
+          }
+        }
+      }
+    }
+
+    VStack(tabTitle: "Ask", tabIcon: "sparkles") {
+      style {
+        padding: 16px
+        gap: 12px
+        background: glass(fallback: t.overlay)
+        borderRadius: continuous(20px)
+      }
+      Text {
+        style {
+          textStyle: "title2"
+          fontDesign: "serif"
+          color: t.text
+        }
+        text "Ask Prism"
+      }
+      DotworkView(bundle: "agent-thinking", accentRole: "#b65a18", groundRole: "#fbfaf8") {
+        style {
+          height: 120px
+          borderRadius: continuous(14px)
+        }
+      }
+    }
+  }
+}
+"##;
+
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("props.pc", props)
+        .with_file("ios.pc", ios);
+    let graph = PcGraph::load("ios.pc", &loader).expect("load ios graph");
+
+    let mut reg = TargetSchemaRegistry::default();
+    reg.register(swiftui_schema());
+    let diags = validate_graph(&graph, &reg);
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(errors.is_empty(), "expected zero schema/contract errors, got: {errors:#?}");
+
+    let out = compile_swiftui(&graph).expect("compile SwiftUI");
+    let swift = &out.swift;
+
+    // Verify Layer 1 + Layer 2 + Zero-Webbyness assertions
+    assert!(swift.contains("Color(.displayP3,"), "expected Display P3 OKLCH color:\n{swift}");
+    assert!(!swift.contains("Color.clear.glassEffect") || swift.contains("#available(iOS 26.0, *)"), "expected iOS 26 availability guard");
+    assert!(swift.contains("public struct ThemeValues: Equatable, Sendable"), "expected reactive @Environment ThemeValues:\n{swift}");
+    assert!(swift.contains("func withSurface(_ surface: String)"), "expected contextual surface remapping:\n{swift}");
+    assert!(swift.contains("t.well = t.blockWell") && swift.contains("t.field = t.blockField"), "expected surfaces.block token remapping:\n{swift}");
+    assert!(swift.contains("style: .continuous"), "expected Apple continuous squircle:\n{swift}");
+    assert!(swift.contains(".clipShape(Capsule())"), "expected Capsule() for pill radius:\n{swift}");
+    assert!(swift.contains("1.0 / _pcDisplayScale"), "expected Retina hairline border:\n{swift}");
+    assert!(swift.contains("_pcContrast == .increased"), "expected Increased Contrast edge:\n{swift}");
+    assert!(swift.contains(".font(.footnote)") && swift.contains(".font(.title2)") && swift.contains(".fontDesign(.serif)"), "expected Dynamic Type + serif design:\n{swift}");
+    assert!(swift.contains(".monospacedDigit()") && swift.contains(".contentTransition(.numericText())"), "expected tabular numeric transition:\n{swift}");
+    assert!(swift.contains("NavigationStack") && swift.contains("TabView") && swift.contains("List") && swift.contains(".listStyle(.insetGrouped)"), "expected real SwiftUI 6 chrome:\n{swift}");
+    assert!(swift.contains("Button(") && swift.contains("Toggle(") && swift.contains("Slider(") && swift.contains("Picker(") && swift.contains("Menu(") && swift.contains("TextField("), "expected real SwiftUI controls:\n{swift}");
+    assert!(swift.contains(".sensoryFeedback(.selection"), "expected sensoryFeedback haptics:\n{swift}");
+    assert!(swift.contains(".paperclipSurface(\"block\")"), "expected reactive surface modifier:\n{swift}");
+    assert!(swift.contains("Image(systemName: _pcEnvTheme.filterIcon)"), "expected SF Symbol from semantic icon token:\n{swift}");
+    assert!(swift.contains(".calm(_pcReduceMotion)"), "expected reduced-motion calm binding on DotworkView:\n{swift}");
+
+    // Wrap with a minimal DotworkView stub so bare `swiftc -typecheck` checks EVERY generated Swift 6 line!
+    let stub = r#"
+public struct DotworkView: View {
+    public init(_ name: String) {}
+    public func role(_ name: String, _ hex: String) -> DotworkView { self }
+    public func calm(_ enabled: Bool) -> DotworkView { self }
+    public var body: some View { Color.clear }
+}
+"#;
+    let check_src = format!("{swift}\n{stub}\n");
+
+    // 1. Real macOS Swift 6 typecheck (validates Studio macOS live-stream compatibility!)
+    if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("paperclip_t53_macos_check.swift");
+            std::fs::write(&tmp, &check_src).unwrap();
+            let res = Command::new("swiftc")
+                .args(["-typecheck", "-swift-version", "6", "-sdk", &sdk_path, tmp.to_str().unwrap()])
+                .output()
+                .expect("run macOS swiftc");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "macOS Swift 6 typecheck FAILED:\n{}\n--- generated ---\n{}",
+                String::from_utf8_lossy(&res.stderr),
+                check_src
+            );
+        }
+    }
+
+    // 2. Real iOS Simulator Swift 6 typecheck (validates `#if os(iOS)` + iOS 26 `.glassEffect()` + `.insetGrouped`!)
+    if let Ok(ios_sdk) = Command::new("xcrun")
+        .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
+        .output()
+    {
+        if ios_sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&ios_sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("paperclip_t53_ios_sim_check.swift");
+            std::fs::write(&tmp, &check_src).unwrap();
+            let res = Command::new("xcrun")
+                .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+                .args([
+                    "--sdk",
+                    "iphonesimulator",
+                    "swiftc",
+                    "-typecheck",
+                    "-swift-version",
+                    "6",
+                    "-target",
+                    "arm64-apple-ios17.0-simulator",
+                    "-sdk",
+                    &sdk_path,
+                    tmp.to_str().unwrap(),
+                ])
+                .output()
+                .expect("run iOS simulator swiftc");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "iOS Simulator Swift 6 typecheck FAILED:\n{}\n--- generated ---\n{}",
+                String::from_utf8_lossy(&res.stderr),
+                check_src
+            );
+        }
+    }
+}
+
+#[test]
+fn real_prism_phone_example_passes_contracts_web_parity_and_ios26_simulator_typecheck() {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use paperclip::ContractTargetStatus;
+    use paperclip_html::css::lower_html_css;
+    use paperclip_html::html_target_schema;
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let ios_pc = repo_root.join("examples/prism-phone/pc/ios/app.pc");
+    let web_pc = repo_root.join("examples/prism-phone/pc/web/app.pc");
+    let controller_swift = repo_root.join("examples/prism-phone/pc/ios/PrismPhoneController.swift");
+
+    let mut reg = TargetSchemaRegistry::default();
+    reg.register(swiftui_schema());
+    reg.register(html_target_schema());
+
+    // 1. Validate iOS specialization against shared contracts + SwiftUI 6 schema
+    let ios_graph = PcGraph::load_fs(&ios_pc).expect("load prism-phone ios/app.pc");
+    let ios_diags = validate_graph(&ios_graph, &reg);
+    let ios_errors: Vec<_> = ios_diags
+        .iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(ios_errors.is_empty(), "prism-phone iOS errors: {ios_errors:#?}");
+
+    // 2. Validate Web specialization against the EXACT SAME shared contracts + tokens
+    let web_graph = PcGraph::load_fs(&web_pc).expect("load prism-phone web/app.pc");
+    let web_diags = validate_graph(&web_graph, &reg);
+    let web_errors: Vec<_> = web_diags
+        .iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(web_errors.is_empty(), "prism-phone Web errors: {web_errors:#?}");
+
+    // 3. Verify Layer 2 coverage across ios / html / mobile-web
+    let mut combined = ios_graph.clone();
+    for (k, v) in web_graph.documents.clone() {
+        combined.documents.entry(k).or_insert(v);
+    }
+    let mut fallbacks = BTreeMap::new();
+    fallbacks.insert("swiftui".to_string(), vec![]);
+    fallbacks.insert("html".to_string(), vec![]);
+    fallbacks.insert("mobile-web".to_string(), vec!["html".to_string()]);
+    let cov = combined.check_contract_coverage(&fallbacks);
+    assert_eq!(cov.len(), 5, "expected 5 shared Prism Phone contracts");
+    for entry in &cov {
+        assert!(matches!(entry.targets.get("swiftui"), Some(ContractTargetStatus::Implemented { .. })));
+        assert!(matches!(entry.targets.get("html"), Some(ContractTargetStatus::Implemented { .. })));
+        assert!(matches!(
+            entry.targets.get("mobile-web"),
+            Some(ContractTargetStatus::InheritedFallback { from_target, .. }) if from_target == "html"
+        ));
+    }
+
+    // 4. Verify Web Layer 1 fallback output (OKLCH, squircle, glass + reduced transparency, contrast, mobile 17/22, surface: block)
+    let web_out = lower_html_css(&web_graph).expect("lower prism-phone web");
+    assert!(web_out.css.contains("oklch("), "expected OKLCH in Web CSS");
+    assert!(web_out.css.contains("corner-shape: superellipse(1.3);"), "expected squircle fallback in Web CSS");
+    assert!(web_out.css.contains("@media (prefers-reduced-transparency: reduce)"), "expected reduced transparency fallback");
+    assert!(web_out.css.contains("@media (prefers-contrast: more)"), "expected increased contrast edge");
+    assert!(web_out.css.contains("@media (max-width: 640px)"), "expected mobile web 17/22 typography media rule");
+    assert!(web_out.css.contains("[data-pc-variant~=\"block\"]"), "expected surfaces.block CSS token remapping");
+    let web_tsx = paperclip_html::css::emit_react_tsx(&web_out, "./app.pc.css");
+    assert!(
+        web_tsx.contains("data-pc-variant") && web_tsx.contains("block"),
+        "expected unified `surface: \"block\"` to emit data-pc-variant=\"block\" in Web TSX:\n{web_tsx}"
+    );
+    assert!(
+        !web_tsx.contains("surface=\"block\""),
+        "raw `surface` attr must lower to `data-pc-variant`, not leak as invalid HTML attr:\n{web_tsx}"
+    );
+
+    // 5. Compile iOS SwiftUI + interactive PrismPhoneController.swift against BOTH macOS & iOS 26.5 Simulator!
+    let swift_out = compile_swiftui(&ios_graph).expect("compile prism-phone SwiftUI");
+    let ctrl_src = std::fs::read_to_string(&controller_swift).expect("read PrismPhoneController.swift");
+    let ctrl_body = ctrl_src.replace("import SwiftUI\n", "");
+    let dotwork_stub = r##"
+#if !canImport(DotworkPlayer)
+public struct DotworkView: View {
+    public init(_ name: String) {}
+    public func role(_ name: String, _ hex: String) -> DotworkView { self }
+    public func calm(_ enabled: Bool) -> DotworkView { self }
+    public var body: some View { Color.clear }
+}
+#endif
+"##;
+    let combined_swift = format!("{}\n{}\n{}\n", swift_out.swift, dotwork_stub, ctrl_body);
+
+    // macOS Swift 6 typecheck (Studio live stream host)
+    if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("prism_phone_macos_check.swift");
+            std::fs::write(&tmp, &combined_swift).unwrap();
+            let res = Command::new("swiftc")
+                .args(["-typecheck", "-swift-version", "6", "-sdk", &sdk_path, tmp.to_str().unwrap()])
+                .output()
+                .expect("run macOS swiftc");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "PrismPhone macOS Swift 6 typecheck FAILED:\n{}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+        }
+    }
+
+    // Real iOS Simulator Swift 6 typecheck (`iPhoneSimulator26.5.sdk`)
+    if let Ok(ios_sdk) = Command::new("xcrun")
+        .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
+        .output()
+    {
+        if ios_sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&ios_sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("prism_phone_ios_sim_check.swift");
+            std::fs::write(&tmp, &combined_swift).unwrap();
+            let res = Command::new("xcrun")
+                .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+                .args([
+                    "--sdk",
+                    "iphonesimulator",
+                    "swiftc",
+                    "-typecheck",
+                    "-swift-version",
+                    "6",
+                    "-target",
+                    "arm64-apple-ios17.0-simulator",
+                    "-sdk",
+                    &sdk_path,
+                    tmp.to_str().unwrap(),
+                ])
+                .output()
+                .expect("run iOS simulator swiftc");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "PrismPhone iOS Simulator Swift 6 typecheck FAILED:\n{}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn adversarial_leaks_strict_native_mixins_reactive_glass_oklch_and_288_theme_runtime_execution() {
+    use std::path::PathBuf;
+    use paperclip_native::{compile_compose, compile_swiftui_with_options, SwiftUiOptions};
+
+    // 1. Strict zero-fake-native: raw HTML `<div>` inside `target swiftui` MUST error, never silently emit VStack!
+    let fake_native = r#"
+target swiftui
+public component AccidentalWeb {
+  render div {
+    span { text "leaked html" }
+  }
+}
+"#;
+    let g_bad = PcGraph::load(
+        "bad.pc",
+        &MemoryFileLoader::default().with_file("bad.pc", fake_native),
+    )
+    .unwrap();
+    let err = compile_swiftui(&g_bad).expect_err("target swiftui with raw <div> must fail");
+    assert!(
+        err.contains("zero fake-native fallback policy") && err.contains("<div>"),
+        "unexpected strict error: {err}"
+    );
+
+    // Also strict_native: true rejects raw HTML even on untargeted/html files
+    let g_html = PcGraph::load(
+        "web.pc",
+        &MemoryFileLoader::default().with_file("web.pc", "public component C { render div { text \"hi\" } }"),
+    )
+    .unwrap();
+    assert!(
+        compile_swiftui_with_options(
+            &g_html,
+            &SwiftUiOptions {
+                strict_native: true,
+                ..Default::default()
+            }
+        )
+        .is_err(),
+        "strict_native: true must reject raw HTML tags"
+    );
+
+    // 2. Mixin env-needs leak + Reactive glass + Direct token-to-Metal role hex + Extreme OKLCH edge cases
+    let tokens = r#"
+public variant dark
+public token overlay = oklch(0.99 0.002 85)
+public token borderStrong = oklch(0.71 0.006 85)
+public token neon = oklch(0.70 0.45 145)
+public token negHue = oklch(0.60 0.15 -30deg)
+public token turnHue = oklch(0.60 0.15 0.5turn)
+public token noneHue = oklch(0.60 0.0 none)
+public token accent = oklch(0.56 0.145 48)
+public token ground = oklch(0.985 0.004 85)
+token variant dark {
+  overlay: oklch(0.32 0.006 60)
+  accent: oklch(0.785 0.135 58)
+  ground: oklch(0.185 0.006 60)
+}
+"#;
+    let ios_mixins = r#"
+target swiftui
+import "./tokens.pc" as t
+
+public style glassSurface {
+  background: glass(fallback: t.overlay)
+  borderColor: t.borderStrong
+  borderWidth: hairline
+  contrastEdge: t.borderStrong
+  borderRadius: continuous(16px)
+}
+
+public component MixinGlassMetalCard {
+  render VStack {
+    style extends glassSurface {
+      padding: 16px
+      gap: 10px
+    }
+    DotworkView(bundle: "agent-thinking", accentRole: t.accent, groundRole: t.ground) {
+      style {
+        height: 64px
+        borderRadius: continuous(12px)
+      }
+    }
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("ios.pc", ios_mixins);
+    let g_mix = PcGraph::load("ios.pc", &loader).unwrap();
+    let sw = compile_swiftui(&g_mix).expect("compile mixin glass metal card");
+
+    // Verify zero static-light-literal leak in glass(fallback: t.overlay)!
+    assert!(
+        sw.swift.contains("_pcGlassBackground(_pcEnvTheme.overlay,"),
+        "expected reactive @_pcEnvTheme.overlay inside _pcGlassBackground (not static Light color!):\n{}",
+        sw.swift
+    );
+    // Verify mixin env vars were injected from `style extends glassSurface`!
+    assert!(sw.swift.contains("@Environment(\\.displayScale) private var _pcDisplayScale"));
+    assert!(sw.swift.contains("@Environment(\\.accessibilityReduceTransparency) private var _pcReduceTransparency"));
+    assert!(sw.swift.contains("@Environment(\\.colorSchemeContrast) private var _pcContrast"));
+    // Verify direct token-to-Metal hex role binding + conditional `import DotworkPlayer`!
+    assert!(sw.swift.contains("#if canImport(DotworkPlayer)\nimport DotworkPlayer\n#endif"));
+    assert!(
+        sw.swift.contains(".role(\"accent\", _pcEnvTheme.hex(\"accent\"))")
+            && sw.swift.contains(".role(\"ground\", _pcEnvTheme.hex(\"ground\"))"),
+        "expected reactive hex role binding on DotworkView:\n{}",
+        sw.swift
+    );
+    // Verify extreme OKLCH values never produce NaN or Color.clear on Swift OR Compose!
+    assert!(!sw.swift.contains("NaN") && !sw.swift.contains("inf"));
+    let kt = compile_compose(&g_mix).expect("compile compose with extreme OKLCH");
+    assert!(
+        !kt.kotlin.contains("Color.Transparent") && !kt.kotlin.contains("NaN"),
+        "Compose must convert OKLCH tokens to concrete sRGB Color(0x...), got:\n{}",
+        kt.kotlin
+    );
+
+    // Real Swift 6 typecheck of mixin glass + direct token-to-Metal card!
+    if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("paperclip_t53_mixin_check.swift");
+            let stub = r#"
+public struct DotworkView: View {
+    public init(_ name: String) {}
+    public func role(_ name: String, _ hex: String) -> DotworkView { self }
+    public func calm(_ enabled: Bool) -> DotworkView { self }
+    public var body: some View { Color.clear }
+}
+"#;
+            std::fs::write(&tmp, format!("{}\n{stub}\n", sw.swift)).unwrap();
+            let res = Command::new("swiftc")
+                .args(["-typecheck", "-swift-version", "6", "-sdk", &sdk_path, tmp.to_str().unwrap()])
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "Mixin glass/hairline/DotworkView Swift 6 typecheck FAILED:\n{}\n{}",
+                String::from_utf8_lossy(&res.stderr),
+                sw.swift
+            );
+        }
+    }
+
+    // 3. REAL RUNTIME EXECUTION of generated Prism Phone `ThemeValues`:
+    //    Exhaustively test ALL 288 combinations (12 Page Colors × 12 Accents × Light/Dark)
+    //    + `surfaces.block` isolation (proving ZERO Light-into-Dark leakage!).
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let ios_pc = repo_root.join("examples/prism-phone/pc/ios/app.pc");
+    let prism_graph = PcGraph::load_fs(&ios_pc).unwrap();
+    let prism_swift = compile_swiftui(&prism_graph).unwrap().swift;
+
+    if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp_src = std::env::temp_dir().join("prism_288_runtime_test.swift");
+            let tmp_bin = std::env::temp_dir().join("prism_288_runtime_bin");
+            let runner_main = r##"
+import Foundation
+
+#if !canImport(DotworkPlayer)
+public struct DotworkView: View {
+    public init(_ name: String) {}
+    public func role(_ name: String, _ hex: String) -> DotworkView { self }
+    public func calm(_ enabled: Bool) -> DotworkView { self }
+    public var body: some View { Color.clear }
+}
+#endif
+
+func hexLuminance(_ hex: String) -> Double {
+    let s = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+    guard s.count == 6, let n = UInt64(s, radix: 16) else { fatalError("Invalid hex: \(hex)") }
+    let r = Double((n >> 16) & 0xFF) / 255.0
+    let g = Double((n >> 8) & 0xFF) / 255.0
+    let b = Double(n & 0xFF) / 255.0
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+@main
+struct Prism288RuntimeCheck {
+    static func main() {
+        let pages = [
+            "pageStone", "pageSand", "pageIvory", "pageSage", "pageMint", "pageSky",
+            "pageSlate", "pageLavender", "pageRose", "pageBlush", "pageAsh", "pageObsidian"
+        ]
+        let accents = [
+            "accentAmber", "accentTerracotta", "accentCrimson", "accentRosewood",
+            "accentPlum", "accentIndigo", "accentCobalt", "accentCerulean",
+            "accentTeal", "accentEmerald", "accentOlive", "accentOchre"
+        ]
+        var checked = 0
+        var seenGroundLight = Set<String>()
+        var seenGroundDark = Set<String>()
+        var seenAccents = Set<String>()
+
+        for page in pages {
+            for accent in accents {
+                for isDark in [false, true] {
+                    let scheme: ColorScheme = isDark ? .dark : .light
+                    let vars: Set<String> = isDark ? [page, accent, "dark"] : [page, accent]
+                    let theme = ThemeValues.resolve(colorScheme: scheme, variants: vars)
+                    let blockTheme = theme.withSurface("block")
+
+                    let groundHex = theme.hex("ground")
+                    let wellHex = theme.hex("well")
+                    let blockWellHex = theme.hex("blockWell")
+                    let borderHex = theme.hex("borderSubtle")
+                    let blockBorderHex = theme.hex("blockBorder")
+                    let accentHex = theme.hex("accent")
+
+                    let gLum = hexLuminance(groundHex)
+                    let wLum = hexLuminance(wellHex)
+                    let bwLum = hexLuminance(blockWellHex)
+                    let bLum = hexLuminance(borderHex)
+                    let bbLum = hexLuminance(blockBorderHex)
+
+                    if isDark {
+                        // Zero Light-mode leakage into Dark mode across ALL 12 Page Colors!
+                        assert(gLum < 0.25, "Dark \(page) ground leaked light: \(groundHex) (\(gLum))")
+                        assert(wLum < 0.20, "Dark \(page) well leaked light: \(wellHex) (\(wLum))")
+                        assert(bwLum < 0.20, "Dark \(page) blockWell leaked light: \(blockWellHex) (\(bwLum))")
+                        assert(bLum < 0.35, "Dark \(page) borderSubtle leaked light: \(borderHex) (\(bLum))")
+                        assert(bbLum < 0.35, "Dark \(page) blockBorder leaked light: \(blockBorderHex) (\(bbLum))")
+                        seenGroundDark.insert(groundHex)
+                    } else {
+                        assert(gLum > 0.80, "Light \(page) ground too dark: \(groundHex) (\(gLum))")
+                        assert(wLum > 0.70, "Light \(page) well too dark: \(wellHex) (\(wLum))")
+                        // Light mode blockField lifts to crisp white above blockBg!
+                        assert(hexLuminance(blockTheme.hex("field")) > hexLuminance(theme.hex("field")),
+                               "Light surfaces.block field must lift brighter than ground field")
+                        seenGroundLight.insert(groundHex)
+                    }
+                    seenAccents.insert("\(isDark):\(accentHex)")
+
+                    // Verify `surfaces.block` contextual remapping preserves ground + accent and remaps all 4 tokens!
+                    assert(blockTheme.ground == theme.ground, "withSurface(block) must not mutate ground")
+                    assert(blockTheme.accent == theme.accent, "withSurface(block) must not mutate accent")
+                    assert(blockTheme.well == theme.blockWell, "block must remap well -> blockWell")
+                    assert(blockTheme.fill == theme.blockFill, "block must remap fill -> blockFill")
+                    assert(blockTheme.field == theme.blockField, "block must remap field -> blockField")
+                    assert(blockTheme.borderSubtle == theme.blockBorder, "block must remap borderSubtle -> blockBorder")
+                    assert(blockTheme.hex("field") == theme.hex("blockField"), "block hex mirror must stay in sync")
+
+                    checked += 1
+                }
+            }
+        }
+        assert(checked == 288, "Expected 288 themes, got \(checked)")
+        assert(seenGroundLight.count >= 10, "Expected distinct light page grounds, got \(seenGroundLight.count)")
+        assert(seenGroundDark.count >= 10, "Expected distinct dark page grounds, got \(seenGroundDark.count)")
+        assert(seenAccents.count >= 22, "Expected distinct light+dark accents, got \(seenAccents.count)")
+        print("OK: Verified all \(checked) Prism OKLCH themes + surfaces.block isolation with zero leaks!")
+    }
+}
+"##;
+            std::fs::write(&tmp_src, format!("{prism_swift}\n{runner_main}\n")).unwrap();
+            let build = Command::new("swiftc")
+                .args([
+                    "-parse-as-library",
+                    "-swift-version",
+                    "6",
+                    "-sdk",
+                    &sdk_path,
+                    tmp_src.to_str().unwrap(),
+                    "-o",
+                    tmp_bin.to_str().unwrap(),
+                ])
+                .output()
+                .expect("compile runtime swift test");
+            assert!(
+                build.status.success(),
+                "Swift 6 runtime test compilation FAILED:\n{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let run = Command::new(&tmp_bin).output().expect("execute runtime swift test");
+            let _ = std::fs::remove_file(&tmp_src);
+            let _ = std::fs::remove_file(&tmp_bin);
+            assert!(
+                run.status.success(),
+                "Swift 6 288-theme runtime test FAILED:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+    }
+}

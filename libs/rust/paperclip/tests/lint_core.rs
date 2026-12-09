@@ -1,0 +1,757 @@
+//! Core target-agnostic Paperclip static-analysis & linter test suite:
+//! - Token discipline (exact match, perceptual near-match ΔE, spacing/radius/z-index, semantic mismatch)
+//! - Duplicate & colliding tokens (respecting semantic aliases & variant divergence)
+//! - Incomplete theme-variant coverage (`token variant light`) & static WCAG AA contrast across themes
+//! - DRY mixin reuse (`prefer-mixin`, `redundant-mixin-override`), `extract-mixin`, `duplicate-component`
+//! - Component state hygiene (`contradictory-variant-combo`, `unstyled-variant-arm`, `duplicate-decl`, `empty-style-block`, `docco-invalid-bounds`)
+//! - Organizational rules (`tokens-only-in`, `mixins-only-in`, `layer-import-violation`, path overrides)
+//! - `// pc-allow(<rule>): <reason>` round-trip serialization, stale pruning (`unnecessary-allow`), malformed rejection, and `locked_rules`
+//! - Safe deterministic `--fix` (`apply_safe_fixes`) & Design System Report Card
+
+use paperclip::{
+    apply_safe_fixes, lint_graph, parse_document, serialize_document, DiagnosticSeverity,
+    DotworkProjectConfig, LayerRule, LintConfig, LintLevel, LintPreset, LinterRegistry,
+    MemoryFileLoader, PathLintOverride, PcGraph,
+};
+
+fn lint_mem(
+    files: &[(&str, &str)],
+    entry: &str,
+    config: &LintConfig,
+) -> paperclip::LintReport {
+    let mut loader = MemoryFileLoader::default();
+    for (p, src) in files {
+        loader = loader.with_file(*p, *src);
+    }
+    let graph = PcGraph::load(entry, &loader).expect("graph load");
+    lint_graph(&graph, &LinterRegistry::new(), config)
+}
+
+#[test]
+fn token_discipline_exact_near_match_and_single_turn_fix_context() {
+    let tokens = r#"
+public variant light
+
+public token surface = #121216
+public token ink = #f3f2ed
+public token space02 = 4px
+public token space03 = 8px
+public token radiusSm = 5px
+
+token variant light {
+  surface: #ffffff
+  ink: #111318
+}
+"#;
+    let card = r#"
+target html
+import "./tokens.pc" as theme
+
+public component Card {
+  render div root {
+    style {
+      background: #131317
+      color: #f3f2ed
+      padding: { x: 8px, y: 7px }
+      radius: 6px
+      zIndex: 60
+    }
+    text "Hello"
+  }
+}
+"#;
+    let report = lint_mem(
+        &[("tokens.pc", tokens), ("card.pc", card)],
+        "card.pc",
+        &LintConfig::strict(),
+    );
+
+    let rules: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(rules.contains(&"no-magic-color"), "expected no-magic-color: {rules:?}");
+    assert!(rules.contains(&"no-magic-spacing"), "expected no-magic-spacing: {rules:?}");
+    assert!(rules.contains(&"no-magic-radius"), "expected no-magic-radius: {rules:?}");
+    assert!(rules.contains(&"no-magic-z-index"), "expected no-magic-z-index: {rules:?}");
+
+    // Near-match `#131317` must surface `theme.surface`, tokenHome, importAlias, and requiredVariants `["light"]`!
+    let near_color = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "no-magic-color" && f.diagnostic.message.contains("#131317"))
+        .expect("near-match color finding");
+    let ctx = near_color.fix_context.as_ref().expect("fixContext present");
+    assert_eq!(ctx["tokenHome"], "tokens.pc");
+    assert_eq!(ctx["importAlias"], "theme");
+    assert_eq!(ctx["requiredVariants"][0], "light");
+    assert_eq!(ctx["nearestTokens"][0]["ref"], "theme.surface");
+
+    // Exact matches `#f3f2ed` and `8px` must provide deterministic safe auto-fixes!
+    let (fixed, count) = apply_safe_fixes("card.pc", card, &report.findings);
+    assert!(count >= 2, "expected at least 2 safe auto-fixes, got {count}");
+    assert!(fixed.contains("color: theme.ink"), "expected exact color auto-fix:\n{fixed}");
+    assert!(fixed.contains("x: theme.space03"), "expected exact spacing auto-fix:\n{fixed}");
+}
+
+#[test]
+fn duplicate_tokens_respect_aliases_and_variant_divergence_and_catch_incomplete_themes() {
+    let tokens = r#"
+public variant light
+
+public token surface = #121216
+public token surfaceAlias = surface
+public token dupSurface = #121216
+public token modalBg = #121216
+public token missingInLight = #818cf8
+
+token variant light {
+  surface: #ffffff
+  surfaceAlias: #ffffff
+  dupSurface: #ffffff
+  modalBg: #f1f5f9
+}
+"#;
+    let report = lint_mem(&[("tokens.pc", tokens)], "tokens.pc", &LintConfig::strict());
+
+    // `dupSurface` MUST trigger `duplicate-token` (identical in base AND light).
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "duplicate-token" && f.diagnostic.message.contains("dupSurface")),
+        "expected duplicate-token for dupSurface: {:?}",
+        report.findings
+    );
+    // `surfaceAlias` (explicit alias) and `modalBg` (diverges in light mode!) must NOT be flagged!
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "duplicate-token"
+                && (f.diagnostic.message.contains("surfaceAlias")
+                    || f.diagnostic.message.contains("modalBg"))),
+        "alias or variant-divergent token falsely flagged: {:?}",
+        report.findings
+    );
+    // `missingInLight` MUST trigger `incomplete-theme-variant`!
+    assert!(
+        report.findings.iter().any(|f| {
+            f.rule_id == "incomplete-theme-variant"
+                && f.diagnostic.message.contains("missingInLight")
+        }),
+        "expected incomplete-theme-variant for missingInLight: {:?}",
+        report.findings
+    );
+    assert_eq!(report.summary.theme_coverage.get("light"), Some(&(4, 5)));
+}
+
+#[test]
+fn static_wcag_contrast_catches_light_mode_failure_even_when_dark_mode_passes() {
+    let tokens = r#"
+public variant light
+
+public token bg = #0a0a0d
+public token subtleText = #e2e8f0
+
+token variant light {
+  bg: #ffffff
+  subtleText: #e2e8f0
+}
+"#;
+    let view = r#"
+target html
+import "./tokens.pc" as theme
+
+public component Banner {
+  render div root {
+    style {
+      background: theme.bg
+      color: theme.subtleText
+    }
+    text "Readable in dark, invisible in light!"
+  }
+}
+"#;
+    let report = lint_mem(
+        &[("tokens.pc", tokens), ("banner.pc", view)],
+        "banner.pc",
+        &LintConfig::strict(),
+    );
+    let contrast = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "wcag-contrast")
+        .expect("expected static wcag-contrast failure in light mode");
+    assert!(
+        contrast.diagnostic.message.contains("`light`"),
+        "expected light theme contrast error: {}",
+        contrast.diagnostic.message
+    );
+}
+
+#[test]
+fn overlap_detects_prefer_mixin_redundant_override_extract_mixin_and_duplicate_buttons() {
+    let tokens = r#"
+public token surface = #121216
+public token ink = #f3f2ed
+public token border = #24242c
+public token space02 = 4px
+public token space03 = 8px
+public token radiusSm = 5px
+public token radiusMd = 8px
+"#;
+    let styles = r#"
+target html
+import "./tokens.pc" as t
+
+public style cardSurface {
+  background: t.surface
+  color: t.ink
+  border: { width: 1px, style: solid, color: t.border }
+  radius: t.radiusMd
+  padding: t.space03
+}
+"#;
+    let ui = r#"
+target html
+import "./tokens.pc" as t
+import "./styles.pc" as s
+
+public component RawCard {
+  render article root {
+    style {
+      background: t.surface
+      color: t.ink
+      border: { width: 1px, style: solid, color: t.border }
+      radius: t.radiusMd
+      padding: t.space03
+    }
+    text "Duplicated mixin"
+  }
+}
+
+public component RedundantCard {
+  render article root {
+    style extends s.cardSurface {
+      background: t.surface
+    }
+    text "Redundant override"
+  }
+}
+
+public component ToolbarButton {
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space02
+      background: t.surface
+      color: t.ink
+      radius: t.radiusSm
+      padding: t.space02
+      cursor: pointer
+    }
+    slot children { text "Save" }
+  }
+}
+
+public component PanelActionBtn {
+  render button root(type: "button") {
+    style {
+      display: inline-flex
+      alignItems: center
+      gap: t.space02
+      background: t.surface
+      color: t.ink
+      radius: t.radiusMd
+      padding: t.space02
+      cursor: pointer
+    }
+    slot children { text "Run" }
+  }
+}
+"#;
+    let report = lint_mem(
+        &[("tokens.pc", tokens), ("styles.pc", styles), ("ui.pc", ui)],
+        "ui.pc",
+        &LintConfig::strict(),
+    );
+    let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(ids.contains(&"prefer-mixin"), "expected prefer-mixin: {ids:?}");
+    assert!(
+        ids.contains(&"redundant-mixin-override"),
+        "expected redundant-mixin-override: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"duplicate-component"),
+        "expected duplicate-component (drifted buttons): {ids:?}"
+    );
+    let dup = report
+        .findings
+        .iter()
+        .find(|f| {
+            f.rule_id == "duplicate-component"
+                && f.diagnostic.message.contains("ToolbarButton")
+        })
+        .expect("expected duplicate-component finding for ToolbarButton vs PanelActionBtn");
+    assert!(
+        dup.diagnostic.message.contains("border-radius"),
+        "expected drifted property diff in message: {}",
+        dup.diagnostic.message
+    );
+}
+
+#[test]
+fn pc_allow_round_trips_suppresses_warns_when_stale_and_enforces_locked_rules() {
+    let tokens = "public token space02 = 4px\n";
+    let src = r#"target html
+import "./tokens.pc" as theme
+
+public component IconNudge {
+  render div root {
+    style {
+      // pc-allow(no-magic-spacing): optical icon alignment
+      marginTop: -2px
+      // pc-allow(no-magic-color): stale allowance that should warn
+      padding: theme.space02
+      // pc-allow(no-magic-spacing)
+      gap: 7px
+    }
+    text "Ok"
+  }
+}
+"#;
+    // 1. Round-trip preservation through `parse_document` -> `serialize_document`!
+    let parsed = parse_document(src, "nudge.pc").expect("parse");
+    assert_eq!(parsed.lint_allows.len(), 3);
+    let serialized = serialize_document(&parsed);
+    assert!(
+        serialized.contains("// pc-allow(no-magic-spacing): optical icon alignment"),
+        "pc-allow comment lost on serialize:\n{serialized}"
+    );
+
+    // 2. Lint evaluation: line 8 suppressed (1 active allowance), line 10 stale (`unnecessary-allow`), line 12 malformed (`invalid-allow`).
+    let report = lint_mem(
+        &[("tokens.pc", tokens), ("nudge.pc", src)],
+        "nudge.pc",
+        &LintConfig::strict(),
+    );
+    assert_eq!(report.allowances.len(), 1);
+    assert_eq!(report.allowances[0].rule, "no-magic-spacing");
+    assert_eq!(report.allowances[0].reason, "optical icon alignment");
+    assert!(
+        report.findings.iter().any(|f| f.rule_id == "unnecessary-allow"),
+        "expected stale unnecessary-allow: {:?}",
+        report.findings
+    );
+    assert!(
+        report.findings.iter().any(|f| f.rule_id == "invalid-allow"),
+        "expected invalid-allow for missing reason: {:?}",
+        report.findings
+    );
+
+    // 3. Locked rule rejects inline bypass!
+    let mut locked_cfg = LintConfig::strict();
+    locked_cfg.locked_rules = vec!["no-magic-spacing".to_string()];
+    let locked_report = lint_mem(
+        &[("tokens.pc", tokens), ("nudge.pc", src)],
+        "nudge.pc",
+        &locked_cfg,
+    );
+    assert!(
+        locked_report.findings.iter().any(|f| {
+            f.rule_id == "invalid-allow" && f.diagnostic.message.contains("locked")
+        }),
+        "expected locked-rule error: {:?}",
+        locked_report.findings
+    );
+}
+
+#[test]
+fn architecture_rules_tokens_only_in_layers_and_path_overrides_work() {
+    let tokens = "public token ink = #f3f2ed\n";
+    let org = "target html\npublic component Org { render div { text \"Org\" } }\n";
+    let atom = r#"
+target html
+import "../tokens.pc" as t
+import "../organisms/org.pc" as org
+
+token sneakLocal = #ff0000
+
+public component Atom {
+  render div {
+    style { color: t.ink }
+    org.Org {}
+  }
+}
+"#;
+    let exploration = r#"
+target html
+public component Sandbox {
+  render div {
+    style { background: #123456; padding: 13px }
+    text "Drafting freely"
+  }
+}
+"#;
+
+    let mut cfg = LintConfig::strict();
+    cfg.tokens_only_in = vec!["tokens.pc".to_string()];
+    cfg.layers = vec![
+        LayerRule {
+            name: "atoms".to_string(),
+            paths: vec!["atoms/**".to_string()],
+            can_import: vec!["tokens".to_string()],
+        },
+        LayerRule {
+            name: "organisms".to_string(),
+            paths: vec!["organisms/**".to_string()],
+            can_import: vec!["tokens".to_string(), "atoms".to_string()],
+        },
+    ];
+    cfg.overrides.push(PathLintOverride {
+        paths: vec!["explorations/**".to_string()],
+        preset: Some(LintPreset::Relaxed),
+        ..Default::default()
+    });
+
+    let report = lint_mem(
+        &[
+            ("tokens.pc", tokens),
+            ("organisms/org.pc", org),
+            ("atoms/atom.pc", atom),
+        ],
+        "atoms/atom.pc",
+        &cfg,
+    );
+    let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(ids.contains(&"tokens-only-in"), "expected tokens-only-in: {ids:?}");
+    assert!(
+        ids.contains(&"layer-import-violation"),
+        "expected layer-import-violation: {ids:?}"
+    );
+
+    // Explorations path override relaxes magic values to Off!
+    let exp_report = lint_mem(
+        &[("explorations/sandbox.pc", exploration)],
+        "explorations/sandbox.pc",
+        &cfg,
+    );
+    assert!(
+        !exp_report.has_errors(),
+        "explorations/** should stay non-blocking: {:?}",
+        exp_report.findings
+    );
+}
+
+#[test]
+fn project_toml_parses_full_paperclip_lint_knobs() {
+    let toml = r#"
+[paperclip]
+dirs = ["pc"]
+
+[paperclip.lint]
+preset = "strict"
+tokens_only_in = ["theme.pc", "tokens.pc"]
+mixins_only_in = ["styles.pc"]
+primitives_only_in = ["primitives.pc"]
+primitive_tags = ["button", "input"]
+locked_rules = ["tokens-only-in", "css-no-important"]
+spacing_scale = [2, 4, 8, 12, 16, 24]
+color_distance_threshold = 6
+overlap_min_props = 5
+overlap_min_percent = 80
+require_logical_properties = true
+
+[paperclip.lint.rules]
+no-magic-color = "error"
+prefer-mixin = "warn"
+
+[paperclip.lint.altitudes]
+dead-code = "warn"
+
+[[paperclip.lint.overrides]]
+paths = ["explorations/**"]
+preset = "relaxed"
+
+[[paperclip.lint.layers]]
+name = "atoms"
+paths = ["atoms/**"]
+can_import = ["tokens"]
+"#;
+    let mut cfg = DotworkProjectConfig::load(std::path::Path::new("/nonexistent"));
+    cfg.apply_toml(toml);
+    let l = &cfg.paperclip.lint;
+    assert_eq!(l.preset, LintPreset::Strict);
+    assert_eq!(l.tokens_only_in, vec!["theme.pc", "tokens.pc"]);
+    assert_eq!(l.mixins_only_in, vec!["styles.pc"]);
+    assert_eq!(l.primitives_only_in, vec!["primitives.pc"]);
+    assert_eq!(l.locked_rules, vec!["tokens-only-in", "css-no-important"]);
+    assert_eq!(l.spacing_scale, vec![2, 4, 8, 12, 16, 24]);
+    assert_eq!(l.color_distance_threshold, 6);
+    assert_eq!(l.overlap_min_props, 5);
+    assert_eq!(l.overlap_min_percent, 80);
+    assert!(l.require_logical_properties);
+    assert_eq!(l.rules.get("no-magic-color"), Some(&LintLevel::Error));
+    assert_eq!(l.rules.get("prefer-mixin"), Some(&LintLevel::Warn));
+    assert_eq!(l.altitudes.get("dead-code"), Some(&LintLevel::Warn));
+    assert_eq!(l.overrides.len(), 1);
+    assert_eq!(l.overrides[0].preset, Some(LintPreset::Relaxed));
+    assert_eq!(l.layers.len(), 1);
+    assert_eq!(l.layers[0].name, "atoms");
+
+    // Verify effective_level respects path override!
+    assert_eq!(
+        l.effective_level("no-magic-color", "components/button.pc"),
+        LintLevel::Error
+    );
+    assert_eq!(
+        l.effective_level("no-magic-color", "explorations/demo.pc"),
+        LintLevel::Error // explicit global rule override still applies unless overridden in path
+    );
+    assert_eq!(
+        l.effective_level("no-magic-spacing", "explorations/demo.pc"),
+        LintLevel::Off
+    );
+}
+
+#[test]
+fn component_state_rules_catch_contradictory_exclusive_combos_and_unstyled_arms() {
+    let src = r#"
+target html
+
+public component Pill {
+  variant size = sm | md | lg
+
+  render div root {
+    style variant sm + lg {
+      opacity: 0.5
+    }
+    style variant md {}
+    text "Pill"
+  }
+}
+"#;
+    let report = lint_mem(&[("pill.pc", src)], "pill.pc", &LintConfig::strict());
+    let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(
+        ids.contains(&"contradictory-variant-combo"),
+        "expected contradictory-variant-combo: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"empty-style-block"),
+        "expected empty-style-block: {ids:?}"
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "contradictory-variant-combo"
+                && f.diagnostic.severity == DiagnosticSeverity::Error)
+    );
+}
+
+#[test]
+fn infer_typography_preview_extracts_primary_font_family_from_expr_comma() {
+    let tokens = r#"
+public token fontSans = "Geist", -apple-system, sans-serif
+"#;
+    let styles = r#"
+target html
+import "./tokens.pc" as theme
+
+public style flatHeading {
+  fontFamily: theme.fontSans
+  fontSize: 18px
+}
+
+public style mapHeading {
+  font: { family: theme.fontSans, size: 16px }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("styles.pc", styles);
+    let graph = PcGraph::load("styles.pc", &loader).expect("load");
+    let iface = paperclip::infer_graph_interface(&graph).expect("infer");
+    let flat = iface
+        .style_mixins
+        .iter()
+        .find(|s| s.name == "flatHeading")
+        .expect("flatHeading");
+    assert_eq!(
+        flat.preview
+            .as_ref()
+            .and_then(|t| t.font_family.as_deref()),
+        Some("Geist")
+    );
+    let map = iface
+        .style_mixins
+        .iter()
+        .find(|s| s.name == "mapHeading")
+        .expect("mapHeading");
+    assert_eq!(
+        map.preview
+            .as_ref()
+            .and_then(|t| t.font_family.as_deref()),
+        Some("Geist")
+    );
+}
+
+#[test]
+fn target_schema_validates_global_style_targets_and_dotwork_toml_parses_css_mode() {
+    let mut reg = paperclip::TargetSchemaRegistry::new();
+    reg.register(paperclip::TargetSchema {
+        id: "swiftui".to_string(),
+        label: "SwiftUI".to_string(),
+        description: "SwiftUI".to_string(),
+        allow_unknown_elements: true,
+        global_style_targets: vec!["Button".to_string(), "TextField".to_string()],
+        ..Default::default()
+    });
+
+    let ok_swift = r#"target swiftui
+public component Settings {
+  render VStack root {
+    slot content {
+      style { color: #ffffff }
+      style global "Button" { background: #52ffd8 }
+    }
+  }
+}
+"#;
+    let ok_graph = PcGraph::load(
+        "settings.pc",
+        &MemoryFileLoader::default().with_file("settings.pc", ok_swift),
+    )
+    .expect("load ok swift");
+    let ok_diags = paperclip::validate_graph(&ok_graph, &reg);
+    assert!(
+        ok_diags
+            .iter()
+            .all(|d| d.code != "pc.unsupported_global_style_target"),
+        "expected Button global target to pass on swiftui: {ok_diags:#?}"
+    );
+
+    let bad_swift = r#"target swiftui
+public component Settings {
+  render VStack root {
+    slot content {
+      style global ".cm-scroller" { color: #52ffd8 }
+    }
+  }
+}
+"#;
+    let bad_graph = PcGraph::load(
+        "bad.pc",
+        &MemoryFileLoader::default().with_file("bad.pc", bad_swift),
+    )
+    .expect("load bad swift");
+    let bad_diags = paperclip::validate_graph(&bad_graph, &reg);
+    assert!(
+        bad_diags
+            .iter()
+            .any(|d| d.code == "pc.unsupported_global_style_target"),
+        "expected CSS selector global target to fail on swiftui: {bad_diags:#?}"
+    );
+
+    let tmp_dir = std::env::temp_dir().join("pc-css-mode-config-test");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    std::fs::write(
+        tmp_dir.join("dotwork.toml"),
+        r#"
+[paperclip]
+css_mode = "atomic"
+
+[paperclip.lint]
+global_style_allowed_in = ["prose/*.pc", "editors/*.pc"]
+"#,
+    )
+    .unwrap();
+    let cfg = paperclip::DotworkProjectConfig::load(&tmp_dir);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    assert_eq!(cfg.paperclip.css_mode, paperclip::CssMode::Atomic);
+    assert_eq!(
+        cfg.paperclip.lint.global_style_allowed_in,
+        vec!["prose/*.pc".to_string(), "editors/*.pc".to_string()]
+    );
+}
+
+#[test]
+fn designer_ux_lints_cover_nested_styles_slot_styles_ambient_props_and_dead_code() {
+    let src = r#"
+target html
+
+token ink = #111827
+token accent = #2563eb
+
+public style cardChrome {
+  color: ink
+  style variant hover {
+    color: accent
+    background: #ff0099
+  }
+  style "::after" {
+  }
+}
+
+public component Prose {
+  variant compact
+  render article {
+    slot children {
+      style {
+        color: ink
+        fontSize: 16px
+        padding: 16px
+      }
+      style variant compact {
+        fontSize: 14px
+      }
+      style global "blockquote" {
+        paddingLeft: 12px
+      }
+    }
+  }
+}
+"#;
+    let report = lint_mem(&[("prose.pc", src)], "prose.pc", &LintConfig::default());
+    let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+
+    // 1. Box/layout prop `padding` on ambient `slot { style }` is flagged by `slot-non-ambient-style`
+    //    while `paddingLeft` inside `style global "blockquote"` is allowed!
+    let slot_findings: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "slot-non-ambient-style")
+        .collect();
+    assert_eq!(
+        slot_findings.len(),
+        1,
+        "expected exactly 1 slot-non-ambient-style finding for ambient `padding`: {:#?}",
+        report.findings
+    );
+    assert!(
+        slot_findings[0].diagnostic.message.contains("padding"),
+        "{:?}",
+        slot_findings[0]
+    );
+
+    // 2. Nested styles inside `public style` receive full lint coverage (`no-magic-color` + `empty-style-block`)
+    assert!(
+        ids.contains(&"no-magic-color"),
+        "expected no-magic-color inside nested `style variant hover`: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"empty-style-block"),
+        "expected empty-style-block on empty nested `style \"::after\"`: {ids:?}"
+    );
+
+    // 3. Dead-code & variant usage walks nested styles and `slot` styles — zero false positives!
+    assert!(
+        !ids.contains(&"unused-token"),
+        "token `accent` used inside nested hover and `ink` used inside slot must NOT be flagged unused: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"unused-variant"),
+        "variant `compact` used inside `slot children {{ style variant compact }}` must NOT be flagged unused: {ids:?}"
+    );
+}

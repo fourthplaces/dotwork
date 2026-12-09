@@ -24,6 +24,7 @@ import {
   ShortcutsModal,
 } from '@dotwork/ui';
 import { formatAgentStepBadge } from './session/agentUi.ts';
+import { useHistoryReel } from './session/useHistoryReel.ts';
 import type { WorkspaceChannelClient } from './session/channelClient.ts';
 import {
   createStudioAttentionController,
@@ -280,6 +281,10 @@ export interface DotworkStudioProps {
    * workspace is Dotwork Studio's own `libs/ui/src/studio-ui.dotproj`). Defaults to `false`.
    */
   enableSelfHostHmr?: boolean;
+  /** Stable per-window identity (`?window=<id>` or tab-minted on load) isolating multi-window steering. */
+  windowId?: string | null;
+  /** True when `windowId` came from an explicit `?window=<id>` host/agent binding. */
+  windowBound?: boolean;
   /** Hide the built-in Chat tab, for hosts whose own agent drives the session over MCP. */
   hideChat?: boolean;
   /** Called when the person selects (or clears) something on the canvas, so a host can show it
@@ -327,10 +332,17 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       initialRightTab,
       onRightTabChange,
       hideChat = false,
+      windowId = null,
+      windowBound = false,
       onSelectionContext,
       onFollowChange,
       enableSelfHostHmr = false,
     } = props;
+
+    const windowIdRef = useRef<string | null>(windowId ?? null);
+    windowIdRef.current = windowId ?? null;
+    const windowBoundRef = useRef<boolean>(Boolean(windowBound && windowId));
+    windowBoundRef.current = Boolean(windowBound && windowId);
 
     const liveCssOverlayRef = useRef<LiveCssOverlayController | null>(null);
     useEffect(() => {
@@ -465,7 +477,17 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
           createHtmlStageHost(ctx, {
             renderMode: 'canvas',
             resolveBackingModule: sessionClient
-              ? (src) => loadCodeModule(sessionClient.codeEsmUrl(src), Date.now())
+              ? (src, _target, opts) =>
+                  loadCodeModule(
+                    sessionClient.codeEsmUrl(src, {
+                      beatId: opts?.beatId,
+                      hash: opts?.scriptHash,
+                    }),
+                    opts?.scriptHash ?? opts?.beatId,
+                  )
+              : undefined,
+            resolveAssetUrl: sessionClient
+              ? (relPath, beatId) => sessionClient.assetUrl(relPath, beatId)
               : undefined,
             onNeedsHydrate: sessionClient
               ? () => {
@@ -658,6 +680,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         initialState: seedState,
         deps: {
           sessionClient,
+          windowId,
+          windowBound,
           onChannelClientChanged: (client) => {
             channelClientRef.current = client;
           },
@@ -1314,6 +1338,19 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
       [machine],
     );
 
+    const historyReel = useHistoryReel({
+      sessionClient: sessionClient ?? null,
+      getHost: () => hostRef.current,
+      getActiveCanvasPath: () => {
+        const st = machine.getState();
+        return st.session.activePcPath ?? selectActiveProject(st)?.pcPath ?? projectRef.current.pcPath ?? null;
+      },
+      onSnapshotApplied: (snap) => syncSnapshotRef.current?.(snap),
+      onNotice: (kind, text) => machine.dispatch({ type: 'store/noticeShown', kind, text }),
+    });
+    const historyReelRef = useRef(historyReel);
+    historyReelRef.current = historyReel;
+
     // Attach studio live-socket capture, HMR, and staging sync onto the channel owned by `channelEngine`.
     useEffect(() => {
       if (!sessionClient) return;
@@ -1360,6 +1397,13 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         onRequestAiFix: requestEngineAiFix,
         selectPcPage: (path, focusTargetId, selectNodeId, opts) => {
           handleSelectPcPageRef.current?.(path, focusTargetId, selectNodeId, opts);
+        },
+        isHistoryModeActive: () => historyReelRef.current.isActiveRef.current,
+        onLiveUpdateDuringHistoryMode: () => {
+          historyReelRef.current.actions.notifyLiveUpdated();
+        },
+        onTakesUpdated: (takes, refs) => {
+          historyReelRef.current.actions.syncActiveTakes(takes, refs);
         },
       });
 
@@ -1460,6 +1504,15 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         dispatch: (ev) => {
           if (ev.type === 'ui/escapePressed') {
             dispatchShell({ type: 'setShortcutsOpen', open: false });
+            const hr = historyReelRef.current;
+            if (hr.isActiveRef.current) {
+              if (hr.state.prepared || hr.state.preparing) {
+                hr.actions.dismissPrepared();
+              } else {
+                void hr.actions.exitHistoryMode();
+              }
+              return;
+            }
           }
           machine.dispatch(ev);
         },
@@ -1883,6 +1936,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         getHost: () => hostRef.current,
         getMySessionId: () => channelClientRef.current?.currentSessionId ?? null,
         getMyPrincipalId: () => channelClientRef.current?.currentPrincipalId ?? null,
+        getMyWindowId: () => windowIdRef.current,
+        isMyWindowBound: () => windowBoundRef.current,
         getSessionWorkspaceId: () => sessionIdRef.current,
         getDraggingControls: () => draggingControlsRef.current,
         selectPcPage: (path, comp, nodeId, opts) => {
@@ -2055,6 +2110,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             }}
             onRecordRecentEdit={recordRecentEdit}
             attention={attentionActions}
+            historyReel={historyReel}
           />
           <SessionOverlays
             sessionClient={sessionClient}

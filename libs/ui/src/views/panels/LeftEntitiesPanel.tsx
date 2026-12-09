@@ -1296,7 +1296,9 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                                 : undefined,
                             title: isFallbackPreview
                               ? `${layer.name} · Default slot content (read-only preview)`
-                              : layer.kind === 'instance' && layer.componentRef
+                              : (layer.kind === 'instance' ||
+                                    (layer.kind === 'component' && !layer.hasChildren)) &&
+                                  layer.componentRef
                                 ? `${layer.name} · Instance of ${layer.componentRef} (double-click to edit)`
                                 : layer.kind === 'insert'
                                   ? `Slot "${layer.slotName ?? layer.name}" (${layer.slotState ?? 'slot'}) · Drop layers or click + to fill`
@@ -1319,7 +1321,11 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                             onClick: handleRowClick,
                             onDoubleClick: (e) => {
                               e.stopPropagation();
-                              if (layer.kind === 'instance' && layer.componentSourceId) {
+                              if (
+                                (layer.kind === 'instance' ||
+                                  (layer.kind === 'component' && !layer.hasChildren)) &&
+                                layer.componentSourceId
+                              ) {
                                 drillIntoComponent(
                                   layer.componentSourceId,
                                   layer.componentRef ?? undefined,

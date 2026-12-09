@@ -1,0 +1,528 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+import "./atoms.pc" as a
+import "./molecules.pc" as m
+import "./organisms.pc" as o
+import "./bar-compositions.pc" as bars
+import "./stage-composition.pc" as stageDemo
+
+style artboardShell {
+  display: flex
+  flexDirection: column
+  gap: t.space6
+  padding: t.space8
+  radius: t.radiusXl
+  border: { width: 1px, style: solid, color: t.border }
+  background: t.bgCanvas
+  color: t.inkPrimary
+  font: { family: t.fontSans, size: t.textBody }
+  overflow: hidden
+}
+
+style groupCard {
+  display: flex
+  flexDirection: column
+  gap: t.space4
+  padding: t.space5
+  radius: t.radiusLg
+  border: { width: 1px, style: solid, color: t.borderSubtle }
+  background: t.bgChrome
+}
+
+style hRow {
+  display: flex
+  alignItems: center
+  flexWrap: wrap
+  gap: t.space4
+}
+
+style surfaceStepRow {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: t.space4
+  padding: { x: t.space4, y: t.space3 }
+  radius: t.radiusSm
+  border: { width: 1px, style: solid, color: t.border }
+}
+
+/**
+ * 00 · Foundations — Unified 4-Level Surfaces, 6-Step Type & 12-Step Spacing Ladder
+ * @frame(x: 40, y: 40, width: 480, height: 920)
+ */
+public component FoundationsBoard {
+  render div board {
+    style extends artboardShell {
+      width: 480px
+      minHeight: 920px
+    }
+
+    div header {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space1
+      }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") {
+        text "00 · FOUNDATIONS"
+      }
+      a.Text(role: "headline") {
+        text "Elevation, Type & 12-Step Space"
+      }
+      a.Text(role: "caption", tone: "muted") {
+        text "One neutral-zinc hue across L0–L3 · Modals, Menus & Bars share L2 bgOverlay"
+      }
+    }
+
+    div elevationCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") {
+        text "SURFACE ELEVATION LADDER (CONSISTENT ACROSS MODALS, POPOVERS & PANELS)"
+      }
+      div l0 {
+        style extends surfaceStepRow { background: t.bgCanvas }
+        a.Text(role: "caption", weight: "medium") { text "L0 · Canvas Backdrop" }
+        a.Text(role: "mono", tone: "muted") { text "bgCanvas · #09090b" }
+      }
+      div l1 {
+        style extends surfaceStepRow { background: t.bgChrome }
+        a.Text(role: "caption", weight: "medium") { text "L1 · Panels & Sidebars" }
+        a.Text(role: "mono", tone: "muted") { text "bgChrome · #111114" }
+      }
+      div lSub {
+        style extends surfaceStepRow { background: t.bgSubtle }
+        a.Text(role: "caption", weight: "medium") { text "L1.5 · Modal Footers / Tracks" }
+        a.Text(role: "mono", tone: "muted") { text "bgSubtle · #141418" }
+      }
+      div l2 {
+        style extends surfaceStepRow { background: t.bgOverlay }
+        a.Text(role: "caption", weight: "medium") { text "L2 · Modals, Menus & Bars" }
+        a.Text(role: "mono", tone: "accent") { text "bgOverlay · #16161a" }
+      }
+      div l3 {
+        style extends surfaceStepRow { background: t.bgControl }
+        a.Text(role: "caption", weight: "medium") { text "L3 · Inputs, Buttons & Selects" }
+        a.Text(role: "mono", tone: "muted") { text "bgControl · #1c1c21" }
+      }
+      div accentSwatches {
+        style extends hRow
+        div sSolid { style { width: 26px; height: 26px; radius: t.radiusSm; background: t.solidFill } }
+        div sAccent { style { width: 26px; height: 26px; radius: t.radiusSm; background: t.accent } }
+        div sComp { style { width: 26px; height: 26px; radius: t.radiusSm; background: t.component } }
+        div sSlot { style { width: 26px; height: 26px; radius: t.radiusSm; background: t.slot } }
+        div sSuccess { style { width: 26px; height: 26px; radius: t.radiusSm; background: t.success } }
+        div sWarn { style { width: 26px; height: 26px; radius: t.radiusSm; background: t.warning } }
+        div sDanger { style { width: 26px; height: 26px; radius: t.radiusSm; background: t.danger } }
+        a.Text(role: "mono", tone: "faint") { text "Semantics" }
+      }
+    }
+
+    div typeCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") {
+        text "TYPOGRAPHY RAMP · GEIST + GEIST MONO"
+      }
+      a.Text(role: "headline") { text "Headline · 19px / 600" }
+      a.Text(role: "title") { text "Title · 15px / 600" }
+      a.Text(role: "callout", weight: "medium") { text "Callout · 13px / 500" }
+      a.Text(role: "body") { text "Body / Control · 12px / 400" }
+      a.Text(role: "caption", tone: "secondary") { text "Caption / Field Label · 11px / 400" }
+      a.Text(role: "micro", tone: "muted") { text "Micro / Section Header · 10px / 500" }
+      a.Text(role: "mono", tone: "accent") { text "Mono · 11px · 47.0px · #818CF8" }
+    }
+
+    div spacingCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") {
+        text "COMPLETE 12-STEP SPACING SCALE (2PX → 64PX)"
+      }
+      div bars {
+        style {
+          display: flex
+          flexDirection: column
+          gap: t.space2
+        }
+        div s1 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space1; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space1 · 2px (micro hairline)" }
+        }
+        div s2 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space2; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space2 · 4px (tight gap)" }
+        }
+        div s3 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space3; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space3 · 6px (control padding)" }
+        }
+        div s4 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space4; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space4 · 8px (base unit)" }
+        }
+        div s5 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space5; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space5 · 12px (panel inset)" }
+        }
+        div s6 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space6; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space6 · 16px (card / modal body)" }
+        }
+        div s7 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space7; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space7 · 20px (section rhythm)" }
+        }
+        div s8 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space8; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space8 · 24px (board padding)" }
+        }
+        div s9 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space9; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space9 · 32px (major cluster)" }
+        }
+        div s10 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space10; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space10 · 40px (artboard gutter)" }
+        }
+        div s11 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space11; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space11 · 48px (page margin)" }
+        }
+        div s12 { style { display: flex; alignItems: center; gap: t.space4 }
+          div bar { style { width: t.space12; height: 7px; radius: 2px; background: t.accent } }
+          a.Text(role: "mono", tone: "muted") { text "space12 · 64px (hero / gallery)" }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 01 · Atoms — Buttons, Badges, Chips, Inputs, Toggles & Avatars
+ * @frame(x: 560, y: 40, width: 440, height: 920)
+ */
+public component AtomsBoard {
+  render div board {
+    style extends artboardShell {
+      width: 440px
+      minHeight: 920px
+    }
+
+    div header {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space1
+      }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") {
+        text "01 · ATOMS"
+      }
+      a.Text(role: "headline") {
+        text "Indivisible Primitives"
+      }
+      a.Text(role: "caption", tone: "muted") {
+        text "All interactive fills unified on L3 bgControl"
+      }
+    }
+
+    div buttonsCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") {
+        text "BUTTONS & ICON BUTTONS"
+      }
+      div tones {
+        style extends hRow
+        a.Button(tone: "solid") { text "Primary" }
+        a.Button(tone: "accent") { text "Accent" }
+        a.Button(tone: "subtle") { text "Subtle" }
+        a.Button(tone: "ghost") { text "Ghost" }
+        a.Button(tone: "danger") { text "Delete" }
+      }
+      div sizes {
+        style extends hRow
+        a.Button(tone: "subtle", size: "xs") { text "XS · 22px" }
+        a.Button(tone: "subtle", size: "sm") { text "SM · 26px" }
+        a.Button(tone: "subtle", size: "md") { text "MD · 32px" }
+        a.Button(tone: "solid", size: "xs", shape: "pill") { text "Pill" }
+      }
+      div icons {
+        style extends hRow
+        a.IconButton(tone: "ghost", size: "xs") { i.IconClose(size: "xs") }
+        a.IconButton(tone: "subtle", size: "sm") { i.IconPlus }
+        a.IconButton(tone: "active", size: "sm") { i.IconSparkles }
+        a.IconButton(tone: "solid", size: "sm") { i.IconPointer }
+        a.IconButton(tone: "subtle", size: "sm", shape: "circle") { i.IconChevronLeft }
+      }
+    }
+
+    div badgesCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") {
+        text "BADGES, CHIPS & SHORTCUTS"
+      }
+      div badges {
+        style extends hRow
+        a.Badge(tone: "neutral") { text "Neutral" }
+        a.Badge(tone: "accent") { text "Token" }
+        a.Badge(tone: "component") { text "Component" }
+        a.Badge(tone: "slot") { text "1 slot" }
+        a.Badge(tone: "success") { text "Live" }
+        a.Badge(tone: "warning") { text "Draft" }
+        a.Badge(tone: "danger") { text "Error" }
+      }
+      div chips {
+        style extends hRow
+        a.Chip(active: true) { text "All" }
+        a.Chip { text "Components" }
+        a.Chip(tone: "success") {
+          insert leading { a.StatusDot(tone: "success") }
+          text "Live synced"
+        }
+        a.Kbd { text "⌘K" }
+        a.Kbd { text "Esc" }
+      }
+    }
+
+    div inputsCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") {
+        text "INPUTS, TOGGLES, CHECKBOXES & PRESENCE"
+      }
+      a.Input { text "Default · 12px" }
+      a.Input(focused: true) { text "Focused · t.radiusMd" }
+      a.Input(invalid: true) { text "Invalid token reference" }
+      div controls {
+        style extends hRow
+        a.Toggle
+        a.Toggle(checked: true)
+        a.Checkbox
+        a.Checkbox(checked: true)
+        a.Swatch
+        a.Swatch(selected: true)
+        div avatarDemo {
+          style {
+            display: inline-flex
+            alignItems: center
+          }
+          a.Avatar(tone: "neutral", online: true) { text "ME" }
+          a.Avatar(tone: "warning", stacked: true, online: true) { text "D4" }
+          a.Avatar(tone: "success", stacked: true, online: true, following: true) { text "D6" }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 02 · Molecules — Controls, Rows, Dropdowns & Menus
+ * @frame(x: 1040, y: 40, width: 440, height: 920)
+ */
+public component MoleculesBoard {
+  render div board {
+    style extends artboardShell {
+      width: 440px
+      minHeight: 920px
+    }
+
+    div header {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space1
+      }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") {
+        text "02 · MOLECULES"
+      }
+      a.Text(role: "headline") {
+        text "Interactive Assemblies"
+      }
+      a.Text(role: "caption", tone: "muted") {
+        text "Menus & Toasts share L2 bgOverlayGlass with Modals & Floating Bars"
+      }
+    }
+
+    div switchersCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") {
+        text "SEGMENTED, DROPDOWN TRIGGERS & TABS"
+      }
+      div segWrap {
+        style extends hRow
+        m.SegmentedControl {
+          m.SegmentItem(active: true) { text "Design" }
+          m.SegmentItem { text "Preview" }
+        }
+        m.DropdownTrigger { text "Code" }
+        m.DropdownTrigger(open: true) { text "Variants" }
+      }
+      m.TabBar {
+        m.TabItem(active: true) { text "Design" }
+        m.TabItem { text "Properties" }
+        m.TabItem {
+          text "Components"
+          insert count {
+            a.Badge { text "14" }
+          }
+        }
+      }
+    }
+
+    div rowsCard {
+      style extends groupCard
+      a.Text(role: "micro", tone: "muted", weight: "semibold") {
+        text "FIELD & TREE ROWS"
+      }
+      m.FieldRow {
+        insert label { a.Text(role: "caption", tone: "secondary") { text "Corner Radius" } }
+        insert control { a.Input { text "8px" } }
+      }
+      m.FieldRow {
+        insert label { a.Text(role: "caption", tone: "secondary") { text "Compact Mode" } }
+        insert control { a.Toggle(checked: true) }
+      }
+      a.Divider
+      m.TreeRow(kind: "folder", depth: "d0") {
+        insert caret { i.IconChevronDown(size: "xs") }
+        insert glyph { i.IconFolderOpen }
+        text "pc"
+      }
+      m.TreeRow(kind: "component", depth: "d1", selected: true) {
+        insert caret { i.IconChevronDown(size: "xs") }
+        insert glyph { i.IconComponent }
+        text "Button"
+        insert badge { a.Badge(tone: "component") { text "Atom" } }
+      }
+      m.TreeRow(kind: "slot", depth: "d2") {
+        insert glyph { i.IconSlot }
+        text "children"
+        insert badge { a.Badge(tone: "slot") { text "slot" } }
+      }
+    }
+
+    div menuCard {
+      style extends hRow
+      m.MenuSurface {
+        m.MenuHeading { text "Component Actions" }
+        m.MenuRow(active: true) {
+          text "Promote to Atom"
+          insert trailing { a.Kbd { text "⌘G" } }
+        }
+        m.MenuRow {
+          text "Bind Design Token"
+          insert trailing { a.Kbd { text "T" } }
+        }
+        a.Divider
+        m.MenuRow(danger: true) {
+          text "Detach Instance"
+        }
+      }
+    }
+
+    m.Toast(tone: "success") {
+      text "Design Kit synced · 0 drift warnings"
+    }
+  }
+}
+
+/**
+ * 03 · Organisms — Unified L1 Panel vs L2 Modal & Toolbar Consistency
+ * @frame(x: 1520, y: 40, width: 420, height: 920)
+ */
+public component OrganismsBoard {
+  render div board {
+    style extends artboardShell {
+      width: 420px
+      minHeight: 920px
+    }
+
+    div header {
+      style {
+        display: flex
+        flexDirection: column
+        gap: t.space1
+      }
+      a.Text(role: "micro", tone: "accent", weight: "semibold") {
+        text "03 · ORGANISMS"
+      }
+      a.Text(role: "headline") {
+        text "Composed Studio Chrome"
+      }
+      a.Text(role: "caption", tone: "muted") {
+        text "Panel (L1 bgChromeGlass) · Toolbar & ModalCard share L2 bgOverlayGlass"
+      }
+    }
+
+    div dockWrap {
+      style extends hRow
+      o.FloatingToolbar {
+        m.SegmentedControl(surface: "inline") {
+          m.SegmentItem(active: true) { text "Design" }
+          m.SegmentItem { text "Preview" }
+        }
+        a.Divider(orientation: "vertical")
+        a.IconButton(tone: "active") { i.IconSparkles }
+        a.Text(role: "mono", tone: "secondary") { text "100%" }
+      }
+    }
+
+    o.Panel {
+      m.TabBar {
+        m.TabItem(active: true) { text "Inspector" }
+        m.TabItem { text "Tokens" }
+      }
+      o.SectionPanel {
+        insert title { a.Text(role: "micro", tone: "muted", weight: "semibold") { text "SURFACE" } }
+        insert actions { a.IconButton(size: "sm") { i.IconPlus } }
+        m.FieldRow {
+          insert label { a.Text(role: "caption", tone: "secondary") { text "Fill" } }
+          insert control { a.Input { text "t.bgChromeGlass" } }
+        }
+        m.FieldRow {
+          insert label { a.Text(role: "caption", tone: "secondary") { text "Overlay" } }
+          insert control { a.Input { text "t.bgOverlayGlass" } }
+        }
+      }
+    }
+
+    o.ModalCard {
+      m.FieldRow {
+        insert label { a.Text(role: "caption", tone: "secondary") { text "Name" } }
+        insert control { a.Input(focused: true) { text "bgOverlay" } }
+      }
+      m.FieldRow {
+        insert label { a.Text(role: "caption", tone: "secondary") { text "Value" } }
+        insert control { a.Input { text "#16161a" } }
+      }
+    }
+  }
+}
+
+/**
+ * 04A · Top Bar Modalities — Strict 2-Bar Rule & Colorizable Shells
+ * @frame(x: 40, y: 1000, width: 780, height: 1080)
+ */
+public component TopBarShowcase {
+  render div frame {
+    bars.TopBarCompositionDemo
+  }
+}
+
+/**
+ * 04B · Bottom Dock Modalities — Lenses, Attached Shelves & Change Reel
+ * @frame(x: 860, y: 1000, width: 780, height: 1080)
+ */
+public component BottomBarShowcase {
+  render div frame {
+    bars.BottomBarCompositionDemo
+  }
+}
+
+/**
+ * 05 · Full Design Stage — Entire 1440×900 Studio Composed 100% from the Design Kit
+ * @frame(x: 40, y: 2140, width: 1440, height: 900)
+ */
+public component FullDesignStageShowcase {
+  render div frame {
+    stageDemo.FullDesignStage
+  }
+}

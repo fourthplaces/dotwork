@@ -745,3 +745,158 @@ test('T49: Spatial Pointing covers Control, Layer, Region (norm/world 2- & 4-tup
   controller.dispose();
   m.dispose();
 });
+
+test('Window-bound Auto-Follow isolates paired agent from unrelated agents while allowing manual peer follow', () => {
+  const m = createMachine({ reducer: rootReducer, initialState });
+  m.dispatch({
+    type: 'ui/canvasResized',
+    size: { width: 1200, height: 800 },
+    viewportWidth: 1400,
+  });
+  m.dispatch({ type: 'session/activePcPathChanged', path: 'screen-a.pc' });
+  m.dispatch({
+    type: 'stage/rectsCaptured',
+    rects: {
+      HeroA: { x: 100, y: 100, width: 300, height: 200 },
+      FooterB: { x: 800, y: 500, width: 300, height: 120 },
+    },
+  });
+  m.dispatch({ type: 'session/followModeUpdated', mode: { kind: 'auto', paused: false, activePeerId: null, speakerLockedUntilMs: 0 } });
+
+  const switchedPages: string[] = [];
+  const controller = createStudioAttentionController({
+    getState: () => m.getState(),
+    dispatch: (ev) => m.dispatch(ev),
+    getHost: () => null,
+    getMySessionId: () => 'sess-win-a',
+    getMyPrincipalId: () => 'p:local-owner',
+    getMyWindowId: () => 'win_chat_a',
+    isMyWindowBound: () => true,
+    getSessionWorkspaceId: () => 'ws-1',
+    getDraggingControls: () => new Set(),
+    selectPcPage: (path) => {
+      switchedPages.push(path);
+      m.dispatch({ type: 'session/activePcPathChanged', path });
+    },
+    adapter: {
+      prefersReducedMotion: () => true,
+      isWindowVisibleAndFocused: () => true,
+      isTextInputFocused: () => false,
+      pulseControlRow: () => {},
+      pulseLayerRow: () => {},
+      animateTransform: (_from, to, _ms, onFrame) => {
+        onFrame(to);
+        return () => {};
+      },
+      mount: () => () => {},
+    },
+  });
+
+  // 1) Unrelated Agent B (`windowId: 'win_chat_b'`) emits an ambient pointer + implicit file focus ->
+  //    Window A (`win_chat_a`) MUST ignore it (no beacon, no page switch, no nudge spam).
+  m.dispatch({
+    type: 'session/collaboratorsUpdated',
+    collaborators: [
+      {
+        id: 'sess-agent-b',
+        principalId: 'mcp:chat-b',
+        windowId: 'win_chat_b',
+        windowBound: true,
+        kind: 'agent',
+        name: 'Antigravity B',
+        focus: { activePcPath: 'screen-b.pc', selectedEntityId: 'FooterB', lockedParams: [], layers: [], controls: [] },
+        pointer: {
+          id: 'ptr-b-1',
+          intent: 'ambient',
+          stops: [{ target: { kind: 'node', file: 'screen-a.pc', id: 'FooterB' }, caption: 'B work' }],
+          atMs: Date.now(),
+          expiresAtMs: Date.now() + 10_000,
+        },
+      },
+    ],
+  });
+  controller.onCollaboratorsChanged();
+  assert.equal(m.getState().session.activeBeacon, null);
+  assert.equal(m.getState().session.attentionNudge, null);
+  assert.deepEqual(switchedPages, []);
+
+  // 1b) Defense-in-depth: even a principal-wide Show without `targetSessionId` from Agent B
+  //     (`windowId: 'win_chat_b'`) MUST NOT hijack Window A (`win_chat_a`).
+  m.dispatch({
+    type: 'session/collaboratorsUpdated',
+    collaborators: [
+      {
+        id: 'sess-agent-b',
+        principalId: 'mcp:chat-b',
+        windowId: 'win_chat_b',
+        windowBound: true,
+        kind: 'agent',
+        name: 'Antigravity B',
+        pointer: {
+          id: 'ptr-b-show-wildcard',
+          intent: 'show',
+          targetPrincipalId: 'p:local-owner',
+          stops: [{ target: { kind: 'node', file: 'screen-a.pc', id: 'FooterB' }, caption: 'Wildcard Show B' }],
+          atMs: Date.now(),
+          expiresAtMs: Date.now() + 10_000,
+        },
+      },
+    ],
+  });
+  controller.onCollaboratorsChanged();
+  assert.equal(m.getState().session.activeBeacon, null);
+  assert.equal(m.getState().session.attentionNudge, null);
+
+  // 2) Paired Agent A (`windowId: 'win_chat_a'`) emits an ambient pointer -> Window A follows immediately!
+  m.dispatch({
+    type: 'session/collaboratorsUpdated',
+    collaborators: [
+      {
+        id: 'sess-agent-a',
+        principalId: 'mcp:chat-a',
+        windowId: 'win_chat_a',
+        windowBound: true,
+        kind: 'agent',
+        name: 'Antigravity A',
+        pointer: {
+          id: 'ptr-a-1',
+          intent: 'ambient',
+          stops: [{ target: { kind: 'node', file: 'screen-a.pc', id: 'HeroA' }, caption: 'A work' }],
+          atMs: Date.now(),
+          expiresAtMs: Date.now() + 10_000,
+        },
+      },
+    ],
+  });
+  controller.onCollaboratorsChanged();
+  assert.ok(m.getState().session.activeBeacon?.id.startsWith('ptr-a-1:'));
+  assert.equal(m.getState().session.activeBeacon?.authorName, 'Antigravity A');
+
+  // 3) User explicitly switches Window A to follow Agent B manually -> explicit user intent wins!
+  m.dispatch({ type: 'session/followModeUpdated', mode: { kind: 'peer', peerId: 'sess-agent-b', paused: false } });
+  m.dispatch({
+    type: 'session/collaboratorsUpdated',
+    collaborators: [
+      {
+        id: 'sess-agent-b',
+        principalId: 'mcp:chat-b',
+        windowId: 'win_chat_b',
+        windowBound: true,
+        kind: 'agent',
+        name: 'Antigravity B',
+        pointer: {
+          id: 'ptr-b-2',
+          intent: 'ambient',
+          stops: [{ target: { kind: 'node', file: 'screen-a.pc', id: 'FooterB' }, caption: 'Manual follow B' }],
+          atMs: Date.now(),
+          expiresAtMs: Date.now() + 10_000,
+        },
+      },
+    ],
+  });
+  controller.onCollaboratorsChanged();
+  assert.ok(m.getState().session.activeBeacon?.id.startsWith('ptr-b-2:'));
+
+  controller.dispose();
+  m.dispose();
+});

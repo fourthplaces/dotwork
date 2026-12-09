@@ -797,7 +797,7 @@ fn t42_native_codegen_escapes_strings_and_rejects_invalid_kotlin_package() {
 
 public component InjectionCard {
     prop label: string = "Hello\n\"world\" $evil"
-    render div {
+    render VStack {
         text "Price: $100 \"quoted\"\nline2"
     }
 }
@@ -1474,4 +1474,56 @@ public component ActivityScreen {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test]
+fn comma_separated_font_stack_token_extracts_primary_family_on_native_targets() {
+    let tokens = r#"
+public token fontSans = "Geist", -apple-system, sans-serif
+"#;
+    let swift_view = r#"
+target swiftui
+import "./tokens.pc" as theme
+
+public component Label {
+  render Text root {
+    style {
+      fontFamily: theme.fontSans
+      fontSize: 16px
+    }
+    text "Hello Geist"
+  }
+}
+"#;
+    let compose_view = r#"
+target compose
+import "./tokens.pc" as theme
+
+public component Label {
+  render Text root {
+    style {
+      font: { family: theme.fontSans, size: 16px }
+    }
+    text "Hello Geist"
+  }
+}
+"#;
+    let loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("label.pc", swift_view)
+        .with_file("label_compose.pc", compose_view);
+    let graph = PcGraph::load("label.pc", &loader).expect("load");
+    let out = compile_swiftui(&graph).expect("compile swiftui");
+    assert!(
+        out.swift.contains(r#".custom("Geist""#),
+        "expected primary font family `Geist` extracted from Expr::Comma in SwiftUI:\n{}",
+        out.swift
+    );
+    let compose_graph = PcGraph::load("label_compose.pc", &loader).expect("load compose");
+    let compose_out = compile_compose(&compose_graph).expect("compile compose");
+    assert!(
+        compose_out.kotlin.contains("Geist"),
+        "expected primary font family `Geist` extracted from Expr::Comma in Compose:\n{}",
+        compose_out.kotlin
+    );
 }

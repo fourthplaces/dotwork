@@ -338,17 +338,25 @@ impl AssetResolver for MemoryAssetResolver {
 pub struct HttpUrlAssetResolver {
     /// Base URL prefix (e.g. `"http://127.0.0.1:8651/api/dotwork/sessions/sess-1/assets"`).
     pub base_url: String,
+    /// Optional content-addressed blob base URL (e.g. `".../sessions/sess-1/history/blob"`).
+    /// When a resolved key has an entry in `blob_hashes`, emits `{blob_base_url}/{sha256}?name={key}`
+    /// for immutable browser caching, zero deleted-asset 404s, and exact diffing on overwrites.
+    pub blob_base_url: Option<String>,
     /// Known relative asset keys available from the session (`.dotproj` `assets/` or disk root).
     pub root_dir: Option<PathBuf>,
     pub known_keys: BTreeMap<String, ()>,
+    /// Optional normalized asset key -> content SHA-256 map from the active `TreeView`.
+    pub blob_hashes: BTreeMap<String, String>,
 }
 
 impl HttpUrlAssetResolver {
     pub fn new(base_url: impl Into<String>, root_dir: Option<PathBuf>) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
+            blob_base_url: None,
             root_dir,
             known_keys: BTreeMap::new(),
+            blob_hashes: BTreeMap::new(),
         }
     }
 
@@ -360,6 +368,27 @@ impl HttpUrlAssetResolver {
         for k in keys {
             let norm = normalize_path(&k.into());
             self.known_keys.insert(norm.trim_start_matches('/').to_string(), ());
+        }
+        self
+    }
+
+    /// Attach immutable content-addressed blob hashes from a `TreeView` so every resolved asset
+    /// URL is pinned to its exact historical/live SHA-256 (`{blob_base_url}/{sha256}?name={key}`).
+    pub fn with_blob_hashes<I, K, V>(mut self, blob_base_url: impl Into<String>, entries: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        self.blob_base_url = Some(blob_base_url.into().trim_end_matches('/').to_string());
+        for (k, sha) in entries {
+            let norm = normalize_path(&k.into());
+            let clean = norm.trim_start_matches('/').to_string();
+            let sha_s = sha.into();
+            if !clean.is_empty() && !sha_s.is_empty() {
+                self.known_keys.insert(clean.clone(), ());
+                self.blob_hashes.insert(clean, sha_s);
+            }
         }
         self
     }
@@ -400,8 +429,18 @@ impl HttpUrlAssetResolver {
 impl AssetResolver for HttpUrlAssetResolver {
     fn resolve_asset(&self, from_file: &str, raw_ref: &str) -> Option<ResolvedAsset> {
         let key = self.resolve_key(from_file, raw_ref)?;
-        let mime = mime_for_path(&key).to_string();
-        let href = format!("{}/{}", self.base_url, key.trim_start_matches('/'));
+        let clean = key.trim_start_matches('/');
+        let mime = mime_for_path(clean).to_string();
+        let href = if let (Some(ref blob_base), Some(sha)) = (
+            &self.blob_base_url,
+            self.blob_hashes
+                .get(clean)
+                .or_else(|| clean.strip_prefix("assets/").and_then(|s| self.blob_hashes.get(s))),
+        ) {
+            format!("{blob_base}/{sha}?name={clean}")
+        } else {
+            format!("{}/{clean}", self.base_url)
+        };
         Some(ResolvedAsset {
             href,
             source_path: Some(key),

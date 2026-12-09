@@ -966,16 +966,8 @@ fn extract_typography_preview(
                 for (k, v) in entries {
                     match k.to_ascii_lowercase().as_str() {
                         "family" => {
-                            if let Some(s) = v.as_str_like() {
-                                prev.font_family = Some(
-                                    s.split(',')
-                                        .next()
-                                        .unwrap_or(s)
-                                        .trim()
-                                        .trim_matches('"')
-                                        .trim_matches('\'')
-                                        .to_string(),
-                                );
+                            if let Some(fam) = extract_primary_font_family_expr(&v) {
+                                prev.font_family = Some(fam);
                             }
                         }
                         "size" => prev.font_size = Some(crate::serialize::format_expr(&v)),
@@ -997,16 +989,8 @@ fn extract_typography_preview(
                 }
             }
         } else if lower == "font-family" || lower == "fontfamily" {
-            if let Some(s) = resolved.as_str_like() {
-                prev.font_family = Some(
-                    s.split(',')
-                        .next()
-                        .unwrap_or(s)
-                        .trim()
-                        .trim_matches('"')
-                        .trim_matches('\'')
-                        .to_string(),
-                );
+            if let Some(fam) = extract_primary_font_family_expr(&resolved) {
+                prev.font_family = Some(fam);
             }
         } else if lower == "font-size" || lower == "fontsize" {
             prev.font_size = Some(crate::serialize::format_expr(&resolved));
@@ -1026,6 +1010,32 @@ fn extract_typography_preview(
         Some(prev)
     } else {
         None
+    }
+}
+
+fn extract_primary_font_family_expr(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Comma(items) => items.iter().find_map(extract_primary_font_family_expr),
+        Expr::Spaced(items) => {
+            let joined = items
+                .iter()
+                .filter_map(|e| e.as_str_like())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let trimmed = joined.trim().trim_matches('"').trim_matches('\'').trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        other => other.as_str_like().and_then(|s| {
+            let first = s
+                .split(',')
+                .next()
+                .unwrap_or(s)
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim();
+            (!first.is_empty()).then(|| first.to_string())
+        }),
     }
 }
 
@@ -2205,6 +2215,7 @@ pub fn type_expr_to_ts_type(ty: &TypeExpr) -> String {
             }
             PrimitiveType::Vec2 => "[number, number]".to_string(),
             PrimitiveType::Vec3 => "[number, number, number]".to_string(),
+            PrimitiveType::Slot => "unknown".to_string(),
         },
         TypeExpr::Literal { value } => value.format_inline(),
         TypeExpr::Named { path } => path.display(),
@@ -2251,7 +2262,7 @@ fn inferred_type_from_type_expr(graph: &PcGraph, file: &str, ty: &TypeExpr) -> I
     };
     match resolved {
         TypeExpr::Primitive { primitive } => match primitive {
-            PrimitiveType::String | PrimitiveType::Seed | PrimitiveType::Asset => {
+            PrimitiveType::String | PrimitiveType::Seed | PrimitiveType::Asset | PrimitiveType::Slot => {
                 InferredType::String
             }
             PrimitiveType::Int | PrimitiveType::Number | PrimitiveType::Length => {

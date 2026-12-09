@@ -1,0 +1,629 @@
+target html
+
+import "./tokens.pc" as t
+import "./icons.pc" as i
+import "./atoms.pc" as a
+import "./molecules.pc" as m
+import "./organisms.pc" as o
+
+/**
+ * 05 · Full Design Stage Composition (1440 × 900)
+ * Entire Dotwork Studio viewport rendered 100% from Design Kit Tokens, Atoms, Molecules & Organisms.
+ * @frame(x: 40, y: 40, width: 1440, height: 900)
+ */
+public component FullDesignStage {
+  render div stage {
+    style {
+      position: relative
+      width: 1440px
+      height: 900px
+      radius: t.radiusXl
+      border: { width: 1px, style: solid, color: t.borderStrong }
+      background: t.bgCanvas
+      color: t.inkPrimary
+      font: { family: t.fontSans, size: t.textBody }
+      overflow: hidden
+      display: flex
+      alignItems: stretch
+      justifyContent: space-between
+      padding: t.space5
+      gap: t.space5
+    }
+
+    // ─── LEFT FLOATING SIDEBAR (L1 bgChromeGlass) ───
+    div leftRail {
+      style {
+        width: 272px
+        height: 100%
+        display: flex
+        flexDirection: column
+        zIndex: 10
+        flexShrink: 0
+      }
+
+      o.Panel {
+        div projectHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            height: 44px
+            padding: { x: t.space5, y: 0 }
+            borderBottom: { width: 1px, style: solid, color: t.border }
+            flexShrink: 0
+          }
+          a.Text(role: "callout", weight: "semibold") {
+            text "Dotwork Design Kit"
+          }
+          a.IconButton(tone: "ghost", size: "xs") {
+            i.IconPanelLeft
+          }
+        }
+
+        o.SectionPanel {
+          insert title {
+            a.Text(role: "micro", tone: "muted", weight: "semibold") { text "FILES & FOLDERS" }
+          }
+          insert actions {
+            a.IconButton(tone: "ghost", size: "xs") { i.IconSearch(size: "xs") }
+            a.IconButton(tone: "ghost", size: "xs") { i.IconPlus(size: "xs") }
+          }
+          m.TreeRow(kind: "folder", depth: "d0") {
+            insert caret { i.IconChevronDown(size: "xs") }
+            insert glyph { i.IconFolderOpen }
+            text "pc"
+          }
+          m.TreeRow(depth: "d1") {
+            insert glyph { i.IconFile }
+            text "tokens.pc"
+            insert badge { a.Badge(tone: "accent") { text "any" } }
+          }
+          m.TreeRow(depth: "d1") {
+            insert glyph { i.IconFile }
+            text "atoms.pc"
+          }
+          m.TreeRow(depth: "d1") {
+            insert glyph { i.IconFile }
+            text "molecules.pc"
+          }
+          m.TreeRow(depth: "d1", selected: true) {
+            insert glyph { i.IconFile }
+            text "kit-board.pc"
+          }
+          m.TreeRow(kind: "folder", depth: "d0") {
+            insert caret { i.IconChevronRight(size: "xs") }
+            insert glyph { i.IconFolder }
+            text "demos"
+          }
+        }
+
+        o.SectionPanel {
+          insert title {
+            a.Text(role: "micro", tone: "muted", weight: "semibold") { text "LAYERS" }
+          }
+          insert actions {
+            a.IconButton(tone: "ghost", size: "xs") { i.IconPlus(size: "xs") }
+          }
+          m.TreeRow(kind: "component", depth: "d0") {
+            insert caret { i.IconChevronDown(size: "xs") }
+            insert glyph { i.IconComponent }
+            text "ActionCard"
+            insert badge { a.Badge(tone: "component") { text "Master" } }
+          }
+          m.TreeRow(depth: "d1") {
+            insert glyph { i.IconBox }
+            text "header"
+          }
+          m.TreeRow(kind: "instance", depth: "d1", selected: true) {
+            insert caret { i.IconChevronDown(size: "xs") }
+            insert glyph { i.IconDiamond }
+            text "Button"
+            insert badge { a.Badge(tone: "accent") { text "solid" } }
+          }
+          m.TreeRow(kind: "slot", depth: "d2") {
+            insert glyph { i.IconSlot }
+            text "children"
+            insert badge { a.Badge(tone: "slot") { text "slot" } }
+          }
+          m.TreeRow(depth: "d1") {
+            insert glyph { i.IconType }
+            text "subtitle"
+          }
+        }
+
+        o.SectionPanel {
+          insert title {
+            a.Text(role: "micro", tone: "muted", weight: "semibold") { text "COMPONENTS" }
+          }
+          insert count {
+            a.Badge { text "18" }
+          }
+          div compGrid {
+            style {
+              display: flex
+              flexDirection: column
+              gap: t.space3
+              padding: { top: t.space2, right: 0, bottom: 0, left: 0 }
+            }
+            div previewTile1 {
+              style {
+                display: flex
+                flexDirection: column
+                gap: t.space3
+                padding: t.space4
+                radius: t.radiusMd
+                border: { width: 1px, style: solid, color: t.border }
+                background: t.bgSubtle
+              }
+              div tileStage1 {
+                style {
+                  display: flex
+                  alignItems: center
+                  justifyContent: center
+                  gap: t.space3
+                  height: 54px
+                  radius: t.radiusSm
+                  background: t.bgCanvas
+                }
+                a.Button(tone: "solid", size: "xs") { text "Primary" }
+                a.Button(tone: "accent", size: "xs") { text "Accent" }
+              }
+              div tileMeta1 {
+                style {
+                  display: flex
+                  alignItems: center
+                  justifyContent: space-between
+                }
+                div tileName1 {
+                  style { display: inline-flex; alignItems: center; gap: t.space2; color: t.component }
+                  i.IconComponent(size: "xs")
+                  a.Text(role: "caption", weight: "medium") { text "Button" }
+                }
+                a.IconButton(tone: "ghost", size: "xs") { i.IconPlus(size: "xs") }
+              }
+            }
+
+            div previewTile2 {
+              style {
+                display: flex
+                flexDirection: column
+                gap: t.space3
+                padding: t.space4
+                radius: t.radiusMd
+                border: { width: 1px, style: solid, color: t.border }
+                background: t.bgSubtle
+              }
+              div tileStage2 {
+                style {
+                  display: flex
+                  alignItems: center
+                  justifyContent: center
+                  gap: t.space2
+                  height: 46px
+                  radius: t.radiusSm
+                  background: t.bgCanvas
+                }
+                a.Badge(tone: "component") { text "Component" }
+                a.Badge(tone: "slot") { text "1 slot" }
+              }
+              div tileMeta2 {
+                style {
+                  display: flex
+                  alignItems: center
+                  justifyContent: space-between
+                }
+                div tileName2 {
+                  style { display: inline-flex; alignItems: center; gap: t.space2; color: t.component }
+                  i.IconComponent(size: "xs")
+                  a.Text(role: "caption", weight: "medium") { text "Badge" }
+                }
+                a.IconButton(tone: "ghost", size: "xs") { i.IconPlus(size: "xs") }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // ─── CENTER INFINITE CANVAS STAGE (TOP BAR + LIVE ARTBOARD + BOTTOM DOCK) ───
+    div centerStage {
+      style {
+        flex: 1
+        minWidth: 0
+        height: 100%
+        display: flex
+        flexDirection: column
+        alignItems: center
+        justifyContent: space-between
+        padding: { top: t.space1, right: t.space6, bottom: t.space1, left: t.space6 }
+        position: relative
+      }
+
+      // Top Center Bar (L2 bgOverlayGlass)
+      o.StudioTopBar {
+        insert status {
+          div histSlot {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: t.space2
+              padding: { left: t.space2, right: 0 }
+            }
+            a.Divider(orientation: "vertical")
+            a.Button(tone: "ghost", size: "xs") {
+              insert icon { i.IconHistory(size: "xs") }
+              a.Text(role: "mono", tone: "secondary") { text "19/19" }
+            }
+          }
+        }
+      }
+
+      // Live Artboard on Stage with Active Selection Overlay & Collaborator Cursor
+      div canvasMiddle {
+        style {
+          display: flex
+          flexDirection: column
+          alignItems: center
+          justifyContent: center
+          gap: t.space4
+          flex: 1
+          width: 100%
+        }
+
+        div artboardWrap {
+          style {
+            display: flex
+            flexDirection: column
+            gap: t.space3
+            position: relative
+          }
+
+          div frameHeader {
+            style {
+              display: flex
+              alignItems: center
+              justifyContent: space-between
+              padding: { x: t.space1, y: 0 }
+            }
+            div frameTitle {
+              style {
+                display: inline-flex
+                alignItems: center
+                gap: t.space2
+                color: t.component
+              }
+              i.IconComponent(size: "xs")
+              a.Text(role: "caption", tone: "component", weight: "semibold") { text "ActionCard" }
+              a.Text(role: "mono", tone: "faint") { text "420 × 276" }
+            }
+            a.Badge(tone: "success") { text "Live · 60fps" }
+          }
+
+          // The actual rendered component frame on the stage
+          div stageArtboard {
+            style {
+              width: 420px
+              padding: t.space8
+              radius: t.radiusXl
+              border: { width: 1px, style: solid, color: t.border }
+              background: t.bgChrome
+              display: flex
+              flexDirection: column
+              gap: t.space6
+              position: relative
+              shadow: { x: 0, y: 24px, blur: 64px, color: rgba(0, 0, 0, 0.5) }
+            }
+
+            div cardTop {
+              style {
+                display: flex
+                alignItems: center
+                justifyContent: space-between
+              }
+              a.Badge(tone: "accent") { text "DESIGN KIT · V1" }
+              a.StatusDot(tone: "success", glow: true)
+            }
+
+            div cardCopy {
+              style {
+                display: flex
+                flexDirection: column
+                gap: t.space2
+              }
+              a.Text(role: "headline") { text "Composable Studio UI" }
+              a.Text(role: "callout", tone: "secondary") {
+                text "Every token, atom, molecule, and floating bar shares one neutral elevation ladder."
+              }
+            }
+
+            // Selected Button Instance with crisp indigo selection halo + corner handles + size pill
+            div cardActions {
+              style {
+                display: flex
+                alignItems: center
+                justifyContent: space-between
+                gap: t.space4
+                padding: { top: t.space2, right: 0, bottom: 0, left: 0 }
+              }
+
+              div selectedWrapper {
+                style {
+                  position: relative
+                  display: inline-flex
+                  padding: 3px
+                  radius: t.radiusMd
+                  border: { width: 1.5px, style: solid, color: t.accent }
+                  shadow: { x: 0, y: 0, blur: 16px, color: rgba(129, 140, 248, 0.25) }
+                }
+                a.Button(tone: "solid", size: "md") {
+                  text "Publish Kit"
+                }
+                span handleTL {
+                  style {
+                    position: absolute
+                    top: -4px
+                    left: -4px
+                    width: 6px
+                    height: 6px
+                    radius: 2px
+                    background: t.solidFill
+                    border: { width: 1px, style: solid, color: t.accent }
+                  }
+                }
+                span handleBR {
+                  style {
+                    position: absolute
+                    bottom: -4px
+                    right: -4px
+                    width: 6px
+                    height: 6px
+                    radius: 2px
+                    background: t.solidFill
+                    border: { width: 1px, style: solid, color: t.accent }
+                  }
+                }
+                span dimTag {
+                  style {
+                    position: absolute
+                    bottom: -22px
+                    left: 50%
+                    transform: { x: -50%, y: 0 }
+                    padding: { x: t.space3, y: t.space1 }
+                    radius: t.radiusXs
+                    background: t.accent
+                    color: t.inkOnSolid
+                    font: { family: t.fontMono, size: t.textMicro, weight: 600 }
+                    whiteSpace: nowrap
+                  }
+                  text "104 × 32"
+                }
+              }
+
+              a.Button(tone: "subtle", size: "md") {
+                text "Inspect Tokens"
+              }
+            }
+
+            // Collaborator live cursor pill floating near the bottom-right of the card
+            div peerCursor {
+              style {
+                position: absolute
+                right: -44px
+                bottom: 24px
+                display: inline-flex
+                alignItems: center
+                gap: t.space2
+                padding: { top: t.space1, right: t.space4, bottom: t.space1, left: t.space2 }
+                radius: t.radiusPill
+                background: t.success
+                color: t.inkOnSolid
+                font: { family: t.fontSans, size: t.textMicro, weight: 600 }
+                shadow: { x: 0, y: 6px, blur: 18px, color: rgba(110, 231, 183, 0.35) }
+              }
+              text "▸ D6 · Design Agent"
+            }
+          }
+        }
+      }
+
+      // Bottom Center Dock (L2 bgOverlayGlass)
+      o.StudioBottomBar
+    }
+
+    // ─── RIGHT FLOATING INSPECTOR PANEL (L1 bgChromeGlass) ───
+    div rightRail {
+      style {
+        width: 284px
+        height: 100%
+        display: flex
+        flexDirection: column
+        zIndex: 10
+        flexShrink: 0
+      }
+
+      o.Panel {
+        div rightHead {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            padding: { right: t.space4, left: 0, top: 0, bottom: 0 }
+            borderBottom: { width: 1px, style: solid, color: t.border }
+          }
+          m.TabBar {
+            m.TabItem(active: true) { text "Design" }
+            m.TabItem { text "Properties" }
+            m.TabItem { text "Chat" }
+          }
+          a.IconButton(tone: "ghost", size: "xs") { i.IconPanelRight }
+        }
+
+        // Selected Entity Context Strip
+        div selectionBar {
+          style {
+            display: flex
+            alignItems: center
+            justifyContent: space-between
+            gap: t.space3
+            padding: { x: t.space5, y: t.space4 }
+            borderBottom: { width: 1px, style: solid, color: t.border }
+            background: t.bgSubtle
+          }
+          div selName {
+            style {
+              display: inline-flex
+              alignItems: center
+              gap: t.space3
+            }
+            a.Badge(tone: "component") {
+              i.IconDiamond(size: "xs")
+              text "Button"
+            }
+            a.Text(role: "caption", tone: "muted") { text "atoms.pc" }
+          }
+          m.DropdownTrigger(tone: "subtle", size: "xs") { text "solid" }
+        }
+
+        // Layout Section
+        o.SectionPanel {
+          insert title {
+            a.Text(role: "micro", tone: "muted", weight: "semibold") { text "LAYOUT" }
+          }
+          insert actions {
+            a.IconButton(tone: "ghost", size: "xs") { i.IconPlus(size: "xs") }
+          }
+          m.PairedInputs {
+            insert first {
+              div c1 {
+                style { flex: 1; minWidth: 0 }
+                a.Input {
+                  insert prefix { a.Text(role: "mono", tone: "faint") { text "W" } }
+                  text "104"
+                }
+              }
+            }
+            insert second {
+              div c2 {
+                style { flex: 1; minWidth: 0 }
+                a.Input {
+                  insert prefix { a.Text(role: "mono", tone: "faint") { text "H" } }
+                  text "32"
+                }
+              }
+            }
+          }
+          m.FieldRow {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Size" } }
+            insert control {
+              m.SegmentedControl {
+                m.SegmentItem { text "XS" }
+                m.SegmentItem { text "SM" }
+                m.SegmentItem(active: true) { text "MD" }
+              }
+            }
+          }
+          m.FieldRow {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Padding X" } }
+            insert control { a.Input { text "t.space6 · 16px" } }
+          }
+          m.FieldRow {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Radius" } }
+            insert control { a.Input { text "t.radiusMd · 8px" } }
+          }
+        }
+
+        // Surface & Fill Section
+        o.SectionPanel {
+          insert title {
+            a.Text(role: "micro", tone: "muted", weight: "semibold") { text "SURFACE" }
+          }
+          insert actions {
+            a.IconButton(tone: "ghost", size: "xs") { i.IconPlus(size: "xs") }
+          }
+          m.FieldRow {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Fill" } }
+            insert control {
+              m.ColorField {
+                insert swatch {
+                  div solidSwatch {
+                    style {
+                      width: 16px
+                      height: 16px
+                      radius: t.radiusXs
+                      background: t.solidFill
+                      border: { width: 1px, style: solid, color: t.borderStrong }
+                      flexShrink: 0
+                    }
+                  }
+                }
+                a.Text(role: "mono", tone: "primary") { text "t.solidFill" }
+              }
+            }
+          }
+          m.FieldRow {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Ink" } }
+            insert control {
+              m.ColorField {
+                insert swatch {
+                  div inkSwatch {
+                    style {
+                      width: 16px
+                      height: 16px
+                      radius: t.radiusXs
+                      background: t.inkOnSolid
+                      border: { width: 1px, style: solid, color: t.borderStrong }
+                      flexShrink: 0
+                    }
+                  }
+                }
+                a.Text(role: "mono", tone: "primary") { text "t.inkOnSolid" }
+              }
+            }
+          }
+          m.SliderField {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Opacity" } }
+            insert value { a.Text(role: "mono", tone: "muted") { text "100%" } }
+          }
+        }
+
+        // Typography Section
+        o.SectionPanel {
+          insert title {
+            a.Text(role: "micro", tone: "muted", weight: "semibold") { text "TYPOGRAPHY" }
+          }
+          m.FieldRow {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Role" } }
+            insert control {
+              m.DropdownTrigger { text "Callout · 13px" }
+            }
+          }
+          m.FieldRow {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Weight" } }
+            insert control {
+              m.SegmentedControl {
+                m.SegmentItem { text "400" }
+                m.SegmentItem { text "500" }
+                m.SegmentItem(active: true) { text "600" }
+              }
+            }
+          }
+        }
+
+        // States / Interaction Section
+        o.SectionPanel {
+          insert title {
+            a.Text(role: "micro", tone: "muted", weight: "semibold") { text "STATES" }
+          }
+          m.FieldRow {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Pill Shape" } }
+            insert control { a.Toggle }
+          }
+          m.FieldRow {
+            insert label { a.Text(role: "caption", tone: "secondary") { text "Disabled" } }
+            insert control { a.Toggle }
+          }
+        }
+      }
+    }
+  }
+}

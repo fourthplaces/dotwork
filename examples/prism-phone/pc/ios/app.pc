@@ -1,0 +1,250 @@
+target swiftui
+
+import "../tokens.pc" as t
+import "../props.pc" as api
+
+public component FeedStoryCard implements api.FeedStoryCardProps {
+  prop title: string = "Signal Update"
+  prop summary: string = "Concise summary of the research thread."
+  prop source: string = "Root Signal"
+  prop timestamp: string = "12m"
+  prop claimCount: int = 4
+  variant saved
+
+  render VStack root(surface: "block") {
+    style {
+      width: 100%
+      padding: t.s4
+      gap: t.s2
+      background: t.blockBg
+      borderRadius: t.radiusMd
+      borderColor: t.borderSubtle
+      borderWidth: hairline
+      contrastEdge: t.borderStrong
+    }
+    HStack meta {
+      style {
+        gap: t.s2
+      }
+      Text sourceLabel {
+        style {
+          textStyle: caption
+          fontWeight: 600
+          color: t.accentInk
+        }
+        text source
+      }
+      Spacer
+      Text timeLabel {
+        style {
+          textStyle: caption
+          fontVariantNumeric: tabular-nums
+          color: t.textTertiary
+        }
+        text timestamp
+      }
+      Image bookmarkIcon(systemName: t.iconBookmark) {
+        style {
+          color: t.textTertiary
+          fontSize: 12px
+        }
+        style variant saved {
+          color: t.accent
+        }
+      }
+    }
+    Text titleLabel {
+      style {
+        textStyle: headline
+        fontDesign: serif
+        color: t.text
+      }
+      text title
+    }
+    Text summaryLabel {
+      style {
+        textStyle: subheadline
+        color: t.textSecondary
+        lineClamp: 2
+      }
+      text summary
+    }
+  }
+}
+
+public component FilterChip implements api.FilterChipProps {
+  prop label: string = "All"
+  prop count: int = 0
+  variant selected
+  variant size = sm | md
+
+  render Button root(buttonStyle: "plain", controlSize: "small", tint: t.accent, sensoryFeedback: "selection", feedbackTrigger: selected) {
+    style {
+      hitTarget: 44px
+    }
+    HStack pill {
+      style {
+        gap: t.s2
+        padding: 8px 14px
+        background: t.fill
+        borderRadius: t.radiusPill
+        contrastEdge: t.borderStrong
+      }
+      style variant sm {
+        padding: 6px 10px
+      }
+      style variant md {
+        padding: 8px 14px
+      }
+      style variant selected {
+        background: t.accentTint
+        borderColor: t.accent
+        borderWidth: hairline
+      }
+      Text chipLabel {
+        style {
+          textStyle: footnote
+          fontWeight: 600
+          color: t.text
+        }
+        style variant selected {
+          color: t.accentInk
+        }
+        text label
+      }
+    }
+  }
+}
+
+public component StoryCallout implements api.StoryCalloutProps {
+  prop eyebrow: string = "Key Finding"
+  prop heading: string = "Evidence synthesis"
+  prop notePlaceholder: string = "Add a quick note..."
+  prop noteText: string = ""
+  prop actionLabel: string = "Save note"
+
+  render VStack root(surface: "block") {
+    style {
+      width: 100%
+      padding: t.s4
+      gap: t.s3
+      background: t.blockBg
+      borderRadius: t.radiusLg
+      borderColor: t.borderSubtle
+      borderWidth: hairline
+      contrastEdge: t.borderStrong
+    }
+    Text eyebrowLabel {
+      style {
+        textStyle: caption
+        fontWeight: 600
+        color: t.accentInk
+      }
+      text eyebrow
+    }
+    Text headingLabel {
+      style {
+        textStyle: title3
+        fontDesign: serif
+        color: t.text
+      }
+      text heading
+    }
+    // Inside `surface: "block"`, `t.field` remaps automatically to `t.blockField` (lifted field)!
+    TextField noteInput(placeholder: notePlaceholder, text: noteText, submitLabel: "done") {
+      style {
+        padding: 10px 12px
+        background: t.field
+        borderRadius: concentric(t.radiusLg, t.s4)
+        color: t.text
+      }
+    }
+    HStack actions {
+      Spacer
+      Button saveButton(label: actionLabel, buttonStyle: "borderedProminent", controlSize: "small", tint: t.accentSolid)
+    }
+  }
+}
+
+public component AskComposerBar implements api.AskComposerBarProps {
+  prop prompt: string = ""
+  prop placeholder: string = "Ask about this feed..."
+  variant thinking
+
+  render HStack root {
+    style {
+      width: 100%
+      padding: 10px 14px
+      gap: t.s3
+      background: glass(fallback: t.overlay)
+      borderRadius: t.radiusXl
+      borderColor: t.borderSubtle
+      borderWidth: hairline
+      contrastEdge: t.borderStrong
+    }
+    TextField promptInput(placeholder: placeholder, text: prompt, submitLabel: "send") {
+      style {
+        textStyle: body
+        color: t.text
+      }
+    }
+    Button sendButton(buttonStyle: "plain", tint: t.accent, sensoryFeedback: "impact", feedbackTrigger: thinking) {
+      style {
+        hitTarget: 44px
+      }
+      Image sendIcon(systemName: t.iconSend) {
+        style {
+          color: t.accentSolid
+          fontSize: 24px
+        }
+      }
+    }
+  }
+}
+
+public component AgentThinkingBanner implements api.AgentThinkingBannerProps {
+  prop statusText: string = "Synthesizing 14 primary sources..."
+  prop accentHex: string = "#b65a18"
+  prop groundHex: string = "#fbfaf8"
+  variant active
+
+  render VStack root(surface: "block") {
+    style {
+      width: 100%
+      padding: t.s4
+      gap: t.s3
+      background: t.blockBg
+      borderRadius: t.radiusLg
+      borderColor: t.borderSubtle
+      borderWidth: hairline
+      contrastEdge: t.borderStrong
+    }
+    HStack header {
+      style {
+        gap: t.s2
+      }
+      Image statusIcon(systemName: t.iconAsk) {
+        style {
+          color: t.accent
+          fontSize: 15px
+        }
+      }
+      Text statusLabel {
+        style {
+          textStyle: footnote
+          fontWeight: 600
+          color: t.text
+        }
+        text statusText
+      }
+      Spacer
+    }
+    DotworkView engineSurface(bundle: "agent-thinking", accentRole: accentHex, groundRole: groundHex) {
+      style {
+        width: 100%
+        height: 84px
+        borderRadius: concentric(t.radiusLg, t.s3)
+      }
+    }
+  }
+}

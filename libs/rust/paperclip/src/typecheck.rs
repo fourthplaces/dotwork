@@ -1211,6 +1211,7 @@ fn check_expr_matches_primitive(
             Expr::FunctionCall { name, .. } if name == "asset" || name == "url" => Ok(()),
             _ => Err("expected `asset` (`asset(\"./...\")` or URL string)".to_string()),
         },
+        PrimitiveType::Slot => Ok(()),
     }
 }
 

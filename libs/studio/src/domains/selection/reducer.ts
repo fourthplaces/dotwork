@@ -527,6 +527,17 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       }
       return;
     }
+    case 'ui/commentModeToggled': {
+      // Exiting comment mode explicitly also clears any uncommitted draft pin.
+      if (draft.canvas.placingComment) {
+        sel.draftPin = null;
+      }
+      return;
+    }
+    case 'ui/previewToggled': {
+      sel.draftPin = null;
+      return;
+    }
     case 'ui/draftPinDismissed': {
       sel.draftPin = null;
       return;

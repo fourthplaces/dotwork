@@ -209,6 +209,59 @@ impl<'a> ComposeCtx<'a> {
             }
         }
 
+        // 2b. Exported `public style` blocks as composable `PaperclipStylePatch` handles
+        let ordered_files = self.ordered_files();
+        let dummy_comp = ComponentDecl {
+            id: String::new(),
+            is_public: false,
+            name: String::new(),
+            implements: None,
+            scripts: Vec::new(),
+            props: Vec::new(),
+            namespaces: Vec::new(),
+            variants: Vec::new(),
+            transitions: Vec::new(),
+            blends: Vec::new(),
+            render: None,
+            doc: None,
+            span: Span::default(),
+        };
+        for file in &ordered_files {
+            if external_kotlin_pkg(file).is_some() {
+                continue;
+            }
+            let Some(doc) = self.graph.documents.get(file) else {
+                continue;
+            };
+            let mut style_entries = Vec::new();
+            for st in &doc.styles {
+                if !st.is_public {
+                    continue;
+                }
+                let Some(ref sname) = st.name else {
+                    continue;
+                };
+                let flat = self.graph.flatten_style_block(file, st);
+                if let Some(patch_expr) = self.kotlin_style_patch_expr(file, &dummy_comp, &flat) {
+                    let ident = kt_camel_ident(sname);
+                    style_entries.push(format!("    val {ident}: PaperclipStylePatch = {patch_expr}"));
+                }
+            }
+            if !style_entries.is_empty() {
+                self.uses_overrides.set(true);
+                let obj_name = format!(
+                    "{}Styles",
+                    kotlin_tokens_obj_name(file).trim_end_matches("Tokens")
+                );
+                body.push_str(&format!("object {obj_name} {{\n"));
+                for entry in style_entries {
+                    body.push_str(&entry);
+                    body.push('\n');
+                }
+                body.push_str("}\n\n");
+            }
+        }
+
         // 3. Emit `sealed interface` discriminated unions first, then `data class` records & enums.
         let ordered_files = self.ordered_files();
         let mut seen_types = BTreeSet::new();
@@ -313,6 +366,9 @@ impl<'a> ComposeCtx<'a> {
     }
 
     fn emit_type_decl(&self, file: &str, td: &TypeDecl, out: &mut String) {
+        if crate::type_expr_contains_slot(&td.ty) {
+            return;
+        }
         let name = pascal_case(&td.name);
         match &td.ty {
             TypeExpr::Union { variants } => {
@@ -1014,7 +1070,120 @@ impl<'a> ComposeCtx<'a> {
                 }
                 out.push_str(&format!("{pad}Text({})\n", text_args.join(", ")));
             }
-            ChildNode::Slot { .. } => out.push_str(&format!("{pad}content()\n")),
+            ChildNode::Slot { styles, .. } => {
+                let mut ambient_color: Option<String> = None;
+                let mut link_color: Option<String> = None;
+                let mut text_style_args: Vec<String> = Vec::new();
+                for sb in styles {
+                    if !sb.variant_combos.is_empty() {
+                        continue;
+                    }
+                    let flat = self.graph.flatten_style_block(file, sb);
+                    match sb.global_target.as_deref() {
+                        None | Some("Text") => {
+                            if let Some(c) = flat.get("color") {
+                                ambient_color =
+                                    Some(self.kotlin_style_val(file, comp, c, PrimitiveType::Color));
+                            }
+                            if let Some(fs) = flat.get("fontSize").or_else(|| flat.get("font-size"))
+                            {
+                                let resolved = self.graph.resolve_expr(file, fs);
+                                if let Some(n) = resolved.as_f64() {
+                                    self.require_import("androidx.compose.ui.unit.sp");
+                                    text_style_args.push(format!("fontSize = {}.sp", format_num(n)));
+                                }
+                            }
+                            if let Some(fw) =
+                                flat.get("fontWeight").or_else(|| flat.get("font-weight"))
+                            {
+                                let resolved = self.graph.resolve_expr(file, fw);
+                                if let Some(w) = resolved.as_f64() {
+                                    self.require_import(
+                                        "androidx.compose.ui.text.font.FontWeight",
+                                    );
+                                    text_style_args
+                                        .push(format!("fontWeight = FontWeight({})", w.round() as i64));
+                                }
+                            }
+                            if let Some(lh) =
+                                flat.get("lineHeight").or_else(|| flat.get("line-height"))
+                            {
+                                let resolved = self.graph.resolve_expr(file, lh);
+                                if let Some(n) = resolved.as_f64() {
+                                    self.require_import("androidx.compose.ui.unit.sp");
+                                    text_style_args
+                                        .push(format!("lineHeight = {}.sp", format_num(n)));
+                                }
+                            }
+                            if let Some(ls) = flat
+                                .get("letterSpacing")
+                                .or_else(|| flat.get("letter-spacing"))
+                            {
+                                let resolved = self.graph.resolve_expr(file, ls);
+                                if let Some(n) = resolved.as_f64() {
+                                    self.require_import("androidx.compose.ui.unit.sp");
+                                    text_style_args
+                                        .push(format!("letterSpacing = {}.sp", format_num(n)));
+                                }
+                            }
+                        }
+                        Some("Link") => {
+                            if let Some(c) = flat.get("color") {
+                                link_color =
+                                    Some(self.kotlin_style_val(file, comp, c, PrimitiveType::Color));
+                            }
+                            if let Some(td) = flat
+                                .get("textDecoration")
+                                .or_else(|| flat.get("text-decoration"))
+                                .and_then(Expr::as_str_like)
+                            {
+                                if td.contains("underline") {
+                                    self.require_import(
+                                        "androidx.compose.ui.text.style.TextDecoration",
+                                    );
+                                    text_style_args
+                                        .push("textDecoration = TextDecoration.Underline".to_string());
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                }
+                let mut providers = Vec::new();
+                if let Some(col) = ambient_color {
+                    self.require_import("androidx.compose.material3.LocalContentColor");
+                    providers.push(format!("LocalContentColor provides {col}"));
+                }
+                if !text_style_args.is_empty() {
+                    self.require_import("androidx.compose.material3.LocalTextStyle");
+                    self.require_import("androidx.compose.ui.text.TextStyle");
+                    providers.push(format!(
+                        "LocalTextStyle provides LocalTextStyle.current.merge(TextStyle({}))",
+                        text_style_args.join(", ")
+                    ));
+                }
+                let inner_body = if providers.is_empty() {
+                    "content()".to_string()
+                } else {
+                    self.require_import("androidx.compose.runtime.CompositionLocalProvider");
+                    format!(
+                        "CompositionLocalProvider({}) {{\n{pad}    content()\n{pad}}}",
+                        providers.join(", ")
+                    )
+                };
+                if let Some(lc) = link_color {
+                    self.require_import("androidx.compose.material3.MaterialTheme");
+                    out.push_str(&format!(
+                        "{pad}MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(primary = {lc})) {{\n"
+                    ));
+                    for line in inner_body.lines() {
+                        out.push_str(&format!("{pad}    {line}\n"));
+                    }
+                    out.push_str(&format!("{pad}}}\n"));
+                } else {
+                    out.push_str(&format!("{pad}{inner_body}\n"));
+                }
+            }
             ChildNode::Insert { .. } => {}
         }
     }
@@ -1332,6 +1501,7 @@ impl<'a> ComposeCtx<'a> {
         if let Some(v) = decls
             .get("borderRadius")
             .or_else(|| decls.get("border-radius"))
+            .or_else(|| decls.get("radius"))
         {
             let expr = self.kotlin_style_val(caller_file, comp, v, PrimitiveType::Length);
             fields.push(format!("cornerRadius = {expr}"));
@@ -1488,7 +1658,7 @@ impl<'a> ComposeCtx<'a> {
     fn kotlin_type(&self, ty: &TypeExpr) -> String {
         match ty {
             TypeExpr::Primitive { primitive } => match primitive {
-                PrimitiveType::String | PrimitiveType::Asset => "String",
+                PrimitiveType::String | PrimitiveType::Asset | PrimitiveType::Slot => "String",
                 PrimitiveType::Int => "Int",
                 PrimitiveType::Seed => "Long",
                 PrimitiveType::Number | PrimitiveType::Percent | PrimitiveType::Angle => "Float",
@@ -1527,6 +1697,22 @@ impl<'a> ComposeCtx<'a> {
                 {
                     return kt_ref.clone();
                 }
+            }
+        }
+        if let Expr::FunctionCall { name, args } = expr {
+            if name == "prefer" && !args.is_empty() {
+                let fallback_arg = args.iter().find(|a| a.name.as_deref() == Some("fallback"));
+                let primary_arg = args
+                    .iter()
+                    .find(|a| a.name.as_deref() != Some("fallback"))
+                    .or(fallback_arg);
+                let chosen = match (primary_arg, fallback_arg) {
+                    (Some(p), Some(fb)) if is_web_only_viewport_unit(&p.value) => fb,
+                    (Some(p), _) => p,
+                    (None, Some(fb)) => fb,
+                    (None, None) => unreachable!(),
+                };
+                return self.kotlin_expr(file, &chosen.value, ty);
             }
         }
         if let Some(TypeExpr::Optional { inner }) = ty {
@@ -1685,10 +1871,31 @@ fn kotlin_token_type_and_literal(expr: &Expr, ty: Option<&TypeExpr>) -> (&'stati
     {
         return ("Color", kotlin_color_literal(expr));
     }
+    if crate::color::parse_oklch(expr).is_some() {
+        return ("Color", kotlin_color_literal(expr));
+    }
     match expr {
         Expr::HexColor(_) => ("Color", kotlin_color_literal(expr)),
-        Expr::FunctionCall { name, .. } if name == "rgba" || name == "rgb" => {
+        Expr::FunctionCall { name, .. } if name == "rgba" || name == "rgb" || name == "glass" => {
             ("Color", kotlin_color_literal(expr))
+        }
+        Expr::FunctionCall { name, args } if name == "continuous" => {
+            let n = args.first().and_then(|a| a.value.as_f64()).unwrap_or(12.0);
+            ("Dp", format!("{}.dp", format_num(n)))
+        }
+        Expr::FunctionCall { name, args } if name == "concentric" && args.len() >= 2 => {
+            let outer = args[0].value.as_f64().unwrap_or(24.0);
+            let inset = args[1].value.as_f64().unwrap_or(12.0);
+            ("Dp", format!("{}.dp", format_num((outer - inset).max(4.0))))
+        }
+        Expr::FunctionCall { name, args } if name == "icon" => {
+            let mat = args
+                .iter()
+                .find(|a| matches!(a.name.as_deref(), Some("material" | "android" | "web")))
+                .or_else(|| args.first())
+                .and_then(|a| a.value.as_str_like())
+                .unwrap_or("auto_awesome");
+            ("String", format!("\"{}\"", escape_kotlin_str(mat)))
         }
         Expr::Measurement { value, unit } if matches!(unit.as_str(), "deg" | "rad" | "turn") => {
             ("Float", format!("{}f", format_num(*value)))
@@ -1711,6 +1918,17 @@ fn kotlin_token_type_and_literal(expr: &Expr, ty: Option<&TypeExpr>) -> (&'stati
             format!("\"{}\"", escape_kotlin_str(&format_expr(other))),
         ),
     }
+}
+
+fn is_web_only_viewport_unit(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Measurement { unit, .. }
+            if matches!(
+                unit.as_str(),
+                "vh" | "vw" | "dvh" | "dvw" | "svh" | "svw" | "lvh" | "lvw" | "vmin" | "vmax" | "cqw" | "cqh"
+            )
+    )
 }
 
 fn escape_kotlin_str(s: &str) -> String {
@@ -1743,15 +1961,32 @@ fn is_valid_kotlin_package(pkg: &str) -> bool {
 }
 
 fn kotlin_color_literal(expr: &Expr) -> String {
-    let (r, g, b, a) = match expr {
-        Expr::HexColor(h) => parse_hex_rgba(h),
-        Expr::FunctionCall { name, args } if name == "rgba" || name == "rgb" => (
-            args.first().and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0,
-            args.get(1).and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0,
-            args.get(2).and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0,
-            args.get(3).and_then(|a| a.value.as_f64()).unwrap_or(1.0),
-        ),
-        _ => return "Color.Transparent".to_string(),
+    if let Expr::FunctionCall { name, args } = expr {
+        if name == "glass" {
+            let fb = args
+                .iter()
+                .find(|a| a.name.as_deref() == Some("fallback"))
+                .or_else(|| args.iter().find(|a| a.name.is_none()))
+                .map(|a| &a.value);
+            if let Some(fb_expr) = fb {
+                return kotlin_color_literal(fb_expr);
+            }
+        }
+    }
+    let (r, g, b, a) = if let Some(ok) = crate::color::parse_oklch(expr) {
+        let (sr, sg, sb) = crate::color::oklch_to_srgb(ok);
+        (sr, sg, sb, ok.alpha)
+    } else {
+        match expr {
+            Expr::HexColor(h) => parse_hex_rgba(h),
+            Expr::FunctionCall { name, args } if name == "rgba" || name == "rgb" => (
+                args.first().and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0,
+                args.get(1).and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0,
+                args.get(2).and_then(|a| a.value.as_f64()).unwrap_or(0.0) / 255.0,
+                args.get(3).and_then(|a| a.value.as_f64()).unwrap_or(1.0),
+            ),
+            _ => return "Color.Transparent".to_string(),
+        }
     };
     let to_u8 = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!(
@@ -2000,6 +2235,23 @@ internal fun Modifier.paperclipOverride(
     if (!skipBorder) patch.borderColor?.let { bc -> m = m.border(patch.borderWidth ?: 1.dp, bc) }
     if (!skipPadding) patch.padding?.let { m = m.padding(it) }
     if (!skipOpacity) patch.opacity?.let { m = m.alpha(it) }
+    return m
+}
+
+fun Modifier.paperclipStyle(vararg styles: PaperclipStylePatch?): Modifier {
+    var merged = PaperclipStylePatch()
+    for (s in styles) {
+        if (s != null) merged = merged.merged(s)
+    }
+    var m = this
+    if (merged.hidden == true) return m.size(0.dp)
+    merged.width?.let { m = m.width(it) }
+    merged.height?.let { m = m.height(it) }
+    merged.cornerRadius?.let { m = m.clip(RoundedCornerShape(it)) }
+    merged.background?.let { m = m.background(it) }
+    merged.borderColor?.let { bc -> m = m.border(merged.borderWidth ?: 1.dp, bc) }
+    merged.padding?.let { m = m.padding(it) }
+    merged.opacity?.let { m = m.alpha(it) }
     return m
 }
 "#;

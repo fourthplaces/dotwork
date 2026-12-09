@@ -445,13 +445,23 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
         },
       };
 
+      const appliedPayloadParamKeys = new Set<string>();
       return {
         send(command) {
           if (command.kind === 'applyPayload') {
             const meta = extractSkinPayloadMeta(command.payload);
+            const nextKeys = new Set(Object.keys(meta.initialParams ?? {}));
+            // Idempotent full-state reconciliation: clear omitted params from prior beats so
+            // scrubbing History Mode never bleeds stale parameter values across revisions.
+            const hasRemovedKeys = [...appliedPayloadParamKeys].some((k) => !nextKeys.has(k));
+            if (hasRemovedKeys) {
+              void inner.invokeAction?.('reset');
+              appliedPayloadParamKeys.clear();
+            }
             if (meta.initialParams) {
               for (const [k, v] of Object.entries(meta.initialParams)) {
                 inner.authoring?.setParam?.(k, v);
+                appliedPayloadParamKeys.add(k);
               }
             }
             emitSkinSurfaceRect();

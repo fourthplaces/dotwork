@@ -251,8 +251,10 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
             : props.draftPin.y * props.stageSize.height * props.transform.z + props.transform.y;
         const flipX = dx + 296 > props.stageSize.width - 12;
         const flipY = dy + 190 > props.stageSize.height - 12;
+        const draftKey = `${props.draftPin.x}:${props.draftPin.y}:${props.draftPin.worldX ?? ''}:${props.draftPin.worldY ?? ''}`;
         return (
         <CanvasPinComposer
+          key={draftKey}
           className="dw-pin-bubble"
           style={{
             position: 'absolute',
@@ -267,6 +269,7 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
             'aria-label': 'Canvas comment bubble',
             onClick: (e) => e.stopPropagation(),
             onPointerDown: (e) => e.stopPropagation(),
+            onMouseMove: (e) => e.stopPropagation(),
           }}
           header={
             <>
@@ -274,7 +277,10 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
               <button
                 type="button"
                 aria-label="Dismiss comment bubble"
-                onClick={props.onDraftPinDismiss}
+                onClick={() => {
+                  setPinText('');
+                  props.onDraftPinDismiss();
+                }}
               >
                 ✕
               </button>
@@ -330,6 +336,7 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                   if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
+                    setPinText('');
                     props.onDraftPinDismiss();
                     return;
                   }

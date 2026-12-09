@@ -1336,3 +1336,96 @@ test('HtmlStageHost publishes blend time timelines, scrubs matching WAAPI CSSAni
 
   host.dispose();
 });
+
+test('HtmlPatchSurface replays bidirectional History PatchTape forward and backward with exact DOM and CSSOM parity', () => {
+  const doc = new MockDocument();
+  const container = new MockElement('div', doc);
+  const surface = new HtmlPatchSurface(container as unknown as HTMLElement, {
+    registry: new RenderEngineRegistry(),
+    doc: doc as unknown as Document,
+    useShadowDom: false,
+  });
+
+  const beat0: HtmlCssOutput = {
+    components: [
+      {
+        name: 'Hero',
+        isPublic: true,
+        variants: [],
+        frame: { x: 0, y: 0, width: 800, height: 480 },
+        rootClass: 'hero_0',
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'div',
+          className: 'hero_0',
+          attrs: { 'data-beat': '0' },
+          children: [{ kind: 'text', sourceId: 'txt', value: 'Beat 0' }],
+        },
+      },
+    ],
+    frames: [],
+    rules: [
+      { selector: ':root', declarations: [['--dw-accent', '#f59e0b']] },
+      { selector: '.hero_0', declarations: [['color', 'var(--dw-accent)'], ['padding', '12px']] },
+    ],
+    keyframes: [],
+    css: '',
+  };
+
+  // Exact camelCase wire patches emitted by `dotwork-server::history_engine::build_patch_tape`
+  const fwd01: HtmlPatch[] = [
+    { op: 'setRootTokens', tokens: { '--dw-accent': '#38bdf8' } },
+    { op: 'replaceCssRule', index: 0, cssText: '.hero_0 { color: var(--dw-accent); padding: 20px; }' },
+    { op: 'insertCssRule', index: 1, cssText: '.badge_1 { border-radius: 999px; }' },
+    { op: 'updateFrameBounds', index: 0, bounds: { x: 0, y: 0, width: 960, height: 600 } },
+    { op: 'setAttr', frame: 0, path: [], name: 'data-beat', value: '1' },
+    { op: 'setText', frame: 0, path: [0], value: 'Beat 1' },
+    {
+      op: 'insertChild',
+      frame: 0,
+      parentPath: [],
+      index: 1,
+      node: {
+        kind: 'element',
+        sourceId: 'badge',
+        tag: 'span',
+        className: 'badge_1',
+        children: [{ kind: 'text', sourceId: 'btxt', value: 'NEW' }],
+      },
+    },
+  ];
+  const rev01: HtmlPatch[] = [
+    { op: 'setRootTokens', tokens: { '--dw-accent': '#f59e0b' } },
+    { op: 'deleteCssRule', index: 1 },
+    { op: 'replaceCssRule', index: 0, cssText: '.hero_0 { color: var(--dw-accent); padding: 12px; }' },
+    { op: 'updateFrameBounds', index: 0, bounds: { x: 0, y: 0, width: 800, height: 480 } },
+    { op: 'setAttr', frame: 0, path: [], name: 'data-beat', value: '0' },
+    { op: 'setText', frame: 0, path: [0], value: 'Beat 0' },
+    { op: 'removeChild', frame: 0, parentPath: [], index: 1 },
+  ];
+
+  surface.renderInitial(beat0);
+  assert.equal(surface.getRootTokensSnapshot()['--dw-accent'], '#f59e0b');
+  assert.equal(surface.getCssRulesSnapshot().length, 1);
+  assert.equal(surface.measureNodeRects().nodeRects['frame:0']?.sourceId, 'root');
+  assert.equal(surface.measureNodeRects().nodeRects['frame:0/1'], undefined);
+
+  // Repeated forward & reverse scrubbing across the real TS HtmlPatchSurface (zero drift!)
+  for (let cycle = 0; cycle < 10; cycle++) {
+    surface.applyPatches(fwd01);
+    assert.equal(surface.getRootTokensSnapshot()['--dw-accent'], '#38bdf8');
+    assert.equal(surface.getCssRulesSnapshot().length, 2);
+    assert.equal(surface.getCssRulesSnapshot()[0], '.hero_0 { color: var(--dw-accent); padding: 20px; }');
+    assert.equal(surface.getCssRulesSnapshot()[1], '.badge_1 { border-radius: 999px; }');
+    assert.equal(surface.measureNodeRects().nodeRects['frame:0/1']?.sourceId, 'badge');
+
+    surface.applyPatches(rev01);
+    assert.equal(surface.getRootTokensSnapshot()['--dw-accent'], '#f59e0b');
+    assert.equal(surface.getCssRulesSnapshot().length, 1);
+    assert.equal(surface.getCssRulesSnapshot()[0], '.hero_0 { color: var(--dw-accent); padding: 12px; }');
+    assert.equal(surface.measureNodeRects().nodeRects['frame:0/1'], undefined);
+  }
+
+  surface.dispose();
+});

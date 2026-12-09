@@ -13,6 +13,8 @@ import type { DoodleStroke, ParticipantPresence, RoomMessage } from '../../sessi
 export type ChannelEngineDeps = {
   sessionClient?: DotworkSessionClient | null;
   channelName?: string;
+  windowId?: string | null;
+  windowBound?: boolean;
   /** Optional factory override for headless unit testing without a live WebSocket. */
   createChannelClient?: (opts: WorkspaceChannelClientOptions) => WorkspaceChannelClient;
   onChannelClientChanged?: (client: WorkspaceChannelClient | null) => void;
@@ -50,6 +52,17 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
   // (`presence_volatile` arriving 1ms before `participant_joined`) never drops a pointer or cursor.
   const latestVolatileBySid = new Map<string, { frame: Record<string, unknown>; seenAtMs: number }>();
   let channel: WorkspaceChannelClient | null = null;
+  let lastSentFollowTarget: string | null = null;
+
+  const syncFollowTargetToServer = (target: string | null, force = false) => {
+    if (!force && target === lastSentFollowTarget) return;
+    lastSentFollowTarget = target;
+    if (channel?.currentSessionId) {
+      void channel.follow(target).catch((err) => {
+        console.debug('[dotwork:channel] presence.follow skipped:', err);
+      });
+    }
+  };
 
   const syncPeersIntoMachine = () => {
     const selfId = channel?.currentSessionId;
@@ -89,6 +102,8 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
     url: channelUrl,
     workspaceId,
     name: deps.channelName ?? 'Designer',
+    windowId: deps.windowId ?? null,
+    windowBound: Boolean(deps.windowBound),
     topics: ['docs', 'threads', 'presence', 'staging'],
     onWelcome: (welcome) => {
       if (Array.isArray(welcome.roster)) {
@@ -99,6 +114,9 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
           type: 'session/doodleStrokesReplaced',
           strokes: welcome.doodleStrokes,
         });
+      }
+      if (lastSentFollowTarget) {
+        syncFollowTargetToServer(lastSentFollowTarget, true);
       }
     },
     onResyncRequired: () => {
@@ -209,7 +227,11 @@ export const channelEngine: EngineCreator<DotworkState, DotworkEvent, ChannelEng
   channel.connect();
 
   return {
-    handleEvent() {},
+    handleEvent(_event, state) {
+      const fm = state.session.followMode;
+      const desired = fm.kind === 'peer' && !fm.paused ? fm.peerId : null;
+      syncFollowTargetToServer(desired);
+    },
     dispose() {
       unbindChannel();
       channel?.dispose();

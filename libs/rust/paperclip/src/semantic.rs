@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::ast::*;
 use crate::parser::parse_document;
 
@@ -1085,6 +1087,100 @@ impl PcGraph {
         }
     }
 
+    /// Audit Layer 2 shared `public type ...Props` contract coverage across target build profiles
+    /// and their explicit `fallback` chains. Enforces the cross-paradigm wall: native UI targets
+    /// (`swiftui`, `compose`) can never silently fall back to `html` / web implementations.
+    pub fn check_contract_coverage(
+        &self,
+        target_fallbacks: &BTreeMap<String, Vec<String>>,
+    ) -> Vec<ContractCoverageEntry> {
+        // Index all `implements <Type>` implementations: (type_file, type_name, impl_target) -> (file, comp_name)
+        let mut impls: BTreeMap<(String, String, String), (String, String)> = BTreeMap::new();
+        let mut implemented_types: BTreeSet<(String, String)> = BTreeSet::new();
+        for (file, doc) in &self.documents {
+            let target = doc.effective_target().to_string();
+            for comp in &doc.components {
+                if let Some(ref c_ref) = comp.implements {
+                    if let Some((t_file, td)) = self.resolve_type(file, c_ref) {
+                        implemented_types.insert((t_file.clone(), td.name.clone()));
+                        impls
+                            .entry((t_file, td.name.clone(), target.clone()))
+                            .or_insert_with(|| (file.clone(), comp.name.clone()));
+                    }
+                }
+            }
+        }
+
+        let is_slot_field = |ty: &TypeExpr| -> bool {
+            match ty {
+                TypeExpr::Primitive {
+                    primitive: PrimitiveType::Slot,
+                } => true,
+                TypeExpr::Optional { inner } => matches!(
+                    inner.as_ref(),
+                    TypeExpr::Primitive {
+                        primitive: PrimitiveType::Slot
+                    }
+                ),
+                _ => false,
+            }
+        };
+
+        let mut report = Vec::new();
+        for (t_file, doc) in &self.documents {
+            for td in &doc.types {
+                let TypeExpr::Record { ref fields } = td.ty else {
+                    continue;
+                };
+                let is_contract_type = implemented_types.contains(&(t_file.clone(), td.name.clone()))
+                    || td.name.ends_with("Props")
+                    || fields.iter().any(|f| is_slot_field(&f.ty));
+                if !is_contract_type {
+                    continue;
+                }
+                let mut targets = BTreeMap::new();
+                for (target, fallbacks) in target_fallbacks {
+                    let status = if let Some((ifile, icomp)) =
+                        impls.get(&(t_file.clone(), td.name.clone(), target.clone()))
+                    {
+                        ContractTargetStatus::Implemented {
+                            file: ifile.clone(),
+                            component: icomp.clone(),
+                        }
+                    } else {
+                        let mut resolved = ContractTargetStatus::Missing;
+                        for fb in fallbacks {
+                            if is_cross_paradigm_fallback(target, fb) {
+                                resolved = ContractTargetStatus::ForbiddenFallback {
+                                    attempted_fallback: fb.clone(),
+                                };
+                                break;
+                            }
+                            if let Some((ifile, icomp)) =
+                                impls.get(&(t_file.clone(), td.name.clone(), fb.clone()))
+                            {
+                                resolved = ContractTargetStatus::InheritedFallback {
+                                    from_target: fb.clone(),
+                                    file: ifile.clone(),
+                                    component: icomp.clone(),
+                                };
+                                break;
+                            }
+                        }
+                        resolved
+                    };
+                    targets.insert(target.clone(), status);
+                }
+                report.push(ContractCoverageEntry {
+                    contract_file: t_file.clone(),
+                    contract_name: td.name.clone(),
+                    targets,
+                });
+            }
+        }
+        report
+    }
+
     /// Recursively resolve `var(...)` references inside an [`Expr`] using `from_file`'s scope.
     pub fn resolve_expr(&self, from_file: &str, expr: &Expr) -> Expr {
         let mut depth = 0;
@@ -1773,6 +1869,47 @@ fn collect_ns_doc_variants<'a>(
             collect_ns_doc_variants(file, child, &next, require_public, seen, out);
         }
     }
+}
+
+/// Coverage status for one shared Layer 2 `contract` on one build target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ContractTargetStatus {
+    /// Target has a dedicated platform-specialized component implementing the contract.
+    Implemented { file: String, component: String },
+    /// Target explicitly inherits a compatible fallback target's implementation (e.g. `mobile-web` → `html`).
+    InheritedFallback {
+        from_target: String,
+        file: String,
+        component: String,
+    },
+    /// Target attempted an illegal cross-paradigm fallback (e.g. `swiftui` → `html`).
+    ForbiddenFallback { attempted_fallback: String },
+    /// No specialization and no permitted fallback satisfies this contract on this target.
+    Missing,
+}
+
+/// Per-contract multi-target coverage summary returned by [`PcGraph::check_contract_coverage`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContractCoverageEntry {
+    pub contract_file: String,
+    pub contract_name: String,
+    pub targets: BTreeMap<String, ContractTargetStatus>,
+}
+
+/// Returns `true` when falling back from `target` to `fallback` crosses incompatible UI paradigms
+/// (e.g. `swiftui` or `compose` falling back to `html`/web, or `swiftui` ↔ `compose`).
+pub fn is_cross_paradigm_fallback(target: &str, fallback: &str) -> bool {
+    fn paradigm(t: &str) -> &str {
+        match t {
+            "html" | "web" | "desktop-web" | "mobile-web" | "react" => "web",
+            "swiftui" | "ios" | "macos" => "swiftui",
+            "compose" | "android" => "compose",
+            other => other,
+        }
+    }
+    paradigm(target) != paradigm(fallback)
 }
 
 fn collect_ns_token_variants<'a>(

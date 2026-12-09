@@ -27,9 +27,15 @@ pub fn swiftui_schema() -> TargetSchema {
             "LazyHGrid",
             "ScrollView",
             "NavigationStack",
+            "NavigationLink",
+            "TabView",
             "List",
+            "Section",
+            "Form",
             "Group",
             "Button",
+            "Picker",
+            "Menu",
             "Image",
             "AsyncImage",
             "Label",
@@ -56,6 +62,9 @@ pub fn swiftui_schema() -> TargetSchema {
         .collect(),
         triggers: vec![
             TriggerSchema::new("color-scheme", "\"colorScheme == .dark\"", "SwiftUI dark/light environment colorScheme"),
+            TriggerSchema::new("color-scheme-contrast", "\"colorSchemeContrast == .increased\"", "SwiftUI Increased Contrast accessibility trigger"),
+            TriggerSchema::new("reduce-motion", "\"accessibilityReduceMotion\"", "SwiftUI Reduce Motion accessibility trigger"),
+            TriggerSchema::new("reduce-transparency", "\"accessibilityReduceTransparency\"", "SwiftUI Reduce Transparency accessibility trigger"),
             TriggerSchema::new("pressed", "\"isPressed\"", "SwiftUI button/gesture press state"),
             TriggerSchema::new("focused", "\"isFocused\"", "SwiftUI @FocusState trigger"),
             TriggerSchema::new("default-on", "true", "Variant active by default"),
@@ -64,6 +73,18 @@ pub fn swiftui_schema() -> TargetSchema {
             .into_iter()
             .map(str::to_string)
             .collect(),
+        global_style_targets: [
+            "Button",
+            "TextField",
+            "Toggle",
+            "Label",
+            "Picker",
+            "List",
+            "ProgressView",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
         motion: Some(MotionSchema {
             drivers: vec!["time".to_string(), "scroll".to_string()],
             supports_prop_drivers: true,
@@ -131,6 +152,10 @@ pub fn compose_schema() -> TargetSchema {
             TriggerSchema::new("default-on", "true", "Variant active by default"),
         ],
         reserved_props: ["modifier", "content", "key", "fun", "val", "var", "object", "class"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        global_style_targets: ["Text", "Link"]
             .into_iter()
             .map(str::to_string)
             .collect(),

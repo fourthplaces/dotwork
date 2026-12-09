@@ -1,0 +1,1517 @@
+//! Pure Merkle DAG `GraphHistoryStore`, zero-copy `TreeView`, lossless `HistoryOp` log,
+//! DAG Takes (`refs`), persistence, compaction, and workspace schema/graph loaders.
+//!
+//! Strictly bottom-layer: zero HTML lowering, zero grafting, zero target-adapter coupling.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use paperclip::semantic::normalize_path;
+use paperclip::{FileLoader, ParsedDocCache, PcGraph, TargetSchemaRegistry};
+use serde::{Deserialize, Serialize};
+
+use crate::dotproj::sha256_hex;
+use crate::workspace_store::{
+    default_retention_for_path, guess_media_type, normalize_doc_path, BlobStore, DocKind, DocOp,
+    DocRef, ProjectMetaState, RetentionPolicy, WorkspaceReader, WorkspaceTransaction,
+};
+
+/// Build a complete `TargetSchemaRegistry` including all first-party Dotwork targets (`html`,
+/// `swiftui`, `compose`, `dotwork/skin`, `dotwork/brushwork`) plus any custom `engines/*/schema.json`
+/// present in `view`.
+pub fn build_schema_registry_for_view(view: &TreeView<'_>) -> TargetSchemaRegistry {
+    let mut engine_reg = dotwork_paperclip::dotwork_engine_registry();
+    for (rel, content) in view.text_map_under("engines/") {
+        if rel.ends_with("schema.json") {
+            let _ = engine_reg.register_json_schema(&content);
+        }
+    }
+    engine_reg.schema_registry()
+}
+
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 1. Canonical Lossless Operation Log & O(1) Merkle Tree Keyframes
+// ═════════════════════════════════════════════════════════════════════════════
+
+/// Explicit, lossless operation entry preserving exact file add/edit/move/delete intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HistoryOp {
+    Add {
+        path: String,
+        after: DocRef,
+    },
+    Edit {
+        path: String,
+        before: DocRef,
+        after: DocRef,
+    },
+    Move {
+        from: String,
+        to: String,
+        before: DocRef,
+        after: DocRef,
+    },
+    Delete {
+        path: String,
+        before: DocRef,
+    },
+}
+
+impl HistoryOp {
+    pub fn touched_paths(&self) -> Vec<&str> {
+        match self {
+            HistoryOp::Add { path, .. }
+            | HistoryOp::Edit { path, .. }
+            | HistoryOp::Delete { path, .. } => vec![path.as_str()],
+            HistoryOp::Move { from, to, .. } => vec![from.as_str(), to.as_str()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BeatKind {
+    Initial,
+    Edit,
+    AiTurn,
+    Bookmark,
+    Restore,
+    ExternalJump,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeatNote {
+    pub id: String,
+    pub author: String,
+    pub at_ms: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// Content-addressed native/stream settle capture attached lazily to a beat (0ms extra compile).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceSnap {
+    pub target_id: String,
+    pub canvas_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    pub png_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rects_sha256: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    #[serde(default)]
+    pub color_scheme: String,
+}
+
+/// Immutable O(1) full-graph Merkle keyframe stored in `trees/<tree_sha256>.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeSnapshot {
+    pub docs: BTreeMap<String, DocRef>,
+    pub meta: ProjectMetaState,
+}
+
+impl TreeSnapshot {
+    pub fn compute_hash(&self) -> String {
+        let bytes = serde_json::to_vec(self).unwrap_or_default();
+        sha256_hex(&bytes)
+    }
+
+    pub fn diff_paths(&self, other: &TreeSnapshot) -> Vec<String> {
+        let mut changed = BTreeSet::new();
+        for (k, v) in &self.docs {
+            if other.docs.get(k) != Some(v) {
+                changed.insert(k.clone());
+            }
+        }
+        for k in other.docs.keys() {
+            if !self.docs.contains_key(k) {
+                changed.insert(k.clone());
+            }
+        }
+        changed.into_iter().collect()
+    }
+}
+
+/// Canonical ref name for the live committed trunk (`Committed`).
+pub const MAIN_REF: &str = "main";
+
+/// Single append-only beat in [`GraphHistoryStore`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryBeat {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// Additional DAG parents when a beat merges/composes multiple Takes or historical beats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_parents: Vec<String>,
+    /// Optional external VCS/importer reference (e.g. Git commit SHA or PR branch ref).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_ref: Option<String>,
+    pub rev: u64,
+    pub at_ms: u64,
+    pub author: String,
+    pub by: String,
+    pub kind: BeatKind,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_id: Option<String>,
+    #[serde(default)]
+    pub bookmarked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmark_note: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<BeatNote>,
+    pub render_ok: bool,
+    pub ops: Vec<HistoryOp>,
+    pub meta_before: ProjectMetaState,
+    pub meta_after: ProjectMetaState,
+    pub tree_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surface_snaps: Vec<SurfaceSnap>,
+}
+
+impl HistoryBeat {
+    pub fn is_protected(&self) -> bool {
+        self.bookmarked
+            || !self.notes.is_empty()
+            || matches!(self.kind, BeatKind::Initial | BeatKind::ExternalJump)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryCommitOutcome {
+    pub rev: u64,
+    pub beat_id: Option<String>,
+    pub tree_sha256: String,
+    pub changed_paths: Vec<String>,
+    pub mutated: bool,
+    pub coalesced: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionReport {
+    pub beats_removed: usize,
+    pub trees_removed: usize,
+    pub blobs_removed: usize,
+    pub beats_remaining: usize,
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 2. Zero-Copy `TreeView` (Implements BOTH `WorkspaceReader` AND `FileLoader`)
+// ═════════════════════════════════════════════════════════════════════════════
+
+/// Zero-copy read-only projection over any historical [`TreeSnapshot`] (with optional
+/// parallel `overlay` for isolated draft edits or Element Time Machine splices).
+#[derive(Clone)]
+pub struct TreeView<'a> {
+    blobs: &'a BlobStore,
+    tree: Arc<TreeSnapshot>,
+    overlay_docs: BTreeMap<String, DocRef>,
+    overlay_blobs: HashMap<String, Arc<[u8]>>,
+    deleted_in_overlay: BTreeSet<String>,
+}
+
+impl<'a> TreeView<'a> {
+    pub fn new(blobs: &'a BlobStore, tree: Arc<TreeSnapshot>) -> Self {
+        Self {
+            blobs,
+            tree,
+            overlay_docs: BTreeMap::new(),
+            overlay_blobs: HashMap::new(),
+            deleted_in_overlay: BTreeSet::new(),
+        }
+    }
+
+    pub fn with_text_overlay(mut self, path: &str, content: &str) -> Result<Self, String> {
+        let norm = normalize_doc_path(path)?;
+        let sha256 = sha256_hex(content.as_bytes());
+        let doc = DocRef {
+            kind: DocKind::Text,
+            sha256: sha256.clone(),
+            media_type: guess_media_type(&norm),
+            bytes_len: content.len() as u64,
+            retention: default_retention_for_path(&norm),
+        };
+        self.deleted_in_overlay.remove(&norm);
+        self.overlay_blobs
+            .insert(sha256, Arc::from(content.as_bytes()));
+        self.overlay_docs.insert(norm, doc);
+        Ok(self)
+    }
+
+    pub fn with_blob_overlay(mut self, path: &str, bytes: &[u8]) -> Result<Self, String> {
+        let norm = normalize_doc_path(path)?;
+        let sha256 = sha256_hex(bytes);
+        let doc = DocRef {
+            kind: DocKind::Blob,
+            sha256: sha256.clone(),
+            media_type: guess_media_type(&norm),
+            bytes_len: bytes.len() as u64,
+            retention: default_retention_for_path(&norm),
+        };
+        self.deleted_in_overlay.remove(&norm);
+        self.overlay_blobs.insert(sha256, Arc::from(bytes));
+        self.overlay_docs.insert(norm, doc);
+        Ok(self)
+    }
+
+    pub fn with_delete_overlay(mut self, path: &str) -> Result<Self, String> {
+        let norm = normalize_doc_path(path)?;
+        self.overlay_docs.remove(&norm);
+        self.deleted_in_overlay.insert(norm);
+        Ok(self)
+    }
+
+    pub fn tree_snapshot(&self) -> &TreeSnapshot {
+        &self.tree
+    }
+
+    pub fn meta(&self) -> &ProjectMetaState {
+        &self.tree.meta
+    }
+
+    pub fn effective_doc_ref(&self, norm_path: &str) -> Option<&DocRef> {
+        if self.deleted_in_overlay.contains(norm_path) {
+            return None;
+        }
+        self.overlay_docs
+            .get(norm_path)
+            .or_else(|| self.tree.docs.get(norm_path))
+    }
+
+    pub fn effective_blob(&self, sha256: &str) -> Option<Arc<[u8]>> {
+        self.overlay_blobs
+            .get(sha256)
+            .cloned()
+            .or_else(|| self.blobs.get(sha256))
+    }
+
+    pub fn list_pc_rel_paths(&self) -> Vec<String> {
+        let mut paths = BTreeSet::new();
+        for p in self.tree.docs.keys().chain(self.overlay_docs.keys()) {
+            if !self.deleted_in_overlay.contains(p) {
+                if let Some(rel) = p.strip_prefix("pc/") {
+                    if rel.ends_with(".pc") {
+                        paths.insert(rel.to_string());
+                    }
+                }
+            }
+        }
+        paths.into_iter().collect()
+    }
+}
+
+impl<'a> WorkspaceReader for TreeView<'a> {
+    fn read_bytes(&self, path: &str) -> Option<Arc<[u8]>> {
+        let norm = normalize_doc_path(path).ok()?;
+        let doc = self.effective_doc_ref(&norm)?;
+        self.effective_blob(&doc.sha256)
+    }
+
+    fn read_text(&self, path: &str) -> Option<String> {
+        let bytes = self.read_bytes(path)?;
+        String::from_utf8(bytes.to_vec()).ok()
+    }
+
+    fn doc_ref(&self, path: &str) -> Option<&DocRef> {
+        let norm = normalize_doc_path(path).ok()?;
+        self.effective_doc_ref(&norm)
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        normalize_doc_path(path)
+            .ok()
+            .is_some_and(|norm| self.effective_doc_ref(&norm).is_some())
+    }
+
+    fn list_prefix(&self, prefix: &str) -> Vec<(String, DocRef)> {
+        let clean = prefix.trim_start_matches('/');
+        let mut merged: BTreeMap<String, DocRef> = self
+            .tree
+            .docs
+            .iter()
+            .filter(|(k, _)| k.starts_with(clean) && !self.deleted_in_overlay.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (k, v) in &self.overlay_docs {
+            if k.starts_with(clean) {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        merged.into_iter().collect()
+    }
+
+    fn text_map_under(&self, prefix: &str) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let clean = prefix.trim_start_matches('/');
+        for (path, doc) in self.list_prefix(clean) {
+            if let Some(rel) = path.strip_prefix(clean) {
+                if let Some(bytes) = self.effective_blob(&doc.sha256) {
+                    if let Ok(text) = String::from_utf8(bytes.to_vec()) {
+                        out.insert(rel.to_string(), text);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn bytes_map_under(&self, prefix: &str) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let clean = prefix.trim_start_matches('/');
+        for (path, doc) in self.list_prefix(clean) {
+            if let Some(rel) = path.strip_prefix(clean) {
+                if let Some(bytes) = self.effective_blob(&doc.sha256) {
+                    out.insert(rel.to_string(), bytes.to_vec());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Zero-copy [`paperclip::FileLoader`] reading `.pc` files directly from `BlobStore` `Arc<[u8]>`.
+impl<'a> FileLoader for TreeView<'a> {
+    fn load_source(&self, canonical_path: &str) -> Result<String, String> {
+        let norm = normalize_path(canonical_path);
+        let ws_path = if norm.starts_with("pc/") {
+            norm.clone()
+        } else {
+            format!("pc/{norm}")
+        };
+        self.read_text(&ws_path)
+            .or_else(|| self.read_text(&norm))
+            .ok_or_else(|| format!("missing `.pc` file `{norm}` in tree snapshot"))
+    }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 3. `GraphHistoryStore` — Append-Only Log + O(1) Keyframes + Persistence
+// ═════════════════════════════════════════════════════════════════════════════
+
+#[derive(Debug, Clone)]
+pub struct GraphHistoryStore {
+    pub(super) blobs: BlobStore,
+    pub(super) trees: HashMap<String, Arc<TreeSnapshot>>,
+    pub(super) beats: Vec<HistoryBeat>,
+    pub(super) beat_index: HashMap<String, usize>,
+    /// Current Committed (Live HEAD) state.
+    pub(super) live_docs: BTreeMap<String, DocRef>,
+    pub(super) live_meta: ProjectMetaState,
+    pub(super) live_beat_id: String,
+    pub(super) live_tree_sha256: String,
+    /// Named DAG refs (`"main"` -> live_beat_id, plus any isolated Takes like `"ai/hero-editorial"`).
+    pub(super) refs: BTreeMap<String, String>,
+    /// Linear Undo/Redo stack of beat IDs on `"main"` (NEVER truncates `beats`!).
+    pub(super) undo_stack: Vec<String>,
+    pub(super) undo_cursor: usize,
+    pub(super) rev: u64,
+    pub(super) next_seq: u64,
+    pub(super) last_coalesce_key: Option<(String, u64)>,
+}
+
+impl GraphHistoryStore {
+    pub fn new(initial_meta: ProjectMetaState) -> Self {
+        let initial_tree = Arc::new(TreeSnapshot {
+            docs: BTreeMap::new(),
+            meta: initial_meta.clone(),
+        });
+        let tree_sha = initial_tree.compute_hash();
+        let mut trees = HashMap::new();
+        trees.insert(tree_sha.clone(), initial_tree);
+
+        let root_id = "b-1".to_string();
+        let root_beat = HistoryBeat {
+            id: root_id.clone(),
+            parent_id: None,
+            merge_parents: Vec::new(),
+            external_ref: None,
+            rev: 1,
+            at_ms: now_epoch_ms(),
+            author: "system".to_string(),
+            by: "user".to_string(),
+            kind: BeatKind::Initial,
+            label: "Original".to_string(),
+            style_id: None,
+            bookmarked: false,
+            bookmark_note: None,
+            notes: Vec::new(),
+            render_ok: true,
+            ops: Vec::new(),
+            meta_before: initial_meta.clone(),
+            meta_after: initial_meta.clone(),
+            tree_sha256: tree_sha.clone(),
+            surface_snaps: Vec::new(),
+        };
+        let mut beat_index = HashMap::new();
+        beat_index.insert(root_id.clone(), 0);
+        let mut refs = BTreeMap::new();
+        refs.insert(MAIN_REF.to_string(), root_id.clone());
+
+        Self {
+            blobs: BlobStore::default(),
+            trees,
+            beats: vec![root_beat],
+            beat_index,
+            live_docs: BTreeMap::new(),
+            live_meta: initial_meta,
+            live_beat_id: root_id.clone(),
+            live_tree_sha256: tree_sha,
+            refs,
+            undo_stack: vec![root_id],
+            undo_cursor: 0,
+            rev: 1,
+            next_seq: 1,
+            last_coalesce_key: None,
+        }
+    }
+
+    /// Seed initial workspace files before recording user/AI edits (updates root beat #1 cleanly).
+    pub fn seed_text(&mut self, path: &str, content: &str) -> Result<(), String> {
+        self.seed_text_with_retention(path, content, None)
+    }
+
+    pub fn seed_text_with_retention(
+        &mut self,
+        path: &str,
+        content: &str,
+        retention: Option<RetentionPolicy>,
+    ) -> Result<(), String> {
+        let norm = normalize_doc_path(path)?;
+        let (sha256, bytes_len) = self.blobs.put(content.as_bytes());
+        let doc = DocRef {
+            kind: DocKind::Text,
+            sha256,
+            media_type: guess_media_type(&norm),
+            bytes_len,
+            retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
+        };
+        self.live_docs.insert(norm, doc);
+        self.refresh_live_snapshot_in_place();
+        Ok(())
+    }
+
+    pub fn seed_blob(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.seed_blob_with_media(path, bytes, None, None)
+    }
+
+    pub fn seed_blob_with_media(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+        media_type: Option<&str>,
+        retention: Option<RetentionPolicy>,
+    ) -> Result<(), String> {
+        let norm = normalize_doc_path(path)?;
+        let (sha256, bytes_len) = self.blobs.put(bytes);
+        let doc = DocRef {
+            kind: DocKind::Blob,
+            sha256,
+            media_type: media_type
+                .map(str::to_string)
+                .unwrap_or_else(|| guess_media_type(&norm)),
+            bytes_len,
+            retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
+        };
+        self.live_docs.insert(norm, doc);
+        self.refresh_live_snapshot_in_place();
+        Ok(())
+    }
+
+    /// Quietly write or update a derived/ephemeral document (e.g. reactor output) without
+    /// adding a separate history beat. If `attach_to_current_checkpoint` is true, updates the
+    /// current beat's Merkle keyframe & ops so Undo/Redo restores it cleanly!
+    pub fn put_derived_blob(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+        media_type: Option<&str>,
+        attach_to_current_checkpoint: bool,
+    ) -> Result<(), String> {
+        let norm = normalize_doc_path(path)?;
+        let before = self.live_docs.get(&norm).cloned();
+        let (sha256, bytes_len) = self.blobs.put(bytes);
+        let after = DocRef {
+            kind: DocKind::Blob,
+            sha256,
+            media_type: media_type
+                .map(str::to_string)
+                .unwrap_or_else(|| guess_media_type(&norm)),
+            bytes_len,
+            retention: RetentionPolicy::Versioned,
+        };
+        if before.as_ref() == Some(&after) {
+            return Ok(());
+        }
+        self.live_docs.insert(norm.clone(), after.clone());
+        let snap = Arc::new(TreeSnapshot {
+            docs: self.live_docs.clone(),
+            meta: self.live_meta.clone(),
+        });
+        let sha = snap.compute_hash();
+        self.trees.insert(sha.clone(), snap);
+        self.live_tree_sha256 = sha.clone();
+        if attach_to_current_checkpoint {
+            if let Some(&idx) = self.beat_index.get(&self.live_beat_id) {
+                if let Some(beat) = self.beats.get_mut(idx) {
+                    beat.tree_sha256 = sha;
+                    if idx > 0 {
+                        match before {
+                            Some(b) => beat.ops.push(HistoryOp::Edit {
+                                path: norm,
+                                before: b,
+                                after,
+                            }),
+                            None => beat.ops.push(HistoryOp::Add { path: norm, after }),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clear_sources(&mut self) {
+        self.live_docs
+            .retain(|k, _| !k.starts_with("sources/") && k != "preview.png");
+        self.refresh_live_snapshot_in_place();
+    }
+
+    pub fn set_meta_silent(&mut self, meta: ProjectMetaState) {
+        self.live_meta = meta;
+        if self.beats.len() == 1 {
+            self.beats[0].meta_before = self.live_meta.clone();
+            self.beats[0].meta_after = self.live_meta.clone();
+        }
+        self.refresh_live_snapshot_in_place();
+    }
+
+    pub fn update_current_meta(&mut self, next_meta: ProjectMetaState) {
+        self.live_meta = next_meta.clone();
+        let snap = Arc::new(TreeSnapshot {
+            docs: self.live_docs.clone(),
+            meta: self.live_meta.clone(),
+        });
+        let sha = snap.compute_hash();
+        self.trees.insert(sha.clone(), snap);
+        self.live_tree_sha256 = sha.clone();
+        if let Some(&idx) = self.beat_index.get(&self.live_beat_id) {
+            if let Some(beat) = self.beats.get_mut(idx) {
+                beat.meta_after = next_meta;
+                beat.tree_sha256 = sha;
+            }
+        }
+    }
+
+    fn refresh_live_snapshot_in_place(&mut self) {
+        let snap = Arc::new(TreeSnapshot {
+            docs: self.live_docs.clone(),
+            meta: self.live_meta.clone(),
+        });
+        let sha = snap.compute_hash();
+        self.trees.insert(sha.clone(), snap);
+        self.live_tree_sha256 = sha.clone();
+        if self.beats.len() == 1 {
+            self.beats[0].tree_sha256 = sha;
+        }
+    }
+
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    pub fn bump_rev(&mut self) -> u64 {
+        self.rev += 1;
+        self.rev
+    }
+
+    pub fn live_docs(&self) -> &BTreeMap<String, DocRef> {
+        &self.live_docs
+    }
+
+    pub fn live_meta(&self) -> &ProjectMetaState {
+        &self.live_meta
+    }
+
+    pub fn undo_cursor(&self) -> usize {
+        self.undo_cursor
+    }
+
+    pub fn undo_stack(&self) -> &[String] {
+        &self.undo_stack
+    }
+
+    pub fn live_beat_id(&self) -> &str {
+        &self.live_beat_id
+    }
+
+    pub fn live_tree_sha256(&self) -> &str {
+        &self.live_tree_sha256
+    }
+
+    pub fn beats(&self) -> &[HistoryBeat] {
+        &self.beats
+    }
+
+    pub fn get_beat(&self, beat_id: &str) -> Option<&HistoryBeat> {
+        self.beat_index.get(beat_id).and_then(|&i| self.beats.get(i))
+    }
+
+    pub fn blob_store(&self) -> &BlobStore {
+        &self.blobs
+    }
+
+    pub fn tree_count(&self) -> usize {
+        self.trees.len()
+    }
+
+    pub fn blob_count(&self) -> usize {
+        self.blobs.len()
+    }
+
+    pub fn live_view(&self) -> TreeView<'_> {
+        let snap = self
+            .trees
+            .get(&self.live_tree_sha256)
+            .cloned()
+            .unwrap_or_else(|| {
+                Arc::new(TreeSnapshot {
+                    docs: self.live_docs.clone(),
+                    meta: self.live_meta.clone(),
+                })
+            });
+        TreeView::new(&self.blobs, snap)
+    }
+
+    /// O(1) projection to ANY historical beat via its immutable `tree_sha256` keyframe.
+    pub fn project_beat(&self, beat_id: &str) -> Option<TreeView<'_>> {
+        let beat = self.get_beat(beat_id)?;
+        let tree = self.trees.get(&beat.tree_sha256)?.clone();
+        Some(TreeView::new(&self.blobs, tree))
+    }
+
+    pub fn get_tree(&self, tree_sha256: &str) -> Option<Arc<TreeSnapshot>> {
+        self.trees.get(tree_sha256).cloned()
+    }
+
+    // ── First-Class DAG Refs / Isolated Parallel Takes (0 extra bytes!) ─────────
+
+    pub fn refs(&self) -> &BTreeMap<String, String> {
+        &self.refs
+    }
+
+    pub fn resolve_ref(&self, ref_name: &str) -> Option<&str> {
+        self.refs.get(ref_name).map(String::as_str)
+    }
+
+    /// Zero-copy read-only [`TreeView`] at any named ref (`"main"` or any Take `"ai/hero"`).
+    pub fn project_ref(&self, ref_name: &str) -> Option<TreeView<'_>> {
+        let beat_id = self.resolve_ref(ref_name)?;
+        self.project_beat(beat_id)
+    }
+
+    /// Fork a zero-copy isolated Take (`ref_name`) from `from_beat_id` (defaults to live `"main"`).
+    pub fn create_take(
+        &mut self,
+        ref_name: &str,
+        from_beat_id: Option<&str>,
+    ) -> Result<String, String> {
+        let name = ref_name.trim();
+        if name.is_empty() || name == MAIN_REF {
+            return Err(format!("Invalid Take ref name `{ref_name}`"));
+        }
+        let target_beat = from_beat_id.unwrap_or(&self.live_beat_id);
+        if self.get_beat(target_beat).is_none() {
+            return Err(format!("Cannot fork Take `{name}` from unknown beat `{target_beat}`"));
+        }
+        self.refs.insert(name.to_string(), target_beat.to_string());
+        Ok(target_beat.to_string())
+    }
+
+    /// Dismiss an ephemeral Take ref (never deletes `"main"` or beats referenced elsewhere).
+    pub fn delete_take(&mut self, ref_name: &str) -> Result<bool, String> {
+        if ref_name == MAIN_REF {
+            return Err("Cannot delete canonical `main` ref".to_string());
+        }
+        Ok(self.refs.remove(ref_name).is_some())
+    }
+
+    /// Public root-to-beat ancestry chain (powers Take-scoped Change Reels & DAG queries).
+    pub fn ancestry(&self, beat_id: &str) -> Vec<String> {
+        self.ancestor_chain(beat_id)
+    }
+
+    /// Exact Lowest Common Ancestor beat ID between any two beats in the DAG.
+    pub fn lca_beat(&self, beat_a: &str, beat_b: &str) -> Option<String> {
+        let a = self.ancestor_chain(beat_a);
+        let b = self.ancestor_chain(beat_b);
+        let mut last = None;
+        for (x, y) in a.iter().zip(b.iter()) {
+            if x == y {
+                last = Some(x.clone());
+            } else {
+                break;
+            }
+        }
+        last
+    }
+
+    /// Commit an atomic multi-file transaction onto `Committed` (`"main"`), recording explicit
+    /// lossless [`HistoryOp`]s (preserving `Move`!) + an immutable `tree_sha256` keyframe.
+    pub fn commit_tx(
+        &mut self,
+        tx: WorkspaceTransaction,
+        kind: BeatKind,
+        render_ok: bool,
+        coalesce_key: Option<&str>,
+    ) -> Result<HistoryCommitOutcome, String> {
+        self.commit_tx_on(
+            MAIN_REF,
+            tx,
+            kind,
+            render_ok,
+            coalesce_key,
+            Vec::new(),
+            None,
+        )
+    }
+
+    /// Commit an atomic multi-file transaction onto ANY named DAG ref (`"main"` OR an isolated
+    /// Take like `"ai/hero-editorial"`). Committing to a Take NEVER mutates `"main"`, `live_docs`,
+    /// `undo_stack`, or `self.rev`!
+    pub fn commit_tx_on(
+        &mut self,
+        ref_name: &str,
+        tx: WorkspaceTransaction,
+        kind: BeatKind,
+        render_ok: bool,
+        coalesce_key: Option<&str>,
+        merge_parents: Vec<String>,
+        external_ref: Option<String>,
+    ) -> Result<HistoryCommitOutcome, String> {
+        let is_main = ref_name == MAIN_REF;
+        let base_beat_id = if is_main {
+            self.live_beat_id.clone()
+        } else {
+            self.refs
+                .get(ref_name)
+                .cloned()
+                .ok_or_else(|| format!("Unknown Take ref `{ref_name}` — call create_take first"))?
+        };
+        let (mut staged_docs, meta_before, base_tree_sha) = if is_main {
+            (
+                self.live_docs.clone(),
+                self.live_meta.clone(),
+                self.live_tree_sha256.clone(),
+            )
+        } else {
+            let base_beat = self
+                .get_beat(&base_beat_id)
+                .ok_or_else(|| format!("Missing beat `{base_beat_id}` for Take `{ref_name}`"))?;
+            let tree = self
+                .trees
+                .get(&base_beat.tree_sha256)
+                .ok_or_else(|| format!("Missing tree for Take `{ref_name}`"))?;
+            (
+                tree.docs.clone(),
+                tree.meta.clone(),
+                base_beat.tree_sha256.clone(),
+            )
+        };
+        let mut recorded_ops: Vec<HistoryOp> = Vec::new();
+        let mut changed_paths_set: BTreeSet<String> = BTreeSet::new();
+
+        for op in tx.ops {
+            match op {
+                DocOp::PutText {
+                    path,
+                    content,
+                    media_type,
+                    retention,
+                } => {
+                    let norm = normalize_doc_path(&path)?;
+                    let before = staged_docs.get(&norm).cloned();
+                    let (sha256, bytes_len) = self.blobs.put(content.as_bytes());
+                    let after = DocRef {
+                        kind: DocKind::Text,
+                        sha256,
+                        media_type: media_type.unwrap_or_else(|| guess_media_type(&norm)),
+                        bytes_len,
+                        retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
+                    };
+                    if before.as_ref() != Some(&after) {
+                        staged_docs.insert(norm.clone(), after.clone());
+                        changed_paths_set.insert(norm.clone());
+                        if after.retention != RetentionPolicy::ImmutableSource {
+                            match before {
+                                Some(b) => recorded_ops.push(HistoryOp::Edit {
+                                    path: norm,
+                                    before: b,
+                                    after,
+                                }),
+                                None => recorded_ops.push(HistoryOp::Add { path: norm, after }),
+                            }
+                        }
+                    }
+                }
+                DocOp::PatchText {
+                    path,
+                    start_byte,
+                    end_byte,
+                    replacement,
+                } => {
+                    let norm = normalize_doc_path(&path)?;
+                    let before = staged_docs
+                        .get(&norm)
+                        .cloned()
+                        .ok_or_else(|| format!("Document `{norm}` not found for PatchText"))?;
+                    if before.kind != DocKind::Text {
+                        return Err(format!("Document \"{norm}\" is binary and cannot be text-patched."));
+                    }
+                    if before.retention == RetentionPolicy::ImmutableSource {
+                        return Err(format!("Immutable source \"{norm}\" cannot be patched."));
+                    }
+                    let raw = self
+                        .blobs
+                        .get(&before.sha256)
+                        .ok_or_else(|| format!("Blob missing for `{norm}`"))?;
+                    let cur = std::str::from_utf8(&raw)
+                        .map_err(|e| format!("Invalid UTF-8 in `{norm}`: {e}"))?;
+                    if start_byte > end_byte || end_byte > cur.len() {
+                        return Err(format!("Patch range {start_byte}..{end_byte} out of bounds"));
+                    }
+                    if !cur.is_char_boundary(start_byte) || !cur.is_char_boundary(end_byte) {
+                        return Err(format!(
+                            "Patch range {start_byte}..{end_byte} is not on UTF-8 char boundaries for \"{norm}\"."
+                        ));
+                    }
+                    let mut next = String::with_capacity(cur.len() + replacement.len());
+                    next.push_str(&cur[..start_byte]);
+                    next.push_str(&replacement);
+                    next.push_str(&cur[end_byte..]);
+                    let (sha256, bytes_len) = self.blobs.put(next.as_bytes());
+                    let after = DocRef {
+                        kind: DocKind::Text,
+                        sha256,
+                        media_type: before.media_type.clone(),
+                        bytes_len,
+                        retention: before.retention,
+                    };
+                    if before != after {
+                        staged_docs.insert(norm.clone(), after.clone());
+                        changed_paths_set.insert(norm.clone());
+                        if after.retention != RetentionPolicy::ImmutableSource {
+                            recorded_ops.push(HistoryOp::Edit {
+                                path: norm,
+                                before,
+                                after,
+                            });
+                        }
+                    }
+                }
+                DocOp::PutBlob {
+                    path,
+                    bytes,
+                    media_type,
+                    retention,
+                } => {
+                    let norm = normalize_doc_path(&path)?;
+                    let before = staged_docs.get(&norm).cloned();
+                    let (sha256, bytes_len) = self.blobs.put(&bytes);
+                    let after = DocRef {
+                        kind: DocKind::Blob,
+                        sha256,
+                        media_type: media_type.unwrap_or_else(|| guess_media_type(&norm)),
+                        bytes_len,
+                        retention: retention.unwrap_or_else(|| default_retention_for_path(&norm)),
+                    };
+                    if before.as_ref() != Some(&after) {
+                        staged_docs.insert(norm.clone(), after.clone());
+                        changed_paths_set.insert(norm.clone());
+                        if after.retention != RetentionPolicy::ImmutableSource {
+                            match before {
+                                Some(b) => recorded_ops.push(HistoryOp::Edit {
+                                    path: norm,
+                                    before: b,
+                                    after,
+                                }),
+                                None => recorded_ops.push(HistoryOp::Add { path: norm, after }),
+                            }
+                        }
+                    }
+                }
+                DocOp::Delete { path } => {
+                    let norm = normalize_doc_path(&path)?;
+                    if let Some(before) = staged_docs.remove(&norm) {
+                        if before.retention == RetentionPolicy::ImmutableSource {
+                            return Err(format!("Immutable source `{norm}` cannot be deleted"));
+                        }
+                        changed_paths_set.insert(norm.clone());
+                        recorded_ops.push(HistoryOp::Delete { path: norm, before });
+                    }
+                }
+                DocOp::Move { from, to } => {
+                    let from_norm = normalize_doc_path(&from)?;
+                    let to_norm = normalize_doc_path(&to)?;
+                    if from_norm == to_norm {
+                        continue;
+                    }
+                    let doc = staged_docs
+                        .remove(&from_norm)
+                        .ok_or_else(|| format!("Document `{from_norm}` not found for Move"))?;
+                    if doc.retention == RetentionPolicy::ImmutableSource {
+                        return Err(format!("Immutable source `{from_norm}` cannot be moved"));
+                    }
+                    // If `to_norm` already existed, record its overwrite cleanly before moving
+                    if let Some(overwritten) = staged_docs.insert(to_norm.clone(), doc.clone()) {
+                        recorded_ops.push(HistoryOp::Delete {
+                            path: to_norm.clone(),
+                            before: overwritten,
+                        });
+                    }
+                    changed_paths_set.insert(from_norm.clone());
+                    changed_paths_set.insert(to_norm.clone());
+                    recorded_ops.push(HistoryOp::Move {
+                        from: from_norm,
+                        to: to_norm,
+                        before: doc.clone(),
+                        after: doc,
+                    });
+                }
+            }
+        }
+
+        let meta_after = tx.next_meta.unwrap_or_else(|| meta_before.clone());
+        let meta_changed = meta_before != meta_after;
+        let mutated = !changed_paths_set.is_empty() || meta_changed;
+
+        if !mutated {
+            return Ok(HistoryCommitOutcome {
+                rev: self.rev,
+                beat_id: None,
+                tree_sha256: base_tree_sha,
+                changed_paths: Vec::new(),
+                mutated: false,
+                coalesced: false,
+            });
+        }
+
+        let next_tree = Arc::new(TreeSnapshot {
+            docs: staged_docs.clone(),
+            meta: meta_after.clone(),
+        });
+        let next_tree_sha = next_tree.compute_hash();
+        self.trees.insert(next_tree_sha.clone(), next_tree);
+
+        if is_main {
+            self.live_docs = staged_docs;
+            self.live_meta = meta_after.clone();
+            self.rev += 1;
+            self.live_tree_sha256 = next_tree_sha.clone();
+        }
+
+        if (!tx.record_history || (recorded_ops.is_empty() && !meta_changed)) && is_main {
+            return Ok(HistoryCommitOutcome {
+                rev: self.rev,
+                beat_id: None,
+                tree_sha256: next_tree_sha,
+                changed_paths: changed_paths_set.into_iter().collect(),
+                mutated: true,
+                coalesced: false,
+            });
+        }
+
+        let now = now_epoch_ms();
+        // Coalesce rapid human micro-drags when requested and the latest beat is unprotected & matches key
+        if is_main {
+            if let Some(ckey) = coalesce_key {
+                let can_coalesce = self
+                    .last_coalesce_key
+                    .as_ref()
+                    .is_some_and(|(k, ts)| k == ckey && now.saturating_sub(*ts) <= 2_000)
+                    && self
+                        .beats
+                        .last()
+                        .is_some_and(|b| b.id == self.live_beat_id && !b.is_protected());
+                if can_coalesce {
+                    if let Some(last) = self.beats.last_mut() {
+                        last.rev = self.rev;
+                        last.at_ms = now;
+                        last.ops.extend(recorded_ops);
+                        last.meta_after = meta_after;
+                        last.tree_sha256 = next_tree_sha.clone();
+                        last.render_ok = render_ok;
+                        self.last_coalesce_key = Some((ckey.to_string(), now));
+                        return Ok(HistoryCommitOutcome {
+                            rev: self.rev,
+                            beat_id: Some(last.id.clone()),
+                            tree_sha256: next_tree_sha,
+                            changed_paths: changed_paths_set.into_iter().collect(),
+                            mutated: true,
+                            coalesced: true,
+                        });
+                    }
+                }
+                self.last_coalesce_key = Some((ckey.to_string(), now));
+            } else {
+                self.last_coalesce_key = None;
+            }
+        }
+
+        self.next_seq += 1;
+        let beat_id = format!("b-{}", self.next_seq);
+        let parent_id = Some(base_beat_id);
+        let beat = HistoryBeat {
+            id: beat_id.clone(),
+            parent_id,
+            merge_parents,
+            external_ref,
+            rev: self.rev,
+            at_ms: now,
+            author: tx.author,
+            by: tx.by,
+            kind,
+            label: tx.label,
+            style_id: tx.style_id,
+            bookmarked: matches!(kind, BeatKind::Bookmark),
+            bookmark_note: None,
+            notes: Vec::new(),
+            render_ok,
+            ops: recorded_ops,
+            meta_before,
+            meta_after,
+            tree_sha256: next_tree_sha.clone(),
+            surface_snaps: Vec::new(),
+        };
+
+        let idx = self.beats.len();
+        self.beats.push(beat);
+        self.beat_index.insert(beat_id.clone(), idx);
+        self.refs.insert(ref_name.to_string(), beat_id.clone());
+
+        if is_main {
+            self.live_beat_id = beat_id.clone();
+            // Update linear Undo stack WITHOUT ever truncating `self.beats`!
+            if self.undo_cursor + 1 < self.undo_stack.len() {
+                self.undo_stack.truncate(self.undo_cursor + 1);
+            }
+            self.undo_stack.push(beat_id.clone());
+            self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+        }
+
+        Ok(HistoryCommitOutcome {
+            rev: self.rev,
+            beat_id: Some(beat_id),
+            tree_sha256: next_tree_sha,
+            changed_paths: changed_paths_set.into_iter().collect(),
+            mutated: true,
+            coalesced: false,
+        })
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo_cursor > 0
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.undo_cursor + 1 < self.undo_stack.len()
+    }
+
+    /// Standard Undo on `Committed` — NEVER deletes beats from `self.beats`!
+    pub fn undo(&mut self) -> Option<String> {
+        self.undo_with_changes().map(|(id, _, _)| id)
+    }
+
+    pub fn undo_with_changes(&mut self) -> Option<(String, usize, Vec<String>)> {
+        if !self.can_undo() {
+            return None;
+        }
+        self.undo_cursor -= 1;
+        let target_id = self.undo_stack[self.undo_cursor].clone();
+        let changed = self.switch_live_to_existing_beat(&target_id)?;
+        Some((target_id, self.undo_cursor, changed))
+    }
+
+    /// Standard Redo on `Committed` — NEVER deletes beats from `self.beats`!
+    pub fn redo(&mut self) -> Option<String> {
+        self.redo_with_changes().map(|(id, _, _)| id)
+    }
+
+    pub fn redo_with_changes(&mut self) -> Option<(String, usize, Vec<String>)> {
+        if !self.can_redo() {
+            return None;
+        }
+        self.undo_cursor += 1;
+        let target_id = self.undo_stack[self.undo_cursor].clone();
+        let changed = self.switch_live_to_existing_beat(&target_id)?;
+        Some((target_id, self.undo_cursor, changed))
+    }
+
+    /// Jump live `"main"` to an arbitrary beat ID or undo-stack cursor without truncating history.
+    pub fn restore_to_beat_or_cursor(
+        &mut self,
+        beat_id: Option<&str>,
+        cursor: Option<usize>,
+    ) -> Option<(String, usize, Vec<String>)> {
+        let target_id = if let Some(id) = beat_id.filter(|s| !s.is_empty()) {
+            if self.get_beat(id).is_none() {
+                return None;
+            }
+            id.to_string()
+        } else if let Some(c) = cursor {
+            self.undo_stack.get(c)?.clone()
+        } else {
+            return None;
+        };
+        let changed = self.switch_live_to_existing_beat(&target_id)?;
+        if let Some(pos) = self.undo_stack.iter().position(|id| id == &target_id) {
+            self.undo_cursor = pos;
+        } else {
+            self.undo_stack.push(target_id.clone());
+            self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+        }
+        Some((target_id, self.undo_cursor, changed))
+    }
+
+    pub(super) fn switch_live_to_existing_beat(&mut self, beat_id: &str) -> Option<Vec<String>> {
+        let beat = self.get_beat(beat_id)?.clone();
+        let tree = self.trees.get(&beat.tree_sha256)?.clone();
+        let mut next_docs = tree.docs.clone();
+        // Artistic Undo/Redo/Restore strictly preserves `RetentionPolicy::ImmutableSource` docs!
+        for (path, doc) in &self.live_docs {
+            if doc.retention == RetentionPolicy::ImmutableSource && !next_docs.contains_key(path) {
+                next_docs.insert(path.clone(), doc.clone());
+            }
+        }
+        let mut changed = BTreeSet::new();
+        for (k, v) in &self.live_docs {
+            if next_docs.get(k) != Some(v) {
+                changed.insert(k.clone());
+            }
+        }
+        for k in next_docs.keys() {
+            if !self.live_docs.contains_key(k) {
+                changed.insert(k.clone());
+            }
+        }
+        self.live_docs = next_docs;
+        self.live_meta = tree.meta.clone();
+        self.live_beat_id = beat.id.clone();
+        // If immutable sources were preserved onto live_docs, store exact live tree snapshot
+        let live_snap = Arc::new(TreeSnapshot {
+            docs: self.live_docs.clone(),
+            meta: self.live_meta.clone(),
+        });
+        let live_sha = live_snap.compute_hash();
+        self.trees.insert(live_sha.clone(), live_snap);
+        self.live_tree_sha256 = live_sha;
+        self.refs.insert(MAIN_REF.to_string(), beat.id);
+        self.rev += 1;
+        self.last_coalesce_key = None;
+        Some(changed.into_iter().collect())
+    }
+
+    pub fn bookmark_beat(&mut self, beat_id: &str, bookmarked: bool, note: Option<String>) -> bool {
+        let Some(&idx) = self.beat_index.get(beat_id) else {
+            return false;
+        };
+        if let Some(beat) = self.beats.get_mut(idx) {
+            beat.bookmarked = bookmarked;
+            beat.bookmark_note = note;
+            return true;
+        }
+        false
+    }
+
+    pub fn add_beat_note(&mut self, beat_id: &str, note: BeatNote) -> bool {
+        let Some(&idx) = self.beat_index.get(beat_id) else {
+            return false;
+        };
+        if let Some(beat) = self.beats.get_mut(idx) {
+            beat.notes.push(note);
+            return true;
+        }
+        false
+    }
+
+    pub fn attach_surface_snap(&mut self, beat_id: &str, png_bytes: &[u8], rects_json: Option<&[u8]>, mut snap: SurfaceSnap) -> bool {
+        let (png_sha, _) = self.blobs.put(png_bytes);
+        snap.png_sha256 = png_sha;
+        if let Some(rects) = rects_json {
+            let (rects_sha, _) = self.blobs.put(rects);
+            snap.rects_sha256 = Some(rects_sha);
+        }
+        let Some(&idx) = self.beat_index.get(beat_id) else {
+            return false;
+        };
+        if let Some(beat) = self.beats.get_mut(idx) {
+            beat.surface_snaps.retain(|s| {
+                !(s.target_id == snap.target_id
+                    && s.canvas_path == snap.canvas_path
+                    && s.component == snap.component
+                    && s.width == snap.width
+                    && s.height == snap.height
+                    && s.color_scheme == snap.color_scheme)
+            });
+            beat.surface_snaps.push(snap);
+            return true;
+        }
+        false
+    }
+
+    /// Deterministically replay `HistoryOp`s along the `parent_id` chain from root to `beat_id`.
+    /// Proves that O(1) `tree_sha256` keyframes and the full op log stay 100% mathematically identical.
+    pub fn replay_ops_to_beat(&self, beat_id: &str) -> Result<TreeSnapshot, String> {
+        let mut chain = Vec::new();
+        let mut cur_id = Some(beat_id.to_string());
+        let mut guard = 0usize;
+        while let Some(id) = cur_id {
+            guard += 1;
+            if guard > self.beats.len() + 2 {
+                return Err("Cycle detected in HistoryBeat parent chain".to_string());
+            }
+            let beat = self
+                .get_beat(&id)
+                .ok_or_else(|| format!("Missing beat `{id}` in parent chain"))?;
+            chain.push(beat);
+            cur_id = beat.parent_id.clone();
+        }
+        chain.reverse();
+        let root = chain
+            .first()
+            .ok_or_else(|| "Empty parent chain".to_string())?;
+        let root_tree = self
+            .trees
+            .get(&root.tree_sha256)
+            .ok_or_else(|| format!("Missing root tree `{}`", root.tree_sha256))?;
+        let mut docs = root_tree.docs.clone();
+        let mut meta = root_tree.meta.clone();
+
+        for beat in chain.into_iter().skip(1) {
+            for op in &beat.ops {
+                match op {
+                    HistoryOp::Add { path, after } | HistoryOp::Edit { path, after, .. } => {
+                        docs.insert(path.clone(), after.clone());
+                    }
+                    HistoryOp::Move {
+                        from, to, after, ..
+                    } => {
+                        docs.remove(from);
+                        docs.insert(to.clone(), after.clone());
+                    }
+                    HistoryOp::Delete { path, .. } => {
+                        docs.remove(path);
+                    }
+                }
+            }
+            meta = beat.meta_after.clone();
+        }
+        Ok(TreeSnapshot { docs, meta })
+    }
+
+    /// Trace a file's rename/move lineage from `from_beat_id` to `to_beat_id` using `HistoryOp::Move`.
+    pub fn trace_path_lineage(
+        &self,
+        from_beat_id: &str,
+        to_beat_id: &str,
+        initial_path: &str,
+    ) -> String {
+        let Ok(mut cur_path) = normalize_doc_path(initial_path) else {
+            return initial_path.to_string();
+        };
+        if from_beat_id == to_beat_id {
+            return cur_path;
+        }
+        // Build ancestor path from root -> from and root -> to
+        let anc_from = self.ancestor_chain(from_beat_id);
+        let anc_to = self.ancestor_chain(to_beat_id);
+        let mut lca_len = 0usize;
+        while lca_len < anc_from.len()
+            && lca_len < anc_to.len()
+            && anc_from[lca_len] == anc_to[lca_len]
+        {
+            lca_len += 1;
+        }
+        // Walk backward from `from` to LCA (reversing Move ops)
+        for id in anc_from[lca_len..].iter().rev() {
+            if let Some(beat) = self.get_beat(id) {
+                for op in beat.ops.iter().rev() {
+                    if let HistoryOp::Move { from, to, .. } = op {
+                        if *to == cur_path {
+                            cur_path = from.clone();
+                        }
+                    }
+                }
+            }
+        }
+        // Walk forward from LCA to `to` (applying Move ops)
+        for id in &anc_to[lca_len..] {
+            if let Some(beat) = self.get_beat(id) {
+                for op in &beat.ops {
+                    if let HistoryOp::Move { from, to, .. } = op {
+                        if *from == cur_path {
+                            cur_path = to.clone();
+                        }
+                    }
+                }
+            }
+        }
+        cur_path
+    }
+
+    fn ancestor_chain(&self, beat_id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = Some(beat_id.to_string());
+        let mut guard = 0usize;
+        while let Some(id) = cur {
+            guard += 1;
+            if guard > self.beats.len() + 2 {
+                break;
+            }
+            out.push(id.clone());
+            cur = self.get_beat(&id).and_then(|b| b.parent_id.clone());
+        }
+        out.reverse();
+        out
+    }
+
+    /// Prune oldest unprotected beats (NEVER deleting bookmarked, commented, Initial, ExternalJump,
+    /// active Take refs, or Live HEAD beats) and run mark-and-sweep GC over `trees` and `blobs`.
+    pub fn compact(&mut self, max_unprotected_beats: usize) -> CompactionReport {
+        let ref_tips: BTreeSet<&str> = self.refs.values().map(String::as_str).collect();
+        let protected_ids: BTreeSet<String> = self
+            .beats
+            .iter()
+            .filter(|b| {
+                b.is_protected()
+                    || b.id == self.live_beat_id
+                    || ref_tips.contains(b.id.as_str())
+            })
+            .map(|b| b.id.clone())
+            .collect();
+
+        let unprotected_indices: Vec<usize> = self
+            .beats
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !protected_ids.contains(&b.id))
+            .map(|(i, _)| i)
+            .collect();
+
+        let to_drop = unprotected_indices
+            .len()
+            .saturating_sub(max_unprotected_beats);
+        let drop_set: BTreeSet<usize> = unprotected_indices.into_iter().take(to_drop).collect();
+
+        let prev_beats = self.beats.len();
+        let prev_trees = self.trees.len();
+        let prev_blobs = self.blobs.len();
+
+        let mut kept_beats = Vec::with_capacity(self.beats.len() - drop_set.len());
+        let mut dropped_ids = BTreeSet::new();
+        for (i, b) in self.beats.drain(..).enumerate() {
+            if drop_set.contains(&i) {
+                dropped_ids.insert(b.id);
+            } else {
+                kept_beats.push(b);
+            }
+        }
+        // Re-link any surviving beat whose immediate parent was compacted away to its nearest surviving ancestor
+        let kept_id_set: BTreeSet<String> = kept_beats.iter().map(|b| b.id.clone()).collect();
+        let fallback_root_id = kept_beats.first().map(|r| r.id.clone());
+        for b in &mut kept_beats {
+            if let Some(ref pid) = b.parent_id {
+                if !kept_id_set.contains(pid) {
+                    b.parent_id = fallback_root_id.clone();
+                }
+            }
+        }
+        self.beats = kept_beats;
+        self.beat_index.clear();
+        for (i, b) in self.beats.iter().enumerate() {
+            self.beat_index.insert(b.id.clone(), i);
+        }
+        self.undo_stack.retain(|id| kept_id_set.contains(id));
+        if let Some(pos) = self.undo_stack.iter().position(|id| id == &self.live_beat_id) {
+            self.undo_cursor = pos;
+        } else {
+            self.undo_stack.push(self.live_beat_id.clone());
+            self.undo_cursor = self.undo_stack.len().saturating_sub(1);
+        }
+
+        // Mark-and-sweep live `trees` & `blobs`
+        let mut live_tree_hashes = BTreeSet::new();
+        live_tree_hashes.insert(self.live_tree_sha256.clone());
+        let mut live_blob_hashes = BTreeSet::new();
+        for doc in self.live_docs.values() {
+            live_blob_hashes.insert(doc.sha256.clone());
+        }
+        for b in &self.beats {
+            live_tree_hashes.insert(b.tree_sha256.clone());
+            for snap in &b.surface_snaps {
+                live_blob_hashes.insert(snap.png_sha256.clone());
+                if let Some(ref r) = snap.rects_sha256 {
+                    live_blob_hashes.insert(r.clone());
+                }
+            }
+        }
+        self.trees.retain(|k, _| live_tree_hashes.contains(k));
+        for tree in self.trees.values() {
+            for doc in tree.docs.values() {
+                live_blob_hashes.insert(doc.sha256.clone());
+            }
+        }
+        self.blobs.retain(|k| live_blob_hashes.contains(k));
+
+        CompactionReport {
+            beats_removed: prev_beats.saturating_sub(self.beats.len()),
+            trees_removed: prev_trees.saturating_sub(self.trees.len()),
+            blobs_removed: prev_blobs.saturating_sub(self.blobs.len()),
+            beats_remaining: self.beats.len(),
+        }
+    }
+
+}
+
+/// Load a complete multi-file [`PcGraph`] anchored at `entry_rel` PLUS all other `.pc` files
+/// in the workspace so cross-file blast-radius (`ImpactReport`) sees every caller!
+pub fn load_workspace_pc_graph(view: &TreeView<'_>, entry_rel: &str) -> Result<PcGraph, String> {
+    let mut cache = ParsedDocCache::new();
+    let entry_norm = normalize_path(entry_rel);
+    let mut graph = PcGraph::load_cached(&entry_norm, view, &mut cache)?;
+    // Also load any sibling `.pc` files (e.g. pages importing `entry_rel`) so upstream blast-radius sees all callers
+    for rel in view.list_pc_rel_paths() {
+        let norm = normalize_path(&rel);
+        if graph.documents.contains_key(&norm) {
+            continue;
+        }
+        if let Ok(sub) = PcGraph::load_cached(&norm, view, &mut cache) {
+            for (k, v) in sub.documents {
+                graph.documents.entry(k).or_insert(v);
+            }
+            for (k, v) in sub.resolved_imports {
+                graph.resolved_imports.entry(k).or_insert(v);
+            }
+        }
+    }
+    Ok(graph)
+}
