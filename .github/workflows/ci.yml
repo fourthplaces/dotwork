@@ -64,7 +64,7 @@ jobs:
           cache: "pnpm"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          target: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -93,7 +93,7 @@ jobs:
           java-version: "17"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          target: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: libs/rust -> target
@@ -101,6 +101,7 @@ jobs:
       - name: Build Rust dotwork-player-ffi static library (arm64-v8a)
         run: |
           set -euo pipefail
+          rustup target add aarch64-linux-android
           NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
           if [ -z "$NDK_DIR" ] && [ -d "${ANDROID_HOME:-}/ndk" ]; then
             NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)"
