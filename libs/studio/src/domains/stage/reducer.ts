@@ -448,6 +448,9 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     case 'stage/timelineTicked': {
       if (st.timelinePlaying) {
         st.timelineTimeSeconds = Math.max(0, event.timeSeconds);
+        if (event.ended) {
+          st.timelinePlaying = false;
+        }
       }
       return;
     }

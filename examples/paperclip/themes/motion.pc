@@ -1,0 +1,9 @@
+// Shared Motion System (untargeted — reusable across HTML, SwiftUI, Compose, Brushwork, and Skins).
+
+public token springSnappy = spring(duration: 0.35s, bounce: 0.18)
+public token springBounce = spring(duration: 0.48s, bounce: 0.24)
+public token springSettle = spring(duration: 0.42s, bounce: 0.14)
+
+public transition hoverLift {
+  motion: spring(duration: 0.35s, bounce: 0.18)
+}

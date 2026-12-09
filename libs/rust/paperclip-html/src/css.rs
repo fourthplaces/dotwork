@@ -248,6 +248,10 @@ pub struct LoweredComponent {
     /// computed from props rather than exposed as independent manual flags on `Base*Props`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub derived_variants: BTreeMap<String, Vec<Vec<TriggerAtom>>>,
+    /// Animation-pose boolean variants referenced only by `blend` or `transition` stops
+    /// (compiled directly into CSS `@keyframes`, never exposed as public React props).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub blend_driven_variants: BTreeSet<String>,
     /// Resolved default expressions for component props (used when emitting runtime defaults for
     /// derived triggers and member-path bindings).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -330,6 +334,47 @@ pub fn format_token_css_var(prefix: Option<&str>, canonical_var: &str) -> String
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CompiledHtmlTimelineStop {
+    pub id: String,
+    pub label: String,
+    pub percent: f64,
+    pub time_seconds: f64,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledHtmlTimelineKeyframe {
+    pub id: String,
+    pub node_id: String,
+    pub time_seconds: f64,
+    pub properties: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easing: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompiledHtmlTimeline {
+    pub id: String,
+    pub component_name: String,
+    pub root_class: String,
+    pub driver: String,
+    pub duration_seconds: f64,
+    pub loop_mode: String,
+    pub easing: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframe_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<CompiledHtmlTimelineStop>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<CompiledHtmlTimelineKeyframe>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HtmlCssOutput {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imports: Vec<PcModuleImport>,
@@ -352,6 +397,8 @@ pub struct HtmlCssOutput {
     pub frames: Vec<(Option<FrameBounds>, HtmlNode)>,
     pub rules: Vec<CssRule>,
     pub keyframes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timelines: Vec<CompiledHtmlTimeline>,
     pub css: String,
     /// Non-inlined assets to emit to disk when compiling with a file-emitting [`AssetResolver`].
     #[serde(skip)]
@@ -390,6 +437,7 @@ pub fn lower_html_css_with_options(
         emitted_asset_paths: BTreeSet::new(),
         rules: Vec::new(),
         keyframes: Vec::new(),
+        timelines: Vec::new(),
         current_dynamic_vars: BTreeMap::new(),
         current_dynamic_var_formats: BTreeMap::new(),
         current_dynamic_var_guards: BTreeMap::new(),
@@ -511,8 +559,14 @@ pub fn lower_html_css_with_options(
         );
         // Activate prop-triggered derived variants on the live preview root element
         let mut derived_variants = BTreeMap::new();
+        let mut blend_driven_variants = BTreeSet::new();
         let mut active_derived_classes = Vec::new();
         for v in &comp.variants {
+            if paperclip::is_blend_driven_variant(comp, v) {
+                if let VariantKind::Boolean { name, .. } = &v.kind {
+                    blend_driven_variants.insert(name.clone());
+                }
+            }
             if paperclip::is_prop_derived_variant(comp, v) {
                 if let VariantKind::Boolean { name, triggers } = &v.kind {
                     derived_variants.insert(name.clone(), triggers.clone());
@@ -581,6 +635,7 @@ pub fn lower_html_css_with_options(
             dynamic_var_formats,
             dynamic_var_guards,
             derived_variants,
+            blend_driven_variants,
             resolved_prop_defaults,
             frame,
             root,
@@ -952,6 +1007,7 @@ pub fn lower_html_css_with_options(
         frames,
         rules: ctx.rules,
         keyframes: ctx.keyframes,
+        timelines: ctx.timelines,
         css,
         emitted_assets: ctx.emitted_assets,
         external_token_imports: !options.emit_imported_tokens,
@@ -1068,6 +1124,7 @@ struct CssLowerCtx<'a> {
     emitted_asset_paths: BTreeSet<String>,
     rules: Vec<CssRule>,
     keyframes: Vec<String>,
+    timelines: Vec<CompiledHtmlTimeline>,
     current_dynamic_vars: BTreeMap<String, String>,
     current_dynamic_var_formats: BTreeMap<String, String>,
     current_dynamic_var_guards: BTreeMap<String, Option<Vec<Vec<TriggerAtom>>>>,
@@ -3355,20 +3412,495 @@ impl<'a> CssLowerCtx<'a> {
         }
     }
 
+    fn collect_owned_elements_recursive<'b>(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &'b ElementNode,
+        out: &mut Vec<(&'b ElementNode, String)>,
+    ) {
+        let el_class = scoped_class(&comp.name, &el.tag, &el.id);
+        out.push((el, el_class));
+        for child in &el.children {
+            match child {
+                ChildNode::Element(child_el) => {
+                    // Only descend into host DOM elements owned by this component (not nested component invocations).
+                    let is_component_call = self
+                        .graph
+                        .resolve_component(file, child_el.namespace.as_deref(), &child_el.tag)
+                        .is_some();
+                    if !is_component_call {
+                        self.collect_owned_elements_recursive(file, comp, child_el, out);
+                    }
+                }
+                ChildNode::Slot { children, .. } => {
+                    for fb in children {
+                        if let ChildNode::Element(fb_el) = fb {
+                            let is_component_call = self
+                                .graph
+                                .resolve_component(file, fb_el.namespace.as_deref(), &fb_el.tag)
+                                .is_some();
+                            if !is_component_call {
+                                self.collect_owned_elements_recursive(file, comp, fb_el, out);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_stop_css_decls(
+        &mut self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &ElementNode,
+        state: &str,
+    ) -> BTreeMap<String, String> {
+        let mut decls = BTreeMap::new();
+        for s in &el.styles {
+            let matches_stop = if state == "*" || state == "base" {
+                s.variant_combos.is_empty()
+            } else {
+                s.variant_combos
+                    .iter()
+                    .any(|c| c.len() == 1 && c[0] == state)
+            };
+            if !matches_stop {
+                continue;
+            }
+            let flat = self.flatten_style_for_css(file, comp, s);
+            let mut expanded: Vec<(String, String)> = Vec::new();
+            for (k, (raw_var, resolved)) in flat {
+                let resolved = self.resolve_expr_assets(file, &resolved);
+                if let Some(var_name) = raw_var {
+                    let css_prop = canonical_css_prop(&k);
+                    expanded.push((
+                        css_prop,
+                        format!(
+                            "var(--{}, {})",
+                            sanitize_css_var(&var_name),
+                            format_css_prop_value(&k, &resolved)
+                        ),
+                    ));
+                } else {
+                    expand_structured_css_decl(&k, &resolved, &mut expanded);
+                }
+            }
+            for (css_k, css_v) in expanded {
+                decls.insert(css_k, css_v);
+            }
+        }
+        decls
+    }
+
+    fn extract_element_animation_delay(
+        &mut self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &ElementNode,
+    ) -> Option<f64> {
+        let mut delay = None;
+        for s in &el.styles {
+            if !s.variant_combos.is_empty() {
+                continue;
+            }
+            let flat = self.flatten_style_for_css(file, comp, s);
+            for (k, (_raw_var, resolved)) in flat {
+                let prop = canonical_css_prop(&k);
+                if prop == "animation-delay" || prop == "delay" {
+                    if let Some(secs) = expr_to_seconds(&resolved) {
+                        delay = Some(secs.max(0.0));
+                    }
+                }
+            }
+        }
+        delay
+    }
+
+    fn expand_variant_target_selectors(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        root_class: &str,
+        el_class: &str,
+        variant_name: &str,
+    ) -> Vec<String> {
+        let branches = self.expand_variant_to_css_branches(file, comp, variant_name);
+        if branches.is_empty() {
+            let s = if el_class == root_class {
+                format!(".{root_class}.v-{}", sanitize_ident(variant_name))
+            } else {
+                format!(".{root_class}.v-{} .{el_class}", sanitize_ident(variant_name))
+            };
+            vec![s]
+        } else {
+            branches
+                .into_iter()
+                .map(|b| {
+                    let mods = format!("{}{}", b.classes.join(""), b.pseudos.join(""));
+                    if el_class == root_class {
+                        format!(".{root_class}{mods}")
+                    } else {
+                        format!(".{root_class}{mods} .{el_class}")
+                    }
+                })
+                .collect()
+        }
+    }
+
+    fn push_or_merge_animation_rule(
+        &mut self,
+        selector: String,
+        layer: Option<String>,
+        media: Option<String>,
+        animation_val: String,
+        animation_timeline: Option<String>,
+    ) {
+        if let Some(existing) = self.rules.iter_mut().find(|r| {
+            r.selector == selector
+                && r.layer == layer
+                && r.media == media
+                && r.container.is_none()
+                && r.supports.is_none()
+                && r.declarations.iter().any(|(k, _)| k == "animation")
+        }) {
+            if let Some((_, cur)) = existing.declarations.iter_mut().find(|(k, _)| k == "animation")
+            {
+                cur.push_str(", ");
+                cur.push_str(&animation_val);
+            }
+            if let Some(tl) = animation_timeline {
+                if let Some((_, cur_tl)) = existing
+                    .declarations
+                    .iter_mut()
+                    .find(|(k, _)| k == "animation-timeline")
+                {
+                    cur_tl.push_str(", ");
+                    cur_tl.push_str(&tl);
+                } else {
+                    existing
+                        .declarations
+                        .push(("animation-timeline".to_string(), tl));
+                }
+            }
+            return;
+        }
+        let mut decls = vec![("animation".to_string(), animation_val)];
+        if let Some(tl) = animation_timeline {
+            decls.push(("animation-timeline".to_string(), tl));
+        }
+        self.rules.push(CssRule {
+            selector,
+            layer,
+            media,
+            container: None,
+            supports: None,
+            declarations: decls,
+        });
+    }
+
+    fn push_reduced_motion_rule(
+        &mut self,
+        selector: String,
+        layer: Option<String>,
+        prop: &str,
+        value: &str,
+    ) {
+        let media = Some("(prefers-reduced-motion: reduce)".to_string());
+        if let Some(existing) = self.rules.iter_mut().find(|r| {
+            r.selector == selector
+                && r.layer == layer
+                && r.media == media
+                && r.container.is_none()
+                && r.supports.is_none()
+        }) {
+            if !existing.declarations.iter().any(|(k, _)| k == prop) {
+                existing
+                    .declarations
+                    .push((prop.to_string(), value.to_string()));
+            }
+            return;
+        }
+        self.rules.push(CssRule {
+            selector,
+            layer,
+            media,
+            container: None,
+            supports: None,
+            declarations: vec![(prop.to_string(), value.to_string())],
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_element_keyframes(
+        &mut self,
+        file: &str,
+        comp: &ComponentDecl,
+        el: &ElementNode,
+        el_idx: usize,
+        kf_prefix: &str,
+        track_idx: usize,
+        stops: &[(f64, String, Option<String>)],
+        duration_secs: f64,
+        allow_empty_legacy_root: bool,
+    ) -> Option<(String, Vec<CompiledHtmlTimelineKeyframe>)> {
+        // 1. Collect all non-base stop declarations first so `*` base stops emit ONLY animated properties!
+        let mut non_base_decls: Vec<Option<BTreeMap<String, String>>> =
+            Vec::with_capacity(stops.len());
+        let mut animated_props = BTreeSet::new();
+        for (_, st, _) in stops {
+            if st == "*" || st == "base" {
+                non_base_decls.push(None);
+            } else {
+                let d = self.collect_stop_css_decls(file, comp, el, st);
+                for k in d.keys() {
+                    animated_props.insert(k.clone());
+                }
+                non_base_decls.push(Some(d));
+            }
+        }
+        let has_any_stop = !animated_props.is_empty();
+        if !has_any_stop && !allow_empty_legacy_root {
+            return None;
+        }
+
+        let base_filtered = if has_any_stop {
+            let raw_base = self.collect_stop_css_decls(file, comp, el, "*");
+            raw_base
+                .into_iter()
+                .filter(|(k, _)| css_prop_family_matches(k, &animated_props))
+                .collect::<BTreeMap<_, _>>()
+        } else {
+            self.collect_stop_css_decls(file, comp, el, "*")
+        };
+
+        let kf_name = if el_idx == 0 {
+            format!("{kf_prefix}_{}_{track_idx}", sanitize_ident(&comp.name))
+        } else {
+            format!(
+                "{kf_prefix}_{}_{}_{el_idx}_{track_idx}",
+                sanitize_ident(&comp.name),
+                sanitize_ident(el.name.as_deref().unwrap_or(&el.tag))
+            )
+        };
+
+        let mut kf = format!("@keyframes {kf_name} {{\n");
+        let mut timeline_keyframes = Vec::new();
+        for (s_idx, (pct, st, _inline_in)) in stops.iter().enumerate() {
+            let decls = match non_base_decls[s_idx].as_ref() {
+                Some(d) => d.clone(),
+                None => base_filtered.clone(),
+            };
+            if decls.is_empty() && !allow_empty_legacy_root {
+                continue;
+            }
+            // Inline `with <curve>` on stop `s_idx + 1` governs arrival at `s_idx + 1` (segment `s_idx -> s_idx + 1`),
+            // falling back to a matching `transition st -> next_st` block.
+            let seg_timing = stops.get(s_idx + 1).and_then(|(_, next_st, next_inline)| {
+                next_inline
+                    .clone()
+                    .or_else(|| self.resolve_segment_timing_fn(file, comp, st, next_st))
+            });
+            kf.push_str(&format!("  {}% {{\n", format_number(*pct)));
+            let prop_names: Vec<String> = decls.keys().cloned().collect();
+            for (k, v) in decls {
+                kf.push_str(&format!("    {k}: {v};\n"));
+            }
+            if let Some(ref tf) = seg_timing {
+                kf.push_str(&format!("    animation-timing-function: {tf};\n"));
+            }
+            kf.push_str("  }\n");
+            if !prop_names.is_empty() {
+                timeline_keyframes.push(CompiledHtmlTimelineKeyframe {
+                    id: format!(
+                        "kf-{kf_prefix}-{track_idx}-{}-{s_idx}",
+                        sanitize_ident(&el.id)
+                    ),
+                    node_id: el.id.clone(),
+                    time_seconds: (pct / 100.0) * duration_secs,
+                    properties: prop_names,
+                    easing: seg_timing,
+                });
+            }
+        }
+        kf.push('}');
+        self.keyframes.push(kf);
+        Some((kf_name, timeline_keyframes))
+    }
+
+    fn collect_resolved_transition_props(
+        &self,
+        file: &str,
+        tr: &TransitionDecl,
+    ) -> Vec<(String, Expr)> {
+        let mut out = Vec::new();
+        if let Some(ref ext) = tr.extends {
+            if let Some((preset_file, preset)) = self.graph.resolve_transition(file, ext) {
+                for p in &preset.props {
+                    out.push((
+                        p.name.clone(),
+                        self.graph.resolve_expr(&preset_file, &p.value),
+                    ));
+                }
+            }
+        }
+        for p in &tr.props {
+            out.push((p.name.clone(), self.graph.resolve_expr(file, &p.value)));
+        }
+        out
+    }
+
+    fn resolve_segment_timing_fn(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        from_state: &str,
+        to_state: &str,
+    ) -> Option<String> {
+        for tr in &comp.transitions {
+            let matches = (tr.from == from_state && tr.to == to_state)
+                || (tr.bidirectional && tr.from == to_state && tr.to == from_state);
+            if !matches {
+                continue;
+            }
+            let mut found = None;
+            for (name, resolved) in self.collect_resolved_transition_props(file, tr) {
+                if name == "motion" || name == "easing" {
+                    found = Some(motion_expr_to_css_timing_fn(&resolved));
+                }
+            }
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
     fn emit_component_transitions(
         &mut self,
         file: &str,
         comp: &ComponentDecl,
         root_class: &str,
     ) {
-        for tr in &comp.transitions {
+        let Some(ref render) = comp.render else {
+            return;
+        };
+        let mut owned_els = Vec::new();
+        self.collect_owned_elements_recursive(file, comp, render, &mut owned_els);
+
+        for (t_idx, tr) in comp.transitions.iter().enumerate() {
             let mut css_transition = None;
-            for prop in &tr.props {
-                let val = self.graph.resolve_expr(file, &prop.value);
-                if prop.name == "motion" {
-                    css_transition = Some(motion_expr_to_css_transition(&val));
+            let mut duration_secs = 0.6_f64;
+            let mut easing = "ease-in-out".to_string();
+            let mut stagger_secs = 0.0_f64;
+            for (name, val) in self.collect_resolved_transition_props(file, tr) {
+                match name.as_str() {
+                    "motion" => {
+                        css_transition = Some(motion_expr_to_css_transition(&val));
+                        easing = motion_expr_to_css_timing_fn(&val);
+                    }
+                    "duration" => {
+                        if let Some(secs) = expr_to_seconds(&val) {
+                            duration_secs = secs.max(0.05);
+                        }
+                    }
+                    "easing" => {
+                        easing = motion_expr_to_css_timing_fn(&val);
+                    }
+                    "stagger" => {
+                        if let Some(secs) = expr_to_seconds(&val) {
+                            stagger_secs = secs.max(0.0);
+                        }
+                    }
+                    _ => {}
                 }
             }
+
+            // Directional multi-stage transition waypoints (`transition * -> done { duration: 1.4s; 25% -> ignite with spring(...); 70% -> blastoff }`)
+            if !tr.stops.is_empty() && tr.to != "*" {
+                let mut full_stops: Vec<(f64, String, Option<String>)> = Vec::new();
+                full_stops.push((0.0, tr.from.clone(), None));
+                for stop in &tr.stops {
+                    let inline_tf = stop.easing.as_ref().map(|e| {
+                        let resolved = self.graph.resolve_expr(file, e);
+                        motion_expr_to_css_timing_fn(&resolved)
+                    });
+                    full_stops.push((blend_stop_percent(&stop.at), stop.state.clone(), inline_tf));
+                }
+                if full_stops
+                    .last()
+                    .is_none_or(|(p, _, _)| (*p - 100.0).abs() > 0.01)
+                {
+                    full_stops.push((100.0, tr.to.clone(), None));
+                }
+                full_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+                let mut keyframe_names = Vec::new();
+                let mut timeline_keyframes = Vec::new();
+                let mut animated_child_ordinal = 0_usize;
+                for (el_idx, (el, el_class)) in owned_els.iter().enumerate() {
+                    let Some((kf_name, el_kfs)) = self.emit_element_keyframes(
+                        file,
+                        comp,
+                        el,
+                        el_idx,
+                        "pc_tr",
+                        t_idx,
+                        &full_stops,
+                        duration_secs,
+                        false,
+                    ) else {
+                        continue;
+                    };
+                    let explicit_delay = self
+                        .extract_element_animation_delay(file, comp, el)
+                        .unwrap_or(0.0);
+                    let total_delay =
+                        explicit_delay + stagger_secs * (animated_child_ordinal as f64);
+                    animated_child_ordinal += 1;
+                    keyframe_names.push(kf_name.clone());
+                    timeline_keyframes.extend(el_kfs);
+
+                    let selector = self
+                        .expand_variant_target_selectors(file, comp, root_class, el_class, &tr.to)
+                        .join(", ");
+                    let layer = self.base_rule_layer();
+                    let anim_val = format_css_animation_shorthand(
+                        &kf_name,
+                        duration_secs,
+                        &easing,
+                        total_delay,
+                        "1",
+                    );
+                    self.push_or_merge_animation_rule(
+                        selector.clone(),
+                        layer.clone(),
+                        None,
+                        anim_val,
+                        None,
+                    );
+                    self.push_reduced_motion_rule(selector, layer, "animation-duration", "0.01ms");
+                }
+                if !keyframe_names.is_empty() {
+                    self.timelines.push(CompiledHtmlTimeline {
+                        id: format!("tr-{}-{}", sanitize_ident(&comp.name), t_idx),
+                        component_name: comp.name.clone(),
+                        root_class: root_class.to_string(),
+                        driver: "transition".to_string(),
+                        duration_seconds: duration_secs,
+                        loop_mode: "once".to_string(),
+                        easing,
+                        when_variant: Some(tr.to.clone()),
+                        keyframe_names,
+                        stops: build_timeline_stops(&format!("tr-{t_idx}"), &full_stops, duration_secs),
+                        keyframes: timeline_keyframes,
+                    });
+                }
+                continue;
+            }
+
             if let Some(t_val) = css_transition {
                 let layer = self.base_rule_layer();
                 self.rules.push(CssRule {
@@ -3384,61 +3916,334 @@ impl<'a> CssLowerCtx<'a> {
     }
 
     fn emit_component_blends(&mut self, file: &str, comp: &ComponentDecl, root_class: &str) {
+        let Some(ref render) = comp.render else {
+            return;
+        };
+        let mut owned_els = Vec::new();
+        self.collect_owned_elements_recursive(file, comp, render, &mut owned_els);
+
         for (idx, blend) in comp.blends.iter().enumerate() {
             if blend.stops.is_empty() {
                 continue;
             }
-            let kf_name = format!("pc_blend_{}_{idx}", sanitize_ident(&comp.name));
-            let mut kf = format!("@keyframes {kf_name} {{\n");
-            for stop in &blend.stops {
-                let pct = match &stop.at {
-                    Expr::Number(n) => (*n * 100.0).clamp(0.0, 100.0),
-                    Expr::Measurement { value, unit } if unit == "%" => value.clamp(0.0, 100.0),
-                    _ => 0.0,
-                };
-                let mut decls = BTreeMap::new();
-                if let Some(ref render) = comp.render {
-                    for s in &render.styles {
-                        let matches_stop = if stop.state == "*" || stop.state == "base" {
-                            s.variant_combos.is_empty()
-                        } else {
-                            s.variant_combos
-                                .iter()
-                                .any(|c| c.len() == 1 && c[0] == stop.state)
-                        };
-                        if matches_stop {
-                            for (k, v) in self.graph.flatten_style_block(file, s) {
-                                decls.insert(k, format_css_value(&v));
-                            }
+            let mut duration_secs = 2.0_f64;
+            let mut loop_mode = "loop".to_string();
+            let mut css_iter = "infinite".to_string();
+            let mut easing = "ease-in-out".to_string();
+            let mut stagger_secs = 0.0_f64;
+            let mut when_variant: Option<String> = None;
+
+            for prop in &blend.props {
+                let val = self.graph.resolve_expr(file, &prop.value);
+                match prop.name.as_str() {
+                    "duration" => {
+                        if let Some(secs) = expr_to_seconds(&val) {
+                            duration_secs = secs.max(0.05);
                         }
                     }
+                    "stagger" => {
+                        if let Some(secs) = expr_to_seconds(&val) {
+                            stagger_secs = secs.max(0.0);
+                        }
+                    }
+                    "loop" => match &val {
+                        Expr::Bool(false) => {
+                            loop_mode = "once".to_string();
+                            css_iter = "1".to_string();
+                        }
+                        Expr::Bool(true) => {
+                            loop_mode = "loop".to_string();
+                            css_iter = "infinite".to_string();
+                        }
+                        Expr::Number(n) if *n <= 1.0 => {
+                            loop_mode = "once".to_string();
+                            css_iter = "1".to_string();
+                        }
+                        Expr::Number(n) => {
+                            loop_mode = "loop".to_string();
+                            css_iter = format_number(*n);
+                        }
+                        other => {
+                            let s = other.as_str_like().unwrap_or("infinite").to_lowercase();
+                            match s.as_str() {
+                                "once" | "none" | "1" => {
+                                    loop_mode = "once".to_string();
+                                    css_iter = "1".to_string();
+                                }
+                                "pingpong" | "alternate" | "bounce" => {
+                                    loop_mode = "pingpong".to_string();
+                                    css_iter = "infinite alternate".to_string();
+                                }
+                                _ => {
+                                    loop_mode = "loop".to_string();
+                                    css_iter = "infinite".to_string();
+                                }
+                            }
+                        }
+                    },
+                    "easing" | "motion" => {
+                        easing = motion_expr_to_css_timing_fn(&val);
+                    }
+                    "when" => {
+                        if let Some(v) = val.as_str_like() {
+                            when_variant = Some(v.to_string());
+                        }
+                    }
+                    _ => {}
                 }
-                kf.push_str(&format!("  {}% {{\n", format_number(pct)));
-                for (k, v) in decls {
-                    kf.push_str(&format!("    {k}: {v};\n"));
-                }
-                kf.push_str("  }\n");
             }
-            kf.push('}');
-            self.keyframes.push(kf);
 
-            let timeline = if blend.driver.contains("scroll") {
-                "scroll()"
+            let is_scroll_or_view =
+                blend.driver.contains("scroll") || blend.driver.contains("view");
+            let matched_prop = comp
+                .all_props()
+                .into_iter()
+                .map(|(_, p)| p)
+                .find(|p| p.name == blend.driver);
+            let is_prop_driver = !is_scroll_or_view && blend.driver != "time" && matched_prop.is_some();
+            let is_time = blend.driver == "time" || (!is_scroll_or_view && !is_prop_driver);
+
+            let prop_css_var = if let Some(prop_decl) = matched_prop {
+                if is_prop_driver {
+                    let var_name = format!("--pc-{}", sanitize_css_var(&blend.driver));
+                    self.current_dynamic_vars
+                        .insert(blend.driver.clone(), var_name.clone());
+                    let default_num = prop_decl
+                        .default
+                        .as_ref()
+                        .map(|e| self.graph.resolve_expr(file, e))
+                        .and_then(|e| e.as_f64())
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0);
+                    Some((var_name, default_num))
+                } else {
+                    None
+                }
             } else {
-                "view()"
+                None
             };
-            let layer = self.base_rule_layer();
-            self.rules.push(CssRule {
-                selector: format!(".{root_class}"),
-                layer,
-                media: None,
-                container: None,
-                supports: None,
-                declarations: vec![
-                    ("animation".to_string(), format!("{kf_name} linear both")),
-                    ("animation-timeline".to_string(), timeline.to_string()),
-                ],
-            });
+
+            let mut parsed_stops: Vec<(f64, String, Option<String>)> = blend
+                .stops
+                .iter()
+                .map(|s| {
+                    let inline_tf = s.easing.as_ref().map(|e| {
+                        let resolved = self.graph.resolve_expr(file, e);
+                        motion_expr_to_css_timing_fn(&resolved)
+                    });
+                    (blend_stop_percent(&s.at), s.state.clone(), inline_tf)
+                })
+                .collect();
+            parsed_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+            let mut keyframe_names = Vec::new();
+            let mut timeline_keyframes = Vec::new();
+            let mut animated_child_ordinal = 0_usize;
+
+            for (el_idx, (el, el_class)) in owned_els.iter().enumerate() {
+                let Some((kf_name, el_kfs)) = self.emit_element_keyframes(
+                    file,
+                    comp,
+                    el,
+                    el_idx,
+                    "pc_blend",
+                    idx,
+                    &parsed_stops,
+                    duration_secs,
+                    el_idx == 0 && is_scroll_or_view,
+                ) else {
+                    continue;
+                };
+                let explicit_delay = self
+                    .extract_element_animation_delay(file, comp, el)
+                    .unwrap_or(0.0);
+                let total_delay =
+                    explicit_delay + stagger_secs * (animated_child_ordinal as f64);
+                animated_child_ordinal += 1;
+                keyframe_names.push(kf_name.clone());
+                timeline_keyframes.extend(el_kfs);
+
+                let layer = self.base_rule_layer();
+                let selector = if let Some(ref wv) = when_variant {
+                    self.expand_variant_target_selectors(file, comp, root_class, el_class, wv)
+                        .join(", ")
+                } else {
+                    format!(".{el_class}")
+                };
+
+                if is_scroll_or_view {
+                    let timeline = if blend.driver.contains("scroll") {
+                        "scroll()"
+                    } else {
+                        "view()"
+                    };
+                    self.push_or_merge_animation_rule(
+                        selector,
+                        layer,
+                        None,
+                        format!("{kf_name} linear both"),
+                        Some(timeline.to_string()),
+                    );
+                } else if let Some((ref var_name, default_num)) = prop_css_var {
+                    // Classic zero-JS continuous prop scrub: paused 1s linear animation scrubbed via negative delay!
+                    let anim_val = format!(
+                        "{kf_name} 1s linear calc(clamp(0, var({var_name}, {}), 0.9999) * -1s) 1 both paused",
+                        format_number(default_num)
+                    );
+                    self.push_or_merge_animation_rule(selector, layer, None, anim_val, None);
+                } else if is_time {
+                    let anim_val = format_css_animation_shorthand(
+                        &kf_name,
+                        duration_secs,
+                        &easing,
+                        total_delay,
+                        &css_iter,
+                    );
+                    self.push_or_merge_animation_rule(
+                        selector.clone(),
+                        layer.clone(),
+                        None,
+                        anim_val,
+                        None,
+                    );
+                    if loop_mode != "once" {
+                        self.push_reduced_motion_rule(
+                            selector,
+                            layer,
+                            "animation-play-state",
+                            "paused",
+                        );
+                    } else {
+                        self.push_reduced_motion_rule(
+                            selector,
+                            layer,
+                            "animation-duration",
+                            "0.01ms",
+                        );
+                    }
+                }
+            }
+
+            if !keyframe_names.is_empty() {
+                self.timelines.push(CompiledHtmlTimeline {
+                    id: format!("blend-{}-{idx}", sanitize_ident(&comp.name)),
+                    component_name: comp.name.clone(),
+                    root_class: root_class.to_string(),
+                    driver: blend.driver.clone(),
+                    duration_seconds: if is_prop_driver { 1.0 } else { duration_secs },
+                    loop_mode,
+                    easing,
+                    when_variant,
+                    keyframe_names,
+                    stops: build_timeline_stops(
+                        &format!("stop-{idx}"),
+                        &parsed_stops,
+                        if is_prop_driver { 1.0 } else { duration_secs },
+                    ),
+                    keyframes: timeline_keyframes,
+                });
+            }
+        }
+    }
+}
+
+fn css_prop_family_matches(base_prop: &str, animated_props: &BTreeSet<String>) -> bool {
+    if animated_props.contains(base_prop) {
+        return true;
+    }
+    animated_props.iter().any(|ap| {
+        (ap.starts_with(base_prop) && ap.as_bytes().get(base_prop.len()) == Some(&b'-'))
+            || (base_prop.starts_with(ap.as_str())
+                && base_prop.as_bytes().get(ap.len()) == Some(&b'-'))
+    })
+}
+
+fn format_css_animation_shorthand(
+    kf_name: &str,
+    duration_secs: f64,
+    easing: &str,
+    delay_secs: f64,
+    iter: &str,
+) -> String {
+    if delay_secs > 1e-6 {
+        format!(
+            "{kf_name} {}s {easing} {}s {iter} both",
+            format_number(duration_secs),
+            format_number(delay_secs)
+        )
+    } else {
+        format!("{kf_name} {}s {easing} {iter} both", format_number(duration_secs))
+    }
+}
+
+fn build_timeline_stops(
+    prefix: &str,
+    stops: &[(f64, String, Option<String>)],
+    duration_secs: f64,
+) -> Vec<CompiledHtmlTimelineStop> {
+    stops
+        .iter()
+        .enumerate()
+        .map(|(i, (pct, st, _))| {
+            let label = if st == "*" {
+                "base".to_string()
+            } else {
+                st.clone()
+            };
+            CompiledHtmlTimelineStop {
+                id: format!("{prefix}-{i}-{}", sanitize_ident(&label)),
+                label,
+                percent: *pct,
+                time_seconds: (pct / 100.0) * duration_secs,
+                state: st.clone(),
+            }
+        })
+        .collect()
+}
+
+fn blend_stop_percent(expr: &Expr) -> f64 {
+    match expr {
+        Expr::Number(n) => (*n * 100.0).clamp(0.0, 100.0),
+        Expr::Measurement { value, unit } if unit == "%" => value.clamp(0.0, 100.0),
+        _ => 0.0,
+    }
+}
+
+fn motion_expr_to_css_timing_fn(expr: &Expr) -> String {
+    match expr {
+        Expr::FunctionCall { name, args } if name == "spring" => {
+            let mut duration = 0.45_f64;
+            let mut bounce = 0.0_f64;
+            for arg in args {
+                match arg.name.as_deref() {
+                    Some("duration") => duration = expr_to_seconds(&arg.value).unwrap_or(duration),
+                    Some("bounce") => bounce = arg.value.as_f64().unwrap_or(bounce),
+                    None => {
+                        if duration == 0.45 {
+                            duration = expr_to_seconds(&arg.value).unwrap_or(duration);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            sample_spring_css_linear(duration, bounce, 20)
+        }
+        Expr::FunctionCall { name, args } if name == "curve" => {
+            for arg in args {
+                if arg.name.as_deref() == Some("curve") || arg.name.is_none() {
+                    if let Some(s) = arg.value.as_str_like() {
+                        return css_curve_name(s).to_string();
+                    }
+                }
+            }
+            "ease-out".to_string()
+        }
+        other => {
+            if let Some(s) = other.as_str_like() {
+                css_curve_name(s).to_string()
+            } else {
+                format_css_value(other)
+            }
         }
     }
 }
@@ -4515,8 +5320,10 @@ fn write_base_props_type(out: &mut String, comp: &LoweredComponent, meta: &Compo
     for v in &comp.variants {
         match &v.kind {
             VariantKind::Boolean { name, .. } => {
-                // Derived prop-trigger variants are computed from props, never manual flags!
-                if comp.derived_variants.contains_key(name) {
+                // Derived prop-trigger variants and blend-only animation poses are never manual props!
+                if comp.derived_variants.contains_key(name)
+                    || comp.blend_driven_variants.contains(name)
+                {
                     continue;
                 }
                 if emitted_keys.insert(name.clone()) {
@@ -4986,6 +5793,9 @@ pub fn emit_react_tsx_with_options(
         for v in &comp.variants {
             match &v.kind {
                 VariantKind::Boolean { name, .. } => {
+                    if comp.blend_driven_variants.contains(name) {
+                        continue;
+                    }
                     if comp.derived_variants.contains_key(name) {
                         let s = sanitize_ident(name);
                         out.push_str(&format!(", _v_{s} ? \"v-{s}\" : \"\""));
@@ -6176,5 +6986,392 @@ public component Page {
         assert!(badge_path.is_empty(), "slotted caller node keeps caller instance_path");
         assert_eq!(badge_vid, badge_sid);
         assert!(matches!(inner1_children[2], HtmlNode::SlotEnd { .. }));
+    }
+
+    #[test]
+    fn blend_time_and_multistop_transitions_lower_to_multichild_css_keyframes_and_timelines() {
+        let src = r#"
+target html
+
+public component LaunchCard {
+  variant lift
+  variant peak
+  variant launched
+
+  transition lift -> peak {
+    motion: spring(duration: 0.45s, bounce: 0.22)
+  }
+
+  transition * -> launched {
+    duration: 1.2s
+    30% -> lift
+    70% -> peak
+  }
+
+  blend time {
+    duration: 2s
+    loop: infinite
+    easing: easeInOut
+    0% -> *
+    35% -> lift
+    70% -> peak
+    100% -> *
+  }
+
+  render article card {
+    style {
+      transform: translateY(0px) scale(1)
+      opacity: 1
+    }
+    style variant lift {
+      transform: translateY(-6px) scale(1.01)
+    }
+    style variant peak {
+      transform: translateY(-12px) scale(1.03)
+    }
+    style variant launched {
+      opacity: 0.92
+    }
+
+    div badge {
+      style {
+        opacity: 0.6
+        transform: translateX(0px)
+      }
+      style variant lift {
+        opacity: 0.9
+        transform: translateX(4px)
+      }
+      style variant peak {
+        opacity: 1
+        transform: translateX(8px)
+      }
+      text "READY"
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("launch.pc", src);
+        let graph = PcGraph::load("launch.pc", &loader).expect("parse launch.pc");
+        let out = lower_html_css(&graph).expect("lower launch.pc");
+
+        // 1. Multi-child @keyframes emitted for BOTH root (`card`) and child (`badge`)!
+        let time_kfs: Vec<&String> = out
+            .keyframes
+            .iter()
+            .filter(|k| k.contains("pc_blend_LaunchCard"))
+            .collect();
+        assert_eq!(
+            time_kfs.len(),
+            2,
+            "expected root + child blend time keyframes, got: {time_kfs:#?}"
+        );
+        // 2. Per-segment spring easing (`transition lift -> peak`) lowers to CSS `linear(...)`!
+        assert!(
+            time_kfs[0].contains("animation-timing-function: linear("),
+            "expected spring linear() timing function inside @keyframes: {}",
+            time_kfs[0]
+        );
+        // 3. Multi-stop transition (`transition * -> launched`) emits transition @keyframes!
+        assert!(
+            out.keyframes.iter().any(|k| k.contains("pc_tr_LaunchCard")),
+            "expected multi-stop transition keyframes, got: {:#?}",
+            out.keyframes
+        );
+        // 4. CSS includes `animation:` declaration and `prefers-reduced-motion: reduce` guard!
+        assert!(out.css.contains("animation: "), "expected CSS animation rule:\n{}", out.css);
+        assert!(
+            out.css.contains("prefers-reduced-motion: reduce"),
+            "expected reduced-motion guard:\n{}",
+            out.css
+        );
+        // 5. Compiled timeline metadata populates stops, keyframes, and keyframeNames for Studio scrubbing!
+        assert_eq!(out.timelines.len(), 2, "expected 1 transition + 1 time timeline");
+        let tl = out
+            .timelines
+            .iter()
+            .find(|t| t.driver == "time")
+            .expect("expected driver == time timeline");
+        assert_eq!(tl.component_name, "LaunchCard");
+        assert_eq!(tl.driver, "time");
+        assert!((tl.duration_seconds - 2.0).abs() < 1e-6);
+        assert_eq!(tl.loop_mode, "loop");
+        assert_eq!(tl.stops.len(), 4);
+        assert_eq!(tl.stops[1].state, "lift");
+        assert!((tl.stops[1].time_seconds - 0.7).abs() < 1e-6);
+        assert_eq!(tl.stops[2].state, "peak");
+        assert!((tl.stops[2].time_seconds - 1.4).abs() < 1e-6);
+        assert_eq!(tl.keyframe_names.len(), 2);
+        assert!(
+            tl.keyframes.len() >= 6,
+            "expected root + child keyframes, got {}",
+            tl.keyframes.len()
+        );
+        // 6. Zero prop leakage: `lift` & `peak` are blend-driven, NOT public React props, while `launched` IS!
+        let tsx = super::emit_react_tsx(&out, "./launch.pc.css");
+        assert!(!tsx.contains("lift?: boolean"), "blend-only variant leaked into React props:\n{tsx}");
+        assert!(!tsx.contains("peak?: boolean"), "blend-only variant leaked into React props:\n{tsx}");
+        assert!(tsx.contains("launched?: boolean"), "real public variant missing from React props:\n{tsx}");
+    }
+
+    #[test]
+    fn motion_compiler_11_of_10_minimal_keyframes_parallel_blends_stagger_hover_and_prop_scrub() {
+        let src = r#"
+target html
+
+public component OrbitalDeck {
+  prop progress = 0.25
+
+  variant floatUp
+  variant glowPulse
+  variant hovered trigger { ":hover" }
+  variant pop
+  variant full
+
+  transition * -> hovered {
+    duration: 0.4s
+    40% -> pop
+  }
+
+  blend time {
+    duration: 3s
+    loop: infinite
+    stagger: 80ms
+    0% -> *
+    50% -> floatUp
+    100% -> *
+  }
+
+  blend time {
+    duration: 0.9s
+    loop: pingpong
+    0% -> *
+    100% -> glowPulse
+  }
+
+  blend progress {
+    0 -> *
+    1 -> full
+  }
+
+  render section deck {
+    style {
+      display: flex
+      overflow: hidden
+      font-family: Inter
+      transform: translateY(0px)
+      opacity: 0.8
+    }
+    style variant floatUp {
+      transform: translateY(-8px)
+    }
+    style variant glowPulse {
+      opacity: 1
+    }
+    style variant pop {
+      transform: scale(1.04)
+    }
+    style variant hovered {
+      transform: scale(1.02)
+    }
+
+    // Two unnamed `div` siblings animating the same pose must NEVER collide in @keyframes!
+    div {
+      style {
+        display: block
+        transform: translateX(0px)
+      }
+      style variant floatUp {
+        transform: translateX(6px)
+      }
+    }
+    div {
+      style {
+        animation-delay: 120ms
+        transform: translateX(0px)
+      }
+      style variant floatUp {
+        transform: translateX(-6px)
+      }
+    }
+
+    div gauge {
+      style {
+        width: 0%
+      }
+      style variant full {
+        width: 100%
+      }
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default().with_file("deck.pc", src);
+        let graph = PcGraph::load("deck.pc", &loader).expect("parse deck.pc");
+
+        // Validate against html_target_schema() -> zero warnings/errors for built-in & prop drivers!
+        let mut reg = paperclip::TargetSchemaRegistry::new();
+        reg.register(crate::html_target_schema());
+        let diags = paperclip::validate_graph(&graph, &reg);
+        assert!(
+            diags.is_empty(),
+            "expected clean validation for time + prop blend drivers, got: {diags:#?}"
+        );
+
+        let out = lower_html_css(&graph).expect("lower deck.pc");
+
+        // 1. Minimal `*` base stop: static `display`, `overflow`, `font-family` must NOT bloat @keyframes!
+        let root_kf = out
+            .keyframes
+            .iter()
+            .find(|k| k.contains("@keyframes pc_blend_OrbitalDeck_0"))
+            .expect("expected root blend 0 keyframes");
+        assert!(root_kf.contains("transform: translateY(0px);"), "animated base prop kept:\n{root_kf}");
+        assert!(!root_kf.contains("display:"), "static display bloated @keyframes:\n{root_kf}");
+        assert!(!root_kf.contains("overflow:"), "static overflow bloated @keyframes:\n{root_kf}");
+        assert!(!root_kf.contains("font-family:"), "static font-family bloated @keyframes:\n{root_kf}");
+
+        // 2. Two unnamed `div` siblings get distinct collision-free keyframe names!
+        let div_kfs: Vec<&String> = out
+            .keyframes
+            .iter()
+            .filter(|k| k.contains("@keyframes pc_blend_OrbitalDeck_div_"))
+            .collect();
+        assert_eq!(div_kfs.len(), 2, "expected 2 distinct sibling keyframes, got: {div_kfs:#?}");
+        assert_ne!(
+            div_kfs[0].lines().next(),
+            div_kfs[1].lines().next(),
+            "unnamed siblings must not share @keyframes name"
+        );
+
+        // 3. Parallel `blend time` rules on the root element merge into ONE comma-separated `animation:`!
+        let root_sel = format!(".{}", out.components[0].root_class);
+        let root_anim_rule = out
+            .rules
+            .iter()
+            .find(|r| {
+                r.selector == root_sel
+                    && r.media.is_none()
+                    && r.declarations.iter().any(|(k, _)| k == "animation")
+            })
+            .expect("expected root animation rule");
+        let root_anim_val = &root_anim_rule
+            .declarations
+            .iter()
+            .find(|(k, _)| k == "animation")
+            .unwrap()
+            .1;
+        assert!(
+            root_anim_val.contains("pc_blend_OrbitalDeck_0")
+                && root_anim_val.contains("pc_blend_OrbitalDeck_1")
+                && root_anim_val.contains(", "),
+            "expected merged comma-separated parallel animations, got: {root_anim_val}"
+        );
+
+        // 4. Child explicit delay (120ms) + stagger (80ms * ordinal 2 = 160ms -> 0.28s) reflected in animation shorthand!
+        assert!(
+            out.css.contains("0.28s infinite both"),
+            "expected combined child delay + stagger (0.28s) in CSS:\n{}",
+            out.css
+        );
+
+        // 5. Multi-stop transition `* -> hovered` expands `:hover` pseudo-selector + reduced-motion guard!
+        assert!(
+            out.css.contains(&format!("{root_sel}:hover")),
+            "expected `:hover` trigger expansion on multi-stop transition:\n{}",
+            out.css
+        );
+        assert!(
+            out.css.contains("animation-duration: 0.01ms"),
+            "expected reduced-motion snap for multi-stop transition:\n{}",
+            out.css
+        );
+
+        // 6. Zero-JS `blend progress` lowers to paused negative calc() delay + React `--pc-progress` style binding!
+        assert!(
+            out.css.contains("calc(clamp(0, var(--pc-progress, 0.25), 0.9999) * -1s) 1 both paused"),
+            "expected zero-JS prop scrub CSS:\n{}",
+            out.css
+        );
+        let tsx = super::emit_react_tsx(&out, "./deck.pc.css");
+        assert!(
+            tsx.contains("\"--pc-progress\""),
+            "expected React TSX to bind `--pc-progress` dynamic CSS var:\n{tsx}"
+        );
+    }
+
+    #[test]
+    fn inline_stop_with_easing_and_cross_file_transition_extends_compile_and_roundtrip() {
+        let motion_src = r#"
+public token bouncy = spring(duration: 0.48s, bounce: 0.24)
+
+public transition hoverLift {
+  motion: spring(duration: 0.35s, bounce: 0.18)
+}
+"#;
+        let card_src = r#"
+target html
+import "./motion.pc" as motion
+
+public component Card {
+  variant hovered trigger { ":hover" }
+  variant lift
+  variant peak
+
+  transition * <-> hovered extends motion.hoverLift
+
+  blend time {
+    duration: 2s
+    loop: infinite
+    0% -> *
+    35% -> lift with easeOut
+    70% -> peak with motion.bouncy
+    100% -> * with easeIn
+  }
+
+  render article root {
+    style { transform: translateY(0px) }
+    style variant hovered { transform: translateY(-2px) }
+    style variant lift { transform: translateY(-6px) }
+    style variant peak { transform: translateY(-14px) }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default()
+            .with_file("motion.pc", motion_src)
+            .with_file("card.pc", card_src);
+        let graph = PcGraph::load("card.pc", &loader).expect("load card.pc");
+
+        let mut reg = paperclip::TargetSchemaRegistry::new();
+        reg.register(crate::html_target_schema());
+        let diags = paperclip::validate_graph(&graph, &reg);
+        assert!(diags.is_empty(), "expected 0 diagnostics, got: {diags:#?}");
+
+        // Formatter roundtrip is strictly idempotent!
+        let formatted1 = paperclip::format_source(card_src, "card.pc").expect("format 1");
+        let formatted2 = paperclip::format_source(&formatted1, "card.pc").expect("format 2");
+        assert_eq!(formatted1, formatted2, "format_source must be idempotent");
+        assert!(formatted1.contains("extends motion.hoverLift"));
+        assert!(formatted1.contains("70% -> peak with motion.bouncy"));
+
+        let out = lower_html_css(&graph).expect("lower card.pc");
+        // `transition * <-> hovered extends motion.hoverLift` emitted CSS spring transition!
+        assert!(
+            out.css.contains("transition: all 0.35s linear("),
+            "expected inherited spring transition from motion.hoverLift:\n{}",
+            out.css
+        );
+        // Inline `with <curve>` placed on arrival stop maps onto the preceding keyframe segment:
+        // - 0% governs 0% -> 35% (easeOut -> ease-out)
+        // - 35% governs 35% -> 70% (motion.bouncy -> linear(...))
+        // - 70% governs 70% -> 100% (easeIn -> ease-in)
+        let kf = out
+            .keyframes
+            .iter()
+            .find(|k| k.contains("@keyframes pc_blend_Card_0"))
+            .expect("expected blend keyframes");
+        assert!(kf.contains("animation-timing-function: ease-out;"), "missing 0%->35% ease-out:\n{kf}");
+        assert!(kf.contains("animation-timing-function: linear("), "missing 35%->70% spring:\n{kf}");
+        assert!(kf.contains("animation-timing-function: ease-in;"), "missing 70%->100% ease-in:\n{kf}");
     }
 }

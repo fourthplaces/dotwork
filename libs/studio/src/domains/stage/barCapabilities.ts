@@ -52,11 +52,9 @@ function deriveTimelineCapability(
   playtestTimeline: PlaytestTimelineSnapshot | null | undefined,
 ): NodeTimelineCapability | null {
   const declared = caps?.timeline;
-  const hasScrubClock =
-    caps?.clockModel === 'scrubbable' &&
-    Boolean(playtestTimeline && playtestTimeline.durationSeconds > 0);
-  if (!declared && !hasScrubClock) return null;
-  const scrubbable = Boolean(declared?.scrubbable || hasScrubClock);
+  const hasReportedTimeline = Boolean(playtestTimeline && playtestTimeline.durationSeconds > 0);
+  if (!declared && !hasReportedTimeline) return null;
+  const scrubbable = Boolean(declared?.scrubbable || hasReportedTimeline);
   const editableKeyframes = Boolean(declared?.editableKeyframes);
   if (!scrubbable && !editableKeyframes) return null;
   return {

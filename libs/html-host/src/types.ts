@@ -86,10 +86,41 @@ export type HtmlLoweredComponent = {
   name: string;
   isPublic: boolean;
   variants: Array<Record<string, unknown>>;
+  blendDrivenVariants?: string[];
   scripts?: HtmlLoweredScript[];
   frame?: HtmlFrameBounds;
   root: HtmlNode;
   rootClass: string;
+};
+
+export type HtmlCompiledTimelineStop = {
+  id: string;
+  label: string;
+  percent: number;
+  timeSeconds: number;
+  state: string;
+};
+
+export type HtmlCompiledTimelineKeyframe = {
+  id: string;
+  nodeId: string;
+  timeSeconds: number;
+  properties: string[];
+  easing?: string;
+};
+
+export type HtmlCompiledTimeline = {
+  id: string;
+  componentName: string;
+  rootClass: string;
+  driver: string;
+  durationSeconds: number;
+  loopMode: 'once' | 'loop' | 'pingpong' | string;
+  easing: string;
+  whenVariant?: string;
+  keyframeNames: string[];
+  stops: HtmlCompiledTimelineStop[];
+  keyframes: HtmlCompiledTimelineKeyframe[];
 };
 
 export type HtmlCompiledFont = {
@@ -111,6 +142,7 @@ export type HtmlCssOutput = {
   frames: Array<[HtmlFrameBounds | null, HtmlNode]>;
   rules: HtmlCssRule[];
   keyframes: string[];
+  timelines?: HtmlCompiledTimeline[];
   css: string;
 };
 

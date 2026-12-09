@@ -510,7 +510,8 @@ impl SessionStore {
     }
 
     /// Ensure an MCP client session (`Mcp-Session-Id`) is registered as a delegated
-    /// `ParticipantSession` (`onBehalfOf: p:local-owner`) on `workspace_id`.
+    /// `ParticipantSession` on `workspace_id`, defaulting to `PersonalAgent` acting
+    /// `onBehalfOf: p:local-owner` when standalone.
     pub fn ensure_mcp_channel_session(
         &self,
         workspace_id: &str,
@@ -518,7 +519,38 @@ impl SessionStore {
         client_name: &str,
         policy: ChannelPolicy,
     ) -> Result<String, String> {
-        let key = (workspace_id.to_string(), mcp_session_id.to_string());
+        self.ensure_mcp_channel_session_for(
+            workspace_id,
+            mcp_session_id,
+            client_name,
+            policy,
+            collab_guard::PrincipalKind::PersonalAgent,
+            Some("p:local-owner"),
+        )
+    }
+
+    /// Ensure an MCP client session (`Mcp-Session-Id`) is registered as a `ParticipantSession`
+    /// honoring verified `PrincipalKind` (`PersonalAgent` with `on_behalf_of` vs room-owned
+    /// `ServiceAgent` with `on_behalf_of: None`) so requester-scoped steering (`Rule A` / `Rule B`)
+    /// targets strictly the asking human's window instead of hardcoding `p:local-owner`.
+    pub fn ensure_mcp_channel_session_for(
+        &self,
+        workspace_id: &str,
+        mcp_session_id: &str,
+        client_name: &str,
+        policy: ChannelPolicy,
+        principal_kind: collab_guard::PrincipalKind,
+        on_behalf_of: Option<&str>,
+    ) -> Result<String, String> {
+        let obo_key = on_behalf_of
+            .map(crate::channel_routes::dotwork_principal_id)
+            .unwrap_or_default();
+        let scoped_mcp_id = if obo_key.is_empty() {
+            mcp_session_id.to_string()
+        } else {
+            format!("{mcp_session_id}@{obo_key}")
+        };
+        let key = (workspace_id.to_string(), scoped_mcp_id.clone());
         if let Some(existing) = self
             .mcp_channel_sessions
             .lock()
@@ -537,11 +569,22 @@ impl SessionStore {
                 return Ok(existing);
             }
         }
-        let principal = Principal::delegated(
-            format!("mcp:{mcp_session_id}"),
-            "p:local-owner",
-            policy,
-        );
+        let principal = match principal_kind {
+            collab_guard::PrincipalKind::ServiceAgent => Principal {
+                id: format!("mcp:{scoped_mcp_id}"),
+                policy,
+                on_behalf_of: None,
+                badge: crate::channel::PrincipalBadge::Delegated,
+            },
+            collab_guard::PrincipalKind::PersonalAgent | collab_guard::PrincipalKind::Human => {
+                let owner = if obo_key.is_empty() {
+                    "p:local-owner".to_string()
+                } else {
+                    obo_key
+                };
+                Principal::delegated(format!("mcp:{scoped_mcp_id}"), owner, policy)
+            }
+        };
         let welcome = self.join_channel(
             workspace_id,
             principal,
@@ -563,6 +606,7 @@ impl SessionStore {
                         can_handle_cancel: true,
                         ..Default::default()
                     },
+                    ..Default::default()
                 },
                 topics: vec![FeedTopic::Docs, FeedTopic::Threads, FeedTopic::Presence],
                 cursors: BTreeMap::new(),

@@ -62,18 +62,17 @@ fn next_resume_token(_session_id: &str, _now_ms: u64) -> String {
         .expect("OS CSPRNG unavailable for session resume token")
 }
 
-/// Server-assigned non-colliding participant accent palette.
-const PARTICIPANT_PALETTE: [&str; 10] = [
-    "#7dd3fc", // sky
-    "#6ee7b7", // emerald
-    "#c4b5fd", // violet
-    "#fcd34d", // amber
-    "#fda4af", // rose
-    "#67e8f9", // cyan
-    "#a7f3d0", // mint
-    "#f9a8d4", // pink
-    "#fdba74", // orange
-    "#93c5fd", // blue
+/// Server-assigned non-colliding participant accent palette (matches `@fourthplaces/surface-port`
+/// calm muted editorial tones so colors stay consistent across standalone Dotwork and host canvases).
+const PARTICIPANT_PALETTE: [&str; 8] = [
+    "#5B84A6", // muted slate blue
+    "#C67D3B", // warm ochre
+    "#3F8B6D", // calm sage
+    "#7E6B9B", // muted plum
+    "#B8863B", // soft amber
+    "#4B8D8B", // muted teal
+    "#B46552", // soft terracotta
+    "#5E6E9E", // dusty indigo
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -682,6 +681,10 @@ pub struct HelloProfile {
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub features: ParticipantFeatures,
+    /// Server-attested palette slot from a verified `X-Fourthplaces-Principal` proxy header
+    /// (skipped during JSON deserialization so untrusted clients can never spoof colors).
+    #[serde(skip)]
+    pub attested_palette_slot: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1526,7 +1529,11 @@ impl SessionRoster {
         let resume_token = next_resume_token(&session_id, now_ms);
         let sanitized = sanitize_display_name(&hello.profile.name, &principal.id);
         let name = self.disambiguate_name(&sanitized, None);
-        let color = self.pick_color(&format!("{}:{session_id}", principal.id));
+        let color = if let Some(slot) = hello.profile.attested_palette_slot {
+            PARTICIPANT_PALETTE[usize::from(slot) % PARTICIPANT_PALETTE.len()].to_string()
+        } else {
+            self.pick_color(&format!("{}:{session_id}", principal.id))
+        };
 
         let session = ParticipantSession {
             session_id: session_id.clone(),
@@ -2455,6 +2462,7 @@ mod tests {
                 avatar_hash: None,
                 capabilities: vec!["ui".into()],
                 features: ParticipantFeatures::default(),
+                ..Default::default()
             },
             topics: vec![FeedTopic::Docs, FeedTopic::Threads],
             cursors: BTreeMap::new(),
@@ -2582,6 +2590,7 @@ mod tests {
                 avatar_hash: None,
                 capabilities: vec!["ui".into(), "followable".into()],
                 features: ParticipantFeatures::default(),
+                ..Default::default()
             },
             topics: default_topics(),
             cursors: BTreeMap::new(),
@@ -2596,6 +2605,7 @@ mod tests {
                 avatar_hash: None,
                 capabilities: vec!["headless".into()],
                 features: ParticipantFeatures::default(),
+                ..Default::default()
             },
             topics: default_topics(),
             cursors: BTreeMap::new(),

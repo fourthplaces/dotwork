@@ -267,6 +267,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
 
   let timelineRafId = 0;
   let timelineLastTs = 0;
+  let timelineDirection: 1 | -1 = 1;
 
   function stopTimelineRaf() {
     if (timelineRafId && typeof cancelAnimationFrame === 'function') {
@@ -274,6 +275,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     }
     timelineRafId = 0;
     timelineLastTs = 0;
+    timelineDirection = 1;
   }
 
   function syncTimelineLoop(state: DotworkState) {
@@ -291,6 +293,15 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     }
     if (timelineRafId || typeof requestAnimationFrame !== 'function') return;
     timelineLastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // If replaying a `once` timeline already parked at the end, restart cleanly from 0.
+    if (
+      tl &&
+      tl.loopMode === 'once' &&
+      (state.stage.timelineTimeSeconds ?? tl.currentTimeSeconds ?? 0) >= tl.durationSeconds - 0.005
+    ) {
+      activeHost?.send({ kind: 'seek', timeSeconds: 0 });
+      dispatch({ type: 'stage/timelineTicked', timeSeconds: 0 });
+    }
     const tick = (now: number) => {
       timelineRafId = 0;
       const cur = getState();
@@ -308,9 +319,35 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
       const dt = Math.min(0.1, Math.max(0, (now - timelineLastTs) / 1000));
       timelineLastTs = now;
       const prevTime = cur.stage.timelineTimeSeconds ?? curTl.currentTimeSeconds ?? 0;
-      const next = (prevTime + dt) % curTl.durationSeconds;
-      activeHost.send({ kind: 'seek', timeSeconds: next });
-      dispatch({ type: 'stage/timelineTicked', timeSeconds: next });
+      const dur = curTl.durationSeconds;
+      const loopMode = curTl.loopMode ?? 'loop';
+      let next: number;
+      if (loopMode === 'once') {
+        next = Math.min(dur, prevTime + dt);
+        const ended = next >= dur - 1e-4;
+        activeHost.send({ kind: 'seek', timeSeconds: next });
+        dispatch({ type: 'stage/timelineTicked', timeSeconds: next, ended });
+        if (ended) {
+          timelineLastTs = 0;
+          return;
+        }
+      } else if (loopMode === 'pingpong') {
+        let candidate = prevTime + dt * timelineDirection;
+        if (candidate >= dur) {
+          candidate = Math.max(0, dur - (candidate - dur));
+          timelineDirection = -1;
+        } else if (candidate <= 0) {
+          candidate = Math.min(dur, -candidate);
+          timelineDirection = 1;
+        }
+        next = candidate;
+        activeHost.send({ kind: 'seek', timeSeconds: next });
+        dispatch({ type: 'stage/timelineTicked', timeSeconds: next });
+      } else {
+        next = (prevTime + dt) % dur;
+        activeHost.send({ kind: 'seek', timeSeconds: next });
+        dispatch({ type: 'stage/timelineTicked', timeSeconds: next });
+      }
       timelineRafId = requestAnimationFrame(tick);
     };
     timelineRafId = requestAnimationFrame(tick);

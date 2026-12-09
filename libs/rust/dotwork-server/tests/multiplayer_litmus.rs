@@ -130,6 +130,7 @@ fn hello_req(ws_id: &str, name: &str, topics: Vec<FeedTopic>, resume_token: Opti
             avatar_hash: None,
             capabilities: vec!["ui".to_string()],
             features: Default::default(),
+            ..Default::default()
         },
         topics,
         cursors: BTreeMap::new(),

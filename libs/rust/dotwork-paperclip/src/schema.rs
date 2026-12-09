@@ -2,8 +2,8 @@
 //! `dotwork/brushwork`) registered onto [`paperclip::TargetSchemaRegistry`].
 
 use paperclip::{
-    ElementRole, ElementSchema, EmbedMode, PointerMode, TargetRuntimeKind, TargetSchema,
-    TargetSchemaRegistry, TriggerSchema,
+    ElementRole, ElementSchema, EmbedMode, MotionSchema, PointerMode, TargetRuntimeKind,
+    TargetSchema, TargetSchemaRegistry, TriggerSchema,
 };
 use paperclip_html::html_target_schema;
 use paperclip_native::{compose_schema, swiftui_schema};
@@ -67,6 +67,23 @@ pub fn skin_target_schema() -> TargetSchema {
             TriggerSchema::new("default-on", "true", "Variant active by default"),
         ],
         reserved_props: Vec::new(),
+        motion: Some(MotionSchema {
+            drivers: vec![
+                "time".to_string(),
+                "scroll".to_string(),
+                "pointer.x".to_string(),
+                "pointer.y".to_string(),
+                "audio".to_string(),
+                "gyro".to_string(),
+            ],
+            supports_prop_drivers: true,
+            motion_functions: vec![
+                "spring".to_string(),
+                "curve".to_string(),
+                "ease".to_string(),
+                "linear".to_string(),
+            ],
+        }),
         ..Default::default()
     }
 }
@@ -173,6 +190,23 @@ pub fn brushwork_target_schema() -> TargetSchema {
         .into_iter()
         .map(str::to_string)
         .collect(),
+        motion: Some(MotionSchema {
+            drivers: vec![
+                "time".to_string(),
+                "scroll".to_string(),
+                "pointer.x".to_string(),
+                "pointer.y".to_string(),
+                "audio".to_string(),
+                "scene.t".to_string(),
+            ],
+            supports_prop_drivers: true,
+            motion_functions: vec![
+                "spring".to_string(),
+                "curve".to_string(),
+                "ease".to_string(),
+                "linear".to_string(),
+            ],
+        }),
         ..Default::default()
     }
 }

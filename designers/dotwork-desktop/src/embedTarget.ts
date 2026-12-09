@@ -97,13 +97,72 @@ export function postContext(target: EmbedTarget, label: string, data: unknown, w
   }
 }
 
-/**
- * Listens for zero-reload host focus commands (`{ type: 'fourthplaces:focus' | 'focus', uri }`)
- * strictly bound to `win.parent` and the validated parent origin (never wildcard).
- */
-export function subscribeHostFocus(
+export const SURFACE_PORT_CHANNEL = 'fourthplaces:surface-port' as const;
+export const SURFACE_PORT_VERSION = 1 as const;
+
+export type SurfacePortAppPayload =
+  | {
+      type: 'capabilities';
+      v: typeof SURFACE_PORT_VERSION;
+      coedit: 'independent' | 'single_driver' | 'shared';
+      supportsFollow: boolean;
+      supportsFocus: boolean;
+    }
+  | {
+      type: 'engagement';
+      v: typeof SURFACE_PORT_VERSION;
+      engaged: boolean;
+      surfaceId?: string;
+    }
+  | {
+      type: 'activity';
+      v: typeof SURFACE_PORT_VERSION;
+      summary?: string;
+      targetId?: string;
+      interactiveDriver?: string;
+      selectionData?: Record<string, unknown>;
+    }
+  | {
+      type: 'following';
+      v: typeof SURFACE_PORT_VERSION;
+      targetPrincipalId: string | null;
+    };
+
+/** Posts a canonical `SurfacePort` v1 message to whichever host is listening; zero-op standalone. */
+export function postSurfacePort(
   target: EmbedTarget,
-  onFocus: (uri: string) => void,
+  message: SurfacePortAppPayload,
+  surfaceId?: string,
+  win: Window = window,
+): void {
+  const envelope = {
+    channel: SURFACE_PORT_CHANNEL,
+    ...(surfaceId ? { surfaceId } : {}),
+    message,
+  };
+  const handlers = (
+    win as unknown as { webkit?: { messageHandlers?: Record<string, { postMessage(m: unknown): void }> } }
+  ).webkit?.messageHandlers;
+  if (target.hostHandler) handlers?.[target.hostHandler]?.postMessage(envelope);
+  if (win.parent && win.parent !== win) {
+    const targetOrigin = resolveEffectiveParentOrigin(target, win);
+    if (targetOrigin) {
+      win.parent.postMessage(envelope, targetOrigin);
+    }
+  }
+}
+
+/**
+ * Listens for both canonical `SurfacePort` v1 host messages (`follow`, `focus`) and legacy
+ * zero-reload focus commands (`{ type: 'fourthplaces:focus' | 'focus', uri }`), strictly bound
+ * to `win.parent` and the validated parent origin (never wildcard).
+ */
+export function subscribeSurfacePortHost(
+  target: EmbedTarget,
+  handlers: {
+    onFocus: (uri: string, forPrincipalId?: string) => void;
+    onFollow?: (targetPrincipalId: string | null) => void;
+  },
   win: Window = window,
 ): () => void {
   if (!win || !win.parent || win.parent === win || typeof win.addEventListener !== 'function') {
@@ -116,12 +175,49 @@ export function subscribeHostFocus(
     const raw = ev.data;
     if (!raw || typeof raw !== 'object') return;
     const msg = raw as Record<string, unknown>;
+
+    if (msg.channel === SURFACE_PORT_CHANNEL && msg.message && typeof msg.message === 'object') {
+      const inner = msg.message as Record<string, unknown>;
+      if (inner.v !== SURFACE_PORT_VERSION) return;
+      if (inner.type === 'focus') {
+        const targetId = typeof inner.targetId === 'string' ? inner.targetId.trim() : '';
+        if (!targetId) return;
+        const forPrincipalId =
+          typeof inner.forPrincipalId === 'string' ? inner.forPrincipalId.trim() || undefined : undefined;
+        handlers.onFocus(targetId, forPrincipalId);
+        return;
+      }
+      if (inner.type === 'follow') {
+        const targetPrincipalId =
+          inner.targetPrincipalId === null
+            ? null
+            : typeof inner.targetPrincipalId === 'string'
+              ? inner.targetPrincipalId.trim() || null
+              : null;
+        handlers.onFollow?.(targetPrincipalId);
+        return;
+      }
+      return;
+    }
+
     const kind = typeof msg.type === 'string' ? msg.type : '';
     if (kind !== 'fourthplaces:focus' && kind !== 'focus') return;
     const uri = typeof msg.uri === 'string' ? msg.uri.trim() : '';
     if (!uri) return;
-    onFocus(uri);
+    handlers.onFocus(uri);
   };
   win.addEventListener('message', onMessage);
   return () => win.removeEventListener('message', onMessage);
+}
+
+/**
+ * Listens for zero-reload host focus commands (`{ type: 'fourthplaces:focus' | 'focus', uri }`)
+ * strictly bound to `win.parent` and the validated parent origin (never wildcard).
+ */
+export function subscribeHostFocus(
+  target: EmbedTarget,
+  onFocus: (uri: string) => void,
+  win: Window = window,
+): () => void {
+  return subscribeSurfacePortHost(target, { onFocus }, win);
 }
