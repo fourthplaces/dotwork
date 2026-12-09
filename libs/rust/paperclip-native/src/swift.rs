@@ -20,7 +20,9 @@ use paperclip::lower::{
 };
 use paperclip::semantic::PcGraph;
 use paperclip::serialize::format_expr;
-use paperclip::{extract_discriminated_union, is_literal_union, is_prop_derived_variant};
+use paperclip::{
+    extract_discriminated_union, is_blend_driven_variant, is_literal_union, is_prop_derived_variant,
+};
 
 use crate::typography::{extract_typography, ResolvedTypography};
 
@@ -131,6 +133,7 @@ struct SwiftCtx<'a> {
     union_arms: BTreeMap<(String, String), LoweredUnionArm>,
     uses_simd: bool,
     uses_overrides: std::cell::Cell<bool>,
+    current_motion: std::cell::RefCell<Option<SwiftMotionPlan>>,
 }
 
 impl<'a> SwiftCtx<'a> {
@@ -145,6 +148,7 @@ impl<'a> SwiftCtx<'a> {
             union_arms: BTreeMap::new(),
             uses_simd: false,
             uses_overrides: std::cell::Cell::new(false),
+            current_motion: std::cell::RefCell::new(None),
         }
     }
 
@@ -585,12 +589,15 @@ impl<'a> SwiftCtx<'a> {
             init_assigns.push(format!("        self.{pname} = {pname}"));
         }
 
-        // Manual (non-derived) boolean variants become Bool props; exclusive variant groups
-        // become nested Swift enums; derived variants become computed vars!
+        // Manual (non-derived, non-blend-only) boolean variants become Bool props; exclusive
+        // variant groups become nested Swift enums; derived variants become computed vars!
         let mut derived_variants: Vec<(&str, &[Vec<TriggerAtom>])> = Vec::new();
         for v in &comp.variants {
             match &v.kind {
                 VariantKind::Boolean { name, triggers } => {
+                    if is_blend_driven_variant(comp, v) {
+                        continue;
+                    }
                     if is_prop_derived_variant(comp, v) {
                         derived_variants.push((name.as_str(), triggers.as_slice()));
                         continue;
@@ -658,6 +665,11 @@ impl<'a> SwiftCtx<'a> {
             init_assigns.push("        self.overrides = overrides".to_string());
         }
 
+        let motion_plan = self.build_swift_motion_plan(file, comp);
+        if motion_plan.time_animator.is_some() {
+            out.push_str("    @Environment(\\.accessibilityReduceMotion) private var _pcReduceMotion\n");
+        }
+
         if has_slot {
             out.push_str("    private let content: () -> Content\n");
             init_params.push("@ViewBuilder content: @escaping () -> Content".to_string());
@@ -687,6 +699,9 @@ impl<'a> SwiftCtx<'a> {
             } else {
                 out.push_str("        var set = Set<String>()\n");
                 for v in &comp.variants {
+                    if is_blend_driven_variant(comp, v) {
+                        continue;
+                    }
                     match &v.kind {
                         VariantKind::Boolean { name, .. } => {
                             let vname = escape_swift_ident(name);
@@ -706,9 +721,66 @@ impl<'a> SwiftCtx<'a> {
             out.push_str("    }\n");
         }
 
+        if let Some(ref anim) = motion_plan.time_animator {
+            out.push_str("\n    private struct _PcKeyframes: Sendable {\n");
+            for field in &anim.fields {
+                out.push_str(&format!(
+                    "        var {}: {} = {}\n",
+                    field.field_name,
+                    field.swift_type,
+                    format_swift_float(field.initial_value)
+                ));
+            }
+            out.push_str("    }\n");
+        }
+
         // Body
         out.push_str(&format!("\n    {vis}var body: some View {{\n"));
-        self.emit_element_view(file, comp, render, 2, &prop_types, &override_surface, out);
+        if let Some(ref anim) = motion_plan.time_animator {
+            let repeat_expr = match (&anim.when_variant, anim.loop_mode.as_str()) {
+                (Some(wv), "once") => format!("!_pcReduceMotion && {}", escape_swift_ident(wv)),
+                (Some(wv), _) => format!("!_pcReduceMotion && {}", escape_swift_ident(wv)),
+                (None, "once") => "false".to_string(),
+                (None, _) => "!_pcReduceMotion".to_string(),
+            };
+            out.push_str("        if #available(iOS 17.0, macOS 14.0, *) {\n");
+            out.push_str(&format!(
+                "            KeyframeAnimator(initialValue: _PcKeyframes(), repeating: {repeat_expr}) {{ _kf in\n"
+            ));
+            *self.current_motion.borrow_mut() = Some(motion_plan.clone());
+            self.emit_element_view(file, comp, render, 4, &prop_types, &override_surface, out);
+            *self.current_motion.borrow_mut() = None;
+            out.push_str("            } keyframes: { _ in\n");
+            for field in &anim.fields {
+                out.push_str(&format!(
+                    "                KeyframeTrack(\\.{}) {{\n",
+                    field.field_name
+                ));
+                for seg in &field.segments {
+                    out.push_str(&format!("                    {}\n", seg.swift_keyframe_expr));
+                }
+                out.push_str("                }\n");
+            }
+            out.push_str("            }\n");
+            for tr_mod in &motion_plan.transition_modifiers {
+                out.push_str(&format!("            {tr_mod}\n"));
+            }
+            out.push_str("        } else {\n");
+            self.emit_element_view(file, comp, render, 3, &prop_types, &override_surface, out);
+            for tr_mod in &motion_plan.transition_modifiers {
+                out.push_str(&format!("            {tr_mod}\n"));
+            }
+            out.push_str("        }\n");
+        } else {
+            if !motion_plan.element_bindings.is_empty() {
+                *self.current_motion.borrow_mut() = Some(motion_plan.clone());
+            }
+            self.emit_element_view(file, comp, render, 2, &prop_types, &override_surface, out);
+            *self.current_motion.borrow_mut() = None;
+            for tr_mod in &motion_plan.transition_modifiers {
+                out.push_str(&format!("        {tr_mod}\n"));
+            }
+        }
         out.push_str("    }\n");
         out.push_str("}\n\n");
 
@@ -727,7 +799,7 @@ impl<'a> SwiftCtx<'a> {
                     format!("{pn}: {pn}")
                 })
                 .chain(comp.variants.iter().filter_map(|v| {
-                    if !is_prop_derived_variant(comp, v) {
+                    if !is_prop_derived_variant(comp, v) && !is_blend_driven_variant(comp, v) {
                         match &v.kind {
                             VariantKind::Boolean { name, .. } => {
                                 let vn = escape_swift_ident(name);
@@ -1557,20 +1629,48 @@ impl<'a> SwiftCtx<'a> {
             }
         }
 
-        if let Some(op_s) = self.swift_layered_style_expr(
-            file,
-            comp,
-            el,
-            &["opacity"],
-            PrimitiveType::Number,
-            "1.0",
-            prop_types,
-        ) {
-            if let Some(ref ovp) = ov_patch {
-                out.push_str(&format!("\n{pad}.opacity({ovp}.opacity ?? ({op_s}))"));
-                skip_flags.push(".opacity");
-            } else {
-                out.push_str(&format!("\n{pad}.opacity({op_s})"));
+        let motion_binding = self
+            .current_motion
+            .borrow()
+            .as_ref()
+            .and_then(|m| m.element_bindings.get(&el.id).cloned());
+
+        if let Some(ref mb) = motion_binding {
+            if let Some(ref op_expr) = mb.opacity {
+                out.push_str(&format!("\n{pad}.opacity({op_expr})"));
+            }
+            if let Some(ref sc_expr) = mb.scale {
+                out.push_str(&format!("\n{pad}.scaleEffect({sc_expr})"));
+            }
+            if let Some(ref rot_expr) = mb.rotation {
+                out.push_str(&format!("\n{pad}.rotationEffect(.degrees({rot_expr}))"));
+            }
+            if mb.offset_x.is_some() || mb.offset_y.is_some() {
+                let ox = mb.offset_x.as_deref().unwrap_or("0");
+                let oy = mb.offset_y.as_deref().unwrap_or("0");
+                out.push_str(&format!("\n{pad}.offset(x: {ox}, y: {oy})"));
+            }
+        }
+
+        if motion_binding
+            .as_ref()
+            .is_none_or(|mb| mb.opacity.is_none())
+        {
+            if let Some(op_s) = self.swift_layered_style_expr(
+                file,
+                comp,
+                el,
+                &["opacity"],
+                PrimitiveType::Number,
+                "1.0",
+                prop_types,
+            ) {
+                if let Some(ref ovp) = ov_patch {
+                    out.push_str(&format!("\n{pad}.opacity({ovp}.opacity ?? ({op_s}))"));
+                    skip_flags.push(".opacity");
+                } else {
+                    out.push_str(&format!("\n{pad}.opacity({op_s})"));
+                }
             }
         }
 
@@ -1621,7 +1721,10 @@ impl<'a> SwiftCtx<'a> {
                             .map(|(_, tc)| {
                                 !paperclip::collect_overridable_parts(self.graph, &target_file, tc)
                                     .is_empty()
-                                    || tc.variants.iter().any(|v| !is_prop_derived_variant(tc, v))
+                                    || tc.variants.iter().any(|v| {
+                                        !is_prop_derived_variant(tc, v)
+                                            && !is_blend_driven_variant(tc, v)
+                                    })
                             })
                             .unwrap_or(false);
                         if target_has_ov && used_fields.insert(field.clone()) {
@@ -1640,7 +1743,7 @@ impl<'a> SwiftCtx<'a> {
         }
 
         for v in &comp.variants {
-            if is_prop_derived_variant(comp, v) {
+            if is_prop_derived_variant(comp, v) || is_blend_driven_variant(comp, v) {
                 continue;
             }
             match &v.kind {
@@ -2785,6 +2888,9 @@ fn swift_variant_combos_cond(comp: &ComponentDecl, combos: &[Vec<String>]) -> Op
                 .iter()
                 .filter_map(|vname| {
                     for vd in &comp.variants {
+                        if is_blend_driven_variant(comp, vd) {
+                            continue;
+                        }
                         match &vd.kind {
                             VariantKind::Boolean { name, .. } if name == vname => {
                                 return Some(escape_swift_ident(name));
@@ -3124,3 +3230,780 @@ public extension View {
     }
 }
 "#;
+
+// ── SwiftUI Universal Motion Lowering (`transition` + `blend time` + `blend <prop>`) ──
+
+#[derive(Debug, Clone, Default)]
+struct SwiftElementMotionBinding {
+    opacity: Option<String>,
+    scale: Option<String>,
+    rotation: Option<String>,
+    offset_x: Option<String>,
+    offset_y: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct SwiftKeyframeSegment {
+    swift_keyframe_expr: String,
+}
+
+#[derive(Debug, Clone)]
+struct SwiftKeyframeField {
+    field_name: String,
+    swift_type: &'static str,
+    initial_value: f64,
+    segments: Vec<SwiftKeyframeSegment>,
+}
+
+#[derive(Debug, Clone)]
+struct SwiftTimeAnimator {
+    loop_mode: String,
+    when_variant: Option<String>,
+    fields: Vec<SwiftKeyframeField>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SwiftMotionPlan {
+    time_animator: Option<SwiftTimeAnimator>,
+    element_bindings: BTreeMap<String, SwiftElementMotionBinding>,
+    transition_modifiers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SwiftStopPose {
+    opacity: Option<f64>,
+    scale: Option<f64>,
+    rotation: Option<f64>,
+    offset_x: Option<f64>,
+    offset_y: Option<f64>,
+}
+
+impl<'a> SwiftCtx<'a> {
+    fn collect_swift_owned_elements<'b>(
+        &self,
+        file: &str,
+        el: &'b ElementNode,
+        out: &mut Vec<&'b ElementNode>,
+    ) {
+        out.push(el);
+        for child in &el.children {
+            match child {
+                ChildNode::Element(ch) => {
+                    let is_comp = self
+                        .graph
+                        .resolve_component(file, ch.namespace.as_deref(), &ch.tag)
+                        .is_some();
+                    if !is_comp {
+                        self.collect_swift_owned_elements(file, ch, out);
+                    }
+                }
+                ChildNode::Slot { children, .. } => {
+                    for fb in children {
+                        if let ChildNode::Element(ch) = fb {
+                            let is_comp = self
+                                .graph
+                                .resolve_component(file, ch.namespace.as_deref(), &ch.tag)
+                                .is_some();
+                            if !is_comp {
+                                self.collect_swift_owned_elements(file, ch, out);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_swift_transition_props(
+        &self,
+        file: &str,
+        tr: &TransitionDecl,
+    ) -> Vec<(String, Expr)> {
+        let mut out = Vec::new();
+        if let Some(ref ext) = tr.extends {
+            if let Some((preset_file, preset)) = self.graph.resolve_transition(file, ext) {
+                for p in &preset.props {
+                    out.push((
+                        p.name.clone(),
+                        self.graph.resolve_expr(&preset_file, &p.value),
+                    ));
+                }
+            }
+        }
+        for p in &tr.props {
+            out.push((p.name.clone(), self.graph.resolve_expr(file, &p.value)));
+        }
+        out
+    }
+
+    fn resolve_swift_segment_curve(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        from_state: &str,
+        to_state: &str,
+    ) -> Option<Expr> {
+        for tr in &comp.transitions {
+            let matches = (tr.from == from_state && tr.to == to_state)
+                || (tr.bidirectional && tr.from == to_state && tr.to == from_state);
+            if !matches {
+                continue;
+            }
+            let mut found = None;
+            for (name, val) in self.collect_swift_transition_props(file, tr) {
+                if name == "motion" || name == "easing" {
+                    found = Some(val);
+                }
+            }
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    fn extract_swift_stop_pose(
+        &self,
+        file: &str,
+        el: &ElementNode,
+        state: &str,
+    ) -> SwiftStopPose {
+        let mut pose = SwiftStopPose::default();
+        for s in &el.styles {
+            let matches = if state == "*" || state == "base" {
+                s.variant_combos.is_empty()
+            } else {
+                s.variant_combos
+                    .iter()
+                    .any(|c| c.len() == 1 && c[0] == state)
+            };
+            if !matches {
+                continue;
+            }
+            for decl in &s.declarations {
+                let resolved = self.graph.resolve_expr(file, &decl.value);
+                match decl.name.as_str() {
+                    "opacity" => {
+                        if let Some(v) = resolved.as_f64() {
+                            pose.opacity = Some(v);
+                        }
+                    }
+                    "scale" => {
+                        if let Some(v) = resolved.as_f64() {
+                            pose.scale = Some(v);
+                        }
+                    }
+                    "rotation" | "rotate" => {
+                        if let Some(v) = resolved.as_f64() {
+                            pose.rotation = Some(v);
+                        }
+                    }
+                    "offsetX" | "offset-x" => {
+                        if let Some(v) = resolved.as_f64() {
+                            pose.offset_x = Some(v);
+                        }
+                    }
+                    "offsetY" | "offset-y" => {
+                        if let Some(v) = resolved.as_f64() {
+                            pose.offset_y = Some(v);
+                        }
+                    }
+                    "transform" => {
+                        parse_transform_into_swift_pose(&resolved, &mut pose);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        pose
+    }
+
+    fn build_swift_motion_plan(&self, file: &str, comp: &ComponentDecl) -> SwiftMotionPlan {
+        let mut plan = SwiftMotionPlan::default();
+
+        // 1. State transitions -> `.animation(.spring(...), value: <stateProp>)`
+        let real_state_props: BTreeSet<String> = comp
+            .variants
+            .iter()
+            .filter(|v| !is_blend_driven_variant(comp, v))
+            .filter_map(|v| match &v.kind {
+                VariantKind::Boolean { name, .. } => Some(name.clone()),
+                VariantKind::Exclusive { group, .. } => Some(group.clone()),
+            })
+            .collect();
+        let mut emitted_anim_values = BTreeSet::new();
+        for tr in &comp.transitions {
+            let target_prop = [tr.to.as_str(), tr.from.as_str()]
+                .into_iter()
+                .find_map(|ep| {
+                    if real_state_props.contains(ep) {
+                        Some(ep.to_string())
+                    } else {
+                        comp.variants.iter().find_map(|v| match &v.kind {
+                            VariantKind::Exclusive { group, states, .. }
+                                if states.iter().any(|s| s == ep) =>
+                            {
+                                Some(group.clone())
+                            }
+                            _ => None,
+                        })
+                    }
+                });
+            let Some(prop_name) = target_prop else {
+                continue;
+            };
+            if !emitted_anim_values.insert(prop_name.clone()) {
+                continue;
+            }
+            let mut anim_expr = None;
+            let mut duration = 0.35_f64;
+            for (name, val) in self.collect_swift_transition_props(file, tr) {
+                match name.as_str() {
+                    "duration" => {
+                        if let Some(s) = expr_to_seconds(&val) {
+                            duration = s.max(0.05);
+                        }
+                    }
+                    "motion" | "easing" => {
+                        anim_expr = Some(swift_animation_expr(&val, duration));
+                    }
+                    _ => {}
+                }
+            }
+            let swift_anim = anim_expr.unwrap_or_else(|| {
+                format!(".easeInOut(duration: {})", format_swift_float(duration))
+            });
+            plan.transition_modifiers.push(format!(
+                ".animation({swift_anim}, value: {})",
+                escape_swift_ident(&prop_name)
+            ));
+        }
+
+        let Some(ref render) = comp.render else {
+            return plan;
+        };
+        let mut owned_els = Vec::new();
+        self.collect_swift_owned_elements(file, render, &mut owned_els);
+
+        // 2. Time-driven `blend time` -> SwiftUI `KeyframeAnimator`, `blend <prop>` -> inline lerp
+        for blend in &comp.blends {
+            if blend.stops.is_empty() {
+                continue;
+            }
+            let is_scroll = blend.driver.contains("scroll") || blend.driver.contains("view");
+            let matched_prop = comp
+                .all_props()
+                .into_iter()
+                .map(|(_, p)| p)
+                .find(|p| p.name == blend.driver);
+            let is_prop_driver = !is_scroll && blend.driver != "time" && matched_prop.is_some();
+
+            if is_prop_driver {
+                let p_ident = escape_swift_ident(&blend.driver);
+                let mut parsed_stops: Vec<(f64, String)> = blend
+                    .stops
+                    .iter()
+                    .map(|s| (swift_blend_stop_frac(&s.at), s.state.clone()))
+                    .collect();
+                parsed_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+                if parsed_stops.len() >= 2 {
+                    let t_expr = format!("min(max(Double({p_ident}), 0.0), 1.0)");
+                    for el in &owned_els {
+                        let start_p = self.extract_swift_stop_pose(file, el, &parsed_stops[0].1);
+                        let end_p = self.extract_swift_stop_pose(
+                            file,
+                            el,
+                            &parsed_stops[parsed_stops.len() - 1].1,
+                        );
+                        let entry = plan.element_bindings.entry(el.id.clone()).or_default();
+                        if end_p.opacity.is_some() {
+                            let a = start_p.opacity.unwrap_or(1.0);
+                            let b = end_p.opacity.unwrap_or(a);
+                            entry.opacity = Some(swift_lerp_expr(a, b, &t_expr, false));
+                        }
+                        if end_p.scale.is_some() {
+                            let a = start_p.scale.unwrap_or(1.0);
+                            let b = end_p.scale.unwrap_or(a);
+                            entry.scale = Some(swift_lerp_expr(a, b, &t_expr, true));
+                        }
+                        if end_p.rotation.is_some() {
+                            let a = start_p.rotation.unwrap_or(0.0);
+                            let b = end_p.rotation.unwrap_or(a);
+                            entry.rotation = Some(swift_lerp_expr(a, b, &t_expr, false));
+                        }
+                        if end_p.offset_x.is_some() {
+                            let a = start_p.offset_x.unwrap_or(0.0);
+                            let b = end_p.offset_x.unwrap_or(a);
+                            entry.offset_x = Some(swift_lerp_expr(a, b, &t_expr, true));
+                        }
+                        if end_p.offset_y.is_some() {
+                            let a = start_p.offset_y.unwrap_or(0.0);
+                            let b = end_p.offset_y.unwrap_or(a);
+                            entry.offset_y = Some(swift_lerp_expr(a, b, &t_expr, true));
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if blend.driver != "time" || plan.time_animator.is_some() {
+                continue;
+            }
+
+            let mut duration_secs = 2.0_f64;
+            let mut loop_mode = "loop".to_string();
+            let mut default_easing: Option<Expr> = None;
+            let mut when_variant: Option<String> = None;
+            for prop in &blend.props {
+                let val = self.graph.resolve_expr(file, &prop.value);
+                match prop.name.as_str() {
+                    "duration" => {
+                        if let Some(s) = expr_to_seconds(&val) {
+                            duration_secs = s.max(0.05);
+                        }
+                    }
+                    "loop" => match &val {
+                        Expr::Bool(false) => loop_mode = "once".to_string(),
+                        other => {
+                            let s = other.as_str_like().unwrap_or("infinite").to_lowercase();
+                            if matches!(s.as_str(), "once" | "none" | "1") {
+                                loop_mode = "once".to_string();
+                            }
+                        }
+                    },
+                    "easing" | "motion" => default_easing = Some(val),
+                    "when" => {
+                        if let Some(v) = val.as_str_like() {
+                            if real_state_props.contains(v) {
+                                when_variant = Some(v.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let mut parsed_stops: Vec<(f64, String, Option<Expr>)> = blend
+                .stops
+                .iter()
+                .map(|s| {
+                    let inline_e = s.easing.as_ref().map(|e| self.graph.resolve_expr(file, e));
+                    (swift_blend_stop_frac(&s.at), s.state.clone(), inline_e)
+                })
+                .collect();
+            parsed_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+            let mut fields = Vec::new();
+            for (el_idx, el) in owned_els.iter().enumerate() {
+                let prefix = if el_idx == 0 {
+                    "root".to_string()
+                } else {
+                    format!(
+                        "{}{}",
+                        swift_camel_ident(el.name.as_deref().unwrap_or(&el.tag)),
+                        el_idx
+                    )
+                };
+                let poses: Vec<SwiftStopPose> = parsed_stops
+                    .iter()
+                    .map(|(_, st, _)| self.extract_swift_stop_pose(file, el, st))
+                    .collect();
+
+                let mut push_track = |suffix: &str,
+                                      swift_type: &'static str,
+                                      default_val: f64,
+                                      extract: fn(&SwiftStopPose) -> Option<f64>|
+                 -> Option<String> {
+                    let has_non_base = parsed_stops
+                        .iter()
+                        .zip(&poses)
+                        .any(|((_, st, _), p)| st != "*" && st != "base" && extract(p).is_some());
+                    if !has_non_base {
+                        return None;
+                    }
+                    let base_val = poses
+                        .first()
+                        .and_then(extract)
+                        .unwrap_or(default_val);
+                    let mut segments = Vec::new();
+                    let mut prev_frac = parsed_stops.first().map(|(f, _, _)| *f).unwrap_or(0.0);
+                    let mut prev_state = parsed_stops
+                        .first()
+                        .map(|(_, st, _)| st.as_str())
+                        .unwrap_or("*");
+                    for ((frac, st, inline_e), pose) in parsed_stops.iter().zip(&poses).skip(1) {
+                        let Some(target_val) = extract(pose) else {
+                            continue;
+                        };
+                        let seg_dur = ((frac - prev_frac) * duration_secs).max(0.01);
+                        let curve = inline_e
+                            .clone()
+                            .or_else(|| {
+                                self.resolve_swift_segment_curve(file, comp, prev_state, st)
+                            })
+                            .or_else(|| default_easing.clone());
+                        segments.push(SwiftKeyframeSegment {
+                            swift_keyframe_expr: swift_keyframe_call(
+                                target_val,
+                                seg_dur,
+                                curve.as_ref(),
+                            ),
+                        });
+                        prev_frac = *frac;
+                        prev_state = st.as_str();
+                    }
+                    if segments.is_empty() {
+                        return None;
+                    }
+                    let field_name = format!("{prefix}{suffix}");
+                    fields.push(SwiftKeyframeField {
+                        field_name: field_name.clone(),
+                        swift_type,
+                        initial_value: base_val,
+                        segments,
+                    });
+                    Some(format!("_kf.{field_name}"))
+                };
+
+                let opacity = push_track("Opacity", "Double", 1.0, |p| p.opacity);
+                let scale = push_track("Scale", "CGFloat", 1.0, |p| p.scale);
+                let rotation = push_track("Rotation", "Double", 0.0, |p| p.rotation);
+                let offset_x = push_track("OffsetX", "CGFloat", 0.0, |p| p.offset_x);
+                let offset_y = push_track("OffsetY", "CGFloat", 0.0, |p| p.offset_y);
+                if opacity.is_some()
+                    || scale.is_some()
+                    || rotation.is_some()
+                    || offset_x.is_some()
+                    || offset_y.is_some()
+                {
+                    plan.element_bindings.insert(
+                        el.id.clone(),
+                        SwiftElementMotionBinding {
+                            opacity,
+                            scale,
+                            rotation,
+                            offset_x,
+                            offset_y,
+                        },
+                    );
+                }
+            }
+
+            if !fields.is_empty() {
+                plan.time_animator = Some(SwiftTimeAnimator {
+                    loop_mode,
+                    when_variant,
+                    fields,
+                });
+            }
+        }
+
+        plan
+    }
+}
+
+fn swift_blend_stop_frac(expr: &Expr) -> f64 {
+    match expr {
+        Expr::Number(n) => n.clamp(0.0, 1.0),
+        Expr::Measurement { value, unit } if unit == "%" => (value / 100.0).clamp(0.0, 1.0),
+        _ => 0.0,
+    }
+}
+
+fn format_swift_float(v: f64) -> String {
+    let s = format_num(v);
+    if s.contains('.') {
+        s
+    } else {
+        format!("{s}.0")
+    }
+}
+
+fn swift_lerp_expr(a: f64, b: f64, t_expr: &str, as_cgfloat: bool) -> String {
+    let core = format!(
+        "({} + ({} - {}) * ({t_expr}))",
+        format_swift_float(a),
+        format_swift_float(b),
+        format_swift_float(a)
+    );
+    if as_cgfloat {
+        format!("CGFloat({core})")
+    } else {
+        core
+    }
+}
+
+fn parse_transform_into_swift_pose(expr: &Expr, pose: &mut SwiftStopPose) {
+    match expr {
+        Expr::Spaced(items) => {
+            for item in items {
+                parse_transform_into_swift_pose(item, pose);
+            }
+        }
+        Expr::FunctionCall { name, args } => match name.as_str() {
+            "translateY" => {
+                if let Some(v) = args.first().and_then(|a| a.value.as_f64()) {
+                    pose.offset_y = Some(v);
+                }
+            }
+            "translateX" => {
+                if let Some(v) = args.first().and_then(|a| a.value.as_f64()) {
+                    pose.offset_x = Some(v);
+                }
+            }
+            "translate" => {
+                if let Some(vx) = args.first().and_then(|a| a.value.as_f64()) {
+                    pose.offset_x = Some(vx);
+                }
+                if let Some(vy) = args.get(1).and_then(|a| a.value.as_f64()) {
+                    pose.offset_y = Some(vy);
+                }
+            }
+            "scale" => {
+                if let Some(v) = args.first().and_then(|a| a.value.as_f64()) {
+                    pose.scale = Some(v);
+                }
+            }
+            "rotate" => {
+                if let Some(v) = args.first().and_then(|a| a.value.as_f64()) {
+                    pose.rotation = Some(v);
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn extract_spring_params(expr: &Expr) -> Option<(f64, f64)> {
+    let Expr::FunctionCall { name, args } = expr else {
+        return None;
+    };
+    if name != "spring" {
+        return None;
+    }
+    let mut duration = 0.45_f64;
+    let mut bounce = 0.0_f64;
+    for arg in args {
+        match arg.name.as_deref() {
+            Some("duration") => duration = expr_to_seconds(&arg.value).unwrap_or(duration),
+            Some("bounce") => bounce = arg.value.as_f64().unwrap_or(bounce),
+            None => {
+                if duration == 0.45 {
+                    duration = expr_to_seconds(&arg.value).unwrap_or(duration);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some((duration.max(0.05), bounce.clamp(-0.99, 0.99)))
+}
+
+fn swift_animation_expr(expr: &Expr, fallback_duration: f64) -> String {
+    if let Some((dur, bounce)) = extract_spring_params(expr) {
+        return format!(
+            ".spring(duration: {}, bounce: {})",
+            format_swift_float(dur),
+            format_swift_float(bounce)
+        );
+    }
+    if let Expr::FunctionCall { name, args } = expr {
+        if name == "curve" && args.len() >= 4 {
+            let nums: Vec<f64> = args.iter().filter_map(|a| a.value.as_f64()).collect();
+            if nums.len() >= 4 {
+                return format!(
+                    ".timingCurve({}, {}, {}, {}, duration: {})",
+                    format_swift_float(nums[0]),
+                    format_swift_float(nums[1]),
+                    format_swift_float(nums[2]),
+                    format_swift_float(nums[3]),
+                    format_swift_float(fallback_duration)
+                );
+            }
+        }
+    }
+    let dur = format_swift_float(fallback_duration);
+    match expr.as_str_like().unwrap_or("easeInOut") {
+        "linear" => format!(".linear(duration: {dur})"),
+        "easeIn" | "ease-in" => format!(".easeIn(duration: {dur})"),
+        "easeOut" | "ease-out" => format!(".easeOut(duration: {dur})"),
+        _ => format!(".easeInOut(duration: {dur})"),
+    }
+}
+
+fn swift_keyframe_call(target_val: f64, seg_duration: f64, curve: Option<&Expr>) -> String {
+    let val_s = format_swift_float(target_val);
+    let dur_s = format_swift_float(seg_duration);
+    if let Some(c) = curve {
+        if let Some((sp_dur, sp_bounce)) = extract_spring_params(c) {
+            return format!(
+                "SpringKeyframe({val_s}, duration: {dur_s}, spring: .init(duration: {}, bounce: {}))",
+                format_swift_float(sp_dur),
+                format_swift_float(sp_bounce)
+            );
+        }
+        if c.as_str_like() == Some("linear") {
+            return format!("LinearKeyframe({val_s}, duration: {dur_s})");
+        }
+    }
+    format!("CubicKeyframe({val_s}, duration: {dur_s})")
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+    use paperclip::MemoryFileLoader;
+
+    #[test]
+    fn swiftui_lowers_blend_time_keyframe_animator_transition_extends_and_prop_scrub_with_zero_prop_leakage() {
+        let motion_src = r#"
+public token springBounce = spring(duration: 0.48s, bounce: 0.24)
+public transition hoverLift {
+  motion: spring(duration: 0.35s, bounce: 0.18)
+}
+"#;
+        let card_src = r#"
+target swiftui
+import "./motion.pc" as motion
+
+public component OrbitalCard {
+  prop title = "Ignition"
+  prop progress = 0.5
+
+  variant expanded
+  variant lift
+  variant peak
+
+  transition * <-> expanded extends motion.hoverLift
+
+  blend time pulse {
+    duration: 2.0s
+    loop: infinite
+    0% -> *
+    40% -> lift with easeOut
+    75% -> peak with motion.springBounce
+    100% -> * with linear
+  }
+
+  render VStack root {
+    style {
+      padding: 16px
+      opacity: 0.9
+      transform: translateY(0px) scale(1)
+    }
+    style variant expanded {
+      opacity: 1
+    }
+    style variant lift {
+      transform: translateY(-6px) scale(1.02)
+    }
+    style variant peak {
+      transform: translateY(-14px) scale(1.05)
+      opacity: 1
+    }
+
+    Circle orb {
+      style {
+        width: 32px
+        height: 32px
+        transform: rotate(0deg)
+      }
+      style variant peak {
+        transform: rotate(225deg)
+      }
+    }
+
+    Text heading {
+      text title
+    }
+  }
+}
+
+public component GaugeBar {
+  prop progress = 0.4
+  variant full
+
+  blend progress {
+    0 -> *
+    1 -> full
+  }
+
+  render RoundedRectangle bar {
+    style {
+      width: 200px
+      height: 12px
+      opacity: 0.3
+      scale: 0.9
+    }
+    style variant full {
+      opacity: 1.0
+      scale: 1.05
+    }
+  }
+}
+"#;
+        let loader = MemoryFileLoader::default()
+            .with_file("motion.pc", motion_src)
+            .with_file("orbital.pc", card_src);
+        let graph = PcGraph::load("orbital.pc", &loader).expect("load orbital.pc");
+        let out = compile_swiftui_with_options(
+            &graph,
+            &SwiftUiOptions {
+                emit_previews: false,
+                ..Default::default()
+            },
+        )
+        .expect("compile swiftui");
+
+        let swift = &out.swift;
+        // 1. Zero prop leakage: `lift` & `peak` & `full` are NEVER Swift struct properties or init params!
+        assert!(!swift.contains("var lift: Bool"), "blend pose leaked into Swift struct:\n{swift}");
+        assert!(!swift.contains("var peak: Bool"), "blend pose leaked into Swift struct:\n{swift}");
+        assert!(!swift.contains("var full: Bool"), "blend pose leaked into Swift struct:\n{swift}");
+        assert!(swift.contains("var expanded: Bool"), "real state variant missing:\n{swift}");
+
+        // 2. Native SwiftUI KeyframeAnimator + multi-child KeyframeTracks + SpringKeyframe + LinearKeyframe!
+        assert!(swift.contains("private struct _PcKeyframes: Sendable"), "missing _PcKeyframes:\n{swift}");
+        assert!(swift.contains("KeyframeAnimator(initialValue: _PcKeyframes()"), "missing KeyframeAnimator:\n{swift}");
+        assert!(swift.contains("KeyframeTrack(\\.rootOffsetY)"), "missing rootOffsetY track:\n{swift}");
+        assert!(swift.contains("KeyframeTrack(\\.orb1Rotation)"), "missing child orb rotation track:\n{swift}");
+        assert!(swift.contains("SpringKeyframe("), "missing SpringKeyframe:\n{swift}");
+        assert!(swift.contains("LinearKeyframe("), "missing LinearKeyframe:\n{swift}");
+        assert!(swift.contains("@Environment(\\.accessibilityReduceMotion)"), "missing reduce motion:\n{swift}");
+
+        // 3. `transition * <-> expanded extends motion.hoverLift` -> `.animation(.spring(...), value: expanded)`!
+        assert!(
+            swift.contains(".animation(.spring(duration: 0.35, bounce: 0.18), value: expanded)"),
+            "missing inherited SwiftUI spring animation:\n{swift}"
+        );
+
+        // 4. `blend progress` -> zero-runtime inline lerp!
+        assert!(swift.contains("min(max(Double(progress), 0.0), 1.0)"), "missing prop scrub lerp:\n{swift}");
+
+        // 5. Real Apple `swiftc -typecheck` verification on macOS when Xcode SDK is available!
+        #[cfg(target_os = "macos")]
+        {
+            let tmp = std::env::temp_dir().join("dotwork_swiftui_motion_proof.swift");
+            std::fs::write(&tmp, swift).expect("write temp swift file");
+            let sdk_out = std::process::Command::new("xcrun")
+                .args(["--show-sdk-path"])
+                .output();
+            if let Ok(sdk) = sdk_out {
+                if sdk.status.success() {
+                    let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+                    let status = std::process::Command::new("swiftc")
+                        .args(["-typecheck", "-sdk", &sdk_path, tmp.to_str().unwrap()])
+                        .output()
+                        .expect("run swiftc");
+                    let _ = std::fs::remove_file(&tmp);
+                    assert!(
+                        status.status.success(),
+                        "Generated SwiftUI motion failed `swiftc -typecheck`!\nstderr:\n{}\n\nGenerated Swift:\n{swift}",
+                        String::from_utf8_lossy(&status.stderr)
+                    );
+                }
+            }
+        }
+    }
+}

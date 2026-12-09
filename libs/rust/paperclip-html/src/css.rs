@@ -357,6 +357,8 @@ pub struct CompiledHtmlTimelineKeyframe {
 #[serde(rename_all = "camelCase")]
 pub struct CompiledHtmlTimeline {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub component_name: String,
     pub root_class: String,
     pub driver: String,
@@ -3886,6 +3888,7 @@ impl<'a> CssLowerCtx<'a> {
                 if !keyframe_names.is_empty() {
                     self.timelines.push(CompiledHtmlTimeline {
                         id: format!("tr-{}-{}", sanitize_ident(&comp.name), t_idx),
+                        name: Some(tr.to.clone()),
                         component_name: comp.name.clone(),
                         root_class: root_class.to_string(),
                         driver: "transition".to_string(),
@@ -4127,6 +4130,7 @@ impl<'a> CssLowerCtx<'a> {
             if !keyframe_names.is_empty() {
                 self.timelines.push(CompiledHtmlTimeline {
                     id: format!("blend-{}-{idx}", sanitize_ident(&comp.name)),
+                    name: blend.name.clone(),
                     component_name: comp.name.clone(),
                     root_class: root_class.to_string(),
                     driver: blend.driver.clone(),

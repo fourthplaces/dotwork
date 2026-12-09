@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { EngineCapabilities, PlaytestTimelineSnapshot } from '@dotwork/stage-protocol';
-import { resolveActiveBarCapabilities } from '../src/domains/stage/barCapabilities.ts';
+import {
+  resolveActiveBarCapabilities,
+  translateTimelineEditToPcOp,
+} from '../src/domains/stage/barCapabilities.ts';
 import { rootReducer } from '../src/app/reducer.ts';
 import { initialState } from '../src/app/state.ts';
 
@@ -177,4 +180,78 @@ test('stage & selection reducers unwind Esc strictly one layer: timelineItem -> 
   // Esc #3: clears canvas selection
   state = rootReducer(state, stamp({ type: 'ui/escapePressed' }));
   assert.equal(state.selection.entityId, null);
+});
+
+test('translateTimelineEditToPcOp maps blend edits to algebraic PcMutationOps and ignores non-blend scopes', () => {
+  const tl: PlaytestTimelineSnapshot = {
+    durationSeconds: 2.0,
+    currentTimeSeconds: 0.5,
+    loopMode: 'loop',
+    markers: [
+      { id: 'stop-0-0-base', label: 'base', timeSeconds: 0 },
+      { id: 'stop-0-1-peak', label: 'peak', timeSeconds: 1.2 },
+    ],
+  };
+
+  assert.equal(
+    translateTimelineEditToPcOp({ kind: 'setTiming', scopeId: 'lottie-rocket', loopMode: 'pingpong' }, tl),
+    null,
+  );
+
+  const timing = translateTimelineEditToPcOp(
+    { kind: 'setTiming', scopeId: 'blend-LaunchCard-0', loopMode: 'pingpong', durationSeconds: 3.5 },
+    tl,
+  );
+  assert.ok(timing);
+  assert.equal(timing.ops.length, 2);
+  assert.deepEqual(timing.ops[0], {
+    op: 'setBlendProp',
+    component: 'LaunchCard',
+    blendIndex: 0,
+    property: 'loop',
+    value: { kind: 'keyword', value: 'pingpong' },
+  });
+
+  const retime = translateTimelineEditToPcOp(
+    { kind: 'retimeMarker', scopeId: 'blend-LaunchCard-0', markerId: 'stop-0-1-peak', timeSeconds: 1.5, phase: 'commit' },
+    tl,
+  );
+  assert.deepEqual(retime?.ops, [
+    {
+      op: 'upsertBlendStop',
+      component: 'LaunchCard',
+      blendIndex: 0,
+      stopIndex: 1,
+      at: { kind: 'measurement', value: { value: 75, unit: '%' } },
+      state: 'peak',
+    },
+  ]);
+
+  const add = translateTimelineEditToPcOp(
+    { kind: 'addKeyframe', scopeId: 'blend-LaunchCard-0', nodeId: 'root', timeSeconds: 0.9 },
+    tl,
+  );
+  assert.deepEqual(add?.ops, [
+    {
+      op: 'upsertBlendStop',
+      component: 'LaunchCard',
+      blendIndex: 0,
+      stopIndex: null,
+      at: { kind: 'measurement', value: { value: 45, unit: '%' } },
+      state: 'beat45',
+    },
+  ]);
+
+  const del = translateTimelineEditToPcOp(
+    { kind: 'deleteMarker', scopeId: 'blend-LaunchCard-0', markerId: 'stop-0-1-peak' },
+    tl,
+  );
+  assert.deepEqual(del?.ops, [
+    {
+      op: 'removeBlendStop',
+      component: 'LaunchCard',
+      blendIndex: 0,
+      stopIndex: 1,
+    },
+  ]);
 });

@@ -1,0 +1,77 @@
+target swiftui
+
+import "./themes/midnight.pc" as midnight
+import "./themes/motion.pc" as motion
+
+/**
+ * Native Apple SwiftUI Universal Motion Showcase.
+ * Compiles with zero Swift runtime to:
+ * - `KeyframeAnimator` + `SpringKeyframe` / `CubicKeyframe` / `LinearKeyframe`
+ * - `.animation(.spring(...), value: expanded)` via `extends motion.hoverLift`
+ * - `@Environment(\.accessibilityReduceMotion)` guard
+ * - Zero leaked pose-variant `init(...)` parameters!
+ */
+public component SwiftOrbitalCard {
+  prop title = "Orbital Ignition"
+  prop subtitle = "Zero-runtime SwiftUI KeyframeAnimator"
+
+  variant expanded
+  variant lift
+  variant peak
+  variant settle
+
+  transition * <-> expanded extends motion.hoverLift
+
+  blend time orbital {
+    duration: 2.4s
+    loop: infinite
+    0% -> *
+    28% -> lift with easeOut
+    62% -> peak with motion.springBounce
+    86% -> settle with motion.springSettle
+    100% -> * with linear
+  }
+
+  render VStack root {
+    style {
+      padding: 20px
+      background: var(midnight.surface)
+      border-radius: 20px
+      opacity: 0.92
+      transform: translateY(0px) scale(1)
+    }
+    style variant expanded {
+      opacity: 1
+    }
+    style variant lift {
+      transform: translateY(-6px) scale(1.01)
+    }
+    style variant peak {
+      transform: translateY(-14px) scale(1.03)
+      opacity: 1
+    }
+    style variant settle {
+      transform: translateY(-3px) scale(1.005)
+    }
+
+    Circle orb {
+      style {
+        width: 42px
+        height: 42px
+        background: var(midnight.hot2)
+        transform: rotate(0deg) scale(1)
+      }
+      style variant peak {
+        transform: rotate(225deg) scale(1.22)
+      }
+    }
+
+    Text heading {
+      text title
+    }
+
+    Text caption {
+      text subtitle
+    }
+  }
+}

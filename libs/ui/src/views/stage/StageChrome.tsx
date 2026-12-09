@@ -747,10 +747,27 @@ export function StageChrome(props: StageChromeProps) {
                 props.directPromptTargetLabel ||
                 'Scene';
               const canEditKeyframes = Boolean(
-                props.timelineCapability?.editableKeyframes &&
-                  props.onTimelineEdit &&
-                  props.selectedNodeId,
+                props.timelineCapability?.editableKeyframes && props.onTimelineEdit,
               );
+              const canEditTiming = Boolean(
+                props.timelineCapability?.editableTiming && props.onTimelineEdit,
+              );
+              const canEditMarkers = Boolean(
+                props.timelineCapability?.editableMarkers && props.onTimelineEdit,
+              );
+              const currentLoopMode = props.timeline.loopMode ?? 'loop';
+              const nextLoopMode =
+                currentLoopMode === 'loop'
+                  ? 'pingpong'
+                  : currentLoopMode === 'pingpong'
+                    ? 'once'
+                    : 'loop';
+              const loopLabel =
+                currentLoopMode === 'pingpong'
+                  ? '⇄ Ping'
+                  : currentLoopMode === 'once'
+                    ? '→ Once'
+                    : '↻ Loop';
               const nodeKeyframes = (props.timeline.keyframes ?? []).filter(
                 (kf) => !props.selectedNodeId || kf.nodeId === props.selectedNodeId,
               );
@@ -820,7 +837,7 @@ export function StageChrome(props: StageChromeProps) {
                             aria-label={kfAtPlayhead ? 'Remove keyframe' : 'Add keyframe'}
                             data-testid="timeline-keyframe-toggle"
                             onClick={() => {
-                              if (!props.selectedNodeId) return;
+                              const targetNodeId = props.selectedNodeId ?? scopeId;
                               if (kfAtPlayhead) {
                                 props.onTimelineEdit?.({
                                   kind: 'deleteKeyframe',
@@ -832,7 +849,7 @@ export function StageChrome(props: StageChromeProps) {
                                 props.onTimelineEdit?.({
                                   kind: 'addKeyframe',
                                   scopeId,
-                                  nodeId: props.selectedNodeId,
+                                  nodeId: targetNodeId,
                                   timeSeconds: activeTimelineTime,
                                 });
                               }
@@ -854,6 +871,24 @@ export function StageChrome(props: StageChromeProps) {
                             </button>
                           ) : null}
                         </>
+                      ) : null}
+                      {canEditTiming ? (
+                        <button
+                          type="button"
+                          className="dw-timeline-action-btn"
+                          title={`Loop mode: ${currentLoopMode} (click to switch to ${nextLoopMode})`}
+                          aria-label={`Loop mode ${currentLoopMode}`}
+                          data-testid="timeline-loop-toggle"
+                          onClick={() =>
+                            props.onTimelineEdit?.({
+                              kind: 'setTiming',
+                              scopeId,
+                              loopMode: nextLoopMode,
+                            })
+                          }
+                        >
+                          {loopLabel}
+                        </button>
                       ) : null}
                       <span className="dw-timeline-readout" data-testid="timeline-readout">
                         {readoutText}
@@ -931,9 +966,48 @@ export function StageChrome(props: StageChromeProps) {
                             type="button"
                             className={`dw-timeline-tick${marker.active || isMarkerSelected ? ' dw-timeline-tick--active' : ''}`}
                             style={{ left: `${pct}%` }}
-                            title={`${marker.label} (${marker.timeSeconds.toFixed(2)}s)`}
+                            title={
+                              canEditMarkers
+                                ? `${marker.label} (${marker.timeSeconds.toFixed(2)}s) — drag to retime`
+                                : `${marker.label} (${marker.timeSeconds.toFixed(2)}s)`
+                            }
                             aria-label={`Jump to marker ${marker.label}`}
                             data-testid={`timeline-marker-${marker.id}`}
+                            onPointerDown={(e) => {
+                              if (!canEditMarkers || e.button !== 0) return;
+                              const well = e.currentTarget.parentElement;
+                              if (!well) return;
+                              const rect = well.getBoundingClientRect();
+                              if (rect.width <= 0) return;
+                              const startX = e.clientX;
+                              let moved = false;
+                              let lastTime = marker.timeSeconds;
+                              const onMove = (ev: PointerEvent) => {
+                                if (!moved && Math.abs(ev.clientX - startX) < 3) return;
+                                moved = true;
+                                const frac = Math.max(
+                                  0,
+                                  Math.min(1, (ev.clientX - rect.left) / rect.width),
+                                );
+                                lastTime = frac * timelineDur;
+                                props.onSeekTimeline?.(lastTime);
+                              };
+                              const onUp = () => {
+                                window.removeEventListener('pointermove', onMove);
+                                window.removeEventListener('pointerup', onUp);
+                                if (moved) {
+                                  props.onTimelineEdit?.({
+                                    kind: 'retimeMarker',
+                                    scopeId,
+                                    markerId: marker.id,
+                                    timeSeconds: lastTime,
+                                    phase: 'commit',
+                                  });
+                                }
+                              };
+                              window.addEventListener('pointermove', onMove);
+                              window.addEventListener('pointerup', onUp);
+                            }}
                             onClick={() => {
                               props.onSelectTimelineItem?.({
                                 kind: 'marker',

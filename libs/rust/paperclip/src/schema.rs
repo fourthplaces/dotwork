@@ -574,6 +574,7 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                 comp,
                 Some(schema),
                 &declared_variants,
+                &known_prefixes,
                 &mut used_imports,
                 &mut diags,
             );
@@ -1570,6 +1571,7 @@ fn validate_component_motion(
     comp: &ComponentDecl,
     schema: Option<&TargetSchema>,
     declared_variants: &BTreeSet<String>,
+    known_prefixes: &BTreeSet<String>,
     used_imports: &mut BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -1627,20 +1629,63 @@ fn validate_component_motion(
                 });
             }
         }
+        for prop in &tr.props {
+            validate_expr_refs(
+                graph,
+                file,
+                &prop.value,
+                prop.span,
+                known_prefixes,
+                used_imports,
+                diags,
+            );
+        }
         for stop in &tr.stops {
             check_state(&stop.state, tr.span, "transition stop", diags);
+            if let Some(ref easing) = stop.easing {
+                validate_expr_refs(
+                    graph,
+                    file,
+                    easing,
+                    tr.span,
+                    known_prefixes,
+                    used_imports,
+                    diags,
+                );
+            }
         }
     }
 
     for blend in &comp.blends {
         for stop in &blend.stops {
             check_state(&stop.state, blend.span, &format!("blend `{}` stop", blend.driver), diags);
+            if let Some(ref easing) = stop.easing {
+                validate_expr_refs(
+                    graph,
+                    file,
+                    easing,
+                    blend.span,
+                    known_prefixes,
+                    used_imports,
+                    diags,
+                );
+            }
         }
         for prop in &blend.props {
             if prop.name == "when" {
                 if let Some(v) = prop.value.as_str_like() {
                     check_state(v, prop.span, &format!("blend `{}` when", blend.driver), diags);
                 }
+            } else {
+                validate_expr_refs(
+                    graph,
+                    file,
+                    &prop.value,
+                    prop.span,
+                    known_prefixes,
+                    used_imports,
+                    diags,
+                );
             }
         }
         if let Some(motion) = schema.and_then(|s| s.motion.as_ref()) {

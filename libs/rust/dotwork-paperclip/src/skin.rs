@@ -1279,6 +1279,7 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
             layer.blend.as_ref().map(|b| BlendDecl {
                 id: format!("bl-{i}"),
                 driver: b.input.clone(),
+                name: None,
                 props: Vec::new(),
                 stops: b
                     .stops

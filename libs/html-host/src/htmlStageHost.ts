@@ -638,11 +638,11 @@ export function createHtmlStageHost(
     return {
       timeline: {
         scopeId: tl.id,
-        scopeLabel: tl.componentName,
+        scopeLabel: tl.name ? `${tl.componentName} · ${tl.name}` : tl.componentName,
         scrubbable: true,
-        editableKeyframes: false,
-        editableMarkers: false,
-        editableTiming: false,
+        editableKeyframes: true,
+        editableMarkers: true,
+        editableTiming: true,
       },
     };
   };

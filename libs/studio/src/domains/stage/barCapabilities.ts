@@ -4,7 +4,9 @@ import type {
   EngineCapabilities,
   NodeBarCapabilities,
   NodeTimelineCapability,
+  PcMutationOp,
   PlaytestTimelineSnapshot,
+  TimelineEditCommand,
 } from '@dotwork/stage-protocol';
 
 export type ResolveBarCapabilitiesInput = {
@@ -181,4 +183,118 @@ export function resolveActiveBarCapabilities(
     lenses,
     timeline: validTimeline,
   };
+}
+
+/**
+ * Pure translator from universal Studio `TimelineEditCommand` to algebraic Paperclip AST
+ * `PcMutationOp`s for `blend-<Component>-<blendIndex>` scopes.
+ * Returns `null` for non-Paperclip timelines (e.g. Lottie) so those route to `host.applyTimelineEdit`.
+ */
+export function translateTimelineEditToPcOp(
+  command: TimelineEditCommand,
+  timeline: PlaytestTimelineSnapshot | null | undefined,
+): { ops: PcMutationOp[]; label: string } | null {
+  const scopeMatch = /^blend-(.+)-(\d+)$/.exec(command.scopeId);
+  if (!scopeMatch) return null;
+  const component = scopeMatch[1]!;
+  const blendIndex = Number(scopeMatch[2]);
+  if (!Number.isInteger(blendIndex) || blendIndex < 0) return null;
+
+  const durationSeconds = Math.max(0.05, timeline?.durationSeconds ?? 2.0);
+  const toPct = (secs: number) =>
+    Math.round(Math.max(0, Math.min(100, (secs / durationSeconds) * 100)));
+
+  switch (command.kind) {
+    case 'setTiming': {
+      const ops: PcMutationOp[] = [];
+      if (command.loopMode) {
+        const kw =
+          command.loopMode === 'once'
+            ? 'once'
+            : command.loopMode === 'pingpong'
+              ? 'pingpong'
+              : 'infinite';
+        ops.push({
+          op: 'setBlendProp',
+          component,
+          blendIndex,
+          property: 'loop',
+          value: { kind: 'keyword', value: kw },
+        });
+      }
+      if (typeof command.durationSeconds === 'number' && command.durationSeconds > 0) {
+        ops.push({
+          op: 'setBlendProp',
+          component,
+          blendIndex,
+          property: 'duration',
+          value: {
+            kind: 'measurement',
+            value: {
+              value: Math.round(command.durationSeconds * 100) / 100,
+              unit: 's',
+            },
+          },
+        });
+      }
+      return ops.length > 0 ? { ops, label: 'Update timeline timing' } : null;
+    }
+    case 'retimeMarker': {
+      const m = /^stop-\d+-(\d+)-(.+)$/.exec(command.markerId);
+      if (!m) return null;
+      const stopIndex = Number(m[1]);
+      const rawLabel = m[2]!;
+      const marker = timeline?.markers?.find((item) => item.id === command.markerId);
+      const state = (marker?.label ?? rawLabel) === 'base' ? '*' : (marker?.label ?? rawLabel);
+      const pct = toPct(command.timeSeconds);
+      return {
+        ops: [
+          {
+            op: 'upsertBlendStop',
+            component,
+            blendIndex,
+            stopIndex,
+            at: { kind: 'measurement', value: { value: pct, unit: '%' } },
+            state,
+          },
+        ],
+        label: `Retime ${marker?.label ?? state} to ${pct}%`,
+      };
+    }
+    case 'addKeyframe': {
+      const pct = toPct(command.timeSeconds);
+      const state = `beat${pct}`;
+      return {
+        ops: [
+          {
+            op: 'upsertBlendStop',
+            component,
+            blendIndex,
+            stopIndex: null,
+            at: { kind: 'measurement', value: { value: pct, unit: '%' } },
+            state,
+          },
+        ],
+        label: `Add beat ${state} at ${pct}%`,
+      };
+    }
+    case 'deleteMarker': {
+      const m = /^stop-\d+-(\d+)-/.exec(command.markerId);
+      if (!m) return null;
+      const stopIndex = Number(m[1]);
+      return {
+        ops: [
+          {
+            op: 'removeBlendStop',
+            component,
+            blendIndex,
+            stopIndex,
+          },
+        ],
+        label: 'Delete timeline beat',
+      };
+    }
+    default:
+      return null;
+  }
 }

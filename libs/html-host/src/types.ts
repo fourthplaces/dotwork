@@ -111,6 +111,7 @@ export type HtmlCompiledTimelineKeyframe = {
 
 export type HtmlCompiledTimeline = {
   id: string;
+  name?: string;
   componentName: string;
   rootClass: string;
   driver: string;

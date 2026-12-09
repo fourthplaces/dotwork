@@ -123,6 +123,8 @@ export function App(props: {
               onCaptureFilmstrip={props.onCaptureFilmstrip}
               onScrubFilmstripTime={props.onScrubFilmstripTime}
               engineRegistry={props.engineRegistry}
+              stageHost={props.stageHost}
+              onPcLayerMutate={props.onPcLayerMutate}
               directPromptFocusNonce={props.directPromptFocusNonce}
               selectedCanvasToolId={selectedCanvasToolId}
               onSelectCanvasTool={setSelectedCanvasToolId}
