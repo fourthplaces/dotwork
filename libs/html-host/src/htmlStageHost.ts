@@ -590,17 +590,25 @@ export function createHtmlStageHost(
       }
       case 'inspectNode': {
         const prevTimelineId = resolveActiveTimeline()?.id ?? null;
-        selectedNodeId = command.nodeId;
-        const nextTimelineId = resolveActiveTimeline()?.id ?? null;
+        selectedNodeId = command.nodeId || null;
+        const nextTl = resolveActiveTimeline();
+        const nextTimelineId = nextTl?.id ?? null;
         if (nextTimelineId !== prevTimelineId) {
           timelineTimeSeconds = 0;
-          syncAllSurfaceAnimations(false);
+          if (nextTl && currentRenderMode !== 'preview') {
+            const kfSet = new Set(nextTl.keyframeNames);
+            for (const s of surfaces.values()) {
+              s.seekAnimations(0, kfSet);
+            }
+          }
           emitPlaytest();
         }
-        for (const s of surfaces.values()) {
-          const { computed, sections } = s.inspectNode(command.nodeId);
-          if (computed) emit({ kind: 'computedUpdated', state: computed });
-          if (sections.length > 0) emit({ kind: 'inspectorUpdated', sections });
+        if (command.nodeId) {
+          for (const s of surfaces.values()) {
+            const { computed, sections } = s.inspectNode(command.nodeId);
+            if (computed) emit({ kind: 'computedUpdated', state: computed });
+            if (sections.length > 0) emit({ kind: 'inspectorUpdated', sections });
+          }
         }
         break;
       }

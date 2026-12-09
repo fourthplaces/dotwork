@@ -1989,12 +1989,20 @@
   min-width: 0;
 }
 
-.dw-timeline-top-left,
+.dw-timeline-top-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .dw-timeline-top-right {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
+  flex: 0 0 auto;
 }
 
 .dw-timeline-marker-chips {
@@ -2066,7 +2074,7 @@
 }
 
 .dw-dock-shell--animate {
-  width: min(540px, calc(100% - 20px));
+  width: min(640px, calc(100% - 20px));
 }
 
 .dw-dock-shell:focus-within {
