@@ -59,6 +59,12 @@ pub struct StudioFocus {
     pub selected_layer_meta: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_entity_id: Option<String>,
+    /// Ordered canonical selection set when Batch/AI multi-selection is active (`len > 1`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_entity_ids: Vec<String>,
+    /// Structured metadata for every node in a multi-selection (`virtId`, `sourceId`, `name`, `ownerComponentName`, `sourceFile`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_nodes: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused_entity_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -4,6 +4,7 @@ import type { DotworkEvent } from '../app/events.ts';
 import { selectActiveProject } from '../app/selectors.ts';
 import type { DotworkState } from '../app/state.ts';
 import type { PendingCanvasFit } from '../domains/canvas/state.ts';
+import { pruneNestedTransformRoots } from '../domains/stage/propResolution.ts';
 import type { ProjectSummary } from '../domains/workspace/state.ts';
 import type { DotworkSessionClient } from './client.ts';
 import { buildSaveColorTokenPlan, resolveCanonicalColorTokenTarget } from './pcColorTokens.ts';
@@ -14,11 +15,80 @@ import {
 } from './pcLayerTree.ts';
 import type {
   PcDiagnosticItem,
+  PcLayerNode,
+  PcLayerTree,
   PcMutationOp,
   PcRefactorResult,
   StudioRecentEdit,
   StudioSessionSnapshot,
 } from './types.ts';
+
+export type EditableBatchPcTarget = {
+  id: string;
+  virtId: string;
+  sourceId: string;
+  label: string;
+};
+
+/**
+ * Resolve ancestor-pruned, deduplicated, editable Paperclip targets from a selection set.
+ * Automatically skips read-only shadow children, fallback previews, slots, and document roots,
+ * and prunes nested descendants so parent + child selection never double-deletes or double-duplicates.
+ */
+export function resolveEditableBatchPcTargets(
+  tree: PcLayerTree | null,
+  selectedIds: readonly string[],
+  sceneIndex = 0,
+): { targets: EditableBatchPcTarget[]; skippedCount: number } {
+  if (!tree || selectedIds.length === 0) return { targets: [], skippedCount: 0 };
+  const parentByVirtId = new Map<string, string>();
+  const walkParents = (nodes: readonly PcLayerNode[], parentVirtId?: string) => {
+    for (const n of nodes) {
+      if (parentVirtId) parentByVirtId.set(n.virtId, parentVirtId);
+      if (n.children && n.children.length > 0) walkParents(n.children, n.virtId);
+    }
+  };
+  walkParents(tree.nodes);
+
+  const resolvedEditable = new Map<string, EditableBatchPcTarget>();
+  let skippedCount = 0;
+  for (const id of selectedIds) {
+    const node = resolvePcNodeByRuntimeId(tree, id, sceneIndex);
+    if (
+      !node ||
+      node.isFallbackPreview ||
+      node.isDocumentRoot ||
+      node.kind === 'slot' ||
+      node.kind === 'insert' ||
+      !node.sourceId
+    ) {
+      skippedCount += 1;
+      continue;
+    }
+    if (!resolvedEditable.has(node.virtId)) {
+      resolvedEditable.set(node.virtId, {
+        id,
+        virtId: node.virtId,
+        sourceId: node.sourceId,
+        label: node.label,
+      });
+    }
+  }
+
+  const prunedVirtIds = pruneNestedTransformRoots(
+    Array.from(resolvedEditable.keys()),
+    (vid) => parentByVirtId.get(vid) ?? null,
+  );
+  const seenSourceIds = new Set<string>();
+  const targets: EditableBatchPcTarget[] = [];
+  for (const vid of prunedVirtIds) {
+    const t = resolvedEditable.get(vid);
+    if (!t || seenSourceIds.has(t.sourceId)) continue;
+    seenSourceIds.add(t.sourceId);
+    targets.push(t);
+  }
+  return { targets, skippedCount };
+}
 
 export interface PcActionsDeps {
   sessionClient: DotworkSessionClient | null;
@@ -345,12 +415,20 @@ export function createPcActions(deps: PcActionsDeps) {
   const deleteSelectedPcNode = (): boolean => {
     if (!deps.sessionClient) return false;
     const st = deps.getState();
-    const selId = st.selection.entityId;
+    const selIds =
+      st.selection.entityIds.length > 0
+        ? st.selection.entityIds
+        : st.selection.entityId
+          ? [st.selection.entityId]
+          : [];
     const tree = st.session.pcTree;
-    if (!selId || !tree) return false;
-    const target = resolvePcNodeByRuntimeId(tree, selId, st.stage.sceneIndex);
-    if (!target || target.isFallbackPreview || !target.sourceId) return false;
-    handlePcLayerMutate({ op: 'deleteNode', nodeId: target.sourceId }, `Delete ${target.label}`);
+    if (selIds.length === 0 || !tree) return false;
+    const { targets } = resolveEditableBatchPcTargets(tree, selIds, st.stage.sceneIndex);
+    if (targets.length === 0) return false;
+    const ops: PcMutationOp[] = targets.map((t) => ({ op: 'deleteNode', nodeId: t.sourceId }));
+    const label =
+      targets.length === 1 ? `Delete ${targets[0]!.label}` : `Delete ${targets.length} items`;
+    handlePcLayerMutate(ops, label);
     deps.dispatch({ type: 'ui/entitySelected', entityId: null });
     return true;
   };
@@ -358,15 +436,22 @@ export function createPcActions(deps: PcActionsDeps) {
   const duplicateSelectedPcNode = (): boolean => {
     if (!deps.sessionClient) return false;
     const st = deps.getState();
-    const selId = st.selection.entityId;
+    const selIds =
+      st.selection.entityIds.length > 0
+        ? st.selection.entityIds
+        : st.selection.entityId
+          ? [st.selection.entityId]
+          : [];
     const tree = st.session.pcTree;
-    if (!selId || !tree) return false;
-    const target = resolvePcNodeByRuntimeId(tree, selId, st.stage.sceneIndex);
-    if (!target || target.isFallbackPreview || !target.sourceId) return false;
-    handlePcLayerMutate(
-      { op: 'duplicateNode', nodeId: target.sourceId },
-      `Duplicate ${target.label}`,
-    );
+    if (selIds.length === 0 || !tree) return false;
+    const { targets } = resolveEditableBatchPcTargets(tree, selIds, st.stage.sceneIndex);
+    if (targets.length === 0) return false;
+    const ops: PcMutationOp[] = targets.map((t) => ({ op: 'duplicateNode', nodeId: t.sourceId }));
+    const label =
+      targets.length === 1
+        ? `Duplicate ${targets[0]!.label}`
+        : `Duplicate ${targets.length} items`;
+    handlePcLayerMutate(ops, label);
     return true;
   };
 

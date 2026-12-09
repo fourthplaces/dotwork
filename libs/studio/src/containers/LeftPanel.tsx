@@ -72,6 +72,7 @@ export function LeftPanel(
   const entities = useDotwork(selectEntityRows);
   const focused = useDotwork(selectFocusedEntity);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
   const focusedEntityId = useDotwork((s) => s.selection.focusedEntityId);
   const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
   const canvases = useDotwork((s) => s.stage.canvases);
@@ -135,6 +136,19 @@ export function LeftPanel(
   // - `Layers` tab puts Canvases at indent 0 (unwrapping Book/Skin), active Canvas expanded
   // - `Components` tab lists reusable component definitions with usage/slot badges & drill-in
   const split = useMemo(() => {
+    const markMultiSelected = (
+      layers: ReturnType<typeof mergeRuntimeVirtualLayers> | null,
+    ): ReturnType<typeof mergeRuntimeVirtualLayers> | null => {
+      if (!layers || selectedEntityIds.length <= 1) return layers;
+      const selSet = new Set(selectedEntityIds);
+      return layers.map((l) => {
+        const isMulti =
+          selSet.has(l.id) ||
+          Boolean(l.virtId && selSet.has(l.virtId)) ||
+          Boolean(l.sourceId && selSet.has(l.sourceId));
+        return isMulti && !l.selected ? { ...l, selected: true } : l;
+      });
+    };
     if (pcTree && pcTree.nodes.length > 0) {
       const base = splitPcLayerTree(pcTree, pcInterface, {
         entities,
@@ -145,11 +159,13 @@ export function LeftPanel(
       });
       return {
         ...base,
-        canvasLayers: mergeRuntimeVirtualLayers(
-          base.canvasLayers,
-          runtimeLayers,
-          selectedEntityId,
-          hiddenLayerTags,
+        canvasLayers: markMultiSelected(
+          mergeRuntimeVirtualLayers(
+            base.canvasLayers,
+            runtimeLayers,
+            selectedEntityId,
+            hiddenLayerTags,
+          ),
         ),
       };
     }
@@ -160,7 +176,7 @@ export function LeftPanel(
         ? mergeRuntimeVirtualLayers([], runtimeLayers, selectedEntityId, hiddenLayerTags)
         : null;
     return {
-      canvasLayers: fallback,
+      canvasLayers: markMultiSelected(fallback),
       components: [],
       defaultCollapsedIds: [],
       canvases: [],
@@ -170,6 +186,7 @@ export function LeftPanel(
     pcInterface,
     entities,
     selectedEntityId,
+    selectedEntityIds,
     focusedEntityId,
     activeSceneIndex,
     engineScenes,
@@ -494,7 +511,8 @@ export function LeftPanel(
       onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'left' })}
       onBackHome={backHome}
       onExitFocus={() => send({ type: 'ui/entityFocusExited' })}
-      onSelectEntity={(entityId) => {
+      onSelectEntity={(entityId, opts) => {
+        const mode = opts?.additive ? 'toggle' : 'replace';
         const parsedMountChild = parseMountedChildLayerId(entityId);
         if (parsedMountChild) {
           const mountNode = resolvePcNodeByRuntimeId(pcTree, parsedMountChild.mountVirtId);
@@ -510,10 +528,11 @@ export function LeftPanel(
               runtimeId: parsedMountChild.childRuntimeId,
               sourceId: layerRow?.sourceId ?? parsedMountChild.childRuntimeId,
             },
+            mode,
           });
           return;
         }
-        send({ type: 'ui/entitySelected', entityId });
+        send({ type: 'ui/entitySelected', entityId, mode });
       }}
       onDeselectEntity={() => send({ type: 'ui/entitySelected', entityId: null })}
       onHoverEntity={(entityId) => send({ type: 'ui/entityHovered', entityId })}

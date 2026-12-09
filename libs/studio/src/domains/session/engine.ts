@@ -174,6 +174,7 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
           break;
         case 'ui/entitySelected':
         case 'ui/nodeRefSelected':
+        case 'ui/entitySelectionRemoved':
         case 'ui/messageSubmitted':
         case 'ui/pinSubmitted':
           flushPresenceSync(event.type === 'ui/messageSubmitted' || event.type === 'ui/pinSubmitted');

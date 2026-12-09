@@ -220,10 +220,42 @@ export const selectSelectedBox = (s: DotworkState): { entity: RenderedEntity; bo
   return { entity: ent, box: normToActiveSurfaceBox(norm, s) };
 };
 
+/** Secondary boxes in stage pixel space when Batch/AI multi-selection (`entityIds.length > 1`) is active. */
+export const selectExtraSelectedBoxes = (
+  s: DotworkState,
+): Array<{ id: string; label: string; box: Box }> => {
+  const ids = s.selection.entityIds;
+  if (ids.length <= 1) return [];
+  const { hiddenIds } = resolveBranchStateAtCursor(selectActiveOverrides(s), s.stage.sceneIndex);
+  const out: Array<{ id: string; label: string; box: Box }> = [];
+  for (let i = 1; i < ids.length; i += 1) {
+    const id = ids[i]!;
+    const ent = s.stage.entities.find((e) => e.id === id);
+    if (ent) {
+      if (hiddenIds.has(ent.id)) continue;
+      const norm = s.stage.rects[ent.id] ?? ent.normRect;
+      if (!norm) continue;
+      out.push({ id: ent.id, label: ent.name, box: normToActiveSurfaceBox(norm, s) });
+    } else {
+      const resolved = resolveSurfacePcBox(s, id);
+      if (resolved) {
+        out.push({
+          id,
+          label: selectNodeDisplayLabel(s, id) ?? resolved.entity.name,
+          box: resolved.box,
+        });
+      }
+    }
+  }
+  return out;
+};
+
 /** Hover preview box in stage pixel space (only when hovering a different entity than selected). */
 export const selectHighlightedBox = (s: DotworkState): { entity: RenderedEntity; box: Box } | null => {
   const hoverId = s.selection.hoveredEntityId;
-  if (!hoverId || hoverId === s.selection.entityId) return null;
+  if (!hoverId || hoverId === s.selection.entityId || s.selection.entityIds.includes(hoverId)) {
+    return null;
+  }
   const ent = s.stage.entities.find((e) => e.id === hoverId);
   if (!ent) {
     return resolveSurfacePcBox(s, hoverId);

@@ -23,6 +23,7 @@ import {
 import type { InspectorControlValue, VariantItem } from '@dotwork/stage-protocol';
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
+import { resolveEditableBatchPcTargets } from '../session/pcActions.ts';
 import { resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
 import {
   attachDiagnosticsToSections,
@@ -162,6 +163,24 @@ export function RightPanel(props: {
   const activeSceneIndex = useDotwork((s) => s.stage.sceneIndex);
   const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
+  const isMultiSelect = selectedEntityIds.length > 1;
+  const multiSelectedItems = useDotwork((s) => {
+    const ids = s.selection.entityIds;
+    if (ids.length <= 1) return [];
+    return ids.map((id) => {
+      const node = resolvePcNodeByRuntimeId(s.session.pcTree, id, s.stage.sceneIndex);
+      const label = selectNodeDisplayLabel(s, id) ?? node?.label ?? id;
+      const badge = node?.isFallbackPreview
+        ? 'read-only'
+        : node?.kind === 'slot' || node?.kind === 'insert'
+          ? 'slot'
+          : node?.isDocumentRoot
+            ? 'root'
+            : null;
+      return { id, label, badge };
+    });
+  });
   const sessionCanUndo = useDotwork((s) => s.stage.sessionCanUndo);
   const authoringCanUndo = useDotwork((s) => s.stage.authoringCanUndo);
   const playtest = useDotwork((s) => s.stage.playtest);
@@ -1129,6 +1148,234 @@ export function RightPanel(props: {
     )
     .filter((n): n is string => Boolean(n));
 
+  const batchSummary = isMultiSelect
+    ? resolveEditableBatchPcTargets(pcTree, selectedEntityIds, activeSceneIndex)
+    : { targets: [], skippedCount: 0 };
+  const nonPcDeletableIds =
+    isMultiSelect && !pcTree
+      ? selectedEntityIds.filter((id) => entityRows.some((e) => e.id === id))
+      : [];
+  const batchDeleteCount = batchSummary.targets.length || nonPcDeletableIds.length;
+  const multiSelectionCard = isMultiSelect ? (
+    <div
+      data-testid="multi-selection-panel"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+        padding: '12px 14px',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+        }}
+      >
+        <span
+          style={{
+            fontSize: 12,
+            fontWeight: 600,
+            color: 'var(--dw-ink, #f4f5f7)',
+          }}
+        >
+          {selectedEntityIds.length} items selected
+        </span>
+        <button
+          type="button"
+          onClick={() => send({ type: 'ui/entitySelected', entityId: null })}
+          style={{
+            padding: '3px 8px',
+            borderRadius: 6,
+            border: '1px solid var(--dw-line, rgba(255,255,255,0.12))',
+            background: 'transparent',
+            color: 'var(--dw-ink-muted, #9aa0ae)',
+            fontSize: 11,
+            cursor: 'pointer',
+          }}
+        >
+          Clear
+        </button>
+      </div>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        {multiSelectedItems.map((item) => (
+          <div
+            key={item.id}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '3px 7px',
+              borderRadius: 999,
+              background: 'var(--dw-surface-2, rgba(255,255,255,0.06))',
+              border: '1px solid var(--dw-line, rgba(255,255,255,0.12))',
+              fontSize: 11,
+              color: 'var(--dw-ink, #f4f5f7)',
+              maxWidth: '100%',
+            }}
+          >
+            <button
+              type="button"
+              title={`Solo select ${item.label}`}
+              onClick={() => send({ type: 'ui/entitySelected', entityId: item.id })}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: 'inherit',
+                font: 'inherit',
+                cursor: 'pointer',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {item.label}
+            </button>
+            {item.badge ? (
+              <span
+                style={{
+                  fontSize: 9,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.04em',
+                  color: 'var(--dw-ink-muted, #9aa0ae)',
+                  opacity: 0.85,
+                }}
+              >
+                {item.badge}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              aria-label={`Remove ${item.label} from selection`}
+              onClick={() => send({ type: 'ui/entitySelectionRemoved', entityId: item.id })}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: '0 2px',
+                color: 'var(--dw-ink-muted, #9aa0ae)',
+                fontSize: 12,
+                lineHeight: 1,
+                cursor: 'pointer',
+              }}
+            >
+              ×
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {!props.hideChat ? (
+          <button
+            type="button"
+            data-testid="multi-select-ask-ai"
+            onClick={() => send({ type: 'ui/rightTabSelected', tab: 'chat' })}
+            style={{
+              width: '100%',
+              padding: '7px 10px',
+              borderRadius: 8,
+              border: '1px solid rgba(96, 149, 255, 0.45)',
+              background: 'rgba(96, 149, 255, 0.14)',
+              color: 'var(--dw-ink, #f4f5f7)',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Ask AI about these {selectedEntityIds.length}
+          </button>
+        ) : null}
+
+        <div style={{ display: 'flex', gap: 6 }}>
+          {batchSummary.targets.length > 0 && props.onPcLayerMutate ? (
+            <button
+              type="button"
+              data-testid="multi-select-duplicate"
+              onClick={() => {
+                props.onPcLayerMutate!(
+                  batchSummary.targets.map((t) => ({ op: 'duplicateNode', nodeId: t.sourceId })),
+                  `Duplicate ${batchSummary.targets.length} items`,
+                );
+              }}
+              style={{
+                flex: 1,
+                padding: '6px 8px',
+                borderRadius: 7,
+                border: '1px solid var(--dw-line, rgba(255,255,255,0.12))',
+                background: 'var(--dw-surface-2, rgba(255,255,255,0.06))',
+                color: 'var(--dw-ink, #f4f5f7)',
+                fontSize: 11,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              Duplicate ({batchSummary.targets.length})
+            </button>
+          ) : null}
+          {batchDeleteCount > 0 ? (
+            <button
+              type="button"
+              data-testid="multi-select-delete"
+              onClick={() => {
+                if (batchSummary.targets.length > 0 && props.onPcLayerMutate) {
+                  props.onPcLayerMutate(
+                    batchSummary.targets.map((t) => ({ op: 'deleteNode', nodeId: t.sourceId })),
+                    `Delete ${batchSummary.targets.length} items`,
+                  );
+                  send({ type: 'ui/entitySelected', entityId: null });
+                } else {
+                  for (const id of nonPcDeletableIds) {
+                    send({ type: 'ui/entityDeleted', entityId: id });
+                  }
+                }
+              }}
+              style={{
+                flex: 1,
+                padding: '6px 8px',
+                borderRadius: 7,
+                border: '1px solid rgba(248, 113, 113, 0.35)',
+                background: 'rgba(248, 113, 113, 0.1)',
+                color: '#f87171',
+                fontSize: 11,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              Delete ({batchDeleteCount})
+            </button>
+          ) : null}
+        </div>
+
+        {batchSummary.skippedCount > 0 ? (
+          <div
+            style={{
+              fontSize: 11,
+              color: 'var(--dw-ink-muted, #9aa0ae)',
+              lineHeight: 1.4,
+            }}
+          >
+            {batchSummary.skippedCount} read-only/slot item(s) excluded from batch edits. Click any
+            chip to inspect individually.
+          </div>
+        ) : (
+          <div
+            style={{
+              fontSize: 11,
+              color: 'var(--dw-ink-muted, #9aa0ae)',
+              lineHeight: 1.4,
+            }}
+          >
+            Shift-click canvas or layers to add/remove. Click a chip to solo-inspect.
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null;
+
   return (
     <RightDesignerPanel
       open={open}
@@ -1136,8 +1383,8 @@ export function RightPanel(props: {
       onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'right', width: nextWidth })}
       activeTab={props.hideChat && activeTab === 'chat' ? 'design' : activeTab}
       hideChat={props.hideChat}
-      scopeTitle={scopeTitle}
-      canStepBack={scope.kind !== 'project'}
+      scopeTitle={isMultiSelect ? `${selectedEntityIds.length} items selected` : scopeTitle}
+      canStepBack={isMultiSelect || scope.kind !== 'project'}
       messages={syncedNotes}
       pinnedThreadView={pinnedThreadView}
       typingLabels={activeThreadTypingLabels}
@@ -1152,9 +1399,11 @@ export function RightPanel(props: {
       doodleColor={doodleColor}
       doodlesDimmed={doodlesDimmed}
       selectedLayerLabel={
-        scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity'
-          ? scopeTitle
-          : selectedDisplayLabel
+        isMultiSelect
+          ? `${selectedEntityIds.length} items selected`
+          : scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity'
+            ? scopeTitle
+            : selectedDisplayLabel
       }
       onClearSelectedLayer={() => send({ type: 'ui/nodeRefSelected', ref: null })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
@@ -1224,14 +1473,14 @@ export function RightPanel(props: {
         });
       }}
       onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
-      inspectorSections={annotatedDesignSections}
-      propertiesSections={annotatedPropertiesSections}
+      inspectorSections={isMultiSelect ? [] : annotatedDesignSections}
+      propertiesSections={isMultiSelect ? [] : annotatedPropertiesSections}
       diagnosticsBanner={diagnosticsBanner}
-      statesSection={statesSection}
-      transitionSection={transitionSection}
-      designPopover={activePopoverNode}
-      dialsFooter={pcDesignNode ?? undefined}
-      propertiesFooter={combinedPropertiesFooter}
+      statesSection={isMultiSelect ? undefined : statesSection}
+      transitionSection={isMultiSelect ? undefined : transitionSection}
+      designPopover={isMultiSelect ? null : activePopoverNode}
+      dialsFooter={isMultiSelect ? multiSelectionCard : (pcDesignNode ?? undefined)}
+      propertiesFooter={isMultiSelect ? undefined : combinedPropertiesFooter}
       onSaveColorToken={props.onSaveColorToken}
       colorTokenTargetLabel={colorTokenTargetLabel}
       onSelectTab={(tab) => send({ type: 'ui/rightTabSelected', tab })}

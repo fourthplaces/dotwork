@@ -94,6 +94,64 @@ function hitTestEntity(state: DotworkState, screenPoint: Point): { id: string; n
   return { id: best.id, name: best.name };
 }
 
+function setSingleSelection(
+  sel: DotworkState['selection'],
+  id: string | null,
+  ref: DotworkState['selection']['selectedRef'] = null,
+): void {
+  sel.entityId = id;
+  sel.entityIds = id ? [id] : [];
+  sel.selectedRef = id ? ref : null;
+}
+
+function canonicalMatchIndex(
+  ids: readonly string[],
+  targetId: string,
+  pcTree: PcLayerTree | null,
+  sceneIndex: number,
+): number {
+  const exact = ids.indexOf(targetId);
+  if (exact >= 0) return exact;
+  if (!pcTree) return -1;
+  const targetNode = resolvePcNodeByRuntimeId(pcTree, targetId, sceneIndex);
+  if (!targetNode) return -1;
+  return ids.findIndex((existing) => {
+    if (existing === targetNode.virtId || (targetNode.sourceId && existing === targetNode.sourceId)) {
+      return true;
+    }
+    const existingNode = resolvePcNodeByRuntimeId(pcTree, existing, sceneIndex);
+    return Boolean(existingNode && existingNode.virtId === targetNode.virtId);
+  });
+}
+
+function toggleSelectionId(
+  sel: DotworkState['selection'],
+  nextId: string | null,
+  nextRef: DotworkState['selection']['selectedRef'],
+  pcTree: PcLayerTree | null,
+  sceneIndex: number,
+): void {
+  // Shift-clicking bare background preserves the active multi-selection (never wipes on a 2px slip!).
+  if (!nextId) return;
+  const curIds = sel.entityIds.length > 0 ? [...sel.entityIds] : sel.entityId ? [sel.entityId] : [];
+  const existingIdx = canonicalMatchIndex(curIds, nextId, pcTree, sceneIndex);
+  if (existingIdx >= 0) {
+    curIds.splice(existingIdx, 1);
+    sel.entityIds = curIds;
+    sel.entityId = curIds[0] ?? null;
+    if (existingIdx === 0 || curIds.length === 0) {
+      sel.selectedRef = null;
+    }
+  } else {
+    curIds.push(nextId);
+    sel.entityIds = curIds;
+    sel.entityId = curIds[0] ?? null;
+    if (curIds.length === 1) {
+      sel.selectedRef = nextRef;
+    }
+  }
+}
+
 function unwindOneScopeLayer(sel: DotworkState['selection']): void {
   const top = sel.scopeStack[sel.scopeStack.length - 1];
   if (sel.draftPin) {
@@ -105,22 +163,21 @@ function unwindOneScopeLayer(sel: DotworkState['selection']): void {
     sel.focusedEntityId = null;
   } else if (sel.focusedEntityId) {
     sel.focusedEntityId = null;
+  } else if (sel.entityIds.length > 1) {
+    // Esc from multi-selection clears cleanly back to empty selection in one press.
+    setSingleSelection(sel, null);
   } else if (top?.kind === 'component') {
     if (sel.entityId && top.componentVirtId && sel.entityId !== top.componentVirtId) {
-      sel.entityId = top.componentVirtId;
-      sel.selectedRef = null;
+      setSingleSelection(sel, top.componentVirtId);
     } else {
       const popped = sel.scopeStack.pop();
-      sel.entityId = popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null;
-      sel.selectedRef = null;
+      setSingleSelection(sel, popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null);
     }
   } else if (sel.entityId) {
-    sel.entityId = null;
-    sel.selectedRef = null;
+    setSingleSelection(sel, null);
   } else if (sel.scopeStack.length > 1) {
     const popped = sel.scopeStack.pop();
-    sel.entityId = popped?.instanceVirtId ?? null;
-    sel.selectedRef = null;
+    setSingleSelection(sel, popped?.instanceVirtId ?? null);
   }
 }
 
@@ -131,8 +188,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
     case 'ui/homePressed':
     case 'ui/variationPicked':
     case 'ui/newProjectSubmitted': {
-      sel.entityId = null;
-      sel.selectedRef = null;
+      setSingleSelection(sel, null);
       sel.scopeStack = [];
       sel.focusedEntityId = null;
       sel.hoveredEntityId = null;
@@ -142,16 +198,32 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
     }
     case 'ui/nodeRefSelected': {
       const nextId = event.ref ? (event.ref.virtId ?? event.ref.runtimeId) : null;
+      const mode = event.mode ?? 'replace';
       const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (
-        top?.kind === 'component' &&
-        (!nextId || !isTargetInsideComponentScope(draft.session.pcTree, top, nextId))
-      ) {
-        sel.scopeStack.pop();
-        sel.focusedEntityId = null;
+      if (mode === 'toggle') {
+        if (!nextId) return;
+        if (
+          top?.kind === 'component' &&
+          !isTargetInsideComponentScope(draft.session.pcTree, top, nextId)
+        ) {
+          // Same-scope invariant: toggling an item outside an active Component Workshop exits
+          // workshop cleanly and starts fresh rather than mixing inside + outside workshop IDs.
+          sel.scopeStack.pop();
+          sel.focusedEntityId = null;
+          setSingleSelection(sel, nextId, event.ref);
+        } else {
+          toggleSelectionId(sel, nextId, event.ref, draft.session.pcTree, draft.stage.sceneIndex);
+        }
+      } else {
+        if (
+          top?.kind === 'component' &&
+          (!nextId || !isTargetInsideComponentScope(draft.session.pcTree, top, nextId))
+        ) {
+          sel.scopeStack.pop();
+          sel.focusedEntityId = null;
+        }
+        setSingleSelection(sel, nextId, event.ref);
       }
-      sel.selectedRef = event.ref;
-      sel.entityId = nextId;
       if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
         const curTop = sel.scopeStack[sel.scopeStack.length - 1];
         if (!(curTop?.kind === 'component' && curTop.viewMode === 'isolated')) {
@@ -184,8 +256,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         }
         sel.scopeStack.push(scopeToPush);
       }
-      sel.entityId = null;
-      sel.selectedRef = null;
+      setSingleSelection(sel, null);
       sel.focusedEntityId = null;
       sel.pinId = null;
       sel.draftPin = null;
@@ -208,8 +279,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       } else {
         sel.scopeStack.push(nextScope);
       }
-      sel.entityId = nextScope.componentVirtId ?? nextScope.instanceVirtId ?? null;
-      sel.selectedRef = null;
+      setSingleSelection(sel, nextScope.componentVirtId ?? nextScope.instanceVirtId ?? null);
       sel.focusedEntityId = null;
       sel.pinId = null;
       sel.draftPin = null;
@@ -267,16 +337,14 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       if (sel.scopeStack.length > 1) {
         const popped = sel.scopeStack.pop();
         if (popped?.kind === 'component') {
-          sel.entityId = popped.returnEntityId ?? popped.liveInstanceEntityId ?? null;
+          setSingleSelection(sel, popped.returnEntityId ?? popped.liveInstanceEntityId ?? null);
         } else {
-          sel.entityId = popped?.instanceVirtId ?? null;
+          setSingleSelection(sel, popped?.instanceVirtId ?? null);
         }
-        sel.selectedRef = null;
         sel.focusedEntityId = null;
       } else if (sel.scopeStack.length === 1 && sel.scopeStack[0]?.kind === 'component') {
         const popped = sel.scopeStack.pop();
-        sel.entityId = popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null;
-        sel.selectedRef = null;
+        setSingleSelection(sel, popped?.returnEntityId ?? popped?.liveInstanceEntityId ?? null);
         sel.focusedEntityId = null;
       }
       return;
@@ -287,7 +355,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
     }
     case 'session/activePcPathChanged': {
       sel.scopeStack = [];
-      sel.selectedRef = null;
+      setSingleSelection(sel, null);
       sel.focusedEntityId = null;
       return;
     }
@@ -310,8 +378,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
           (!sc.componentVirtId || !validSet.has(sc.componentVirtId))
         ) {
           sel.scopeStack.splice(i);
-          sel.entityId = null;
-          sel.selectedRef = null;
+          setSingleSelection(sel, null);
           sel.focusedEntityId = null;
           break;
         }
@@ -328,9 +395,17 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         const mappedBase = event.idRemap[base];
         return mappedBase ? `${prefix}${mappedBase}${suffix}` : null;
       };
-      const remappedEntity = remapScopedId(sel.entityId);
-      if (remappedEntity) {
-        sel.entityId = remappedEntity;
+      const prevIds = sel.entityIds.length > 0 ? sel.entityIds : sel.entityId ? [sel.entityId] : [];
+      if (prevIds.length > 0) {
+        const nextIds: string[] = [];
+        for (const rawId of prevIds) {
+          const mapped = remapScopedId(rawId) ?? rawId;
+          if (validSet && !validSet.has(mapped)) continue;
+          if (!nextIds.includes(mapped)) nextIds.push(mapped);
+        }
+        sel.entityIds = nextIds;
+        sel.entityId = nextIds[0] ?? null;
+        if (!sel.entityId) sel.selectedRef = null;
       }
       const remappedFocused = remapScopedId(sel.focusedEntityId);
       if (remappedFocused) {
@@ -365,19 +440,33 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/entitySelected': {
+      const mode = event.mode ?? 'replace';
       const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (
-        top?.kind === 'component' &&
-        (!event.entityId ||
-          !isTargetInsideComponentScope(draft.session.pcTree, top, event.entityId))
-      ) {
-        sel.scopeStack.pop();
-        sel.focusedEntityId = null;
+      if (mode === 'toggle') {
+        if (!event.entityId) return;
+        if (
+          top?.kind === 'component' &&
+          !isTargetInsideComponentScope(draft.session.pcTree, top, event.entityId)
+        ) {
+          sel.scopeStack.pop();
+          sel.focusedEntityId = null;
+          setSingleSelection(sel, event.entityId);
+        } else {
+          toggleSelectionId(sel, event.entityId, null, draft.session.pcTree, draft.stage.sceneIndex);
+        }
+      } else {
+        if (
+          top?.kind === 'component' &&
+          (!event.entityId ||
+            !isTargetInsideComponentScope(draft.session.pcTree, top, event.entityId))
+        ) {
+          sel.scopeStack.pop();
+          sel.focusedEntityId = null;
+        }
+        setSingleSelection(sel, event.entityId);
       }
-      sel.entityId = event.entityId;
-      sel.selectedRef = null;
-      // Only one layer focused/selected at a time; selecting another or deselecting clears isolation
-      if (sel.focusedEntityId && sel.focusedEntityId !== event.entityId) {
+      // Selecting another or deselecting clears isolation
+      if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
         const curTop = sel.scopeStack[sel.scopeStack.length - 1];
         if (!(curTop?.kind === 'component' && curTop.viewMode === 'isolated')) {
           sel.focusedEntityId = null;
@@ -387,13 +476,25 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       sel.draftPin = null;
       return;
     }
+    case 'ui/entitySelectionRemoved': {
+      const curIds = sel.entityIds.length > 0 ? [...sel.entityIds] : sel.entityId ? [sel.entityId] : [];
+      const idx = canonicalMatchIndex(curIds, event.entityId, draft.session.pcTree, draft.stage.sceneIndex);
+      if (idx >= 0) {
+        curIds.splice(idx, 1);
+        sel.entityIds = curIds;
+        sel.entityId = curIds[0] ?? null;
+        if (idx === 0 || curIds.length === 0) {
+          sel.selectedRef = null;
+        }
+      }
+      return;
+    }
     case 'ui/canvasSelected': {
       // Selecting a canvas exits any component workshop scope and deselects individual child layers
       while (sel.scopeStack.length > 0 && sel.scopeStack[sel.scopeStack.length - 1]?.kind === 'component') {
         sel.scopeStack.pop();
       }
-      sel.entityId = null;
-      sel.selectedRef = null;
+      setSingleSelection(sel, null);
       sel.focusedEntityId = null;
       sel.pinId = null;
       sel.draftPin = null;
@@ -402,7 +503,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
     case 'ui/entityFocusToggled': {
       const next = sel.focusedEntityId === event.entityId ? null : event.entityId;
       sel.focusedEntityId = next;
-      if (next && !event.preserveSelection) sel.entityId = next;
+      if (next && !event.preserveSelection) setSingleSelection(sel, next);
       sel.pinId = null;
       sel.draftPin = null;
       return;
@@ -422,9 +523,17 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/entityDeleted': {
-      if (sel.entityId === event.entityId) {
-        sel.entityId = null;
-        sel.selectedRef = null;
+      const curIds = sel.entityIds.length > 0 ? [...sel.entityIds] : sel.entityId ? [sel.entityId] : [];
+      const idx = curIds.indexOf(event.entityId);
+      if (idx >= 0) {
+        curIds.splice(idx, 1);
+        sel.entityIds = curIds;
+        sel.entityId = curIds[0] ?? null;
+        if (idx === 0 || curIds.length === 0) {
+          sel.selectedRef = null;
+        }
+      } else if (sel.entityId === event.entityId) {
+        setSingleSelection(sel, null);
       }
       if (sel.focusedEntityId === event.entityId) sel.focusedEntityId = null;
       if (sel.hoveredEntityId === event.entityId) sel.hoveredEntityId = null;
@@ -441,8 +550,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         const pin = draft.notes.items.find((n) => n.id === event.pinId);
         const targetId = pin?.entityId ?? readThreadAnchorTarget(pin?.anchor)?.entityId ?? null;
         if (targetId) {
-          sel.entityId = targetId;
-          sel.selectedRef = null;
+          setSingleSelection(sel, targetId);
         }
       }
       return;
@@ -504,8 +612,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         };
         // Immediately select the clicked element so it stays highlighted on stage while composing
         // and StudioFocus / AI observe reflect the exact element the comment is attached to.
-        sel.entityId = entityId;
-        sel.selectedRef = hitTarget?.ref ?? null;
+        setSingleSelection(sel, entityId, hitTarget?.ref ?? null);
         sel.hoveredEntityId = null;
         sel.pinId = null;
         return;
@@ -521,29 +628,41 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       }
       const top = sel.scopeStack[sel.scopeStack.length - 1];
       if (hit) {
+        if (event.shiftKey) {
+          if (top?.kind === 'component' && !(top.liveInstanceEntityId && hit.id === top.liveInstanceEntityId)) {
+            sel.scopeStack.pop();
+            sel.focusedEntityId = null;
+            setSingleSelection(sel, hit.id);
+          } else {
+            toggleSelectionId(sel, hit.id, null, draft.session.pcTree, draft.stage.sceneIndex);
+          }
+          if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
+            sel.focusedEntityId = null;
+          }
+          return;
+        }
         if (top?.kind === 'component') {
           if (top.liveInstanceEntityId && hit.id === top.liveInstanceEntityId) {
             // Clicking the active component's live instance keeps the Component Workshop focused
-            sel.entityId = top.componentVirtId ?? sel.entityId;
-            sel.selectedRef = null;
+            setSingleSelection(sel, top.componentVirtId ?? sel.entityId);
             return;
           }
           sel.scopeStack.pop();
           sel.focusedEntityId = null;
         }
-        sel.entityId = hit.id;
-        sel.selectedRef = null;
+        setSingleSelection(sel, hit.id);
         if (sel.focusedEntityId && sel.focusedEntityId !== hit.id) {
           sel.focusedEntityId = null;
         }
         return;
       }
+      // Shift-clicking empty background preserves multi-selection cleanly!
+      if (event.shiftKey) return;
       // Clicking empty space always exits Component Workshop, deselects the active layer & exits isolation
       if (top?.kind === 'component') {
         sel.scopeStack.pop();
       }
-      sel.entityId = null;
-      sel.selectedRef = null;
+      setSingleSelection(sel, null);
       sel.focusedEntityId = null;
       return;
     }
@@ -566,8 +685,7 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         ) {
           sel.scopeStack.pop();
         }
-        sel.entityId = resolved.entityId;
-        sel.selectedRef = null;
+        setSingleSelection(sel, resolved.entityId);
         sel.focusedEntityId = null;
       }
       return;

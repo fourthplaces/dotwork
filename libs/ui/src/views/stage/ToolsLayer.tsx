@@ -57,6 +57,8 @@ export type ToolsLayerProps = {
   /** Preview-only comment overlay mode: passes pointer input through to Preview unless placing a comment pin. */
   previewCommentOnly?: boolean;
   selected: { id: string; label: string; box: Box; rotationDeg?: number } | null;
+  /** Additional boxes when Shift-click Batch/AI multi-selection is active (renders non-interactive outlines + group box). */
+  extraSelected?: Array<{ id: string; label: string; box: Box }>;
   highlighted: { id: string; label: string; box: Box } | null;
   /** Optional sibling boxes in world coordinates for magnetic edge & center smart-guide snapping. */
   snapTargets?: readonly Box[];
@@ -95,13 +97,18 @@ export type ToolsLayerProps = {
   }>;
   pins: StagePinItem[];
   draftPin: StageDraftPin | null;
-  onCanvasClick: (point: Point, altKey: boolean, hitTarget?: CanvasClickTarget | null) => void;
+  onCanvasClick: (
+    point: Point,
+    altKey: boolean,
+    hitTarget?: CanvasClickTarget | null,
+    shiftKey?: boolean,
+  ) => void;
   /** Optional fallback hover probe when placing a comment on a canvas without `interaction.hitTest`. */
   onCommentHover?: (point: Point | null) => void;
-  /** Invoked when `interaction.hitTest` resolves a click / double-click / Cmd-click target. */
-  onSelectRef?: (ref: NodeRef | null, label?: string) => void;
+  /** Invoked when `interaction.hitTest` resolves a click / double-click / Cmd-click / Shift-click target. */
+  onSelectRef?: (ref: NodeRef | null, label?: string, opts?: { additive?: boolean }) => void;
   /** Invoked when a frame header strip is clicked. */
-  onSelectFrame?: (frameId: string) => void;
+  onSelectFrame?: (frameId: string, opts?: { additive?: boolean }) => void;
   /** Invoked when a frame header strip is dragged to a new canvas position. */
   onMoveFrame?: (frameId: string, nextBox: Box, label: string) => void;
   /** Invoked when dragging a component card over the canvas enters/exits (for drag-lock). */
@@ -469,7 +476,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     }
 
     if (!props.interaction?.hitTest || !props.onSelectRef) {
-      props.onCanvasClick(screenPt, ev.altKey);
+      props.onCanvasClick(screenPt, ev.altKey, undefined, ev.shiftKey);
       return;
     }
 
@@ -482,6 +489,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     const surfacePt = toSurfacePoint(screenPt, props.transform);
     const reqId = ++clickReqSeqRef.current;
     const intent = ev.metaKey || ev.ctrlKey ? 'deep-select' : 'select';
+    const additive = ev.shiftKey;
     void props.interaction
       .hitTest({
         requestId: reqId,
@@ -493,7 +501,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
       .then((res) => {
         if (res.requestId !== clickReqSeqRef.current) return;
         clearHoverOverlays();
-        props.onSelectRef?.(res.target?.ref ?? null, res.target?.label);
+        props.onSelectRef?.(res.target?.ref ?? null, res.target?.label, { additive });
       });
   };
 
@@ -1059,7 +1067,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
               cursor: props.onMoveFrame ? (isDraggingThis ? 'grabbing' : 'grab') : 'pointer',
             }}
             onMouseDown={(e) => {
-              if (e.button !== 0 || !props.onMoveFrame) return;
+              if (e.button !== 0 || !props.onMoveFrame || e.shiftKey) return;
               e.stopPropagation();
               const startX = e.clientX;
               const startY = e.clientY;
@@ -1088,7 +1096,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
                 window.removeEventListener('mousemove', onMove);
                 window.removeEventListener('mouseup', onUp);
                 setDraggingFrame(null);
-                props.onSelectFrame?.(fh.id);
+                props.onSelectFrame?.(fh.id, { additive: false });
                 if (moved && (latestDx !== 0 || latestDy !== 0)) {
                   props.onMoveFrame?.(
                     fh.id,
@@ -1108,8 +1116,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
             }}
             onClick={(e) => {
               e.stopPropagation();
-              if (!props.onMoveFrame) {
-                props.onSelectFrame?.(fh.id);
+              if (!props.onMoveFrame || e.shiftKey) {
+                props.onSelectFrame?.(fh.id, { additive: e.shiftKey });
               }
             }}
           >
@@ -1346,6 +1354,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
           variant="selected"
           interactive={
             !props.placingComment &&
+            (props.extraSelected?.length ?? 0) === 0 &&
             Boolean(
               props.onMoveSelected ||
                 props.onResizeSelected ||
@@ -1360,6 +1369,73 @@ export function ToolsLayer(props: ToolsLayerProps) {
           onNudge={props.onNudgeSelected}
         />
       ) : null}
+
+      {/* Secondary outlines + subtle group bounding frame during Batch/AI multi-selection */}
+      {(props.extraSelected ?? []).map((item) => (
+        <Selectable
+          key={`multi-${item.id}`}
+          label={item.label}
+          box={item.box}
+          transform={props.transform}
+          variant="selected"
+          interactive={false}
+        />
+      ))}
+      {props.selected && (props.extraSelected?.length ?? 0) > 0
+        ? (() => {
+            const allBoxes = [props.selected.box, ...(props.extraSelected ?? []).map((i) => i.box)];
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            for (const b of allBoxes) {
+              if (b.x < minX) minX = b.x;
+              if (b.y < minY) minY = b.y;
+              if (b.x + b.width > maxX) maxX = b.x + b.width;
+              if (b.y + b.height > maxY) maxY = b.y + b.height;
+            }
+            if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
+            const left = minX * props.transform.z + props.transform.x;
+            const top = minY * props.transform.z + props.transform.y;
+            const width = (maxX - minX) * props.transform.z;
+            const height = (maxY - minY) * props.transform.z;
+            return (
+              <div
+                data-testid="multi-selection-group-box"
+                style={{
+                  position: 'absolute',
+                  left: `${left}px`,
+                  top: `${top}px`,
+                  width: `${width}px`,
+                  height: `${height}px`,
+                  border: '1px dashed rgba(96, 149, 255, 0.72)',
+                  borderRadius: 4,
+                  pointerEvents: 'none',
+                  zIndex: 14,
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: -22,
+                    right: 0,
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    background: '#3b82f6',
+                    color: '#ffffff',
+                    fontSize: 10,
+                    fontWeight: 600,
+                    letterSpacing: '0.02em',
+                    whiteSpace: 'nowrap',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
+                  }}
+                >
+                  {allBoxes.length} selected
+                </span>
+              </div>
+            );
+          })()
+        : null}
 
       {/* Zoom-matched inline canvas text editor (double-click any text node) */}
       {props.inlineTextEdit ? (

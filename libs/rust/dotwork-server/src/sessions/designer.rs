@@ -355,6 +355,62 @@ impl SessionStore {
             (Value::Null, Value::Null)
         };
 
+        // When Batch/AI multi-selection spans multiple components, pre-inline up to 3 distinct
+        // owning components (capped at 6,000 chars total) so 1-shot Fast Lane works across them!
+        let mut selected_components_sources: Vec<Value> = Vec::new();
+        if obs.focus.selected_nodes.len() > 1 {
+            let mut seen_comp_keys: std::collections::BTreeSet<(String, String)> =
+                std::collections::BTreeSet::new();
+            let mut total_chars = 0usize;
+            for node in &obs.focus.selected_nodes {
+                let comp = node
+                    .get("ownerComponentName")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        (node.get("kind").and_then(Value::as_str) == Some("component"))
+                            .then(|| node.get("name").and_then(Value::as_str))
+                            .flatten()
+                    });
+                let file = node
+                    .get("sourceFile")
+                    .and_then(Value::as_str)
+                    .or(selected_file);
+                let (Some(f), Some(c)) = (file, comp) else {
+                    continue;
+                };
+                let key = (f.to_string(), c.to_string());
+                if !seen_comp_keys.insert(key) {
+                    continue;
+                }
+                if selected_components_sources.len() >= 3 || total_chars >= 6_000 {
+                    break;
+                }
+                if let Ok(slice) = self.pc_read_component(session_id, f, c) {
+                    let budget = 6_000usize.saturating_sub(total_chars).min(3_200);
+                    let capped = if slice.source.chars().count() > budget {
+                        let mut s: String = slice.source.chars().take(budget).collect();
+                        s.push_str("\n/* ...truncated */");
+                        s
+                    } else {
+                        slice.source
+                    };
+                    total_chars += capped.chars().count();
+                    let numbered = crate::pc_stream_projector::format_numbered_pc_lines(
+                        &capped,
+                        slice.line_start,
+                    );
+                    selected_components_sources.push(json!({
+                        "file": slice.file,
+                        "component": slice.component,
+                        "lineStart": slice.line_start,
+                        "lineEnd": slice.line_end,
+                        "numberedSource": numbered,
+                        "referencedTokens": slice.referenced_tokens,
+                    }));
+                }
+            }
+        }
+
         let brief = json!({
             "sessionId": session_id,
             "title": obs.snapshot.get("title").cloned().unwrap_or(Value::Null),
@@ -364,6 +420,7 @@ impl SessionStore {
             "focus": obs.focus,
             "autoFocusQuery": auto_focus,
             "selectedComponentSource": selected_component_source,
+            "selectedComponentsSources": selected_components_sources,
             "activePcSource": active_pc_source,
             "activePcTail": active_pc_tail,
             "pcComponentMap": pc_component_map,
@@ -1203,8 +1260,10 @@ fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bool) -> Valu
         for k in [
             "activePcPath",
             "selectedEntityId",
+            "selectedEntityIds",
             "selectedLayerName",
             "selectedLayerMeta",
+            "selectedNodes",
             "lockedParams",
             "pin",
             "activeScene",
@@ -1252,10 +1311,16 @@ fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bool) -> Valu
         }
     }
 
+    let multi_selected_comps = brief
+        .get("selectedComponentsSources")
+        .and_then(Value::as_array)
+        .filter(|arr| arr.len() > 1);
     let has_selected_comp = brief
         .get("selectedComponentSource")
         .is_some_and(|v| !v.is_null());
-    if has_selected_comp {
+    if let Some(multi) = multi_selected_comps {
+        out.insert("selectedComponents".to_string(), Value::Array(multi.clone()));
+    } else if has_selected_comp {
         if let Some(sc) = brief.get("selectedComponentSource") {
             out.insert(
                 "selectedComponent".to_string(),
@@ -1590,6 +1655,42 @@ When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE imag
             let selection_section = brief
                 .get("focus")
                 .and_then(|f| {
+                    if let Some(nodes) = f
+                        .get("selectedNodes")
+                        .and_then(Value::as_array)
+                        .filter(|a| a.len() > 1)
+                    {
+                        let items: Vec<String> = nodes
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, n)| {
+                                let nm = n
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| n.get("virtId").and_then(Value::as_str))
+                                    .unwrap_or("node");
+                                let comp = n.get("ownerComponentName").and_then(Value::as_str);
+                                let sid = n.get("sourceId").and_then(Value::as_str);
+                                let fp = n.get("sourceFile").and_then(Value::as_str);
+                                let mut p = vec![format!("{}. {}", idx + 1, nm)];
+                                if let Some(c) = comp {
+                                    p.push(format!("component={c}"));
+                                }
+                                if let Some(s) = sid {
+                                    p.push(format!("sourceId=#{s}"));
+                                }
+                                if let Some(file) = fp {
+                                    p.push(format!("file={file}"));
+                                }
+                                p.join(", ")
+                            })
+                            .collect();
+                        return Some(format!(
+                            "\n\nCURRENTLY MULTI-SELECTED BY USER ({} items — when the user says \"these\" / refers to their selection, target ALL of these): {}",
+                            nodes.len(),
+                            items.join("; ")
+                        ));
+                    }
                     let name = f.get("selectedLayerName").and_then(Value::as_str);
                     let ent = f.get("selectedEntityId").and_then(Value::as_str);
                     let meta = f.get("selectedLayerMeta");

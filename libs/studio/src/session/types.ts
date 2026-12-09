@@ -513,6 +513,10 @@ export interface StudioFocus {
   selectedLayerName?: string | null;
   selectedLayerMeta?: Record<string, unknown> | null;
   selectedEntityId?: string | null;
+  /** Ordered canonical selection set when Batch/AI multi-selection is active (`length > 1`). */
+  selectedEntityIds?: string[];
+  /** Structured metadata for every node in a multi-selection (`virtId`, `sourceId`, `name`, `ownerComponentName`, `sourceFile`). */
+  selectedNodes?: Array<Record<string, unknown>>;
   focusedEntityId?: string | null;
   activeTab?: 'design' | 'properties' | 'chat';
   activeStateLabel?: string | null;

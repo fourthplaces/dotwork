@@ -55,6 +55,7 @@ import {
   selectActiveComponentScope,
   selectActiveProject,
   selectEntityRows,
+  selectExtraSelectedBoxes,
   selectHighlightedBox,
   selectInspectorSections,
   selectNodeDisplayLabel,
@@ -280,6 +281,9 @@ export function Stage(props: {
   const transform = useDotwork((s) => s.canvas.transform);
   const placingComment = useDotwork((s) => s.canvas.placingComment);
   const selected = useDotwork(selectSelectedBox);
+  const extraSelected = useDotwork(selectExtraSelectedBoxes);
+  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
+  const isMultiSelect = selectedEntityIds.length > 1;
   const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
   const highlighted = useDotwork(selectHighlightedBox);
   const inspectorSections = useDotwork(selectInspectorSections);
@@ -495,13 +499,16 @@ export function Stage(props: {
 
   const frameHeaders: StageFrameHeader[] = useMemo(() => {
     if (!rootPlugin?.selectionManipulator?.buildFrameHeaders) return [];
-    return rootPlugin.selectionManipulator.buildFrameHeaders({
+    const base = rootPlugin.selectionManipulator.buildFrameHeaders({
       rects: stageRects,
       pcInterface,
       pcTree,
       selectedEntityId,
     });
-  }, [rootPlugin, stageRects, pcInterface, pcTree, selectedEntityId]);
+    if (selectedEntityIds.length <= 1) return base;
+    const selSet = new Set(selectedEntityIds);
+    return base.map((fh) => (selSet.has(fh.id) && !fh.selected ? { ...fh, selected: true } : fh));
+  }, [rootPlugin, stageRects, pcInterface, pcTree, selectedEntityId, selectedEntityIds]);
   const pinItems = visiblePins.map((n, idx) => {
     const activePeers = [
       ...(n.activeParticipants ?? []).map((p) => ({
@@ -866,6 +873,7 @@ export function Stage(props: {
                   }
                 : null
             }
+            extraSelected={extraSelected}
             highlighted={
               highlighted
                 ? {
@@ -892,7 +900,9 @@ export function Stage(props: {
                   }
                 : null
             }
-            onCanvasClick={(point, altKey) => send({ type: 'ui/canvasClicked', point, altKey })}
+            onCanvasClick={(point, altKey, hitTarget, shiftKey) =>
+              send({ type: 'ui/canvasClicked', point, altKey, shiftKey, hitTarget })
+            }
             toolMode={inlineTextEdit ? 'textEditing' : canvasToolState.mode}
             onToolEvent={dispatchCanvasTool}
             activeCanvasToolId={resolvedCanvasToolId}
@@ -950,11 +960,19 @@ export function Stage(props: {
                   }
                 : undefined
             }
-            onSelectRef={(ref) => {
-              send({ type: 'ui/nodeRefSelected', ref });
+            onSelectRef={(ref, _label, opts) => {
+              send({
+                type: 'ui/nodeRefSelected',
+                ref,
+                mode: opts?.additive ? 'toggle' : 'replace',
+              });
             }}
-            onSelectFrame={(frameId) =>
-              send({ type: 'ui/entitySelected', entityId: frameId })
+            onSelectFrame={(frameId, opts) =>
+              send({
+                type: 'ui/entitySelected',
+                entityId: frameId,
+                mode: opts?.additive ? 'toggle' : 'replace',
+              })
             }
             onMoveFrame={
               rootPlugin?.selectionManipulator?.planFrameHeaderMove && props.onPcLayerMutate
@@ -1763,6 +1781,8 @@ export function StageBottomBar(props: {
   const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
   const entities = useDotwork((s) => s.stage.entities);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
+  const selectedEntityIds = useDotwork((s) => s.selection.entityIds);
+  const isMultiSelect = selectedEntityIds.length > 1;
   const pcTree = useDotwork((s) => s.session.pcTree);
   const designerTurn = useDotwork((s) => s.designer.turn);
   const attachments = useDotwork((s) => s.notes.attachments);
@@ -1793,7 +1813,9 @@ export function StageBottomBar(props: {
   );
 
   const directPromptTargetLabel = useDotwork((s) =>
-    selectNodeDisplayLabel(s, s.selection.entityId),
+    s.selection.entityIds.length > 1
+      ? `${s.selection.entityIds.length} items selected`
+      : selectNodeDisplayLabel(s, s.selection.entityId),
   );
 
   const {
@@ -1900,8 +1922,8 @@ export function StageBottomBar(props: {
       dockLenses={barCaps.lenses}
       activeDockLens={activeDockLens}
       onSelectDockLens={(lens) => send({ type: 'ui/dockLensChanged', lens })}
-      timelineCapability={barCaps.resolved.timeline ?? null}
-      selectedNodeId={selectedEntityId}
+      timelineCapability={isMultiSelect ? null : (barCaps.resolved.timeline ?? null)}
+      selectedNodeId={isMultiSelect ? null : selectedEntityId}
       autoKey={autoKey}
       onToggleAutoKey={() => send({ type: 'ui/autoKeyToggled' })}
       selectedTimelineItem={selectedTimelineItem}

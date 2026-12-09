@@ -1,9 +1,12 @@
 import type { NodeRef } from '@dotwork/stage-protocol';
 import type { EditingScope } from './state.ts';
 
+export type SelectionMode = 'replace' | 'toggle';
+
 export type SelectionEvent =
-  | { type: 'ui/entitySelected'; entityId: string | null }
-  | { type: 'ui/nodeRefSelected'; ref: NodeRef | null }
+  | { type: 'ui/entitySelected'; entityId: string | null; mode?: SelectionMode }
+  | { type: 'ui/nodeRefSelected'; ref: NodeRef | null; mode?: SelectionMode }
+  | { type: 'ui/entitySelectionRemoved'; entityId: string }
   | { type: 'ui/scopePushed'; scope: EditingScope }
   | { type: 'ui/scopePopped' }
   | { type: 'ui/scopeReset'; root?: EditingScope }

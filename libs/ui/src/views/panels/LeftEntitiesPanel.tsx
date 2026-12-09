@@ -1149,12 +1149,14 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
 
                       const pcKind = layer.kind === 'scene' ? 'canvas' : layer.kind;
 
-                      const handleRowClick = () => {
+                      const handleRowClick = (e?: React.MouseEvent<HTMLElement>) => {
                         if (isRenaming) return;
+                        const additive = Boolean(e?.shiftKey);
                         if (frame.isRealCanvas && !frame.selected) {
                           props.onSelectCanvas?.(frame.id);
                         }
                         if (
+                          !additive &&
                           layer.kind === 'scene' &&
                           typeof layer.sceneIndex === 'number' &&
                           actions?.onSelectSceneIndex
@@ -1169,7 +1171,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
                           });
                         }
                         if (isSelectableAstKind) {
-                          props.onSelectEntity(layer.id);
+                          props.onSelectEntity(layer.id, { additive });
                         } else if (layer.kind === 'state' && props.onActivateCanvasLayer) {
                           props.onActivateCanvasLayer(frame.id, layer.id);
                         } else if (frame.isRealCanvas) {

@@ -121,12 +121,15 @@ export function buildStudioFocus(
     });
   }
 
-  // Resolve Paperclip (HTML / SwiftUI / Compose / schema-driven) selected node so the server,
-  // MCP tools (`session_brief` / `session_observe`), and AI Designer always know the exact
-  // component, element name, tag, `sourceId`, `virtId`, and file for what the user selected.
-  if (!selectedLayerName && s.selection.entityId) {
-    const selId = s.selection.entityId;
+  const resolveNodeFocusMeta = (
+    selId: string,
+  ): {
+    sourceId: string;
+    label: string;
+    meta: Record<string, unknown>;
+  } => {
     const pcNode = resolvePcNodeByRuntimeId(s.session.pcTree, selId, s.stage.sceneIndex);
+    const runtimeLayer = s.stage.runtimeLayers?.find((rl) => rl.id === selId) ?? null;
     const inspected =
       s.stage.pcInspectedNode &&
       (s.stage.pcInspectedNode.virtId === selId ||
@@ -134,10 +137,8 @@ export function buildStudioFocus(
         (pcNode && s.stage.pcInspectedNode.virtId === pcNode.virtId))
         ? s.stage.pcInspectedNode
         : null;
-    const displayLabel = selectNodeDisplayLabel(s, selId);
+    const displayLabel = selectNodeDisplayLabel(s, selId) ?? runtimeLayer?.name ?? pcNode?.label ?? selId;
 
-    // Find owning top-level component in `pcTree` so inner children (e.g. `div blob`) carry their
-    // enclosing component (`LiquidMorphBlob`) cleanly for both humans and AI agents.
     let ownerComponentName: string | null = null;
     if (s.session.pcTree && pcNode) {
       const containsVirt = (
@@ -154,27 +155,53 @@ export function buildStudioFocus(
     }
 
     const sourceId = pcNode?.sourceId ?? inspected?.sourceId ?? selId;
-    selectedLayerId = sourceId;
-    selectedLayerName =
+    const qualifiedLabel =
       ownerComponentName && displayLabel && displayLabel !== ownerComponentName
         ? `${ownerComponentName} · ${displayLabel}`
-        : (displayLabel ?? selId);
-    selectedLayerMeta = {
+        : displayLabel;
+    const meta: Record<string, unknown> = {
+      ...(runtimeLayer?.meta ?? {}),
       virtId: pcNode?.virtId ?? selId,
       sourceId,
-      ...(displayLabel ? { name: displayLabel } : {}),
+      name: displayLabel,
       ...(pcNode?.tagType || inspected?.tag ? { tag: pcNode?.tagType ?? inspected?.tag } : {}),
-      ...(pcNode?.kind || inspected?.kind ? { kind: pcNode?.kind ?? inspected?.kind } : {}),
+      ...(pcNode?.kind || inspected?.kind || runtimeLayer?.kind
+        ? { kind: pcNode?.kind ?? inspected?.kind ?? runtimeLayer?.kind }
+        : {}),
       ...(ownerComponentName ? { ownerComponentName } : {}),
       ...(pcNode?.componentRef || inspected?.componentRef
         ? { componentRef: pcNode?.componentRef ?? inspected?.componentRef }
         : {}),
-      ...(inspected?.sourceFile || extras?.activePcPath
-        ? { sourceFile: inspected?.sourceFile ?? extras?.activePcPath }
+      ...(inspected?.sourceFile || pcNode?.sourceFile || extras?.activePcPath
+        ? { sourceFile: inspected?.sourceFile ?? pcNode?.sourceFile ?? extras?.activePcPath }
         : {}),
-      ...(inspected?.isReadOnly ? { isReadOnly: true } : {}),
+      ...(inspected?.isReadOnly || pcNode?.isFallbackPreview ? { isReadOnly: true } : {}),
       ...(inspected?.slotInfo ? { slotInfo: inspected.slotInfo } : {}),
     };
+    return { sourceId, label: qualifiedLabel, meta };
+  };
+
+  // Resolve Paperclip (HTML / SwiftUI / Compose / schema-driven) selected node so the server,
+  // MCP tools (`session_brief` / `session_observe`), and AI Designer always know the exact
+  // component, element name, tag, `sourceId`, `virtId`, and file for what the user selected.
+  if (!selectedLayerName && s.selection.entityId) {
+    const resolved = resolveNodeFocusMeta(s.selection.entityId);
+    selectedLayerId = resolved.sourceId;
+    selectedLayerName = resolved.label;
+    selectedLayerMeta = resolved.meta;
+  }
+
+  // Multi-selection: resolve every selected node cleanly for multiplayer presence & 1-shot AI directing.
+  const multiIds = s.selection.entityIds.length > 1 ? s.selection.entityIds : [];
+  const selectedNodes: Array<Record<string, unknown>> =
+    multiIds.length > 1 ? multiIds.map((id) => resolveNodeFocusMeta(id).meta) : [];
+  if (multiIds.length > 1) {
+    const names = selectedNodes
+      .slice(0, 4)
+      .map((m) => String(m.name ?? m.virtId ?? ''))
+      .filter(Boolean);
+    const suffix = selectedNodes.length > 4 ? `, +${selectedNodes.length - 4}` : '';
+    selectedLayerName = `${selectedNodes.length} items: ${names.join(', ')}${suffix}`;
   }
 
   const lockedParams: string[] = [];
@@ -208,6 +235,8 @@ export function buildStudioFocus(
     selectedLayerName,
     ...(selectedLayerMeta ? { selectedLayerMeta } : {}),
     selectedEntityId: s.selection.entityId ?? null,
+    ...(multiIds.length > 1 ? { selectedEntityIds: multiIds } : {}),
+    ...(selectedNodes.length > 1 ? { selectedNodes } : {}),
     focusedEntityId: s.selection.focusedEntityId ?? null,
     activeTab: s.workspace.rightPanelTab,
     activeStateLabel: activeVariant?.label ?? null,

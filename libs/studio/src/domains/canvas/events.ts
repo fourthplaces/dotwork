@@ -14,6 +14,7 @@ export type CanvasEvent =
       type: 'ui/canvasClicked';
       point: Point;
       altKey: boolean;
+      shiftKey?: boolean;
       hitTarget?: CanvasClickHitTarget | null;
     }
   | {

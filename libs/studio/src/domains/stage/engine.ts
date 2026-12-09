@@ -236,17 +236,23 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
 
   let lastScopedVariantTarget: string | null = null;
   let lastScopedVariantKey = '';
-  let lastInspectedNodeId: string | null | undefined = undefined;
+  let lastInspectedNodeKey: string | undefined = undefined;
   let selectionRevSeq = 0;
 
   function syncInspectedNodeToHost(host: StageHost, state: DotworkState) {
-    const nodeId = state.selection.entityId ?? null;
-    if (nodeId === lastInspectedNodeId) return;
-    lastInspectedNodeId = nodeId;
+    const nodeIds =
+      state.selection.entityIds.length > 0
+        ? state.selection.entityIds
+        : state.selection.entityId
+          ? [state.selection.entityId]
+          : [];
+    const key = nodeIds.join('\u0000');
+    if (key === lastInspectedNodeKey) return;
+    lastInspectedNodeKey = key;
     const selectionRev = ++selectionRevSeq;
     host.send({
       kind: 'inspectNodes',
-      nodeIds: nodeId ? [nodeId] : [],
+      nodeIds,
       selectionRev,
     });
   }
@@ -377,7 +383,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     lastHighlightKey = '';
     lastScopedVariantKey = '';
     lastScopedVariantTarget = null;
-    lastInspectedNodeId = undefined;
+    lastInspectedNodeKey = undefined;
   }
 
   function attachHost(host: StageHost) {

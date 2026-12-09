@@ -356,9 +356,17 @@ export function createBuiltInStudioCommands(): StudioCommand[] {
       when: 'selection.entity',
       whenLabel: 'Layer selected',
       run: ({ state, dispatch, deleteSelectedPcNode }) => {
-        if (!state.selection.entityId) return false;
+        const ids =
+          state.selection.entityIds.length > 0
+            ? state.selection.entityIds
+            : state.selection.entityId
+              ? [state.selection.entityId]
+              : [];
+        if (ids.length === 0) return false;
         if (deleteSelectedPcNode?.() === true) return true;
-        dispatch({ type: 'ui/entityDeleted', entityId: state.selection.entityId });
+        for (const id of ids) {
+          dispatch({ type: 'ui/entityDeleted', entityId: id });
+        }
         return true;
       },
     },
