@@ -57,6 +57,7 @@ import {
   selectEntityRows,
   selectHighlightedBox,
   selectInspectorSections,
+  selectNodeDisplayLabel,
   selectPeerSelectionBoxes,
   selectSelectedBox,
   selectVisiblePins,
@@ -381,21 +382,7 @@ export function Stage(props: {
   const stageRects = useDotwork((s) => s.stage.rects);
   const stageRuntimeLayers = useDotwork((s) => s.stage.runtimeLayers);
   const selectedEntityId = useDotwork((s) => s.selection.entityId);
-  const selectedTargetLabel = useMemo(() => {
-    if (!selectedEntityId) return null;
-    if (selected?.entity.name) return selected.entity.name;
-    const vLayer = stageRuntimeLayers.find((l) => l.id === selectedEntityId);
-    if (vLayer) return vLayer.name;
-    const row = entityRows.find((r) => r.id === selectedEntityId);
-    if (row?.name) return row.name;
-    if (
-      pcInspectedNode &&
-      (pcInspectedNode.sourceId === selectedEntityId || pcInspectedNode.virtId === selectedEntityId)
-    ) {
-      return pcInspectedNode.name || pcInspectedNode.tag || selectedEntityId;
-    }
-    return selectedEntityId;
-  }, [selectedEntityId, selected?.entity.name, stageRuntimeLayers, entityRows, pcInspectedNode]);
+  const selectedTargetLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
 
   // Active Component Workshop view model derived strictly from canonical `selection.scopeStack`
   const workshopComponent = useMemo(() => {
@@ -1746,16 +1733,9 @@ export function StageBottomBar(props: {
     [pcInterface],
   );
 
-  const directPromptTargetLabel = useMemo(() => {
-    if (!selectedEntityId) return null;
-    const vLayer = runtimeLayers.find((l) => l.id === selectedEntityId);
-    if (vLayer) return vLayer.name;
-    const pcNode = resolvePcNodeByRuntimeId(pcTree, selectedEntityId, activeSceneIndex);
-    if (pcNode) return pcNode.label;
-    const ent = entities.find((e) => e.id === selectedEntityId);
-    if (ent) return ent.name;
-    return null;
-  }, [activeSceneIndex, entities, pcTree, runtimeLayers, selectedEntityId]);
+  const directPromptTargetLabel = useDotwork((s) =>
+    selectNodeDisplayLabel(s, s.selection.entityId),
+  );
 
   const {
     activePlugin,
@@ -1940,13 +1920,7 @@ export function StageBottomBar(props: {
       onUndo={() => send({ type: 'ui/historyUndone' })}
       onRedo={() => send({ type: 'ui/historyRedone' })}
       onScrubHistory={(cursor) => send({ type: 'ui/historyScrubbed', cursor })}
-      directPromptTargetLabel={
-        selectedEntityId
-          ? (entities.find((e) => e.id === selectedEntityId)?.name ??
-            runtimeLayers.find((l) => l.id === selectedEntityId)?.name ??
-            selectedEntityId)
-          : null
-      }
+      directPromptTargetLabel={directPromptTargetLabel}
       directPromptBusy={designerTurn !== null}
       directPromptFocusNonce={props.directPromptFocusNonce}
       onSubmitDirectPrompt={

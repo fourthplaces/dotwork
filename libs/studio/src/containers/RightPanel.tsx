@@ -111,6 +111,7 @@ import {
   selectActiveScope,
   selectActiveVariantCombo,
   selectEntityRows,
+  selectNodeDisplayLabel,
   selectInspectorSections,
   selectScopedNotes,
 } from '../app/selectors.ts';
@@ -178,6 +179,7 @@ export function RightPanel(props: {
   const entityRows = useDotwork(selectEntityRows);
   const activeCompScope = useDotwork(selectActiveComponentScope);
   const variantComboForEdit = useDotwork(selectActiveVariantCombo);
+  const selectedDisplayLabel = useDotwork((s) => selectNodeDisplayLabel(s, s.selection.entityId));
 
   if (!project || !scope || previewMode) return null;
 
@@ -206,7 +208,7 @@ export function RightPanel(props: {
         : 'Pin'
       : scope.kind === 'focusedEntity' || scope.kind === 'selectedEntity'
         ? scope.entity.name
-        : scope.project.title;
+        : selectedDisplayLabel ?? scope.project.title;
 
   const targetEntityId =
     scope.kind === 'pin'
@@ -1152,14 +1154,7 @@ export function RightPanel(props: {
       selectedLayerLabel={
         scope.kind === 'selectedEntity' || scope.kind === 'focusedEntity'
           ? scopeTitle
-          : selectedEntityId
-            ? runtimeLayers.find((l) => l.id === selectedEntityId)?.name ??
-              (pcInspectedNode &&
-              (pcInspectedNode.sourceId === selectedEntityId ||
-                pcInspectedNode.virtId === selectedEntityId)
-                ? pcInspectedNode.name || pcInspectedNode.tag || selectedEntityId
-                : selectedEntityId)
-            : null
+          : selectedDisplayLabel
       }
       onClearSelectedLayer={() => send({ type: 'ui/nodeRefSelected', ref: null })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}

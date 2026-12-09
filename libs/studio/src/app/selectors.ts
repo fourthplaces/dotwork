@@ -119,6 +119,43 @@ function normToActiveSurfaceBox(norm: Box, s: DotworkState): Box {
   return normalizedBoxToStage(norm, s.canvas.size);
 }
 
+/**
+ * Single source of truth for resolving any selected/hovered node ID (`virtId`, `sourceId`,
+ * slot anchor, or runtime entity ID) into a human-readable display name — never leaking raw
+ * hex AST IDs when a Paperclip node name, component name, DOM `data-pc-name`, or tag exists.
+ */
+export function selectNodeDisplayLabel(
+  s: DotworkState,
+  targetId: string | null | undefined,
+): string | null {
+  if (!targetId) return null;
+
+  const pcNode = resolvePcNodeByRuntimeId(s.session.pcTree, targetId, s.stage.sceneIndex);
+  if (pcNode) {
+    if (pcNode.kind === 'insert') {
+      return `slot ${pcNode.slotName ?? pcNode.label}${pcNode.slotState === 'fallback' ? ' (default)' : ''}`;
+    }
+    if (pcNode.label) return pcNode.label;
+  }
+
+  const vLayer = (s.stage.runtimeLayers ?? []).find((l) => l.id === targetId);
+  if (vLayer?.name) return vLayer.name;
+
+  const ent = selectEntityRows(s).find((e) => e.id === targetId);
+  if (ent?.name) return ent.name;
+
+  const inspected = s.stage.pcInspectedNode;
+  if (inspected && (inspected.virtId === targetId || inspected.sourceId === targetId)) {
+    if (inspected.name) return inspected.name;
+    if (inspected.tag) return inspected.tag;
+  }
+
+  const rectLabel = s.stage.nodeRects[targetId]?.label;
+  if (rectLabel) return rectLabel;
+
+  return targetId;
+}
+
 /** Resolve a Paperclip node (`virtId`, `sourceId`, slot anchor, or `frame:N`) into a canvas box for any `world-px` engine. */
 function resolveSurfacePcBox(
   s: DotworkState,
@@ -151,11 +188,7 @@ function resolveSurfacePcBox(
   const vLayer = !pcNode
     ? (s.stage.runtimeLayers ?? []).find((l) => l.id === targetId) ?? null
     : null;
-  const label = pcNode
-    ? pcNode.kind === 'insert'
-      ? `slot ${pcNode.slotName ?? pcNode.label}${pcNode.slotState === 'fallback' ? ' (default)' : ''}`
-      : pcNode.label
-    : (vLayer?.name ?? targetId);
+  const label = selectNodeDisplayLabel(s, targetId) ?? targetId;
   return {
     entity: {
       id: pcNode?.virtId ?? targetId,
@@ -546,11 +579,11 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
       existingControlIds.add(ctrl.id);
     }
   }
-  const selectedRow = targetId ? selectEntityRows(s).find((e) => e.id === targetId) : null;
+  const selectedLabel = selectNodeDisplayLabel(s, targetId);
   const pcSections =
     !isVirtualLayerSelected && s.stage.pcInterface
       ? buildPcInspectorSections(s.stage.pcInterface, activePcNode, {
-          selectedLabel: selectedRow?.name ?? targetId,
+          selectedLabel,
           existingControlIds,
         })
       : [];

@@ -1112,7 +1112,11 @@ export class HtmlPatchSurface {
           }
         }
       }
-      const rectEntry: NodeRect = { nodeId, sourceId, bounds, padding, margin, zOrder };
+      const instPath = el.getAttribute('data-pc-instance-path');
+      const compRefName = el.getAttribute('data-pc-component-ref-name') ?? undefined;
+      const nodeName = el.getAttribute('data-pc-name') ?? undefined;
+      const label = nodeName || compRefName || el.tagName?.toLowerCase() || undefined;
+      const rectEntry: NodeRect = { nodeId, sourceId, bounds, label, padding, margin, zOrder };
       nodeRects[nodeId] = rectEntry;
       boxes[nodeId] = bounds;
       const virtId = el.getAttribute('data-pc-virt-id');
@@ -1120,9 +1124,6 @@ export class HtmlPatchSurface {
         boxes[virtId] = bounds;
         nodeRects[virtId] = rectEntry;
       }
-      const instPath = el.getAttribute('data-pc-instance-path');
-      const compRefName = el.getAttribute('data-pc-component-ref-name') ?? undefined;
-      const nodeName = el.getAttribute('data-pc-name') ?? undefined;
       // Index direct entry-file AST sourceIds (non-shadow) for O(1) AST -> canvas rect lookup
       if (sourceId && !instPath && !(sourceId in boxes)) {
         boxes[sourceId] = bounds;
