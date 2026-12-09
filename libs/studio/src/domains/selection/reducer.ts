@@ -545,7 +545,9 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         draft.workspace.previewMode ||
         draft.canvas.placingComment ||
         draft.workspace.designPopover ||
-        draft.session.doodleMode !== 'off'
+        draft.session.doodleMode !== 'off' ||
+        draft.stage.selectedTimelineItem !== null ||
+        draft.stage.activeDockLens !== null
       ) {
         return;
       }

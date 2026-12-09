@@ -827,6 +827,10 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           void deps.onPcComponentInsert?.(event.componentName);
           return;
         }
+        case 'ui/timelineEditRequested': {
+          void host.applyTimelineEdit?.(event.command);
+          return;
+        }
         case 'ui/docVariantToggled': {
           const val = state.stage.activeDocVariants.join(' ');
           if (host.authoring?.setControl) {

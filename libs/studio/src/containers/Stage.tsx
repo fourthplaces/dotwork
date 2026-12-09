@@ -31,6 +31,7 @@ import {
   type PreviewCanvasOption,
   type StageFrameHeader,
 } from '@dotwork/ui';
+import { resolveActiveBarCapabilities } from '../domains/stage/barCapabilities.ts';
 import { extractColorTokenSwatches } from '../session/pcExpr.ts';
 import {
   bareComponentName,
@@ -1816,23 +1817,79 @@ export function StageBottomBar(props: {
   });
   const activeCaps = activePlugin?.capabilities ?? null;
   const setSelectedCanvasToolId = props.onSelectCanvasTool;
-  const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
-  const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
   const timelinePlaying = useDotwork((s) => s.stage.timelinePlaying);
   const timelineTimeSeconds = useDotwork((s) => s.stage.timelineTimeSeconds);
-  const rawScrubTimeline =
-    activeCaps?.clockModel === 'scrubbable' &&
-    playtest?.timeline &&
-    playtest.timeline.durationSeconds > 0
-      ? playtest.timeline
-      : null;
+  const activeDockLens = useDotwork((s) => s.stage.activeDockLens);
+  const autoKey = useDotwork((s) => s.stage.autoKey);
+  const selectedTimelineItem = useDotwork((s) => s.stage.selectedTimelineItem);
+  const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
+
+  const selectedPcNode = useMemo(
+    () =>
+      selectedEntityId
+        ? resolvePcNodeByRuntimeId(pcTree, selectedEntityId, activeSceneIndex)
+        : null,
+    [activeSceneIndex, pcTree, selectedEntityId],
+  );
+  const matchedMount = useMemo(() => {
+    if (!selectedPcNode) return null;
+    const mountCompName = selectedPcNode.componentRef ?? selectedPcNode.tagType ?? null;
+    return findMountedArtifactEntry(mountedArtifacts, mountCompName);
+  }, [mountedArtifacts, selectedPcNode]);
+  const mountedArtifact = matchedMount?.[1] ?? null;
+  const mountedCaps =
+    mountedArtifact?.capabilities ??
+    (mountedArtifact?.targetId
+      ? (props.engineRegistry?.get(mountedArtifact.targetId)?.capabilities ?? null)
+      : null);
+
+  const barCaps = useMemo(
+    () =>
+      resolveActiveBarCapabilities({
+        rootCapabilities: activeCaps,
+        rootScopeId: activeCaps?.targetId ?? 'stage',
+        rootScopeLabel: project?.title ?? activeCaps?.label ?? 'Scene',
+        mountedCapabilities: mountedCaps,
+        mountedScopeId: mountedArtifact ? (selectedPcNode?.virtId ?? mountedArtifact.targetId) : null,
+        mountedScopeLabel: mountedArtifact ? (selectedPcNode?.label ?? mountedArtifact.artifactKey.componentName) : null,
+        selectedNodeId: selectedEntityId,
+        selectedNodeLabel: directPromptTargetLabel,
+        canvasTools: activeCanvasTools,
+        playtestTimeline: playtest?.timeline ?? null,
+        hasPlaytest: Boolean(playtest),
+        hasDirectPrompt: Boolean(project),
+        activeCanvasToolId: resolvedCanvasToolId,
+        timelinePlaying,
+        autoKey,
+        doodleStrokeCount: docDoodleStrokes.length,
+      }),
+    [
+      activeCanvasTools,
+      activeCaps,
+      autoKey,
+      directPromptTargetLabel,
+      docDoodleStrokes.length,
+      mountedArtifact,
+      mountedCaps,
+      playtest,
+      project,
+      resolvedCanvasToolId,
+      selectedEntityId,
+      selectedPcNode?.virtId,
+      selectedPcNode?.label,
+      timelinePlaying,
+    ],
+  );
+
+  const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
+  const hasSimulationReset = Boolean(barCaps.resolved.simulation?.canReset);
 
   if (previewMode) return null;
 
-  const scrubTimeline = rawScrubTimeline
+  const scrubTimeline = barCaps.timeline
     ? {
-        ...rawScrubTimeline,
-        currentTimeSeconds: timelineTimeSeconds ?? rawScrubTimeline.currentTimeSeconds,
+        ...barCaps.timeline,
+        currentTimeSeconds: timelineTimeSeconds ?? barCaps.timeline.currentTimeSeconds,
       }
     : null;
 
@@ -1840,6 +1897,16 @@ export function StageBottomBar(props: {
     <StageChrome
       renderOnly="toolbar"
       playing={playing}
+      dockLenses={barCaps.lenses}
+      activeDockLens={activeDockLens}
+      onSelectDockLens={(lens) => send({ type: 'ui/dockLensChanged', lens })}
+      timelineCapability={barCaps.resolved.timeline ?? null}
+      selectedNodeId={selectedEntityId}
+      autoKey={autoKey}
+      onToggleAutoKey={() => send({ type: 'ui/autoKeyToggled' })}
+      selectedTimelineItem={selectedTimelineItem}
+      onSelectTimelineItem={(item) => send({ type: 'ui/timelineItemSelected', item })}
+      onTimelineEdit={(command) => send({ type: 'ui/timelineEditRequested', command })}
       timeline={scrubTimeline}
       timelinePlaying={timelinePlaying}
       onToggleTimelinePlay={

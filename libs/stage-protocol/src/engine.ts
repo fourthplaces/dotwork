@@ -67,6 +67,126 @@ export type ComputedNodeState = {
 
 export type ClockModel = 'static' | 'scrubbable' | 'simulation';
 
+export type TimelineLoopMode = 'loop' | 'pingpong' | 'once';
+
+/**
+ * Declarative capability lens contributed to Studio's unified Morphing Control Bar
+ * by any document, mounted child engine (`<Mount>`), or selected node.
+ */
+export type ControlBarLensSpec = {
+  id: string;
+  label: string;
+  icon?: string;
+  shortcut?: string;
+  badgeCount?: number;
+  activeDot?: boolean;
+};
+
+/**
+ * Per-node or per-mounted-scope timeline capability descriptor.
+ * Enables uniform Animation Bar playback & editing across root engines, nested `<Mount>`s,
+ * and individual layers without engine-specific hardcoding in Studio.
+ */
+export type NodeTimelineCapability = {
+  /** Owning host or `<Mount>` scope ID that executes seek & timeline edit commands. */
+  scopeId: string;
+  /** Human-readable context label shown in the morphed Animation Bar (e.g. "Rocket Body"). */
+  scopeLabel: string;
+  /** Whether the owning scope exposes a bounded scrubbable playhead. */
+  scrubbable: boolean;
+  /** Whether keyframes can be added, retimed, updated, and deleted on this node/scope. */
+  editableKeyframes?: boolean;
+  /** Whether named scene markers can be added, retimed, renamed, and deleted. */
+  editableMarkers?: boolean;
+  /** Whether composition timing (duration, fps, loopMode, speed) can be edited. */
+  editableTiming?: boolean;
+  /** Named easing presets supported for keyframe interpolation. */
+  easingPresets?: readonly string[];
+};
+
+export type NodeSimulationCapability = {
+  scopeId: string;
+  canReset: boolean;
+};
+
+/**
+ * Resolved control-bar capabilities for the active selection scope
+ * (Document -> Mounted Child Engine -> Selected Node).
+ */
+export type NodeBarCapabilities = {
+  canvasTools?: readonly CanvasToolSpec[];
+  timeline?: NodeTimelineCapability | null;
+  simulation?: NodeSimulationCapability | null;
+  customLenses?: readonly ControlBarLensSpec[];
+};
+
+export type TimelineEditPhase = 'preview' | 'commit' | 'cancel';
+
+/** Target-agnostic timeline edit command mirroring direct canvas transform gestures. */
+export type TimelineEditCommand =
+  | {
+      kind: 'addKeyframe';
+      scopeId: string;
+      nodeId: string;
+      timeSeconds: number;
+      properties?: Record<string, unknown>;
+      easing?: string;
+    }
+  | {
+      kind: 'retimeKeyframe';
+      scopeId: string;
+      nodeId: string;
+      keyframeId: string;
+      timeSeconds: number;
+      phase: TimelineEditPhase;
+    }
+  | {
+      kind: 'deleteKeyframe';
+      scopeId: string;
+      nodeId: string;
+      keyframeId: string;
+    }
+  | {
+      kind: 'setKeyframeEasing';
+      scopeId: string;
+      nodeId: string;
+      keyframeId: string;
+      easing: string;
+    }
+  | {
+      kind: 'addMarker';
+      scopeId: string;
+      label: string;
+      timeSeconds: number;
+      durationSeconds?: number;
+    }
+  | {
+      kind: 'retimeMarker';
+      scopeId: string;
+      markerId: string;
+      timeSeconds: number;
+      phase: TimelineEditPhase;
+    }
+  | {
+      kind: 'renameMarker';
+      scopeId: string;
+      markerId: string;
+      label: string;
+    }
+  | {
+      kind: 'deleteMarker';
+      scopeId: string;
+      markerId: string;
+    }
+  | {
+      kind: 'setTiming';
+      scopeId: string;
+      durationSeconds?: number;
+      fps?: number;
+      loopMode?: TimelineLoopMode;
+      speed?: number;
+    };
+
 export type DropSourceKind =
   | 'image'
   | 'pdf'
@@ -336,6 +456,10 @@ export type EngineCapabilities = {
   /** Default primitive container tag when creating a blank component or element (e.g. `div`, `Entity`, `Layer`). */
   defaultElementTag?: string;
   clockModel?: ClockModel;
+  /** Declarative timeline playback & authoring capabilities for Studio's Morphing Control Bar. */
+  timeline?: Omit<NodeTimelineCapability, 'scopeId' | 'scopeLabel'>;
+  /** Optional engine-contributed declarative lenses for Studio's Morphing Control Bar. */
+  customLenses?: readonly ControlBarLensSpec[];
   /** Declarative top-bar Design | Preview mode descriptors (replaces hardcoded engine checks). */
   modes?: readonly EngineModeSpec[];
   /** Truthful interaction & drop-placement capabilities validated against host facets. */

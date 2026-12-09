@@ -11,13 +11,19 @@ import type {
   RenderedEntity,
   RollMode,
   Swatch,
+  TimelineEditCommand,
 } from '@dotwork/stage-protocol';
+import type { ActiveDockLens, SelectedTimelineItem } from './state.ts';
 
 export type StageEvent =
   | { type: 'ui/playToggled' }
   | { type: 'ui/timelinePlayToggled' }
   | { type: 'ui/timelineSeeked'; timeSeconds: number; cueId?: string }
   | { type: 'stage/timelineTicked'; timeSeconds: number }
+  | { type: 'ui/dockLensChanged'; lens: ActiveDockLens }
+  | { type: 'ui/autoKeyToggled'; enabled?: boolean }
+  | { type: 'ui/timelineItemSelected'; item: SelectedTimelineItem | null }
+  | { type: 'ui/timelineEditRequested'; command: TimelineEditCommand }
   | { type: 'ui/entityVisibilityToggled'; entityId: string }
   | { type: 'ui/entityDeleted'; entityId: string }
   | {

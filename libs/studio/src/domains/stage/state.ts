@@ -80,6 +80,13 @@ export type ProjectOverrides = {
   branches?: Record<string, VariationBranch>;
 };
 
+/** Open Morphing Control Bar lens ID (`null` = quiet resting pill; `'canvas' | 'animate' | 'direct' | 'pin'` or custom engine lens ID). */
+export type ActiveDockLens = string | null;
+
+export type SelectedTimelineItem =
+  | { kind: 'keyframe'; scopeId: string; nodeId: string; id: string }
+  | { kind: 'marker'; scopeId: string; id: string };
+
 export type StageState = {
   loading: boolean;
   progressText: string;
@@ -88,6 +95,12 @@ export type StageState = {
   playing: boolean;
   timelinePlaying: boolean;
   timelineTimeSeconds: number | null;
+  /** Currently expanded lower Morphing Control Bar lens (`null` = resting pill). */
+  activeDockLens: ActiveDockLens;
+  /** Whether edits at the playhead automatically drop/update keyframes (explicit opt-in). */
+  autoKey: boolean;
+  /** Currently focused keyframe or marker inside the Animation Bar (scopes Delete/arrow keys). */
+  selectedTimelineItem: SelectedTimelineItem | null;
   fps: number;
   dotCount: number;
   sceneIndex: number;
@@ -154,6 +167,9 @@ export const initialStageState: StageState = {
   playing: true,
   timelinePlaying: false,
   timelineTimeSeconds: null,
+  activeDockLens: null,
+  autoKey: false,
+  selectedTimelineItem: null,
   fps: 0,
   dotCount: 0,
   sceneIndex: 0,
