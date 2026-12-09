@@ -699,27 +699,30 @@ private final class DotworkBrushworkMetalUIView: UIView {
         let w = Double(metalLayer.drawableSize.width)
         let h = Double(metalLayer.drawableSize.height)
         let cfg = latestConfig
-        let out = engine.step(
-            time: simTime,
-            dt: dt,
-            width: w,
-            height: h,
-            sceneId: cfg?.sceneId,
-            storyboard: cfg?.drivers["storyboard"],
-            calm: cfg?.calm ?? false
-        )
         guard let drawable = metalLayer.nextDrawable(),
               let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
-        var frameU: [Float] = [Float(w), Float(h), Float(simTime), Float(dt)]
-        let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
-        if (try? renderer.encodeFrame(
-            into: cmd,
-            target: drawable.texture,
-            frameUniforms: frameData,
-            paramsUniforms: out.paramsUniforms,
-            instanceBytes: out.instanceBytes,
-            instanceCount: out.instanceCount
-        )) != nil {
+        var frameU: (Float, Float, Float, Float) = (Float(w), Float(h), Float(simTime), Float(dt))
+        let encoded = withUnsafeBytes(of: &frameU) { frameRaw in
+            engine.withSteppedFrame(
+                time: simTime,
+                dt: dt,
+                width: w,
+                height: h,
+                sceneId: cfg?.sceneId,
+                storyboard: cfg?.drivers["storyboard"],
+                calm: cfg?.calm ?? false
+            ) { instRaw, instCount, paramsRaw, _, _ in
+                (try? renderer.encodeFrame(
+                    into: cmd,
+                    target: drawable.texture,
+                    frameUniforms: frameRaw,
+                    paramsUniforms: paramsRaw,
+                    instanceBytes: instRaw,
+                    instanceCount: instCount
+                )) != nil
+            }
+        }
+        if encoded {
             cmd.present(drawable)
             cmd.commit()
         }
@@ -883,27 +886,30 @@ private final class DotworkBrushworkMetalNSView: NSView {
         let w = Double(metalLayer.drawableSize.width)
         let h = Double(metalLayer.drawableSize.height)
         let cfg = latestConfig
-        let out = engine.step(
-            time: simTime,
-            dt: dt,
-            width: w,
-            height: h,
-            sceneId: cfg?.sceneId,
-            storyboard: cfg?.drivers["storyboard"],
-            calm: cfg?.calm ?? false
-        )
         guard let drawable = metalLayer.nextDrawable(),
               let cmd = renderer.commandQueue.makeCommandBuffer() else { return }
-        var frameU: [Float] = [Float(w), Float(h), Float(simTime), Float(dt)]
-        let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
-        if (try? renderer.encodeFrame(
-            into: cmd,
-            target: drawable.texture,
-            frameUniforms: frameData,
-            paramsUniforms: out.paramsUniforms,
-            instanceBytes: out.instanceBytes,
-            instanceCount: out.instanceCount
-        )) != nil {
+        var frameU: (Float, Float, Float, Float) = (Float(w), Float(h), Float(simTime), Float(dt))
+        let encoded = withUnsafeBytes(of: &frameU) { frameRaw in
+            engine.withSteppedFrame(
+                time: simTime,
+                dt: dt,
+                width: w,
+                height: h,
+                sceneId: cfg?.sceneId,
+                storyboard: cfg?.drivers["storyboard"],
+                calm: cfg?.calm ?? false
+            ) { instRaw, instCount, paramsRaw, _, _ in
+                (try? renderer.encodeFrame(
+                    into: cmd,
+                    target: drawable.texture,
+                    frameUniforms: frameRaw,
+                    paramsUniforms: paramsRaw,
+                    instanceBytes: instRaw,
+                    instanceCount: instCount
+                )) != nil
+            }
+        }
+        if encoded {
             cmd.present(drawable)
             cmd.commit()
         }

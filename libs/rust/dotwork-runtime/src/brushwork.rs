@@ -8,6 +8,10 @@
 //! Emits tight 32-byte per-brushstroke instances (`BRUSHWORK_INSTANCE_STRIDE_BYTES`) and
 //! 32-byte `BrushworkParams` uniforms matching the single-source WGSL shaders
 //! (`brushwork_strokes.wgsl` + `brushwork_present.wgsl`) compiled by `dotwork-compiler` via Naga.
+//!
+//! All entity, form, painting, and previous-position buffers are indexed by `usize` and pre-sized
+//! at load time so [`BrushworkEngine::step`] performs **zero heap allocations per frame** on the
+//! 60/120fps hot path (verified by `tests/brushwork_alloc.rs`).
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
@@ -69,7 +73,8 @@ struct PaintedCloud {
 
 #[derive(Debug, Clone)]
 struct EntityForm {
-    painting_key: String,
+    painting_idx: Option<usize>,
+    prev_slot_idx: Option<usize>,
     swings: Vec<SwingMotion>,
     runs: Option<RunMotion>,
     swirls: Vec<SwirlMotion>,
@@ -80,14 +85,14 @@ struct EntityForm {
 #[derive(Debug, Clone)]
 struct EntityDef {
     brush_scale: f32,
-    forms: HashMap<String, EntityForm>,
-    default_form_key: Option<String>,
+    forms: Vec<EntityForm>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct SceneHold {
-    entity_id: String,
-    form_name: String,
+    entity_idx: usize,
+    form_idx: usize,
+    order: i32,
     at_x: f32,
     at_y: f32,
     size: f32,
@@ -102,6 +107,12 @@ struct SceneDef {
     holds: Vec<SceneHold>,
 }
 
+#[derive(Debug, Clone)]
+struct PrevPositionSlot {
+    positions: Vec<[f32; 2]>,
+    valid_len: usize,
+}
+
 /// Summary metadata from the most recent [`BrushworkEngine::step`] evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BrushworkStepSummary {
@@ -112,16 +123,23 @@ pub struct BrushworkStepSummary {
 /// Pure-Rust single-source Brushwork choreography & brushstroke instance generator.
 #[derive(Debug)]
 pub struct BrushworkEngine {
-    paintings: HashMap<String, PaintedCloud>,
-    entities: HashMap<String, EntityDef>,
+    paintings: Vec<PaintedCloud>,
+    entities: Vec<EntityDef>,
     scenes: Vec<SceneDef>,
     default_ground: [f32; 3],
     max_instances: usize,
 
-    prev_positions: HashMap<String, Vec<[f32; 2]>>,
+    // Pre-allocated per-(entity, painting) previous-position slots (zero per-frame HashMap/String churn).
+    prev_slots: Vec<PrevPositionSlot>,
+
+    // Reusable per-frame scratch tables (zero heap allocations during `step`).
+    scratch_hold_a: Vec<Option<usize>>,
+    scratch_hold_b: Vec<Option<usize>>,
+    scratch_ordered: Vec<usize>,
+
     current_scene_pos: f32,
     target_scene_index: usize,
-    last_scene_id: Option<String>,
+    last_scene_index: Option<usize>,
 
     // Interactive pointer / touch wind-wake state (normalized viewport [0..1]).
     pointer_x: f32,
@@ -134,7 +152,7 @@ pub struct BrushworkEngine {
     pointer_down: bool,
     pointer_energy: f32,
 
-    // Reusable output buffers (zero per-frame heap churn after warm-up).
+    // Pre-reserved output buffers (zero per-frame heap churn).
     instance_bytes: Vec<u8>,
     instance_count: usize,
     params_f32: [f32; BRUSHWORK_PARAMS_F32_COUNT],
@@ -167,9 +185,11 @@ impl BrushworkEngine {
             ground = parse_hex_color(hex);
         }
 
-        // 1. Decode paintings into compact SoA vectors.
-        let mut paintings = HashMap::new();
+        // 1. Decode paintings into compact SoA vectors indexed by `usize`.
+        let mut paintings: Vec<PaintedCloud> = Vec::new();
+        let mut painting_name_to_idx: HashMap<String, usize> = HashMap::new();
         let mut painting_parts: HashMap<String, Vec<String>> = HashMap::new();
+
         if let Some(raw_paintings) = obj.get("paintings").and_then(Value::as_object) {
             for (key, val) in raw_paintings {
                 let Some(p_obj) = val.as_object() else { continue };
@@ -279,35 +299,40 @@ impl BrushworkEngine {
                     seed_arr.push(((h >> 24) & 0xFF) as u8);
                 }
 
-                paintings.insert(
-                    key.clone(),
-                    PaintedCloud {
-                        aspect,
-                        count: n,
-                        ux,
-                        uy,
-                        r: r_arr,
-                        g: g_arr,
-                        b: b_arr,
-                        a: a_arr,
-                        part: part_arr,
-                        angle_byte: angle_arr,
-                        elong_byte: elong_arr,
-                        size_scale: size_arr,
-                        seed_byte: seed_arr,
-                    },
-                );
+                let idx = paintings.len();
+                painting_name_to_idx.insert(key.clone(), idx);
+                paintings.push(PaintedCloud {
+                    aspect,
+                    count: n,
+                    ux,
+                    uy,
+                    r: r_arr,
+                    g: g_arr,
+                    b: b_arr,
+                    a: a_arr,
+                    part: part_arr,
+                    angle_byte: angle_arr,
+                    elong_byte: elong_arr,
+                    size_scale: size_arr,
+                    seed_byte: seed_arr,
+                });
             }
         }
 
-        // 2. Decode entities and their forms.
-        let mut entities = HashMap::new();
+        // 2. Decode entities and forms into dense `usize`-indexed arrays, pre-allocating previous-position slots.
+        let mut entities: Vec<EntityDef> = Vec::new();
+        let mut entity_name_to_idx: HashMap<String, usize> = HashMap::new();
+        let mut entity_form_maps: Vec<(HashMap<String, usize>, usize)> = Vec::new();
+        let mut prev_slots: Vec<PrevPositionSlot> = Vec::new();
+
         if let Some(raw_entities) = obj.get("entities").and_then(Value::as_object) {
             for (eid, val) in raw_entities {
                 let Some(e_obj) = val.as_object() else { continue };
                 let brush = num_f32(e_obj.get("brush"), 0.5);
-                let mut forms = HashMap::new();
-                let mut default_form_key = None;
+                let mut forms: Vec<EntityForm> = Vec::new();
+                let mut form_name_to_idx: HashMap<String, usize> = HashMap::new();
+                let mut default_form_idx = 0usize;
+                let mut prev_slot_by_painting: HashMap<usize, usize> = HashMap::new();
 
                 if let Some(raw_forms) = e_obj.get("forms").and_then(Value::as_object) {
                     for (fname, fval) in raw_forms {
@@ -315,9 +340,20 @@ impl BrushworkEngine {
                         let painting_key = f_obj
                             .get("painting")
                             .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let p_parts = painting_parts.get(&painting_key);
+                            .unwrap_or("");
+                        let painting_idx = painting_name_to_idx.get(painting_key).copied();
+                        let prev_slot_idx = painting_idx.map(|p_idx| {
+                            *prev_slot_by_painting.entry(p_idx).or_insert_with(|| {
+                                let slot_idx = prev_slots.len();
+                                let cap = paintings[p_idx].count;
+                                prev_slots.push(PrevPositionSlot {
+                                    positions: vec![[0.0; 2]; cap],
+                                    valid_len: 0,
+                                });
+                                slot_idx
+                            })
+                        });
+                        let p_parts = painting_parts.get(painting_key);
 
                         let mut swings = Vec::new();
                         if let Some(raw_swings) = f_obj.get("swing").and_then(Value::as_array) {
@@ -376,35 +412,35 @@ impl BrushworkEngine {
                             }
                         }
 
-                        if default_form_key.is_none() || fname == "main" {
-                            default_form_key = Some(fname.clone());
+                        let f_idx = forms.len();
+                        if f_idx == 0 || fname == "main" {
+                            default_form_idx = f_idx;
                         }
-                        forms.insert(
-                            fname.clone(),
-                            EntityForm {
-                                painting_key,
-                                swings,
-                                runs,
-                                swirls,
-                                has_wave_path,
-                                wave_speed,
-                            },
-                        );
+                        form_name_to_idx.insert(fname.clone(), f_idx);
+                        forms.push(EntityForm {
+                            painting_idx,
+                            prev_slot_idx,
+                            swings,
+                            runs,
+                            swirls,
+                            has_wave_path,
+                            wave_speed,
+                        });
                     }
                 }
 
-                entities.insert(
-                    eid.clone(),
-                    EntityDef {
-                        brush_scale: brush,
-                        forms,
-                        default_form_key,
-                    },
-                );
+                let e_idx = entities.len();
+                entity_name_to_idx.insert(eid.clone(), e_idx);
+                entity_form_maps.push((form_name_to_idx, default_form_idx));
+                entities.push(EntityDef {
+                    brush_scale: brush,
+                    forms,
+                });
             }
         }
 
-        // 3. Decode scenes and sort holds back-to-front by depth.
+        // 3. Decode scenes using purely generic painter's order:
+        //    depth descending (farthest first) -> explicit `order` ascending -> size descending (broader backdrop behind smaller subject) -> entity_idx.
         let mut scenes = Vec::new();
         if let Some(raw_scenes) = obj.get("scenes").and_then(Value::as_array) {
             for (idx, sc) in raw_scenes.iter().enumerate() {
@@ -422,15 +458,23 @@ impl BrushworkEngine {
                 let mut holds = Vec::new();
                 if let Some(raw_holds) = sc_obj.get("holds").and_then(Value::as_object) {
                     for (eid, hval) in raw_holds {
+                        let Some(&entity_idx) = entity_name_to_idx.get(eid) else { continue };
+                        if entities[entity_idx].forms.is_empty() {
+                            continue;
+                        }
                         let Some(h_obj) = hval.as_object() else { continue };
                         let at = h_obj.get("at").and_then(Value::as_array);
+                        let (ref form_map, default_form_idx) = entity_form_maps[entity_idx];
+                        let form_name = h_obj.get("as").and_then(Value::as_str).unwrap_or("main");
+                        let form_idx = form_map.get(form_name).copied().unwrap_or(default_form_idx);
+                        let order = h_obj
+                            .get("order")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0) as i32;
                         holds.push(SceneHold {
-                            entity_id: eid.clone(),
-                            form_name: h_obj
-                                .get("as")
-                                .and_then(Value::as_str)
-                                .unwrap_or("main")
-                                .to_string(),
+                            entity_idx,
+                            form_idx,
+                            order,
                             at_x: at.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32,
                             at_y: at.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
                             size: num_f32(h_obj.get("size"), 1.0),
@@ -439,15 +483,7 @@ impl BrushworkEngine {
                         });
                     }
                 }
-                holds.sort_by(|lhs, rhs| {
-                    if (lhs.depth - rhs.depth).abs() > 1e-4 {
-                        rhs.depth.total_cmp(&lhs.depth)
-                    } else {
-                        layer_order(&lhs.entity_id)
-                            .cmp(&layer_order(&rhs.entity_id))
-                            .then_with(|| lhs.entity_id.cmp(&rhs.entity_id))
-                    }
-                });
+                holds.sort_by(compare_holds);
                 scenes.push(SceneDef {
                     name,
                     ground_rgb: sc_ground,
@@ -456,6 +492,11 @@ impl BrushworkEngine {
             }
         }
 
+        // Pre-reserve exact worst-case instance buffer capacity so `step()` never reallocates.
+        let total_dots: usize = paintings.iter().map(|p| p.count).sum();
+        let reserve_instances = total_dots.min(max_instances);
+        let entity_count = entities.len();
+
         let initial_params = pack_params(ground);
         Ok(Self {
             paintings,
@@ -463,10 +504,13 @@ impl BrushworkEngine {
             scenes,
             default_ground: ground,
             max_instances,
-            prev_positions: HashMap::new(),
+            prev_slots,
+            scratch_hold_a: vec![None; entity_count],
+            scratch_hold_b: vec![None; entity_count],
+            scratch_ordered: Vec::with_capacity(entity_count),
             current_scene_pos: 0.0,
             target_scene_index: 0,
-            last_scene_id: None,
+            last_scene_index: None,
             pointer_x: 0.5,
             pointer_y: 0.5,
             pointer_prev_x: 0.5,
@@ -476,7 +520,7 @@ impl BrushworkEngine {
             pointer_active: false,
             pointer_down: false,
             pointer_energy: 0.0,
-            instance_bytes: Vec::with_capacity(4096 * BRUSHWORK_INSTANCE_STRIDE_BYTES),
+            instance_bytes: Vec::with_capacity(reserve_instances * BRUSHWORK_INSTANCE_STRIDE_BYTES),
             instance_count: 0,
             params_f32: initial_params,
             active_scene_index: 0,
@@ -490,7 +534,7 @@ impl BrushworkEngine {
 
     /// Total painted brushstrokes across all loaded paintings.
     pub fn total_painting_dots(&self) -> usize {
-        self.paintings.values().map(|p| p.count).sum()
+        self.paintings.iter().map(|p| p.count).sum()
     }
 
     /// Latest 32-byte-per-instance brushstroke vertex buffer generated by [`Self::step`].
@@ -544,6 +588,8 @@ impl BrushworkEngine {
     }
 
     /// Evaluates one frame into the reusable internal 32-byte brushstroke buffer & params block.
+    ///
+    /// Strictly zero heap allocations per call.
     pub fn step(
         &mut self,
         time: f64,
@@ -602,7 +648,7 @@ impl BrushworkEngine {
             };
         }
 
-        // Resolve continuous scene position from `storyboard` [0..1] OR discrete `scene_id`.
+        // Resolve continuous scene position from `storyboard` [0..1] OR discrete `scene_id` (zero alloc).
         let scene_float = if let Some(sb) = storyboard {
             if self.scenes.len() > 1 {
                 let clamped = (sb as f32).clamp(0.0, 1.0);
@@ -615,9 +661,9 @@ impl BrushworkEngine {
             }
         } else {
             if let Some(sid) = scene_id {
-                if self.last_scene_id.as_deref() != Some(sid) {
-                    self.last_scene_id = Some(sid.to_string());
-                    if let Some(idx) = self.scenes.iter().position(|s| s.name == sid) {
+                if let Some(idx) = self.scenes.iter().position(|s| s.name == sid) {
+                    if self.last_scene_index != Some(idx) {
+                        self.last_scene_index = Some(idx);
                         self.target_scene_index = idx;
                     }
                 }
@@ -638,53 +684,64 @@ impl BrushworkEngine {
         let raw_blend = (scene_float - idx_a as f32).clamp(0.0, 1.0);
         let blend = raw_blend * raw_blend * (3.0 - 2.0 * raw_blend);
 
-        let scene_a = &self.scenes[idx_a];
-        let scene_b = &self.scenes[idx_b];
-        let ground = [
-            mix(scene_a.ground_rgb[0], scene_b.ground_rgb[0], blend),
-            mix(scene_a.ground_rgb[1], scene_b.ground_rgb[1], blend),
-            mix(scene_a.ground_rgb[2], scene_b.ground_rgb[2], blend),
-        ];
+        let ground = {
+            let sa = &self.scenes[idx_a];
+            let sb = &self.scenes[idx_b];
+            [
+                mix(sa.ground_rgb[0], sb.ground_rgb[0], blend),
+                mix(sa.ground_rgb[1], sb.ground_rgb[1], blend),
+                mix(sa.ground_rgb[2], sb.ground_rgb[2], blend),
+            ]
+        };
 
-        let mut hold_a: HashMap<&str, &SceneHold> = HashMap::new();
-        let mut hold_b: HashMap<&str, &SceneHold> = HashMap::new();
-        for hold in &scene_a.holds {
-            hold_a.insert(hold.entity_id.as_str(), hold);
+        // Populate pre-allocated dense hold lookup tables (zero allocations).
+        self.scratch_hold_a.fill(None);
+        self.scratch_hold_b.fill(None);
+        self.scratch_ordered.clear();
+
+        let holds_a = &self.scenes[idx_a].holds;
+        let holds_b = &self.scenes[idx_b].holds;
+
+        for (hi, hold) in holds_a.iter().enumerate() {
+            self.scratch_hold_a[hold.entity_idx] = Some(hi);
+            self.scratch_ordered.push(hold.entity_idx);
         }
-        for hold in &scene_b.holds {
-            hold_b.insert(hold.entity_id.as_str(), hold);
-        }
-        let mut ordered_ids: Vec<&str> = scene_a.holds.iter().map(|h| h.entity_id.as_str()).collect();
-        for hold in &scene_b.holds {
-            if !hold_a.contains_key(hold.entity_id.as_str()) {
-                ordered_ids.push(hold.entity_id.as_str());
+        for (hi, hold) in holds_b.iter().enumerate() {
+            self.scratch_hold_b[hold.entity_idx] = Some(hi);
+            if self.scratch_hold_a[hold.entity_idx].is_none() {
+                self.scratch_ordered.push(hold.entity_idx);
             }
         }
-        ordered_ids.sort_by(|a, b| {
-            let da = hold_a.get(a).or_else(|| hold_b.get(a)).map(|h| h.depth).unwrap_or(0.0);
-            let db = hold_a.get(b).or_else(|| hold_b.get(b)).map(|h| h.depth).unwrap_or(0.0);
-            if (da - db).abs() > 1e-4 {
-                db.total_cmp(&da)
-            } else {
-                layer_order(a).cmp(&layer_order(b)).then_with(|| a.cmp(b))
+
+        // Purely generic painter's sort over active union of holds (zero allocations).
+        let hold_a_ref = &self.scratch_hold_a;
+        let hold_b_ref = &self.scratch_hold_b;
+        self.scratch_ordered.sort_by(|&ea, &eb| {
+            let ha = hold_a_ref[ea]
+                .map(|i| holds_a[i])
+                .or_else(|| hold_b_ref[ea].map(|i| holds_b[i]));
+            let hb = hold_a_ref[eb]
+                .map(|i| holds_a[i])
+                .or_else(|| hold_b_ref[eb].map(|i| holds_b[i]));
+            match (ha, hb) {
+                (Some(a), Some(b)) => compare_holds(&a, &b),
+                _ => ea.cmp(&eb),
             }
         });
 
         // Estimate total candidate dots for balanced downsampling if a scene exceeds `max_instances`.
         let mut total_dots = 0usize;
-        for eid in &ordered_ids {
-            let Some(ent) = self.entities.get(*eid) else { continue };
-            let ha = hold_a.get(eid).copied();
-            let hb = hold_b.get(eid).copied();
-            let form_name = if blend >= 0.5 {
-                hb.or(ha).map(|h| h.form_name.as_str())
+        for &e_idx in &self.scratch_ordered {
+            let ha = self.scratch_hold_a[e_idx].map(|i| holds_a[i]);
+            let hb = self.scratch_hold_b[e_idx].map(|i| holds_b[i]);
+            let form_idx = if blend >= 0.5 {
+                hb.or(ha).map(|h| h.form_idx)
             } else {
-                ha.or(hb).map(|h| h.form_name.as_str())
-            }
-            .unwrap_or("main");
-            if let Some(form) = resolve_form(ent, form_name) {
-                if let Some(cloud) = self.paintings.get(&form.painting_key) {
-                    total_dots += cloud.count;
+                ha.or(hb).map(|h| h.form_idx)
+            };
+            if let Some(f_idx) = form_idx {
+                if let Some(p_idx) = self.entities[e_idx].forms[f_idx].painting_idx {
+                    total_dots += self.paintings[p_idx].count;
                 }
             }
         }
@@ -703,26 +760,21 @@ impl BrushworkEngine {
         let wake_vel_px = self.pointer_vx * w * 0.032;
         let wake_vel_py = self.pointer_vy * h * 0.032;
 
-        let target_cap = ((total_dots / stride_step) + 64).min(self.max_instances)
-            * BRUSHWORK_INSTANCE_STRIDE_BYTES;
-        if self.instance_bytes.capacity() < target_cap {
-            self.instance_bytes.reserve(target_cap - self.instance_bytes.len());
-        }
+        let ordered_len = self.scratch_ordered.len();
+        for oi in 0..ordered_len {
+            let e_idx = self.scratch_ordered[oi];
+            let ha = self.scratch_hold_a[e_idx].map(|i| self.scenes[idx_a].holds[i]);
+            let hb = self.scratch_hold_b[e_idx].map(|i| self.scenes[idx_b].holds[i]);
 
-        for eid in ordered_ids {
-            let Some(ent) = self.entities.get(eid) else { continue };
-            let ha = hold_a.get(eid).copied();
-            let hb = hold_b.get(eid).copied();
-
-            let (presence, at_x, at_y, size, depth, form_name, morph_arc) = match (ha, hb) {
+            let (presence, at_x, at_y, size, depth, form_idx, morph_arc) = match (ha, hb) {
                 (Some(a), Some(b)) => (
                     mix(a.alpha, b.alpha, blend),
                     mix(a.at_x, b.at_x, blend),
                     mix(a.at_y, b.at_y, blend),
                     mix(a.size, b.size, blend),
                     mix(a.depth, b.depth, blend),
-                    if blend >= 0.5 { b.form_name.as_str() } else { a.form_name.as_str() },
-                    if a.form_name != b.form_name { (blend * PI).sin() } else { 0.0 },
+                    if blend >= 0.5 { b.form_idx } else { a.form_idx },
+                    if a.form_idx != b.form_idx { (blend * PI).sin() } else { 0.0 },
                 ),
                 (Some(a), None) => (
                     a.alpha * (1.0 - blend),
@@ -730,7 +782,7 @@ impl BrushworkEngine {
                     a.at_y,
                     a.size,
                     a.depth,
-                    a.form_name.as_str(),
+                    a.form_idx,
                     blend,
                 ),
                 (None, Some(b)) => (
@@ -739,7 +791,7 @@ impl BrushworkEngine {
                     b.at_y,
                     b.size,
                     b.depth,
-                    b.form_name.as_str(),
+                    b.form_idx,
                     1.0 - blend,
                 ),
                 (None, None) => continue,
@@ -748,8 +800,11 @@ impl BrushworkEngine {
             if presence <= 0.008 {
                 continue;
             }
-            let Some(form) = resolve_form(ent, form_name) else { continue };
-            let Some(cloud) = self.paintings.get(&form.painting_key) else { continue };
+            let ent = &self.entities[e_idx];
+            let form = &ent.forms[form_idx];
+            let Some(p_idx) = form.painting_idx else { continue };
+            let Some(slot_idx) = form.prev_slot_idx else { continue };
+            let cloud = &self.paintings[p_idx];
 
             let whole_swing = form.swings.iter().find(|s| s.part_index < 0);
             let whole_angle = whole_swing
@@ -758,20 +813,9 @@ impl BrushworkEngine {
             let cos_whole = whole_angle.cos();
             let sin_whole = whole_angle.sin();
 
-            let ent_key = format!("{eid}::{}", form.painting_key);
             let sampled_count = (cloud.count + stride_step - 1) / stride_step;
-            let had_prev = self
-                .prev_positions
-                .get(&ent_key)
-                .map(|v| v.len() == sampled_count)
-                .unwrap_or(false);
-            let prev_arr = self
-                .prev_positions
-                .entry(ent_key)
-                .or_insert_with(|| vec![[0.0; 2]; sampled_count]);
-            if prev_arr.len() != sampled_count {
-                prev_arr.resize(sampled_count, [0.0; 2]);
-            }
+            let prev_slot = &mut self.prev_slots[slot_idx];
+            let had_prev = prev_slot.valid_len == sampled_count;
 
             let dot_radius_base = base_radius
                 * (0.85 + ent.brush_scale * 1.15).clamp(0.85, 2.4)
@@ -783,7 +827,7 @@ impl BrushworkEngine {
                 let mut lx = cloud.ux[i];
                 let mut ly = cloud.uy[i];
 
-                // 1. Per-part articulated swing (e.g. gull left/right wingbeats).
+                // 1. Per-part articulated swing (e.g. wingbeats).
                 let pi = cloud.part[i] as i32;
                 for sw in &form.swings {
                     if sw.part_index >= 0 && sw.part_index == pi {
@@ -800,7 +844,7 @@ impl BrushworkEngine {
                     }
                 }
 
-                // 2. Whole-entity swing (e.g. boat rocking on the swell).
+                // 2. Whole-entity swing.
                 if let Some(sw) = whole_swing {
                     let dx = lx - sw.about_x;
                     let dy = ly - sw.about_y;
@@ -808,7 +852,7 @@ impl BrushworkEngine {
                     ly = sw.about_y + dx * sin_whole + dy * cos_whole;
                 }
 
-                // 3. Wrapping cloud drift (`runs`).
+                // 3. Wrapping drift (`runs`).
                 if let Some(ref runs) = form.runs {
                     lx += (t * runs.speed * runs.by_x) % 1.0;
                     if runs.round {
@@ -822,14 +866,14 @@ impl BrushworkEngine {
                     ly += (t * runs.speed * runs.by_y) % cloud.aspect.max(0.01);
                 }
 
-                // 4. Parallax ocean wave swells (`arrows` path).
+                // 4. Parallax wave swells (`arrows` path).
                 if form.has_wave_path {
                     let wave_phase = lx * 7.2 + t * form.wave_speed + depth * 3.1;
                     ly += wave_phase.sin() * 0.018;
                     lx += (wave_phase * 0.7).cos() * 0.008;
                 }
 
-                // 5. Starry sky swirl eddies (`arrows` swirl).
+                // 5. Swirl eddies (`arrows` swirl).
                 for sw in &form.swirls {
                     let dx = lx - sw.at_x;
                     let dy = ly - sw.at_y;
@@ -882,7 +926,7 @@ impl BrushworkEngine {
                 }
 
                 let (p0x, p0y) = if had_prev {
-                    let old = prev_arr[sample_idx];
+                    let old = prev_slot.positions[sample_idx];
                     let dx = px - old[0];
                     let dy = py - old[1];
                     if dx * dx + dy * dy > max_ribbon_sq {
@@ -893,7 +937,7 @@ impl BrushworkEngine {
                 } else {
                     (px, py)
                 };
-                prev_arr[sample_idx] = [px, py];
+                prev_slot.positions[sample_idx] = [px, py];
 
                 let alpha_byte = ((cloud.a[i] as f32 / 255.0) * presence * 255.0)
                     .round()
@@ -920,6 +964,8 @@ impl BrushworkEngine {
                 sample_idx += 1;
                 i += stride_step;
             }
+
+            prev_slot.valid_len = sample_idx;
         }
 
         self.params_f32 = pack_params(ground);
@@ -931,13 +977,21 @@ impl BrushworkEngine {
     }
 }
 
-fn resolve_form<'a>(ent: &'a EntityDef, name: &str) -> Option<&'a EntityForm> {
-    ent.forms.get(name).or_else(|| {
-        ent.default_form_key
-            .as_deref()
-            .and_then(|k| ent.forms.get(k))
-            .or_else(|| ent.forms.values().next())
-    })
+/// Purely generic painter's order comparator:
+/// 1. Farthest `depth` drawn first (`depth` descending)
+/// 2. Explicit `order` ascending
+/// 3. Larger `size` backdrop behind smaller foreground subject (`size` descending)
+/// 4. Deterministic `entity_idx` ascending
+fn compare_holds(lhs: &SceneHold, rhs: &SceneHold) -> std::cmp::Ordering {
+    if (lhs.depth - rhs.depth).abs() > 1e-4 {
+        rhs.depth.total_cmp(&lhs.depth)
+    } else if lhs.order != rhs.order {
+        lhs.order.cmp(&rhs.order)
+    } else if (lhs.size - rhs.size).abs() > 1e-4 {
+        rhs.size.total_cmp(&lhs.size)
+    } else {
+        lhs.entity_idx.cmp(&rhs.entity_idx)
+    }
 }
 
 fn pack_params(ground: [f32; 3]) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
@@ -953,19 +1007,6 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 
 fn num_f32(val: Option<&Value>, fallback: f32) -> f32 {
     val.and_then(Value::as_f64).map(|v| v as f32).unwrap_or(fallback)
-}
-
-fn layer_order(id: &str) -> u8 {
-    match id {
-        "sky" => 0,
-        "clouds" => 1,
-        "wave_far" => 2,
-        "wave_mid" => 3,
-        "boat" => 4,
-        "her" => 5,
-        "wave_near" => 6,
-        _ => 4,
-    }
 }
 
 fn parse_hex_color(hex: &str) -> [f32; 3] {
@@ -989,16 +1030,16 @@ mod tests {
     #[test]
     fn brushwork_engine_decodes_morphs_and_packs_32_byte_instances_deterministically() {
         let book = serde_json::json!({
-            "name": "BoatUnit",
+            "name": "GenericUnit",
             "palette": { "ground": "#0e121c" },
             "paintings": {
-                "boat.v135": {
+                "subject_a": {
                     "width": 100, "height": 100,
                     "palette": ["#e8c47a", "#c85a3a"],
                     "x": [40, 50, 60], "y": [40, 50, 60],
                     "c": [0, 1, 0], "p": [0, 0, 0], "a": [15, 45, 75], "w": [120, 140, 160], "rl": [10, 14, 18]
                 },
-                "bird.starry": {
+                "subject_b": {
                     "width": 100, "height": 100,
                     "palette": ["#f6f1e6"],
                     "x": [30, 70], "y": [25, 25],
@@ -1006,17 +1047,17 @@ mod tests {
                 }
             },
             "entities": {
-                "boat": { "brush": 0.8, "forms": { "main": { "painting": "boat.v135" } } },
-                "her": { "brush": 0.8, "forms": { "lifting": { "painting": "bird.starry" } } }
+                "alpha": { "brush": 0.8, "forms": { "main": { "painting": "subject_a" } } },
+                "beta": { "brush": 0.8, "forms": { "lifting": { "painting": "subject_b" } } }
             },
             "scenes": [
-                { "name": "boat", "holds": { "boat": { "as": "main", "at": [0.0, 0.0], "size": 0.7 } } },
-                { "name": "gull", "holds": { "her": { "as": "lifting", "at": [0.0, 0.0], "size": 0.7 } } }
+                { "name": "first", "holds": { "alpha": { "as": "main", "at": [0.0, 0.0], "size": 0.7 } } },
+                { "name": "second", "holds": { "beta": { "as": "lifting", "at": [0.0, 0.0], "size": 0.7 } } }
             ]
         });
         let bytes = serde_json::to_vec(&book).unwrap();
         let mut eng = BrushworkEngine::from_book_json_bytes(&bytes, 1024).unwrap();
-        assert_eq!(eng.scene_names(), vec!["boat", "gull"]);
+        assert_eq!(eng.scene_names(), vec!["first", "second"]);
         assert_eq!(eng.total_painting_dots(), 5);
 
         let s0 = eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
@@ -1024,14 +1065,13 @@ mod tests {
         assert_eq!(s0.instance_count, 3);
         assert_eq!(eng.instance_bytes().len(), 3 * BRUSHWORK_INSTANCE_STRIDE_BYTES);
 
-        // Mid-transition includes both blowing-out boat and gathering gull strokes!
         let smid = eng.step(0.5, 1.0 / 60.0, 640.0, 480.0, None, Some(0.5), false);
         assert_eq!(smid.instance_count, 5);
 
         let s1 = eng.step(1.0, 1.0 / 60.0, 640.0, 480.0, None, Some(1.0), false);
         assert_eq!(s1.scene_index, 1);
         assert_eq!(s1.instance_count, 2);
-        assert_eq!(eng.active_scene_name(), "gull");
+        assert_eq!(eng.active_scene_name(), "second");
     }
 
     #[test]
@@ -1063,12 +1103,10 @@ mod tests {
             (x, y)
         };
 
-        // Baseline without pointer.
         eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
         let rest_near = read_p1(eng.instance_bytes(), 0);
         let rest_far = read_p1(eng.instance_bytes(), 1);
 
-        // Press/drag right near stroke 0 (normalized center 0.5, 0.5).
         eng.set_pointer(0.5, 0.5, true, true);
         for f in 1..=10 {
             eng.step(f as f64 / 60.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
@@ -1081,7 +1119,6 @@ mod tests {
         assert!(near_delta > 8.0, "nearby stroke should part significantly (delta={near_delta})");
         assert!(far_delta < 0.01, "distant stroke should stay untouched (delta={far_delta})");
 
-        // Release pointer and let wake decay back to rest.
         eng.set_pointer(0.5, 0.5, false, false);
         for f in 11..=180 {
             eng.step(f as f64 / 60.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);

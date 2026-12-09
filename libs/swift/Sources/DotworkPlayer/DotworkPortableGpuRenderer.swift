@@ -164,6 +164,13 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
     private var staticTextures: [(id: String, texture: MTLTexture, sampler: MTLSamplerState)] = []
     private var layoutSignature: String = ""
 
+    // Triple-buffered shared MTLBuffer ring so 60/120fps streaming frames perform zero MTLBuffer allocations.
+    private static let ringSlots = 3
+    private var ringCursor: Int = 0
+    private var instanceBufferRing: [MTLBuffer?] = Array(repeating: nil, count: ringSlots)
+    private var frameBufferRing: [MTLBuffer?] = Array(repeating: nil, count: ringSlots)
+    private var paramsBufferRing: [MTLBuffer?] = Array(repeating: nil, count: ringSlots)
+
     public init(
         device: MTLDevice? = MTLCreateSystemDefaultDevice(),
         commandQueue: MTLCommandQueue? = nil,
@@ -330,6 +337,27 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
         return target.textures[target.readIndex]
     }
 
+    private func uploadIntoRingLocked(
+        _ ring: inout [MTLBuffer?],
+        slot: Int,
+        bytes: UnsafeRawBufferPointer
+    ) -> MTLBuffer? {
+        guard let base = bytes.baseAddress, bytes.count > 0 else { return nil }
+        let needed = bytes.count
+        if let existing = ring[slot], existing.length >= needed {
+            memcpy(existing.contents(), base, needed)
+            return existing
+        }
+        // Grow geometrically (aligned to 4 KiB pages for large instance buffers) so steady-state frames never reallocate.
+        let allocLen = needed >= 4096 ? ((needed + 4095) & ~4095) : max(needed, 64)
+        guard let fresh = device.makeBuffer(length: allocLen, options: .storageModeShared) else {
+            return nil
+        }
+        memcpy(fresh.contents(), base, needed)
+        ring[slot] = fresh
+        return fresh
+    }
+
     public func encodeFrame(
         into commandBuffer: MTLCommandBuffer,
         target: MTLTexture,
@@ -340,29 +368,86 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
         externalTextures: [MTLTexture] = [],
         skipFinalPresent: Bool = false
     ) throws {
+        try frameUniforms.withUnsafeBytes { frameRaw in
+            if let pData = paramsUniforms {
+                try pData.withUnsafeBytes { paramsRaw in
+                    if let iData = instanceBytes {
+                        try iData.withUnsafeBytes { instRaw in
+                            try encodeFrame(
+                                into: commandBuffer,
+                                target: target,
+                                frameUniforms: frameRaw,
+                                paramsUniforms: paramsRaw,
+                                instanceBytes: instRaw,
+                                instanceCount: instanceCount,
+                                externalTextures: externalTextures,
+                                skipFinalPresent: skipFinalPresent
+                            )
+                        }
+                    } else {
+                        try encodeFrame(
+                            into: commandBuffer,
+                            target: target,
+                            frameUniforms: frameRaw,
+                            paramsUniforms: paramsRaw,
+                            instanceBytes: nil,
+                            instanceCount: instanceCount,
+                            externalTextures: externalTextures,
+                            skipFinalPresent: skipFinalPresent
+                        )
+                    }
+                }
+            } else if let iData = instanceBytes {
+                try iData.withUnsafeBytes { instRaw in
+                    try encodeFrame(
+                        into: commandBuffer,
+                        target: target,
+                        frameUniforms: frameRaw,
+                        paramsUniforms: nil,
+                        instanceBytes: instRaw,
+                        instanceCount: instanceCount,
+                        externalTextures: externalTextures,
+                        skipFinalPresent: skipFinalPresent
+                    )
+                }
+            } else {
+                try encodeFrame(
+                    into: commandBuffer,
+                    target: target,
+                    frameUniforms: frameRaw,
+                    paramsUniforms: nil,
+                    instanceBytes: nil,
+                    instanceCount: instanceCount,
+                    externalTextures: externalTextures,
+                    skipFinalPresent: skipFinalPresent
+                )
+            }
+        }
+    }
+
+    /// Zero-copy raw-pointer frame upload directly into the triple-buffered `MTLBuffer` ring.
+    public func encodeFrame(
+        into commandBuffer: MTLCommandBuffer,
+        target: MTLTexture,
+        frameUniforms: UnsafeRawBufferPointer,
+        paramsUniforms: UnsafeRawBufferPointer? = nil,
+        instanceBytes: UnsafeRawBufferPointer? = nil,
+        instanceCount: Int = 0,
+        externalTextures: [MTLTexture] = [],
+        skipFinalPresent: Bool = false
+    ) throws {
         stateLock.lock()
         defer { stateLock.unlock() }
 
-        let instBuffer: MTLBuffer?
-        if let bytes = instanceBytes, !bytes.isEmpty, instanceCount > 0 {
-            instBuffer = bytes.withUnsafeBytes { ptr in
-                guard let base = ptr.baseAddress else { return nil }
-                return device.makeBuffer(bytes: base, length: bytes.count, options: .storageModeShared)
-            }
-        } else {
-            instBuffer = nil
-        }
+        let slot = ringCursor
+        ringCursor = (ringCursor + 1) % Self.ringSlots
 
-        let frameBuf: MTLBuffer? = frameUniforms.withUnsafeBytes { ptr in
-            guard let base = ptr.baseAddress, !frameUniforms.isEmpty else { return nil }
-            return device.makeBuffer(bytes: base, length: frameUniforms.count, options: .storageModeShared)
-        }
-        let paramsBuf: MTLBuffer? = paramsUniforms.flatMap { pData in
-            pData.withUnsafeBytes { ptr in
-                guard let base = ptr.baseAddress, !pData.isEmpty else { return nil }
-                return device.makeBuffer(bytes: base, length: pData.count, options: .storageModeShared)
-            }
-        }
+        let instByteCount = instanceBytes?.count ?? 0
+        let instBuffer: MTLBuffer? = (instanceCount > 0 && instByteCount > 0)
+            ? instanceBytes.flatMap { uploadIntoRingLocked(&instanceBufferRing, slot: slot, bytes: $0) }
+            : nil
+        let frameBuf = uploadIntoRingLocked(&frameBufferRing, slot: slot, bytes: frameUniforms)
+        let paramsBuf = paramsUniforms.flatMap { uploadIntoRingLocked(&paramsBufferRing, slot: slot, bytes: $0) }
 
         var lastOffscreenTex: MTLTexture? = nil
         for (idx, compiled) in compiledPasses.enumerated() {
@@ -433,7 +518,7 @@ public final class DotworkPortableGpuRenderer: @unchecked Sendable {
             }
 
             if !desc.isFinalPresent, let ib = instBuffer, instanceCount > 0, compiled.vertexDescriptor != nil, desc.instanceStrideBytes > 0 {
-                let maxSafeInstances = ib.length / desc.instanceStrideBytes
+                let maxSafeInstances = min(ib.length, instByteCount) / desc.instanceStrideBytes
                 let safeCount = min(instanceCount, maxSafeInstances)
                 if safeCount > 0 {
                     enc.setVertexBuffer(ib, offset: 0, index: Self.instanceBufferIndex)

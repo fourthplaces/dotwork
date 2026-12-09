@@ -69,27 +69,33 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         dotwork_brushwork_set_pointer(h, x, y, active, down)
     }
 
-    /// Evaluates one frame in the shared Rust engine and returns 32-byte brushstroke instances + 32-byte params.
-    public func step(
+    /// Zero-copy hot-path frame evaluation: steps the shared Rust engine and exposes its packed
+    /// 32-byte brushstroke instance buffer and 32-byte params block as raw pointers directly into
+    /// `body` (e.g. `DotworkPortableGpuRenderer.encodeFrame`) without copying into Swift `Data`.
+    public func withSteppedFrame<R>(
         time: Double,
         dt: Double,
         width: Double,
         height: Double,
         sceneId: String? = nil,
         storyboard: Double? = nil,
-        calm: Bool = false
-    ) -> BrushworkFrameOutput {
+        calm: Bool = false,
+        _ body: (
+            _ instances: UnsafeRawBufferPointer,
+            _ instanceCount: Int,
+            _ params: UnsafeRawBufferPointer,
+            _ sceneIndex: Int,
+            _ sceneName: String
+        ) throws -> R
+    ) rethrows -> R {
         lock.lock()
         defer { lock.unlock() }
 
         guard let h = handle else {
-            return BrushworkFrameOutput(
-                instanceBytes: Data(),
-                instanceCount: 0,
-                paramsUniforms: Data(count: 32),
-                sceneIndex: 0,
-                sceneName: ""
-            )
+            var zeroParams = [Float](repeating: 0, count: 8)
+            return try zeroParams.withUnsafeBytes { pRaw in
+                try body(UnsafeRawBufferPointer(start: nil, count: 0), 0, pRaw, 0, "")
+            }
         }
 
         var instanceCount: Int = 0
@@ -131,33 +137,57 @@ public final class DotworkBrushworkMetalEngine: @unchecked Sendable {
         }
 
         guard rc == 0 else {
-            return BrushworkFrameOutput(
-                instanceBytes: Data(),
-                instanceCount: 0,
-                paramsUniforms: Data(count: 32),
-                sceneIndex: 0,
-                sceneName: ""
-            )
+            var zeroParams = [Float](repeating: 0, count: 8)
+            return try zeroParams.withUnsafeBytes { pRaw in
+                try body(UnsafeRawBufferPointer(start: nil, count: 0), 0, pRaw, 0, "")
+            }
         }
 
         var byteLen: Int = 0
         let instPtr = dotwork_brushwork_instances_ptr(h, &byteLen)
-        let instData = (instPtr != nil && byteLen > 0) ? Data(bytes: instPtr!, count: byteLen) : Data()
+        let instRaw = UnsafeRawBufferPointer(start: instPtr, count: instPtr != nil ? byteLen : 0)
 
         var floatCount: Int = 0
         let paramsPtr = dotwork_brushwork_params_ptr(h, &floatCount)
-        let paramsData = (paramsPtr != nil && floatCount > 0)
-            ? Data(bytes: paramsPtr!, count: floatCount * MemoryLayout<Float>.stride)
-            : Data(count: 32)
+        let paramsByteLen = paramsPtr != nil ? floatCount * MemoryLayout<Float>.stride : 0
+        let paramsRaw = UnsafeRawBufferPointer(start: paramsPtr, count: paramsByteLen)
 
         let sceneName = (sceneIndex >= 0 && sceneIndex < sceneNames.count) ? sceneNames[sceneIndex] : ""
+        return try body(instRaw, instanceCount, paramsRaw, sceneIndex, sceneName)
+    }
 
-        return BrushworkFrameOutput(
-            instanceBytes: instData,
-            instanceCount: instanceCount,
-            paramsUniforms: paramsData,
-            sceneIndex: sceneIndex,
-            sceneName: sceneName
-        )
+    /// Evaluates one frame in the shared Rust engine and returns owned `Data` copies (convenience API).
+    public func step(
+        time: Double,
+        dt: Double,
+        width: Double,
+        height: Double,
+        sceneId: String? = nil,
+        storyboard: Double? = nil,
+        calm: Bool = false
+    ) -> BrushworkFrameOutput {
+        withSteppedFrame(
+            time: time,
+            dt: dt,
+            width: width,
+            height: height,
+            sceneId: sceneId,
+            storyboard: storyboard,
+            calm: calm
+        ) { instRaw, count, paramsRaw, sceneIdx, sceneName in
+            let instData = (instRaw.baseAddress != nil && instRaw.count > 0)
+                ? Data(bytes: instRaw.baseAddress!, count: instRaw.count)
+                : Data()
+            let paramsData = (paramsRaw.baseAddress != nil && paramsRaw.count > 0)
+                ? Data(bytes: paramsRaw.baseAddress!, count: paramsRaw.count)
+                : Data(count: 32)
+            return BrushworkFrameOutput(
+                instanceBytes: instData,
+                instanceCount: count,
+                paramsUniforms: paramsData,
+                sceneIndex: sceneIdx,
+                sceneName: sceneName
+            )
+        }
     }
 }
