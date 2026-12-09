@@ -703,3 +703,183 @@ test('buildToolGestureOps emits Paperclip-valid Span, tuple args, and typed meas
   });
   assert.equal(textSections.length, 0);
 });
+
+test('Multi-screen @frame artboard mode: parallel render, frame headers, drag-to-move, double-click drill-in, and + Frame', async () => {
+  const fetchedUrls: string[] = [];
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    fetchedUrls.push(url);
+    const parsed = new URL(url, 'http://127.0.0.1:8659');
+    const component = parsed.searchParams.get('component') ?? 'PulseDashboardScreen';
+    const width = Number(parsed.searchParams.get('width') ?? 393);
+    const height = Number(parsed.searchParams.get('height') ?? 852);
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          ok: true,
+          components: ['PulseDashboardScreen', 'PulseWorkoutsScreen', 'PulseSettingsScreen'],
+          preview: {
+            pngBase64: 'iVBORw0KGgo=',
+            width,
+            height,
+            scale: 2,
+            colorScheme: (parsed.searchParams.get('colorScheme') as 'dark' | 'light') ?? 'dark',
+            component,
+            rects: {},
+            cached: true,
+          },
+        };
+      },
+    } as unknown as Response;
+  }) as typeof fetch;
+
+  const initialPayload = {
+    instrumentedSwift: 'struct PulseDashboardScreen {}',
+    previewableComponents: ['PulseDashboardScreen', 'PulseWorkoutsScreen', 'PulseSettingsScreen'],
+    defaultComponent: 'PulseDashboardScreen',
+    frames: [
+      {
+        id: 'comp:PulseDashboardScreen',
+        rootId: 'el:PulseDashboardScreen:root',
+        component: 'PulseDashboardScreen',
+        label: 'PulseDashboardScreen',
+        x: 0,
+        y: 0,
+        width: 393,
+        height: 852,
+      },
+      {
+        id: 'comp:PulseWorkoutsScreen',
+        rootId: 'el:PulseWorkoutsScreen:root',
+        component: 'PulseWorkoutsScreen',
+        label: 'PulseWorkoutsScreen',
+        x: 440,
+        y: 0,
+        width: 393,
+        height: 852,
+      },
+      {
+        id: 'comp:PulseSettingsScreen',
+        rootId: 'el:PulseSettingsScreen:root',
+        component: 'PulseSettingsScreen',
+        label: 'PulseSettingsScreen',
+        x: 880,
+        y: 0,
+        width: 393,
+        height: 852,
+      },
+    ],
+  };
+
+  const plugin = defineStreamSurfacePlugin({
+    targetId: 'swiftui',
+    label: 'SwiftUI Native',
+    primitives: { stack: 'VStack', row: 'HStack', overlay: 'ZStack', text: 'Text' },
+    resolvePreview: () => ({
+      buildPreviewUrl: ({ component, width, height, scale, colorScheme }) =>
+        `/api/dotwork/sessions/s1/native-preview/app.pc?component=${component ?? ''}&width=${width}&height=${height}&scale=${scale}&colorScheme=${colorScheme}`,
+      fetchImpl: fakeFetch,
+    }),
+  });
+
+  const host = plugin.createHost({
+    registry: new RenderEngineRegistry(),
+    initialPayload,
+  });
+  const facts: Array<{ kind: string; [k: string]: unknown }> = [];
+  host.subscribe((fact) => facts.push(fact as { kind: string; [k: string]: unknown }));
+
+  const container = new MockEl('div');
+  container.rect = { left: 0, top: 0, width: 1400, height: 900 };
+  host.authoring?.attachSurfaceElement?.('root', container as unknown as HTMLElement);
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Auto-activated Frames mode and fetched all 3 screens in parallel!
+  const framesStage = container.findByAttr('data-dotwork-native-frames', 'true');
+  assert.ok(framesStage && framesStage.style.display === 'block', 'Frames stage auto-activated');
+  assert.equal(fetchedUrls.length, 3, 'all 3 @frame screens rendered in parallel');
+  assert.ok(fetchedUrls.some((u) => u.includes('component=PulseDashboardScreen')));
+  assert.ok(fetchedUrls.some((u) => u.includes('component=PulseWorkoutsScreen')));
+  assert.ok(fetchedUrls.some((u) => u.includes('component=PulseSettingsScreen')));
+
+  // Emitted stage-space rects for all 3 frames & builds ToolsLayer frameHeaders cleanly
+  const latestRectsFact = [...facts].reverse().find((f) => f.kind === 'rectsUpdated') as
+    | { kind: 'rectsUpdated'; rects: Record<string, Box> }
+    | undefined;
+  assert.ok(latestRectsFact, 'rectsUpdated emitted for multi-screen frames');
+  const dashBox = latestRectsFact!.rects['el:PulseDashboardScreen:root']!;
+  const workBox = latestRectsFact!.rects['el:PulseWorkoutsScreen:root']!;
+  const setBox = latestRectsFact!.rects['el:PulseSettingsScreen:root']!;
+  assert.ok(dashBox && workBox && setBox, 'all 3 frame rootIds present in rectsUpdated');
+  assert.ok(dashBox.x < workBox.x && workBox.x < setBox.x, 'frames preserve spatial left-to-right order');
+
+  const headers = plugin.selectionManipulator!.buildFrameHeaders!({
+    rects: latestRectsFact!.rects,
+    selectedEntityId: 'el:PulseWorkoutsScreen:root',
+  });
+  assert.equal(headers.length, 3);
+  assert.equal(headers[1]!.label, 'PulseWorkoutsScreen');
+  assert.equal(headers[1]!.selected, true);
+
+  // Dragging frame header converts stage-space delta back to exact logical @frame coords!
+  const movePlan = plugin.selectionManipulator!.planFrameHeaderMove!({
+    frameId: 'el:PulseWorkoutsScreen:root',
+    nextBox: { ...workBox, x: workBox.x + workBox.width * 0.25, y: workBox.y + 40 },
+    label: 'PulseWorkoutsScreen',
+  });
+  assert.equal(movePlan?.kind, 'pcMutate');
+  const setBoundsOp =
+    movePlan?.kind === 'pcMutate'
+      ? (movePlan.ops[0] as { op: string; targetId: string; x: number; y: number; width: number; height: number })
+      : null;
+  assert.equal(setBoundsOp?.op, 'setFrameBounds');
+  assert.equal(setBoundsOp?.targetId, 'comp:PulseWorkoutsScreen');
+  assert.ok(setBoundsOp!.x > 440, 'logical x shifted right cleanly');
+  assert.ok(setBoundsOp!.y > 0, 'logical y shifted down cleanly');
+  assert.equal(setBoundsOp?.width, 393);
+  assert.equal(setBoundsOp?.height, 852);
+
+  // Updating only frame (x, y) via applyPayload reuses cached PNGs with 0 redundant fetches!
+  const movedPayload = {
+    ...initialPayload,
+    frames: initialPayload.frames.map((f) =>
+      f.id === 'comp:PulseWorkoutsScreen' ? { ...f, x: setBoundsOp!.x, y: setBoundsOp!.y } : f,
+    ),
+  };
+  host.send({ kind: 'applyPayload', payload: movedPayload });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fetchedUrls.length, 3, 'moving @frame (x,y) hits 0ms PNG cache with zero refetches');
+
+  // Clicking + Frame emits atomic createComponent + setFrameBounds positioned to the right of existing frames
+  const addFrameBtn = container.findByAttr('data-native-add-frame', 'true');
+  assert.ok(addFrameBtn, '+ Frame button present in toolbar');
+  addFrameBtn!.dispatch('click');
+  const addFact = [...facts].reverse().find((f) => f.kind === 'pcMutationRequested') as
+    | { kind: 'pcMutationRequested'; ops: Array<Record<string, unknown>>; label?: string }
+    | undefined;
+  assert.ok(addFact, '+ Frame emitted pcMutationRequested');
+  assert.equal(addFact!.ops[0]?.op, 'createComponent');
+  assert.equal(addFact!.ops[0]?.rootTag, 'VStack');
+  assert.equal(addFact!.ops[1]?.op, 'setFrameBounds');
+  assert.ok(Number(addFact!.ops[1]?.x) >= 1300, 'new frame placed cleanly to the right of existing screens');
+
+  // Double-clicking an artboard (hitTest intent: 'drill-in') zooms straight into single-device mode for that screen!
+  const drillRes = await host.interaction!.hitTest({
+    requestId: 7,
+    surfaceId: 'main',
+    point: { x: setBox.x + setBox.width / 2, y: setBox.y + setBox.height / 2 },
+    intent: 'drill-in',
+    currentSelection: null,
+  });
+  assert.equal(drillRes.target?.ref.sourceId, 'el:PulseSettingsScreen:root');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(framesStage!.style.display, 'none', 'double-click exited Frames into single live view');
+  assert.ok(
+    fetchedUrls[fetchedUrls.length - 1]!.includes('component=PulseSettingsScreen'),
+    'single live view focused on the double-clicked screen',
+  );
+
+  host.dispose();
+});

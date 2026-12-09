@@ -2254,28 +2254,7 @@ fn make_frame_annotation(x: f64, y: f64, width: f64, height: f64) -> DocAnnotati
 }
 
 fn extract_frame_bounds(ann: &DocAnnotation) -> Option<(f64, f64, f64, f64)> {
-    let mut x = None;
-    let mut y = None;
-    let mut w = None;
-    let mut h = None;
-    for (idx, arg) in ann.args.iter().enumerate() {
-        let val = arg.value.as_f64()?;
-        match arg.name.as_deref() {
-            Some("x") => x = Some(val),
-            Some("y") => y = Some(val),
-            Some("width") => w = Some(val),
-            Some("height") => h = Some(val),
-            None => match idx {
-                0 => x = Some(val),
-                1 => y = Some(val),
-                2 => w = Some(val),
-                3 => h = Some(val),
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    Some((x?, y?, w?, h?))
+    ann.frame_bounds()
 }
 
 fn find_frame_doc_slot_mut<'a>(
