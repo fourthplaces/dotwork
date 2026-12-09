@@ -1057,11 +1057,13 @@ Respond with STRICT JSON ONLY (no markdown fences) choosing EITHER a tool call O
 Available tools (identical to Dotwork MCP):
 - "dotwork_pc_find": { "query": string, "limit"?: number, "includeTokens"?: boolean } — sub-millisecond semantic search across ALL `.pc` files + live spatial UI (names, `@aka` aliases, doc comments, visual traits, labels, screen regions). Returns `confidence: "exact"|"ambiguous"|"none"` and ready-to-focus `focusTargetId`s!
 - "dotwork_pc_read_component": { "file": string, "component": string } — surgical L2 slice reader returning ONLY that component's `.pc` lines + referenced tokens (15x smaller than reading the whole file)
+- "dotwork_workspace_read": { "path": string } — read ANY full workspace file verbatim (e.g. `"pc/crazy-motion.pc"` or `"code/behavior.js"`), including file-level `target`/`import` headers, tokens, all components, and stage frames — use whenever an edit needs full-file context!
 - "session_select": { "targetId": string|null, "label"?: string, "status"?: "observing"|"thinking"|"proposing", "focusUser"?: boolean } — highlight a component/frame on canvas; pass `focusUser: true` when the user asks to show/locate/focus a component so Studio frames and illuminates it
 - "session_point": { "intent"?: "show"|"ambient", "stops": [{ "target": { "kind":"node"|"region"|"layer"|"control"|"file", ... }, "caption"?: string, "preview"?: { "scene"?, "variant"?, "cue"?, "t"? }, "select"?: boolean }] } — point at or walk through 1..12 spots across Canvas nodes/instances, visual regions, Layers rows, or Inspector controls/tokens (returns clickable focusUrl & deepLink)
 - "session_pc_outline": { "path"?: string, "focus"?: string } — inspect/zoom into a Paperclip `.pc` AST with `#source_id`s
-- "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical AST edit (note: `Expr` values use tagged objects like `{"kind":"string","value":"#f59e0b"}` or `{"kind":"number","value":0.5}`)
-- "project_write_pc": { "path": string, "content": string, "label"?: string } — atomically verifies `.pc` against built-in + custom `engines/*/schema.json` off-screen, publishes it live, AND automatically captures a fresh post-edit live canvas screenshot (attached as Image 2!) when a Studio tab is connected (ALWAYS start line 1 with `target <brief.target>` when `brief.target` is non-empty, since `dotwork_pc_read_component` omits file-level `target` directives; preferred for concise `.pc` scenes and custom engines!)
+- "patch_pc_text": { "path": string, "oldText": string, "newText": string, "label"?: string } — PREFERRED surgical editor for `.pc` files (especially multi-artboard files or adding variants, `blend time` animations, elements, or stage-level edits!): replaces the exact `oldText` substring inside the full `.pc` file while preserving all sibling components/headers verbatim, validates off-screen, publishes live, and captures a post-edit AFTER screenshot!
+- "dotwork_pc_mutate": { "path": string, "label"?: string, "ops": [ Paperclip MutationOp... ] } — surgical single-property AST edit. `Expr` uses tagged objects `{"kind":"str","value":"12px"}`, `{"kind":"raw","value":"rotate(8deg)"}`, `{"kind":"hexColor","value":"#f59e0b"}`, `{"kind":"number","value":0.5}`, `{"kind":"bool","value":true}`. Common ops: `{"op":"setElementStyleDecl","elementId":"#id","variantCombo":[],"property":"transform","value":{"kind":"str","value":"..."}}`, `{"op":"setBlendProp","component":"Name","blendIndex":0,"property":"duration","value":{"kind":"str","value":"1.2s"}}`, `{"op":"upsertBlendStop","component":"Name","blendIndex":0,"percent":50,"state":"peak","easing":{"kind":"str","value":"easeInOut"}}`. For adding new `variant`s, `blend time` blocks, or multi-line edits, use `"patch_pc_text"` instead!
+- "project_write_pc": { "path": string, "content": string, "label"?: string } — write an entire `.pc` file (verifies off-screen against `schema.json`, publishes live, and captures an AFTER screenshot; ALWAYS include `target <brief.target>` and ALL sibling components — for editing one component in a multi-component file, prefer `"patch_pc_text"`!)
 - "dotwork_pc_stream": { "path": string, "mode": "replace"|"append"|"commit"|"abort", "chunk"?: string } — stream or commit full Paperclip `.pc` component edits live
 - "session_observe": { "includeImage"?: boolean } — capture a fresh rendered canvas PNG
 - "dotwork_read_code": { "path": string } — read `behavior.js` or engine code
@@ -1082,7 +1084,7 @@ Available tools (identical to Dotwork MCP):
 2. Finish & reply to user:
 { "done": true, "reply": "Concise, warm summary of what you changed or observed.", "quickReplies"?: [{ "label": "Short follow-up", "prompt": "Actionable prompt" }] }
 
-Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`, and when the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. When `brief.doodleStrokes` is non-empty, the attached live canvas screenshot already composites the user's hand-drawn ink strokes directly over the scene — visually inspect BOTH the composited image and raw stroke coordinates (plus any `targetId`/`targetLabel` binding the stroke to a specific selected layer, and any `motionProfile` capturing hand-drawn `durationMs`, `pacing`, `easingHint`, and `direction`) to infer freely what they sketched and how fast/smoothly they want it to move, and check `brief.pipelines` for any custom engine `promptGuide`, `styles`, and `stages`. For concise `.pc` scenes or custom engines (like `custom/watercolor`), call `project_write_pc` directly (it automatically verifies off-screen against `schema.json`, publishes live, and captures a post-edit AFTER screenshot when Studio is attached). When a post-edit AFTER screenshot is attached (Image 2 alongside Image 1 BEFORE), visually inspect Image 2 to confirm the rendered result matches the request and doodles: if it looks great, return `{"done": true, "reply": "..."}` describing what you visually confirmed in the updated render; if something clearly missed the mark, make at most ONE concise refinement pass with `project_write_pc` and then finish. Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, respect `focus.lockedParams`, and finish as soon as the request is satisfied with a warm `"done": true` reply explaining what you saw and updated. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."##;
+Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponentMap` / `brief.components`. For Paperclip HTML/SwiftUI motion (wiggles, bounces, orbits, morphs, pulses), use Paperclip's zero-JS motion DSL inside the enclosing component: declare `variant <pose>` (e.g. `variant wiggleLeft`, `variant wiggleRight`), add `style variant <pose> { transform: ... }` on the target element(s), and add a `blend time <name> { duration: 0.9s; loop: infinite; 0% -> *; 30% -> wiggleLeft with easeInOut; 70% -> wiggleRight with easeInOut; 100% -> * }` block (multiple named `blend time` blocks run in parallel cleanly!). When editing an element's animation or structure inside a component or multi-artboard file, read the component (`dotwork_pc_read_component`) or full file (`dotwork_workspace_read`) first, then apply the edit with `patch_pc_text` so sibling artboards and imports stay intact. When the user asks for painterly particles, GPU shaders, or another specialized visual layer inside an HTML canvas, inspect `brief.registeredEngines` (`supportsChildMounts` / `acceptsChildTargets`) and `brief.mountableComponents`: either mount an existing cross-target component (via `EnsureImport` + `InsertChildElement`) or create a new `.pc` file for that target engine (e.g. `target dotwork/brushwork` with `Book(..., transparent: true)` or `target dotwork/skin`) and mount it inside the HTML stage. When `brief.doodleStrokes` is non-empty, the attached live canvas screenshot already composites the user's hand-drawn ink strokes directly over the scene — visually inspect BOTH the composited image and raw stroke coordinates (plus any `targetId`/`targetLabel` binding the stroke to a specific selected layer, and any `motionProfile` capturing hand-drawn `durationMs`, `pacing`, `easingHint`, and `direction`) to infer freely what they sketched and how fast/smoothly they want it to move, and check `brief.pipelines` for any custom engine `promptGuide`, `styles`, and `stages`. For concise `.pc` scenes or custom engines (like `custom/watercolor`), call `project_write_pc` directly (it automatically verifies off-screen against `schema.json`, publishes live, and captures a post-edit AFTER screenshot when Studio is attached). When a post-edit AFTER screenshot is attached (Image 2 alongside Image 1 BEFORE), visually inspect Image 2 to confirm the rendered result matches the request and doodles: if it looks great, return `{"done": true, "reply": "..."}` describing what you visually confirmed in the updated render; if something clearly missed the mark, make at most ONE concise refinement pass with `project_write_pc` and then finish. Call `dotwork_pc_find` first when locating any component by description or screen location, read only the target via `dotwork_pc_read_component`, call `session_select` on the component you are working on, respect `focus.lockedParams`, and finish as soon as the request is satisfied with a warm `"done": true` reply explaining what you saw and updated. When the user asks to show or locate a component (e.g. "where is X?"), call `dotwork_pc_find`: if `confidence == "exact"`, call `session_select` with `focusUser: true` on `hits[0].focusTargetId`; if `confidence == "ambiguous"`, ask them which candidate to focus and provide one clickable `quickReplies` option per candidate."##;
 
         let turn_id = next_room_id("turn");
         // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered
@@ -1672,6 +1674,106 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                     superseded: false,
                 });
                 Ok((json!({ "ok": true, "promptId": prompt_id, "question": question }), None))
+            } else if action == "patch_pc_text" {
+                let raw_path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        brief
+                            .get("pcEntry")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| "index.pc".to_string());
+                let old_text = args
+                    .get("oldText")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let new_text = args
+                    .get("newText")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let label = args
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Patch Paperclip file")
+                    .to_string();
+                if old_text.is_empty() {
+                    Err("patch_pc_text requires non-empty \"oldText\"".to_string())
+                } else {
+                    let clean_rel = raw_path
+                        .trim_start_matches('/')
+                        .trim_start_matches("pc/")
+                        .to_string();
+                    let candidates = [
+                        format!("pc/{clean_rel}"),
+                        raw_path.clone(),
+                        clean_rel.clone(),
+                    ];
+                    let mut found_text: Option<String> = None;
+                    for cand in &candidates {
+                        if let Ok(Some((_, bytes))) = self.read_workspace_doc(session_id, cand) {
+                            if let Ok(text) = String::from_utf8(bytes) {
+                                found_text = Some(text);
+                                break;
+                            }
+                        }
+                    }
+                    match found_text {
+                        None => Err(format!(
+                            "Could not find Paperclip file \"{raw_path}\" in session workspace. Call dotwork_workspace_docs to list exact paths."
+                        )),
+                        Some(full_text) => {
+                            let match_count = full_text.matches(&old_text).count();
+                            if match_count == 0 {
+                                Err(format!(
+                                    "oldText was not found verbatim in \"{raw_path}\". Call dotwork_pc_read_component or dotwork_workspace_read to copy exact indentation/lines."
+                                ))
+                            } else if match_count > 1 {
+                                Err(format!(
+                                    "oldText matched {match_count} locations in \"{raw_path}\"; include a couple more surrounding lines so the match is unique."
+                                ))
+                            } else {
+                                let updated = full_text.replacen(&old_text, &new_text, 1);
+                                let write_args = json!({
+                                    "sessionId": session_id,
+                                    "path": clean_rel,
+                                    "content": updated,
+                                    "label": label,
+                                });
+                                match Box::pin(crate::mcp::dispatch_session_tool(
+                                    self,
+                                    &chat_ctx,
+                                    "project_write_pc",
+                                    write_args,
+                                ))
+                                .await
+                                {
+                                    Ok(reply) => {
+                                        let val = reply.first_json();
+                                        let png = reply.first_png_bytes();
+                                        mutated_doc = true;
+                                        if !touched_pc.iter().any(|x| x == &clean_rel) {
+                                            touched_pc.push(clean_rel);
+                                        }
+                                        let compact_val = if let Some(obj) = val.as_object() {
+                                            let mut trimmed = obj.clone();
+                                            trimmed.remove("snapshot");
+                                            Value::Object(trimmed)
+                                        } else {
+                                            val
+                                        };
+                                        Ok((compact_val, png))
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
                 if let Some(obj) = args.as_object_mut() {
                     obj.entry("sessionId".to_string())
@@ -1718,7 +1820,15 @@ Prefer reusing existing tokens & off-the-shelf components from `brief.pcComponen
                         };
                         Ok((compact_val, png))
                     }
-                    Err(e) => Err(e),
+                    Err(e) => {
+                        if canonical_tool == "dotwork_pc_mutate" && e.contains("Invalid dotwork_pc_mutate") {
+                            Err(format!(
+                                "{e}. Hint: use Expr tags \"str\"/\"raw\"/\"number\"/\"hexColor\"/\"bool\" and ops like {{\"op\":\"setElementStyleDecl\",\"elementId\":\"...\",\"property\":\"...\",\"value\":{{\"kind\":\"str\",\"value\":\"...\"}}}}, OR use \"patch_pc_text\" for multi-line / variant / blend time motion edits."
+                            ))
+                        } else {
+                            Err(e)
+                        }
+                    }
                 }
             };
 

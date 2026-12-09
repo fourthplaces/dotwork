@@ -43,6 +43,7 @@ pub enum Expr {
     Measurement { value: f64, unit: String },
     HexColor(String),
     Bool(bool),
+    #[serde(alias = "string")]
     Str(String),
     Keyword(String),
     Reference(RefPath),
