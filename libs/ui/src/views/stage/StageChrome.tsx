@@ -5,6 +5,7 @@ import type {
   PlaytestTimelineSnapshot,
 } from '@dotwork/stage-protocol';
 import {
+  IconCanvasTool,
   IconComment,
   IconMinus,
   IconPencil,
@@ -591,7 +592,6 @@ export function StageChrome(props: StageChromeProps) {
             <>
               {props.canvasTools.map((tool) => {
                 const isActive = tool.id === props.activeCanvasToolId;
-                const badge = tool.shortcut || tool.label.slice(0, 1).toUpperCase();
                 return (
                   <StageToolBtn
                     key={tool.id}
@@ -604,9 +604,7 @@ export function StageChrome(props: StageChromeProps) {
                       onClick: () => props.onSelectCanvasTool?.(tool.id),
                     }}
                   >
-                    <span style={{ fontSize: '11px', fontWeight: 600, letterSpacing: '0.02em' }}>
-                      {badge}
-                    </span>
+                    <IconCanvasTool icon={tool.icon ?? tool.id} />
                   </StageToolBtn>
                 );
               })}

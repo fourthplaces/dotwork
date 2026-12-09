@@ -68,9 +68,9 @@ export const SKIN_ENGINE_CAPABILITIES: EngineCapabilities = {
 };
 
 export const SKIN_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
-  { id: 'select', label: 'Select', shortcut: 'V', cursor: 'default' },
-  { id: 'pan', label: 'Pan', shortcut: 'H', cursor: 'grab' },
-  { id: 'roll', label: 'Explore Roll', shortcut: 'R', cursor: 'pointer' },
+  { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
+  { id: 'pan', label: 'Pan', icon: 'hand', shortcut: 'H', cursor: 'grab' },
+  { id: 'roll', label: 'Explore Roll', icon: 'roll', shortcut: 'R', cursor: 'pointer' },
 ];
 
 export function skinDropActions(kind: DropSourceKind): DropActionSpec[] {

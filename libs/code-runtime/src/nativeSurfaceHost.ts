@@ -1468,11 +1468,11 @@ export function createNativeSelectionManipulator(
 }
 
 export const NATIVE_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
-  { id: 'select', label: 'Select', shortcut: 'V', cursor: 'default' },
-  { id: 'frame', label: 'Card', shortcut: 'F', cursor: 'crosshair' },
-  { id: 'box', label: 'Row', shortcut: 'R', cursor: 'crosshair' },
-  { id: 'text', label: 'Text', shortcut: 'T', cursor: 'text' },
-  { id: 'image', label: 'Icon', shortcut: 'I', cursor: 'copy' },
+  { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
+  { id: 'frame', label: 'Card', icon: 'card', shortcut: 'F', cursor: 'crosshair' },
+  { id: 'box', label: 'Row', icon: 'row', shortcut: 'R', cursor: 'crosshair' },
+  { id: 'text', label: 'Text', icon: 'text', shortcut: 'T', cursor: 'text' },
+  { id: 'image', label: 'Icon', icon: 'icon', shortcut: 'I', cursor: 'copy' },
 ];
 
 export function buildNativeToolGestureOps(

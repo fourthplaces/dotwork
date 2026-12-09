@@ -78,10 +78,10 @@ export const BRUSHWORK_ENGINE_CAPABILITIES: EngineCapabilities = {
 };
 
 export const BRUSHWORK_CANVAS_TOOLS: readonly CanvasToolSpec[] = [
-  { id: 'select', label: 'Select', shortcut: 'V', cursor: 'default' },
-  { id: 'paint', label: 'Brush', shortcut: 'B', cursor: 'crosshair' },
-  { id: 'flow-guide', label: 'Flow Guide', shortcut: 'G', cursor: 'crosshair' },
-  { id: 'emitter', label: 'Emitter', shortcut: 'E', cursor: 'cell' },
+  { id: 'select', label: 'Select', icon: 'select', shortcut: 'V', cursor: 'default' },
+  { id: 'paint', label: 'Brush', icon: 'brush', shortcut: 'B', cursor: 'crosshair' },
+  { id: 'flow-guide', label: 'Flow Guide', icon: 'flow', shortcut: 'G', cursor: 'crosshair' },
+  { id: 'emitter', label: 'Emitter', icon: 'emitter', shortcut: 'E', cursor: 'cell' },
 ];
 
 export function brushworkDropActions(kind: DropSourceKind): DropActionSpec[] {

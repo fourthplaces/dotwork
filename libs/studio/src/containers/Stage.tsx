@@ -202,21 +202,30 @@ export function Stage(props: {
   const dispatchCanvasTool = (event: CanvasToolEvent) =>
     setCanvasToolState((prev) => transitionCanvasToolState(prev, event));
 
+  const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+  const activePageTargetId =
+    pcTree?.target && pcTree.target !== 'any' ? pcTree.target : null;
   const activeScopeTargetId =
-    (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
+    (activeScope ? activeScope.targetId : null) ??
+    activePageTargetId ??
     project?.targetId ??
     null;
-  const activeCanvasTools = activeScopeTargetId
-    ? props.engineRegistry?.get(activeScopeTargetId)?.canvasTools
-    : undefined;
+  const activePlugin = activeScopeTargetId
+    ? props.engineRegistry?.get(activeScopeTargetId) ?? null
+    : null;
+  const activeCanvasTools =
+    !activeScope?.readOnly &&
+    props.onPcLayerMutate &&
+    activePlugin?.buildToolGestureOps &&
+    activePlugin.canvasTools &&
+    activePlugin.canvasTools.length > 1
+      ? activePlugin.canvasTools
+      : undefined;
   const resolvedCanvasToolId = activeCanvasTools?.some((t) => t.id === selectedCanvasToolId)
     ? selectedCanvasToolId
     : activeCanvasTools?.[0]?.id;
 
   const isSurfaceEngine = isDomSurfaceProject(project);
-  const activePlugin = activeScopeTargetId
-    ? props.engineRegistry?.get(activeScopeTargetId) ?? null
-    : null;
   const rootPlugin = project?.targetId
     ? props.engineRegistry?.get(project.targetId) ?? null
     : null;
@@ -1429,6 +1438,7 @@ export function StageBottomBar(props: {
   directPromptFocusNonce?: number;
   selectedCanvasToolId?: string;
   onSelectCanvasTool?: (toolId: string) => void;
+  canMutateCanvas?: boolean;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -1480,15 +1490,27 @@ export function StageBottomBar(props: {
     return null;
   }, [activeSceneIndex, entities, pcTree, runtimeLayers, selectedEntityId]);
 
+  const activeScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
+  const activePageTargetId =
+    pcTree?.target && pcTree.target !== 'any' ? pcTree.target : null;
   const activeScopeTargetId =
-    (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
+    (activeScope ? activeScope.targetId : null) ??
+    activePageTargetId ??
     project?.targetId ??
     null;
   const activePlugin = activeScopeTargetId
     ? props.engineRegistry?.get(activeScopeTargetId) ?? null
     : null;
   const activeCaps = activePlugin?.capabilities ?? null;
-  const activeCanvasTools = activePlugin?.canvasTools;
+  const canMutateCanvas = props.canMutateCanvas ?? true;
+  const activeCanvasTools =
+    !activeScope?.readOnly &&
+    canMutateCanvas &&
+    activePlugin?.buildToolGestureOps &&
+    activePlugin.canvasTools &&
+    activePlugin.canvasTools.length > 1
+      ? activePlugin.canvasTools
+      : undefined;
   const resolvedCanvasToolId = activeCanvasTools?.some(
     (t) => t.id === props.selectedCanvasToolId,
   )
