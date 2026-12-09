@@ -1963,107 +1963,529 @@
 }
 
 .dw-timeline-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  width: min(340px, calc(100% - 24px));
-  padding: 5px 10px 5px 6px;
-  border-radius: 999px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(540px, calc(100% - 20px));
+  max-width: calc(100% - 20px);
+  min-height: 82px;
+  box-sizing: border-box;
+  padding: 9px 10px 10px;
+  border-radius: 14px;
   background: var(--dw-glass);
   border: 1px solid var(--dw-border-strong);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.32);
   pointer-events: auto;
+  transition: width 160ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.dw-timeline-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dw-timeline-top-left,
+.dw-timeline-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dw-timeline-marker-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dw-timeline-marker-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.dw-timeline-marker-chip {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--dw-tint-subtle);
+  color: var(--dw-muted);
+  font-size: 10.5px;
+  font-weight: 520;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.dw-timeline-marker-chip:hover {
+  background: var(--dw-tint-hover);
+  color: var(--dw-ink);
+}
+
+.dw-timeline-marker-chip--active {
+  background: var(--dw-accent-soft);
+  border-color: var(--dw-accent-border);
+  color: var(--dw-accent);
+  font-weight: 600;
+}
+
+.dw-timeline-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Unified Tabbed Bottom Dock: persistent tab bar at bottom + expandable top drawer above divider */
+.dw-dock-shell {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: var(--dw-glass);
+  border: 1px solid var(--dw-border-strong);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.32);
+  pointer-events: auto;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.dw-dock-shell--direct {
+  width: min(460px, calc(100% - 16px));
+}
+
+.dw-dock-shell--animate {
+  width: min(540px, calc(100% - 20px));
+}
+
+.dw-dock-shell:focus-within {
+  border-color: var(--dw-accent-border-strong);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.36), 0 0 0 1px var(--dw-accent-glow);
+}
+
+.dw-dock-drawer-wrap {
+  border-bottom: 1px solid var(--dw-border);
+  animation: dw-dock-drawer-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes dw-dock-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dw-dock-drawer {
+  display: flex;
+  box-sizing: border-box;
+}
+
+.dw-dock-drawer--canvas {
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.dw-dock-canvas-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dw-dock-drawer--direct {
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 8px 7px 10px;
+}
+
+.dw-dock-drawer--animate {
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px 10px;
+}
+
+.dw-dock-drawer--pin {
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  color: var(--dw-ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dw-dock-tab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 6px;
+  min-width: 0;
+}
+
+.dw-dock-tab-left,
+.dw-dock-tab-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dw-dock-lens-rail {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.dw-dock-lens-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dw-prose);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.dw-dock-lens-btn:hover {
+  background: var(--dw-tint-hover);
+  color: var(--dw-ink);
+}
+
+.dw-dock-lens-btn--active {
+  background: var(--dw-ivory);
+  color: var(--dw-ivory-ink);
+}
+
+.dw-dock-shell--expanded .dw-dock-lens-btn--active::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--dw-ivory);
+  pointer-events: none;
+}
+
+.dw-dock-shell--expanded .dw-dock-lens-btn--direct.dw-dock-lens-btn--active::before {
+  background: var(--dw-accent);
+}
+
+.dw-dock-lens-btn--active:hover {
+  background: var(--dw-ivory);
+  color: var(--dw-ivory-ink);
+  opacity: 0.92;
+}
+
+.dw-dock-lens-btn--direct {
+  background: var(--dw-accent-soft);
+  border-color: var(--dw-accent-border);
+  color: var(--dw-accent);
+}
+
+.dw-dock-lens-btn--direct:hover {
+  background: var(--dw-accent-soft-hover);
+  border-color: var(--dw-accent-border-strong);
+  color: var(--dw-ink);
+}
+
+.dw-dock-lens-btn--direct.dw-dock-lens-btn--active {
+  background: var(--dw-accent);
+  border-color: var(--dw-accent);
+  color: #ffffff;
+}
+
+.dw-dock-lens-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--dw-accent);
+  pointer-events: none;
+}
+
+.dw-dock-lens-dot--playing {
+  background: var(--dw-canvasGreen);
+  animation: dw-lens-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes dw-lens-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.dw-dock-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 112px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--dw-tint-subtle);
+  border: 1px solid var(--dw-border);
+  color: var(--dw-prose);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.dw-dock-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dw-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.dw-dock-collapse-btn:hover {
+  background: var(--dw-tint-hover);
+  color: var(--dw-ink);
+}
+
+.dw-timeline-keyframe {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border-radius: 1.5px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border: 1.5px solid var(--dw-surface);
+  background: var(--dw-accent);
+  cursor: pointer;
+  z-index: 6;
+  transition: transform 90ms ease, background 90ms ease, box-shadow 90ms ease;
+}
+
+.dw-timeline-keyframe:hover,
+.dw-timeline-keyframe--selected {
+  background: var(--dw-ivory);
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.28);
+  box-shadow: 0 0 0 2px var(--dw-accent-border);
+}
+
+.dw-timeline-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid var(--dw-border);
+  background: var(--dw-tint-subtle);
+  color: var(--dw-prose);
+  font-size: 10.5px;
+  font-weight: 550;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.dw-timeline-action-btn:hover {
+  background: var(--dw-tint-hover);
+  border-color: var(--dw-border-strong);
+  color: var(--dw-ink);
+}
+
+.dw-timeline-action-btn--active {
+  background: var(--dw-accent-soft);
+  border-color: var(--dw-accent-border-strong);
+  color: var(--dw-accent);
+}
+
+.dw-timeline-action-btn--autokey {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: var(--dw-danger);
 }
 
 .dw-timeline-play {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  border: 1px solid var(--dw-border);
-  background: var(--dw-surface-soft);
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--dw-border-strong);
+  background: var(--dw-surface);
   color: var(--dw-ink);
-  font-size: 9px;
-  line-height: 1;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease, transform 90ms ease;
 }
 
-.dw-timeline-play:hover,
+.dw-timeline-play:hover {
+  background: var(--dw-surface-hover);
+  border-color: var(--dw-ivory);
+}
+
 .dw-timeline-play--active {
-  background: var(--dw-accent);
-  border-color: var(--dw-accent);
-  color: var(--dw-bg);
+  background: var(--dw-ivory);
+  border-color: var(--dw-ivory);
+  color: var(--dw-ivory-ink);
 }
 
-.dw-timeline-track-wrap {
+.dw-timeline-play--active:hover {
+  background: var(--dw-ivory);
+  color: var(--dw-ivory-ink);
+  opacity: 0.92;
+}
+
+.dw-timeline-track-well {
   position: relative;
   flex: 1;
   display: flex;
   align-items: center;
-  height: 18px;
-  min-width: 80px;
+  height: 32px;
+  min-width: 140px;
+  border-radius: 9px;
+  background: var(--dw-surface);
+  border: 1px solid var(--dw-border);
+  overflow: visible;
+}
+
+.dw-timeline-ruler {
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  pointer-events: none;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      var(--dw-border) 0 1px,
+      transparent 1px 12px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      var(--dw-border-strong) 0 1px,
+      transparent 1px 60px
+    );
+  background-size: 100% 7px, 100% 11px;
+  background-position: 0 100%, 0 100%;
+  background-repeat: no-repeat;
+  opacity: 0.85;
+}
+
+.dw-timeline-progress {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 8px 0 0 8px;
+  background: var(--dw-accent-soft);
+  pointer-events: none;
+}
+
+.dw-timeline-playhead {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--dw-accent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.dw-timeline-playhead::before {
+  content: '';
+  position: absolute;
+  top: -2px;
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--dw-ivory);
+  border: 2px solid var(--dw-accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 }
 
 .dw-timeline-scrubber {
+  position: relative;
+  z-index: 4;
   width: 100%;
-  height: 3px;
+  height: 100%;
   margin: 0;
-  appearance: none;
-  -webkit-appearance: none;
-  background: var(--dw-border-strong);
-  border-radius: 999px;
-  cursor: pointer;
-  outline: none;
-}
-
-.dw-timeline-scrubber::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 11px;
-  height: 11px;
-  border-radius: 999px;
-  background: var(--dw-ivory);
-  border: 1.5px solid var(--dw-panel-strong);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
-  cursor: grab;
-  transition: transform 90ms ease;
-}
-
-.dw-timeline-scrubber::-webkit-slider-thumb:hover {
-  transform: scale(1.18);
+  opacity: 0;
+  cursor: ew-resize;
 }
 
 .dw-timeline-tick {
   position: absolute;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  top: 4px;
+  transform: translateX(-50%);
   width: 6px;
   height: 6px;
   padding: 0;
   border-radius: 999px;
-  border: 1px solid var(--dw-panel-strong, #14151a);
+  border: 1.5px solid var(--dw-surface);
   background: var(--dw-muted);
   cursor: pointer;
+  z-index: 5;
   transition: transform 100ms ease, background 100ms ease;
 }
 
 .dw-timeline-tick:hover,
 .dw-timeline-tick--active {
   background: var(--dw-accent);
-  transform: translate(-50%, -50%) scale(1.35);
+  transform: translateX(-50%) scale(1.35);
 }
 
 .dw-timeline-readout {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--dw-tint-subtle);
+  border: 1px solid var(--dw-border);
   font-family: var(--dw-font-mono);
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--dw-muted);
+  font-size: 10.5px;
+  font-weight: 540;
+  color: var(--dw-prose);
   white-space: nowrap;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
@@ -2314,6 +2736,7 @@
   color: var(--dw-ink);
 }
 
+[data-pc-variant~="light"] .dw-dock-shell,
 [data-pc-variant~="light"] .dw-morph-island,
 [data-pc-variant~="light"] .dw-timeline-pill,
 [data-pc-variant~="light"] .dw-top-state-menu,

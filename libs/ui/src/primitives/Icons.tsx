@@ -366,3 +366,44 @@ export function IconCanvasTool({ icon }: { icon?: string }) {
       );
   }
 }
+
+/** Semantic monochrome stroke icons for Studio's Unified Morphing Control Bar lenses. */
+export function IconDockLens({ icon }: { icon?: string }) {
+  const key = (icon ?? '').trim().toLowerCase();
+  const base = {
+    width: 15,
+    height: 15,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.45,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true,
+    'data-lens-icon': key || 'custom',
+  };
+
+  switch (key) {
+    case 'canvas':
+      return (
+        <svg {...base}>
+          <path d="M4.5 2.5v11M11.5 2.5v11M2.5 4.5h11M2.5 11.5h11" />
+        </svg>
+      );
+    case 'animate':
+      return (
+        <svg {...base}>
+          <path d="M2.2 8h2.6M11.2 8h2.6" />
+          <path d="M8 4.4L11.2 8 8 11.6 4.8 8 8 4.4z" />
+        </svg>
+      );
+    case 'direct':
+      return (
+        <svg {...base}>
+          <path d="M8 2.2l1.35 4.05L13.4 7.6l-4.05 1.35L8 13l-1.35-4.05L2.6 7.6l4.05-1.35L8 2.2z" />
+        </svg>
+      );
+    default:
+      return <IconCanvasTool icon={icon} />;
+  }
+}

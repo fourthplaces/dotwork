@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
   CanvasToolSpec,
+  ControlBarLensSpec,
   InspectorTokenSwatch,
+  NodeTimelineCapability,
   PlaytestTimelineSnapshot,
+  TimelineEditCommand,
 } from '@dotwork/stage-protocol';
 import {
   IconCanvasTool,
   IconComment,
+  IconDockLens,
   IconMinus,
   IconPencil,
   IconPlus,
 } from '../../primitives/Icons.tsx';
 import {
-  StageToolbarPill,
   StageToolBtn,
   StageToolSep,
 } from '../../studio-ui.dotproj/pc/stage-chrome.pc.tsx';
@@ -90,17 +93,39 @@ export type StageChromeProps = {
   canvasTools?: readonly CanvasToolSpec[];
   activeCanvasToolId?: string;
   onSelectCanvasTool?: (toolId: string) => void;
-  /** Optional scrubbable timeline snapshot (shown when active engine declares `clockModel: 'scrubbable'`). */
+  /** Optional scrubbable timeline snapshot (shown when active scope declares timeline capability). */
   timeline?: PlaytestTimelineSnapshot | null;
   timelinePlaying?: boolean;
   onToggleTimelinePlay?: () => void;
   onSeekTimeline?: (timeSeconds: number) => void;
   onSelectTimelineMarker?: (markerId: string, timeSeconds: number) => void;
+  /** Capability-gated lenses resolved for the active scope (Document -> Mounted Child -> Selected Node). */
+  dockLenses?: readonly ControlBarLensSpec[];
+  /** Currently expanded lower control bar lens (`null` = quiet resting pill). */
+  activeDockLens?: string | null;
+  onSelectDockLens?: (lens: string | null) => void;
+  /** Resolved timeline capability for the active node/scope (gates editable keyframe/marker/timing chrome). */
+  timelineCapability?: NodeTimelineCapability | null;
+  /** Currently selected node ID for scoping per-layer keyframes in the Animation Bar. */
+  selectedNodeId?: string | null;
+  autoKey?: boolean;
+  onToggleAutoKey?: () => void;
+  selectedTimelineItem?:
+    | { kind: 'keyframe'; scopeId: string; nodeId: string; id: string }
+    | { kind: 'marker'; scopeId: string; id: string }
+    | null;
+  onSelectTimelineItem?: (
+    item:
+      | { kind: 'keyframe'; scopeId: string; nodeId: string; id: string }
+      | { kind: 'marker'; scopeId: string; id: string }
+      | null,
+  ) => void;
+  onTimelineEdit?: (command: TimelineEditCommand) => void;
 };
 
 export function StageChrome(props: StageChromeProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [directOpen, setDirectOpen] = useState(false);
+  const [localDockLens, setLocalDockLens] = useState<string | null>(null);
   const [directDraft, setDirectDraft] = useState('');
   const directInputRef = useRef<HTMLInputElement | null>(null);
   const lastFocusNonceRef = useRef(props.directPromptFocusNonce ?? 0);
@@ -108,11 +133,94 @@ export function StageChrome(props: StageChromeProps) {
   const timelineDur = props.timeline?.durationSeconds ?? 0;
   const activeTimelineTime = props.timeline?.currentTimeSeconds ?? 0;
 
+  const isControlledDock = props.onSelectDockLens !== undefined;
+  const rawActiveLens = isControlledDock ? (props.activeDockLens ?? null) : localDockLens;
+  const setDockLens = (next: string | null) => {
+    if (isControlledDock) {
+      props.onSelectDockLens?.(next);
+    } else {
+      setLocalDockLens(next);
+    }
+  };
+
+  // Derive fallback lenses when StageChrome is rendered standalone without pre-resolved `dockLenses`.
+  const effectiveLenses: ControlBarLensSpec[] = (() => {
+    if (props.dockLenses) return [...props.dockLenses];
+    const fallback: ControlBarLensSpec[] = [];
+    if (props.canvasTools && props.canvasTools.length > 1 && props.onSelectCanvasTool) {
+      fallback.push({
+        id: 'canvas',
+        label: 'Canvas tools',
+        icon: 'canvas',
+        activeDot: Boolean(props.activeCanvasToolId && props.activeCanvasToolId !== 'select'),
+      });
+    }
+    if (props.timeline && props.onSeekTimeline && timelineDur > 0) {
+      fallback.push({
+        id: 'animate',
+        label: props.timelineCapability?.editableKeyframes ? 'Animate' : 'Timeline',
+        icon: 'animate',
+        activeDot: Boolean(props.timelinePlaying || props.autoKey),
+      });
+    }
+    if (props.onSubmitDirectPrompt) {
+      fallback.push({
+        id: 'direct',
+        label: 'Direct with AI',
+        icon: 'direct',
+        shortcut: '⌘J',
+        badgeCount: (props.doodleStrokeCount ?? 0) > 0 ? props.doodleStrokeCount : undefined,
+        activeDot: (props.doodleStrokeCount ?? 0) > 0,
+      });
+    }
+    return fallback;
+  })();
+
+  const activeLens = (() => {
+    if (props.placingComment) return 'pin';
+    if (props.doodleActive && props.onSubmitDirectPrompt) return 'direct';
+    if (!rawActiveLens) return null;
+    if (rawActiveLens === 'direct' && !props.onSubmitDirectPrompt) return null;
+    if (rawActiveLens === 'canvas' && !(props.canvasTools && props.canvasTools.length > 1)) return null;
+    if (
+      rawActiveLens === 'animate' &&
+      !(props.timeline && timelineDur > 0) &&
+      !props.timelineCapability?.editableKeyframes
+    ) {
+      return null;
+    }
+    if (
+      rawActiveLens !== 'direct' &&
+      rawActiveLens !== 'canvas' &&
+      rawActiveLens !== 'animate' &&
+      !effectiveLenses.some((l) => l.id === rawActiveLens)
+    ) {
+      return null;
+    }
+    return rawActiveLens;
+  })();
+
+  const directOpen = activeLens === 'direct';
+
+  const selectLens = (lensId: string | null) => {
+    const next = lensId && lensId === activeLens ? null : lensId;
+    if (props.doodleActive && next !== 'direct') {
+      props.onOpenDoodle();
+    }
+    if (props.placingComment && next !== 'pin') {
+      props.onToggleCommentMode();
+    }
+    setDockLens(next);
+    if (next === 'direct') {
+      setTimeout(() => directInputRef.current?.focus(), 0);
+    }
+  };
+
   useEffect(() => {
     const nextNonce = props.directPromptFocusNonce ?? 0;
     if (nextNonce > lastFocusNonceRef.current) {
       lastFocusNonceRef.current = nextNonce;
-      setDirectOpen(true);
+      setDockLens('direct');
       setTimeout(() => directInputRef.current?.focus(), 0);
     }
   }, [props.directPromptFocusNonce]);
@@ -122,18 +230,74 @@ export function StageChrome(props: StageChromeProps) {
   useEffect(() => {
     const count = props.doodleStrokeCount ?? 0;
     if (props.doodleActive && count > prevDoodleCountRef.current && props.onSubmitDirectPrompt) {
-      setDirectOpen(true);
+      setDockLens('direct');
       setTimeout(() => directInputRef.current?.focus(), 0);
     }
     prevDoodleCountRef.current = count;
   }, [props.doodleActive, props.doodleStrokeCount, props.onSubmitDirectPrompt]);
 
-  // Global keyboard polish while the Morphing Island or Doodle pen is active:
-  // - Escape collapses cleanly in one press when draft is empty (or exits pen first if draft has text).
-  // - Mod+Z undoes the last doodle stroke when actively sketching with an empty prompt input.
+  // Global keyboard polish while an expanded dock drawer or Doodle pen is active:
+  // - In Direct/Doodle: Escape exits pen first if draft has text, else collapses cleanly; Mod+Z undoes stroke.
+  // - In Canvas: Escape collapses the drawer cleanly.
+  // - In Animate: Space toggles playback (when not typing); Delete/Backspace removes selected keyframe/marker only; Escape collapses.
   useEffect(() => {
-    if (!directOpen && !props.doodleActive) return;
+    if (!directOpen && !props.doodleActive && activeLens !== 'animate' && activeLens !== 'canvas') return;
+    const isTypingTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (activeLens === 'canvas') {
+        if (e.key === 'Escape' && !isTypingTarget(e.target)) {
+          e.stopPropagation();
+          e.stopImmediatePropagation?.();
+          setDockLens(null);
+        }
+        return;
+      }
+      if (activeLens === 'animate') {
+        if (e.key === 'Escape' && !isTypingTarget(e.target)) {
+          e.stopPropagation();
+          e.stopImmediatePropagation?.();
+          setDockLens(null);
+          return;
+        }
+        if (!isTypingTarget(e.target) && e.code === 'Space' && props.onToggleTimelinePlay) {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onToggleTimelinePlay();
+          return;
+        }
+        if (
+          !isTypingTarget(e.target) &&
+          (e.key === 'Delete' || e.key === 'Backspace') &&
+          props.selectedTimelineItem &&
+          props.onTimelineEdit
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation?.();
+          const item = props.selectedTimelineItem;
+          if (item.kind === 'keyframe') {
+            props.onTimelineEdit({
+              kind: 'deleteKeyframe',
+              scopeId: item.scopeId,
+              nodeId: item.nodeId,
+              keyframeId: item.id,
+            });
+          } else {
+            props.onTimelineEdit({
+              kind: 'deleteMarker',
+              scopeId: item.scopeId,
+              markerId: item.id,
+            });
+          }
+          props.onSelectTimelineItem?.(null);
+          return;
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         e.stopPropagation();
         e.stopImmediatePropagation?.();
@@ -141,7 +305,7 @@ export function StageChrome(props: StageChromeProps) {
           props.onOpenDoodle();
           return;
         }
-        setDirectOpen(false);
+        setDockLens(null);
         if (props.doodleActive) {
           props.onOpenDoodle();
         }
@@ -164,12 +328,17 @@ export function StageChrome(props: StageChromeProps) {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
+    activeLens,
     directOpen,
     directDraft,
     props.doodleActive,
     props.doodleStrokeCount,
     props.onOpenDoodle,
     props.onUndoDoodle,
+    props.onToggleTimelinePlay,
+    props.selectedTimelineItem,
+    props.onTimelineEdit,
+    props.onSelectTimelineItem,
   ]);
 
   const submitDirect = () => {
@@ -177,7 +346,7 @@ export function StageChrome(props: StageChromeProps) {
     if (!text || !props.onSubmitDirectPrompt || props.directPromptBusy) return;
     props.onSubmitDirectPrompt(text);
     setDirectDraft('');
-    setDirectOpen(false);
+    setDockLens(null);
     if (props.doodleActive) {
       props.onOpenDoodle();
     }
@@ -296,420 +465,670 @@ export function StageChrome(props: StageChromeProps) {
           </div>
         ) : null}
 
-        {props.placingComment ? (
-          <div
-            className="dw-pin-mode-pill"
-            role="status"
-            data-testid="stage-pin-mode-pill"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <IconComment />
-            <span>Click anywhere on canvas to drop a pin</span>
-            <button
-              type="button"
-              className="dw-pin-mode-cancel"
-              title="Exit pin mode (Esc)"
-              aria-label="Exit pin mode"
-              onClick={props.onToggleCommentMode}
-            >
-              ✕
-            </button>
-          </div>
-        ) : (directOpen || props.doodleActive) && props.onSubmitDirectPrompt ? (
-          <form
-            className="dw-morph-island"
-            data-testid="stage-direct-prompt"
-            onPointerDown={(e) => e.stopPropagation()}
-            onSubmit={(e) => {
-              e.preventDefault();
-              submitDirect();
-            }}
-          >
-            <div className="dw-morph-island-top">
-              <div className="dw-morph-island-chips">
-                <span className="dw-direct-chip" title="Current AI target">
-                  <span className="dw-direct-spark" aria-hidden="true">✦</span>
-                  <span>{props.directPromptTargetLabel || 'Canvas'}</span>
-                </span>
-                {props.hasDoodleStrokes && (props.doodleStrokeCount ?? 0) > 0 ? (
-                  <span className="dw-morph-doodle-chip">
-                    <span
-                      className="dw-morph-doodle-swatch"
-                      style={{ background: props.doodleColor || '#f472b6' }}
-                    />
-                    <span>
-                      {props.doodleStrokeCount} {props.doodleStrokeCount === 1 ? 'doodle' : 'doodles'}
-                    </span>
-                    {props.onUndoDoodle ? (
-                      <button
-                        type="button"
-                        className="dw-direct-chip-clear"
-                        data-testid="doodle-undo-btn"
-                        title="Undo last stroke (⌘Z)"
-                        aria-label="Undo last doodle stroke"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          props.onUndoDoodle?.();
-                        }}
-                      >
-                        ↩
-                      </button>
-                    ) : null}
-                    {props.onClearDoodles ? (
-                      <button
-                        type="button"
-                        className="dw-direct-chip-clear"
-                        data-testid="doodle-clear-btn"
-                        title="Clear all doodles"
-                        aria-label="Clear doodles"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          props.onClearDoodles?.();
-                        }}
-                      >
-                        ×
-                      </button>
-                    ) : null}
-                  </span>
-                ) : null}
-              </div>
-
-              <div className="dw-morph-island-right">
-                {props.doodleActive && props.onDoodleColorChange ? (
-                  <div
-                    className="dw-morph-inks"
-                    data-testid="doodle-color-fan"
-                    role="group"
-                    aria-label="Doodle ink colors"
-                  >
-                    {[
-                      { hex: '#6ee7b7', label: 'Emerald ink' },
-                      { hex: '#7dd3fc', label: 'Sky ink' },
-                      { hex: '#fcd34d', label: 'Amber ink' },
-                      { hex: '#f472b6', label: 'Rose ink' },
-                      { hex: '#f8fafc', label: 'Chalk ink' },
-                    ].map((sw) => {
-                      const selected =
-                        (props.doodleColor || '#6ee7b7').toLowerCase() === sw.hex.toLowerCase();
-                      return (
-                        <button
-                          key={sw.hex}
-                          type="button"
-                          className={`dw-ink-dot${selected ? ' dw-ink-dot--selected' : ''}`}
-                          title={sw.label}
-                          aria-label={sw.label}
-                          aria-pressed={selected}
-                          style={{ background: sw.hex }}
-                          onClick={() => props.onDoodleColorChange?.(sw.hex)}
-                        />
-                      );
-                    })}
-                    <ColorPickerControl
-                      targetId={null}
-                      placement="top"
-                      control={{
-                        kind: 'color',
-                        id: 'doodle-ink',
-                        label: 'Doodle ink',
-                        value: props.doodleColor || '#6ee7b7',
-                        allowGradient: false,
-                        tokenSwatches:
-                          props.doodleTokenSwatches && props.doodleTokenSwatches.length > 0
-                            ? props.doodleTokenSwatches
-                            : undefined,
-                        swatches: ['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6', '#f8fafc'],
-                      }}
-                      onChange={(_targetId, _controlId, nextColor) => {
-                        props.onDoodleColorChange?.(nextColor);
-                      }}
-                      renderTrigger={({ open, toggle }) => (
-                        <button
-                          type="button"
-                          className={`dw-ink-dot dw-ink-dot--rainbow${open ? ' dw-ink-dot--selected' : ''}`}
-                          title="Custom doodle color"
-                          aria-label="Custom doodle color"
-                          aria-expanded={open}
-                          aria-haspopup="dialog"
-                          data-testid="doodle-custom-color-trigger"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggle(e.currentTarget);
-                          }}
-                        />
-                      )}
-                    />
-                  </div>
-                ) : null}
-                <button
-                  type="button"
-                  className="dw-morph-close"
-                  title="Collapse bar (Esc)"
-                  aria-label="Collapse bar"
-                  onClick={() => {
-                    setDirectOpen(false);
-                    if (props.doodleActive) props.onOpenDoodle();
-                  }}
-                >
-                  {props.doodleActive ? 'Done' : 'Esc'}
-                </button>
-              </div>
-            </div>
-
-            <div className="dw-morph-island-main">
-              <input
-                ref={directInputRef}
-                type="text"
-                className="dw-direct-input"
-                value={directDraft}
-                disabled={props.directPromptBusy}
-                placeholder={
-                  props.hasDoodleStrokes
-                    ? props.directPromptTargetLabel
-                      ? `Annotate your doodle for "${props.directPromptTargetLabel}"…`
-                      : 'Annotate your doodle…'
-                    : props.directPromptTargetLabel
-                      ? `Direct "${props.directPromptTargetLabel}"…`
-                      : 'Direct this canvas…'
-                }
-                aria-label="Direct selection with AI"
-                data-testid="stage-direct-input"
-                onChange={(e) => setDirectDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    e.stopPropagation();
-                    setDirectOpen(false);
-                    if (props.doodleActive) props.onOpenDoodle();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className={`dw-direct-pin-btn${props.doodleActive ? ' dw-direct-pin-btn--active' : ''}`}
-                style={props.doodleActive && props.doodleColor ? { color: props.doodleColor } : undefined}
-                title={props.doodleActive ? 'Stop sketching' : 'Sketch on canvas for AI'}
-                aria-label="Sketch on canvas"
-                aria-pressed={Boolean(props.doodleActive)}
-                data-testid="stage-direct-doodle-btn"
-                onClick={props.onOpenDoodle}
-              >
-                <IconPencil />
-              </button>
-              <button
-                type="button"
-                className="dw-direct-pin-btn"
-                title="Drop a spatial pin on canvas (C)"
-                aria-label="Drop comment pin"
-                data-testid="stage-direct-pin-btn"
-                onClick={() => {
-                  setDirectOpen(false);
-                  if (props.doodleActive) props.onOpenDoodle();
-                  props.onToggleCommentMode();
-                }}
-              >
-                <IconComment />
-              </button>
-              <button
-                type="submit"
-                className="dw-direct-send"
-                disabled={props.directPromptBusy || !directDraft.trim()}
-                title="Send to AI Designer (Enter)"
-                data-testid="stage-direct-submit"
-              >
-                {props.directPromptBusy ? '…' : '↵'}
-              </button>
-            </div>
-          </form>
-        ) : (
-        <>
-        {props.timeline && props.onSeekTimeline && timelineDur > 0 ? (
-          <div
-            className="dw-timeline-pill"
-            role="group"
-            aria-label="Timeline transport"
-            data-testid="stage-timeline-pill"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              className={`dw-timeline-play${props.timelinePlaying ? ' dw-timeline-play--active' : ''}`}
-              title={props.timelinePlaying ? 'Pause playback' : 'Play timeline'}
-              aria-label={props.timelinePlaying ? 'Pause' : 'Play'}
-              aria-pressed={Boolean(props.timelinePlaying)}
-              data-testid="timeline-play-toggle"
-              onClick={props.onToggleTimelinePlay}
-            >
-              {props.timelinePlaying ? '❚❚' : '▶'}
-            </button>
-            <div className="dw-timeline-track-wrap">
-              <input
-                type="range"
-                className="dw-timeline-scrubber"
-                aria-label="Scrub timeline"
-                data-testid="timeline-scrubber"
-                min={0}
-                max={timelineDur}
-                step={Math.max(0.005, timelineDur / 240)}
-                value={Math.max(0, Math.min(timelineDur, activeTimelineTime))}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  if (!Number.isFinite(next)) return;
-                  props.onSeekTimeline?.(next);
-                }}
-              />
-              {(props.timeline.markers ?? []).map((marker) => {
-                const pct = Math.max(0, Math.min(100, (marker.timeSeconds / timelineDur) * 100));
+        {(() => {
+          const renderLensRail = () => (
+            <div className="dw-dock-lens-rail" role="tablist" aria-label="Control bar tabs">
+              {effectiveLenses.map((lens) => {
+                const isActive = activeLens === lens.id;
+                const isDirect = lens.id === 'direct';
+                const isAnimate = lens.id === 'animate';
+                const title =
+                  isDirect && props.directPromptTargetLabel
+                    ? `Direct "${props.directPromptTargetLabel}" with AI (⌘J)`
+                    : lens.shortcut
+                      ? `${lens.label} (${lens.shortcut})`
+                      : lens.label;
                 return (
                   <button
-                    key={marker.id}
+                    key={lens.id}
                     type="button"
-                    className={`dw-timeline-tick${marker.active ? ' dw-timeline-tick--active' : ''}`}
-                    style={{ left: `${pct}%` }}
-                    title={`${marker.label} (${marker.timeSeconds.toFixed(2)}s)`}
-                    aria-label={`Jump to marker ${marker.label}`}
-                    data-testid={`timeline-marker-${marker.id}`}
-                    onClick={() => {
-                      if (props.onSelectTimelineMarker) {
-                        props.onSelectTimelineMarker(marker.id, marker.timeSeconds);
-                      } else {
-                        props.onSeekTimeline?.(marker.timeSeconds);
-                      }
-                    }}
-                  />
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`dw-dock-lens-btn${isDirect ? ' dw-dock-lens-btn--direct' : ''}${isActive ? ' dw-dock-lens-btn--active' : ''}`}
+                    title={isActive ? `Collapse ${lens.label} (Esc)` : title}
+                    aria-label={lens.label}
+                    data-testid={isDirect ? 'stage-direct-toggle' : `dock-lens-${lens.id}`}
+                    onClick={() => selectLens(lens.id)}
+                  >
+                    <IconDockLens icon={lens.icon ?? lens.id} />
+                    {!isActive && lens.activeDot ? (
+                      <span
+                        className={`dw-dock-lens-dot${isAnimate && props.timelinePlaying ? ' dw-dock-lens-dot--playing' : ''}`}
+                        data-testid={isDirect ? 'stage-doodle-badge' : `dock-lens-dot-${lens.id}`}
+                        aria-hidden="true"
+                        style={
+                          isDirect && props.doodleColor
+                            ? { background: props.doodleColor }
+                            : undefined
+                        }
+                      />
+                    ) : null}
+                  </button>
                 );
               })}
             </div>
-            <span className="dw-timeline-readout" data-testid="timeline-readout">
-              {props.timeline.fps
-                ? `f${Math.round(activeTimelineTime * props.timeline.fps)}/${Math.round(timelineDur * props.timeline.fps)}`
-                : `${activeTimelineTime.toFixed(2)}s / ${timelineDur.toFixed(2)}s`}
-            </span>
-          </div>
-        ) : null}
-        <StageToolbarPill
-          root={{ role: 'toolbar', 'aria-label': 'Canvas tools', 'data-testid': 'stage-toolbar' }}
-        >
-          {props.canvasTools && props.canvasTools.length > 1 && props.onSelectCanvasTool ? (
-            <>
-              {props.canvasTools.map((tool) => {
-                const isActive = tool.id === props.activeCanvasToolId;
-                return (
-                  <StageToolBtn
-                    key={tool.id}
-                    active={isActive}
-                    root={{
-                      title: tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label,
-                      'aria-label': tool.label,
-                      'aria-pressed': isActive,
-                      'data-testid': `canvas-tool-${tool.id}`,
-                      onClick: () => props.onSelectCanvasTool?.(tool.id),
-                    }}
+          );
+
+          const drawerContent = (() => {
+            if (activeLens === 'pin') {
+              return (
+                <div
+                  className="dw-dock-drawer dw-dock-drawer--pin"
+                  role="status"
+                  data-testid="stage-pin-mode-pill"
+                >
+                  <IconComment />
+                  <span>Click anywhere on canvas to drop a pin</span>
+                  <button
+                    type="button"
+                    className="dw-pin-mode-cancel"
+                    title="Exit pin mode (Esc)"
+                    aria-label="Exit pin mode"
+                    onClick={props.onToggleCommentMode}
                   >
-                    <IconCanvasTool icon={tool.icon ?? tool.id} />
-                  </StageToolBtn>
-                );
-              })}
-              <StageToolSep root={{ 'aria-hidden': true }} />
-            </>
-          ) : null}
-          {props.onResetSim ? (
-            <>
-              <StageToolBtn
-                root={{
-                  title: 'Reset simulation',
-                  'aria-label': 'Reset simulation',
-                  'data-testid': 'transport-reset-sim',
-                  onClick: props.onResetSim,
-                }}
-              >
-                <span className="dw-reset-glyph" aria-hidden="true">↺</span>
-              </StageToolBtn>
-              <StageToolSep root={{ 'aria-hidden': true }} />
-            </>
-          ) : null}
-          {props.onSubmitDirectPrompt ? (
-            <button
-              type="button"
-              className="dw-morph-trigger"
-              title={
-                props.directPromptTargetLabel
-                  ? `Direct "${props.directPromptTargetLabel}" with AI (⌘J)`
-                  : 'Direct with AI (⌘J)'
-              }
-              aria-label="Direct with AI"
-              data-testid="stage-direct-toggle"
-              onClick={() => {
-                setDirectOpen(true);
-                setTimeout(() => directInputRef.current?.focus(), 0);
-              }}
+                    ✕
+                  </button>
+                </div>
+              );
+            }
+
+            if (activeLens === 'direct' && props.onSubmitDirectPrompt) {
+              return (
+                <form
+                  className="dw-dock-drawer dw-dock-drawer--direct"
+                  data-testid="stage-direct-prompt"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    submitDirect();
+                  }}
+                >
+                  <div className="dw-morph-island-top">
+                    <div className="dw-morph-island-chips">
+                      <span className="dw-direct-chip" title="Current AI target">
+                        <span className="dw-direct-spark" aria-hidden="true">✦</span>
+                        <span>{props.directPromptTargetLabel || 'Canvas'}</span>
+                      </span>
+                      {props.hasDoodleStrokes && (props.doodleStrokeCount ?? 0) > 0 ? (
+                        <span className="dw-morph-doodle-chip">
+                          <span
+                            className="dw-morph-doodle-swatch"
+                            style={{ background: props.doodleColor || '#f472b6' }}
+                          />
+                          <span>
+                            {props.doodleStrokeCount} {props.doodleStrokeCount === 1 ? 'doodle' : 'doodles'}
+                          </span>
+                          {props.onUndoDoodle ? (
+                            <button
+                              type="button"
+                              className="dw-direct-chip-clear"
+                              data-testid="doodle-undo-btn"
+                              title="Undo last stroke (⌘Z)"
+                              aria-label="Undo last doodle stroke"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                props.onUndoDoodle?.();
+                              }}
+                            >
+                              ↩
+                            </button>
+                          ) : null}
+                          {props.onClearDoodles ? (
+                            <button
+                              type="button"
+                              className="dw-direct-chip-clear"
+                              data-testid="doodle-clear-btn"
+                              title="Clear all doodles"
+                              aria-label="Clear doodles"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                props.onClearDoodles?.();
+                              }}
+                            >
+                              ×
+                            </button>
+                          ) : null}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="dw-morph-island-right">
+                      {props.doodleActive && props.onDoodleColorChange ? (
+                        <div
+                          className="dw-morph-inks"
+                          data-testid="doodle-color-fan"
+                          role="group"
+                          aria-label="Doodle ink colors"
+                        >
+                          {[
+                            { hex: '#6ee7b7', label: 'Emerald ink' },
+                            { hex: '#7dd3fc', label: 'Sky ink' },
+                            { hex: '#fcd34d', label: 'Amber ink' },
+                            { hex: '#f472b6', label: 'Rose ink' },
+                            { hex: '#f8fafc', label: 'Chalk ink' },
+                          ].map((sw) => {
+                            const selected =
+                              (props.doodleColor || '#6ee7b7').toLowerCase() === sw.hex.toLowerCase();
+                            return (
+                              <button
+                                key={sw.hex}
+                                type="button"
+                                className={`dw-ink-dot${selected ? ' dw-ink-dot--selected' : ''}`}
+                                title={sw.label}
+                                aria-label={sw.label}
+                                aria-pressed={selected}
+                                style={{ background: sw.hex }}
+                                onClick={() => props.onDoodleColorChange?.(sw.hex)}
+                              />
+                            );
+                          })}
+                          <ColorPickerControl
+                            targetId={null}
+                            placement="top"
+                            control={{
+                              kind: 'color',
+                              id: 'doodle-ink',
+                              label: 'Doodle ink',
+                              value: props.doodleColor || '#6ee7b7',
+                              allowGradient: false,
+                              tokenSwatches:
+                                props.doodleTokenSwatches && props.doodleTokenSwatches.length > 0
+                                  ? props.doodleTokenSwatches
+                                  : undefined,
+                              swatches: ['#6ee7b7', '#7dd3fc', '#fcd34d', '#f472b6', '#f8fafc'],
+                            }}
+                            onChange={(_targetId, _controlId, nextColor) => {
+                              props.onDoodleColorChange?.(nextColor);
+                            }}
+                            renderTrigger={({ open, toggle }) => (
+                              <button
+                                type="button"
+                                className={`dw-ink-dot dw-ink-dot--rainbow${open ? ' dw-ink-dot--selected' : ''}`}
+                                title="Custom doodle color"
+                                aria-label="Custom doodle color"
+                                aria-expanded={open}
+                                aria-haspopup="dialog"
+                                data-testid="doodle-custom-color-trigger"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggle(e.currentTarget);
+                                }}
+                              />
+                            )}
+                          />
+                        </div>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="dw-morph-close"
+                        title="Collapse bar (Esc)"
+                        aria-label="Collapse bar"
+                        data-testid="dock-collapse-btn"
+                        onClick={() => {
+                          setDockLens(null);
+                          if (props.doodleActive) props.onOpenDoodle();
+                        }}
+                      >
+                        {props.doodleActive ? 'Done' : 'Esc'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="dw-morph-island-main">
+                    <input
+                      ref={directInputRef}
+                      type="text"
+                      className="dw-direct-input"
+                      value={directDraft}
+                      disabled={props.directPromptBusy}
+                      placeholder={
+                        props.hasDoodleStrokes
+                          ? props.directPromptTargetLabel
+                            ? `Annotate your doodle for "${props.directPromptTargetLabel}"…`
+                            : 'Annotate your doodle…'
+                          : props.directPromptTargetLabel
+                            ? `Direct "${props.directPromptTargetLabel}"…`
+                            : 'Direct this canvas…'
+                      }
+                      aria-label="Direct selection with AI"
+                      data-testid="stage-direct-input"
+                      onChange={(e) => setDirectDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          setDockLens(null);
+                          if (props.doodleActive) props.onOpenDoodle();
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className={`dw-direct-pin-btn${props.doodleActive ? ' dw-direct-pin-btn--active' : ''}`}
+                      style={props.doodleActive && props.doodleColor ? { color: props.doodleColor } : undefined}
+                      title={props.doodleActive ? 'Stop sketching' : 'Sketch on canvas for AI'}
+                      aria-label="Sketch on canvas"
+                      aria-pressed={Boolean(props.doodleActive)}
+                      data-testid="stage-direct-doodle-btn"
+                      onClick={props.onOpenDoodle}
+                    >
+                      <IconPencil />
+                    </button>
+                    <button
+                      type="button"
+                      className="dw-direct-pin-btn"
+                      title="Drop a spatial pin on canvas (C)"
+                      aria-label="Drop comment pin"
+                      data-testid="stage-direct-pin-btn"
+                      onClick={() => {
+                        setDockLens(null);
+                        if (props.doodleActive) props.onOpenDoodle();
+                        props.onToggleCommentMode();
+                      }}
+                    >
+                      <IconComment />
+                    </button>
+                    <button
+                      type="submit"
+                      className="dw-direct-send"
+                      disabled={props.directPromptBusy || !directDraft.trim()}
+                      title="Send to AI Designer (Enter)"
+                      data-testid="stage-direct-submit"
+                    >
+                      {props.directPromptBusy ? '…' : '↵'}
+                    </button>
+                  </div>
+                </form>
+              );
+            }
+
+            if (activeLens === 'animate' && props.timeline && timelineDur > 0) {
+              const scopeId = props.timelineCapability?.scopeId ?? 'stage';
+              const scopeLabel =
+                props.timelineCapability?.scopeLabel ||
+                props.directPromptTargetLabel ||
+                'Scene';
+              const canEditKeyframes = Boolean(
+                props.timelineCapability?.editableKeyframes &&
+                  props.onTimelineEdit &&
+                  props.selectedNodeId,
+              );
+              const nodeKeyframes = (props.timeline.keyframes ?? []).filter(
+                (kf) => !props.selectedNodeId || kf.nodeId === props.selectedNodeId,
+              );
+              const frameTol = props.timeline.fps ? 0.5 / props.timeline.fps : 0.025;
+              const kfAtPlayhead = nodeKeyframes.find(
+                (kf) => Math.abs(kf.timeSeconds - activeTimelineTime) <= frameTol,
+              );
+              const progressPct = Math.max(0, Math.min(100, (activeTimelineTime / timelineDur) * 100));
+              const markers = props.timeline.markers ?? [];
+              const readoutText = props.timeline.fps
+                ? `f${Math.round(activeTimelineTime * props.timeline.fps)} / ${Math.round(timelineDur * props.timeline.fps)}`
+                : `${activeTimelineTime.toFixed(2)}s / ${timelineDur.toFixed(2)}s`;
+              return (
+                <div
+                  className="dw-dock-drawer dw-dock-drawer--animate"
+                  role="group"
+                  aria-label="Animation bar"
+                  data-testid="stage-timeline-pill"
+                >
+                  <div className="dw-timeline-top">
+                    <div className="dw-timeline-top-left">
+                      <span className="dw-direct-chip" title={`Timeline scope: ${scopeLabel}`}>
+                        <IconDockLens icon="animate" />
+                        <span>{scopeLabel}</span>
+                      </span>
+                      {markers.length > 0 ? (
+                        <div className="dw-timeline-marker-chips" role="group" aria-label="Scene markers">
+                          {markers.map((marker) => {
+                            const isMarkerSelected =
+                              marker.active ||
+                              (props.selectedTimelineItem?.kind === 'marker' &&
+                                props.selectedTimelineItem.id === marker.id);
+                            return (
+                              <button
+                                key={`chip-${marker.id}`}
+                                type="button"
+                                className={`dw-timeline-marker-chip${isMarkerSelected ? ' dw-timeline-marker-chip--active' : ''}`}
+                                title={`Jump to ${marker.label} (${marker.timeSeconds.toFixed(2)}s)`}
+                                onClick={() => {
+                                  props.onSelectTimelineItem?.({
+                                    kind: 'marker',
+                                    scopeId,
+                                    id: marker.id,
+                                  });
+                                  if (props.onSelectTimelineMarker) {
+                                    props.onSelectTimelineMarker(marker.id, marker.timeSeconds);
+                                  } else {
+                                    props.onSeekTimeline?.(marker.timeSeconds);
+                                  }
+                                }}
+                              >
+                                {marker.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="dw-timeline-top-right">
+                      {canEditKeyframes ? (
+                        <>
+                          <button
+                            type="button"
+                            className={`dw-timeline-action-btn${kfAtPlayhead ? ' dw-timeline-action-btn--active' : ''}`}
+                            title={kfAtPlayhead ? 'Remove keyframe at playhead' : 'Add keyframe at playhead'}
+                            aria-label={kfAtPlayhead ? 'Remove keyframe' : 'Add keyframe'}
+                            data-testid="timeline-keyframe-toggle"
+                            onClick={() => {
+                              if (!props.selectedNodeId) return;
+                              if (kfAtPlayhead) {
+                                props.onTimelineEdit?.({
+                                  kind: 'deleteKeyframe',
+                                  scopeId,
+                                  nodeId: kfAtPlayhead.nodeId,
+                                  keyframeId: kfAtPlayhead.id,
+                                });
+                              } else {
+                                props.onTimelineEdit?.({
+                                  kind: 'addKeyframe',
+                                  scopeId,
+                                  nodeId: props.selectedNodeId,
+                                  timeSeconds: activeTimelineTime,
+                                });
+                              }
+                            }}
+                          >
+                            {kfAtPlayhead ? '◆' : '+◆'}
+                          </button>
+                          {props.onToggleAutoKey ? (
+                            <button
+                              type="button"
+                              className={`dw-timeline-action-btn${props.autoKey ? ' dw-timeline-action-btn--autokey' : ''}`}
+                              title={props.autoKey ? 'Auto-key ON (edits drop keyframes)' : 'Enable Auto-key recording'}
+                              aria-label="Toggle auto-key"
+                              aria-pressed={Boolean(props.autoKey)}
+                              data-testid="timeline-autokey-toggle"
+                              onClick={props.onToggleAutoKey}
+                            >
+                              ●
+                            </button>
+                          ) : null}
+                        </>
+                      ) : null}
+                      <span className="dw-timeline-readout" data-testid="timeline-readout">
+                        {readoutText}
+                      </span>
+                      <button
+                        type="button"
+                        className="dw-morph-close"
+                        title="Collapse bar (Esc)"
+                        aria-label="Collapse animation bar"
+                        data-testid="dock-collapse-btn"
+                        onClick={() => selectLens(null)}
+                      >
+                        Esc
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="dw-timeline-main">
+                    <button
+                      type="button"
+                      className={`dw-timeline-play${props.timelinePlaying ? ' dw-timeline-play--active' : ''}`}
+                      title={props.timelinePlaying ? 'Pause playback (Space)' : 'Play timeline (Space)'}
+                      aria-label={props.timelinePlaying ? 'Pause' : 'Play'}
+                      aria-pressed={Boolean(props.timelinePlaying)}
+                      data-testid="timeline-play-toggle"
+                      onClick={props.onToggleTimelinePlay}
+                    >
+                      {props.timelinePlaying ? (
+                        <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+                          <rect x="2.2" y="1.8" width="2.7" height="8.4" rx="0.9" />
+                          <rect x="7.1" y="1.8" width="2.7" height="8.4" rx="0.9" />
+                        </svg>
+                      ) : (
+                        <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+                          <path d="M3.2 2.1c0-.62.68-1 1.2-.67l5.8 3.9a.78.78 0 0 1 0 1.34l-5.8 3.9c-.52.34-1.2-.05-1.2-.67V2.1z" />
+                        </svg>
+                      )}
+                    </button>
+
+                    <div className="dw-timeline-track-well">
+                      <div className="dw-timeline-ruler" aria-hidden="true" />
+                      <div
+                        className="dw-timeline-progress"
+                        style={{ width: `${progressPct}%` }}
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="dw-timeline-playhead"
+                        style={{ left: `${progressPct}%` }}
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="range"
+                        className="dw-timeline-scrubber"
+                        aria-label="Scrub timeline"
+                        data-testid="timeline-scrubber"
+                        min={0}
+                        max={timelineDur}
+                        step={Math.max(0.005, timelineDur / 240)}
+                        value={Math.max(0, Math.min(timelineDur, activeTimelineTime))}
+                        onChange={(e) => {
+                          const next = Number(e.target.value);
+                          if (!Number.isFinite(next)) return;
+                          props.onSeekTimeline?.(next);
+                        }}
+                      />
+                      {markers.map((marker) => {
+                        const pct = Math.max(0, Math.min(100, (marker.timeSeconds / timelineDur) * 100));
+                        const isMarkerSelected =
+                          props.selectedTimelineItem?.kind === 'marker' &&
+                          props.selectedTimelineItem.id === marker.id;
+                        return (
+                          <button
+                            key={marker.id}
+                            type="button"
+                            className={`dw-timeline-tick${marker.active || isMarkerSelected ? ' dw-timeline-tick--active' : ''}`}
+                            style={{ left: `${pct}%` }}
+                            title={`${marker.label} (${marker.timeSeconds.toFixed(2)}s)`}
+                            aria-label={`Jump to marker ${marker.label}`}
+                            data-testid={`timeline-marker-${marker.id}`}
+                            onClick={() => {
+                              props.onSelectTimelineItem?.({
+                                kind: 'marker',
+                                scopeId,
+                                id: marker.id,
+                              });
+                              if (props.onSelectTimelineMarker) {
+                                props.onSelectTimelineMarker(marker.id, marker.timeSeconds);
+                              } else {
+                                props.onSeekTimeline?.(marker.timeSeconds);
+                              }
+                            }}
+                          />
+                        );
+                      })}
+                      {nodeKeyframes.map((kf) => {
+                        const pct = Math.max(0, Math.min(100, (kf.timeSeconds / timelineDur) * 100));
+                        const isKfSelected =
+                          props.selectedTimelineItem?.kind === 'keyframe' &&
+                          props.selectedTimelineItem.id === kf.id;
+                        return (
+                          <button
+                            key={kf.id}
+                            type="button"
+                            className={`dw-timeline-keyframe${isKfSelected ? ' dw-timeline-keyframe--selected' : ''}`}
+                            style={{ left: `${pct}%` }}
+                            title={`Keyframe at ${kf.timeSeconds.toFixed(2)}s (${kf.properties.join(', ')})`}
+                            aria-label={`Select keyframe at ${kf.timeSeconds.toFixed(2)} seconds`}
+                            data-testid={`timeline-keyframe-${kf.id}`}
+                            onClick={() => {
+                              props.onSelectTimelineItem?.({
+                                kind: 'keyframe',
+                                scopeId,
+                                nodeId: kf.nodeId,
+                                id: kf.id,
+                              });
+                              props.onSeekTimeline?.(kf.timeSeconds);
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
+            if (activeLens === 'canvas' && props.canvasTools && props.canvasTools.length > 1 && props.onSelectCanvasTool) {
+              return (
+                <div
+                  className="dw-dock-drawer dw-dock-drawer--canvas"
+                  role="tabpanel"
+                  aria-label="Canvas tools"
+                  data-testid="dock-drawer-canvas"
+                >
+                  <div className="dw-dock-canvas-tools">
+                    {props.canvasTools.map((tool) => {
+                      const isActive = tool.id === props.activeCanvasToolId;
+                      return (
+                        <StageToolBtn
+                          key={tool.id}
+                          active={isActive}
+                          root={{
+                            title: tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label,
+                            'aria-label': tool.label,
+                            'aria-pressed': isActive,
+                            'data-testid': `canvas-tool-${tool.id}`,
+                            onClick: () => props.onSelectCanvasTool?.(tool.id),
+                          }}
+                        >
+                          <IconCanvasTool icon={tool.icon ?? tool.id} />
+                        </StageToolBtn>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    className="dw-dock-collapse-btn"
+                    title="Collapse tools (Esc)"
+                    aria-label="Collapse canvas tools"
+                    data-testid="dock-collapse-btn"
+                    onClick={() => selectLens(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            }
+
+            return null;
+          })();
+
+          const dockMode = drawerContent ? (activeLens ?? 'resting') : 'resting';
+          const shellClass = `dw-dock-shell${
+            drawerContent ? ` dw-dock-shell--expanded dw-dock-shell--${dockMode}` : ''
+          }`;
+
+          // Unified tabbed dock: bottom tab bar stays persistently visible; active tab expands above a horizontal divider.
+          return (
+            <div
+              className={shellClass}
+              role="toolbar"
+              aria-label="Stage control bar"
+              data-testid="stage-toolbar"
+              data-dock-mode={dockMode}
+              onPointerDown={(e) => e.stopPropagation()}
             >
-              <span className="dw-direct-spark" aria-hidden="true">✦</span>
-              {props.hasDoodleStrokes && (props.doodleStrokeCount ?? 0) > 0 ? (
-                <span
-                  className="dw-morph-trigger-dot"
-                  data-testid="stage-doodle-badge"
-                  aria-hidden="true"
-                  style={{ background: props.doodleColor || '#f472b6' }}
-                />
+              {drawerContent ? (
+                <div className="dw-dock-drawer-wrap">
+                  {drawerContent}
+                </div>
               ) : null}
-            </button>
-          ) : (
-            <StageToolBtn
-              active={props.placingComment}
-              root={{
-                title: 'Comment pin',
-                'aria-label': 'Comment pin',
-                'aria-pressed': props.placingComment,
-                onClick: props.onToggleCommentMode,
-              }}
-            >
-              <IconComment />
-            </StageToolBtn>
-          )}
 
-          <StageToolSep root={{ 'aria-hidden': true }} />
+              <div className="dw-dock-tab-bar" data-testid="dock-tab-bar">
+                <div className="dw-dock-tab-left">
+                  {effectiveLenses.length > 0 ? renderLensRail() : null}
+                  {props.onResetSim ? (
+                    <>
+                      {effectiveLenses.length > 0 ? <StageToolSep root={{ 'aria-hidden': true }} /> : null}
+                      <StageToolBtn
+                        root={{
+                          title: 'Reset simulation',
+                          'aria-label': 'Reset simulation',
+                          'data-testid': 'transport-reset-sim',
+                          onClick: props.onResetSim,
+                        }}
+                      >
+                        <span className="dw-reset-glyph" aria-hidden="true">↺</span>
+                      </StageToolBtn>
+                    </>
+                  ) : null}
+                  {!props.onSubmitDirectPrompt ? (
+                    <StageToolBtn
+                      active={props.placingComment}
+                      root={{
+                        title: 'Comment pin',
+                        'aria-label': 'Comment pin',
+                        'aria-pressed': props.placingComment,
+                        onClick: props.onToggleCommentMode,
+                      }}
+                    >
+                      <IconComment />
+                    </StageToolBtn>
+                  ) : null}
+                </div>
 
-          <div className="dw-zoom-group" role="group" aria-label="Zoom">
-            <button
-              type="button"
-              className="dw-zoom-step"
-              title="Zoom out (⌘-)"
-              data-testid="zoom-out"
-              onClick={props.onZoomOut}
-            >
-              <IconMinus />
-            </button>
-            <button
-              type="button"
-              className="dw-zoom-pct"
-              title="Reset zoom (⌘0)"
-              data-testid="zoom-pct"
-              onClick={props.onZoomReset}
-            >
-              {zoomPct}
-            </button>
-            <button
-              type="button"
-              className="dw-zoom-step"
-              title="Zoom in (⌘+)"
-              data-testid="zoom-in"
-              onClick={props.onZoomIn}
-            >
-              <IconPlus />
-            </button>
-          </div>
+                <div className="dw-dock-tab-right">
+                  {effectiveLenses.length > 0 || props.onResetSim || !props.onSubmitDirectPrompt ? (
+                    <StageToolSep root={{ 'aria-hidden': true }} />
+                  ) : null}
 
-          {props.dotCount > 0 ? (
-            <>
-              <StageToolSep className="dw-telemetry-meta" root={{ 'aria-hidden': true }} />
-              <span className="dw-tool-meta dw-telemetry-meta">
-                {props.fps > 0 ? `${props.fps} fps · ` : ''}
-                {dotsLabel}
-              </span>
-            </>
-          ) : null}
-        </StageToolbarPill>
-        </>
-        )}
+                  <div className="dw-zoom-group" role="group" aria-label="Zoom">
+                    <button
+                      type="button"
+                      className="dw-zoom-step"
+                      title="Zoom out (⌘-)"
+                      data-testid="zoom-out"
+                      onClick={props.onZoomOut}
+                    >
+                      <IconMinus />
+                    </button>
+                    <button
+                      type="button"
+                      className="dw-zoom-pct"
+                      title="Reset zoom (⌘0)"
+                      data-testid="zoom-pct"
+                      onClick={props.onZoomReset}
+                    >
+                      {zoomPct}
+                    </button>
+                    <button
+                      type="button"
+                      className="dw-zoom-step"
+                      title="Zoom in (⌘+)"
+                      data-testid="zoom-in"
+                      onClick={props.onZoomIn}
+                    >
+                      <IconPlus />
+                    </button>
+                  </div>
+
+                  {props.dotCount > 0 ? (
+                    <>
+                      <StageToolSep className="dw-telemetry-meta" root={{ 'aria-hidden': true }} />
+                      <span className="dw-tool-meta dw-telemetry-meta">
+                        {props.fps > 0 ? `${props.fps} fps · ` : ''}
+                        {dotsLabel}
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
       ) : null}
     </>

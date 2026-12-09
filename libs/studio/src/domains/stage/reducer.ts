@@ -191,6 +191,8 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.playtest = null;
       st.timelinePlaying = false;
       st.timelineTimeSeconds = null;
+      st.activeDockLens = null;
+      st.selectedTimelineItem = null;
       st.renderInspectorSections = [];
       st.runtimeLayers = [];
       st.lastCueFlash = null;
@@ -213,6 +215,8 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.playtest = null;
       st.timelinePlaying = false;
       st.timelineTimeSeconds = null;
+      st.activeDockLens = null;
+      st.selectedTimelineItem = null;
       st.renderInspectorSections = [];
       st.runtimeLayers = [];
       st.lastCueFlash = null;
@@ -447,9 +451,54 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       }
       return;
     }
+    case 'ui/dockLensChanged': {
+      const next = event.lens;
+      st.activeDockLens = next;
+      if (next !== 'animate') {
+        st.selectedTimelineItem = null;
+      }
+      return;
+    }
+    case 'ui/autoKeyToggled': {
+      st.autoKey = typeof event.enabled === 'boolean' ? event.enabled : !st.autoKey;
+      return;
+    }
+    case 'ui/timelineItemSelected': {
+      st.selectedTimelineItem = event.item;
+      return;
+    }
+    case 'ui/doodleModeChanged': {
+      if (event.mode === 'stroke') {
+        st.activeDockLens = 'direct';
+      }
+      return;
+    }
+    case 'ui/entitySelected': {
+      st.selectedTimelineItem = null;
+      return;
+    }
+    case 'ui/escapePressed': {
+      if (
+        draft.modals.doodle ||
+        draft.modals.newProject ||
+        draft.canvas.placingComment ||
+        draft.workspace.designPopover ||
+        draft.session.doodleMode !== 'off'
+      ) {
+        return;
+      }
+      if (st.selectedTimelineItem !== null) {
+        st.selectedTimelineItem = null;
+      } else if (st.activeDockLens !== null) {
+        st.activeDockLens = null;
+      }
+      return;
+    }
     case 'ui/previewToggled': {
       st.timelinePlaying = false;
       st.timelineTimeSeconds = null;
+      st.activeDockLens = null;
+      st.selectedTimelineItem = null;
       if (draft.workspace.previewMode) {
         st.playing = true;
       }

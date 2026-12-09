@@ -459,6 +459,16 @@ export type PlaytestTimelineMarker = {
   active?: boolean;
 };
 
+export type PlaytestKeyframe = {
+  id: string;
+  /** Owning layer/node ID matching Studio selection. */
+  nodeId: string;
+  timeSeconds: number;
+  /** Animated property names keyed at this timestamp (e.g. `['x', 'y', 'scale']`). */
+  properties: readonly string[];
+  easing?: string;
+};
+
 export type PlaytestTimelineSnapshot = {
   /** Total duration of the scrubbable timeline in seconds. */
   durationSeconds: number;
@@ -466,8 +476,14 @@ export type PlaytestTimelineSnapshot = {
   currentTimeSeconds: number;
   /** Optional composition frame rate for optional frame readout. */
   fps?: number;
-  /** Optional named timeline markers rendered as clickable ticks on the scrub bar. */
+  /** Optional playback loop mode (`loop` | `pingpong` | `once`). */
+  loopMode?: import('./engine.ts').TimelineLoopMode;
+  /** Optional playback speed multiplier. */
+  speed?: number;
+  /** Optional named timeline markers rendered as clickable/editable ticks on the scrub bar. */
   markers?: PlaytestTimelineMarker[];
+  /** Optional per-layer keyframe markers rendered on the editable Animation Bar. */
+  keyframes?: PlaytestKeyframe[];
 };
 
 export type PlaytestStateSnapshot = {
@@ -699,6 +715,12 @@ export type StageHost = {
     time?: number;
     format?: 'png' | 'webp' | 'svg';
   }) => Promise<CapturedFrameResult | null>;
+  /** Optional per-node capability refinement for Studio's Morphing Control Bar. */
+  describeNodeCapabilities?: (
+    nodeId: string | null,
+  ) => Partial<import('./engine.ts').NodeBarCapabilities> | null;
+  /** Optional target-agnostic timeline edit hook (preview/commit single undo step). */
+  applyTimelineEdit?: (command: import('./engine.ts').TimelineEditCommand) => void | Promise<void>;
   /** Optional authoring capability (present on studio-authorable hosts). */
   readonly authoring?: AuthoringHost;
   /** Optional target-agnostic visual interaction facet (hitTest, measure, drop targets, live overlays). */
