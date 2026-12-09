@@ -9,17 +9,18 @@
 // - Coalesced pointer/stylus ring buffer (`ctx.pointerSamples`) populated by `StageHost.pushPointerSamples`.
 // - Shared single write-back channel (`PcMutationOp[]`), inferred capabilities, and `snapshot`/`restore` HMR.
 
-import type {
-  Box,
-  DropActionSpec,
-  GizmoSpec,
-  HitCandidate,
-  HitTestRequest,
-  HitTestResult,
-  PointerSample,
-  RenderEnginePlugin,
-  StageHost,
-  StageInteractionHost,
+import {
+  createStageGeometryChannel,
+  type Box,
+  type DropActionSpec,
+  type GizmoSpec,
+  type HitTestRequest,
+  type HitTestResult,
+  type NodeRect,
+  type PointerSample,
+  type RenderEnginePlugin,
+  type StageHost,
+  type StageInteractionHost,
 } from '@dotwork/stage-protocol';
 import {
   buildWebEngineScene,
@@ -523,11 +524,57 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         });
       };
 
+      let geomRevision = 0;
+      const geometry = createStageGeometryChannel({
+        targetId,
+        space: 'world-px',
+        emit,
+      });
+
+      const commitGpuBounds = (liveOnly: boolean) => {
+        if (disposed) return;
+        const nodes: NodeRect[] = [];
+        let z = 0;
+        if (spec.bounds) {
+          const raw = spec.bounds(scene, width, height);
+          for (const [id, box] of Object.entries(raw)) {
+            nodes.push({
+              nodeId: id,
+              sourceId: id,
+              label: id,
+              role: 'object',
+              bounds: box,
+              zOrder: z++,
+            });
+          }
+        } else if (width > 0 && height > 0) {
+          const primary = scene.nodes[0];
+          const surfId = primary?.sourceId ?? targetId;
+          nodes.push({
+            nodeId: surfId,
+            sourceId: surfId,
+            label: primary?.name ?? spec.schema?.label ?? targetId,
+            role: 'surface',
+            bounds: { x: 0, y: 0, width, height },
+            zOrder: 0,
+          });
+        }
+        geometry.commit({
+          revision: ++geomRevision,
+          epoch: geometry.getEpoch(),
+          nodes,
+          liveOnly,
+        });
+      };
+
       const scheduleTick = () => {
         if (disposed || !playing || typeof requestAnimationFrame !== 'function') return;
         rafId = requestAnimationFrame(() => {
           rafId = null;
           renderFrame(descriptor.fixedStepSecs);
+          if (spec.bounds && geometry.hasObservers()) {
+            commitGpuBounds(true);
+          }
           scheduleTick();
         });
       };
@@ -546,9 +593,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
           rootNode?.args ?? {},
         );
         emit({ kind: 'inspectorUpdated', sections });
-        if (spec.bounds) {
-          emit({ kind: 'rectsUpdated', rects: spec.bounds(scene, width, height) });
-        }
+        commitGpuBounds(false);
         renderFrame(descriptor.fixedStepSecs);
       };
 
@@ -587,58 +632,18 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         }
         emit({ kind: 'ready', scenes: [], sceneIndex: 0 } as unknown as import('@dotwork/stage-protocol').RendererFact);
         renderFrame(descriptor.fixedStepSecs);
+        commitGpuBounds(false);
         scheduleTick();
       };
 
-      const interaction: StageInteractionHost | undefined = spec.bounds
-        ? {
-            async hitTest(request: HitTestRequest): Promise<HitTestResult> {
-              const bounds = spec.bounds!(scene, width, height);
-              const hits: Array<{ id: string; box: Box; area: number }> = [];
-              for (const [id, box] of Object.entries(bounds)) {
-                if (
-                  box.width > 0 &&
-                  box.height > 0 &&
-                  request.point.x >= box.x &&
-                  request.point.x <= box.x + box.width &&
-                  request.point.y >= box.y &&
-                  request.point.y <= box.y + box.height
-                ) {
-                  hits.push({ id, box, area: box.width * box.height });
-                }
-              }
-              hits.sort((a, b) => b.area - a.area);
-              const path: HitCandidate[] = hits.map(({ id, box }) => ({
-                ref: {
-                  targetId,
-                  surfaceId: request.surfaceId,
-                  mountPath: [],
-                  runtimeId: id,
-                  virtId: id,
-                  sourceId: id,
-                },
-                label: id,
-                role: 'object',
-                selectable: true,
-                drillable: false,
-                overlays: [
-                  {
-                    id: `hit:${id}`,
-                    shape: { kind: 'rect', box },
-                    tone: request.intent === 'hover' ? 'hover' : 'selection',
-                    label: id,
-                  },
-                ],
-              }));
-              return {
-                requestId: request.requestId,
-                revision,
-                target: path.length > 0 ? path[path.length - 1]! : null,
-                path,
-              };
-            },
-          }
-        : undefined;
+      const interaction: StageInteractionHost = {
+        async hitTest(request: HitTestRequest): Promise<HitTestResult> {
+          return geometry.hitTest(request);
+        },
+        observeSelection(refs, listener) {
+          return geometry.observeSelection(refs, listener);
+        },
+      };
 
       const host: StageHost & SnapshotCapableHost = {
         send(cmd) {
@@ -652,6 +657,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
                 canvas.height = Math.max(1, Math.round(height * dpr));
               }
               renderFrame(descriptor.fixedStepSecs);
+              commitGpuBounds(false);
               scheduleTick();
               return;
             }
@@ -670,6 +676,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
                 canvas.height = Math.max(1, Math.round(height * dpr));
               }
               renderFrame(0);
+              commitGpuBounds(false);
               return;
             }
             case 'applyPayload': {
@@ -680,9 +687,7 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
             case 'setMode': {
               mode = cmd.mode;
               renderFrame(0);
-              if (spec.bounds) {
-                emit({ kind: 'rectsUpdated', rects: spec.bounds(scene, width, height) });
-              }
+              commitGpuBounds(false);
               return;
             }
             case 'setPlaying': {
@@ -771,9 +776,10 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
           glRunner?.dispose();
           glRunner = null;
           stepper.dispose();
+          geometry.dispose();
           listeners.clear();
         },
-        ...(interaction ? { interaction } : {}),
+        interaction,
       };
 
       return host;

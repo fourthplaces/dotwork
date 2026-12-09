@@ -27,6 +27,7 @@ import type {
 } from './protocol.ts';
 import { DEFAULT_STYLE_KNOBS } from './protocol.ts';
 import { DEFAULT_PALETTE } from './palette.ts';
+import { measureCompiledRects } from './rectMeasure.ts';
 import { resolveRenderStyle } from './style.ts';
 import { createParticleBehaviorBridge } from './behaviorBridge.ts';
 import {
@@ -325,71 +326,13 @@ async function encodeCanvasJpeg(
   return tmp.toDataURL('image/jpeg', 0.8);
 }
 
-/** Measure tight percentile-trimmed [0..1] bounding boxes directly from compiled particle dot clouds. */
 function measureCompiledEntityRects(
   built: CompiledBook | null,
   entities: RenderedEntity[],
   stageWidth: number,
   stageHeight: number,
 ): Record<string, Box> {
-  const rects: Record<string, Box> = {};
-  for (const e of entities) rects[e.id] = e.normRect;
-  if (!built || built.count <= 0 || typeof built.entityId !== 'function') return rects;
-
-  const pic = built.picture(0);
-  const entArr = pic?.entity;
-  if (!pic || !entArr || pic.n <= 0) return rects;
-
-  const frame = pic.at(0);
-  const xs = frame?.x;
-  const ys = frame?.y;
-  if (!xs || !ys) return rects;
-
-  const idToName = new Map<number, string>();
-  const nonBackdrops = new Set<string>();
-  for (const e of entities) {
-    if (e.isBackdrop) continue;
-    idToName.set(built.entityId(e.id), e.id);
-    nonBackdrops.add(e.id);
-  }
-  if (nonBackdrops.size === 0) return rects;
-
-  const buckets = new Map<string, { xs: number[]; ys: number[] }>();
-  for (const name of nonBackdrops) buckets.set(name, { xs: [], ys: [] });
-
-  const w = Math.max(1, stageWidth);
-  const h = Math.max(1, stageHeight);
-  const unit = Math.min(w / 2.4, h / 1.8);
-  const total = Math.min(pic.n, entArr.length, xs.length, ys.length);
-  // Stride-sample up to ~12k dots so measurement takes < 1ms even on huge scenes
-  const step = Math.max(1, Math.floor(total / 12000));
-
-  for (let i = 0; i < total; i += step) {
-    const name = idToName.get(entArr[i]);
-    if (!name) continue;
-    const x = xs[i];
-    const y = ys[i];
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    const b = buckets.get(name)!;
-    b.xs.push(0.5 + (x * unit) / w);
-    b.ys.push(0.5 + (y * unit) / h);
-  }
-
-  for (const [name, b] of buckets.entries()) {
-    if (b.xs.length < 8) continue;
-    b.xs.sort((a, c) => a - c);
-    b.ys.sort((a, c) => a - c);
-    const lo = Math.floor(b.xs.length * 0.02);
-    const hi = Math.max(lo, Math.min(b.xs.length - 1, Math.floor(b.xs.length * 0.98)));
-    const pad = 0.015;
-    const minX = Math.max(0.01, Math.min(0.95, b.xs[lo] - pad));
-    const maxX = Math.max(minX + 0.06, Math.min(0.99, b.xs[hi] + pad));
-    const minY = Math.max(0.01, Math.min(0.95, b.ys[lo] - pad));
-    const maxY = Math.max(minY + 0.06, Math.min(0.99, b.ys[hi] + pad));
-    rects[name] = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-  }
-
-  return rects;
+  return measureCompiledRects(built, 0, entities, stageWidth, stageHeight);
 }
 
 export function createRendererCore(

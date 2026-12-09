@@ -2,8 +2,10 @@
 // Plugs into any `RenderEngineRegistry` identically to `html` and `dotwork/brushwork`.
 
 import {
+  createStageGeometryChannel,
   evaluateDropCompatibility,
   type AuthoringHost,
+  type Box,
   type CanvasToolSpec,
   type CapturedFrameResult,
   type DropActionSpec,
@@ -16,6 +18,7 @@ import {
   type NodeRef,
   type RenderEngineHostContext,
   type RenderEnginePlugin,
+  type RendererFact,
   type StageHost,
   type StageInteractionHost,
   type SurfaceId,
@@ -280,6 +283,42 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
         ensureWasm: options?.ensureWasm,
         loadModule: options?.loadModule,
       });
+      const skinListeners = new Set<(fact: RendererFact) => void>();
+      const emitSkinFact = (fact: RendererFact) => {
+        for (const fn of skinListeners) fn(fact);
+      };
+      let skinWidth = 640;
+      let skinHeight = 400;
+      let skinGeomRev = 0;
+      const skinGeometry = createStageGeometryChannel({
+        targetId: 'dotwork/skin',
+        space: 'normalized',
+        emit: emitSkinFact,
+        toStageCssBox: (nr: Box): Box => ({
+          x: nr.x * skinWidth,
+          y: nr.y * skinHeight,
+          width: nr.width * skinWidth,
+          height: nr.height * skinHeight,
+        }),
+      });
+      const emitSkinSurfaceRect = (surfaceId: SurfaceId = 'main') => {
+        skinGeometry.commit({
+          revision: ++skinGeomRev,
+          epoch: skinGeometry.getEpoch(),
+          surfaceId,
+          nodes: [
+            {
+              nodeId: moduleId,
+              sourceId: moduleId,
+              label: moduleId,
+              role: 'surface',
+              bounds: { x: 0, y: 0, width: 1, height: 1 },
+              zOrder: 0,
+            },
+          ],
+        });
+      };
+      const innerUnsub = inner.subscribe((fact) => emitSkinFact(fact));
       const unsubSignals = ctx.signals?.subscribe('*', () => {
         const snap = ctx.signals?.snapshot() ?? {};
         for (const [driver, value] of Object.entries(snap)) {
@@ -291,13 +330,19 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
 
       const attachSurfaceElement = (surfaceId: SurfaceId, container: HTMLElement | null) => {
         inner.authoring?.attachSurfaceElement?.(surfaceId, container);
-        if (!container) return;
+        if (!container) {
+          skinGeometry.resetEpoch(surfaceId);
+          return;
+        }
 
         const rect = container.getBoundingClientRect?.();
         const width = Math.max(120, Math.round(rect?.width || 320));
         const height = Math.max(120, Math.round(rect?.height || 180));
+        skinWidth = width;
+        skinHeight = height;
         const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
         inner.send({ kind: 'mount', width, height, dpr });
+        emitSkinSurfaceRect(surfaceId);
 
         if (compiledMeta.initialParams) {
           for (const [k, v] of Object.entries(compiledMeta.initialParams)) {
@@ -351,7 +396,7 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
           };
           return {
             requestId: req.requestId,
-            revision: 1,
+            revision: skinGeometry.getRevision(),
             target: cand,
             path: [cand],
           };
@@ -409,10 +454,18 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
                 inner.authoring?.setParam?.(k, v);
               }
             }
+            emitSkinSurfaceRect();
             return;
+          }
+          if (command.kind === 'resize') {
+            skinWidth = Math.max(1, command.width);
+            skinHeight = Math.max(1, command.height);
+            skinGeometry.notifyObservers();
           }
           if (command.kind === 'applyControl' && command.control.kind === 'surface') {
             const { width, height, backingScale } = command.control.surface;
+            skinWidth = Math.max(1, width);
+            skinHeight = Math.max(1, height);
             const dpr = backingScale ?? 1;
             inner.send({ kind: 'resize', width, height, dpr });
             inner.send({
@@ -420,17 +473,30 @@ export function createSkinEnginePlugin(options?: SkinEnginePluginOptions): Rende
               surfaceId: 'canvas-1',
               viewport: { width, height, dpr },
             });
+            emitSkinSurfaceRect();
             return;
           }
           inner.send(command);
         },
-        subscribe: inner.subscribe,
+        subscribe(listener) {
+          skinListeners.add(listener);
+          if (skinGeomRev > 0) {
+            listener({ kind: 'rectsUpdated', rects: skinGeometry.getFlatRects() });
+            listener({ kind: 'nodeRectsUpdated', rects: skinGeometry.getNodeRects() });
+          }
+          return () => {
+            skinListeners.delete(listener);
+          };
+        },
         applyDocument: inner.applyDocument,
         setControl: inner.setControl,
         invokeAction: inner.invokeAction,
         captureFrame,
         dispose() {
+          innerUnsub();
           unsubSignals?.();
+          skinGeometry.dispose();
+          skinListeners.clear();
           inner.dispose();
         },
         authoring,

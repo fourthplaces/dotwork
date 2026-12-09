@@ -883,3 +883,155 @@ test('Multi-screen @frame artboard mode: parallel render, frame headers, drag-to
 
   host.dispose();
 });
+
+test('Wave 2: Frames mode projects & clips child rects, disambiguates duplicate instances, purges on drill-in, and draws new @frame on backdrop', async () => {
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    const parsed = new URL(String(input), 'http://127.0.0.1:8659');
+    const component = parsed.searchParams.get('component') ?? 'PulseWorkoutsScreen';
+    const width = Number(parsed.searchParams.get('width') ?? 393);
+    const height = Number(parsed.searchParams.get('height') ?? 852);
+    const rects =
+      component === 'PulseWorkoutsScreen'
+        ? {
+            'el:PulseWorkoutsScreen:root': {
+              x: 0,
+              y: 0,
+              width: 393,
+              height: 852,
+              sourceId: 'el:PulseWorkoutsScreen:root',
+            },
+            'el:row@0': { x: 20, y: 120, width: 353, height: 72, sourceId: 'el:row' },
+            'el:row@1': { x: 20, y: 210, width: 353, height: 72, sourceId: 'el:row' },
+            'el:scrolled_off': { x: 20, y: 1100, width: 353, height: 72, sourceId: 'el:scrolled_off' },
+          }
+        : {
+            'el:card': { x: 20, y: 140, width: 353, height: 100, sourceId: 'el:card' },
+          };
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          ok: true,
+          components: ['PulseDashboardScreen', 'PulseWorkoutsScreen'],
+          preview: {
+            pngBase64: 'iVBORw0KGgo=',
+            width,
+            height,
+            scale: 2,
+            colorScheme: 'dark',
+            component,
+            rects,
+            cached: true,
+          },
+        };
+      },
+    } as unknown as Response;
+  }) as typeof fetch;
+
+  const initialPayload = {
+    instrumentedSwift: 'struct PulseWorkoutsScreen {}',
+    previewableComponents: ['PulseDashboardScreen', 'PulseWorkoutsScreen'],
+    defaultComponent: 'PulseDashboardScreen',
+    frames: [
+      {
+        id: 'comp:PulseDashboardScreen',
+        rootId: 'el:PulseDashboardScreen:root',
+        component: 'PulseDashboardScreen',
+        x: 0,
+        y: 0,
+        width: 393,
+        height: 852,
+      },
+      {
+        id: 'comp:PulseWorkoutsScreen',
+        rootId: 'el:PulseWorkoutsScreen:root',
+        component: 'PulseWorkoutsScreen',
+        x: 440,
+        y: 0,
+        width: 393,
+        height: 852,
+      },
+    ],
+  };
+
+  const plugin = defineStreamSurfacePlugin({
+    targetId: 'swiftui',
+    label: 'SwiftUI Native',
+    primitives: { stack: 'VStack', row: 'HStack', overlay: 'ZStack', text: 'Text' },
+    resolvePreview: () => ({
+      buildPreviewUrl: ({ component, width, height, scale, colorScheme }) =>
+        `/api/dotwork/sessions/s1/native-preview/app.pc?component=${component ?? ''}&width=${width}&height=${height}&scale=${scale}&colorScheme=${colorScheme}`,
+      fetchImpl: fakeFetch,
+    }),
+  });
+  assert.equal(plugin.capabilities.rectSpace, 'world-px');
+
+  const host = plugin.createHost({ registry: new RenderEngineRegistry(), initialPayload });
+  const facts: Array<{ kind: string; [k: string]: unknown }> = [];
+  host.subscribe((fact) => facts.push(fact as { kind: string; [k: string]: unknown }));
+
+  const container = new MockEl('div');
+  container.rect = { left: 0, top: 0, width: 1400, height: 900 };
+  host.authoring?.attachSurfaceElement?.('root', container as unknown as HTMLElement);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const latestNodeRects = [...facts].reverse().find((f) => f.kind === 'nodeRectsUpdated') as
+    | { kind: 'nodeRectsUpdated'; rects: Record<string, { nodeId: string; sourceId: string; bounds: Box }> }
+    | undefined;
+  assert.ok(latestNodeRects, 'nodeRectsUpdated emitted with projected child rects');
+  const row0 = latestNodeRects!.rects['PulseWorkoutsScreen::el:row@0'];
+  const row1 = latestNodeRects!.rects['PulseWorkoutsScreen::el:row@1'];
+  assert.ok(row0 && row1, 'both duplicate row instances projected distinctly');
+  assert.equal(
+    latestNodeRects!.rects['PulseWorkoutsScreen::el:scrolled_off'],
+    undefined,
+    'scrolled-off child outside bezel clipped out cleanly',
+  );
+
+  // 1-click inside 2nd row hits exact instance @1 (`role: 'object'`) above outer screen `frame`!
+  const hitRow1 = await host.interaction!.hitTest({
+    requestId: 10,
+    surfaceId: 'main',
+    point: { x: row1!.bounds.x + 20, y: row1!.bounds.y + 10 },
+    intent: 'select',
+    currentSelection: null,
+  });
+  assert.equal(hitRow1.target?.ref.runtimeId, 'PulseWorkoutsScreen::el:row@1');
+  assert.equal(hitRow1.target?.ref.sourceId, 'el:row');
+
+  // Backdrop drag with Container (F) tool outside existing artboards creates a new `@frame` screen!
+  const drawScreenPlan = plugin.buildToolGestureOps?.(
+    {
+      toolId: 'frame',
+      points: [
+        [0.01, 0.2],
+        [0.14, 0.7],
+      ],
+      start: [0.01, 0.2],
+      end: [0.14, 0.7],
+      surfaceSize: { width: 1400, height: 900 },
+    },
+    { targetId: 'swiftui', parentId: 'el:PulseDashboardScreen:root' },
+  );
+  assert.equal(drawScreenPlan?.ops[0]?.op, 'createComponent');
+  assert.equal(drawScreenPlan?.ops[1]?.op, 'setFrameBounds');
+
+  // Double-click inside Workouts row drills into PulseWorkoutsScreen live view & purges Frames rects via resetEpoch!
+  const factsBeforeDrill = facts.length;
+  await host.interaction!.hitTest({
+    requestId: 11,
+    surfaceId: 'main',
+    point: { x: row1!.bounds.x + 20, y: row1!.bounds.y + 10 },
+    intent: 'drill-in',
+    currentSelection: null,
+  });
+  const purgedNodeRects = facts
+    .slice(factsBeforeDrill)
+    .find((f) => f.kind === 'nodeRectsUpdated') as
+    | { kind: 'nodeRectsUpdated'; rects: Record<string, unknown> }
+    | undefined;
+  assert.deepEqual(purgedNodeRects?.rects, {}, 'resetEpoch purged Frames nodeRects on drill-in');
+
+  host.dispose();
+});

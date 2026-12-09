@@ -25,6 +25,8 @@ pub struct NativePreviewRect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -326,14 +328,26 @@ private func _dwRenderNativePreview() throws {{
         exit(4)
     }}
 
-    var rectDict: [String: [String: Double]] = [:]
+    var counts: [String: Int] = [:]
     for entry in collector.entries {{
         if entry.width > 0 || entry.height > 0 {{
-            rectDict[entry.id] = [
+            counts[entry.id, default: 0] += 1
+        }}
+    }}
+    var seen: [String: Int] = [:]
+    var rectDict: [String: [String: Any]] = [:]
+    for entry in collector.entries {{
+        if entry.width > 0 || entry.height > 0 {{
+            let total = counts[entry.id] ?? 1
+            let idx = seen[entry.id, default: 0]
+            seen[entry.id] = idx + 1
+            let key = total > 1 ? "\(entry.id)@\(idx)" : entry.id
+            rectDict[key] = [
                 "x": (entry.x * 100.0).rounded() / 100.0,
                 "y": (entry.y * 100.0).rounded() / 100.0,
                 "width": (entry.width * 100.0).rounded() / 100.0,
                 "height": (entry.height * 100.0).rounded() / 100.0,
+                "sourceId": entry.id,
             ]
         }}
     }}
@@ -559,7 +573,7 @@ pub fn render_swiftui_native_preview(
 
     let cache_key = crate::dotproj::sha256_hex(
         format!(
-            "v1|{}|{}|{}x{}@{:.2}|{}",
+            "v2|{}|{}|{}x{}@{:.2}|{}",
             req.component,
             req.color_scheme,
             req.width,

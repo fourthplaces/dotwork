@@ -3,6 +3,7 @@
 
 import {
   attachWebGlContextRecovery,
+  createStageGeometryChannel,
   evaluateDropCompatibility,
   type AuthoringHost,
   type BookDocument,
@@ -20,8 +21,8 @@ import {
   type EngineSelectionManipulator,
   type HitCandidate,
   type InspectorSection,
+  type NodeRect,
   type NodeRef,
-  type OverlayPrimitive,
   type RenderEngineHostContext,
   type RenderEnginePlugin,
   type RendererCommand,
@@ -495,16 +496,8 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
       let stageWidth = 640;
       let stageHeight = 400;
       let documentRevision = 0;
+      let geomRevision = 0;
       let frameSeq = 0;
-      const selectionObservers = new Set<{
-        refs: readonly NodeRef[];
-        listener: (update: {
-          surfaceId: SurfaceId;
-          revision: number;
-          frameId?: number;
-          overlays: OverlayPrimitive[];
-        }) => void;
-      }>();
 
       const normToCssBox = (nr: Box): Box => ({
         x: nr.x * stageWidth,
@@ -513,39 +506,61 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
         height: nr.height * stageHeight,
       });
 
-      const notifySelectionObservers = () => {
-        if (selectionObservers.size === 0) return;
-        frameSeq += 1;
-        for (const sub of selectionObservers) {
-          const overlays: OverlayPrimitive[] = [];
-          for (const ref of sub.refs) {
-            const nr =
-              latestNormRects[ref.runtimeId] ??
-              latestEntities.find((e) => e.id === ref.runtimeId)?.normRect;
-            if (!nr) continue;
-            const ent = latestEntities.find((e) => e.id === ref.runtimeId);
-            overlays.push({
-              id: `bw-sel-${ref.runtimeId}`,
-              tone: 'selection',
-              shape: { kind: 'rect', box: normToCssBox(nr) },
-              label: ent?.name ?? ref.runtimeId,
-            });
+      const geometry = createStageGeometryChannel({
+        targetId: 'dotwork/brushwork',
+        space: 'normalized',
+        emit: (fact) => {
+          // `mainHost` already emits `rectsUpdated` on durable commits; channel handles `nodeRectsUpdated` + 60fps `observeSelection`.
+          if (fact.kind === 'nodeRectsUpdated') {
+            for (const l of listeners) l(fact);
           }
-          sub.listener({
-            surfaceId: sub.refs[0]?.surfaceId ?? 'main',
-            revision: documentRevision,
-            frameId: frameSeq,
-            overlays,
+        },
+        toStageCssBox: normToCssBox,
+      });
+
+      const commitNormRectsToChannel = (rects: Record<string, Box>, liveOnly: boolean) => {
+        latestNormRects = rects;
+        frameSeq += 1;
+        const nodes: NodeRect[] = [];
+        let z = 0;
+        const seen = new Set<string>();
+        for (const ent of latestEntities) {
+          const box = rects[ent.id] ?? ent.normRect;
+          if (!box) continue;
+          seen.add(ent.id);
+          const isAmbient = Boolean(ent.isBackdrop || (typeof ent.depth === 'number' && ent.depth >= 0.85));
+          nodes.push({
+            nodeId: ent.id,
+            sourceId: ent.id,
+            label: ent.name,
+            role: isAmbient ? 'surface' : 'object',
+            bounds: box,
+            zOrder: z++,
           });
         }
+        for (const [id, box] of Object.entries(rects)) {
+          if (seen.has(id)) continue;
+          nodes.push({
+            nodeId: id,
+            sourceId: id,
+            label: id,
+            role: 'object',
+            bounds: box,
+            zOrder: z++,
+          });
+        }
+        geometry.commit({
+          revision: ++geomRevision,
+          epoch: geometry.getEpoch(),
+          nodes,
+          liveOnly,
+        });
       };
 
       const observeFact = (fact: RendererFact) => {
         if (fact.kind === 'rectsUpdated') {
-          latestNormRects = fact.rects;
-          notifySelectionObservers();
+          commitNormRectsToChannel(fact.rects, false);
         } else if (fact.kind === 'bookLoaded') {
-          latestNormRects = fact.rects;
           latestEntities = fact.entities.map((e) => ({
             id: e.id,
             name: e.name,
@@ -553,7 +568,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
             depth: e.depth,
             normRect: e.normRect,
           }));
-          notifySelectionObservers();
+          commitNormRectsToChannel(fact.rects, false);
         }
       };
       const unsubSignals = ctx.signals?.subscribe('*', () => {
@@ -598,7 +613,12 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
             (pendingBook &&
               (pendingBook as unknown as Record<string, unknown>)['transparent'] === true),
         );
-        inner = createMainStageHost(canvas, { ...options, transparent: isTransparent });
+        inner = createMainStageHost(canvas, {
+          ...options,
+          transparent: isTransparent,
+          onLiveRects: (rects) => commitNormRectsToChannel(rects, true),
+          shouldMeasureLiveRects: () => geometry.hasObservers(),
+        });
         contextRecoveryCleanup = attachWebGlContextRecovery(canvas, {
           onRestored: () => {
             if (pendingBook) {
@@ -711,70 +731,17 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
 
       const interaction: StageInteractionHost = {
         async hitTest(req) {
-          const hits: Array<{ cand: HitCandidate; area: number; isAmbient: boolean }> = [];
-          for (const ent of latestEntities) {
-            const nr = latestNormRects[ent.id] ?? ent.normRect;
-            if (!nr) continue;
-            const box = normToCssBox(nr);
-            if (
-              req.point.x >= box.x &&
-              req.point.x <= box.x + box.width &&
-              req.point.y >= box.y &&
-              req.point.y <= box.y + box.height
-            ) {
-              const normArea = Math.max(0, nr.width) * Math.max(0, nr.height);
-              const isAmbient = Boolean(
-                ent.isBackdrop || (normArea > 0.68 && typeof ent.depth === 'number' && ent.depth > 0.05),
-              );
-              const ref: NodeRef = {
-                targetId: 'dotwork/brushwork',
-                surfaceId: req.surfaceId,
-                mountPath: [],
-                runtimeId: ent.id,
-                sourceId: ent.id,
-              };
-              hits.push({
-                area: Math.max(0, box.width) * Math.max(0, box.height),
-                isAmbient,
-                cand: {
-                  ref,
-                  label: ent.name,
-                  role: isAmbient ? 'ambient' : 'object',
-                  selectable: !isAmbient,
-                  drillable: false,
-                  overlays: [
-                    {
-                      id: `bw-hit-${ent.id}`,
-                      tone: req.intent === 'hover' ? 'hover' : 'selection',
-                      shape: { kind: 'rect', box },
-                      label: ent.name,
-                    },
-                  ],
-                },
-              });
-            }
-          }
-          hits.sort((a, b) => {
-            if (a.isAmbient !== b.isAmbient) return a.isAmbient ? 1 : -1;
-            return a.area - b.area;
+          const res = geometry.hitTest(req, {
+            filter: (node) => node.role !== 'surface',
           });
-          const fg = hits.filter((h) => !h.isAmbient);
-          const target = fg[0]?.cand ?? null;
           return {
-            requestId: req.requestId,
+            ...res,
             revision: documentRevision,
             frameId: frameSeq,
-            target,
-            path: fg.map((h) => h.cand),
           };
         },
         observeSelection(refs, listener) {
-          const entry = { refs, listener };
-          selectionObservers.add(entry);
-          notifySelectionObservers();
-          return () => {
-            selectionObservers.delete(entry);
-          };
+          return geometry.observeSelection(refs, listener);
         },
         async measure(req) {
           const fromNr = latestNormRects[req.from.runtimeId];
@@ -877,7 +844,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
                 height: stageHeight,
                 dpr: backingScale ?? 1,
               });
-              notifySelectionObservers();
+              geometry.notifyObservers();
               return;
             } else if (command.control.kind === 'role') {
               pendingRoleOverrides.set(command.control.role, command.control.colour);
@@ -903,7 +870,7 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
           inner = null;
           ownedCanvas?.remove();
           ownedCanvas = null;
-          selectionObservers.clear();
+          geometry.dispose();
           listeners.clear();
         },
         authoring,

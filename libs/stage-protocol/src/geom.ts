@@ -83,6 +83,46 @@ export type RectSpace = 'world-px' | 'normalized';
 export const projectSurfaceBox = (box: Box, rectSpace: RectSpace, surfaceSize: Size): Box =>
   rectSpace === 'normalized' ? normalizedBoxToStage(box, surfaceSize) : box;
 
+/**
+ * Canonical coordinate-space truth predicate for Studio selectors and overlays.
+ * Replaces ad-hoc `isDomSurfaceProject` heuristics: an engine reports `'world-px'` boxes
+ * when it explicitly declares `rectSpace: 'world-px'`, or defaults to `'world-px'` for
+ * DOM surfaces that omit `rectSpace`.
+ */
+export const isWorldPxRectSpace = (
+  caps?: { rectSpace?: RectSpace; surfaceKind?: string } | null,
+): boolean => caps?.rectSpace === 'world-px' || (caps?.rectSpace == null && caps?.surfaceKind === 'dom');
+
+/**
+ * Validate and clip `box` against `viewport`, returning `null` if non-finite, zero-area,
+ * or completely outside `viewport`.
+ */
+export const clipBoxToViewport = (box: Box, viewport?: Box | null): Box | null => {
+  if (
+    !box ||
+    !Number.isFinite(box.x) ||
+    !Number.isFinite(box.y) ||
+    !Number.isFinite(box.width) ||
+    !Number.isFinite(box.height) ||
+    box.width <= 0 ||
+    box.height <= 0
+  ) {
+    return null;
+  }
+  if (!viewport) return box;
+  const x0 = Math.max(box.x, viewport.x);
+  const y0 = Math.max(box.y, viewport.y);
+  const x1 = Math.min(box.x + box.width, viewport.x + viewport.width);
+  const y1 = Math.min(box.y + box.height, viewport.y + viewport.height);
+  if (x1 <= x0 || y1 <= y0) return null;
+  return {
+    x: Math.round(x0 * 100) / 100,
+    y: Math.round(y0 * 100) / 100,
+    width: Math.round((x1 - x0) * 100) / 100,
+    height: Math.round((y1 - y0) * 100) / 100,
+  };
+};
+
 export const roundBox = (box: Box): Box => ({
   x: Math.round(box.x),
   y: Math.round(box.y),

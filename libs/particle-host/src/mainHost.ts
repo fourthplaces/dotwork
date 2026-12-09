@@ -80,6 +80,10 @@ import {
   buildStoryboardTimeline,
   storyboardTickForProgress,
 } from './storyboard.ts';
+import {
+  measureCompiledRects,
+  measureLiveParticleRects,
+} from './rectMeasure.ts';
 
 export type MainStageHostOptions = {
   resolvePainting?: PaintingResolver;
@@ -87,6 +91,10 @@ export type MainStageHostOptions = {
   transparent?: boolean;
   behaviorRunner?: BridgeBehaviorRunner;
   getBehaviorInput?: () => BridgeBehaviorInput;
+  /** Optional 60fps out-of-band callback receiving live measured normalized particle rects on each painted tick. */
+  onLiveRects?: (rects: Record<string, Box>) => void;
+  /** Optional predicate to skip live per-frame measurement when no observer is subscribed (0 allocs when idle). */
+  shouldMeasureLiveRects?: () => boolean;
 };
 
 function hexToRgbUnit(hex: string): [number, number, number] | null {
@@ -427,70 +435,6 @@ function extractEntitiesForScene(
     entities: allEntities.filter((e) => e.color.toLowerCase() === c.hex.toLowerCase()).map((e) => e.id),
   }));
   return { entities: allEntities, rects, palette };
-}
-
-function measureCompiledRects(
-  built: CompiledBook | null,
-  sceneIdx: number,
-  entities: RenderedEntity[],
-  stageW: number,
-  stageH: number,
-): Record<string, Box> {
-  const rects: Record<string, Box> = {};
-  for (const e of entities) rects[e.id] = e.normRect;
-  if (!built || built.count <= 0 || typeof built.entityId !== 'function') return rects;
-  const clampedIdx = Math.max(0, Math.min(sceneIdx, built.count - 1));
-  const pic = built.picture(clampedIdx);
-  const entArr = pic?.entity;
-  if (!pic || !entArr || pic.n <= 0) return rects;
-  const frame = pic.at(0);
-  const xs = frame?.x;
-  const ys = frame?.y;
-  if (!xs || !ys) return rects;
-
-  const idToName = new Map<number, string>();
-  const nonBackdrops = new Set<string>();
-  for (const e of entities) {
-    if (e.isBackdrop) continue;
-    idToName.set(built.entityId(e.id), e.id);
-    nonBackdrops.add(e.id);
-  }
-  if (nonBackdrops.size === 0) return rects;
-
-  const buckets = new Map<string, { xs: number[]; ys: number[] }>();
-  for (const name of nonBackdrops) buckets.set(name, { xs: [], ys: [] });
-
-  const w = Math.max(1, stageW);
-  const h = Math.max(1, stageH);
-  const unit = Math.min(w / 2.4, h / 1.8);
-  const total = Math.min(pic.n, entArr.length, xs.length, ys.length);
-  const step = Math.max(1, Math.floor(total / 12000));
-
-  for (let i = 0; i < total; i += step) {
-    const name = idToName.get(entArr[i]);
-    if (!name) continue;
-    const x = xs[i];
-    const y = ys[i];
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    const b = buckets.get(name)!;
-    b.xs.push(0.5 + (x * unit) / w);
-    b.ys.push(0.5 + (y * unit) / h);
-  }
-
-  for (const [name, b] of buckets.entries()) {
-    if (b.xs.length < 8) continue;
-    b.xs.sort((a, c) => a - c);
-    b.ys.sort((a, c) => a - c);
-    const lo = Math.floor(b.xs.length * 0.02);
-    const hi = Math.max(lo, Math.min(b.xs.length - 1, Math.floor(b.xs.length * 0.98)));
-    const pad = 0.015;
-    const minX = Math.max(0.01, Math.min(0.95, b.xs[lo] - pad));
-    const maxX = Math.max(minX + 0.06, Math.min(0.99, b.xs[hi] + pad));
-    const minY = Math.max(0.01, Math.min(0.95, b.ys[lo] - pad));
-    const maxY = Math.max(minY + 0.06, Math.min(0.99, b.ys[hi] + pad));
-    rects[name] = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-  }
-  return rects;
 }
 
 function applyStyleValuesMap(
@@ -877,6 +821,48 @@ export function createMainStageHost(
     applyHighlightToSurface(slot);
   }
 
+  let cachedLiveSceneMeta: {
+    book: BookDocument | null;
+    sceneIndex: number;
+    entities: RenderedEntity[];
+  } = { book: null, sceneIndex: -1, entities: [] };
+  let lastLiveFrameOut: {
+    sceneIndex: number;
+    width: number;
+    height: number;
+    x?: ArrayLike<number>;
+    y?: ArrayLike<number>;
+  } | null = null;
+
+  const getCachedSceneEntities = (b: BookDocument, sceneIndex: number): RenderedEntity[] => {
+    if (cachedLiveSceneMeta.book === b && cachedLiveSceneMeta.sceneIndex === sceneIndex) {
+      return cachedLiveSceneMeta.entities;
+    }
+    const { entities } = extractEntitiesForScene(b, sceneIndex, resolvePainting);
+    cachedLiveSceneMeta = { book: b, sceneIndex, entities };
+    return entities;
+  };
+
+  const flushDurableLiveRects = () => {
+    if (!compiled || !book || !lastLiveFrameOut?.x || !lastLiveFrameOut?.y) return;
+    const pic = compiled.picture(
+      Math.max(0, Math.min(lastLiveFrameOut.sceneIndex, compiled.count - 1)),
+    );
+    if (!pic?.entity) return;
+    const entities = getCachedSceneEntities(book, lastLiveFrameOut.sceneIndex);
+    const rects = measureLiveParticleRects(
+      lastLiveFrameOut.x,
+      lastLiveFrameOut.y,
+      pic.entity,
+      compiled,
+      entities,
+      lastLiveFrameOut.width,
+      lastLiveFrameOut.height,
+      8000,
+    );
+    emit({ kind: 'rectsUpdated', rects });
+  };
+
   function paintSurface(slot: ParticleSurfaceSlot): number {
     if (!slot.show || !slot.painter || disposed) return 0;
     resizeSurfaceBacking(slot);
@@ -935,6 +921,37 @@ export function createMainStageHost(
         : rawOut;
     slot.painter.setClock?.(renderTick / 60);
     slot.painter.paint(out);
+    if (slot.id === activeSurfaceId && out?.x && out?.y) {
+      lastLiveFrameOut = {
+        sceneIndex: slot.sceneIndex,
+        width: slot.width,
+        height: slot.height,
+        x: out.x,
+        y: out.y,
+      };
+      if (
+        options.onLiveRects &&
+        (!options.shouldMeasureLiveRects || options.shouldMeasureLiveRects()) &&
+        compiled &&
+        book
+      ) {
+        const pic = compiled.picture(Math.max(0, Math.min(slot.sceneIndex, compiled.count - 1)));
+        if (pic?.entity) {
+          const entities = getCachedSceneEntities(book, slot.sceneIndex);
+          const liveRects = measureLiveParticleRects(
+            out.x,
+            out.y,
+            pic.entity,
+            compiled,
+            entities,
+            slot.width,
+            slot.height,
+            6000,
+          );
+          options.onLiveRects(liveRects);
+        }
+      }
+    }
     return Number(out?.n ?? out?.count ?? 0);
   }
 
@@ -2327,6 +2344,7 @@ export function createMainStageHost(
           scheduleFrame();
         } else {
           stopLoop();
+          flushDurableLiveRects();
         }
         return;
       case 'seek':
@@ -2336,6 +2354,7 @@ export function createMainStageHost(
           tick = Math.max(0, Math.round(cmd.timeSeconds * 60));
         }
         paintAllSurfaces();
+        flushDurableLiveRects();
         return;
       case 'goToScene': {
         exitStoryboardMode(false);

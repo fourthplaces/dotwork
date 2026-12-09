@@ -316,8 +316,18 @@ export function ToolsLayer(props: ToolsLayerProps) {
     };
   }, [altHeld, props.interaction, props.selectedRef, hoverOverlays]);
 
+  const clearHoverOverlays = () => {
+    hoverReqSeqRef.current += 1;
+    hoverRefCurrent.current = null;
+    setHoverOverlays([]);
+    setMeasureOverlays([]);
+  };
+
   // Fast 60fps selection tracking channel for animated engines (Brushwork / 3D) bypassing Redux.
   useEffect(() => {
+    // Purge stale hover/measure overlays whenever selection or interaction host switches
+    // (e.g., clicking a hovered node, drilling into a live stream, or switching documents).
+    clearHoverOverlays();
     if (!props.interaction?.observeSelection || !props.selectedRef) {
       setObservedOverlays([]);
       return;
@@ -404,10 +414,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
   };
 
   const handlePointerLeave = () => {
-    hoverReqSeqRef.current += 1;
-    hoverRefCurrent.current = null;
-    setHoverOverlays([]);
-    setMeasureOverlays([]);
+    clearHoverOverlays();
     if (props.placingComment) {
       props.onCommentHover?.(null);
     }
@@ -482,6 +489,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
       })
       .then((res) => {
         if (res.requestId !== clickReqSeqRef.current) return;
+        clearHoverOverlays();
         props.onSelectRef?.(res.target?.ref ?? null, res.target?.label);
       });
   };
@@ -491,6 +499,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
     if (!props.interaction?.hitTest) {
       if (props.selectedRef && props.onDoubleClickRef) {
         ev.stopPropagation();
+        clearHoverOverlays();
         props.onDoubleClickRef(props.selectedRef);
       }
       return;
@@ -510,6 +519,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
       })
       .then((res) => {
         if (res.requestId !== dblClickReqSeqRef.current) return;
+        clearHoverOverlays();
         if (res.target) {
           props.onSelectRef?.(res.target.ref, res.target.label);
           props.onDoubleClickRef?.(res.target.ref, res.target.label);

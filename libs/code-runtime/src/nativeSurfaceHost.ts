@@ -10,34 +10,36 @@
 //  - Graceful fallback to HTTP PNG + `rects` snapshots when `buildStreamUrl` is omitted or offline.
 
 import { SurfaceCanvasDecoder, toWebSocketUrl } from '@fourthplaces/surface-stream/browser';
-import type {
-  AuthoringHost,
-  Box,
-  CanvasToolCommitPlan,
-  CanvasToolGesture,
-  CanvasToolSpec,
-  EngineCapabilities,
-  EngineFrameHeader,
-  EnginePcStyleSchema,
-  EngineSelectionManipulator,
-  HitCandidate,
-  HitTestRequest,
-  HitTestResult,
-  InspectorControlValue,
-  InspectorSection,
-  PcLayerNode,
-  PcLayerTree,
-  PcMutationOp,
-  RenderEngineHostContext,
-  RenderEnginePlugin,
-  RendererCommand,
-  RendererFact,
-  SelectionManipulatorContext,
-  SelectionTransformGesture,
-  SelectionTransformPlan,
-  StageHost,
-  StageInteractionHost,
-  SurfaceId,
+import {
+  clipBoxToViewport,
+  createStageGeometryChannel,
+  type AuthoringHost,
+  type Box,
+  type CanvasToolCommitPlan,
+  type CanvasToolGesture,
+  type CanvasToolSpec,
+  type EngineCapabilities,
+  type EngineFrameHeader,
+  type EnginePcStyleSchema,
+  type EngineSelectionManipulator,
+  type HitTestRequest,
+  type HitTestResult,
+  type InspectorControlValue,
+  type InspectorSection,
+  type NodeRect,
+  type PcLayerNode,
+  type PcLayerTree,
+  type PcMutationOp,
+  type RenderEngineHostContext,
+  type RenderEnginePlugin,
+  type RendererCommand,
+  type RendererFact,
+  type SelectionManipulatorContext,
+  type SelectionTransformGesture,
+  type SelectionTransformPlan,
+  type StageHost,
+  type StageInteractionHost,
+  type SurfaceId,
 } from '@dotwork/stage-protocol';
 
 export interface NativeDevicePreset {
@@ -63,6 +65,10 @@ export interface NativePreviewDiagnostic {
   message: string;
 }
 
+export type NativePreviewRect = Box & {
+  sourceId?: string;
+};
+
 export interface NativePreviewPayload {
   pngBase64: string;
   width: number;
@@ -72,7 +78,7 @@ export interface NativePreviewPayload {
   scale: number;
   colorScheme: 'dark' | 'light';
   component: string;
-  rects: Record<string, Box>;
+  rects: Record<string, NativePreviewRect>;
   compileMs?: number;
   renderMs?: number;
   cached?: boolean;
@@ -103,6 +109,10 @@ export interface NativeFramesViewportState {
   frames: readonly NativeArtboardFrame[];
   stageBoxes: Record<string, Box>;
   scale: number;
+  minX?: number;
+  minY?: number;
+  originX?: number;
+  originY?: number;
 }
 
 export interface SurfaceUrlParams {
@@ -180,9 +190,16 @@ export function computeNativeFramesLayout(
     bottom: 96,
     x: 36,
   },
-): { boxes: Record<string, Box>; scale: number } {
+): {
+  boxes: Record<string, Box>;
+  scale: number;
+  minX: number;
+  minY: number;
+  originX: number;
+  originY: number;
+} {
   const boxes: Record<string, Box> = {};
-  if (frames.length === 0) return { boxes, scale: 1 };
+  if (frames.length === 0) return { boxes, scale: 1, minX: 0, minY: 0, originX: 0, originY: 0 };
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -213,7 +230,7 @@ export function computeNativeFramesLayout(
       height: Math.round(f.height * scale * 100) / 100,
     };
   }
-  return { boxes, scale };
+  return { boxes, scale, minX, minY, originX, originY };
 }
 
 function fingerprintNativeSource(payload: unknown): string {
@@ -283,6 +300,13 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let framesStageEl: HTMLElement | null = null;
   let framesButtonEl: HTMLButtonElement | null = null;
   let addFrameButtonEl: HTMLButtonElement | null = null;
+  type CachedFramePreview = {
+    dataUrl: string;
+    width: number;
+    height: number;
+    rects: Record<string, NativePreviewRect>;
+  };
+
   let framesCardEntries: Array<{
     frame: NativeArtboardFrame;
     rectKey: string;
@@ -292,13 +316,18 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     img: HTMLImageElement;
     placeholder: HTMLElement;
     dimLabel: HTMLElement;
+    lastPreview?: CachedFramePreview;
   }> = [];
   let artboardFrames: NativeArtboardFrame[] = parseNativeArtboardFrames(options.initialPayload);
   let framesStageBoxes: Record<string, Box> = {};
   let framesScale = 1;
+  let framesMinX = 0;
+  let framesMinY = 0;
+  let framesOriginX = 0;
+  let framesOriginY = 0;
   let framesRenderGen = 0;
   let sourceFingerprint = fingerprintNativeSource(options.initialPayload);
-  const framePreviewCache = new Map<string, string>();
+  const framePreviewCache = new Map<string, CachedFramePreview>();
   let multiDeviceEl: HTMLElement | null = null;
   let multiDeviceCards: Array<{
     preset: NativeDevicePreset;
@@ -366,26 +395,18 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
   let latestLogicalHeight = device.height;
   let latestNativeRects: Record<string, Box> = {};
   let latestRectSourceIds: Record<string, string> = {};
-  const selectedRuntimeBySource = new Map<string, string>();
   let latestNativePreview: NativePreviewPayload | null = null;
-  let projectedRects: Record<string, Box> = {};
+  let geomRevision = 0;
 
   const emit = (fact: RendererFact) => {
     for (const fn of listeners) fn(fact);
   };
 
-  const buildStudioRectsMap = (): Record<string, Box> => {
-    const out: Record<string, Box> = { ...projectedRects };
-    for (const [runtimeId, box] of Object.entries(projectedRects)) {
-      const srcId = latestRectSourceIds[runtimeId];
-      if (!srcId || srcId === runtimeId) continue;
-      const preferred = selectedRuntimeBySource.get(srcId);
-      if (preferred === runtimeId || !(srcId in out)) {
-        out[srcId] = box;
-      }
-    }
-    return out;
-  };
+  const geometry = createStageGeometryChannel({
+    targetId: options.targetId,
+    space: 'world-px',
+    emit,
+  });
 
   const getActiveMediaEl = (): HTMLElement | null => {
     if (streamActiveMode && canvasEl) return canvasEl;
@@ -394,11 +415,13 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 
   const syncProjectedRects = () => {
     const mediaEl = getActiveMediaEl();
-    if (disposed || !containerEl || !mediaEl) return;
+    if (disposed || !containerEl || !mediaEl || viewMode !== 'single') return;
     const mediaRect = mediaEl.getBoundingClientRect?.();
     const containerRect = containerEl.getBoundingClientRect?.();
+    let projected: Record<string, Box>;
+    let viewportBox: Box | undefined;
     if (!mediaRect || !containerRect || mediaRect.width <= 0 || mediaRect.height <= 0) {
-      projectedRects = { ...latestNativeRects };
+      projected = { ...latestNativeRects };
     } else {
       if (latestLogicalWidth > 0 && latestLogicalHeight > 0) {
         options.onLogicalScaleChange?.({
@@ -406,7 +429,13 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           y: mediaRect.height / latestLogicalHeight,
         });
       }
-      projectedRects = projectNativeRectsToContainer(
+      viewportBox = {
+        x: Math.round((mediaRect.left - containerRect.left) * 100) / 100,
+        y: Math.round((mediaRect.top - containerRect.top) * 100) / 100,
+        width: Math.round(mediaRect.width * 100) / 100,
+        height: Math.round(mediaRect.height * 100) / 100,
+      };
+      projected = projectNativeRectsToContainer(
         latestNativeRects,
         latestLogicalWidth,
         latestLogicalHeight,
@@ -414,7 +443,25 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         containerRect,
       );
     }
-    emit({ kind: 'rectsUpdated', rects: buildStudioRectsMap() });
+    const nodes: NodeRect[] = [];
+    let z = 0;
+    for (const [runtimeId, box] of Object.entries(projected)) {
+      const srcId = latestRectSourceIds[runtimeId] ?? runtimeId;
+      nodes.push({
+        nodeId: runtimeId,
+        sourceId: srcId,
+        label: srcId,
+        role: 'object',
+        bounds: box,
+        zOrder: z++,
+      });
+    }
+    geometry.commit({
+      revision: ++geomRevision,
+      epoch: geometry.getEpoch(),
+      viewport: viewportBox,
+      nodes,
+    });
   };
 
   const setErrorView = (message: string | null, diagnostics: NativePreviewDiagnostic[] = []) => {
@@ -481,6 +528,10 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       frames: artboardFrames,
       stageBoxes: { ...framesStageBoxes },
       scale: framesScale,
+      minX: framesMinX,
+      minY: framesMinY,
+      originX: framesOriginX,
+      originY: framesOriginY,
     });
   };
 
@@ -503,6 +554,65 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     refreshDeviceButtonStylesFn?.();
   };
 
+  const commitFramesGeometry = () => {
+    if (disposed || viewMode !== 'frames') return;
+    const nodes: NodeRect[] = [];
+    let z = 0;
+    for (const entry of framesCardEntries) {
+      const f = entry.frame;
+      const frameBox = framesStageBoxes[entry.rectKey];
+      if (!frameBox || frameBox.width <= 0 || frameBox.height <= 0) continue;
+      nodes.push({
+        nodeId: entry.rectKey,
+        sourceId: entry.rectKey,
+        frameId: f.id,
+        label: f.label || f.component,
+        role: 'frame',
+        bounds: frameBox,
+        zOrder: z++,
+      });
+      const w = Math.max(120, Math.round(f.width));
+      const h = Math.max(120, Math.round(f.height));
+      const cacheKey = `${activePcPath ?? ''}|${f.component}|${w}x${h}|${colorScheme}|${sourceFingerprint}`;
+      const preview = framePreviewCache.get(cacheKey) ?? entry.lastPreview;
+      if (preview && preview.width > 0 && preview.height > 0 && preview.rects) {
+        const sx = frameBox.width / preview.width;
+        const sy = frameBox.height / preview.height;
+        for (const [rawKey, rawRect] of Object.entries(preview.rects)) {
+          if (!rawRect || (rawRect.width <= 0 && rawRect.height <= 0)) continue;
+          const srcId =
+            typeof rawRect.sourceId === 'string' && rawRect.sourceId.length > 0
+              ? rawRect.sourceId
+              : rawKey;
+          // The owning screen's root container is already represented by the outer `frame` node.
+          if (srcId === f.rootId || srcId === f.id) continue;
+          const projected: Box = {
+            x: Math.round((frameBox.x + rawRect.x * sx) * 100) / 100,
+            y: Math.round((frameBox.y + rawRect.y * sy) * 100) / 100,
+            width: Math.round(rawRect.width * sx * 100) / 100,
+            height: Math.round(rawRect.height * sy * 100) / 100,
+          };
+          const clipped = clipBoxToViewport(projected, frameBox);
+          if (!clipped) continue;
+          nodes.push({
+            nodeId: `${f.component}::${rawKey}`,
+            sourceId: srcId,
+            frameId: f.id,
+            label: srcId,
+            role: 'object',
+            bounds: clipped,
+            zOrder: z++,
+          });
+        }
+      }
+    }
+    geometry.commit({
+      revision: ++geomRevision,
+      epoch: geometry.getEpoch(),
+      nodes,
+    });
+  };
+
   const computeAndApplyFramesGeometry = () => {
     if (!containerEl || viewMode !== 'frames') return;
     const rect = containerEl.getBoundingClientRect?.();
@@ -510,17 +620,21 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     const cH = rect && rect.height > 0 ? rect.height : containerEl.clientHeight || 820;
     const padTop = barMountedExternally ? 124 : 96;
     const { left, right } = getStageSideInsets();
-    const { boxes, scale } = computeNativeFramesLayout(artboardFrames, cW, cH, {
+    const layout = computeNativeFramesLayout(artboardFrames, cW, cH, {
       top: padTop,
       bottom: 96,
       left,
       right,
     });
     syncExternalBarPosition();
-    framesStageBoxes = boxes;
-    framesScale = scale;
+    framesStageBoxes = layout.boxes;
+    framesScale = layout.scale;
+    framesMinX = layout.minX;
+    framesMinY = layout.minY;
+    framesOriginX = layout.originX;
+    framesOriginY = layout.originY;
     for (const entry of framesCardEntries) {
-      const b = boxes[entry.rectKey];
+      const b = layout.boxes[entry.rectKey];
       if (!b) continue;
       entry.card.style.left = `${b.x}px`;
       entry.card.style.top = `${b.y}px`;
@@ -530,7 +644,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       entry.bezel.style.borderRadius = `${r}px`;
     }
     notifyFramesState();
-    emit({ kind: 'rectsUpdated', rects: { ...framesStageBoxes } });
+    commitFramesGeometry();
   };
 
   const buildFramesCardsDom = () => {
@@ -696,7 +810,8 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       const cacheKey = `${activePcPath ?? ''}|${f.component}|${w}x${h}|${colorScheme}|${sourceFingerprint}`;
       const hit = framePreviewCache.get(cacheKey);
       if (hit) {
-        entry.img.src = hit;
+        entry.lastPreview = hit;
+        entry.img.src = hit.dataUrl;
         entry.img.style.display = 'block';
         entry.placeholder.style.display = 'none';
         cachedCount += 1;
@@ -707,6 +822,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     });
 
     if (!needsFetch) {
+      commitFramesGeometry();
       setStatusBadge(
         '',
         `${displayLabel} · ${cachedCount} @frame artboards · double-click any screen to stream live`,
@@ -745,9 +861,15 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
               : body.error || `HTTP ${resp.status}`;
             return;
           }
-          const dataUrl = `data:image/png;base64,${body.preview.pngBase64}`;
-          framePreviewCache.set(cacheKey, dataUrl);
-          entry.img.src = dataUrl;
+          const cachedEntry: CachedFramePreview = {
+            dataUrl: `data:image/png;base64,${body.preview.pngBase64}`,
+            width: body.preview.width || w,
+            height: body.preview.height || h,
+            rects: body.preview.rects ?? {},
+          };
+          framePreviewCache.set(cacheKey, cachedEntry);
+          entry.lastPreview = cachedEntry;
+          entry.img.src = cachedEntry.dataUrl;
           entry.img.style.display = 'block';
           entry.placeholder.style.display = 'none';
           okCount += 1;
@@ -759,6 +881,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     );
 
     if (disposed || gen !== framesRenderGen) return;
+    commitFramesGeometry();
     setStatusBadge(
       '',
       `${displayLabel} · ${okCount}/${framesCardEntries.length} @frame artboards synced · double-click any screen to stream live`,
@@ -1222,7 +1345,15 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       latestNativePreview = body.preview;
       latestLogicalWidth = body.preview.width;
       latestLogicalHeight = body.preview.height;
-      latestNativeRects = body.preview.rects ?? {};
+      const nextRects: Record<string, Box> = {};
+      const nextSources: Record<string, string> = {};
+      for (const [k, r] of Object.entries(body.preview.rects ?? {})) {
+        if (!r) continue;
+        nextRects[k] = { x: r.x, y: r.y, width: r.width, height: r.height };
+        nextSources[k] = typeof r.sourceId === 'string' && r.sourceId.length > 0 ? r.sourceId : k;
+      }
+      latestNativeRects = nextRects;
+      latestRectSourceIds = nextSources;
       if (Array.isArray(body.components) && body.components.length > 0) {
         availableComponents = body.components;
       } else if (body.preview.component) {
@@ -1317,6 +1448,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
     if (disposed) return;
     disposed = true;
     cleanupMount();
+    geometry.dispose();
     listeners.clear();
   };
 
@@ -1411,6 +1543,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         device = preset;
         latestLogicalWidth = device.width;
         latestLogicalHeight = device.height;
+        latestNativeRects = {};
+        latestRectSourceIds = {};
+        geometry.resetEpoch();
         if (frameEl) frameEl.style.display = 'flex';
         if (multiDeviceEl) multiDeviceEl.style.display = 'none';
         if (framesStageEl) framesStageEl.style.display = 'none';
@@ -1441,6 +1576,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         if (artboardFrames.length === 0) return;
         viewMode = 'frames';
         closeStream();
+        geometry.resetEpoch();
         if (frameEl) frameEl.style.display = 'none';
         if (multiDeviceEl) multiDeviceEl.style.display = 'none';
         if (framesStageEl) framesStageEl.style.display = 'block';
@@ -1455,6 +1591,7 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         userChoseViewMode = true;
         if (viewMode === 'allDevices') return;
         viewMode = 'allDevices';
+        geometry.resetEpoch();
         if (frameEl) frameEl.style.display = 'none';
         if (framesStageEl) framesStageEl.style.display = 'none';
         if (multiDeviceEl) multiDeviceEl.style.display = 'grid';
@@ -1462,7 +1599,6 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
         syncComponentOptions();
         refreshDeviceButtonStyles();
         syncDeviceFrameChrome();
-        emit({ kind: 'rectsUpdated', rects: {} });
         void requestMultiDeviceRender();
       };
 
@@ -1951,120 +2087,36 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
 
   const interaction: StageInteractionHost = {
     async hitTest(request: HitTestRequest): Promise<HitTestResult> {
-      if (viewMode === 'frames') {
-        const frameHits: Array<{ frame: NativeArtboardFrame; key: string; box: Box }> = [];
-        for (const frame of artboardFrames) {
-          const key = frame.rootId ?? frame.id;
-          const box = framesStageBoxes[key];
-          if (
-            box &&
-            box.width > 0 &&
-            box.height > 0 &&
-            request.point.x >= box.x &&
-            request.point.x <= box.x + box.width &&
-            request.point.y >= box.y &&
-            request.point.y <= box.y + box.height
-          ) {
-            frameHits.push({ frame, key, box });
-          }
-        }
-        const path: HitCandidate[] = frameHits.map(({ frame, key, box }) => ({
-          ref: {
-            targetId: options.targetId,
-            surfaceId: request.surfaceId,
-            mountPath: [],
-            runtimeId: key,
-            virtId: key,
-            sourceId: key,
-          },
-          label: frame.label || frame.component,
-          role: 'frame',
-          selectable: true,
-          drillable: false,
-          overlays: [
-            {
-              id: `hit:${key}`,
-              shape: { kind: 'rect', box },
-              tone: request.intent === 'hover' ? 'hover' : 'selection',
-              label: frame.label || frame.component,
-            },
-          ],
-        }));
-        const targetHit = frameHits.length > 0 ? frameHits[frameHits.length - 1]! : null;
-        const target = path.length > 0 ? path[path.length - 1]! : null;
-        if (targetHit) {
+      const res = geometry.hitTest(request);
+      if (viewMode === 'frames' && res.target) {
+        const hitNode = geometry.getNode(res.target.ref.runtimeId);
+        const ownerFrame =
+          artboardFrames.find(
+            (f) =>
+              f.id === hitNode?.frameId ||
+              f.id === res.target?.ref.runtimeId ||
+              f.rootId === res.target?.ref.runtimeId,
+          ) ??
+          artboardFrames.find((f) =>
+            res.path.some((cand) => cand.ref.runtimeId === (f.rootId ?? f.id)),
+          );
+        if (ownerFrame) {
           if (request.intent === 'select') {
-            selectedComponent = targetHit.frame.component;
+            selectedComponent = ownerFrame.component;
             syncComponentOptions();
             syncDeviceFrameChrome();
           } else if (request.intent === 'drill-in') {
             const matchedPreset =
               presets.find(
                 (p) =>
-                  Math.abs(p.width - targetHit.frame.width) <= 8 &&
-                  Math.abs(p.height - targetHit.frame.height) <= 8,
+                  Math.abs(p.width - ownerFrame.width) <= 8 &&
+                  Math.abs(p.height - ownerFrame.height) <= 8,
               ) ?? device;
-            activateSingleDeviceFn?.(matchedPreset, targetHit.frame.component);
+            activateSingleDeviceFn?.(matchedPreset, ownerFrame.component);
           }
         }
-        return {
-          requestId: request.requestId,
-          revision,
-          target,
-          path,
-        };
       }
-
-      const hits: Array<{ id: string; box: Box; area: number }> = [];
-      for (const [id, box] of Object.entries(projectedRects)) {
-        if (
-          box.width > 0 &&
-          box.height > 0 &&
-          request.point.x >= box.x &&
-          request.point.x <= box.x + box.width &&
-          request.point.y >= box.y &&
-          request.point.y <= box.y + box.height
-        ) {
-          hits.push({ id, box, area: box.width * box.height });
-        }
-      }
-      hits.sort((a, b) => b.area - a.area);
-      const path: HitCandidate[] = hits.map(({ id, box }) => {
-        const srcId = latestRectSourceIds[id] ?? id;
-        return {
-          ref: {
-            targetId: options.targetId,
-            surfaceId: request.surfaceId,
-            mountPath: [],
-            runtimeId: id,
-            virtId: srcId,
-            sourceId: srcId,
-          },
-          label: srcId,
-          role: 'object',
-          selectable: true,
-          drillable: false,
-          overlays: [
-            {
-              id: `hit:${id}`,
-              shape: { kind: 'rect', box },
-              tone: request.intent === 'hover' ? 'hover' : 'selection',
-              label: srcId,
-            },
-          ],
-        };
-      });
-      const target = path.length > 0 ? path[path.length - 1]! : null;
-      if (request.intent === 'select' && target?.ref.sourceId && target.ref.runtimeId) {
-        selectedRuntimeBySource.set(target.ref.sourceId, target.ref.runtimeId);
-        emit({ kind: 'rectsUpdated', rects: buildStudioRectsMap() });
-      }
-      return {
-        requestId: request.requestId,
-        revision,
-        target,
-        path,
-      };
+      return res;
     },
   };
 
@@ -2087,9 +2139,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
             selectedComponent = undefined;
             availableComponents = [];
             lastClientState = null;
-            selectedRuntimeBySource.clear();
             framePreviewCache.clear();
             userChoseViewMode = false;
+            geometry.resetEpoch();
           }
           const nextFp = fingerprintNativeSource(p);
           if (nextFp && nextFp !== sourceFingerprint) {
@@ -2598,6 +2650,7 @@ export function buildNativeToolGestureOps(
   gesture: CanvasToolGesture,
   context: { targetId: string; parentId: string; sceneIndex?: number; scopeLabel?: string },
   primitives: SurfacePrimitivesDescriptor = DEFAULT_SURFACE_PRIMITIVES,
+  framesState?: NativeFramesViewportState,
 ): CanvasToolCommitPlan | null {
   const toolId = gesture.toolId;
   if (!toolId || toolId === 'select') return null;
@@ -2606,6 +2659,67 @@ export function buildNativeToolGestureOps(
   const rowTag = primitives.row || DEFAULT_SURFACE_PRIMITIVES.row;
   const textTag = primitives.text || DEFAULT_SURFACE_PRIMITIVES.text;
   const iconTag = primitives.icon || DEFAULT_SURFACE_PRIMITIVES.icon || 'Icon';
+
+  // Dragging Container (F) on empty canvas backdrop in multi-screen Frames mode spawns a new `@frame` screen!
+  if (toolId === 'frame' && framesState?.active && gesture.surfaceSize && gesture.surfaceSize.width > 0 && gesture.surfaceSize.height > 0) {
+    const px0 = gesture.start[0] * gesture.surfaceSize.width;
+    const py0 = gesture.start[1] * gesture.surfaceSize.height;
+    const px1 = gesture.end[0] * gesture.surfaceSize.width;
+    const py1 = gesture.end[1] * gesture.surfaceSize.height;
+    const leftPx = Math.min(px0, px1);
+    const topPx = Math.min(py0, py1);
+    const drawW = Math.abs(px1 - px0);
+    const drawH = Math.abs(py1 - py0);
+    const startedInsideArtboard = Object.values(framesState.stageBoxes).some(
+      (b) => px0 >= b.x && px0 <= b.x + b.width && py0 >= b.y && py0 <= b.y + b.height,
+    );
+    if (!startedInsideArtboard && drawW >= 36 && drawH >= 36) {
+      const s = Math.max(0.05, Number.isFinite(framesState.scale) && framesState.scale > 0 ? framesState.scale : 1);
+      const minX = framesState.minX ?? 0;
+      const minY = framesState.minY ?? 0;
+      const originX = framesState.originX ?? 0;
+      const originY = framesState.originY ?? 0;
+      const logicalX = Math.round(minX + (leftPx - originX) / s);
+      const logicalY = Math.round(minY + (topPx - originY) / s);
+      const logicalW = Math.max(220, Math.round(drawW / s));
+      const logicalH = Math.max(320, Math.round(drawH / s));
+      const existing = new Set(framesState.frames.map((f) => f.component));
+      let idx = Math.max(1, framesState.frames.length + 1);
+      while (existing.has(`Screen${idx}`)) idx += 1;
+      const name = `Screen${idx}`;
+      const compId = `comp:${name}`;
+      const rootId = `el:${name}:root`;
+      const titleId = `${name.toLowerCase()}_title`;
+      return {
+        label: `Create Frame ${name}`,
+        ops: [
+          { op: 'createComponent', name, isPublic: true, rootTag: stackTag },
+          { op: 'setFrameBounds', targetId: compId, x: logicalX, y: logicalY, width: logicalW, height: logicalH },
+          { op: 'setElementStyleDecl', elementId: rootId, property: 'width', value: { kind: 'measurement', value: { value: 100, unit: '%' } } },
+          { op: 'setElementStyleDecl', elementId: rootId, property: 'height', value: { kind: 'measurement', value: { value: 100, unit: '%' } } },
+          { op: 'setElementStyleDecl', elementId: rootId, property: 'padding', value: { kind: 'measurement', value: { value: 20, unit: 'px' } } },
+          { op: 'setElementStyleDecl', elementId: rootId, property: 'gap', value: { kind: 'measurement', value: { value: 14, unit: 'px' } } },
+          { op: 'setElementStyleDecl', elementId: rootId, property: 'background', value: { kind: 'hexColor', value: '#0b0e14' } },
+          {
+            op: 'insertChildElement',
+            parentId: rootId,
+            element: {
+              id: titleId,
+              tag: textTag,
+              name: null,
+              args: [],
+              styles: [],
+              overrides: [],
+              children: [{ kind: 'text', id: `${titleId}_t`, value: { kind: 'str', value: name } }],
+            },
+          },
+          { op: 'setElementStyleDecl', elementId: titleId, property: 'color', value: { kind: 'hexColor', value: '#f8fafc' } },
+          { op: 'setElementStyleDecl', elementId: titleId, property: 'fontSize', value: { kind: 'measurement', value: { value: 24, unit: 'px' } } },
+          { op: 'setElementStyleDecl', elementId: titleId, property: 'fontWeight', value: { kind: 'raw', value: '700' } },
+        ],
+      };
+    }
+  }
 
   const emptySpan = { start: 0, end: 0, line: 0, col: 0 };
 
@@ -2792,19 +2906,21 @@ export function defineStreamSurfacePlugin(spec: NativeSurfacePluginSpec): Render
   const label = spec.label ?? spec.targetId;
   const declaredPrimitives = spec.primitives;
   const derivedTools = spec.canvasTools ?? buildCanvasToolsFromPrimitives(declaredPrimitives);
+  let activeLogicalScale = { x: 1, y: 1 };
+  let activeFramesState: NativeFramesViewportState = EMPTY_FRAMES_VIEWPORT;
   const derivedGestureHandler =
     spec.buildToolGestureOps ??
     (declaredPrimitives
-      ? (gesture, context) => buildNativeToolGestureOps(gesture, context, declaredPrimitives)
+      ? (gesture, context) =>
+          buildNativeToolGestureOps(gesture, context, declaredPrimitives, activeFramesState)
       : undefined);
-  let activeLogicalScale = { x: 1, y: 1 };
-  let activeFramesState: NativeFramesViewportState = EMPTY_FRAMES_VIEWPORT;
   const capabilities: EngineCapabilities = {
     targetId: spec.targetId,
     label,
     categoryLabel: spec.categoryLabel ?? 'Native',
     pluralLabel: spec.pluralLabel ?? 'Views',
     surfaceKind: 'dom',
+    rectSpace: 'world-px',
     ...(declaredPrimitives?.stack ? { defaultElementTag: declaredPrimitives.stack } : {}),
     interaction: {
       hitTest: true,
