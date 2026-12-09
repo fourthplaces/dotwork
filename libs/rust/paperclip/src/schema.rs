@@ -201,6 +201,23 @@ pub struct TriggerSchema {
     pub description: String,
 }
 
+/// Engine-provided motion capabilities declared in `schema.json` or native [`TargetSchema`].
+/// Keeps Paperclip's `variant` + `transition` + `blend` syntax 100% universal while letting
+/// each target engine supply its own drivers, motion functions, and prop-scrubbing support.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionSchema {
+    /// Built-in drivers accepted by `blend <driver>` (e.g. `["time", "scroll", "view"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drivers: Vec<String>,
+    /// Whether numeric component `prop` names can be used directly as `blend <prop>` scrub drivers.
+    #[serde(default)]
+    pub supports_prop_drivers: bool,
+    /// Motion / easing function names natively lowered by this engine (e.g. `spring`, `curve`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motion_functions: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetSchema {
@@ -248,6 +265,9 @@ pub struct TargetSchema {
     /// (e.g. placement/depth/composition args on scene-graph targets). Zero target hardcoding in core.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instance_args: Vec<String>,
+    /// Optional engine-provided motion vocabulary (drivers & motion functions for `blend`/`transition`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<MotionSchema>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -548,6 +568,15 @@ pub fn validate_graph(graph: &PcGraph, registry: &TargetSchemaRegistry) -> Vec<D
                 &mut diags,
             );
             let declared_variants = collect_declared_variants(comp);
+            validate_component_motion(
+                graph,
+                file,
+                comp,
+                Some(schema),
+                &declared_variants,
+                &mut used_imports,
+                &mut diags,
+            );
 
             if let Some(ref render) = comp.render {
                 let mut seen_slots = BTreeSet::new();
@@ -1532,6 +1561,126 @@ fn validate_namespace_decls(
             used_imports,
             diags,
         );
+    }
+}
+
+fn validate_component_motion(
+    graph: &PcGraph,
+    file: &str,
+    comp: &ComponentDecl,
+    schema: Option<&TargetSchema>,
+    declared_variants: &BTreeSet<String>,
+    used_imports: &mut BTreeSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let prop_names: BTreeSet<String> = comp
+        .all_props()
+        .into_iter()
+        .map(|(_, p)| p.name.clone())
+        .collect();
+    let variant_list: Vec<String> = declared_variants.iter().cloned().collect();
+
+    let check_state = |state: &str, span: Span, context: &str, diags: &mut Vec<Diagnostic>| {
+        if state == "*" || state == "base" || declared_variants.contains(state) {
+            return;
+        }
+        let dym = did_you_mean_suffix(state, &variant_list);
+        diags.push(Diagnostic {
+            severity: DiagnosticSeverity::Warning,
+            altitude: DiagnosticAltitude::Component,
+            file: file.to_string(),
+            line: span.line,
+            col: span.col,
+            code: "pc.unknown_motion_variant".to_string(),
+            message: format!(
+                "{context} in component `{}` references undeclared variant `{state}`.{dym}",
+                comp.name
+            ),
+            hint: Some(format!("Declare `variant {state}` inside `{}`.", comp.name)),
+        });
+    };
+
+    for tr in &comp.transitions {
+        if let Some(ref ext) = tr.extends {
+            if let Some(head) = ext.segments.first() {
+                if ext.segments.len() >= 2 {
+                    used_imports.insert(head.clone());
+                }
+            }
+            if graph.resolve_transition(file, ext).is_none() {
+                diags.push(Diagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    altitude: DiagnosticAltitude::Graph,
+                    file: file.to_string(),
+                    line: tr.span.line,
+                    col: tr.span.col,
+                    code: "pc.unresolved_transition".to_string(),
+                    message: format!(
+                        "Unresolved transition preset `{}` in `extends` of component `{}`.",
+                        ext.display(),
+                        comp.name
+                    ),
+                    hint: Some(format!(
+                        "Declare `public transition {} {{ ... }}` or import the file defining it.",
+                        ext.segments.last().map(String::as_str).unwrap_or("preset")
+                    )),
+                });
+            }
+        }
+        for stop in &tr.stops {
+            check_state(&stop.state, tr.span, "transition stop", diags);
+        }
+    }
+
+    for blend in &comp.blends {
+        for stop in &blend.stops {
+            check_state(&stop.state, blend.span, &format!("blend `{}` stop", blend.driver), diags);
+        }
+        for prop in &blend.props {
+            if prop.name == "when" {
+                if let Some(v) = prop.value.as_str_like() {
+                    check_state(v, prop.span, &format!("blend `{}` when", blend.driver), diags);
+                }
+            }
+        }
+        if let Some(motion) = schema.and_then(|s| s.motion.as_ref()) {
+            if !motion.drivers.is_empty() {
+                let matches_builtin = motion.drivers.iter().any(|d| d == &blend.driver)
+                    || blend.driver.starts_with("scroll")
+                    || blend.driver.starts_with("view");
+                let matches_prop =
+                    motion.supports_prop_drivers && prop_names.contains(&blend.driver);
+                if !matches_builtin && !matches_prop {
+                    let mut candidates: Vec<String> = motion.drivers.clone();
+                    if motion.supports_prop_drivers {
+                        candidates.extend(prop_names.iter().cloned());
+                    }
+                    let dym = did_you_mean_suffix(&blend.driver, &candidates);
+                    let avail = format_available_list(&motion.drivers, MAX_SUGGESTION_CANDIDATES);
+                    diags.push(Diagnostic {
+                        severity: DiagnosticSeverity::Warning,
+                        altitude: DiagnosticAltitude::Target,
+                        file: file.to_string(),
+                        line: blend.span.line,
+                        col: blend.span.col,
+                        code: "pc.unknown_blend_driver".to_string(),
+                        message: format!(
+                            "Unknown blend driver `{}` for target `{}`.{dym}",
+                            blend.driver,
+                            schema.map(|s| s.id.as_str()).unwrap_or("unknown")
+                        ),
+                        hint: Some(format!(
+                            "Supported drivers: {avail}{}.",
+                            if motion.supports_prop_drivers {
+                                " (or any numeric component prop)"
+                            } else {
+                                ""
+                            }
+                        )),
+                    });
+                }
+            }
+        }
     }
 }
 

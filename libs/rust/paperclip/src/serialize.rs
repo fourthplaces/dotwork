@@ -182,7 +182,31 @@ pub fn serialize_document(doc: &Document) -> String {
             if let Some(ref on) = tr.on_trigger {
                 out.push_str(&format!(" on {on}"));
             }
-            if !tr.props.is_empty() {
+            if let Some(ref ext) = tr.extends {
+                out.push_str(&format!(" extends {}", ext.display()));
+            }
+            if !tr.stops.is_empty() {
+                out.push_str(" {\n");
+                for d in &tr.props {
+                    indent(&mut out, 2);
+                    out.push_str(&format!("{}: {}\n", d.name, format_expr(&d.value)));
+                }
+                for stop in &tr.stops {
+                    indent(&mut out, 2);
+                    if let Some(ref easing) = stop.easing {
+                        out.push_str(&format!(
+                            "{} -> {} with {}\n",
+                            format_expr(&stop.at),
+                            stop.state,
+                            format_expr(easing)
+                        ));
+                    } else {
+                        out.push_str(&format!("{} -> {}\n", format_expr(&stop.at), stop.state));
+                    }
+                }
+                indent(&mut out, 1);
+                out.push('}');
+            } else if !tr.props.is_empty() {
                 out.push_str(" { ");
                 out.push_str(
                     &tr.props
@@ -199,9 +223,22 @@ pub fn serialize_document(doc: &Document) -> String {
         for blend in &comp.blends {
             indent(&mut out, 1);
             out.push_str(&format!("blend {} {{\n", blend.driver));
+            for d in &blend.props {
+                indent(&mut out, 2);
+                out.push_str(&format!("{}: {}\n", d.name, format_expr(&d.value)));
+            }
             for stop in &blend.stops {
                 indent(&mut out, 2);
-                out.push_str(&format!("{} -> {}\n", format_expr(&stop.at), stop.state));
+                if let Some(ref easing) = stop.easing {
+                    out.push_str(&format!(
+                        "{} -> {} with {}\n",
+                        format_expr(&stop.at),
+                        stop.state,
+                        format_expr(easing)
+                    ));
+                } else {
+                    out.push_str(&format!("{} -> {}\n", format_expr(&stop.at), stop.state));
+                }
             }
             indent(&mut out, 1);
             out.push_str("}\n");

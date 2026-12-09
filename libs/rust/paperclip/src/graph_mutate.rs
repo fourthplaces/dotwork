@@ -3595,8 +3595,20 @@ fn rewrite_internal_variant_refs(comp: &mut ComponentDecl, old: &str, new: &str)
         if tr.to == old {
             tr.to = new.to_string();
         }
+        for stop in &mut tr.stops {
+            if stop.state == old {
+                stop.state = new.to_string();
+            }
+        }
     }
     for bl in &mut comp.blends {
+        for prop in &mut bl.props {
+            if prop.name == "when" && prop.value.as_str_like() == Some(old) {
+                prop.value = Expr::Reference(RefPath {
+                    segments: vec![new.to_string()],
+                });
+            }
+        }
         for stop in &mut bl.stops {
             if stop.state == old {
                 stop.state = new.to_string();
@@ -3634,7 +3646,12 @@ fn prune_internal_variant_refs(comp: &mut ComponentDecl, target: &str) {
         }
     }
     comp.transitions.retain(|t| t.from != target && t.to != target);
+    for tr in &mut comp.transitions {
+        tr.stops.retain(|s| s.state != target);
+    }
     for bl in &mut comp.blends {
+        bl.props
+            .retain(|p| !(p.name == "when" && p.value.as_str_like() == Some(target)));
         bl.stops.retain(|s| s.state != target);
     }
     if let Some(ref mut root) = comp.render {

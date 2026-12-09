@@ -2,7 +2,8 @@
 //! and reserved target prop identifiers (so `pc.reserved_target_prop` catches collisions cleanly).
 
 use paperclip::schema::{
-    ElementRole, ElementSchema, EmbedMode, TargetRuntimeKind, TargetSchema, TriggerSchema,
+    ElementRole, ElementSchema, EmbedMode, MotionSchema, TargetRuntimeKind, TargetSchema,
+    TriggerSchema,
 };
 
 /// Canonical Paperclip `TargetSchema` for `target swiftui`.
@@ -63,6 +64,19 @@ pub fn swiftui_schema() -> TargetSchema {
             .into_iter()
             .map(str::to_string)
             .collect(),
+        motion: Some(MotionSchema {
+            drivers: vec!["time".to_string(), "scroll".to_string()],
+            supports_prop_drivers: true,
+            motion_functions: vec![
+                "spring".to_string(),
+                "curve".to_string(),
+                "ease".to_string(),
+                "easeIn".to_string(),
+                "easeOut".to_string(),
+                "easeInOut".to_string(),
+                "linear".to_string(),
+            ],
+        }),
         ..Default::default()
     }
 }
@@ -120,6 +134,19 @@ pub fn compose_schema() -> TargetSchema {
             .into_iter()
             .map(str::to_string)
             .collect(),
+        motion: Some(MotionSchema {
+            drivers: vec!["time".to_string(), "scroll".to_string()],
+            supports_prop_drivers: true,
+            motion_functions: vec![
+                "spring".to_string(),
+                "curve".to_string(),
+                "ease".to_string(),
+                "easeIn".to_string(),
+                "easeOut".to_string(),
+                "easeInOut".to_string(),
+                "linear".to_string(),
+            ],
+        }),
         ..Default::default()
     }
 }

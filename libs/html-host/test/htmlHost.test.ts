@@ -1104,3 +1104,142 @@ test('T42: HtmlPatchSurface blocks dangerous tags/attrs/URLs and cleans up baseS
     'dispose() must remove baseStyleEl, styleEl, and stageEl',
   );
 });
+
+test('HtmlStageHost publishes blend time timelines, scrubs matching WAAPI CSSAnimations, and toggles Design <-> Preview', () => {
+  const doc = new MockDocument();
+  const container = doc.createElement('div') as unknown as HTMLElement;
+  const registry = new RenderEngineRegistry();
+
+  type FakeCssAnim = {
+    animationName: string;
+    currentTime: number;
+    paused: boolean;
+    playCalls: number;
+    pauseCalls: number;
+    pause: () => void;
+    play: () => void;
+  };
+  const makeFakeAnim = (animationName: string): FakeCssAnim => {
+    const a: FakeCssAnim = {
+      animationName,
+      currentTime: 0,
+      paused: false,
+      playCalls: 0,
+      pauseCalls: 0,
+      pause() {
+        a.paused = true;
+        a.pauseCalls += 1;
+      },
+      play() {
+        a.paused = false;
+        a.playCalls += 1;
+      },
+    };
+    return a;
+  };
+
+  const trackedRoot = makeFakeAnim('pc_blend_LaunchCard_0');
+  const trackedOrb = makeFakeAnim('pc_blend_LaunchCard_orb_2_0');
+  const unrelatedAnim = makeFakeAnim('unrelated_spinner');
+
+  // Attach synthetic WAAPI `getAnimations()` onto the light-DOM stage root once mounted.
+  (container as unknown as { getAnimations?: () => FakeCssAnim[] }).getAnimations = () => [
+    trackedRoot,
+    trackedOrb,
+    unrelatedAnim,
+  ];
+
+  const payloadWithTimeline: HtmlCssOutput = {
+    components: [
+      {
+        name: 'LaunchCard',
+        isPublic: true,
+        variants: [],
+        rootClass: '_pc_LaunchCard',
+        root: {
+          kind: 'element',
+          sourceId: 'root',
+          tag: 'article',
+          className: '_pc_LaunchCard',
+          children: [],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    timelines: [
+      {
+        id: 'blend-LaunchCard-0',
+        componentName: 'LaunchCard',
+        rootClass: '_pc_LaunchCard',
+        driver: 'time',
+        durationSeconds: 2.4,
+        loopMode: 'loop',
+        easing: 'ease-in-out',
+        keyframeNames: ['pc_blend_LaunchCard_0', 'pc_blend_LaunchCard_orb_2_0'],
+        stops: [
+          { id: 'stop-0-0-base', label: 'base', percent: 0, timeSeconds: 0, state: '*' },
+          { id: 'stop-0-1-peak', label: 'peak', percent: 62, timeSeconds: 1.488, state: 'peak' },
+          { id: 'stop-0-2-base', label: 'base', percent: 100, timeSeconds: 2.4, state: '*' },
+        ],
+        keyframes: [
+          { id: 'kf-1', nodeId: 'root', timeSeconds: 0, properties: ['transform'] },
+          { id: 'kf-2', nodeId: 'root', timeSeconds: 1.488, properties: ['transform'] },
+        ],
+      },
+    ],
+    css: '',
+  };
+
+  const host = createHtmlStageHost(
+    { registry, initialPayload: payloadWithTimeline },
+    { useShadowDom: false, renderMode: 'canvas' },
+  );
+
+  const facts: Array<{ kind: string; playtest?: { timeline?: unknown } }> = [];
+  host.subscribe((f) => facts.push(f as { kind: string; playtest?: { timeline?: unknown } }));
+  host.authoring?.attachSurfaceElement?.('main', container);
+
+  // 1. Playtest snapshot reports the compiled timeline (deduping closing 100% `*` marker chip)
+  const latestPlaytest = [...facts].reverse().find((f) => f.kind === 'playtestSynced')?.playtest;
+  const tl = latestPlaytest?.timeline as {
+    durationSeconds: number;
+    loopMode: string;
+    markers: Array<{ label: string; timeSeconds: number }>;
+    keyframes: Array<{ id: string }>;
+  };
+  assert.ok(tl, 'expected timeline snapshot on playtestSynced');
+  assert.equal(tl.durationSeconds, 2.4);
+  assert.equal(tl.loopMode, 'loop');
+  assert.deepEqual(
+    tl.markers.map((m) => m.label),
+    ['base', 'peak'],
+  );
+  assert.equal(tl.keyframes.length, 2);
+
+  // 2. Per-node capabilities expose scrubbable timeline ONLY when blend time exists
+  const nodeCaps = host.describeNodeCapabilities?.('root');
+  assert.equal(nodeCaps?.timeline?.scrubbable, true);
+  assert.equal(nodeCaps?.timeline?.scopeLabel, 'LaunchCard');
+
+  // 3. `seek` pauses and scrubs matching CSSAnimations to exact milliseconds, ignoring unrelated ones
+  host.send({ kind: 'seek', timeSeconds: 1.488 });
+  assert.equal(trackedRoot.paused, true);
+  assert.equal(trackedOrb.paused, true);
+  assert.equal(trackedRoot.currentTime, 1488);
+  assert.equal(trackedOrb.currentTime, 1488);
+  assert.equal(unrelatedAnim.pauseCalls, 0, 'unrelated CSSAnimation must not be hijacked');
+
+  // 4. Entering Preview mode resumes native CSS playback (`play()`); returning to Design re-pauses at playhead
+  host.send({ kind: 'setMode', mode: 'preview' });
+  assert.equal(trackedRoot.paused, false);
+  assert.equal(trackedOrb.paused, false);
+  assert.ok(trackedRoot.playCalls >= 1);
+
+  host.send({ kind: 'setMode', mode: 'design' });
+  assert.equal(trackedRoot.paused, true);
+  assert.equal(trackedRoot.currentTime, 1488);
+
+  host.dispose();
+});

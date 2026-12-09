@@ -106,7 +106,7 @@ pub use resolver::{
 };
 pub use schema::{
     validate_graph, ArgSpec, Diagnostic, DiagnosticAltitude, DiagnosticSeverity, ElementRole,
-    ElementSchema, EmbedMode, InstanceFieldSpec, PlatformAdapterBinding, PointerMode,
+    ElementSchema, EmbedMode, InstanceFieldSpec, MotionSchema, PlatformAdapterBinding, PointerMode,
     TargetRuntimeKind, TargetSchema, TargetSchemaRegistry, TriggerSchema,
 };
 pub use semantic::{FileLoader, FsFileLoader, MemoryFileLoader, ParsedDocCache, PcGraph};
@@ -127,6 +127,7 @@ pub use tree::{
     project_layer_tree, project_layer_tree_with_schemas, PcLayerKind, PcLayerNode, PcLayerTree,
 };
 pub use typecheck::{
-    extract_discriminated_union, is_identifier_safe_tag, is_literal_union, is_prop_derived_variant,
-    DiscriminatedUnionInfo, REGISTERED_DESIGNER_CONTROLS,
+    extract_discriminated_union, is_blend_driven_variant, is_identifier_safe_tag,
+    is_literal_union, is_prop_derived_variant, DiscriminatedUnionInfo,
+    REGISTERED_DESIGNER_CONTROLS,
 };

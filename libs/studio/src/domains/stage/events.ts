@@ -19,7 +19,7 @@ export type StageEvent =
   | { type: 'ui/playToggled' }
   | { type: 'ui/timelinePlayToggled' }
   | { type: 'ui/timelineSeeked'; timeSeconds: number; cueId?: string }
-  | { type: 'stage/timelineTicked'; timeSeconds: number }
+  | { type: 'stage/timelineTicked'; timeSeconds: number; ended?: boolean }
   | { type: 'ui/dockLensChanged'; lens: ActiveDockLens }
   | { type: 'ui/autoKeyToggled'; enabled?: boolean }
   | { type: 'ui/timelineItemSelected'; item: SelectedTimelineItem | null }

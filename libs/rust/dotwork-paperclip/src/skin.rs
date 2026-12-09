@@ -1259,12 +1259,14 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
             to: tr.to.clone(),
             bidirectional: false,
             on_trigger: tr.when.clone(),
+            extends: None,
             props: vec![Decl {
                 id: format!("tr-{i}-m"),
                 name: "motion".to_string(),
                 value: motion_spec_to_expr(&tr.motion),
                 span: Span::default(),
             }],
+            stops: Vec::new(),
             span: Span::default(),
         })
         .collect();
@@ -1277,12 +1279,14 @@ pub fn skin_to_pc(skin: &Skin) -> Document {
             layer.blend.as_ref().map(|b| BlendDecl {
                 id: format!("bl-{i}"),
                 driver: b.input.clone(),
+                props: Vec::new(),
                 stops: b
                     .stops
                     .iter()
                     .map(|s| BlendStopDecl {
                         at: Expr::Number(s.at),
                         state: s.state.clone(),
+                        easing: None,
                     })
                     .collect(),
                 span: Span::default(),

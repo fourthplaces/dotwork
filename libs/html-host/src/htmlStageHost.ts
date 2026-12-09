@@ -18,13 +18,18 @@ import type {
   EngineAiManifest,
   EngineCapabilities,
   InspectorControlValue,
+  NodeBarCapabilities,
+  PlaytestKeyframe,
   PlaytestStateSnapshot,
+  PlaytestTimelineMarker,
+  PlaytestTimelineSnapshot,
   RenderEngineHostContext,
   RenderEnginePlugin,
   RendererCommand,
   RendererFact,
   StageHost,
   SurfaceId,
+  TimelineLoopMode,
   VariantItem,
 } from '@dotwork/stage-protocol';
 import { createHtmlInteractionHost } from './interaction.ts';
@@ -32,7 +37,7 @@ import { htmlPcStyleSchema } from './htmlStyleSchema.ts';
 import { htmlSelectionManipulator } from './selectionManipulator.ts';
 import { HtmlPatchSurface } from './patcher.ts';
 import { createHtmlPreviewProvider } from './previewProvider.ts';
-import type { HtmlCssOutput, HtmlPatch } from './types.ts';
+import type { HtmlCompiledTimeline, HtmlCssOutput, HtmlPatch } from './types.ts';
 
 export const HTML_ENGINE_CAPABILITIES: EngineCapabilities = {
   targetId: 'html',
@@ -151,9 +156,52 @@ export function createHtmlStageHost(
   let forcedVariants: Record<string, boolean> = {};
   let activeDocVariants = new Set<string>();
   let selectedNodeId: string | null = null;
+  let currentRenderMode: RenderMode = options?.renderMode ?? 'canvas';
+  let timelineTimeSeconds = 0;
   let disposed = false;
   let pendingRectsRaf: number | null = null;
+  let pendingTimelineSyncRaf: number | null = null;
   let documentRevision = 0;
+
+  const resolveActiveTimeline = (): HtmlCompiledTimeline | null => {
+    const timelines = latestPayload?.timelines;
+    if (!timelines || timelines.length === 0) return null;
+    const timeDriven = timelines.find(
+      (t) => t.driver === 'time' && Number.isFinite(t.durationSeconds) && t.durationSeconds > 0,
+    );
+    return timeDriven ?? null;
+  };
+
+  const syncSurfaceAnimations = (surface: HtmlPatchSurface) => {
+    const tl = resolveActiveTimeline();
+    if (!tl) return;
+    const kfSet = new Set(tl.keyframeNames);
+    if (currentRenderMode === 'preview') {
+      surface.seekAnimations(null, kfSet);
+    } else {
+      const clamped = Math.max(0, Math.min(tl.durationSeconds, timelineTimeSeconds));
+      surface.seekAnimations(clamped, kfSet);
+    }
+  };
+
+  const syncAllSurfaceAnimations = (scheduleFollowup = false) => {
+    if (!resolveActiveTimeline()) return;
+    for (const s of surfaces.values()) {
+      syncSurfaceAnimations(s);
+    }
+    if (scheduleFollowup && typeof requestAnimationFrame === 'function') {
+      if (pendingTimelineSyncRaf !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingTimelineSyncRaf);
+      }
+      pendingTimelineSyncRaf = requestAnimationFrame(() => {
+        pendingTimelineSyncRaf = null;
+        if (disposed) return;
+        for (const s of surfaces.values()) {
+          syncSurfaceAnimations(s);
+        }
+      });
+    }
+  };
 
   const interaction = createHtmlInteractionHost({
     surfaces,
@@ -198,9 +246,47 @@ export function createHtmlStageHost(
     });
   };
 
+  const buildTimelineSnapshot = (): PlaytestTimelineSnapshot | null => {
+    const tl = resolveActiveTimeline();
+    if (!tl) return null;
+    const clampedTime = Math.max(0, Math.min(tl.durationSeconds, timelineTimeSeconds));
+    const loopMode: TimelineLoopMode =
+      tl.loopMode === 'once' || tl.loopMode === 'pingpong' ? tl.loopMode : 'loop';
+    const markers: PlaytestTimelineMarker[] = [];
+    for (let i = 0; i < tl.stops.length; i++) {
+      const stop = tl.stops[i]!;
+      // Skip the closing 100% return-to-base stop as a duplicate chip; it stays visible as a keyframe diamond.
+      if (i === tl.stops.length - 1 && stop.percent >= 99.9 && (stop.state === '*' || stop.state === 'base')) {
+        continue;
+      }
+      const nextStop = tl.stops[i + 1];
+      markers.push({
+        id: stop.id,
+        label: stop.label,
+        timeSeconds: stop.timeSeconds,
+        durationSeconds: nextStop ? Math.max(0, nextStop.timeSeconds - stop.timeSeconds) : undefined,
+      });
+    }
+    const keyframes: PlaytestKeyframe[] = tl.keyframes.map((kf) => ({
+      id: kf.id,
+      nodeId: kf.nodeId,
+      timeSeconds: kf.timeSeconds,
+      properties: kf.properties,
+      easing: kf.easing,
+    }));
+    return {
+      durationSeconds: tl.durationSeconds,
+      currentTimeSeconds: clampedTime,
+      loopMode,
+      markers,
+      keyframes,
+    };
+  };
+
   const buildPlaytestSnapshot = (): PlaytestStateSnapshot | null => {
     if (!latestPayload) return null;
     const variants = extractVariantsFromPayload(latestPayload, forcedVariants);
+    const timeline = buildTimelineSnapshot();
     return {
       scenes: [],
       activeSceneIndex: 0,
@@ -216,6 +302,7 @@ export function createHtmlStageHost(
       variants,
       candidates: [],
       previewCandidateId: null,
+      timeline,
     };
   };
 
@@ -261,6 +348,7 @@ export function createHtmlStageHost(
       surface.renderInitial(latestPayload);
       surface.setDocVariants([...activeDocVariants]);
       surface.setForcedVariants(forcedVariants);
+      syncAllSurfaceAnimations(true);
       emitRectsForSurface(surface);
       emitPlaytest();
     } else if (activeDocVariants.size > 0) {
@@ -277,9 +365,11 @@ export function createHtmlStageHost(
   const authoring: AuthoringHost = {
     setControl: (controlId: string, value: InspectorControlValue) => {
       if (controlId === 'renderMode' && (value === 'canvas' || value === 'preview' || value === 'export')) {
+        currentRenderMode = value;
         for (const s of surfaces.values()) {
           s.setRenderMode(value);
         }
+        syncAllSurfaceAnimations(false);
         return;
       }
       if (controlId === 'activeMountScope') {
@@ -364,6 +454,7 @@ export function createHtmlStageHost(
             s.renderInitial(latestPayload);
             s.setForcedVariants(forcedVariants);
           }
+          syncAllSurfaceAnimations(true);
           emitRectsAll();
           emitPlaytest();
         }
@@ -379,6 +470,7 @@ export function createHtmlStageHost(
               s.renderInitial(latestPayload);
               s.setForcedVariants(forcedVariants);
             }
+            syncAllSurfaceAnimations(true);
             emitRectsAll();
             emitPlaytest();
           } else {
@@ -391,6 +483,7 @@ export function createHtmlStageHost(
         }
         if (fallback) {
           latestPayload = fallback;
+          syncAllSurfaceAnimations(true);
           emitPlaytest();
         }
         scheduleEmitRectsAll();
@@ -429,8 +522,20 @@ export function createHtmlStageHost(
       }
       case 'setMode': {
         const nextMode = command.mode === 'preview' ? 'preview' : 'canvas';
+        currentRenderMode = nextMode;
         for (const s of surfaces.values()) {
           s.setRenderMode(nextMode);
+        }
+        syncAllSurfaceAnimations(false);
+        break;
+      }
+      case 'seek': {
+        const tl = resolveActiveTimeline();
+        const maxDur = tl?.durationSeconds ?? Number.POSITIVE_INFINITY;
+        timelineTimeSeconds = Math.max(0, Math.min(maxDur, command.timeSeconds));
+        const kfSet = tl ? new Set(tl.keyframeNames) : undefined;
+        for (const s of surfaces.values()) {
+          s.seekAnimations(timelineTimeSeconds, kfSet);
         }
         break;
       }
@@ -485,6 +590,10 @@ export function createHtmlStageHost(
       cancelAnimationFrame(pendingRectsRaf);
       pendingRectsRaf = null;
     }
+    if (pendingTimelineSyncRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingTimelineSyncRaf);
+      pendingTimelineSyncRaf = null;
+    }
     for (const ro of observers.values()) ro.disconnect();
     observers.clear();
     for (const s of surfaces.values()) s.dispose();
@@ -521,6 +630,23 @@ export function createHtmlStageHost(
     return { dataUrl, width, height, format: 'svg' };
   };
 
+  const describeNodeCapabilities = (
+    _nodeId: string | null,
+  ): Partial<NodeBarCapabilities> | null => {
+    const tl = resolveActiveTimeline();
+    if (!tl) return null;
+    return {
+      timeline: {
+        scopeId: tl.id,
+        scopeLabel: tl.componentName,
+        scrubbable: true,
+        editableKeyframes: false,
+        editableMarkers: false,
+        editableTiming: false,
+      },
+    };
+  };
+
   return {
     send,
     subscribe(listener) {
@@ -533,6 +659,7 @@ export function createHtmlStageHost(
     dispose,
     authoring,
     interaction,
+    describeNodeCapabilities,
   };
 }
 

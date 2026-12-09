@@ -352,6 +352,7 @@ export class HtmlPatchSurface {
   private readonly container: HTMLElement;
   private readonly doc: Document;
   private readonly registry: RenderEngineRegistry;
+  private readonly mountRoot: ShadowRoot | HTMLElement;
   private readonly rootEl: HTMLElement;
   private baseStyleEl: HTMLStyleElement | null = null;
   private readonly tokenStyleEl: HTMLStyleElement;
@@ -413,6 +414,7 @@ export class HtmlPatchSurface {
     const mountParent: ShadowRoot | HTMLElement = useShadow
       ? (container.shadowRoot ?? container.attachShadow({ mode: 'open' }))
       : container;
+    this.mountRoot = mountParent;
 
     this.tokenStyleEl = this.doc.createElement('style');
     this.tokenStyleEl.setAttribute('data-pc-sheet', 'tokens');
@@ -530,6 +532,57 @@ export class HtmlPatchSurface {
 
   getMountManager(): HtmlMountManager {
     return this.mountManager;
+  }
+
+  /**
+   * Scrub or resume real CSS `@keyframes` animations inside this surface via the browser's
+   * built-in Web Animations API (WAAPI) — zero JS animation runtime required.
+   *
+   * - `timeSeconds !== null`: pause matching `CSSAnimation`s and seek to `timeSeconds * 1000`ms.
+   * - `timeSeconds === null`: resume matching `CSSAnimation`s (autonomous native CSS playback).
+   */
+  seekAnimations(timeSeconds: number | null, keyframeNames?: ReadonlySet<string>): number {
+    const collect = (): Animation[] => {
+      if (
+        'getAnimations' in this.mountRoot &&
+        typeof (this.mountRoot as ShadowRoot).getAnimations === 'function'
+      ) {
+        return (this.mountRoot as ShadowRoot).getAnimations();
+      }
+      if (typeof this.rootEl.getAnimations === 'function') {
+        return this.rootEl.getAnimations({ subtree: true });
+      }
+      return [];
+    };
+
+    // Ensure style resolution has created CSSAnimation instances after an initial mount/patch.
+    if (typeof this.rootEl.getBoundingClientRect === 'function') {
+      void this.rootEl.getBoundingClientRect();
+    }
+
+    let touched = 0;
+    for (const anim of collect()) {
+      const animName =
+        typeof (anim as CSSAnimation).animationName === 'string'
+          ? (anim as CSSAnimation).animationName
+          : '';
+      if (!animName) continue;
+      if (keyframeNames && keyframeNames.size > 0 && !keyframeNames.has(animName)) {
+        continue;
+      }
+      try {
+        if (timeSeconds === null) {
+          anim.play();
+        } else {
+          anim.pause();
+          anim.currentTime = Math.max(0, timeSeconds * 1000);
+        }
+        touched += 1;
+      } catch {
+        // Ignore animations whose timeline is not yet active in JSDOM/synthetic environments.
+      }
+    }
+    return touched;
   }
 
   /**

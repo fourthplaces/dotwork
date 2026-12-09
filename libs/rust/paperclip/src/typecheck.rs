@@ -125,6 +125,27 @@ pub fn is_literal_union(variants: &[TypeExpr]) -> bool {
             .all(|v| matches!(v, TypeExpr::Literal { .. }))
 }
 
+/// True when a trigger-free boolean `variant` is referenced as a keyframe/waypoint stop
+/// inside `comp.blends` or `comp.transitions[..].stops` (making it an internal animation pose
+/// rather than a caller-facing component prop).
+pub fn is_blend_driven_variant(comp: &ComponentDecl, variant: &VariantDecl) -> bool {
+    let VariantKind::Boolean { name, triggers } = &variant.kind else {
+        return false;
+    };
+    if !triggers.is_empty() {
+        return false;
+    }
+    let used_in_blend = comp
+        .blends
+        .iter()
+        .any(|b| b.stops.iter().any(|s| s.state == *name));
+    let used_in_transition_stop = comp
+        .transitions
+        .iter()
+        .any(|t| t.stops.iter().any(|s| s.state == *name));
+    used_in_blend || used_in_transition_stop
+}
+
 /// True when a component `VariantDecl` has triggers that reference one or more component `prop`s,
 /// making it a derived variant (computed from props rather than an independent manual boolean prop).
 pub fn is_prop_derived_variant(comp: &ComponentDecl, variant: &VariantDecl) -> bool {

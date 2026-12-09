@@ -1714,6 +1714,63 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Returns true if the upcoming non-whitespace tokens form a `key: value` declaration
+    /// (identifier starting with letter/underscore followed by optional horizontal ws and `:`).
+    fn peek_is_decl_key_colon(&self) -> bool {
+        let rest = &self.src[self.pos..];
+        let mut chars = rest.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !(first.is_ascii_alphabetic() || first == '_') {
+            return false;
+        }
+        let mut idx = first.len_utf8();
+        for ch in chars {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.') {
+                idx += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let after = rest[idx..].trim_start_matches([' ', '\t']);
+        after.starts_with(':')
+    }
+
+    fn parse_blend_stop(&mut self, context: &str) -> Result<BlendStopDecl, ParseError> {
+        let at = self.parse_single_expr()?;
+        self.skip_ws_and_comments();
+        if !self.peek_str("->") {
+            return Err(self.err(&format!("expected `->` in {context}")));
+        }
+        self.advance_n(2);
+        self.skip_ws_and_comments();
+        let state = if self.peek() == Some('*') {
+            self.advance();
+            "*".to_string()
+        } else {
+            self.parse_ident()?
+        };
+        self.skip_horizontal_ws();
+        let easing = if self.src[self.pos..].starts_with("with")
+            && self.src[self.pos + 4..]
+                .chars()
+                .next()
+                .is_some_and(|c| c == ' ' || c == '\t')
+        {
+            self.advance_n(4);
+            self.skip_horizontal_ws();
+            Some(self.parse_decl_value_until_line_or_semi(false)?)
+        } else {
+            None
+        };
+        self.skip_horizontal_ws();
+        if matches!(self.peek(), Some(',' | ';')) {
+            self.advance();
+        }
+        Ok(BlendStopDecl { at, state, easing })
+    }
+
     fn parse_transition(&mut self, start: Span) -> Result<TransitionDecl, ParseError> {
         let from = self.parse_transition_endpoint()?;
         self.skip_ws_and_comments();
@@ -1732,7 +1789,13 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let extends = if self.eat_keyword("extends") {
+            Some(self.parse_ref_path()?)
+        } else {
+            None
+        };
         let mut props = Vec::new();
+        let mut stops = Vec::new();
         self.skip_ws_and_comments();
         if self.peek() == Some('{') {
             self.advance();
@@ -1742,16 +1805,23 @@ impl<'a> Parser<'a> {
                     self.advance();
                     break;
                 }
-                let p_start = self.span_here();
-                let key = self.parse_decl_key()?;
-                self.expect_char(':')?;
-                let val = self.parse_decl_value_until_line_or_semi(false)?;
-                props.push(Decl {
-                    id: self.alloc_id("tprop"),
-                    name: key,
-                    value: val,
-                    span: self.span_from(p_start),
-                });
+                if self.is_eof() {
+                    return Err(self.err("unterminated `transition` block"));
+                }
+                if self.peek_is_decl_key_colon() {
+                    let p_start = self.span_here();
+                    let key = self.parse_decl_key()?;
+                    self.expect_char(':')?;
+                    let val = self.parse_decl_value_until_line_or_semi(false)?;
+                    props.push(Decl {
+                        id: self.alloc_id("tprop"),
+                        name: key,
+                        value: val,
+                        span: self.span_from(p_start),
+                    });
+                } else {
+                    stops.push(self.parse_blend_stop("transition waypoint stop")?);
+                }
             }
         }
         Ok(TransitionDecl {
@@ -1760,7 +1830,9 @@ impl<'a> Parser<'a> {
             to,
             bidirectional,
             on_trigger,
+            extends,
             props,
+            stops,
             span: self.span_from(start),
         })
     }
@@ -1768,6 +1840,7 @@ impl<'a> Parser<'a> {
     fn parse_blend(&mut self, start: Span) -> Result<BlendDecl, ParseError> {
         let driver = self.parse_ref_path()?.display();
         self.expect_char('{')?;
+        let mut props = Vec::new();
         let mut stops = Vec::new();
         loop {
             self.skip_ws_and_comments();
@@ -1775,28 +1848,28 @@ impl<'a> Parser<'a> {
                 self.advance();
                 break;
             }
-            let at = self.parse_single_expr()?;
-            self.skip_ws_and_comments();
-            if !self.peek_str("->") {
-                return Err(self.err("expected `->` in blend stop"));
+            if self.is_eof() {
+                return Err(self.err("unterminated `blend` block"));
             }
-            self.advance_n(2);
-            self.skip_ws_and_comments();
-            let state = if self.peek() == Some('*') {
-                self.advance();
-                "*".to_string()
-            } else {
-                self.parse_ident()?
-            };
-            stops.push(BlendStopDecl { at, state });
-            self.skip_horizontal_ws();
-            if matches!(self.peek(), Some(',' | ';')) {
-                self.advance();
+            if self.peek_is_decl_key_colon() {
+                let p_start = self.span_here();
+                let key = self.parse_decl_key()?;
+                self.expect_char(':')?;
+                let val = self.parse_decl_value_until_line_or_semi(false)?;
+                props.push(Decl {
+                    id: self.alloc_id("bprop"),
+                    name: key,
+                    value: val,
+                    span: self.span_from(p_start),
+                });
+                continue;
             }
+            stops.push(self.parse_blend_stop("blend stop")?);
         }
         Ok(BlendDecl {
             id: self.alloc_id("blend"),
             driver,
+            props,
             stops,
             span: self.span_from(start),
         })

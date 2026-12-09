@@ -55,6 +55,20 @@ test('resolveActiveBarCapabilities resolves Document -> Mounted Child -> Selecte
   );
   assert.equal(htmlOnly.resolved.timeline, null);
 
+  // 1b. HTML component declaring `blend time` reports a live timeline and wakes up the Animate lens!
+  const htmlWithBlendTime = resolveActiveBarCapabilities({
+    rootCapabilities: htmlCaps,
+    canvasTools: tools,
+    playtestTimeline: sampleTimeline,
+    hasDirectPrompt: true,
+  });
+  assert.deepEqual(
+    htmlWithBlendTime.lenses.map((l) => l.id),
+    ['canvas', 'animate', 'direct'],
+  );
+  assert.equal(htmlWithBlendTime.resolved.timeline?.scrubbable, true);
+  assert.equal(htmlWithBlendTime.timeline?.durationSeconds, 4);
+
   // 2. Selecting a <Mount>ed scrubbable Lottie component inside HTML wakes up Animate scoped to the mount!
   const lottieCaps = makeCaps({
     targetId: 'custom/lottie',

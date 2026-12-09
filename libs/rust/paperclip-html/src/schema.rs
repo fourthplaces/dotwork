@@ -1,6 +1,8 @@
 //! [`TargetSchema`] definition for `target html`.
 
-use paperclip::{ElementSchema, EmbedMode, TargetRuntimeKind, TargetSchema, TriggerSchema};
+use paperclip::{
+    ElementSchema, EmbedMode, MotionSchema, TargetRuntimeKind, TargetSchema, TriggerSchema,
+};
 
 pub fn html_target_schema() -> TargetSchema {
     TargetSchema {
@@ -42,6 +44,19 @@ pub fn html_target_schema() -> TargetSchema {
             "key".to_string(),
             "$$scopeClassName".to_string(),
         ],
+        motion: Some(MotionSchema {
+            drivers: vec!["time".to_string(), "scroll".to_string(), "view".to_string()],
+            supports_prop_drivers: true,
+            motion_functions: vec![
+                "spring".to_string(),
+                "curve".to_string(),
+                "ease".to_string(),
+                "easeIn".to_string(),
+                "easeOut".to_string(),
+                "easeInOut".to_string(),
+                "linear".to_string(),
+            ],
+        }),
         ..Default::default()
     }
 }

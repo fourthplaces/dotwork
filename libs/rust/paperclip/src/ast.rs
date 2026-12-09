@@ -735,8 +735,13 @@ pub struct TransitionDecl {
     pub bidirectional: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_trigger: Option<String>,
+    /// Optional reference to a named reusable `public transition` preset (`extends motion.hoverLift`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extends: Option<RefPath>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<Decl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<BlendStopDecl>,
     pub span: Span,
 }
 
@@ -760,6 +765,9 @@ pub struct NamedTransitionDecl {
 pub struct BlendStopDecl {
     pub at: Expr,
     pub state: String,
+    /// Optional inline segment curve (`28% -> lift with spring(0.48s, bounce: 0.24)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easing: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -767,6 +775,8 @@ pub struct BlendStopDecl {
 pub struct BlendDecl {
     pub id: String,
     pub driver: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<Decl>,
     pub stops: Vec<BlendStopDecl>,
     pub span: Span,
 }
