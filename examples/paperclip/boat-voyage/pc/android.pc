@@ -1,0 +1,104 @@
+target compose
+
+import "./theme.pc" as theme
+import "./brushwork.pc" as ocean
+
+/**
+ * Reusable editorial chapter card for Android Jetpack Compose.
+ */
+public component VoyageComposeCard {
+  prop eyebrow = "01 / 06 · SCENE: BOAT"
+  prop title = "Out Beyond the Breakwater"
+  prop summary = "Single-source Paperclip tokens and Brushwork choreography compiled natively for Android."
+
+  render Column {
+    style {
+      padding: 20px
+      gap: 8px
+      background: #141926
+      borderRadius: 18px
+    }
+    Text eyebrowLabel {
+      style {
+        color: theme.palette.far
+        fontSize: 11px
+        fontWeight: 700
+      }
+      text eyebrow
+    }
+    Text chapterTitle {
+      style {
+        color: theme.palette.ink
+        fontSize: 24px
+        fontWeight: 600
+      }
+      text title
+    }
+    Text chapterSummary {
+      style {
+        color: #c8d2e2
+        fontSize: 14px
+      }
+      text summary
+    }
+  }
+}
+
+/**
+ * The Boat & The Gull — Native Android Jetpack Compose Companion.
+ * Mounts the same `ocean.TheBoatAndTheGull` Brushwork stage and `theme.pc` tokens as Web & iOS.
+ * @frame(x: 40, y: 40, width: 412, height: 915)
+ */
+public component VoyageAndroidApp {
+  prop masthead = "THE BOAT & THE GULL"
+  prop badge = "JETPACK COMPOSE · BRUSHWORK"
+
+  render Box {
+    style {
+      background: theme.palette.deep
+    }
+
+    ocean.TheBoatAndTheGull shipStage()
+
+    Column overlay {
+      style {
+        padding: 20px
+        gap: 16px
+      }
+
+      Row header {
+        style {
+          gap: 8px
+        }
+        Text brand {
+          style {
+            color: theme.palette.ink
+            fontSize: 13px
+            fontWeight: 700
+          }
+          text masthead
+        }
+        Text composePill {
+          style {
+            color: theme.palette.far
+            fontSize: 10px
+            fontWeight: 600
+          }
+          text badge
+        }
+      }
+
+      VoyageComposeCard heroCard(
+        eyebrow: "01 / 06 · SCENE: BOAT",
+        title: "Out Beyond the Breakwater",
+        summary: "Shared theme tokens and 6-scene Brushwork choreography mounted natively in Material 3 Compose."
+      ) {
+        override chapterTitle {
+          style {
+            color: theme.palette.far
+          }
+        }
+      }
+    }
+  }
+}

@@ -1287,6 +1287,71 @@ pub fn compile_portable_gpu_engine_dir(
     }))
 }
 
+/// Canonical single-source WGSL shaders for `dotwork/brushwork` instanced brushstrokes.
+pub const BRUSHWORK_STROKES_WGSL: &str = include_str!("brushwork_strokes.wgsl");
+pub const BRUSHWORK_PRESENT_WGSL: &str = include_str!("brushwork_present.wgsl");
+pub const BRUSHWORK_MAX_INSTANCES: usize = 65_536;
+
+/// Compiles the canonical Brushwork WGSL pipeline (`brushwork_strokes.wgsl` + `brushwork_present.wgsl`)
+/// through Naga into Apple Metal (MSL 2.4), WebGPU (WGSL), and WebGL2 (GLSL ES 3.00) in one build step.
+pub fn compile_brushwork_portable_gpu() -> Result<serde_json::Value, Vec<PortableGpuDiagnostic>> {
+    let instance_fields = vec![
+        InstanceFieldSpec {
+            name: "p0".to_string(),
+            format: InstanceFormat::F32x2,
+        },
+        InstanceFieldSpec {
+            name: "p1".to_string(),
+            format: InstanceFormat::F32x2,
+        },
+        InstanceFieldSpec {
+            name: "size_depth".to_string(),
+            format: InstanceFormat::F32x2,
+        },
+        InstanceFieldSpec {
+            name: "color".to_string(),
+            format: InstanceFormat::Unorm8x4,
+        },
+        InstanceFieldSpec {
+            name: "brush".to_string(),
+            format: InstanceFormat::Unorm8x4,
+        },
+    ];
+    let compiled_layout = compile_instance_layout(&instance_fields, "brushwork_strokes.wgsl")?;
+    let strokes_pass = compile_portable_gpu_pass(&PortableGpuPassRequest {
+        id: "brushwork-strokes".to_string(),
+        wgsl_source: BRUSHWORK_STROKES_WGSL.to_string(),
+        file: "brushwork_strokes.wgsl".to_string(),
+        blend: PortableBlendMode::PremultipliedAlpha,
+        load_op: PortableLoadOp::Clear,
+        is_final_present: false,
+        feedback_format: None,
+        instance_layout: instance_fields,
+        asset_textures: Vec::new(),
+    })?;
+    let present_pass = compile_portable_gpu_pass(&PortableGpuPassRequest {
+        id: "brushwork-present".to_string(),
+        wgsl_source: BRUSHWORK_PRESENT_WGSL.to_string(),
+        file: "brushwork_present.wgsl".to_string(),
+        blend: PortableBlendMode::None,
+        load_op: PortableLoadOp::Clear,
+        is_final_present: true,
+        feedback_format: None,
+        instance_layout: Vec::new(),
+        asset_textures: Vec::new(),
+    })?;
+
+    Ok(serde_json::json!({
+        "profile": PORTABLE_GPU_PROFILE_VERSION,
+        "maxInstances": BRUSHWORK_MAX_INSTANCES,
+        "strideBytes": compiled_layout.stride_bytes,
+        "fixedStepSecs": 1.0 / 60.0,
+        "seed": 42,
+        "instanceLayout": compiled_layout,
+        "passes": [strokes_pass, present_pass],
+    }))
+}
+
 #[cfg(test)]
 mod t43_tests {
     use super::*;
@@ -1339,5 +1404,24 @@ struct Frame { res: vec2<f32>, time: f32, dt: f32 };
         let present_json = serde_json::to_value(&present_pass).unwrap();
         assert_eq!(present_json["feedback"], serde_json::json!(false));
         assert!(present_json.get("feedbackFormat").is_none());
+    }
+
+    #[test]
+    fn canonical_brushwork_wgsl_compiles_cleanly_to_msl_wgsl_and_glsl_via_naga() {
+        let gpu = compile_brushwork_portable_gpu()
+            .expect("brushwork WGSL passes must compile cleanly via Naga");
+        assert_eq!(gpu["strideBytes"], serde_json::json!(32));
+        assert_eq!(gpu["maxInstances"], serde_json::json!(BRUSHWORK_MAX_INSTANCES));
+        let passes = gpu["passes"].as_array().expect("passes array");
+        assert_eq!(passes.len(), 2);
+        assert_eq!(passes[0]["id"], "brushwork-strokes");
+        assert_eq!(passes[1]["id"], "brushwork-present");
+        let msl0 = passes[0]["metalMsl"].as_str().expect("strokes metalMsl");
+        let msl1 = passes[1]["metalMsl"].as_str().expect("present metalMsl");
+        assert!(msl0.contains("vs_main") && msl0.contains("fs_main"));
+        assert!(msl1.contains("vs_main") && msl1.contains("fs_main"));
+        assert!(passes[0]["glslEs300Vs"].as_str().unwrap().contains("#version 300 es"));
+        assert!(passes[0]["glslEs300Fs"].as_str().unwrap().contains("#version 300 es"));
+        assert!(passes[0]["wgsl"].as_str().unwrap().contains("fn vs_main"));
     }
 }

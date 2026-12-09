@@ -1,0 +1,105 @@
+target swiftui
+
+import "./theme.pc" as theme
+import "./brushwork.pc" as ocean
+
+/**
+ * Reusable editorial chapter card for iOS / macOS SwiftUI 6.
+ */
+public component VoyageChapterCard {
+  prop eyebrow = "01 / 06 · SCENE: BOAT"
+  prop title = "Out Beyond the Breakwater"
+  prop summary = "Forty-two thousand painted brushstrokes rendered natively on Apple Metal."
+
+  render VStack {
+    style {
+      padding: 20px
+      gap: 8px
+      background: #141926
+      borderRadius: 18px
+    }
+    Text eyebrowLabel {
+      style {
+        color: theme.palette.far
+        fontSize: 11px
+        fontWeight: 700
+      }
+      text eyebrow
+    }
+    Text chapterTitle {
+      style {
+        color: theme.palette.ink
+        fontSize: 24px
+        fontWeight: 600
+      }
+      text title
+    }
+    Text chapterSummary {
+      style {
+        color: #c8d2e2
+        fontSize: 14px
+      }
+      text summary
+    }
+  }
+}
+
+/**
+ * The Boat & The Gull — Native SwiftUI 6 + Apple Metal Brushwork Companion.
+ * Mounts `ocean.TheBoatAndTheGull` directly as a pure-Metal `DotworkView` (zero WebKit).
+ * @frame(x: 40, y: 40, width: 393, height: 852)
+ */
+public component VoyageIOSApp {
+  prop masthead = "THE BOAT & THE GULL"
+  prop badge = "APPLE METAL · BRUSHWORK"
+
+  render ZStack {
+    style {
+      background: theme.palette.deep
+    }
+
+    // Native Apple Metal Brushwork stage (Naga-compiled WGSL -> MSL, zero WebKit)
+    ocean.TheBoatAndTheGull shipStage()
+
+    VStack overlay {
+      style {
+        padding: 20px
+        gap: 16px
+      }
+
+      HStack header {
+        style {
+          gap: 8px
+        }
+        Text brand {
+          style {
+            color: theme.palette.ink
+            fontSize: 13px
+            fontWeight: 700
+          }
+          text masthead
+        }
+        Text metalPill {
+          style {
+            color: theme.palette.far
+            fontSize: 10px
+            fontWeight: 600
+          }
+          text badge
+        }
+      }
+
+      VoyageChapterCard heroCard(
+        eyebrow: "01 / 06 · SCENE: BOAT",
+        title: "Out Beyond the Breakwater",
+        summary: "Single-source WGSL compiled via Rust Naga to native MSL 2.4 — driving 42,000 brushstrokes on Metal."
+      ) {
+        override chapterTitle {
+          style {
+            color: theme.palette.far
+          }
+        }
+      }
+    }
+  }
+}

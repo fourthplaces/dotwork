@@ -13,6 +13,8 @@ struct PreviewArgs {
     var bundlePath: String?
     var outPath: String?
     var wsURL: String?
+    var sceneName: String?
+    var storyboard: Double?
     var width: Int = 512
     var height: Int = 512
     var frames: Int = 1
@@ -30,6 +32,10 @@ struct PreviewArgs {
                 if i + 1 < argv.count { args.outPath = argv[i + 1]; i += 1 }
             case "--ws":
                 if i + 1 < argv.count { args.wsURL = argv[i + 1]; i += 1 }
+            case "--scene":
+                if i + 1 < argv.count { args.sceneName = argv[i + 1]; i += 1 }
+            case "--storyboard":
+                if i + 1 < argv.count, let v = Double(argv[i + 1]) { args.storyboard = v; i += 1 }
             case "--width":
                 if i + 1 < argv.count, let v = Int(argv[i + 1]) { args.width = max(1, v); i += 1 }
             case "--height":
@@ -89,7 +95,35 @@ func runHeadless(args: PreviewArgs) throws {
     let bundle = try DotworkBundle(url: bundleURL)
 
     let image: CGImage
-    if bundle.kind == .portableGpu, let spec = bundle.portableGpuSpec {
+    if bundle.kind == .brushwork, let spec = bundle.portableGpuSpec, let bookData = bundle.brushworkBookJSON {
+        let renderer = try DotworkPortableGpuRenderer(passes: spec.passes)
+        let engine = try DotworkBrushworkMetalEngine(bookData: bookData, maxInstances: spec.maxInstances)
+        let dt = 1.0 / 60.0
+        var lastCount = 0
+        var lastScene = ""
+        let pixels = try renderer.renderOffscreenRGBA8(
+            width: args.width,
+            height: args.height,
+            frames: args.frames
+        ) { frameIdx in
+            let simTime = Double(frameIdx) * dt
+            let out = engine.step(
+                time: simTime,
+                dt: dt,
+                width: Double(args.width),
+                height: Double(args.height),
+                sceneId: args.sceneName,
+                storyboard: args.storyboard
+            )
+            lastCount = out.instanceCount
+            lastScene = out.sceneName
+            var frameU: [Float] = [Float(args.width), Float(args.height), Float(simTime), Float(dt)]
+            let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
+            return (frameData, out.paramsUniforms, out.instanceBytes, out.instanceCount)
+        }
+        print("native metal brushwork: scene=\"\(lastScene)\", brushstrokes=\(lastCount)")
+        image = try makeCGImage(rgba8: pixels, width: args.width, height: args.height)
+    } else if bundle.kind == .portableGpu, let spec = bundle.portableGpuSpec {
         let renderer = try DotworkPortableGpuRenderer(passes: spec.passes)
         let scriptHost = try DotworkGpuScriptHost(
             scriptSource: spec.scriptSource,

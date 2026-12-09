@@ -611,6 +611,17 @@ pub fn bundle_for_book(
         unknown: Map::new(),
     };
 
+    let mut bundle_unknown = Map::new();
+    let brushwork_gpu = crate::shader::compile_brushwork_portable_gpu().map_err(|diags| {
+        let msg = diags
+            .iter()
+            .map(crate::shader::PortableGpuDiagnostic::format_one_line)
+            .collect::<Vec<_>>()
+            .join("; ");
+        ExportError::Refused(format!("compile brushwork portable-gpu shaders: {msg}"))
+    })?;
+    bundle_unknown.insert("portableGpu".to_string(), brushwork_gpu);
+
     let mut bundle = DotworkBundle {
         format: DOTWORK_FORMAT.to_string(),
         version: DOTWORK_VERSION,
@@ -621,7 +632,7 @@ pub fn bundle_for_book(
         config: SkinConfig::default(),
         baked: Baked {
             platforms: if options.platforms.is_empty() {
-                vec![Platform::Web]
+                vec![Platform::Web, Platform::Ios, Platform::Android]
             } else {
                 options.platforms.clone()
             },
@@ -629,7 +640,7 @@ pub fn bundle_for_book(
         },
         scripts: Vec::new(),
         receipt: None,
-        unknown: Map::new(),
+        unknown: bundle_unknown,
     };
     bundle.set_capabilities(&[dotwork_runtime::schema::skin::Capability::from("brushwork-gpu")]);
     bundle.skin_hash = skin_hash(&bundle);

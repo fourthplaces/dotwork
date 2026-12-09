@@ -21,6 +21,20 @@
       "active": false
     },
     {
+      "id": "ios",
+      "path": "ios.pc",
+      "target": "swiftui",
+      "label": "iOS / macOS (SwiftUI)",
+      "active": false
+    },
+    {
+      "id": "android",
+      "path": "android.pc",
+      "target": "compose",
+      "label": "Android (Compose)",
+      "active": false
+    },
+    {
       "id": "theme",
       "path": "theme.pc",
       "target": "any",

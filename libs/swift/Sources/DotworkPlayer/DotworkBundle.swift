@@ -248,9 +248,10 @@ public struct DotworkBundle: Sendable {
         }
         let allCaps = (header.capabilities ?? []) + (header.requiredCapabilities ?? [])
 
-        if header.runtimeClass == "portable-gpu" || allCaps.contains("portable-gpu"),
-           let pg = header.portableGpu,
-           let rawPasses = pg.passes, !rawPasses.isEmpty {
+        let decodedPortableGpu: DotworkPortableGpuBundleSpec? = {
+            guard let pg = header.portableGpu, let rawPasses = pg.passes, !rawPasses.isEmpty else {
+                return nil
+            }
             let passes: [DotworkPortablePassDescriptor] = rawPasses.map { p in
                 let blend = p.blend.flatMap(DotworkPortableBlendMode.init(rawValue:)) ?? .none
                 let loadOp = p.loadOp.flatMap(DotworkPortableLoadOp.init(rawValue:)) ?? .clear
@@ -275,7 +276,7 @@ public struct DotworkBundle: Sendable {
                 .source
                 ?? entries["engine.js"].flatMap { String(data: $0, encoding: .utf8) }
                 ?? ""
-            let spec = DotworkPortableGpuBundleSpec(
+            return DotworkPortableGpuBundleSpec(
                 id: header.id ?? "custom/engine",
                 title: header.title ?? header.id ?? "Portable GPU Engine",
                 maxInstances: pg.maxInstances ?? 1024,
@@ -285,6 +286,10 @@ public struct DotworkBundle: Sendable {
                 passes: passes,
                 scriptSource: scriptSource
             )
+        }()
+
+        if header.runtimeClass == "portable-gpu" || allCaps.contains("portable-gpu"),
+           let spec = decodedPortableGpu {
             return (.portableGpu, nil, nil, spec)
         }
 
@@ -318,7 +323,7 @@ public struct DotworkBundle: Sendable {
         } else {
             iface = nil
         }
-        return (.brushwork, bookData, iface, nil)
+        return (.brushwork, bookData, iface, decodedPortableGpu)
     }
 
     public init(url: URL) throws {

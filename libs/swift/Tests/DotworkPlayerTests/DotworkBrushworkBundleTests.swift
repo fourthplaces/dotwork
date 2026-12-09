@@ -150,4 +150,137 @@ struct DotworkBrushworkBundleTests {
         let bookObj = try #require(try JSONSerialization.jsonObject(with: bookData) as? [String: Any])
         #expect(bookObj["name"] as? String == "Voyage")
     }
+
+    @Test("Native Metal Brushwork engine decodes paintings, morphs scenes via storyboard driver, and renders non-blank Metal pixels")
+    func nativeMetalBrushworkRendersRealPixels() throws {
+        let strokesMsl = """
+        #include <metal_stdlib>
+        using namespace metal;
+        struct FrameUniforms { float2 resolution; float time; float dt; };
+        struct BrushworkParams { float3 ground_rgb; float darker; float smaller; float dark_from; float dark_over; float glow; };
+        struct InstanceIn {
+            float2 p0 [[attribute(0)]];
+            float2 p1 [[attribute(1)]];
+            float2 size_depth [[attribute(2)]];
+            float4 color [[attribute(3)]];
+            float4 brush [[attribute(4)]];
+        };
+        struct VsOut { float4 clip_pos [[position]]; float2 local_px; float radius; float4 color; };
+        vertex VsOut vs_main(uint vid [[vertex_id]], InstanceIn inst [[stage_in]], constant FrameUniforms& frame [[buffer(0)]]) {
+            const float2 corners[6] = {
+                float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0),
+                float2(-1.0,  1.0), float2(1.0, -1.0), float2( 1.0, 1.0)
+            };
+            float r = max(2.0, inst.size_depth.x);
+            float2 local = corners[vid] * (r + 1.5);
+            float2 px = inst.p1 + local;
+            float2 ndc = float2((px.x / max(frame.resolution.x, 1.0)) * 2.0 - 1.0, 1.0 - (px.y / max(frame.resolution.y, 1.0)) * 2.0);
+            VsOut out;
+            out.clip_pos = float4(ndc, 0.0, 1.0);
+            out.local_px = local;
+            out.radius = r;
+            out.color = inst.color;
+            return out;
+        }
+        fragment float4 fs_main(VsOut in [[stage_in]]) {
+            float d = length(in.local_px) - in.radius;
+            float a = clamp(in.color.a * (1.0 - smoothstep(-0.75, 0.75, d)), 0.0, 1.0);
+            return float4(in.color.rgb * a, a);
+        }
+        """
+        let presentMsl = """
+        #include <metal_stdlib>
+        using namespace metal;
+        struct BrushworkParams { float3 ground_rgb; float darker; float smaller; float dark_from; float dark_over; float glow; };
+        struct PresentOut { float4 pos [[position]]; float2 uv; };
+        vertex PresentOut vs_main(uint vid [[vertex_id]]) {
+            float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+            float2 uvs[3] = { float2(0.0, 1.0), float2(2.0, 1.0), float2(0.0, -1.0) };
+            PresentOut out; out.pos = float4(pos[vid], 0.0, 1.0); out.uv = uvs[vid]; return out;
+        }
+        fragment float4 fs_main(PresentOut in [[stage_in]], constant BrushworkParams& params [[buffer(1)]], texture2d<float> src [[texture(0)]], sampler samp [[sampler(0)]]) {
+            float4 acc = src.sample(samp, in.uv);
+            float3 rgb = clamp(params.ground_rgb * (1.0 - acc.a) + acc.rgb, float3(0.0), float3(1.0));
+            return float4(rgb, 1.0);
+        }
+        """
+
+        let bookJSON = """
+        {
+          "name": "BoatMetalTest",
+          "palette": { "ground": "#0e121c" },
+          "paintings": {
+            "boat.v135": {
+              "width": 100, "height": 100,
+              "palette": ["#e8c47a", "#c85a3a"],
+              "x": [45, 50, 55, 50], "y": [45, 50, 55, 40],
+              "c": [0, 1, 0, 1], "p": [0, 0, 0, 0], "a": [20, 40, 60, 80], "w": [140, 140, 140, 140], "rl": [12, 14, 10, 16]
+            },
+            "bird.starry": {
+              "width": 100, "height": 100,
+              "palette": ["#f6f1e6", "#4e7a9e"],
+              "x": [30, 50, 70, 50], "y": [30, 35, 30, 50],
+              "c": [0, 1, 0, 1], "p": [0, 0, 0, 0], "a": [0, 45, 90, 135], "w": [150, 150, 150, 150], "rl": [14, 14, 14, 14]
+            }
+          },
+          "entities": {
+            "boat": { "density": 2, "brush": 1.0, "forms": { "main": { "painting": "boat.v135" } } },
+            "her":  { "density": 2, "brush": 1.0, "forms": { "lifting": { "painting": "bird.starry" } } }
+          },
+          "scenes": [
+            { "name": "boat", "holds": { "boat": { "as": "main", "at": [0.0, 0.0], "size": 0.8 } } },
+            { "name": "gull, lifting", "holds": { "her": { "as": "lifting", "at": [0.0, 0.0], "size": 0.8 } } }
+          ]
+        }
+        """
+
+        let passes = [
+            DotworkPortablePassDescriptor(
+                id: "brushwork-strokes",
+                metalMsl: strokesMsl,
+                blend: .premultipliedAlpha,
+                loadOp: .clear,
+                isFinalPresent: false,
+                instanceStrideBytes: 32,
+                instanceAttributes: [
+                    DotworkInstanceAttributeDescriptor(location: 0, format: .f32x2, offsetBytes: 0),
+                    DotworkInstanceAttributeDescriptor(location: 1, format: .f32x2, offsetBytes: 8),
+                    DotworkInstanceAttributeDescriptor(location: 2, format: .f32x2, offsetBytes: 16),
+                    DotworkInstanceAttributeDescriptor(location: 3, format: .unorm8x4, offsetBytes: 24),
+                    DotworkInstanceAttributeDescriptor(location: 4, format: .unorm8x4, offsetBytes: 28),
+                ]
+            ),
+            DotworkPortablePassDescriptor(
+                id: "brushwork-present",
+                metalMsl: presentMsl,
+                blend: .none,
+                loadOp: .clear,
+                isFinalPresent: true
+            ),
+        ]
+
+        let renderer = try DotworkPortableGpuRenderer(passes: passes)
+        let engine = try DotworkBrushworkMetalEngine(bookData: Data(bookJSON.utf8), maxInstances: 1024)
+        #expect(engine.sceneNames == ["boat", "gull, lifting"])
+
+        let renderAt: (Double) throws -> [UInt8] = { sb in
+            try renderer.renderOffscreenRGBA8(width: 128, height: 128, frames: 2) { idx in
+                let t = Double(idx) / 60.0
+                let out = engine.step(time: t, dt: 1.0 / 60.0, width: 128, height: 128, storyboard: sb)
+                var frameU: [Float] = [128, 128, Float(t), Float(1.0 / 60.0)]
+                let frameData = Data(bytes: &frameU, count: frameU.count * MemoryLayout<Float>.stride)
+                return (frameData, out.paramsUniforms, out.instanceBytes, out.instanceCount)
+            }
+        }
+
+        let boatPixels = try renderAt(0.0)
+        let gullPixels = try renderAt(1.0)
+        #expect(boatPixels.count == 128 * 128 * 4)
+        #expect(boatPixels != gullPixels)
+        // Confirm vibrant bright brushstroke pixels painted over the dark #0e121c ground.
+        let brightBoatPixels = stride(from: 0, to: boatPixels.count, by: 4).filter { i in
+            boatPixels[i] > 140 || boatPixels[i + 1] > 140
+        }.count
+        #expect(brightBoatPixels > 10)
+    }
 }
