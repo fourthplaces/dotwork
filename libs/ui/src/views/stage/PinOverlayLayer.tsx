@@ -170,33 +170,9 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                 }}
                 header={
                   <>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                      <span>
-                        Comment #{pin.index}
-                        {pin.orphaned ? ' · detached' : ''}
-                      </span>
-                      {pin.entityName ? (
-                        <span
-                          data-testid={`stage-pin-target-chip-${pin.id}`}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            padding: '1px 6px',
-                            borderRadius: 999,
-                            background: 'rgba(110, 231, 183, 0.14)',
-                            border: '1px solid rgba(110, 231, 183, 0.3)',
-                            color: '#a7f3d0',
-                            fontSize: 10,
-                            fontWeight: 550,
-                            maxWidth: 150,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          ◇ {pin.entityName}
-                        </span>
-                      ) : null}
+                    <span>
+                      Comment #{pin.index}
+                      {pin.orphaned ? ' · detached' : ''}
                     </span>
                     <button
                       type="button"
@@ -283,9 +259,7 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
           }}
           header={
             <>
-              <span>
-                {props.draftPin.entityName ? `Pin on ${props.draftPin.entityName}` : 'Canvas pin'}
-              </span>
+              <span>Comment</span>
               <button
                 type="button"
                 aria-label="Dismiss comment bubble"
@@ -297,7 +271,7 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
           }
           body={
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {(props.draftPin.entityName || props.selectedTargetLabel || (props.activeSketchCount ?? 0) > 0) ? (
+              {(props.activeSketchCount ?? 0) > 0 ? (
                 <div
                   data-testid="pin-context-chips"
                   style={{
@@ -309,50 +283,31 @@ export function PinOverlayLayer(props: PinOverlayLayerProps) {
                     color: 'var(--dw-prose, #cbd5e1)',
                   }}
                 >
-                  {(props.draftPin.entityName || props.selectedTargetLabel) ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(255, 255, 255, 0.06)',
+                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                      color: 'var(--dw-prose, #e2e8f0)',
+                      fontWeight: 500,
+                    }}
+                  >
                     <span
+                      aria-hidden="true"
                       style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '2px 7px',
-                        borderRadius: 999,
-                        background: 'rgba(110, 231, 183, 0.12)',
-                        border: '1px solid rgba(110, 231, 183, 0.28)',
-                        color: '#a7f3d0',
-                        fontWeight: 550,
+                        width: 6,
+                        height: 6,
+                        borderRadius: '999px',
+                        background: props.doodleColor || '#f472b6',
                       }}
-                    >
-                      ◇ {props.draftPin.entityName || props.selectedTargetLabel}
-                    </span>
-                  ) : null}
-                  {(props.activeSketchCount ?? 0) > 0 ? (
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '2px 7px',
-                        borderRadius: 999,
-                        background: 'rgba(255, 255, 255, 0.06)',
-                        border: '1px solid rgba(255, 255, 255, 0.14)',
-                        color: 'var(--dw-prose, #e2e8f0)',
-                        fontWeight: 500,
-                      }}
-                    >
-                      <span
-                        aria-hidden="true"
-                        style={{
-                          width: 6,
-                          height: 6,
-                          borderRadius: '999px',
-                          background: props.doodleColor || '#f472b6',
-                        }}
-                      />
-                      {props.activeSketchCount}{' '}
-                      {props.activeSketchCount === 1 ? 'sketch stroke' : 'sketch strokes'}
-                    </span>
-                  ) : null}
+                    />
+                    {props.activeSketchCount}{' '}
+                    {props.activeSketchCount === 1 ? 'sketch stroke' : 'sketch strokes'}
+                  </span>
                 </div>
               ) : null}
               <textarea
