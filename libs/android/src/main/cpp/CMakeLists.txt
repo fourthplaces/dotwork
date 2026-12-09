@@ -22,4 +22,6 @@ target_include_directories(dotwork_android_jni PRIVATE
 target_link_libraries(dotwork_android_jni
     dotwork_player_ffi
     log
+    m
+    dl
 )
