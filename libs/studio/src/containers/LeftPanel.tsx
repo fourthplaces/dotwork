@@ -520,7 +520,8 @@ export function LeftPanel(
           const matchedArt = findMountedArtifactEntry(mountedArtifacts, compName)?.[1] ?? null;
           const layerRow = split.canvasLayers?.find((l) => l.id === entityId) ?? null;
           send({
-            type: 'ui/nodeRefSelected',
+            type: 'ui/entitySelected',
+            entityId: parsedMountChild.childRuntimeId,
             ref: {
               targetId: matchedArt?.targetId ?? 'unknown',
               surfaceId: 'main',

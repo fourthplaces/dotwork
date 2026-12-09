@@ -139,8 +139,6 @@ export type StageState = {
   sessionSources: Array<{ id: string; filename: string; thumbUrl: string | null }>;
   /** Target-agnostic Paperclip inferred interface (`GET /pc/interface`) for the active session. */
   pcInterface: import('../../session/types.ts').PcGraphInterface | null;
-  /** Live evaluated AST node (`POST /pc/eval`) for the currently selected node. */
-  pcEvaluatedNode: import('../../session/types.ts').PcEvaluatedNode | null;
   /** Tier 2 on-demand inspected node (`GET /pc/inspect`) keyed by canonical `virtId`. */
   pcInspectedNode: import('../../session/types.ts').PcInspectedNode | null;
   /** Live rendered computed state per `virtId` from the active StageHost (`computedBatchUpdated`). */
@@ -208,7 +206,6 @@ export const initialStageState: StageState = {
   sessionCanRedo: false,
   sessionSources: [],
   pcInterface: null,
-  pcEvaluatedNode: null,
   pcInspectedNode: null,
   computedByVirtId: {},
   computedSelectionRev: 0,

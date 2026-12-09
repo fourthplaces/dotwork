@@ -16,11 +16,16 @@ import type {
   RenderEngineRegistry,
   StageHost,
 } from '@dotwork/stage-protocol';
-import type { PcMutationOp, PcProjectIndex, PcRefactorResult } from '../session/types.ts';
+import type {
+  PcMutationOp,
+  PcProjectIndex,
+  PcRefactorResult,
+  StudioRecentEdit,
+} from '../session/types.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { LeftPanel } from './LeftPanel.tsx';
 import { RightPanel } from './RightPanel.tsx';
-import { StageTopBar } from './SessionOverlays.tsx';
+import { StageTopBar, type SessionOverlayAttentionActions } from './SessionOverlays.tsx';
 import { Stage, StageBottomBar } from './Stage.tsx';
 import { Modals } from './Modals.tsx';
 
@@ -72,6 +77,8 @@ export function App(props: {
     options?: { category?: string; fileGithubIssue?: boolean; contextText?: string },
   ) => Promise<{ id: string; githubIssueUrl?: string | null } | void> | void;
   resolveBlobUrl?: (sha256: string) => string;
+  onRecordRecentEdit?: (entry: Omit<StudioRecentEdit, 'at'>) => void;
+  attention?: SessionOverlayAttentionActions | null;
 }) {
   const send = useSend();
   const screen = useDotwork((s) => s.workspace.screen);
@@ -116,6 +123,8 @@ export function App(props: {
               sessionClient={props.sessionClient}
               activePcPagePath={props.activePcPagePath}
               onSelectPcPage={props.onSelectPcPage}
+              onRecordRecentEdit={props.onRecordRecentEdit}
+              attention={props.attention}
             />
           }
           bottomDock={
@@ -124,7 +133,9 @@ export function App(props: {
               onScrubFilmstripTime={props.onScrubFilmstripTime}
               engineRegistry={props.engineRegistry}
               stageHost={props.stageHost}
+              sessionClient={props.sessionClient}
               onPcLayerMutate={props.onPcLayerMutate}
+              onRecordRecentEdit={props.onRecordRecentEdit}
               directPromptFocusNonce={props.directPromptFocusNonce}
               selectedCanvasToolId={selectedCanvasToolId}
               onSelectCanvasTool={setSelectedCanvasToolId}

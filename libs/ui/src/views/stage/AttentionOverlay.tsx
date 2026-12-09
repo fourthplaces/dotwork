@@ -1,5 +1,6 @@
-// Pure, dumb visual overlay for Spatial Attention beacons, off-screen edge arrows,
-// multi-stop guided tour steppers (`1 / N`), quiet nudges, and `<- Back` breadcrumbs.
+// Pure, dumb visual overlay for spatial in-canvas Attention beacons (halo + caption pill)
+// and off-screen edge arrows. Floating bars (tour stepper, nudges, back breadcrumb) live
+// inside the unified Top Bar (`StageTopBar`) so no loose bars collide with the bottom dock.
 // Zero state, zero effects, zero clocks — all CSS lives in `libs/ui/src/styles/stage.css`.
 
 import type { CSSProperties } from 'react';
@@ -60,19 +61,13 @@ export function AttentionOverlay(props: AttentionOverlayProps) {
   const {
     halo,
     edgeArrow,
-    tour,
-    nudge,
-    backLabel,
     onCenterBeacon,
     onCycleInstance,
     onDismissBeacon,
     onBeaconHover,
-    onStepTour,
-    onAcceptNudge,
-    onDismissNudge,
-    onMutePeer,
-    onRestoreBack,
   } = props;
+
+  if (!edgeArrow && !halo) return null;
 
   return (
     <>
@@ -146,105 +141,6 @@ export function AttentionOverlay(props: AttentionOverlayProps) {
               ×
             </button>
           </div>
-        </div>
-      ) : null}
-
-      {tour ? (
-        <div
-          className="dw-attention-floating-bar"
-          role="region"
-          aria-label="Guided walkthrough"
-          data-testid="attention-tour-bar"
-          onMouseEnter={() => onBeaconHover?.(true)}
-          onMouseLeave={() => onBeaconHover?.(false)}
-        >
-          <span>
-            <strong>
-              {tour.index + 1} / {tour.total}
-            </strong>{' '}
-            · {tour.label}
-          </span>
-          <button
-            type="button"
-            className="dw-attention-mini-btn"
-            data-testid="attention-tour-prev"
-            onClick={() => onStepTour?.(-1)}
-          >
-            ‹ Prev
-          </button>
-          <button
-            type="button"
-            className="dw-attention-mini-btn"
-            data-testid="attention-tour-next"
-            onClick={() => onStepTour?.(1)}
-          >
-            Next ›
-          </button>
-          <button
-            type="button"
-            className="dw-attention-mini-btn"
-            data-testid="attention-tour-done"
-            onClick={() => onDismissBeacon?.()}
-          >
-            Done
-          </button>
-        </div>
-      ) : nudge ? (
-        <div
-          className="dw-attention-floating-bar"
-          role="status"
-          data-testid="attention-nudge-pill"
-          style={{ borderColor: nudge.authorColor }}
-        >
-          <span
-            className="dw-attention-caption-dot"
-            style={{ background: nudge.authorColor }}
-          />
-          <span>
-            <strong>{nudge.authorName}</strong> pointed at {nudge.targetLabel}
-          </span>
-          <button
-            type="button"
-            className="dw-attention-mini-btn"
-            data-testid="attention-nudge-show-btn"
-            onClick={() => onAcceptNudge?.()}
-          >
-            Show
-          </button>
-          <button
-            type="button"
-            className="dw-attention-mini-btn"
-            data-testid="attention-nudge-mute-btn"
-            title={`Mute steering from ${nudge.authorName}`}
-            onClick={() => onMutePeer?.(nudge.peerId)}
-          >
-            Mute
-          </button>
-          <button
-            type="button"
-            className="dw-attention-mini-btn"
-            aria-label="Dismiss nudge"
-            onClick={() => onDismissNudge?.()}
-          >
-            ×
-          </button>
-        </div>
-      ) : backLabel ? (
-        <div
-          className="dw-attention-floating-bar"
-          role="navigation"
-          aria-label="Return to previous view"
-          data-testid="attention-back-breadcrumb"
-        >
-          <button
-            type="button"
-            className="dw-attention-mini-btn"
-            data-testid="attention-back-btn"
-            title="Return to previous view (Alt+[)"
-            onClick={() => onRestoreBack?.()}
-          >
-            ← Back to {backLabel}
-          </button>
         </div>
       ) : null}
     </>

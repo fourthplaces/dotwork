@@ -181,6 +181,48 @@ function unwindOneScopeLayer(sel: DotworkState['selection']): void {
   }
 }
 
+function applyTargetSelection(
+  draft: DotworkState,
+  nextId: string | null,
+  nextRef: DotworkState['selection']['selectedRef'],
+  mode: 'replace' | 'toggle' = 'replace',
+): void {
+  const sel = draft.selection;
+  const top = sel.scopeStack[sel.scopeStack.length - 1];
+  if (mode === 'toggle') {
+    if (!nextId) return;
+    if (
+      top?.kind === 'component' &&
+      !isTargetInsideComponentScope(draft.session.pcTree, top, nextId)
+    ) {
+      // Same-scope invariant: toggling an item outside an active Component Workshop exits
+      // workshop cleanly and starts fresh rather than mixing inside + outside workshop IDs.
+      sel.scopeStack.pop();
+      sel.focusedEntityId = null;
+      setSingleSelection(sel, nextId, nextRef);
+    } else {
+      toggleSelectionId(sel, nextId, nextRef, draft.session.pcTree, draft.stage.sceneIndex);
+    }
+  } else {
+    if (
+      top?.kind === 'component' &&
+      (!nextId || !isTargetInsideComponentScope(draft.session.pcTree, top, nextId))
+    ) {
+      sel.scopeStack.pop();
+      sel.focusedEntityId = null;
+    }
+    setSingleSelection(sel, nextId, nextRef);
+  }
+  if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
+    const curTop = sel.scopeStack[sel.scopeStack.length - 1];
+    if (!(curTop?.kind === 'component' && curTop.viewMode === 'isolated')) {
+      sel.focusedEntityId = null;
+    }
+  }
+  sel.pinId = null;
+  sel.draftPin = null;
+}
+
 export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
   const sel = draft.selection;
   switch (event.type) {
@@ -192,44 +234,6 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       sel.scopeStack = [];
       sel.focusedEntityId = null;
       sel.hoveredEntityId = null;
-      sel.pinId = null;
-      sel.draftPin = null;
-      return;
-    }
-    case 'ui/nodeRefSelected': {
-      const nextId = event.ref ? (event.ref.virtId ?? event.ref.runtimeId) : null;
-      const mode = event.mode ?? 'replace';
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (mode === 'toggle') {
-        if (!nextId) return;
-        if (
-          top?.kind === 'component' &&
-          !isTargetInsideComponentScope(draft.session.pcTree, top, nextId)
-        ) {
-          // Same-scope invariant: toggling an item outside an active Component Workshop exits
-          // workshop cleanly and starts fresh rather than mixing inside + outside workshop IDs.
-          sel.scopeStack.pop();
-          sel.focusedEntityId = null;
-          setSingleSelection(sel, nextId, event.ref);
-        } else {
-          toggleSelectionId(sel, nextId, event.ref, draft.session.pcTree, draft.stage.sceneIndex);
-        }
-      } else {
-        if (
-          top?.kind === 'component' &&
-          (!nextId || !isTargetInsideComponentScope(draft.session.pcTree, top, nextId))
-        ) {
-          sel.scopeStack.pop();
-          sel.focusedEntityId = null;
-        }
-        setSingleSelection(sel, nextId, event.ref);
-      }
-      if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
-        const curTop = sel.scopeStack[sel.scopeStack.length - 1];
-        if (!(curTop?.kind === 'component' && curTop.viewMode === 'isolated')) {
-          sel.focusedEntityId = null;
-        }
-      }
       sel.pinId = null;
       sel.draftPin = null;
       return;
@@ -440,40 +444,8 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
       return;
     }
     case 'ui/entitySelected': {
-      const mode = event.mode ?? 'replace';
-      const top = sel.scopeStack[sel.scopeStack.length - 1];
-      if (mode === 'toggle') {
-        if (!event.entityId) return;
-        if (
-          top?.kind === 'component' &&
-          !isTargetInsideComponentScope(draft.session.pcTree, top, event.entityId)
-        ) {
-          sel.scopeStack.pop();
-          sel.focusedEntityId = null;
-          setSingleSelection(sel, event.entityId);
-        } else {
-          toggleSelectionId(sel, event.entityId, null, draft.session.pcTree, draft.stage.sceneIndex);
-        }
-      } else {
-        if (
-          top?.kind === 'component' &&
-          (!event.entityId ||
-            !isTargetInsideComponentScope(draft.session.pcTree, top, event.entityId))
-        ) {
-          sel.scopeStack.pop();
-          sel.focusedEntityId = null;
-        }
-        setSingleSelection(sel, event.entityId);
-      }
-      // Selecting another or deselecting clears isolation
-      if (sel.focusedEntityId && sel.focusedEntityId !== sel.entityId) {
-        const curTop = sel.scopeStack[sel.scopeStack.length - 1];
-        if (!(curTop?.kind === 'component' && curTop.viewMode === 'isolated')) {
-          sel.focusedEntityId = null;
-        }
-      }
-      sel.pinId = null;
-      sel.draftPin = null;
+      const resolvedId = event.entityId ?? (event.ref ? (event.ref.virtId ?? event.ref.runtimeId) : null);
+      applyTargetSelection(draft, resolvedId, event.ref ?? null, event.mode ?? 'replace');
       return;
     }
     case 'ui/entitySelectionRemoved': {

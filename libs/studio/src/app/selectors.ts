@@ -10,6 +10,7 @@ import type {
   BookDocument,
   Box,
   InspectorSection,
+  NodeRef,
   RenderStyle,
   RenderedEntity,
 } from '@dotwork/particle-host/protocol';
@@ -220,6 +221,43 @@ export const selectSelectedBox = (s: DotworkState): { entity: RenderedEntity; bo
   return { entity: ent, box: normToActiveSurfaceBox(norm, s) };
 };
 
+/** Canonical derived `NodeRef` for the active selection (single source of truth across Stage & ToolsLayer). */
+export const selectSelectedRef = (s: DotworkState): NodeRef | null => {
+  const stored = s.selection.selectedRef;
+  if (stored && stored.mountPath.length > 0) {
+    return stored;
+  }
+  const id = selectSelectedBox(s)?.entity.id ?? s.selection.entityId;
+  if (!id) return null;
+  if (stored && (stored.virtId === id || stored.runtimeId === id)) {
+    return stored;
+  }
+  const proj = selectActiveProject(s);
+  const caps = getEngineCapabilities(proj?.targetId);
+  return {
+    targetId: proj?.targetId ?? caps?.targetId ?? 'unknown',
+    surfaceId: 'main',
+    mountPath: [],
+    runtimeId: id,
+    virtId: id,
+    sourceId: id,
+  };
+};
+
+export function sameNodeRef(a: NodeRef | null, b: NodeRef | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.targetId === b.targetId &&
+    a.surfaceId === b.surfaceId &&
+    a.runtimeId === b.runtimeId &&
+    a.virtId === b.virtId &&
+    a.sourceId === b.sourceId &&
+    a.mountPath.length === b.mountPath.length &&
+    a.mountPath.every((seg, i) => seg === b.mountPath[i])
+  );
+}
+
 /** Secondary boxes in stage pixel space when Batch/AI multi-selection (`entityIds.length > 1`) is active. */
 export const selectExtraSelectedBoxes = (
   s: DotworkState,
@@ -320,12 +358,31 @@ export const selectScopedNotes = (s: DotworkState): NoteItem[] => {
   return all.filter((n) => n.entityId === eid);
 };
 
+function normalizePcPinFile(path?: string | null): string {
+  return (path ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/^pc\//, '');
+}
+
 export const selectVisiblePins = (s: DotworkState): NoteItem[] => {
   const proj = selectActiveProject(s);
   if (!proj) return [];
-  return s.notes.items.filter(
-    (n) => n.projectId === proj.id && Boolean(n.pin) && (s.notes.showCompleted || !n.resolved),
+  const activePcFile = normalizePcPinFile(
+    s.session.activePcPath ?? s.stage.pcInterface?.entry ?? proj.pcPath,
   );
+  return s.notes.items.filter((n) => {
+    if (n.projectId !== proj.id || !n.pin) return false;
+    if (!s.notes.showCompleted && n.resolved) return false;
+    // Scope file-anchored pins strictly to the active `.pc` page so pins from other pages
+    // never bleed onto the current canvas.
+    if (activePcFile && n.anchor && 'file' in n.anchor) {
+      const anchorFile = normalizePcPinFile(n.anchor.file);
+      if (anchorFile && anchorFile !== activePcFile) return false;
+    }
+    return true;
+  });
 };
 
 export const selectProjectSources = (s: DotworkState) => {
@@ -530,7 +587,9 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
       ? entitySections
       : [...entitySections, ...hostSections.filter((sec) => sec.role === 'transition')];
   } else if (hostSections.length > 0) {
-    baseSections = hostSections;
+    baseSections = targetId
+      ? hostSections
+      : hostSections.filter((sec) => sec.scope !== 'entity' && !sec.targetId);
   } else if (s.stage.baseBook && adapter) {
     const ov = selectActiveOverrides(s);
     const projected = projectBook(
@@ -555,8 +614,8 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
   const activeDrilledScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1] : null;
   const callSiteArgs: Record<string, unknown> = {};
   const rawCallSiteArgs =
-    (s.stage.pcEvaluatedNode?.args && Object.keys(s.stage.pcEvaluatedNode.args).length > 0
-      ? s.stage.pcEvaluatedNode.args
+    (s.stage.pcInspectedNode?.args && Object.keys(s.stage.pcInspectedNode.args).length > 0
+      ? s.stage.pcInspectedNode.args
       : activeDrilledScope?.callSiteArgs) ?? null;
   if (rawCallSiteArgs) {
     for (const [k, ev] of Object.entries(rawCallSiteArgs)) {
@@ -581,7 +640,7 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
     const compName =
       selNode?.componentRef ??
       selNode?.tagType ??
-      s.stage.pcEvaluatedNode?.tag ??
+      s.stage.pcInspectedNode?.tag ??
       null;
     const matched = findMountedArtifactEntry(mountedArtifacts, compName)?.[1] ?? null;
     if (matched) {
@@ -597,9 +656,8 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
 
   // Layer the target-agnostic Paperclip language layer (inferred typed props + docco controls)
   // AND any engine-registered structured style schema (e.g. Layout/Spacing/Typography/Fill).
-  const activePcNode = isVirtualLayerSelected
-    ? null
-    : (s.stage.pcInspectedNode ?? s.stage.pcEvaluatedNode);
+  const activePcNode =
+    !targetId || isVirtualLayerSelected ? null : s.stage.pcInspectedNode;
   const activeStyleTarget =
     (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
     activeProject?.targetId ??
@@ -631,7 +689,7 @@ export const selectInspectorSections = (s: DotworkState): InspectorSection[] => 
         null)
     : null;
   const engineStyleSections =
-    !isVirtualLayerSelected && styleSchema && s.stage.pcInspectedNode
+    targetId && !isVirtualLayerSelected && styleSchema && s.stage.pcInspectedNode
       ? styleSchema.buildSections({
           node: s.stage.pcInspectedNode,
           iface: s.stage.pcInterface,

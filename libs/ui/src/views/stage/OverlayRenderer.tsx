@@ -13,8 +13,8 @@ const TONE_STYLES: Record<
   hover: {
     stroke: 'rgba(56, 189, 248, 0.85)',
     fill: 'rgba(56, 189, 248, 0.06)',
-    chipBg: 'rgba(14, 18, 28, 0.92)',
-    chipInk: '#bae6fd',
+    chipBg: 'var(--dw-panel-strong, rgba(14, 18, 28, 0.92))',
+    chipInk: 'var(--dw-ink, #bae6fd)',
   },
   component: {
     stroke: '#a78bfa',

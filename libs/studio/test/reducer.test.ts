@@ -960,4 +960,82 @@ describe('Dotwork domains & reducers', () => {
     const screenCenterX = 100 * tf.z + tf.x;
     assert.ok(Math.abs(screenCenterX - 590) <= 2, `expected centered at 590, got ${screenCenterX}`);
   });
+
+  it('clears entity-scoped inspector sections and inspected node state on empty-stage deselect while keeping scene sections', () => {
+    const { machine } = makeTestMachine();
+    machine.dispatch({
+      type: 'ui/appOpened',
+      projectId: 'html-proj',
+      projects: [
+        {
+          ...SAMPLE_PROJECT,
+          id: 'html-proj',
+          targetId: 'html',
+          surfaceKind: 'dom',
+        },
+      ],
+    });
+
+    machine.dispatch({
+      type: 'ui/entitySelected',
+      entityId: 'r1',
+      ref: {
+        targetId: 'html',
+        surfaceId: 'main',
+        mountPath: [],
+        runtimeId: 'r1',
+        virtId: 'r1',
+        sourceId: 'r1',
+      },
+    });
+    machine.dispatch({
+      type: 'stage/inspectorUpdated',
+      sections: [
+        {
+          id: 'html-computed',
+          title: 'Computed (div)',
+          scope: 'entity',
+          role: 'dials',
+          targetId: 'r1',
+          controls: [{ kind: 'text', id: 'computed:display', label: 'display', value: 'flex' }],
+        },
+        {
+          id: 'scene-transition',
+          title: 'Transition',
+          scope: 'scene',
+          role: 'transition',
+          summary: 'Fade',
+          controls: [],
+        },
+      ],
+    });
+    machine.dispatch({
+      type: 'stage/computedSynced',
+      byNodeId: {
+        r1: {
+          nodeId: 'r1',
+          sourceId: 'r1',
+          kind: 'element',
+          properties: { display: 'flex' },
+          activeVariants: [],
+          resolvedTokens: {},
+        },
+      },
+      selectionRev: 1,
+    });
+
+    assert.equal(machine.getState().selection.entityId, 'r1');
+    assert.ok(selectInspectorSections(machine.getState()).some((s) => s.id === 'html-computed'));
+
+    // Clicking empty stage background dispatches ui/entitySelected with entityId: null, ref: null
+    machine.dispatch({ type: 'ui/entitySelected', entityId: null, ref: null, mode: 'replace' });
+    const after = machine.getState();
+    assert.equal(after.selection.entityId, null);
+    assert.deepEqual(after.selection.entityIds, []);
+    assert.equal(after.selection.selectedRef, null);
+    assert.equal(after.stage.pcInspectedNode, null);
+    assert.deepEqual(after.stage.computedByVirtId, {});
+    const remainingIds = selectInspectorSections(after).map((s) => s.id);
+    assert.deepEqual(remainingIds, ['scene-transition']);
+  });
 });

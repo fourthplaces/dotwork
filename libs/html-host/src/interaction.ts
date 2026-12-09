@@ -378,14 +378,188 @@ export function transformOverlayShape(
   }
 }
 
+type CachedHitElement = {
+  kind: 'el';
+  el: HTMLElement;
+  box: Box;
+  depth: number;
+  stackZ: number;
+  order: number;
+  nonBlockingOverlay?: boolean;
+};
+
+type CachedHitSlot = {
+  kind: 'slot';
+  anchor: SlotAnchorInfo;
+  box: Box;
+  depth: number;
+  stackZ: number;
+  order: number;
+};
+
+type CachedSurfaceHitIndex = {
+  rootEl: HTMLElement;
+  epoch: number;
+  frameStrips: Array<{ el: HTMLElement; box: Box; stripBox: Box }>;
+  elements: CachedHitElement[];
+  slots: CachedHitSlot[];
+};
+
+function isTransparentColor(raw: string | undefined | null): boolean {
+  if (!raw) return true;
+  const c = raw.trim().toLowerCase();
+  if (c === '' || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return true;
+  const m = /^(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(c);
+  return Boolean(m && Number.parseFloat(m[1]!) === 0);
+}
+
+function computeIsNonBlockingOverlay(el: HTMLElement, win: Window | null | undefined): boolean {
+  if (el.getAttribute('data-pc-mount-target') !== null) return false;
+  const tag = (el.tagName || '').toLowerCase();
+  if (
+    tag === 'img' ||
+    tag === 'svg' ||
+    tag === 'canvas' ||
+    tag === 'video' ||
+    tag === 'button' ||
+    tag === 'a' ||
+    tag === 'input' ||
+    tag === 'textarea' ||
+    tag === 'select' ||
+    tag === 'label' ||
+    tag === 'p' ||
+    tag === 'span' ||
+    tag === 'h1' ||
+    tag === 'h2' ||
+    tag === 'h3' ||
+    tag === 'h4' ||
+    tag === 'h5' ||
+    tag === 'h6'
+  ) {
+    return false;
+  }
+  const cs = win?.getComputedStyle?.(el);
+  if (!cs) return false;
+  if (cs.pointerEvents === 'none') return true;
+  for (const ch of Array.from(el.childNodes ?? [])) {
+    if (ch.nodeType === 3 && (ch.textContent ?? '').trim().length > 0) {
+      return false;
+    }
+  }
+  if (!isTransparentColor(cs.backgroundColor)) return false;
+  if (cs.backgroundImage && cs.backgroundImage !== 'none') return false;
+  if (cs.boxShadow && cs.boxShadow !== 'none') return false;
+  const bf = (cs as CSSStyleDeclaration & { backdropFilter?: string }).backdropFilter;
+  if (bf && bf !== 'none') return false;
+  const bw = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth];
+  if (bw.some((w) => w && w !== '0px')) return false;
+  return true;
+}
+
 export function createHtmlInteractionHost(opts: {
   surfaces: Map<SurfaceId, HtmlPatchSurface>;
   registry: RenderEngineRegistry;
   getRevision: () => number;
+  /** Optional monotonic layout epoch bumped on DOM patch / resize / variant / seek so hit-testing reuses cached surface-space rects with zero DOM thrashing. */
+  getLayoutEpoch?: () => number;
   getActiveMountScope?: () => string | null;
 }): StageInteractionHost {
   const resolveSurface = (surfaceId: SurfaceId): HtmlPatchSurface | null =>
     opts.surfaces.get(surfaceId) ?? opts.surfaces.values().next().value ?? null;
+
+  const hitIndexCache = new WeakMap<HtmlPatchSurface, CachedSurfaceHitIndex>();
+
+  const getHitIndex = (surface: HtmlPatchSurface, rootEl: HTMLElement): CachedSurfaceHitIndex => {
+    const epoch = opts.getLayoutEpoch?.();
+    if (epoch !== undefined) {
+      const cached = hitIndexCache.get(surface);
+      if (cached && cached.epoch === epoch && cached.rootEl === rootEl) {
+        return cached;
+      }
+    }
+
+    const { rootRect, scaleX, scaleY } = getSurfaceScale(rootEl);
+    const allEls = Array.from(rootEl.querySelectorAll('[data-pc-node-id]')) as HTMLElement[];
+    const doc = surface.getDocument();
+    const win = doc.defaultView;
+
+    const stackZMemo = new Map<HTMLElement, number>();
+    const computeStackZ = (el: HTMLElement): number => {
+      if (!win?.getComputedStyle) return 0;
+      const existing = stackZMemo.get(el);
+      if (existing !== undefined) return existing;
+      let cur: HTMLElement | null = el;
+      let best = 0;
+      while (cur && cur !== rootEl) {
+        const zRaw = win.getComputedStyle(cur).zIndex;
+        const z = Number.parseInt(zRaw, 10);
+        if (Number.isFinite(z) && z !== 0) {
+          best = z;
+        }
+        cur = cur.parentElement;
+      }
+      stackZMemo.set(el, best);
+      return best;
+    };
+
+    const frameStrips: Array<{ el: HTMLElement; box: Box; stripBox: Box }> = [];
+    const elements: CachedHitElement[] = [];
+
+    allEls.forEach((el, order) => {
+      const box = elementToSurfaceBox(el, rootRect, scaleX, scaleY);
+      const nodeId = el.getAttribute('data-pc-node-id') ?? '';
+      if (/^frame:\d+$/.test(nodeId)) {
+        frameStrips.push({
+          el,
+          box,
+          stripBox: { x: box.x, y: box.y - 24, width: Math.max(96, box.width), height: 24 },
+        });
+      }
+      if (box.width <= 0 && box.height <= 0) return;
+      let depth = 0;
+      let cur: HTMLElement | null = el;
+      while (cur && cur !== rootEl) {
+        depth += 1;
+        cur = cur.parentElement;
+      }
+      elements.push({
+        kind: 'el',
+        el,
+        box,
+        depth,
+        stackZ: computeStackZ(el),
+        order,
+      });
+    });
+
+    const slots: CachedHitSlot[] = [];
+    const slotAnchors = surface.listSlotAnchors();
+    slotAnchors.forEach((anchor, order) => {
+      const box = computeSlotAnchorBox(anchor, doc, rootRect, scaleX, scaleY);
+      if (box.width <= 0 && box.height <= 0) return;
+      slots.push({
+        kind: 'slot',
+        anchor,
+        box,
+        // Place slot anchor logically between its parent element and enclosed children
+        depth: anchor.parentDepth + 0.5 + anchor.nestDepth * 0.01,
+        stackZ: 0,
+        order: allEls.length + order,
+      });
+    });
+
+    const index: CachedSurfaceHitIndex = {
+      rootEl,
+      epoch: epoch ?? -1,
+      frameStrips,
+      elements,
+      slots,
+    };
+    if (epoch !== undefined && (elements.length > 0 || slots.length > 0 || frameStrips.length > 0)) {
+      hitIndexCache.set(surface, index);
+    }
+    return index;
+  };
 
   const buildCandidate = (
     el: HTMLElement,
@@ -575,15 +749,10 @@ export function createHtmlInteractionHost(opts: {
         }
       }
 
-      const { rootRect, scaleX, scaleY } = getSurfaceScale(rootEl);
-      const allEls = Array.from(rootEl.querySelectorAll('[data-pc-node-id]')) as HTMLElement[];
+      const index = getHitIndex(surface, rootEl);
 
       // 1. Check artboard header title strip (24px above each top-level frame) first.
-      for (const el of allEls) {
-        const nodeId = el.getAttribute('data-pc-node-id') ?? '';
-        if (!/^frame:\d+$/.test(nodeId)) continue;
-        const box = elementToSurfaceBox(el, rootRect, scaleX, scaleY);
-        const stripBox: Box = { x: box.x, y: box.y - 24, width: Math.max(96, box.width), height: 24 };
+      for (const { el, box, stripBox } of index.frameStrips) {
         if (pointInBox(request.point, stripBox)) {
           const cand = buildCandidate(
             el,
@@ -601,67 +770,22 @@ export function createHtmlInteractionHost(opts: {
         }
       }
 
-      // 2. Collect all hitting elements AND comment-anchor slots sorted root -> deepest / paint order.
+      // 2. Collect all hitting elements AND comment-anchor slots from the cached surface rect index.
       const doc = surface.getDocument();
       const win = doc.defaultView;
-      const computeStackZ = (el: HTMLElement): number => {
-        if (!win?.getComputedStyle) return 0;
-        let cur: HTMLElement | null = el;
-        let best = 0;
-        while (cur && cur !== rootEl) {
-          const zRaw = win.getComputedStyle(cur).zIndex;
-          const z = Number.parseInt(zRaw, 10);
-          if (Number.isFinite(z) && z !== 0) {
-            best = z;
-          }
-          cur = cur.parentElement;
+      const matched: CachedHitElement[] = [];
+      for (const entry of index.elements) {
+        if (pointInBox(request.point, entry.box)) {
+          matched.push(entry);
         }
-        return best;
-      };
-      const matched: Array<{
-        kind: 'el';
-        el: HTMLElement;
-        box: Box;
-        depth: number;
-        stackZ: number;
-        order: number;
-      }> = [];
-      allEls.forEach((el, order) => {
-        const box = elementToSurfaceBox(el, rootRect, scaleX, scaleY);
-        if (box.width <= 0 && box.height <= 0) return;
-        if (!pointInBox(request.point, box)) return;
-        let depth = 0;
-        let cur: HTMLElement | null = el;
-        while (cur && cur !== rootEl) {
-          depth += 1;
-          cur = cur.parentElement;
-        }
-        matched.push({ kind: 'el', el, box, depth, stackZ: computeStackZ(el), order });
-      });
+      }
 
-      const matchedSlots: Array<{
-        kind: 'slot';
-        anchor: SlotAnchorInfo;
-        box: Box;
-        depth: number;
-        stackZ: number;
-        order: number;
-      }> = [];
-      const slotAnchors = surface.listSlotAnchors();
-      slotAnchors.forEach((anchor, order) => {
-        const box = computeSlotAnchorBox(anchor, doc, rootRect, scaleX, scaleY);
-        if (box.width <= 0 && box.height <= 0) return;
-        if (!pointInBox(request.point, box)) return;
-        matchedSlots.push({
-          kind: 'slot',
-          anchor,
-          box,
-          // Place slot anchor logically between its parent element and enclosed children
-          depth: anchor.parentDepth + 0.5 + anchor.nestDepth * 0.01,
-          stackZ: 0,
-          order: allEls.length + order,
-        });
-      });
+      const matchedSlots: CachedHitSlot[] = [];
+      for (const entry of index.slots) {
+        if (pointInBox(request.point, entry.box)) {
+          matchedSlots.push(entry);
+        }
+      }
 
       if (matched.length === 0 && matchedSlots.length === 0) {
         return { requestId: request.requestId, revision, target: null, path: [] };
@@ -680,17 +804,19 @@ export function createHtmlInteractionHost(opts: {
 
       // Sort root -> deepest respecting DOM containment & CSS z-index stacking order first,
       // then depth, smaller area, and later paint order.
-      const combined = [...matched, ...matchedSlots].sort((a, b) => {
-        if (a.kind === 'el' && b.kind === 'el' && a.el !== b.el) {
-          if (isAncestor(a.el, b.el)) return -1;
-          if (isAncestor(b.el, a.el)) return 1;
-        }
-        if (a.stackZ !== b.stackZ) return a.stackZ - b.stackZ;
-        if (a.depth !== b.depth) return a.depth - b.depth;
-        const areaDiff = boxArea(b.box) - boxArea(a.box);
-        if (Math.abs(areaDiff) > 1) return areaDiff;
-        return a.order - b.order;
-      });
+      const combined: Array<CachedHitElement | CachedHitSlot> = [...matched, ...matchedSlots].sort(
+        (a, b) => {
+          if (a.kind === 'el' && b.kind === 'el' && a.el !== b.el) {
+            if (isAncestor(a.el, b.el)) return -1;
+            if (isAncestor(b.el, a.el)) return 1;
+          }
+          if (a.stackZ !== b.stackZ) return a.stackZ - b.stackZ;
+          if (a.depth !== b.depth) return a.depth - b.depth;
+          const areaDiff = boxArea(b.box) - boxArea(a.box);
+          if (Math.abs(areaDiff) > 1) return areaDiff;
+          return a.order - b.order;
+        },
+      );
 
       const path: HitCandidate[] = combined.map((entry) =>
         entry.kind === 'slot'
@@ -708,54 +834,11 @@ export function createHtmlInteractionHost(opts: {
       //    OR sits solely beneath non-blocking pass-through overlays (`pointer-events: none` scrims
       //    or visually transparent empty layout wrappers like full-bleed scroll sections).
       //    Visually painted foreground chrome (cards, headers, buttons, text) ALWAYS wins!
-      const isTransparentColor = (raw: string | undefined | null): boolean => {
-        if (!raw) return true;
-        const c = raw.trim().toLowerCase();
-        if (c === '' || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return true;
-        const m = /^(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(c);
-        return Boolean(m && Number.parseFloat(m[1]!) === 0);
-      };
-      const isNonBlockingOverlay = (el: HTMLElement): boolean => {
-        if (el.getAttribute('data-pc-mount-target') !== null) return false;
-        const tag = (el.tagName || '').toLowerCase();
-        if (
-          tag === 'img' ||
-          tag === 'svg' ||
-          tag === 'canvas' ||
-          tag === 'video' ||
-          tag === 'button' ||
-          tag === 'a' ||
-          tag === 'input' ||
-          tag === 'textarea' ||
-          tag === 'select' ||
-          tag === 'label' ||
-          tag === 'p' ||
-          tag === 'span' ||
-          tag === 'h1' ||
-          tag === 'h2' ||
-          tag === 'h3' ||
-          tag === 'h4' ||
-          tag === 'h5' ||
-          tag === 'h6'
-        ) {
-          return false;
+      const isNonBlockingEntry = (entry: CachedHitElement): boolean => {
+        if (entry.nonBlockingOverlay === undefined) {
+          entry.nonBlockingOverlay = computeIsNonBlockingOverlay(entry.el, win);
         }
-        const cs = win?.getComputedStyle?.(el);
-        if (!cs) return false;
-        if (cs.pointerEvents === 'none') return true;
-        for (const ch of Array.from(el.childNodes ?? [])) {
-          if (ch.nodeType === 3 && (ch.textContent ?? '').trim().length > 0) {
-            return false;
-          }
-        }
-        if (!isTransparentColor(cs.backgroundColor)) return false;
-        if (cs.backgroundImage && cs.backgroundImage !== 'none') return false;
-        if (cs.boxShadow && cs.boxShadow !== 'none') return false;
-        const bf = (cs as CSSStyleDeclaration & { backdropFilter?: string }).backdropFilter;
-        if (bf && bf !== 'none') return false;
-        const bw = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth];
-        if (bw.some((w) => w && w !== '0px')) return false;
-        return true;
+        return entry.nonBlockingOverlay;
       };
 
       const topEntry = combined[combined.length - 1]!;
@@ -779,7 +862,7 @@ export function createHtmlInteractionHost(opts: {
             if (isAncestor(above.el, candidateEntry.el) || isAncestor(candidateEntry.el, above.el)) {
               continue;
             }
-            if (!isNonBlockingOverlay(above.el)) {
+            if (!isNonBlockingEntry(above)) {
               blockedByForeground = true;
               break;
             }

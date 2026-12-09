@@ -1,31 +1,30 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { EngineModeSpec, RenderEngineRegistry, StageHost } from '@dotwork/stage-protocol';
 import {
   AttentionOverlay,
   BadgePill,
-  DiagnosticRow,
-  DiagnosticsBadge,
-  DiagnosticsPopover,
+  ComponentWorkshopBar,
   IconHistory,
   InspectorNoticeActionBtn,
   InspectorNoticeCard,
-  PcCodeModal,
   PresenceAvatar,
   StageModeBtn,
   StagePresenceGroup,
   StageToolbarPill,
   StageToolSep,
-  type PcCodeTarget,
-  type PcCompiledFileView,
 } from '@dotwork/ui';
+import { toVariantIdentifier } from '../app/componentWorkshop.ts';
 import { useDotwork, useSend } from '../app/hooks.ts';
-import { selectActiveBranch, selectActiveProject } from '../app/selectors.ts';
+import {
+  selectActiveBranch,
+  selectActiveComponentScope,
+  selectActiveProject,
+} from '../app/selectors.ts';
 import type { DotworkSessionClient } from '../session/client.ts';
 import { buildStagePlaytestPills, type DerivedPlaytestPill } from '../session/focusAndPatch.ts';
-import { isPropDiagnosticCode } from '../session/pcDiagnostics.ts';
 import { peerNameColor } from '../session/peerSelection.ts';
 import { computeOffscreenEdgeIndicator } from '../session/smartFraming.ts';
-import type { PcRefactorResult, StudioRecentEdit } from '../session/types.ts';
+import type { PcMutationOp, PcRefactorResult, StudioRecentEdit } from '../session/types.ts';
 
 const DEFAULT_STAGE_MODES: readonly EngineModeSpec[] = [
   { id: 'design', label: 'Design', pointer: 'studio', clock: 'paused' },
@@ -82,6 +81,9 @@ export function StageTopBar(props: {
   sessionClient?: DotworkSessionClient | null;
   activePcPagePath?: string | null;
   onSelectPcPage?: (path: string, componentName?: string, nodeId?: string) => void;
+  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
+  onRecordRecentEdit?: (entry: Omit<StudioRecentEdit, 'at'>) => void;
+  attention?: SessionOverlayAttentionActions | null;
 }) {
   const send = useSend();
   const project = useDotwork(selectActiveProject);
@@ -91,15 +93,16 @@ export function StageTopBar(props: {
   const collaborators = useDotwork((s) => s.session.collaborators);
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const followMode = useDotwork((s) => s.session.followMode);
-  const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
-  const pcTree = useDotwork((s) => s.session.pcTree);
-  const sessionRev = useDotwork((s) => s.session.pcTree?.revision ?? 0);
+  const activeBeacon = useDotwork((s) => s.session.activeBeacon);
+  const attentionNudge = useDotwork((s) => s.session.attentionNudge);
+  const backStack = useDotwork((s) => s.session.backStack);
+  const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const scopeStack = useDotwork((s) => s.selection.scopeStack);
+  const activeCompScope = useDotwork(selectActiveComponentScope);
   const playtest = useDotwork((s) => s.stage.playtest);
   const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
   const sessionHistory = useDotwork((s) => s.stage.sessionHistory);
   const sessionHistoryCursor = useDotwork((s) => s.stage.sessionHistoryCursor);
-  const [diagOpen, setDiagOpen] = useState(false);
   const [openPeerId, setOpenPeerId] = useState<string | null>(null);
   const [stateMenuOpen, setStateMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -164,200 +167,401 @@ export function StageTopBar(props: {
     },
     [playtest?.variants, send],
   );
-  const [codeModal, setCodeModal] = useState<{
-    open: boolean;
-    target: string;
-    packageName: string;
-    entry: string;
-    files: PcCompiledFileView[];
-    emittedTypes: string[];
-    emittedComponents: string[];
-    compiledRev: number;
-    loading: boolean;
-    error: string | null;
-  }>({
-    open: false,
-    target: 'react',
-    packageName: 'com.dotwork.ui',
-    entry: '',
-    files: [],
-    emittedTypes: [],
-    emittedComponents: [],
-    compiledRev: 0,
-    loading: false,
-    error: null,
-  });
-  const compileSeqRef = useRef(0);
 
-  const activePlugin = project?.targetId
-    ? props.engineRegistry?.get(project.targetId) ?? null
-    : null;
-  const engineExportFormats = activePlugin?.exportFormats ?? [];
-
-  const runCompile = useCallback(
-    (target: string, packageName: string) => {
-      const entry =
-        props.activePcPagePath ?? pcTree?.entry ?? project?.pcPath ?? 'page.pc';
-      const seq = ++compileSeqRef.current;
-      const matchedExport = engineExportFormats.find((f) => f.id === target);
-      setCodeModal((prev) => ({
-        ...prev,
-        open: true,
-        target,
-        packageName,
-        entry,
-        loading: true,
-        error: null,
-      }));
-      if (matchedExport) {
-        if (!props.stageHost?.authoring?.exportArtifact) {
-          setCodeModal((prev) => ({
-            ...prev,
-            loading: false,
-            error: `Active engine does not expose an artifact exporter for "${matchedExport.label}".`,
-          }));
-          return;
-        }
-        void Promise.resolve(props.stageHost.authoring.exportArtifact(matchedExport.id))
-          .then((res) => {
-            if (seq !== compileSeqRef.current) return;
-            if (!res) {
-              setCodeModal((prev) => ({
-                ...prev,
-                loading: false,
-                error: `Engine returned no output for "${matchedExport.label}".`,
-              }));
-              return;
-            }
-            setCodeModal((prev) => ({
-              ...prev,
-              entry,
-              files: [
-                {
-                  filename: res.filename || matchedExport.filename,
-                  language: res.language ?? matchedExport.language ?? 'text',
-                  code:
-                    res.text ??
-                    (res.bytes
-                      ? `// Binary artifact ready for download (${res.bytes.byteLength.toLocaleString()} bytes)\n// Click "Download" to save ${res.filename || matchedExport.filename}.`
-                      : ''),
-                  bytes: res.bytes,
-                  mimeType: res.mimeType || matchedExport.mimeType,
-                },
-              ],
-              emittedTypes: [],
-              emittedComponents: [],
-              compiledRev: sessionRev,
-              loading: false,
-              error: null,
-            }));
-          })
-          .catch((err) => {
-            if (seq !== compileSeqRef.current) return;
-            setCodeModal((prev) => ({
-              ...prev,
-              loading: false,
-              error: err instanceof Error ? err.message : String(err),
-            }));
-          });
-        return;
-      }
-      if (!props.sessionClient) {
-        setCodeModal((prev) => ({
-          ...prev,
-          loading: false,
-          error: 'No active Studio session connected for code compilation.',
-        }));
-        return;
-      }
-      const pcTarget = target as PcCodeTarget;
-      void props.sessionClient
-        .compilePcTarget(pcTarget, {
-          entry,
-          ...(pcTarget === 'compose' && packageName.trim() ? { packageName: packageName.trim() } : {}),
-        })
-        .then((res) => {
-          if (seq !== compileSeqRef.current) return;
-          setCodeModal((prev) => ({
-            ...prev,
-            entry: res.entry || entry,
-            files: res.files,
-            emittedTypes: res.emittedTypes,
-            emittedComponents: res.emittedComponents,
-            compiledRev: res.revision || sessionRev,
-            loading: false,
-            error: null,
-          }));
-        })
-        .catch((err) => {
-          if (seq !== compileSeqRef.current) return;
-          setCodeModal((prev) => ({
-            ...prev,
-            loading: false,
-            error: err instanceof Error ? err.message : String(err),
-          }));
+  const workshopComponent = useMemo(() => {
+    if (!activeCompScope || !activeCompScope.componentName) return null;
+    const compName = activeCompScope.componentName;
+    const compIface =
+      pcInterface?.components?.find((c) => c.name === compName && !c.isDocumentRoot) ?? null;
+    const exclusiveGroups: Array<{ group: string; states: string[]; derived?: boolean }> = [];
+    const flags: Array<{ name: string; derived?: boolean; triggers?: string[] }> = [];
+    for (const v of compIface?.variants ?? []) {
+      if (v.kind === 'exclusive' && v.states?.length) {
+        exclusiveGroups.push({
+          group: v.group ?? v.name,
+          states: v.states,
+          derived: v.derived,
         });
-    },
-    [
-      engineExportFormats,
-      props.stageHost,
-      props.sessionClient,
-      props.activePcPagePath,
-      pcTree?.entry,
-      project?.pcPath,
-      sessionRev,
-    ],
-  );
+      } else {
+        flags.push({ name: v.name, derived: v.derived, triggers: v.triggers });
+      }
+    }
+    return {
+      name: compName,
+      readOnly: Boolean(activeCompScope.readOnly || compIface?.readOnly),
+      exclusiveGroups,
+      flags,
+      activeVariants: activeCompScope.activeVariants ?? [],
+      viewMode: activeCompScope.viewMode ?? 'context',
+      usageCount: activeCompScope.usageCount ?? 0,
+    };
+  }, [activeCompScope, pcInterface]);
 
   if (previewMode) return null;
 
   const followedPeer = followingPeerId
     ? collaborators.find((p) => p.id === followingPeerId) ?? null
     : null;
+  const isFollowMode = Boolean(followedPeer || followMode.kind === 'auto');
 
   const activeCaps = project?.targetId
     ? props.engineRegistry?.get(project.targetId)?.capabilities ?? null
     : null;
   const stageModes = activeCaps?.modes?.length ? activeCaps.modes : DEFAULT_STAGE_MODES;
 
-  const errCount = pcDiagnostics.filter((d) => d.severity === 'error').length;
-  const warnCount = pcDiagnostics.filter((d) => d.severity === 'warning').length;
-  const hasVisibleDiagnostics = errCount > 0 || warnCount > 0;
-  const badgeLabel =
-    errCount > 0
-      ? `${errCount} err${warnCount > 0 ? ` · ${warnCount} warn` : ''}`
-      : `${warnCount} warn`;
-
   const topScope = scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]! : null;
-  const isComponentWorkshopActive = topScope?.kind === 'component';
-  // Component Workshop renders its own unified floating bar in `Stage.tsx`; only show mount breadcrumb for non-component scopes.
-  const activeDrillScope = topScope && !isComponentWorkshopActive ? topScope : null;
+  const isComponentWorkshopActive = Boolean(workshopComponent);
+  const activeDrillScope = topScope && topScope.kind !== 'component' ? topScope : null;
 
-  return (
-    <>
-      <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
-        {openPeerId || stateMenuOpen || historyOpen ? (
-          <div
-            style={{ position: 'fixed', inset: 0, zIndex: 35, pointerEvents: 'auto' }}
-            onMouseDown={() => {
-              setOpenPeerId(null);
-              setStateMenuOpen(false);
-              setHistoryOpen(false);
+  const attentionTour =
+    activeBeacon && activeBeacon.stops.length > 1
+      ? {
+          index: activeBeacon.stopIndex,
+          total: activeBeacon.stops.length,
+          label: activeBeacon.label,
+        }
+      : null;
+
+  const attentionNudgeTargetLabel = attentionNudge
+    ? attentionNudge.stop.caption ||
+      ('id' in attentionNudge.stop.target
+        ? attentionNudge.stop.target.id
+        : 'file' in attentionNudge.stop.target && attentionNudge.stop.target.file
+          ? attentionNudge.stop.target.file
+          : 'canvas')
+    : null;
+
+  const backLabel = backStack.length > 0 ? backStack[backStack.length - 1]!.label : null;
+
+  const renderTopBarContent = () => {
+    // 1. Follow Mode Swap — replaces Top Bar (and hides Bottom Dock while actively watching)
+    if (isFollowMode) {
+      const followPeer =
+        followedPeer ??
+        (followMode.kind === 'auto' && followMode.activePeerId
+          ? collaborators.find((c) => c.id === followMode.activePeerId) ?? null
+          : null);
+      const isPaused = followMode.kind !== 'off' && followMode.paused;
+      const accent = followPeer
+        ? peerNameColor(followPeer.name, followPeer.id)
+        : {
+            stroke: isPaused ? '#fbbf24' : '#38bdf8',
+            chipBg: isPaused ? 'rgba(251, 191, 36, 0.18)' : 'rgba(56, 189, 248, 0.18)',
+            chipInk: isPaused ? '#fde68a' : '#bae6fd',
+          };
+      const isAgent = followPeer?.kind === 'agent';
+      const initials = followPeer ? peerInitials(followPeer.name, followPeer.kind) : 'AI';
+      return (
+        <StageToolbarPill
+          root={{
+            role: 'status',
+            'aria-label': 'Follow mode',
+            'data-testid': 'follow-mode-banner',
+            className: `dw-top-bar-pill dw-top-mode-bar dw-top-mode-bar--follow${isPaused ? ' dw-top-mode-bar--paused' : ''}`,
+            style: {
+              position: 'relative',
+              zIndex: 36,
+              borderColor: accent.stroke,
+              boxShadow: isPaused
+                ? undefined
+                : `0 8px 24px rgba(0, 0, 0, 0.34), 0 0 22px ${accent.stroke}33`,
+            },
+          }}
+        >
+          <span
+            className={`dw-follow-avatar-glow${isPaused ? ' dw-follow-avatar-glow--paused' : ''}`}
+            style={{
+              background: accent.chipBg,
+              color: accent.chipInk,
+              borderColor: accent.stroke,
+              ['--dw-follow-glow' as string]: `${accent.stroke}66`,
             }}
-            aria-hidden="true"
-          />
-        ) : null}
+          >
+            {isAgent ? <BotGlyph size={13} /> : followPeer ? initials : <span className="dw-presence-dot" style={{ background: accent.stroke }} />}
+          </span>
+          <span className="dw-follow-banner-text">
+            {followMode.kind === 'auto' ? (
+              isPaused ? (
+                <>Auto-Follow <strong>paused</strong></>
+              ) : (
+                <>
+                  Auto-following <strong>{followPeer?.name ?? 'active collaborator'}</strong>
+                </>
+              )
+            ) : (
+              <>
+                Following <strong>{followedPeer?.name}</strong>
+              </>
+            )}
+          </span>
+          {followPeer?.focus?.activePcPath ? (
+            <span className="dw-top-mode-file">{followPeer.focus.activePcPath}</span>
+          ) : null}
+          <StageToolSep root={{ 'aria-hidden': true }} />
+          {isPaused ? (
+            <StageModeBtn
+              active
+              root={{
+                'data-testid': 'follow-mode-resume-btn',
+                onClick: () => send({ type: 'session/followResumed' }),
+              }}
+            >
+              Resume
+            </StageModeBtn>
+          ) : null}
+          <StageModeBtn
+            active={!isPaused}
+            root={{
+              'data-testid': 'follow-mode-stop-btn',
+              onClick: () =>
+                followMode.kind === 'auto'
+                  ? send({ type: 'session/autoFollowToggled' })
+                  : send({ type: 'session/followPeerToggled', peerId: null }),
+            }}
+          >
+            {isPaused ? 'Exit' : 'Stop Following'}
+          </StageModeBtn>
+        </StageToolbarPill>
+      );
+    }
 
+    // 2. Component Workshop Mode — morphs the single Top Bar (zero second stacked bar)
+    if (workshopComponent) {
+      return (
+        <ComponentWorkshopBar
+          inline
+          rootLabel={(scopeStack.length > 1 ? scopeStack[0]?.label : null) ?? project?.title ?? 'Scene'}
+          componentName={workshopComponent.name}
+          usageCount={workshopComponent.usageCount}
+          readOnly={workshopComponent.readOnly}
+          exclusiveGroups={workshopComponent.exclusiveGroups}
+          flags={workshopComponent.flags}
+          activeVariants={workshopComponent.activeVariants}
+          viewMode={workshopComponent.viewMode}
+          supportsViewToggle={Boolean(
+            activeCaps?.workshop?.dimInContext || activeCaps?.workshop?.isolate,
+          )}
+          canAddVariant={Boolean(props.onPcLayerMutate)}
+          onBack={() => send({ type: 'ui/scopePopped' })}
+          onResetVariants={() => send({ type: 'ui/componentVariantsReset' })}
+          onToggleVariant={(name, options) =>
+            send({
+              type: 'ui/componentVariantToggled',
+              name,
+              ...(options?.stack ? { stack: true } : {}),
+              ...(options?.exclusiveGroupStates
+                ? { exclusiveGroupStates: options.exclusiveGroupStates }
+                : {}),
+            })
+          }
+          onAddVariant={
+            props.onPcLayerMutate
+              ? (rawLabel) => {
+                  const ident = toVariantIdentifier(
+                    rawLabel,
+                    workshopComponent.flags.length + workshopComponent.exclusiveGroups.length,
+                  );
+                  props.onPcLayerMutate!(
+                    { op: 'addVariant', component: workshopComponent.name, name: ident },
+                    `Add variant ${ident}`,
+                  );
+                  send({ type: 'ui/componentVariantToggled', name: ident });
+                }
+              : undefined
+          }
+          onChangeViewMode={(viewMode) =>
+            send({ type: 'ui/componentScopeViewModeChanged', viewMode })
+          }
+        />
+      );
+    }
+
+    // 3. Non-Component Drill-In Scope — morphs the single Top Bar
+    if (activeDrillScope) {
+      return (
         <StageToolbarPill
           root={{
             role: 'toolbar',
-            'aria-label': 'Stage navigation',
-            'data-testid': 'stage-top-bar',
-            className: 'dw-top-bar-pill',
+            'aria-label': 'Drill-in scope',
+            'data-testid': 'drill-in-breadcrumb',
+            className: 'dw-top-bar-pill dw-top-mode-bar dw-top-mode-bar--drill',
             style: { position: 'relative', zIndex: 36 },
           }}
         >
-          {!leftPanelOpen && (project?.title || props.activePcPagePath) ? (
+          <StageModeBtn
+            root={{
+              onClick: () => send({ type: 'ui/scopePopped' }),
+            }}
+          >
+            ← Exit (Esc)
+          </StageModeBtn>
+          <StageToolSep root={{ 'aria-hidden': true }} />
+          <span className="dw-follow-banner-text">
+            {activeDrillScope.readOnly
+              ? `Read-only external component · ${activeDrillScope.label}`
+              : `Editing ${activeDrillScope.label} · ${activeDrillScope.usageCount} ${activeDrillScope.usageCount === 1 ? 'usage' : 'usages'}`}
+          </span>
+          {!activeDrillScope.readOnly &&
+          activeDrillScope.sourceFile &&
+          props.onSelectPcPage ? (
+            <>
+              <StageToolSep root={{ 'aria-hidden': true }} />
+              <StageModeBtn
+                active
+                root={{
+                  'data-testid': 'drill-in-open-source',
+                  onClick: () => {
+                    const file = activeDrillScope.sourceFile;
+                    send({ type: 'ui/scopePopped' });
+                    props.onSelectPcPage?.(file, activeDrillScope.label);
+                  },
+                }}
+              >
+                Open {activeDrillScope.sourceFile.split('/').pop()} →
+              </StageModeBtn>
+            </>
+          ) : null}
+        </StageToolbarPill>
+      );
+    }
+
+    // 4. MCP Agent Guided Walkthrough Tour — morphs the single Top Bar
+    if (attentionTour) {
+      return (
+        <StageToolbarPill
+          root={{
+            role: 'region',
+            'aria-label': 'Guided walkthrough',
+            'data-testid': 'attention-tour-bar',
+            className: 'dw-top-bar-pill dw-top-mode-bar dw-top-mode-bar--attention',
+            style: { position: 'relative', zIndex: 36 },
+            onMouseEnter: () => props.attention?.setBeaconHover(true),
+            onMouseLeave: () => props.attention?.setBeaconHover(false),
+          }}
+        >
+          <span className="dw-follow-banner-text">
+            <strong>
+              {attentionTour.index + 1} / {attentionTour.total}
+            </strong>{' '}
+            · {attentionTour.label}
+          </span>
+          <StageToolSep root={{ 'aria-hidden': true }} />
+          <StageModeBtn
+            root={{
+              'data-testid': 'attention-tour-prev',
+              onClick: () => props.attention?.stepTour(-1),
+            }}
+          >
+            ‹ Prev
+          </StageModeBtn>
+          <StageModeBtn
+            root={{
+              'data-testid': 'attention-tour-next',
+              onClick: () => props.attention?.stepTour(1),
+            }}
+          >
+            Next ›
+          </StageModeBtn>
+          <StageModeBtn
+            active
+            root={{
+              'data-testid': 'attention-tour-done',
+              onClick: () => props.attention?.dismissBeacon(),
+            }}
+          >
+            Done
+          </StageModeBtn>
+        </StageToolbarPill>
+      );
+    }
+
+    // 5. MCP Agent "Pointed At" Nudge — morphs the single Top Bar
+    if (attentionNudge && attentionNudgeTargetLabel) {
+      return (
+        <StageToolbarPill
+          root={{
+            role: 'status',
+            'aria-label': 'Agent pointer notification',
+            'data-testid': 'attention-nudge-pill',
+            className: 'dw-top-bar-pill dw-top-mode-bar dw-top-mode-bar--attention',
+            style: {
+              position: 'relative',
+              zIndex: 36,
+              borderColor: attentionNudge.authorColor,
+            },
+          }}
+        >
+          <span
+            className="dw-attention-caption-dot"
+            style={{ background: attentionNudge.authorColor, marginLeft: 4 }}
+          />
+          <span className="dw-follow-banner-text">
+            <strong>{attentionNudge.authorName}</strong> pointed at {attentionNudgeTargetLabel}
+          </span>
+          <StageToolSep root={{ 'aria-hidden': true }} />
+          <StageModeBtn
+            active
+            root={{
+              'data-testid': 'attention-nudge-show-btn',
+              onClick: () => props.attention?.acceptNudge(),
+            }}
+          >
+            Show
+          </StageModeBtn>
+          <StageModeBtn
+            root={{
+              'data-testid': 'attention-nudge-mute-btn',
+              title: `Mute steering from ${attentionNudge.authorName}`,
+              onClick: () => props.attention?.mutePeer(attentionNudge.peerId),
+            }}
+          >
+            Mute
+          </StageModeBtn>
+          <button
+            type="button"
+            className="dw-top-mode-close"
+            aria-label="Dismiss nudge"
+            onClick={() => props.attention?.dismissNudge()}
+          >
+            ×
+          </button>
+        </StageToolbarPill>
+      );
+    }
+
+    // 6. Default Stage Top Bar (with optional inline `← Back` breadcrumb)
+    return (
+      <StageToolbarPill
+        root={{
+          role: 'toolbar',
+          'aria-label': 'Stage navigation',
+          'data-testid': 'stage-top-bar',
+          className: 'dw-top-bar-pill',
+          style: { position: 'relative', zIndex: 36 },
+        }}
+      >
+        {backLabel ? (
+          <>
+            <span
+              role="navigation"
+              aria-label="Return to previous view"
+              data-testid="attention-back-breadcrumb"
+              style={{ display: 'inline-flex', alignItems: 'center' }}
+            >
+              <StageModeBtn
+                root={{
+                  'data-testid': 'attention-back-btn',
+                  title: 'Return to previous view (Alt+[)',
+                  onClick: () => props.attention?.restoreBack(),
+                }}
+              >
+                ← {backLabel}
+              </StageModeBtn>
+            </span>
+            <StageToolSep root={{ 'aria-hidden': true }} />
+          </>
+        ) : null}
+        {!leftPanelOpen && (project?.title || props.activePcPagePath) ? (
             <>
               <div
                 data-testid="stage-top-breadcrumb"
@@ -648,7 +852,34 @@ export function StageTopBar(props: {
                 </div>
               ) : null}
             </div>
-            {collaborators.map((peer) => {
+            {(() => {
+              // Collapse duplicate local-owner tabs (already represented by self avatar) and
+              // deduplicate multi-window sessions per principal so the Top Bar stays uncluttered.
+              const byKey = new Map<string, (typeof collaborators)[number]>();
+              for (const peer of collaborators) {
+                if (
+                  peer.kind === 'human' &&
+                  peer.principalId === 'p:local-owner' &&
+                  peer.id !== followingPeerId
+                ) {
+                  continue;
+                }
+                const key =
+                  peer.principalId && peer.principalId.trim().length > 0
+                    ? `${peer.kind}:${peer.principalId}`
+                    : `${peer.kind}:${peer.name.trim().toLowerCase() || peer.id}`;
+                const prev = byKey.get(key);
+                if (!prev) {
+                  byKey.set(key, peer);
+                } else if (
+                  peer.id === followingPeerId ||
+                  (prev.id !== followingPeerId && (peer.updatedAtMs ?? 0) > (prev.updatedAtMs ?? 0))
+                ) {
+                  byKey.set(key, peer);
+                }
+              }
+              return Array.from(byKey.values());
+            })().map((peer) => {
               const isFollowing = followingPeerId === peer.id;
               const isMenuOpen = openPeerId === peer.id;
               const isAgent = peer.kind === 'agent';
@@ -742,333 +973,27 @@ export function StageTopBar(props: {
                 </div>
               );
             })}
-            <button
-              type="button"
-              className={`dw-attention-autofollow-btn${
-                followMode.kind === 'auto'
-                  ? followMode.paused
-                    ? ' dw-attention-autofollow-btn--paused'
-                    : ' dw-attention-autofollow-btn--active'
-                  : ''
-              }`}
-              data-testid="auto-follow-toggle-btn"
-              aria-pressed={followMode.kind === 'auto'}
-              title={
-                followMode.kind === 'auto'
-                  ? followMode.paused
-                    ? 'Auto-Follow paused (click to stop, or Resume in banner)'
-                    : 'Auto-Follow ON — glides calmly with active collaborator proposals'
-                  : 'Turn on Auto-Follow to glide with active proposals automatically'
-              }
-              onClick={() => send({ type: 'session/autoFollowToggled' })}
-            >
-              <span>
-                {followMode.kind === 'auto'
-                  ? followMode.paused
-                    ? 'Auto-Follow (Paused)'
-                    : 'Auto-Follow On'
-                  : 'Auto-Follow'}
-              </span>
-            </button>
           </StagePresenceGroup>
-
-          {hasVisibleDiagnostics ? (
-            <>
-              <StageToolSep root={{ 'aria-hidden': true }} />
-              <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-                <DiagnosticsBadge
-                  warn={errCount === 0 && warnCount > 0}
-                  error={errCount > 0}
-                  root={{
-                    'data-testid': 'pc-diagnostics-badge',
-                    'aria-expanded': diagOpen,
-                    title: 'Live Paperclip evaluator & lint diagnostics',
-                    onClick: () => setDiagOpen((v) => !v),
-                  }}
-                >
-                  {badgeLabel}
-                </DiagnosticsBadge>
-                {diagOpen ? (
-                  <div style={{ position: 'absolute', top: 'calc(100% + 10px)', right: 0, zIndex: 40 }}>
-                    <DiagnosticsPopover
-                      root={{ 'data-testid': 'pc-diagnostics-popover' }}
-                      header={
-                        <>
-                          <span>Paperclip Diagnostics · {pcDiagnostics.length}</span>
-                          <button
-                            type="button"
-                            style={{
-                              background: 'none',
-                              border: 0,
-                              color: 'inherit',
-                              cursor: 'pointer',
-                              fontSize: 11,
-                              padding: 0,
-                            }}
-                            onClick={() => setDiagOpen(false)}
-                          >
-                            Close
-                          </button>
-                        </>
-                      }
-                    >
-                      {pcDiagnostics.slice(0, 30).map((d, idx) => {
-                        const jumpToDiag = () => {
-                          setDiagOpen(false);
-                          const activeNorm = (props.activePcPagePath ?? '')
-                            .trim()
-                            .replace(/^\/+/, '')
-                            .replace(/^pc\//, '');
-                          const diagNorm = (d.file ?? '')
-                            .trim()
-                            .replace(/^\/+/, '')
-                            .replace(/^pc\//, '');
-                          if (diagNorm && diagNorm !== activeNorm && props.onSelectPcPage) {
-                            props.onSelectPcPage(d.file);
-                          }
-                          send({
-                            type: 'ui/rightTabSelected',
-                            tab: isPropDiagnosticCode(d.code) ? 'properties' : 'design',
-                          });
-                        };
-                        return (
-                        <DiagnosticRow
-                          key={`${d.file}:${d.line}:${d.col}:${d.code}:${idx}`}
-                          error={d.severity === 'error'}
-                          warning={d.severity === 'warning'}
-                          info={d.severity === 'info'}
-                          meta={`${d.file}:${d.line} · ${d.code}`}
-                          hint={d.hint ?? undefined}
-                          root={{
-                            role: 'button',
-                            tabIndex: 0,
-                            style: { cursor: 'pointer' },
-                            onClick: jumpToDiag,
-                            onKeyDown: (e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                jumpToDiag();
-                              }
-                            },
-                          }}
-                        >
-                          {d.message}
-                        </DiagnosticRow>
-                        );
-                      })}
-                    </DiagnosticsPopover>
-                  </div>
-                ) : null}
-              </div>
-            </>
-          ) : null}
-          {props.sessionClient || engineExportFormats.length > 0 ? (
-            <>
-              <StageToolSep root={{ 'aria-hidden': true }} />
-              <StageModeBtn
-                active={codeModal.open}
-                root={{
-                  'data-testid': 'stage-code-btn',
-                  title:
-                    engineExportFormats.length > 0
-                      ? `Export ${engineExportFormats.map((f) => f.label).join(', ')} and Design Tokens`
-                      : 'Inspect compiled React TSX, SwiftUI, Jetpack Compose, and Design Tokens',
-                  onClick: () => {
-                    const builtinTargets = new Set(['react', 'swiftui', 'compose', 'tokens']);
-                    const activeTarget = (pcTree?.target ?? project?.targetId ?? '').toLowerCase();
-                    const preferredBuiltin = builtinTargets.has(activeTarget)
-                      ? activeTarget
-                      : 'react';
-                    const defaultTarget =
-                      engineExportFormats.length > 0
-                        ? engineExportFormats.some((f) => f.id === codeModal.target)
-                          ? codeModal.target
-                          : engineExportFormats[0]!.id
-                        : codeModal.open && builtinTargets.has(codeModal.target)
-                          ? codeModal.target
-                          : preferredBuiltin;
-                    runCompile(defaultTarget, codeModal.packageName);
-                  },
-                }}
-              >
-                {engineExportFormats.length > 0 ? 'Export' : 'Code'}
-              </StageModeBtn>
-            </>
-          ) : null}
         </StageToolbarPill>
+      );
+  };
 
-        {codeModal.open ? (
-          <PcCodeModal
-            entry={codeModal.entry}
-            target={codeModal.target}
-            extraTargets={engineExportFormats.map((f) => ({ id: f.id, label: f.label }))}
-            hideBuiltinUiTargets={engineExportFormats.length > 0}
-            onSelectTarget={(nextTarget) => runCompile(nextTarget, codeModal.packageName)}
-            files={codeModal.files}
-            emittedTypes={codeModal.emittedTypes}
-            emittedComponents={codeModal.emittedComponents}
-            loading={codeModal.loading}
-            error={codeModal.error}
-            packageName={codeModal.packageName}
-            onPackageNameChange={(nextPkg) => runCompile('compose', nextPkg)}
-            diagnosticCounts={
-              errCount > 0 || warnCount > 0 ? { errors: errCount, warnings: warnCount } : null
-            }
-            stale={codeModal.compiledRev > 0 && sessionRev > codeModal.compiledRev}
-            onRefresh={() => runCompile(codeModal.target, codeModal.packageName)}
-            onClose={() => setCodeModal((prev) => ({ ...prev, open: false }))}
-          />
-        ) : null}
-      </div>
-
-      {followedPeer || followMode.kind === 'auto' ? (
+  return (
+    <div className="dw-presence-bar" role="status" aria-live="polite" data-testid="presence-bar">
+      {openPeerId || stateMenuOpen || historyOpen ? (
         <div
-          className="dw-follow-banner"
-          role="status"
-          data-testid="follow-mode-banner"
-          style={{
-            borderColor: followedPeer
-              ? peerNameColor(followedPeer.name, followedPeer.id).stroke
-              : followMode.kind === 'auto' && followMode.paused
-                ? '#fbbf24'
-                : '#38bdf8',
+          style={{ position: 'fixed', inset: 0, zIndex: 35, pointerEvents: 'auto' }}
+          onMouseDown={() => {
+            setOpenPeerId(null);
+            setStateMenuOpen(false);
+            setHistoryOpen(false);
           }}
-        >
-          <span
-            className="dw-follow-banner-ico"
-            style={{
-              color: followedPeer
-                ? peerNameColor(followedPeer.name, followedPeer.id).stroke
-                : '#38bdf8',
-            }}
-          >
-            {followedPeer?.kind === 'agent' ? (
-              <BotGlyph size={13} />
-            ) : (
-              <span
-                className="dw-presence-dot"
-                style={{
-                  background: followedPeer
-                    ? peerNameColor(followedPeer.name, followedPeer.id).stroke
-                    : '#38bdf8',
-                }}
-              />
-            )}
-          </span>
-          <span className="dw-follow-banner-text">
-            {followMode.kind === 'auto' ? (
-              followMode.paused ? (
-                <>Auto-Follow <strong>paused</strong></>
-              ) : (
-                <>
-                  Auto-following{' '}
-                  <strong>
-                    {collaborators.find((c) => c.id === followMode.activePeerId)?.name ??
-                      'active collaborator'}
-                  </strong>
-                </>
-              )
-            ) : (
-              <>
-                Following <strong>{followedPeer?.name}</strong>
-                {followedPeer?.focus?.activePcPath ? (
-                  <span className="dw-presence-scope" style={{ marginLeft: 6 }}>
-                    {followedPeer.focus.activePcPath}
-                  </span>
-                ) : null}
-              </>
-            )}
-          </span>
-          {followMode.kind !== 'off' && followMode.paused ? (
-            <button
-              type="button"
-              className="dw-follow-banner-stop"
-              data-testid="follow-mode-resume-btn"
-              onClick={() => send({ type: 'session/followResumed' })}
-            >
-              Resume
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="dw-follow-banner-stop"
-            data-testid="follow-mode-stop-btn"
-            onClick={() =>
-              followMode.kind === 'auto'
-                ? send({ type: 'session/autoFollowToggled' })
-                : send({ type: 'session/followPeerToggled', peerId: null })
-            }
-          >
-            Stop
-          </button>
-        </div>
+          aria-hidden="true"
+        />
       ) : null}
 
-      {activeDrillScope ? (
-        <div
-          className="dw-drill-breadcrumb"
-          data-testid="drill-in-breadcrumb"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '5px 12px',
-            borderRadius: 999,
-            background: 'rgba(18, 22, 32, 0.92)',
-            border: '1px solid rgba(125, 211, 252, 0.35)',
-            color: '#e6f1ff',
-            fontSize: 12,
-            backdropFilter: 'blur(12px)',
-            pointerEvents: 'auto',
-          }}
-        >
-          <span>
-            {activeDrillScope.readOnly
-              ? `Read-only external component · ${activeDrillScope.label}`
-              : `Editing ${activeDrillScope.label} · ${activeDrillScope.usageCount} ${activeDrillScope.usageCount === 1 ? 'usage' : 'usages'}`}
-          </span>
-          {!activeDrillScope.readOnly &&
-          activeDrillScope.sourceFile &&
-          props.onSelectPcPage ? (
-            <button
-              type="button"
-              data-testid="drill-in-open-source"
-              onClick={() => {
-                const file = activeDrillScope.sourceFile;
-                send({ type: 'ui/scopePopped' });
-                props.onSelectPcPage?.(file, activeDrillScope.label);
-              }}
-              style={{
-                background: 'rgba(125, 211, 252, 0.16)',
-                border: '1px solid rgba(125, 211, 252, 0.35)',
-                borderRadius: 999,
-                color: '#bae6fd',
-                padding: '2px 9px',
-                fontSize: 11,
-                cursor: 'pointer',
-              }}
-            >
-              Open {activeDrillScope.sourceFile.split('/').pop()} →
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => send({ type: 'ui/scopePopped' })}
-            style={{
-              background: 'rgba(255,255,255,0.1)',
-              border: 'none',
-              borderRadius: 999,
-              color: '#fff',
-              padding: '2px 8px',
-              fontSize: 11,
-              cursor: 'pointer',
-            }}
-          >
-            Exit (Esc)
-          </button>
-        </div>
-      ) : null}
-    </>
+      {renderTopBarContent()}
+    </div>
   );
 }
 
@@ -1106,12 +1031,8 @@ export function SessionOverlays(props: {
   const followingPeerId = useDotwork((s) => s.session.followingPeerId);
   const followMode = useDotwork((s) => s.session.followMode);
   const activeBeacon = useDotwork((s) => s.session.activeBeacon);
-  const attentionNudge = useDotwork((s) => s.session.attentionNudge);
-  const backStack = useDotwork((s) => s.session.backStack);
-  const staging = useDotwork((s) => s.session.staging);
-  const synthesisProgress = useDotwork((s) => s.session.synthesisProgress);
   const refactorSuggestions = useDotwork((s) => s.session.refactorSuggestions);
-  const { sessionClient, onRecordRecentEdit, attention } = props;
+  const { sessionClient, attention } = props;
 
   const followedPeer = followingPeerId
     ? collaborators.find((p) => p.id === followingPeerId) ?? null
@@ -1131,162 +1052,6 @@ export function SessionOverlays(props: {
           style={{ boxShadow: `inset 0 0 0 2px ${followRingColor}` }}
           aria-hidden="true"
         />
-      ) : null}
-
-      {synthesisProgress ? (
-        <div
-          data-testid="live-pipeline-progress"
-          role="status"
-          aria-live="polite"
-          style={{
-            position: 'fixed',
-            bottom: 72,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            zIndex: 45,
-            minWidth: 280,
-            maxWidth: 460,
-            padding: '8px 12px',
-            borderRadius: 12,
-            background: 'var(--dw-glass, rgba(16, 17, 22, 0.94))',
-            border: '1px solid var(--dw-border-strong, rgba(255,255,255,0.14))',
-            backdropFilter: 'blur(16px)',
-            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.45)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 5,
-            fontSize: 11,
-            color: 'var(--dw-ink, #f8fafc)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <span style={{ fontWeight: 600 }}>
-              {synthesisProgress.label}
-              {synthesisProgress.totalSteps > 1
-                ? ` (${Math.min(synthesisProgress.stepIndex + 1, synthesisProgress.totalSteps)}/${synthesisProgress.totalSteps})`
-                : ''}
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--dw-muted, #94a3b8)' }}>
-              <span>{synthesisProgress.targetId}</span>
-              <button
-                type="button"
-                aria-label="Dismiss pipeline progress"
-                onClick={() => send({ type: 'session/synthesisProgressCleared' })}
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'inherit',
-                  cursor: 'pointer',
-                  padding: '0 2px',
-                  fontSize: 11,
-                }}
-              >
-                ✕
-              </button>
-            </span>
-          </div>
-          {synthesisProgress.detail ? (
-            <div style={{ color: 'var(--dw-muted, #94a3b8)', fontSize: 10 }}>
-              {synthesisProgress.detail}
-            </div>
-          ) : null}
-          <div
-            style={{
-              height: 4,
-              borderRadius: 999,
-              background: 'rgba(255,255,255,0.1)',
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                width: `${Math.round(Math.max(0, Math.min(1, synthesisProgress.fraction)) * 100)}%`,
-                height: '100%',
-                borderRadius: 999,
-                background: synthesisProgress.fraction >= 1 ? '#6ee7b7' : '#7dd3fc',
-                transition: 'width 180ms ease',
-              }}
-            />
-          </div>
-        </div>
-      ) : null}
-
-      {staging.proposals.some((p) => !p.private) ? (
-        <div className="dw-staging-tray" role="region" aria-label="AI proposed variations">
-          <span className="dw-staging-label">AI Variations</span>
-          <div className="dw-staging-chips">
-            {staging.proposals.filter((p) => !p.private).map((prop, idx) => {
-              const isActive = staging.previewingId === prop.id;
-              return (
-                <span key={prop.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                  <button
-                    type="button"
-                    className={`dw-staging-chip${isActive ? ' dw-staging-chip--active' : ''}`}
-                    title={prop.rationale || prop.label}
-                    onMouseEnter={() => {
-                      void sessionClient?.previewVariation(prop.id).catch(() => {});
-                    }}
-                    onClick={() => {
-                      void sessionClient?.previewVariation(isActive ? null : prop.id).catch(() => {});
-                    }}
-                  >
-                    {idx + 1}. {prop.label}
-                  </button>
-                  <button
-                    type="button"
-                    className="dw-staging-dismiss"
-                    title={`Dismiss "${prop.label}" (logged to taste feed)`}
-                    aria-label={`Dismiss ${prop.label}`}
-                    onClick={() => {
-                      onRecordRecentEdit({ kind: 'dismiss', target: prop.label });
-                      const remaining = staging.proposals.filter((p) => p.id !== prop.id);
-                      const nextPreview =
-                        staging.previewingId === prop.id ? null : staging.previewingId;
-                      if (remaining.length === 0) {
-                        void sessionClient?.discardVariations().catch(() => {});
-                      } else if (staging.previewingId === prop.id) {
-                        void sessionClient?.previewVariation(null).catch(() => {});
-                      }
-                      send({
-                        type: 'session/stagingUpdated',
-                        staging: { proposals: remaining, previewingId: nextPreview },
-                      });
-                    }}
-                  >
-                    ×
-                  </button>
-                </span>
-              );
-            })}
-          </div>
-          {staging.previewingId ? (
-            <button
-              type="button"
-              className="dw-staging-apply"
-              onClick={() => {
-                const id = staging.previewingId;
-                const keptProp = staging.proposals.find((p) => p.id === id);
-                if (keptProp) {
-                  onRecordRecentEdit({ kind: 'keep', target: keptProp.label });
-                }
-                if (id) void sessionClient?.applyVariation(id).catch(() => {});
-              }}
-            >
-              Keep
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="dw-staging-dismiss"
-            title="Dismiss proposed variations"
-            aria-label="Dismiss proposed variations"
-            onClick={() => {
-              void sessionClient?.discardVariations().catch(() => {});
-            }}
-          >
-            ×
-          </button>
-        </div>
       ) : null}
 
       {!previewMode && refactorSuggestions.length > 0 ? (
@@ -1423,46 +1188,15 @@ export function SessionOverlays(props: {
                 label: activeBeacon.label,
               }
             : null;
-        const tour =
-          activeBeacon && activeBeacon.stops.length > 1
-            ? {
-                index: activeBeacon.stopIndex,
-                total: activeBeacon.stops.length,
-                label: activeBeacon.label,
-              }
-            : null;
-        const nudge = attentionNudge
-          ? {
-              peerId: attentionNudge.peerId,
-              authorName: attentionNudge.authorName,
-              authorColor: attentionNudge.authorColor,
-              targetLabel:
-                attentionNudge.stop.caption ||
-                ('id' in attentionNudge.stop.target
-                  ? attentionNudge.stop.target.id
-                  : 'file' in attentionNudge.stop.target && attentionNudge.stop.target.file
-                    ? attentionNudge.stop.target.file
-                    : 'canvas'),
-            }
-          : null;
-        const backLabel = backStack.length > 0 ? backStack[backStack.length - 1]!.label : null;
-        if (!halo && !edgeArrow && !tour && !nudge && !backLabel) return null;
+        if (!halo && !edgeArrow) return null;
         return (
           <AttentionOverlay
             halo={halo}
             edgeArrow={edgeArrow}
-            tour={tour}
-            nudge={nudge}
-            backLabel={backLabel}
             onCenterBeacon={() => attention?.centerBeacon()}
             onCycleInstance={(d) => attention?.cycleInstance(d)}
             onDismissBeacon={() => attention?.dismissBeacon()}
             onBeaconHover={(h) => attention?.setBeaconHover(h)}
-            onStepTour={(d) => attention?.stepTour(d)}
-            onAcceptNudge={() => attention?.acceptNudge()}
-            onDismissNudge={() => attention?.dismissNudge()}
-            onMutePeer={(pid) => attention?.mutePeer(pid)}
-            onRestoreBack={() => attention?.restoreBack()}
           />
         );
       })()}

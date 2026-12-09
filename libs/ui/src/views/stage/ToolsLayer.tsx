@@ -254,6 +254,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const [observedOverlays, setObservedOverlays] = useState<OverlayPrimitive[]>([]);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [snapGuides, setSnapGuides] = useState<SelectableSnapGuides | null>(null);
+  const [selectionGestureActive, setSelectionGestureActive] = useState(false);
   const [altHeld, setAltHeld] = useState(false);
   const [draggingFrame, setDraggingFrame] = useState<{
     id: string;
@@ -284,6 +285,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
   const dropReqSeqRef = useRef(0);
   const hoverRafRef = useRef<number | null>(null);
   const pendingMovePtRef = useRef<Point | null>(null);
+  const pointerDownPtRef = useRef<Point | null>(null);
+  const suppressNextClickRef = useRef(false);
 
   // Track Option/Alt key state globally so spacing rulers appear/disappear instantly without moving the mouse.
   useEffect(() => {
@@ -359,7 +362,12 @@ export function ToolsLayer(props: ToolsLayerProps) {
     !props.toolMode || props.toolMode === 'idle' || props.toolMode === 'selecting';
 
   const runHoverHitTest = (screenPt: Point) => {
-    if (!props.interaction?.hitTest || (!hoverAllowed && !props.placingComment) || draggingFrame) {
+    if (
+      !props.interaction?.hitTest ||
+      (!hoverAllowed && !props.placingComment) ||
+      draggingFrame ||
+      selectionGestureActive
+    ) {
       return;
     }
     const xf = props.previewCommentOnly ? syncPreviewOffset() : props.transform;
@@ -431,6 +439,15 @@ export function ToolsLayer(props: ToolsLayerProps) {
   };
 
   const handleClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    const downPt = pointerDownPtRef.current;
+    pointerDownPtRef.current = null;
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    if (downPt && Math.hypot(ev.clientX - downPt.x, ev.clientY - downPt.y) > 5) {
+      return;
+    }
     const rect = ev.currentTarget.getBoundingClientRect();
     const screenPt: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
 
@@ -689,7 +706,14 @@ export function ToolsLayer(props: ToolsLayerProps) {
   };
 
   const handleToolPointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isActiveDrawTool || ev.button !== 0) return;
+    suppressNextClickRef.current = false;
+    if (!isActiveDrawTool) {
+      if (ev.button === 0) {
+        pointerDownPtRef.current = { x: ev.clientX, y: ev.clientY };
+      }
+      return;
+    }
+    if (ev.button !== 0) return;
     ev.stopPropagation();
     ev.currentTarget.setPointerCapture(ev.pointerId);
     const rect = ev.currentTarget.getBoundingClientRect();
@@ -1350,6 +1374,13 @@ export function ToolsLayer(props: ToolsLayerProps) {
           }
           snapTargets={props.snapTargets}
           onSnapGuidesChange={setSnapGuides}
+          onGestureActiveChange={(active) => {
+            setSelectionGestureActive(active);
+            if (active) clearHoverOverlays();
+          }}
+          onGestureConsumedClick={() => {
+            suppressNextClickRef.current = true;
+          }}
           transform={props.transform}
           variant="selected"
           interactive={
@@ -1471,8 +1502,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
             padding: '2px 6px',
             borderRadius: 4,
             border: '1.5px solid #38bdf8',
-            background: 'rgba(11, 12, 16, 0.94)',
-            color: '#f8fafc',
+            background: 'var(--dw-panel-strong, rgba(11, 12, 16, 0.94))',
+            color: 'var(--dw-ink, #f8fafc)',
             fontSize: `${Math.max(11, Math.round(13 * props.transform.z))}px`,
             fontFamily: 'Inter, -apple-system, sans-serif',
             outline: 'none',

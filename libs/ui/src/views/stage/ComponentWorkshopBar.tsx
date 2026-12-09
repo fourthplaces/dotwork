@@ -17,6 +17,8 @@ export type WorkshopFlagVariant = {
 };
 
 export type ComponentWorkshopBarProps = {
+  /** When true, seats inline inside the unified Top Bar (`topBar` slot) without rendering a second stacked bar or viewport frame. */
+  inline?: boolean;
   rootLabel: string;
   componentName: string;
   usageCount: number;
@@ -59,13 +61,15 @@ export function ComponentWorkshopBar(props: ComponentWorkshopBarProps) {
 
   return (
     <>
-      <div
-        aria-hidden="true"
-        className="dw-workshop-frame"
-        data-testid="component-workshop-frame"
-      />
+      {!props.inline ? (
+        <div
+          aria-hidden="true"
+          className="dw-workshop-frame"
+          data-testid="component-workshop-frame"
+        />
+      ) : null}
       <StageToolbarPill
-        className="dw-workshop-bar"
+        className={props.inline ? 'dw-workshop-bar dw-workshop-bar--inline' : 'dw-workshop-bar'}
         root={{
           'data-testid': 'component-workshop-bar',
           onPointerDown: (e) => e.stopPropagation(),

@@ -168,6 +168,10 @@ export function createHtmlStageHost(
   let pendingRectsRaf: number | null = null;
   let pendingTimelineSyncRaf: number | null = null;
   let documentRevision = 0;
+  let layoutEpoch = 0;
+  const bumpLayoutEpoch = () => {
+    layoutEpoch += 1;
+  };
 
   const htmlNodeContainsId = (node: HtmlCssOutput['components'][number]['root'], id: string): boolean => {
     if ('sourceId' in node && node.sourceId === id) return true;
@@ -325,6 +329,7 @@ export function createHtmlStageHost(
     surfaces,
     registry: ctx.registry,
     getRevision: () => documentRevision,
+    getLayoutEpoch: () => layoutEpoch,
     getActiveMountScope: () => activeMountScopeVirtId,
   });
 
@@ -340,6 +345,7 @@ export function createHtmlStageHost(
   ) => {
     const byNodeId: Record<string, ComputedNodeState> = {};
     let firstComputed: ComputedNodeState | null = null;
+    let emittedSections = false;
     for (const id of ids) {
       if (!id) continue;
       for (const s of surfaces.values()) {
@@ -351,10 +357,14 @@ export function createHtmlStageHost(
           if (!firstComputed) firstComputed = tagged;
           if (emitLegacySections && ids.length === 1 && sections.length > 0) {
             emit({ kind: 'inspectorUpdated', sections });
+            emittedSections = true;
           }
           break;
         }
       }
+    }
+    if (emitLegacySections && !emittedSections) {
+      emit({ kind: 'inspectorUpdated', sections: [] });
     }
     emit({ kind: 'computedBatchUpdated', byNodeId, selectionRev });
     if (firstComputed) {
@@ -363,6 +373,7 @@ export function createHtmlStageHost(
   };
 
   const emitRectsForSurface = (surface: HtmlPatchSurface) => {
+    bumpLayoutEpoch();
     const { nodeRects, boxes, instanceRects } = surface.measureNodeRects();
     emit({ kind: 'nodeRectsUpdated', rects: nodeRects });
     emit({ kind: 'instanceRectsUpdated', instanceRects });
@@ -380,6 +391,7 @@ export function createHtmlStageHost(
 
   /** Coalesce Shadow DOM rect measurements to 1 animation frame during rapid streaming patches. */
   const scheduleEmitRectsAll = () => {
+    bumpLayoutEpoch();
     if (typeof requestAnimationFrame !== 'function') {
       emitRectsAll();
       return;
@@ -580,6 +592,7 @@ export function createHtmlStageHost(
       return handled;
     },
     clearPreviewControl: () => {
+      bumpLayoutEpoch();
       for (const s of surfaces.values()) {
         s.clearPreviewStyles();
       }
@@ -671,6 +684,7 @@ export function createHtmlStageHost(
         break;
       }
       case 'setMode': {
+        bumpLayoutEpoch();
         const nextMode = command.mode === 'preview' ? 'preview' : 'canvas';
         currentRenderMode = nextMode;
         for (const s of surfaces.values()) {
@@ -680,6 +694,7 @@ export function createHtmlStageHost(
         break;
       }
       case 'seek': {
+        bumpLayoutEpoch();
         const tl = resolveActiveTimeline();
         const maxDur = tl?.durationSeconds ?? Number.POSITIVE_INFINITY;
         timelineTimeSeconds = Math.max(0, Math.min(maxDur, command.timeSeconds));

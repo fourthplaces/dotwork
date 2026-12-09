@@ -111,6 +111,7 @@ function tryApplyPendingFit(
 ): boolean {
   const cv = draft.canvas;
   if (!cv.pendingFit) return false;
+  if (cv.size.width <= 0 || cv.size.height <= 0) return false;
   if (draft.session.followingPeerId) {
     cv.pendingFit = null;
     return false;
@@ -220,10 +221,12 @@ export const canvasReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) 
   switch (event.type) {
     case 'ui/canvasResized': {
       cv.size = event.size;
-      const wasUnmeasured = !cv.hasMeasuredSize;
-      cv.hasMeasuredSize = true;
+      const hasValidSize = event.size.width > 0 && event.size.height > 0;
+      if (hasValidSize) {
+        cv.hasMeasuredSize = true;
+      }
       // If a file loaded before the viewport was measured, re-fit once to the real screen dimensions.
-      if (wasUnmeasured && cv.pendingFit) {
+      if (hasValidSize && cv.pendingFit) {
         tryApplyPendingFit(draft, draft.stage.rects, true);
       }
       return;

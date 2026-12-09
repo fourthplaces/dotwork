@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   CanvasToolSpec,
   ControlBarLensSpec,
@@ -123,6 +123,8 @@ export type StageChromeProps = {
   onTimelineEdit?: (command: TimelineEditCommand) => void;
   /** Switch between multiple named timelines on the active component/scope (e.g. parallel blends). */
   onSelectTimeline?: (timelineId: string) => void;
+  /** Optional contextual tray (e.g. AI Variations or live synthesis progress) docked natively inside the bottom bar shell. */
+  trayContent?: ReactNode;
 };
 
 export function StageChrome(props: StageChromeProps) {
@@ -1173,12 +1175,13 @@ export function StageChrome(props: StageChromeProps) {
             return null;
           })();
 
-          const dockMode = drawerContent ? (activeLens ?? 'resting') : 'resting';
+          const hasTray = Boolean(props.trayContent);
+          const dockMode = drawerContent ? (activeLens ?? 'resting') : hasTray ? 'tray' : 'resting';
           const shellClass = `dw-dock-shell${
-            drawerContent ? ` dw-dock-shell--expanded dw-dock-shell--${dockMode}` : ''
+            drawerContent || hasTray ? ` dw-dock-shell--expanded dw-dock-shell--${dockMode}` : ''
           }`;
 
-          // Unified tabbed dock: bottom tab bar stays persistently visible; active tab expands above a horizontal divider.
+          // Unified tabbed dock: bottom tab bar stays persistently visible; active tab or tray expands above a horizontal divider.
           return (
             <div
               className={shellClass}
@@ -1188,6 +1191,11 @@ export function StageChrome(props: StageChromeProps) {
               data-dock-mode={dockMode}
               onPointerDown={(e) => e.stopPropagation()}
             >
+              {hasTray ? (
+                <div className="dw-dock-tray-wrap">
+                  {props.trayContent}
+                </div>
+              ) : null}
               {drawerContent ? (
                 <div className="dw-dock-drawer-wrap">
                   {drawerContent}

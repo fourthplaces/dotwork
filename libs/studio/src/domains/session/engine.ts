@@ -173,7 +173,6 @@ export const sessionEngine: EngineCreator<DotworkState, DotworkEvent, SessionEng
           syncFollowMode(state);
           break;
         case 'ui/entitySelected':
-        case 'ui/nodeRefSelected':
         case 'ui/entitySelectionRemoved':
         case 'ui/messageSubmitted':
         case 'ui/pinSubmitted':

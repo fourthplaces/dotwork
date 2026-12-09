@@ -1,6 +1,5 @@
 import {
   DesignPopover,
-  InspectorDiagnosticsBar,
   MultiSelectionPanel,
   PcPropertiesPanel,
   RightDesignerPanel,
@@ -9,10 +8,8 @@ import {
   TransitionSection,
   TriggersPlaybackSection,
   type EntityStatesScope,
-  type InspectorDiagnosticEntry,
   type LiveChatOptionsProps,
   type PcInspectorAttrItem,
-  type PcInspectorDiagnosticItem,
   type PcInspectorPseudoStyleGroup,
   type PcInspectorStyleItem,
   type PcInspectorUsedByItem,
@@ -25,14 +22,8 @@ import type { InspectorControlValue, VariantItem } from '@dotwork/stage-protocol
 import { summarizeVariationChanges } from '../session/agentUi.ts';
 import { resolveCanonicalColorTokenTarget } from '../session/pcColorTokens.ts';
 import { resolveEditableBatchPcTargets } from '../session/pcActions.ts';
+import { extractColorTokenSwatches } from '../session/pcExpr.ts';
 import { resolvePcNodeByRuntimeId } from '../session/pcLayerTree.ts';
-import {
-  attachDiagnosticsToSections,
-  collectInspectorDiagnostics,
-  isPropDiagnosticCode,
-  matchAttrDiagnostic,
-  matchStyleDiagnostic,
-} from '../session/pcDiagnostics.ts';
 import {
   filterDoodleStrokesForDoc,
   type PcEvaluatedValue,
@@ -190,7 +181,6 @@ export function RightPanel(props: {
   const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
   const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
-  const workspacePcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const pcPages = useDotwork((s) => s.session.pcPages);
   const stageRects = useDotwork((s) => s.stage.rects);
@@ -677,10 +667,10 @@ export function RightPanel(props: {
   );
   const colorTokenTargetLabel = canonicalColorTarget?.displayFile ?? null;
 
-  const activePcNode = pcInspectedNode;
-  const activePcSourceId = pcInspectedNode?.sourceId ?? null;
-  const pcIsReadOnly = Boolean(pcInspectedNode?.isReadOnly);
-  const pcIsFallbackPreview = Boolean(pcInspectedNode?.isFallbackPreview);
+  const activePcNode = selectedEntityId ? pcInspectedNode : null;
+  const activePcSourceId = activePcNode?.sourceId ?? null;
+  const pcIsReadOnly = Boolean(activePcNode?.isReadOnly);
+  const pcIsFallbackPreview = Boolean(activePcNode?.isFallbackPreview);
   // Shadow children inside a component instance are `isReadOnly` to protect the defining component,
   // but caller-side `override <path>` style edits/resets remain writable via `ownerInstanceSourceId`.
   const canOverrideShadowChild = Boolean(
@@ -692,67 +682,9 @@ export function RightPanel(props: {
     pcInspectedNode?.text !== undefined && pcInspectedNode?.text !== null
       ? formatPcValue(pcInspectedNode.text)
       : null;
-  const pcWarnings = (pcInspectedNode?.warnings ?? []).map((w) => {
-    if (w.kind === 'duplicateInsert') {
-      return {
-        kind: w.kind,
-        message: `Duplicate insert "${w.slotName}" (renderer keeps the last insert).`,
-      };
-    }
-    if (w.kind === 'shadowedDirectChildren') {
-      return {
-        kind: w.kind,
-        message: 'Direct children are shadowed by an explicit `insert children` block.',
-      };
-    }
-    return {
-      kind: w.kind,
-      message: `Unknown slot "${w.slotName}" is not declared on this component.`,
-    };
-  });
 
-  const rawNodeDiagnostics = pcInspectedNode?.diagnostics ?? [];
-  const pcDiagnostics: PcInspectorDiagnosticItem[] = rawNodeDiagnostics.map(
-    (d) => ({
-      severity:
-        d.severity === 'error' ? 'error' : d.severity === 'info' ? 'info' : 'warning',
-      code: d.code,
-      message: d.message,
-      hint: d.hint ?? null,
-      line: d.line,
-    }),
-  );
-
-  const annotatedDesignSections = attachDiagnosticsToSections(designSections, rawNodeDiagnostics);
-  const annotatedPropertiesSections = attachDiagnosticsToSections(
-    propertiesSections,
-    rawNodeDiagnostics,
-  );
-  const inspectorDiagnostics = collectInspectorDiagnostics(
-    workspacePcDiagnostics,
-    activeEntryFile,
-    rawNodeDiagnostics,
-  );
-
-  const handleJumpToDiagnostic = (item: InspectorDiagnosticEntry) => {
-    const activeNorm = (activeEntryFile ?? '').trim().replace(/^\/+/, '').replace(/^pc\//, '');
-    if (item.file && item.file !== activeNorm && props.onSelectPcPage) {
-      props.onSelectPcPage(item.rawFile || item.file);
-    }
-    send({
-      type: 'ui/rightTabSelected',
-      tab: isPropDiagnosticCode(item.code) ? 'properties' : 'design',
-    });
-  };
-
-  const diagnosticsBanner =
-    inspectorDiagnostics.length > 0 ? (
-      <InspectorDiagnosticsBar
-        diagnostics={inspectorDiagnostics}
-        onJumpToDiagnostic={handleJumpToDiagnostic}
-      />
-    ) : null;
-
+  // Compiler & lint warnings/errors flow straight to AI (`session_brief` / `designer_turn`)
+  // instead of surfacing IDE diagnostic chrome in the Designer UI.
   const pcStyles: PcInspectorStyleItem[] = activePcNode
     ? Object.entries(activePcNode.styles ?? {}).map(([property, val]) => {
         const cls = classifyPcOrigin(val);
@@ -767,7 +699,6 @@ export function RightPanel(props: {
             (val.origin.kind === 'baseStyle' ||
               val.origin.kind === 'variantStyle' ||
               (val.origin.kind === 'override' && Boolean(activePcNode.ownerInstanceSourceId))),
-          diagnostic: matchStyleDiagnostic(property, displayValue, rawNodeDiagnostics),
         };
       })
     : [];
@@ -786,7 +717,6 @@ export function RightPanel(props: {
             removable:
               !pcIsReadOnly &&
               (val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle'),
-            diagnostic: matchStyleDiagnostic(property, displayValue, rawNodeDiagnostics),
           };
         }),
       }))
@@ -800,7 +730,6 @@ export function RightPanel(props: {
           name,
           displayValue,
           originSummary: cls.summary,
-          diagnostic: matchAttrDiagnostic(name, displayValue, rawNodeDiagnostics),
         };
       })
     : [];
@@ -849,15 +778,9 @@ export function RightPanel(props: {
     isFallbackPreview: pcIsFallbackPreview,
     slotInfo: pcSlotInfo,
     textValue: pcInspectedNode?.kind === 'text' && hasStructuredStyleSections ? null : pcTextValue,
-    warnings: pcWarnings,
-    // When the top banner already displays errors/warnings, keep only `info` items in the node card
-    // so errors/warnings are never duplicated while node `info` diagnostics remain visible.
-    diagnostics:
-      inspectorDiagnostics.length > 0
-        ? pcDiagnostics.filter((d) => d.severity === 'info')
-        : pcDiagnostics,
-    suppressDiagnosticsCard:
-      inspectorDiagnostics.length > 0 && !pcDiagnostics.some((d) => d.severity === 'info'),
+    warnings: [],
+    diagnostics: [],
+    suppressDiagnosticsCard: true,
     styleSectionTitle: hasStructuredStyleSections ? 'All Declarations' : 'Style',
     defaultStyleCollapsed: hasStructuredStyleSections,
     onOverrideSlot: props.onOverridePcSlot,
@@ -1198,6 +1121,100 @@ export function RightPanel(props: {
     />
   ) : null;
 
+  const pageArtboards = (() => {
+    const comps = (pcInterface?.components ?? []).filter(
+      (c) => !c.file || !pcInterface?.entry || c.file === pcInterface.entry,
+    );
+    return comps.map((c, idx) => {
+      const frameId = `frame:${idx}`;
+      const rect = stageRects[frameId] ?? null;
+      return {
+        id: frameId,
+        name: c.name,
+        width: rect ? Math.round(rect.width) : null,
+        height: rect ? Math.round(rect.height) : null,
+        rect,
+      };
+    });
+  })();
+
+  const pageColorTokens = extractColorTokenSwatches(pcInterface).slice(0, 18);
+
+  const pageOverviewNode =
+    !isMultiSelect &&
+    !pcDesignNode &&
+    designSections.length === 0 &&
+    (pageArtboards.length > 0 || pageColorTokens.length > 0) ? (
+      <div className="dw-page-overview" data-testid="right-page-overview">
+        <div className="dw-page-overview-head">
+          <div className="dw-page-overview-title-wrap">
+            <span className="dw-page-overview-kicker">Page</span>
+            <span className="dw-page-overview-file">
+              {(activeEntryFile ?? project.title).replace(/^pc\//, '')}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="dw-page-overview-fit"
+            title="Fit all artboards (⌘0)"
+            onClick={() => send({ type: 'ui/canvasZoomReset' })}
+          >
+            Fit all
+          </button>
+        </div>
+
+        {pageArtboards.length > 0 ? (
+          <div className="dw-page-overview-section">
+            <div className="dw-page-overview-label">
+              <span>Artboards</span>
+              <span>{pageArtboards.length}</span>
+            </div>
+            <div className="dw-page-overview-list">
+              {pageArtboards.map((art) => (
+                <button
+                  key={art.id}
+                  type="button"
+                  className="dw-page-overview-row"
+                  onClick={() => {
+                    send({ type: 'ui/entitySelected', entityId: art.id });
+                    if (art.rect) {
+                      send({ type: 'ui/canvasCenterBox', box: art.rect, fitZoom: true });
+                    }
+                  }}
+                >
+                  <span className="dw-page-overview-row-name">{art.name}</span>
+                  {art.width && art.height ? (
+                    <span className="dw-page-overview-row-dims">
+                      {art.width} × {art.height}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {pageColorTokens.length > 0 ? (
+          <div className="dw-page-overview-section">
+            <div className="dw-page-overview-label">
+              <span>Palette Tokens</span>
+              <span>{pageColorTokens.length}</span>
+            </div>
+            <div className="dw-page-overview-swatches">
+              {pageColorTokens.map((tok) => (
+                <span
+                  key={tok.name}
+                  className="dw-page-overview-swatch"
+                  title={`${tok.name}: ${tok.value}`}
+                  style={{ background: tok.value }}
+                />
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    ) : null;
+
   return (
     <RightDesignerPanel
       open={open}
@@ -1227,7 +1244,7 @@ export function RightPanel(props: {
             ? scopeTitle
             : selectedDisplayLabel
       }
-      onClearSelectedLayer={() => send({ type: 'ui/nodeRefSelected', ref: null })}
+      onClearSelectedLayer={() => send({ type: 'ui/entitySelected', entityId: null })}
       onClearDoodles={() => send({ type: 'ui/doodleClearRequested' })}
       onToggleDoodlesDimmed={() => send({ type: 'ui/doodlesDimmedToggled' })}
       canUndoEdit={sessionCanUndo || authoringCanUndo || activeBranch.cursor > 0}
@@ -1295,13 +1312,13 @@ export function RightPanel(props: {
         });
       }}
       onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
-      inspectorSections={isMultiSelect ? [] : annotatedDesignSections}
-      propertiesSections={isMultiSelect ? [] : annotatedPropertiesSections}
-      diagnosticsBanner={diagnosticsBanner}
+      inspectorSections={isMultiSelect ? [] : designSections}
+      propertiesSections={isMultiSelect ? [] : propertiesSections}
+      diagnosticsBanner={null}
       statesSection={isMultiSelect ? undefined : statesSection}
       transitionSection={isMultiSelect ? undefined : transitionSection}
       designPopover={isMultiSelect ? null : activePopoverNode}
-      dialsFooter={isMultiSelect ? multiSelectionCard : (pcDesignNode ?? undefined)}
+      dialsFooter={isMultiSelect ? multiSelectionCard : (pcDesignNode ?? pageOverviewNode ?? undefined)}
       propertiesFooter={isMultiSelect ? undefined : combinedPropertiesFooter}
       onSaveColorToken={props.onSaveColorToken}
       colorTokenTargetLabel={colorTokenTargetLabel}

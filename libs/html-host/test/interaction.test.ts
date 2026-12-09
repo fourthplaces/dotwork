@@ -780,3 +780,99 @@ test('HtmlInteractionHost passes hits through transparent scroll overlays and po
 
   host.dispose();
 });
+
+test('HtmlStageHost caches hit-test geometry per layout epoch and clears inspector sections on empty inspectNodes', async () => {
+  const doc = new FakeDoc();
+  const container = doc.createElement('div');
+  const registry = new RenderEngineRegistry().register(htmlEnginePlugin);
+  const host = createHtmlStageHost({ registry }, { useShadowDom: false });
+  assert.ok(host.interaction);
+  host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+
+  const inspectorEvents: Array<number> = [];
+  host.subscribe((fact) => {
+    if (fact.kind === 'inspectorUpdated') {
+      inspectorEvents.push(fact.sections.length);
+    }
+  });
+
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'Card',
+        isPublic: true,
+        variants: [],
+        rootClass: 'Card_root',
+        root: {
+          kind: 'element',
+          sourceId: 'src_card',
+          virtId: 'card_0',
+          tag: 'div',
+          className: 'Card_root',
+          children: [],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  host.send({ kind: 'applyPayload', payload });
+  const rootEl = container.querySelector('[data-pc-stage-root="true"]')!;
+  rootEl.rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
+  const frameEl = rootEl.querySelector('[data-pc-node-id="frame:0"]')!;
+  frameEl.rect = { left: 20, top: 20, width: 200, height: 120, right: 220, bottom: 140 };
+
+  let queryCount = 0;
+  const origQsa = rootEl.querySelectorAll.bind(rootEl);
+  rootEl.querySelectorAll = ((sel: string) => {
+    if (sel === '[data-pc-node-id]') queryCount += 1;
+    return origQsa(sel);
+  }) as typeof rootEl.querySelectorAll;
+
+  // Multiple hit-tests within the same layout epoch should reuse the cached rect index (1 querySelectorAll)
+  const hit1 = await host.interaction.hitTest({
+    requestId: 1,
+    surfaceId: 'main',
+    point: { x: 80, y: 60 },
+    intent: 'hover',
+  });
+  const hit2 = await host.interaction.hitTest({
+    requestId: 2,
+    surfaceId: 'main',
+    point: { x: 350, y: 260 },
+    intent: 'select',
+  });
+  assert.equal(hit1.target?.ref.runtimeId, 'frame:0');
+  assert.equal(hit2.target, null);
+  assert.equal(queryCount, 1);
+
+  // Bumping layout (e.g. setVariants) invalidates the cache so fresh geometry is read on next hitTest
+  host.send({ kind: 'setVariants', variants: { hover: true } });
+  const beforeHit3 = queryCount;
+  const hit3 = await host.interaction.hitTest({
+    requestId: 3,
+    surfaceId: 'main',
+    point: { x: 80, y: 60 },
+    intent: 'select',
+  });
+  const hit4 = await host.interaction.hitTest({
+    requestId: 4,
+    surfaceId: 'main',
+    point: { x: 350, y: 260 },
+    intent: 'hover',
+  });
+  assert.equal(hit3.target?.ref.runtimeId, 'frame:0');
+  assert.equal(hit4.target, null);
+  assert.equal(queryCount, beforeHit3 + 1);
+
+  // Inspecting a node emits sections, then inspecting [] (empty stage deselect) explicitly emits sections: []
+  inspectorEvents.length = 0;
+  host.send({ kind: 'inspectNodes', nodeIds: ['frame:0'], selectionRev: 1 });
+  host.send({ kind: 'inspectNodes', nodeIds: [], selectionRev: 2 });
+  assert.equal(inspectorEvents[inspectorEvents.length - 1], 0);
+
+  host.dispose();
+});

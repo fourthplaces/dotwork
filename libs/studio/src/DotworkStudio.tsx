@@ -340,6 +340,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
         return;
       }
       const ctrl = createLiveCssOverlayController({
+        showSafeModePill: false,
         onPickSource: (picked) => {
           machineRef.current?.dispatch({
             type: 'canvas/targetFocused',
@@ -835,8 +836,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               const st = machineRef.current?.getState();
               const iface = st?.stage.pcInterface ?? null;
               const inspected = st?.stage.pcInspectedNode ?? null;
-              const evaluated = st?.stage.pcEvaluatedNode ?? null;
-              const activeNode = inspected ?? evaluated;
+              const activeNode = inspected;
               const parentPcPath =
                 st?.session.pcTree?.entry ??
                 iface?.entry ??
@@ -867,7 +867,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
               const variantCombo = st ? selectActiveVariantCombo(st) : [];
               const match = findComponentForSelection(iface, activeNode, tId);
               const ops = buildPcControlMutations(cId, val, {
-                elementId: inspected?.sourceId ?? evaluated?.sourceId ?? tId,
+                elementId: inspected?.sourceId ?? tId,
                 componentName:
                   editingChildProp && activeScope
                     ? activeScope.label
@@ -1000,8 +1000,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const st = machineRef.current?.getState();
             const iface = st?.stage.pcInterface ?? null;
             const inspected = st?.stage.pcInspectedNode ?? null;
-            const evaluated = st?.stage.pcEvaluatedNode ?? null;
-            const activeNode = inspected ?? evaluated;
+            const activeNode = inspected;
             const parentPcPath =
               st?.session.pcTree?.entry ??
               iface?.entry ??
@@ -1026,7 +1025,7 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             const ops = buildPcResetMutations(effectiveControlId, {
               elementId: isEngineStyleControl
                 ? (inspected?.sourceId ?? targetId)
-                : (outerMountNode?.sourceId ?? inspected?.sourceId ?? evaluated?.sourceId ?? targetId),
+                : (outerMountNode?.sourceId ?? inspected?.sourceId ?? targetId),
               node: activeNode,
               iface,
               variantCombo,
@@ -2054,6 +2053,8 @@ export const DotworkStudio = forwardRef<DotworkStudioHandle, DotworkStudioProps>
             onDismissVariations={() => {
               void sessionClient?.discardVariations().catch(() => {});
             }}
+            onRecordRecentEdit={recordRecentEdit}
+            attention={attentionActions}
           />
           <SessionOverlays
             sessionClient={sessionClient}

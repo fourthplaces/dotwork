@@ -29,6 +29,10 @@ export type SelectableProps = {
   snapTargets?: readonly Box[];
   /** Callback invoked with active snap guide world coordinates while dragging. */
   onSnapGuidesChange?: (guides: SelectableSnapGuides | null) => void;
+  /** Notifies parent ToolsLayer when a move/resize/rotate gesture starts or ends so hover overlays stay quiet. */
+  onGestureActiveChange?: (active: boolean) => void;
+  /** Notifies parent ToolsLayer that a completed/cancelled pointer gesture should suppress the trailing click event. */
+  onGestureConsumedClick?: () => void;
   onDragMove?: (
     dxScreen: number,
     dyScreen: number,
@@ -71,6 +75,8 @@ export function Selectable({
   snapBounds = null,
   snapTargets,
   onSnapGuidesChange,
+  onGestureActiveChange,
+  onGestureConsumedClick,
   onDragMove,
   onResize,
   onResizeBox,
@@ -86,6 +92,10 @@ export function Selectable({
   const cleanupPendingClickRef = useRef<(() => void) | null>(null);
 
   const swallowNextClick = () => {
+    if (onGestureConsumedClick) {
+      onGestureConsumedClick();
+      return;
+    }
     cleanupPendingClickRef.current?.();
     const onClick = (ev: MouseEvent) => {
       ev.stopPropagation();
@@ -131,6 +141,7 @@ export function Selectable({
       setPreviewBox(null);
       setPreviewRotationDeg(null);
       onSnapGuidesChange?.(null);
+      onGestureActiveChange?.(false);
     };
 
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -164,6 +175,7 @@ export function Selectable({
     cleanupGestureRef.current?.();
     cleanupGestureRef.current = cleanup;
     setIsDragging(true);
+    onGestureActiveChange?.(true);
     window.addEventListener('pointermove', handlers.onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);

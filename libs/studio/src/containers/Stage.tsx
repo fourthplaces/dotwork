@@ -16,7 +16,6 @@ import {
 import {
   BadgePill,
   CanvasBoardLayer,
-  ComponentWorkshopBar,
   LayersDrawer,
   MenuDivider,
   MenuRow,
@@ -44,13 +43,12 @@ import {
 } from '../session/pcLayerTree.ts';
 import { isDomSurfaceProject, peerNameColor } from '../session/peerSelection.ts';
 import { buildHtmlPinAnchor, resolveHtmlPinWorldPosition } from '../session/roomAnchors.ts';
-import { filterDoodleStrokesForDoc, type PcMutationOp } from '../session/types.ts';
+import type { DotworkSessionClient } from '../session/client.ts';
+import { filterDoodleStrokesForDoc, type PcMutationOp, type StudioRecentEdit } from '../session/types.ts';
 import { useDotwork, useSend, useStageTelemetry } from '../app/hooks.ts';
+import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
 import {
-  enterComponentWorkshop,
-  toVariantIdentifier,
-} from '../app/componentWorkshop.ts';
-import {
+  sameNodeRef,
   selectActiveBranch,
   selectActiveComponentScope,
   selectActiveProject,
@@ -61,6 +59,7 @@ import {
   selectNodeDisplayLabel,
   selectPeerSelectionBoxes,
   selectSelectedBox,
+  selectSelectedRef,
   selectVisiblePins,
 } from '../app/selectors.ts';
 import type { LayeredManifest } from '../domains/pipeline/state.ts';
@@ -335,7 +334,6 @@ export function Stage(props: {
   const hasSimulationReset = Boolean(playtest && activeCaps?.clockModel === 'simulation');
 
   const stageRects = useDotwork((s) => s.stage.rects);
-  const stageNodeRects = useDotwork((s) => s.stage.nodeRects);
 
   const manipulatorCtx: SelectionManipulatorContext | null = selected
     ? {
@@ -468,34 +466,7 @@ export function Stage(props: {
       usageCount: activeCompScope.usageCount ?? 0,
     };
   }, [activeCompScope, pcInterface]);
-  const storeSelectedRef = useDotwork((s) => s.selection.selectedRef);
-  const selectedRef: NodeRef | null = useMemo(() => {
-    if (storeSelectedRef && storeSelectedRef.mountPath.length > 0) {
-      return storeSelectedRef;
-    }
-    const id = selected?.entity.id ?? selectedEntityId;
-    if (!id) return null;
-    if (
-      storeSelectedRef &&
-      (storeSelectedRef.virtId === id || storeSelectedRef.runtimeId === id)
-    ) {
-      return storeSelectedRef;
-    }
-    return {
-      targetId: project?.targetId ?? activeCaps?.targetId ?? 'unknown',
-      surfaceId: 'main',
-      mountPath: [],
-      runtimeId: id,
-      virtId: id,
-      sourceId: id,
-    };
-  }, [
-    storeSelectedRef,
-    selected?.entity.id,
-    selectedEntityId,
-    project?.targetId,
-    activeCaps?.targetId,
-  ]);
+  const selectedRef = useDotwork(selectSelectedRef, sameNodeRef);
 
   const frameHeaders: StageFrameHeader[] = useMemo(() => {
     if (!rootPlugin?.selectionManipulator?.buildFrameHeaders) return [];
@@ -723,14 +694,14 @@ export function Stage(props: {
       return enterComponentWorkshopByName(node.componentRef, {
         componentSourceId: node.componentSourceId ?? null,
         componentFile: node.sourceFile ?? null,
-        returnEntityId: lookupId,
+        returnEntityId: node.virtId ?? lookupId,
       });
     }
     if (node.kind === 'component' && !node.isDocumentRoot) {
       return enterComponentWorkshopByName(node.label, {
         componentSourceId: node.sourceId ?? null,
         componentFile: node.sourceFile ?? null,
-        returnEntityId: lookupId,
+        returnEntityId: node.virtId ?? lookupId,
       });
     }
     return false;
@@ -745,7 +716,7 @@ export function Stage(props: {
       previewViewport={previewViewport}
       smoothCamera={followingPeer && !previewMode}
       onWheel={previewMode ? undefined : (payload) => send({ type: 'ui/canvasPanned', ...payload })}
-      onDoubleTapZoomFit={previewMode ? undefined : () => send({ type: 'ui/canvasAutoFitRequested' })}
+      onDoubleTapZoomFit={previewMode ? undefined : () => send({ type: 'ui/canvasZoomReset' })}
       onBackgroundClick={
         previewMode ? undefined : () => send({ type: 'ui/entitySelected', entityId: null })
       }
@@ -962,7 +933,8 @@ export function Stage(props: {
             }
             onSelectRef={(ref, _label, opts) => {
               send({
-                type: 'ui/nodeRefSelected',
+                type: 'ui/entitySelected',
+                entityId: ref ? (ref.virtId ?? ref.runtimeId) : null,
                 ref,
                 mode: opts?.additive ? 'toggle' : 'replace',
               });
@@ -1089,8 +1061,15 @@ export function Stage(props: {
                 ) {
                   return;
                 }
-                // If double-clicked an internal child of a component instance artboard (e.g. `frame:1/1` on HTML),
-                // drill into that component's Workshop unless the hit is directly editable caller-slotted text.
+                // Double-clicking an internal shadow child of a component instance (either a nested
+                // instance like `Card heroCard` or a wrapper root like `Density01_Current { render DensityColumn(...) }`)
+                // enters Component Workshop for the owning instance's defining component.
+                const ownerInstanceId =
+                  ref.instancePath && ref.instancePath.length > 0 ? ref.instancePath[0]! : null;
+                if (ownerInstanceId && enterComponentWorkshopForNode(ownerInstanceId)) {
+                  return;
+                }
+                // Fallback for engines without `instancePath` that address artboard children via `frame:N/...`
                 const isDirectEditableText = Boolean(
                   node &&
                     !node.isFallbackPreview &&
@@ -1098,7 +1077,8 @@ export function Stage(props: {
                       (node.children?.length === 1 && node.children[0]?.kind === 'text')) &&
                     node.sourceId,
                 );
-                const frameRootId = mountLookupId.match(/^(frame:\d+)\//)?.[1] ?? null;
+                const frameRootId =
+                  !node && ref.runtimeId ? (ref.runtimeId.match(/^(frame:\d+)\//)?.[1] ?? null) : null;
                 if (!isDirectEditableText && frameRootId && enterComponentWorkshopForNode(frameRootId)) {
                   return;
                 }
@@ -1120,7 +1100,6 @@ export function Stage(props: {
                 !/^\{[\s\S]*\}$/.test(textChild.label.trim())
               ) {
                 const box =
-                  stageNodeRects[ref.runtimeId]?.bounds ??
                   (ref.virtId ? stageRects[ref.virtId] : undefined) ??
                   stageRects[ref.runtimeId] ??
                   selected?.box;
@@ -1171,12 +1150,28 @@ export function Stage(props: {
                 )
                   .replace(/^\/+/, '')
                   .replace(/^pc\//, '');
+                const shadowOwnerMenuNode =
+                  !menuNode && canvasMenu.ref?.instancePath?.length
+                    ? resolvePcNodeByRuntimeId(pcTree, canvasMenu.ref.instancePath[0]!, activeSceneIndex)
+                    : null;
+                const effectiveMenuInstanceNode =
+                  menuNode && (menuNode.kind === 'instance' || menuNode.kind === 'component') && menuNode.componentRef
+                    ? menuNode
+                    : shadowOwnerMenuNode &&
+                        (shadowOwnerMenuNode.kind === 'instance' || shadowOwnerMenuNode.kind === 'component') &&
+                        shadowOwnerMenuNode.componentRef
+                      ? shadowOwnerMenuNode
+                      : null;
                 const instanceCompDef =
                   canvasMenu.ref?.componentRef ??
-                  (menuNode?.kind === 'instance' && menuNode.componentRef
-                    ? pcInterface?.components?.find((c) => c.name === menuNode.componentRef) ?? {
-                        name: menuNode.componentRef,
-                        file: menuNode.sourceFile ?? activePcEntry ?? null,
+                  (effectiveMenuInstanceNode?.componentRef
+                    ? pcInterface?.components?.find(
+                        (c) =>
+                          c.name === effectiveMenuInstanceNode.componentRef ||
+                          c.name === bareComponentName(effectiveMenuInstanceNode.componentRef),
+                      ) ?? {
+                        name: effectiveMenuInstanceNode.componentRef,
+                        file: effectiveMenuInstanceNode.sourceFile ?? activePcEntry ?? null,
                       }
                     : null);
                 const canGoToComponent = Boolean(
@@ -1562,49 +1557,10 @@ export function Stage(props: {
         ) : (
         <>
           {workshopComponent ? (
-            <ComponentWorkshopBar
-              rootLabel={(scopeStack.length > 1 ? scopeStack[0]?.label : null) ?? project?.title ?? 'Scene'}
-              componentName={workshopComponent.name}
-              usageCount={workshopComponent.usageCount}
-              readOnly={workshopComponent.readOnly}
-              exclusiveGroups={workshopComponent.exclusiveGroups}
-              flags={workshopComponent.flags}
-              activeVariants={workshopComponent.activeVariants}
-              viewMode={workshopComponent.viewMode}
-              supportsViewToggle={Boolean(
-                activeCaps?.workshop?.dimInContext || activeCaps?.workshop?.isolate,
-              )}
-              canAddVariant={Boolean(props.onPcLayerMutate)}
-              onBack={() => send({ type: 'ui/scopePopped' })}
-              onResetVariants={() => send({ type: 'ui/componentVariantsReset' })}
-              onToggleVariant={(name, options) =>
-                send({
-                  type: 'ui/componentVariantToggled',
-                  name,
-                  ...(options?.stack ? { stack: true } : {}),
-                  ...(options?.exclusiveGroupStates
-                    ? { exclusiveGroupStates: options.exclusiveGroupStates }
-                    : {}),
-                })
-              }
-              onAddVariant={
-                props.onPcLayerMutate
-                  ? (rawLabel) => {
-                      const ident = toVariantIdentifier(
-                        rawLabel,
-                        workshopComponent.flags.length + workshopComponent.exclusiveGroups.length,
-                      );
-                      props.onPcLayerMutate!(
-                        { op: 'addVariant', component: workshopComponent.name, name: ident },
-                        `Add variant ${ident}`,
-                      );
-                      send({ type: 'ui/componentVariantToggled', name: ident });
-                    }
-                  : undefined
-              }
-              onChangeViewMode={(viewMode) =>
-                send({ type: 'ui/componentScopeViewModeChanged', viewMode })
-              }
+            <div
+              aria-hidden="true"
+              className="dw-workshop-frame"
+              data-testid="component-workshop-frame"
             />
           ) : null}
 
@@ -1765,6 +1721,8 @@ export function StageBottomBar(props: {
   onScrubFilmstripTime?: (timeSecs: number) => void;
   engineRegistry?: RenderEngineRegistry;
   stageHost?: StageHost | null;
+  sessionClient?: DotworkSessionClient | null;
+  onRecordRecentEdit?: (entry: Omit<StudioRecentEdit, 'at'>) => void;
   onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
   directPromptFocusNonce?: number;
   selectedCanvasToolId?: string;
@@ -1775,6 +1733,10 @@ export function StageBottomBar(props: {
   const project = useDotwork(selectActiveProject);
   const activeBranch = useDotwork(selectActiveBranch);
   const previewMode = useDotwork((s) => s.workspace.previewMode);
+  const followingPeerId = useDotwork((s) => s.session.followingPeerId);
+  const followMode = useDotwork((s) => s.session.followMode);
+  const staging = useDotwork((s) => s.session.staging);
+  const synthesisProgress = useDotwork((s) => s.session.synthesisProgress);
   const playing = useDotwork((s) => s.stage.playing);
   const { fps, dotCount } = useStageTelemetry();
   const playtest = useDotwork((s) => s.stage.playtest);
@@ -1905,8 +1867,143 @@ export function StageBottomBar(props: {
 
   const hasPlaybackClock = Boolean(activeCaps && activeCaps.clockModel !== 'static');
   const hasSimulationReset = Boolean(barCaps.resolved.simulation?.canReset);
+  const isActivelyFollowing = Boolean(
+    followingPeerId || (followMode.kind === 'auto' && !followMode.paused),
+  );
 
-  if (previewMode) return null;
+  // Hide the bottom edit dock in Preview mode or while actively watching/following a collaborator.
+  if (previewMode || isActivelyFollowing) return null;
+
+  const visibleProposals = staging.proposals.filter((p) => !p.private);
+  const dockedTrayContent =
+    synthesisProgress || visibleProposals.length > 0 ? (
+      <div className="dw-dock-tray-stack">
+        {synthesisProgress ? (
+          <div
+            className="dw-dock-tray dw-dock-tray--progress"
+            data-testid="live-pipeline-progress"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="dw-dock-progress-head">
+              <span className="dw-dock-progress-title">
+                {synthesisProgress.label}
+                {synthesisProgress.totalSteps > 1
+                  ? ` (${Math.min(synthesisProgress.stepIndex + 1, synthesisProgress.totalSteps)}/${synthesisProgress.totalSteps})`
+                  : ''}
+              </span>
+              <span className="dw-dock-progress-meta">
+                <span>{synthesisProgress.targetId}</span>
+                <button
+                  type="button"
+                  className="dw-staging-dismiss"
+                  aria-label="Dismiss pipeline progress"
+                  onClick={() => send({ type: 'session/synthesisProgressCleared' })}
+                >
+                  ✕
+                </button>
+              </span>
+            </div>
+            {synthesisProgress.detail ? (
+              <div className="dw-dock-progress-detail">{synthesisProgress.detail}</div>
+            ) : null}
+            <div className="dw-dock-progress-track">
+              <div
+                className="dw-dock-progress-fill"
+                style={{
+                  width: `${Math.round(Math.max(0, Math.min(1, synthesisProgress.fraction)) * 100)}%`,
+                  background: synthesisProgress.fraction >= 1 ? '#6ee7b7' : '#7dd3fc',
+                }}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {visibleProposals.length > 0 ? (
+          <div
+            className="dw-dock-tray dw-staging-tray"
+            role="region"
+            aria-label="AI proposed variations"
+          >
+            <span className="dw-staging-label">AI Variations</span>
+            <div className="dw-staging-chips">
+              {visibleProposals.map((prop, idx) => {
+                const isActive = staging.previewingId === prop.id;
+                return (
+                  <span key={prop.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                    <button
+                      type="button"
+                      className={`dw-staging-chip${isActive ? ' dw-staging-chip--active' : ''}`}
+                      title={prop.rationale || prop.label}
+                      onMouseEnter={() => {
+                        void props.sessionClient?.previewVariation(prop.id).catch(() => {});
+                      }}
+                      onClick={() => {
+                        void props.sessionClient
+                          ?.previewVariation(isActive ? null : prop.id)
+                          .catch(() => {});
+                      }}
+                    >
+                      {idx + 1}. {prop.label}
+                    </button>
+                    <button
+                      type="button"
+                      className="dw-staging-dismiss"
+                      title={`Dismiss "${prop.label}" (logged to taste feed)`}
+                      aria-label={`Dismiss ${prop.label}`}
+                      onClick={() => {
+                        props.onRecordRecentEdit?.({ kind: 'dismiss', target: prop.label });
+                        const remaining = staging.proposals.filter((p) => p.id !== prop.id);
+                        const nextPreview =
+                          staging.previewingId === prop.id ? null : staging.previewingId;
+                        if (remaining.length === 0) {
+                          void props.sessionClient?.discardVariations().catch(() => {});
+                        } else if (staging.previewingId === prop.id) {
+                          void props.sessionClient?.previewVariation(null).catch(() => {});
+                        }
+                        send({
+                          type: 'session/stagingUpdated',
+                          staging: { proposals: remaining, previewingId: nextPreview },
+                        });
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+            {staging.previewingId ? (
+              <button
+                type="button"
+                className="dw-staging-apply"
+                onClick={() => {
+                  const id = staging.previewingId;
+                  const keptProp = staging.proposals.find((p) => p.id === id);
+                  if (keptProp) {
+                    props.onRecordRecentEdit?.({ kind: 'keep', target: keptProp.label });
+                  }
+                  if (id) void props.sessionClient?.applyVariation(id).catch(() => {});
+                }}
+              >
+                Keep
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="dw-staging-dismiss"
+              title="Dismiss proposed variations"
+              aria-label="Dismiss proposed variations"
+              onClick={() => {
+                void props.sessionClient?.discardVariations().catch(() => {});
+              }}
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+      </div>
+    ) : null;
 
   const scrubTimeline = barCaps.timeline
     ? {
@@ -1918,6 +2015,7 @@ export function StageBottomBar(props: {
   return (
     <StageChrome
       renderOnly="toolbar"
+      trayContent={dockedTrayContent}
       playing={playing}
       dockLenses={barCaps.lenses}
       activeDockLens={activeDockLens}

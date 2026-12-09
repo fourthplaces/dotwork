@@ -411,6 +411,15 @@ impl SessionStore {
             }
         }
 
+        let pc_diagnostics: Vec<Value> = self
+            .validate_pc_workspace(session_id, false)
+            .ok()
+            .and_then(|v| v.get("pcDiagnostics").and_then(Value::as_array).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .take(20)
+            .collect();
+
         let brief = json!({
             "sessionId": session_id,
             "title": obs.snapshot.get("title").cloned().unwrap_or(Value::Null),
@@ -439,6 +448,7 @@ impl SessionStore {
             "mountableComponents": mountable_components_compact,
             "openThreadCount": open_threads_compact.len(),
             "openThreads": open_threads_compact,
+            "pcDiagnostics": pc_diagnostics,
             "codeFiles": code_files,
             "staging": obs.staging,
             "canUndo": obs.snapshot.get("canUndo").cloned().unwrap_or(Value::Bool(false)),
@@ -1361,6 +1371,12 @@ fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bool) -> Valu
     {
         out.insert("openThreads".to_string(), ot.clone());
     }
+    if let Some(diags) = brief
+        .get("pcDiagnostics")
+        .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        out.insert("pcDiagnostics".to_string(), diags.clone());
+    }
     if !is_html || has_doodles || mentions_cross_engine {
         for k in ["pipelines", "registeredEngines", "mountableComponents", "codeFiles"] {
             if let Some(v) = brief.get(k) {
@@ -1452,7 +1468,7 @@ Tools:
 - "ask_prompt": { "question": string, "options": [{ "id": string, "label": string, "detail"?: string }], "allowCustom"?: boolean }
 - "room_thread_list" / "room_thread_claim" / "room_message_post" / "room_thread_resolve"
 
-When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE image and stroke coordinates/motionProfile, and use `project_write_pc` (without `finishReply`) so you visually verify Image 2 AFTER before finishing. Respect `focus.lockedParams`."##;
+When `brief.doodleStrokes` is non-empty, inspect BOTH the composited BEFORE image and stroke coordinates/motionProfile, and use `project_write_pc` (without `finishReply`) so you visually verify Image 2 AFTER before finishing. If `brief.pcDiagnostics` is non-empty, quietly fix relevant compiler/lint warnings or errors in files you touch so the designer never has to manage diagnostics manually. Respect `focus.lockedParams`."##;
 
         let turn_id = next_room_id("turn");
         // Direct owner-initiated Studio Chat runs with Editor policy; autonomous comment-triggered

@@ -517,6 +517,22 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     }
     case 'ui/entitySelected': {
       st.selectedTimelineItem = null;
+      if (!event.entityId && !event.ref && event.mode !== 'toggle') {
+        st.pcInspectedNode = null;
+        st.computedByVirtId = {};
+        st.renderInspectorSections = st.renderInspectorSections.filter(
+          (sec) => sec.scope !== 'entity' && !sec.targetId,
+        );
+      }
+      return;
+    }
+    case 'ui/canvasSelected': {
+      st.selectedTimelineItem = null;
+      st.pcInspectedNode = null;
+      st.computedByVirtId = {};
+      st.renderInspectorSections = st.renderInspectorSections.filter(
+        (sec) => sec.scope !== 'entity' && !sec.targetId,
+      );
       return;
     }
     case 'ui/escapePressed': {
@@ -674,6 +690,11 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     case 'session/activePcPathChanged': {
       st.liveControlOverrides = {};
       st.runtimeLayers = [];
+      st.pcInspectedNode = null;
+      st.computedByVirtId = {};
+      st.renderInspectorSections = st.renderInspectorSections.filter(
+        (sec) => sec.scope !== 'entity' && !sec.targetId,
+      );
       return;
     }
     case 'ui/sceneTapped': {
@@ -817,16 +838,6 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
         return;
       }
       st.pcInspectedNode = next;
-      st.pcEvaluatedNode = next
-        ? {
-            sourceId: next.sourceId ?? next.virtId,
-            tag: next.tag,
-            name: next.name ?? undefined,
-            args: next.args,
-            styles: next.styles,
-            resolvedTokens: next.resolvedTokens,
-          }
-        : null;
       return;
     }
     case 'stage/computedSynced': {
