@@ -222,7 +222,11 @@ pub fn serialize_document(doc: &Document) -> String {
 
         for blend in &comp.blends {
             indent(&mut out, 1);
-            out.push_str(&format!("blend {} {{\n", blend.driver));
+            if let Some(ref bname) = blend.name {
+                out.push_str(&format!("blend {} {bname} {{\n", blend.driver));
+            } else {
+                out.push_str(&format!("blend {} {{\n", blend.driver));
+            }
             for d in &blend.props {
                 indent(&mut out, 2);
                 out.push_str(&format!("{}: {}\n", d.name, format_expr(&d.value)));

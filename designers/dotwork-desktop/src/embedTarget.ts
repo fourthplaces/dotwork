@@ -1,4 +1,15 @@
 import { resolveTrustedHttpBase, resolveTrustedOrigin } from '@dotwork/stage-protocol';
+import {
+  parseSurfaceHostMessage,
+  SURFACE_PORT_CHANNEL,
+  SURFACE_PORT_VERSION,
+  type SurfaceAppMessage,
+  unwrapSurfacePortEnvelope,
+  wrapSurfacePortEnvelope,
+} from '@fourthplaces/surface-port';
+
+export { SURFACE_PORT_CHANNEL, SURFACE_PORT_VERSION };
+export type SurfacePortAppPayload = SurfaceAppMessage;
 
 /**
  * What the single-session Studio page (`embed.html`) shows, read from its query string:
@@ -97,37 +108,6 @@ export function postContext(target: EmbedTarget, label: string, data: unknown, w
   }
 }
 
-export const SURFACE_PORT_CHANNEL = 'fourthplaces:surface-port' as const;
-export const SURFACE_PORT_VERSION = 1 as const;
-
-export type SurfacePortAppPayload =
-  | {
-      type: 'capabilities';
-      v: typeof SURFACE_PORT_VERSION;
-      coedit: 'independent' | 'single_driver' | 'shared';
-      supportsFollow: boolean;
-      supportsFocus: boolean;
-    }
-  | {
-      type: 'engagement';
-      v: typeof SURFACE_PORT_VERSION;
-      engaged: boolean;
-      surfaceId?: string;
-    }
-  | {
-      type: 'activity';
-      v: typeof SURFACE_PORT_VERSION;
-      summary?: string;
-      targetId?: string;
-      interactiveDriver?: string;
-      selectionData?: Record<string, unknown>;
-    }
-  | {
-      type: 'following';
-      v: typeof SURFACE_PORT_VERSION;
-      targetPrincipalId: string | null;
-    };
-
 /** Posts a canonical `SurfacePort` v1 message to whichever host is listening; zero-op standalone. */
 export function postSurfacePort(
   target: EmbedTarget,
@@ -135,11 +115,7 @@ export function postSurfacePort(
   surfaceId?: string,
   win: Window = window,
 ): void {
-  const envelope = {
-    channel: SURFACE_PORT_CHANNEL,
-    ...(surfaceId ? { surfaceId } : {}),
-    message,
-  };
+  const envelope = wrapSurfacePortEnvelope(message, surfaceId);
   const handlers = (
     win as unknown as { webkit?: { messageHandlers?: Record<string, { postMessage(m: unknown): void }> } }
   ).webkit?.messageHandlers;
@@ -172,34 +148,23 @@ export function subscribeSurfacePortHost(
     if (ev.source !== win.parent) return;
     const expectedOrigin = resolveEffectiveParentOrigin(target, win);
     if (!expectedOrigin || ev.origin !== expectedOrigin) return;
-    const raw = ev.data;
-    if (!raw || typeof raw !== 'object') return;
-    const msg = raw as Record<string, unknown>;
 
-    if (msg.channel === SURFACE_PORT_CHANNEL && msg.message && typeof msg.message === 'object') {
-      const inner = msg.message as Record<string, unknown>;
-      if (inner.v !== SURFACE_PORT_VERSION) return;
-      if (inner.type === 'focus') {
-        const targetId = typeof inner.targetId === 'string' ? inner.targetId.trim() : '';
-        if (!targetId) return;
-        const forPrincipalId =
-          typeof inner.forPrincipalId === 'string' ? inner.forPrincipalId.trim() || undefined : undefined;
-        handlers.onFocus(targetId, forPrincipalId);
+    const env = unwrapSurfacePortEnvelope(ev.data, parseSurfaceHostMessage);
+    if (env) {
+      if (env.message.type === 'focus') {
+        handlers.onFocus(env.message.targetId, env.message.forPrincipalId);
         return;
       }
-      if (inner.type === 'follow') {
-        const targetPrincipalId =
-          inner.targetPrincipalId === null
-            ? null
-            : typeof inner.targetPrincipalId === 'string'
-              ? inner.targetPrincipalId.trim() || null
-              : null;
-        handlers.onFollow?.(targetPrincipalId);
+      if (env.message.type === 'follow') {
+        handlers.onFollow?.(env.message.targetPrincipalId ?? null);
         return;
       }
       return;
     }
 
+    const raw = ev.data;
+    if (!raw || typeof raw !== 'object') return;
+    const msg = raw as Record<string, unknown>;
     const kind = typeof msg.type === 'string' ? msg.type : '';
     if (kind !== 'fourthplaces:focus' && kind !== 'focus') return;
     const uri = typeof msg.uri === 'string' ? msg.uri.trim() : '';

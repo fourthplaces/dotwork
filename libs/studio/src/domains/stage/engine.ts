@@ -236,6 +236,14 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
 
   let lastScopedVariantTarget: string | null = null;
   let lastScopedVariantKey = '';
+  let lastInspectedNodeId: string | null | undefined = undefined;
+
+  function syncInspectedNodeToHost(host: StageHost, state: DotworkState) {
+    const nodeId = state.selection.entityId ?? null;
+    if (nodeId === lastInspectedNodeId) return;
+    lastInspectedNodeId = nodeId;
+    host.send({ kind: 'inspectNode', nodeId: nodeId ?? '' });
+  }
 
   function syncScopedVariantsToHost(host: StageHost, state: DotworkState) {
     const compScope = selectActiveComponentScope(state);
@@ -363,6 +371,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     lastHighlightKey = '';
     lastScopedVariantKey = '';
     lastScopedVariantTarget = null;
+    lastInspectedNodeId = undefined;
   }
 
   function attachHost(host: StageHost) {
@@ -527,6 +536,7 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
     syncProjectionToHost(state);
     syncHighlightToHost(host, state);
     syncScopedVariantsToHost(host, state);
+    syncInspectedNodeToHost(host, state);
   }
 
   function reconcileHost(): StageHost | null {
@@ -648,6 +658,10 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           state.stage.runtimeLayers !== before.stage.runtimeLayers)
       ) {
         syncHighlightToHost(host, state);
+      }
+
+      if (host && state.selection.entityId !== before.selection.entityId) {
+        syncInspectedNodeToHost(host, state);
       }
 
       if (host && state.selection.scopeStack !== before.selection.scopeStack) {

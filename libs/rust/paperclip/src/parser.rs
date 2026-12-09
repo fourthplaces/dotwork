@@ -1839,6 +1839,12 @@ impl<'a> Parser<'a> {
 
     fn parse_blend(&mut self, start: Span) -> Result<BlendDecl, ParseError> {
         let driver = self.parse_ref_path()?.display();
+        self.skip_ws_and_comments();
+        let name = if self.peek() != Some('{') {
+            Some(self.parse_ident()?)
+        } else {
+            None
+        };
         self.expect_char('{')?;
         let mut props = Vec::new();
         let mut stops = Vec::new();
@@ -1869,6 +1875,7 @@ impl<'a> Parser<'a> {
         Ok(BlendDecl {
             id: self.alloc_id("blend"),
             driver,
+            name,
             props,
             stops,
             span: self.span_from(start),

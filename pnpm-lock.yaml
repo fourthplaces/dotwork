@@ -47,6 +47,9 @@ importers:
       '@fourthplaces/machine':
         specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz
         version: https://github.com/fourthplaces/shared/releases/download/ts-v0.1.1/fourthplaces-machine-0.1.1.tgz(react@19.3.1)
+      '@fourthplaces/surface-port':
+        specifier: https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz
+        version: https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz
       '@tauri-apps/api':
         specifier: ^2.2.0
         version: 2.13.0
@@ -503,6 +506,10 @@ packages:
     peerDependenciesMeta:
       react:
         optional: true
+
+  '@fourthplaces/surface-port@https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz':
+    resolution: {tarball: https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz}
+    version: 0.1.0
 
   '@fourthplaces/surface-stream@https://github.com/fourthplaces/shared/releases/download/ts-v0.4.0/fourthplaces-surface-stream-0.1.0.tgz':
     resolution: {integrity: sha512-2ASxnMuXS4T0JQmsV8w9vCAR8IubbAXQz5UdzIacODnLKjnBVGqjmo6dksUm3mv6pR4E1t7B8RrqPLeYRF+rxg==, tarball: https://github.com/fourthplaces/shared/releases/download/ts-v0.4.0/fourthplaces-surface-stream-0.1.0.tgz}
@@ -1093,6 +1100,8 @@ snapshots:
       immer: 10.2.0
     optionalDependencies:
       react: 19.3.1
+
+  '@fourthplaces/surface-port@https://github.com/fourthplaces/shared/releases/download/ts-v0.5.1/fourthplaces-surface-port-0.1.0.tgz': {}
 
   '@fourthplaces/surface-stream@https://github.com/fourthplaces/shared/releases/download/ts-v0.4.0/fourthplaces-surface-stream-0.1.0.tgz': {}
 

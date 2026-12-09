@@ -31,7 +31,10 @@ import {
   type PreviewCanvasOption,
   type StageFrameHeader,
 } from '@dotwork/ui';
-import { resolveActiveBarCapabilities } from '../domains/stage/barCapabilities.ts';
+import {
+  resolveActiveBarCapabilities,
+  translateTimelineEditToPcOp,
+} from '../domains/stage/barCapabilities.ts';
 import { extractColorTokenSwatches } from '../session/pcExpr.ts';
 import {
   bareComponentName,
@@ -1752,6 +1755,8 @@ export function StageBottomBar(props: {
   onCaptureFilmstrip?: () => void;
   onScrubFilmstripTime?: (timeSecs: number) => void;
   engineRegistry?: RenderEngineRegistry;
+  stageHost?: StageHost | null;
+  onPcLayerMutate?: (op: PcMutationOp | PcMutationOp[], label?: string) => void;
   directPromptFocusNonce?: number;
   selectedCanvasToolId?: string;
   onSelectCanvasTool?: (toolId: string) => void;
@@ -1847,6 +1852,11 @@ export function StageBottomBar(props: {
       ? (props.engineRegistry?.get(mountedArtifact.targetId)?.capabilities ?? null)
       : null);
 
+  const nodeOverride = useMemo(
+    () => props.stageHost?.describeNodeCapabilities?.(selectedEntityId ?? null) ?? null,
+    [playtest, props.stageHost, selectedEntityId],
+  );
+
   const barCaps = useMemo(
     () =>
       resolveActiveBarCapabilities({
@@ -1861,6 +1871,7 @@ export function StageBottomBar(props: {
         canvasTools: activeCanvasTools,
         playtestTimeline: playtest?.timeline ?? null,
         hasPlaytest: Boolean(playtest),
+        nodeOverride,
         hasDirectPrompt: Boolean(project),
         activeCanvasToolId: resolvedCanvasToolId,
         timelinePlaying,
@@ -1875,6 +1886,7 @@ export function StageBottomBar(props: {
       docDoodleStrokes.length,
       mountedArtifact,
       mountedCaps,
+      nodeOverride,
       playtest,
       project,
       resolvedCanvasToolId,
@@ -1910,7 +1922,16 @@ export function StageBottomBar(props: {
       onToggleAutoKey={() => send({ type: 'ui/autoKeyToggled' })}
       selectedTimelineItem={selectedTimelineItem}
       onSelectTimelineItem={(item) => send({ type: 'ui/timelineItemSelected', item })}
-      onTimelineEdit={(command) => send({ type: 'ui/timelineEditRequested', command })}
+      onTimelineEdit={(command) => {
+        if (props.onPcLayerMutate) {
+          const translated = translateTimelineEditToPcOp(command, scrubTimeline);
+          if (translated) {
+            props.onPcLayerMutate(translated.ops, translated.label);
+            return;
+          }
+        }
+        send({ type: 'ui/timelineEditRequested', command });
+      }}
       timeline={scrubTimeline}
       timelinePlaying={timelinePlaying}
       onToggleTimelinePlay={

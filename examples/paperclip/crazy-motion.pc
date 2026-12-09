@@ -1,0 +1,920 @@
+target html
+
+import "./themes/midnight.pc" as midnight
+import "./themes/motion.pc" as motion
+
+/**
+ * 1. Quantum Gyroscope — 3 nested 3D orbital rings spinning on independent axes
+ * via parallel named blends (`orbitOuter`, `orbitMid`, `corePulse`) + zero JS.
+ * @frame(x: 40, y: 40, width: 320, height: 320)
+ */
+public component QuantumGyroscope {
+  variant outerHalf
+  variant outerFull
+  variant midSpin
+  variant coreFlare
+
+  blend time orbitOuter {
+    duration: 3.6s
+    loop: infinite
+    easing: linear
+    0% -> *
+    50% -> outerHalf with linear
+    100% -> outerFull with linear
+  }
+
+  blend time orbitMid {
+    duration: 2.3s
+    loop: pingpong
+    0% -> *
+    100% -> midSpin with easeInOut
+  }
+
+  blend time corePulse {
+    duration: 1.5s
+    loop: pingpong
+    0% -> *
+    100% -> coreFlare with motion.springBounce
+  }
+
+  render article stage {
+    style {
+      position: relative
+      display: flex
+      flex-direction: column
+      align-items: center
+      justify-content: center
+      width: 320px
+      height: 320px
+      border-radius: 24px
+      overflow: hidden
+      background: radial-gradient(circle at 50% 45%, #1c1038 0%, #090512 76%)
+      border: 1px solid rgba(201, 163, 234, 0.22)
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55)
+      font-family: Inter, -apple-system, sans-serif
+      color: #f4eeff
+    }
+
+    div ringOuter {
+      style {
+        position: absolute
+        width: 210px
+        height: 210px
+        border-radius: 999px
+        border: 2px solid rgba(163, 213, 234, 0.55)
+        box-shadow: 0 0 26px rgba(47, 127, 208, 0.35), inset 0 0 18px rgba(163, 213, 234, 0.2)
+        transform: perspective(650px) rotateX(62deg) rotateY(0deg) rotateZ(0deg)
+      }
+      style variant outerHalf {
+        border-color: rgba(255, 90, 147, 0.72)
+        transform: perspective(650px) rotateX(62deg) rotateY(180deg) rotateZ(180deg)
+      }
+      style variant outerFull {
+        border-color: rgba(163, 213, 234, 0.55)
+        transform: perspective(650px) rotateX(62deg) rotateY(360deg) rotateZ(360deg)
+      }
+    }
+
+    div ringMid {
+      style {
+        position: absolute
+        width: 158px
+        height: 158px
+        border-radius: 999px
+        border: 2px solid rgba(255, 90, 147, 0.72)
+        box-shadow: 0 0 24px rgba(255, 90, 147, 0.42)
+        transform: perspective(650px) rotateX(-48deg) rotateY(20deg) rotateZ(0deg) scale(1)
+      }
+      style variant midSpin {
+        border-color: var(midnight.hot3)
+        box-shadow: 0 0 34px rgba(255, 171, 31, 0.58)
+        transform: perspective(650px) rotateX(58deg) rotateY(-160deg) rotateZ(240deg) scale(1.08)
+      }
+    }
+
+    div ringInner {
+      style {
+        position: absolute
+        width: 108px
+        height: 108px
+        border-radius: 999px
+        border: 2px dashed rgba(255, 171, 31, 0.65)
+        transform: perspective(650px) rotateX(24deg) rotateY(-64deg) rotateZ(0deg)
+      }
+      style variant outerHalf {
+        transform: perspective(650px) rotateX(-52deg) rotateY(120deg) rotateZ(-180deg)
+      }
+      style variant outerFull {
+        transform: perspective(650px) rotateX(24deg) rotateY(296deg) rotateZ(-360deg)
+      }
+    }
+
+    div singularity {
+      style {
+        position: relative
+        z-index: 2
+        width: 44px
+        height: 44px
+        border-radius: 999px
+        background: radial-gradient(circle at 35% 35%, #ffffff 0%, var(midnight.hot3) 45%, var(midnight.hot2) 100%)
+        box-shadow: 0 0 26px rgba(255, 90, 147, 0.65), 0 0 60px rgba(123, 63, 208, 0.45)
+        transform: scale(0.86)
+      }
+      style variant coreFlare {
+        box-shadow: 0 0 42px rgba(255, 171, 31, 0.95), 0 0 88px rgba(255, 90, 147, 0.72)
+        transform: scale(1.24)
+      }
+    }
+
+    span title {
+      style {
+        position: absolute
+        bottom: 18px
+        font-size: 11px
+        font-weight: 700
+        letter-spacing: 0.14em
+        text-transform: uppercase
+        color: rgba(201, 163, 234, 0.85)
+      }
+      text "QUANTUM GYROSCOPE"
+    }
+  }
+}
+
+/**
+ * 2. Origami Prism — Geometric silhouette morphing (`clip-path: polygon(...)`) + 3D flip + spring beats.
+ * @frame(x: 390, y: 40, width: 320, height: 320)
+ */
+public component OrigamiPortal {
+  variant hex
+  variant starburst
+  variant shard
+
+  blend time morph {
+    duration: 3.4s
+    loop: infinite
+    0% -> *
+    28% -> hex with motion.springBounce
+    58% -> starburst with motion.springBounce
+    82% -> shard with easeInOut
+    100% -> * with easeInOut
+  }
+
+  render article frame {
+    style {
+      position: relative
+      display: flex
+      align-items: center
+      justify-content: center
+      width: 320px
+      height: 320px
+      border-radius: 24px
+      overflow: hidden
+      background: linear-gradient(155deg, #130b24 0%, #07040f 100%)
+      border: 1px solid rgba(255, 90, 147, 0.24)
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55)
+      font-family: Inter, -apple-system, sans-serif
+    }
+
+    div aura {
+      style {
+        position: absolute
+        width: 220px
+        height: 220px
+        border-radius: 999px
+        background: radial-gradient(circle, rgba(255, 90, 147, 0.34) 0%, rgba(123, 63, 208, 0) 70%)
+        transform: scale(0.85)
+        opacity: 0.6
+      }
+      style variant hex {
+        transform: scale(1.1)
+        opacity: 0.85
+      }
+      style variant starburst {
+        transform: scale(1.38)
+        opacity: 1
+      }
+      style variant shard {
+        transform: scale(0.96)
+        opacity: 0.72
+      }
+    }
+
+    div prism {
+      style {
+        position: relative
+        z-index: 2
+        width: 156px
+        height: 156px
+        background: linear-gradient(135deg, #47e3ff 0%, #7b3fd0 50%, #ff5a93 100%)
+        clip-path: polygon(50% 4%, 73% 27%, 96% 50%, 73% 73%, 50% 96%, 27% 73%, 4% 50%, 27% 27%)
+        transform: perspective(700px) rotateY(0deg) rotateZ(0deg) scale(1)
+      }
+      style variant hex {
+        background: linear-gradient(135deg, #ff5a93 0%, #ffab1f 100%)
+        clip-path: polygon(50% 6%, 82% 16%, 96% 50%, 82% 84%, 50% 94%, 18% 84%, 4% 50%, 18% 16%)
+        transform: perspective(700px) rotateY(32deg) rotateZ(60deg) scale(1.08)
+      }
+      style variant starburst {
+        background: linear-gradient(135deg, #fff1a8 0%, #ff5a93 52%, #7b3fd0 100%)
+        clip-path: polygon(50% 0%, 64% 36%, 100% 50%, 64% 64%, 50% 100%, 36% 64%, 0% 50%, 36% 36%)
+        transform: perspective(700px) rotateY(180deg) rotateZ(135deg) scale(1.18)
+      }
+      style variant shard {
+        background: linear-gradient(135deg, #a3d5ea 0%, #2f7fd0 50%, #7b3fd0 100%)
+        clip-path: polygon(32% 8%, 94% 6%, 88% 48%, 84% 88%, 46% 96%, 8% 92%, 14% 52%, 12% 18%)
+        transform: perspective(700px) rotateY(310deg) rotateZ(240deg) scale(0.95)
+      }
+    }
+
+    div reticle {
+      style {
+        position: absolute
+        width: 196px
+        height: 196px
+        border-radius: 28px
+        border: 1.5px solid rgba(163, 213, 234, 0.26)
+        transform: rotate(0deg) scale(0.96)
+      }
+      style variant hex {
+        border-color: rgba(255, 171, 31, 0.45)
+        transform: rotate(-45deg) scale(1.04)
+      }
+      style variant starburst {
+        border-color: rgba(255, 90, 147, 0.65)
+        transform: rotate(-90deg) scale(1.14)
+      }
+      style variant shard {
+        border-color: rgba(163, 213, 234, 0.36)
+        transform: rotate(-150deg) scale(0.98)
+      }
+    }
+
+    span title {
+      style {
+        position: absolute
+        bottom: 18px
+        font-size: 11px
+        font-weight: 700
+        letter-spacing: 0.14em
+        text-transform: uppercase
+        color: rgba(255, 210, 228, 0.85)
+      }
+      text "ORIGAMI PORTAL"
+    }
+  }
+}
+
+/**
+ * 3. Harmonic Equalizer — 9 elastic neon bars driven by ONE `stagger: 75ms` spring wave!
+ * @frame(x: 740, y: 40, width: 320, height: 320)
+ */
+public component KineticEqualizer {
+  variant peak
+  variant drop
+
+  blend time wave {
+    duration: 1.5s
+    loop: infinite
+    stagger: 75ms
+    0% -> *
+    42% -> peak with motion.springBounce
+    78% -> drop with easeInOut
+    100% -> * with easeOut
+  }
+
+  render section deck {
+    style {
+      position: relative
+      display: flex
+      flex-direction: column
+      align-items: center
+      justify-content: center
+      width: 320px
+      height: 320px
+      border-radius: 24px
+      overflow: hidden
+      background: radial-gradient(circle at 50% 80%, #1d1035 0%, #090612 72%)
+      border: 1px solid rgba(163, 213, 234, 0.24)
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55)
+      font-family: Inter, -apple-system, sans-serif
+    }
+
+    div bars {
+      style {
+        display: flex
+        align-items: flex-end
+        gap: 10px
+        height: 168px
+        padding-bottom: 14px
+      }
+
+      div b1 {
+        style {
+          width: 14px
+          height: 36px
+          border-radius: 999px
+          background: linear-gradient(180deg, #47e3ff 0%, #7b3fd0 100%)
+          box-shadow: 0 0 14px rgba(71, 227, 255, 0.35)
+          transform: scaleY(1) translateY(0px)
+        }
+        style variant peak {
+          height: 150px
+          box-shadow: 0 0 24px rgba(71, 227, 255, 0.85)
+          transform: scaleY(1.06) translateY(-6px)
+        }
+        style variant drop {
+          height: 22px
+          transform: scaleY(0.92) translateY(2px)
+        }
+      }
+
+      div b2 {
+        style {
+          width: 14px
+          height: 36px
+          border-radius: 999px
+          background: linear-gradient(180deg, #74c4ff 0%, #7b3fd0 100%)
+          box-shadow: 0 0 14px rgba(116, 196, 255, 0.35)
+          transform: scaleY(1) translateY(0px)
+        }
+        style variant peak {
+          height: 150px
+          box-shadow: 0 0 24px rgba(116, 196, 255, 0.85)
+          transform: scaleY(1.06) translateY(-6px)
+        }
+        style variant drop {
+          height: 22px
+          transform: scaleY(0.92) translateY(2px)
+        }
+      }
+
+      div b3 {
+        style {
+          width: 14px
+          height: 36px
+          border-radius: 999px
+          background: linear-gradient(180deg, #b88cff 0%, #7b3fd0 100%)
+          box-shadow: 0 0 14px rgba(184, 140, 255, 0.35)
+          transform: scaleY(1) translateY(0px)
+        }
+        style variant peak {
+          height: 150px
+          box-shadow: 0 0 24px rgba(184, 140, 255, 0.85)
+          transform: scaleY(1.06) translateY(-6px)
+        }
+        style variant drop {
+          height: 22px
+          transform: scaleY(0.92) translateY(2px)
+        }
+      }
+
+      div b4 {
+        style {
+          width: 14px
+          height: 36px
+          border-radius: 999px
+          background: linear-gradient(180deg, #ff70b8 0%, #7b3fd0 100%)
+          box-shadow: 0 0 14px rgba(255, 112, 184, 0.35)
+          transform: scaleY(1) translateY(0px)
+        }
+        style variant peak {
+          height: 150px
+          box-shadow: 0 0 26px rgba(255, 90, 147, 0.9)
+          transform: scaleY(1.08) translateY(-8px)
+        }
+        style variant drop {
+          height: 22px
+          transform: scaleY(0.92) translateY(2px)
+        }
+      }
+
+      div b5 {
+        style {
+          width: 14px
+          height: 36px
+          border-radius: 999px
+          background: linear-gradient(180deg, #ffab1f 0%, #ff5a93 100%)
+          box-shadow: 0 0 16px rgba(255, 171, 31, 0.45)
+          transform: scaleY(1) translateY(0px)
+        }
+        style variant peak {
+          height: 158px
+          box-shadow: 0 0 32px rgba(255, 171, 31, 0.95)
+          transform: scaleY(1.1) translateY(-10px)
+        }
+        style variant drop {
+          height: 22px
+          transform: scaleY(0.92) translateY(2px)
+        }
+      }
+
+      div b6 {
+        style {
+          width: 14px
+          height: 36px
+          border-radius: 999px
+          background: linear-gradient(180deg, #ff70b8 0%, #7b3fd0 100%)
+          box-shadow: 0 0 14px rgba(255, 112, 184, 0.35)
+          transform: scaleY(1) translateY(0px)
+        }
+        style variant peak {
+          height: 150px
+          box-shadow: 0 0 26px rgba(255, 90, 147, 0.9)
+          transform: scaleY(1.08) translateY(-8px)
+        }
+        style variant drop {
+          height: 22px
+          transform: scaleY(0.92) translateY(2px)
+        }
+      }
+
+      div b7 {
+        style {
+          width: 14px
+          height: 36px
+          border-radius: 999px
+          background: linear-gradient(180deg, #b88cff 0%, #7b3fd0 100%)
+          box-shadow: 0 0 14px rgba(184, 140, 255, 0.35)
+          transform: scaleY(1) translateY(0px)
+        }
+        style variant peak {
+          height: 150px
+          box-shadow: 0 0 24px rgba(184, 140, 255, 0.85)
+          transform: scaleY(1.06) translateY(-6px)
+        }
+        style variant drop {
+          height: 22px
+          transform: scaleY(0.92) translateY(2px)
+        }
+      }
+
+      div b8 {
+        style {
+          width: 14px
+          height: 36px
+          border-radius: 999px
+          background: linear-gradient(180deg, #74c4ff 0%, #7b3fd0 100%)
+          box-shadow: 0 0 14px rgba(116, 196, 255, 0.35)
+          transform: scaleY(1) translateY(0px)
+        }
+        style variant peak {
+          height: 150px
+          box-shadow: 0 0 24px rgba(116, 196, 255, 0.85)
+          transform: scaleY(1.06) translateY(-6px)
+        }
+        style variant drop {
+          height: 22px
+          transform: scaleY(0.92) translateY(2px)
+        }
+      }
+
+      div b9 {
+        style {
+          width: 14px
+          height: 36px
+          border-radius: 999px
+          background: linear-gradient(180deg, #47e3ff 0%, #7b3fd0 100%)
+          box-shadow: 0 0 14px rgba(71, 227, 255, 0.35)
+          transform: scaleY(1) translateY(0px)
+        }
+        style variant peak {
+          height: 150px
+          box-shadow: 0 0 24px rgba(71, 227, 255, 0.85)
+          transform: scaleY(1.06) translateY(-6px)
+        }
+        style variant drop {
+          height: 22px
+          transform: scaleY(0.92) translateY(2px)
+        }
+      }
+    }
+
+    span title {
+      style {
+        position: absolute
+        bottom: 18px
+        font-size: 11px
+        font-weight: 700
+        letter-spacing: 0.14em
+        text-transform: uppercase
+        color: rgba(163, 213, 234, 0.88)
+      }
+      text "HARMONIC STAGGER · 9 BARS"
+    }
+  }
+}
+
+/**
+ * 4. Liquid Plasma Blob — Asymmetric organic 8-radius morph + orbiting twin moons.
+ * @frame(x: 40, y: 390, width: 320, height: 320)
+ */
+public component LiquidMorphBlob {
+  variant stretch
+  variant curl
+  variant bloom
+
+  blend time liquid {
+    duration: 4.0s
+    loop: infinite
+    0% -> *
+    33% -> stretch with easeInOut
+    66% -> curl with motion.springBounce
+    86% -> bloom with easeOut
+    100% -> * with easeInOut
+  }
+
+  render article cell {
+    style {
+      position: relative
+      display: flex
+      align-items: center
+      justify-content: center
+      width: 320px
+      height: 320px
+      border-radius: 24px
+      overflow: hidden
+      background: linear-gradient(145deg, #10091e 0%, #06040c 100%)
+      border: 1px solid rgba(201, 163, 234, 0.22)
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55)
+      font-family: Inter, -apple-system, sans-serif
+    }
+
+    div blob {
+      style {
+        position: relative
+        z-index: 2
+        width: 156px
+        height: 156px
+        border-radius: 62% 38% 46% 54% / 58% 42% 58% 42%
+        background: radial-gradient(circle at 30% 30%, #ffab1f 0%, #ff5a93 48%, #5a2c96 100%)
+        box-shadow: 0 18px 50px rgba(255, 90, 147, 0.45), inset 0 0 28px rgba(255, 255, 255, 0.3)
+        transform: rotate(0deg) scale(1)
+      }
+      style variant stretch {
+        border-radius: 34% 66% 72% 28% / 44% 70% 30% 56%
+        background: radial-gradient(circle at 65% 28%, #47e3ff 0%, #7b3fd0 54%, #ff5a93 100%)
+        box-shadow: 0 22px 58px rgba(71, 227, 255, 0.48), inset 0 0 32px rgba(255, 255, 255, 0.35)
+        transform: rotate(82deg) scale(1.1, 0.92)
+      }
+      style variant curl {
+        border-radius: 72% 28% 32% 68% / 64% 34% 66% 36%
+        background: radial-gradient(circle at 35% 70%, #fff1a8 0%, #ff5a93 52%, #2f7fd0 100%)
+        box-shadow: 0 24px 64px rgba(255, 171, 31, 0.54), inset 0 0 34px rgba(255, 255, 255, 0.42)
+        transform: rotate(196deg) scale(0.94, 1.14)
+      }
+      style variant bloom {
+        border-radius: 48% 52% 48% 52% / 52% 48% 52% 48%
+        transform: rotate(298deg) scale(1.16)
+      }
+    }
+
+    div moonA {
+      style {
+        position: absolute
+        width: 22px
+        height: 22px
+        border-radius: 999px
+        background: #47e3ff
+        box-shadow: 0 0 20px #47e3ff
+        transform: translate(-92px, -54px) scale(0.8)
+      }
+      style variant stretch {
+        transform: translate(96px, -68px) scale(1.25)
+      }
+      style variant curl {
+        transform: translate(84px, 76px) scale(0.9)
+      }
+      style variant bloom {
+        transform: translate(-88px, 68px) scale(1.1)
+      }
+    }
+
+    div moonB {
+      style {
+        position: absolute
+        width: 16px
+        height: 16px
+        border-radius: 999px
+        background: var(midnight.hot3)
+        box-shadow: 0 0 18px var(midnight.hot3)
+        transform: translate(86px, 66px) scale(1.1)
+      }
+      style variant stretch {
+        transform: translate(-96px, 58px) scale(0.85)
+      }
+      style variant curl {
+        transform: translate(-76px, -84px) scale(1.3)
+      }
+      style variant bloom {
+        transform: translate(92px, -52px) scale(0.95)
+      }
+    }
+
+    span title {
+      style {
+        position: absolute
+        bottom: 18px
+        font-size: 11px
+        font-weight: 700
+        letter-spacing: 0.14em
+        text-transform: uppercase
+        color: rgba(201, 163, 234, 0.85)
+      }
+      text "LIQUID PLASMA MORPH"
+    }
+  }
+}
+
+/**
+ * 5. Holographic Levitating Card — 3D perspective tilt + diagonal laser sheen + neon border shift.
+ * @frame(x: 390, y: 390, width: 320, height: 320)
+ */
+public component CyberTesseract {
+  variant tiltRight
+  variant apex
+  variant tiltLeft
+
+  blend time holo {
+    duration: 3.2s
+    loop: infinite
+    0% -> *
+    28% -> tiltRight with easeInOut
+    56% -> apex with motion.springBounce
+    82% -> tiltLeft with easeInOut
+    100% -> * with easeInOut
+  }
+
+  render article stage {
+    style {
+      position: relative
+      display: flex
+      align-items: center
+      justify-content: center
+      width: 320px
+      height: 320px
+      border-radius: 24px
+      overflow: hidden
+      background: radial-gradient(circle at 50% 45%, #16102c 0%, #07050f 78%)
+      border: 1px solid rgba(163, 213, 234, 0.22)
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55)
+      font-family: Inter, -apple-system, sans-serif
+    }
+
+    div holoCard {
+      style {
+        position: relative
+        overflow: hidden
+        display: flex
+        flex-direction: column
+        justify-content: space-between
+        width: 224px
+        height: 142px
+        padding: 18px 20px
+        border-radius: 18px
+        background: linear-gradient(135deg, #211442 0%, #100a24 55%, #1c1038 100%)
+        border: 1.5px solid rgba(163, 213, 234, 0.45)
+        box-shadow: 0 22px 44px rgba(0, 0, 0, 0.55), 0 0 24px rgba(123, 63, 208, 0.28)
+        transform: perspective(760px) rotateX(8deg) rotateY(-16deg) translateY(0px)
+      }
+      style variant tiltRight {
+        border-color: rgba(255, 90, 147, 0.72)
+        box-shadow: 0 28px 54px rgba(0, 0, 0, 0.62), 0 0 36px rgba(255, 90, 147, 0.42)
+        transform: perspective(760px) rotateX(-10deg) rotateY(18deg) translateY(-10px)
+      }
+      style variant apex {
+        border-color: var(midnight.hot3)
+        box-shadow: 0 36px 68px rgba(0, 0, 0, 0.68), 0 0 46px rgba(255, 171, 31, 0.52)
+        transform: perspective(760px) rotateX(14deg) rotateY(4deg) translateY(-16px) scale(1.06)
+      }
+      style variant tiltLeft {
+        border-color: rgba(71, 227, 255, 0.75)
+        box-shadow: 0 26px 50px rgba(0, 0, 0, 0.58), 0 0 34px rgba(71, 227, 255, 0.44)
+        transform: perspective(760px) rotateX(-6deg) rotateY(-20deg) translateY(-6px)
+      }
+
+      div sheen {
+        style {
+          position: absolute
+          top: -40px
+          left: -90px
+          width: 72px
+          height: 240px
+          background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.42) 50%, rgba(255, 255, 255, 0) 100%)
+          transform: translateX(-40px) skewX(-24deg)
+          opacity: 0.25
+          pointer-events: none
+        }
+        style variant tiltRight {
+          transform: translateX(150px) skewX(-24deg)
+          opacity: 0.9
+        }
+        style variant apex {
+          transform: translateX(310px) skewX(-24deg)
+          opacity: 0.7
+        }
+        style variant tiltLeft {
+          transform: translateX(80px) skewX(-24deg)
+          opacity: 0.55
+        }
+      }
+
+      div chip {
+        style {
+          width: 34px
+          height: 24px
+          border-radius: 6px
+          background: linear-gradient(135deg, #ffe29f 0%, #ffab1f 60%, #ff5a93 100%)
+        }
+      }
+
+      div cardMeta {
+        style {
+          display: flex
+          justify-content: space-between
+          align-items: baseline
+          color: #f6f3ff
+          font-size: 13px
+          font-weight: 700
+          letter-spacing: 0.1em
+        }
+        span {
+          text "DOTWORK · 01"
+        }
+        span {
+          style {
+            font-size: 10px
+            color: var(midnight.hot3)
+          }
+          text "3D CSS"
+        }
+      }
+    }
+
+    span title {
+      style {
+        position: absolute
+        bottom: 18px
+        font-size: 11px
+        font-weight: 700
+        letter-spacing: 0.14em
+        text-transform: uppercase
+        color: rgba(163, 213, 234, 0.85)
+      }
+      text "HOLOGRAPHIC 3D SHEEN"
+    }
+  }
+}
+
+/**
+ * 6. Total Solar Eclipse — 5-beat celestial choreography!
+ * Scrub `totality` and `diamond` in Studio's Animation Bar at 60fps!
+ * @frame(x: 740, y: 390, width: 320, height: 320)
+ */
+public component SolarEclipse {
+  variant contact
+  variant totality
+  variant diamond
+
+  blend time eclipse {
+    duration: 4.2s
+    loop: infinite
+    0% -> *
+    28% -> contact with easeInOut
+    52% -> totality with motion.springBounce
+    70% -> diamond with easeOut
+    100% -> * with easeInOut
+  }
+
+  render article sky {
+    style {
+      position: relative
+      display: flex
+      align-items: center
+      justify-content: center
+      width: 320px
+      height: 320px
+      border-radius: 24px
+      overflow: hidden
+      background: radial-gradient(circle at 50% 48%, #28194a 0%, #0e0a24 72%)
+      border: 1px solid rgba(255, 171, 31, 0.28)
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55)
+      font-family: Inter, -apple-system, sans-serif
+    }
+    style variant contact {
+      background: radial-gradient(circle at 50% 48%, #1a1030 0%, #090616 74%)
+      border-color: rgba(255, 140, 80, 0.36)
+    }
+    style variant totality {
+      background: radial-gradient(circle at 50% 48%, #0d0618 0%, #020105 70%)
+      border-color: rgba(255, 171, 31, 0.82)
+    }
+    style variant diamond {
+      background: radial-gradient(circle at 50% 48%, #1e1238 0%, #06040e 74%)
+      border-color: rgba(255, 240, 190, 0.88)
+    }
+
+    div corona {
+      style {
+        position: absolute
+        width: 118px
+        height: 118px
+        border-radius: 999px
+        background: radial-gradient(circle, rgba(255, 210, 110, 0.25) 0%, rgba(255, 90, 147, 0) 70%)
+        transform: scale(0.9) rotate(0deg)
+        opacity: 0.35
+      }
+      style variant contact {
+        transform: scale(1.2) rotate(30deg)
+        opacity: 0.6
+      }
+      style variant totality {
+        background: radial-gradient(circle, rgba(255, 240, 190, 0.9) 38%, rgba(255, 171, 31, 0.55) 56%, rgba(255, 90, 147, 0.22) 72%, rgba(123, 63, 208, 0) 86%)
+        transform: scale(2.15) rotate(120deg)
+        opacity: 1
+      }
+      style variant diamond {
+        transform: scale(1.6) rotate(180deg)
+        opacity: 0.8
+      }
+    }
+
+    div sun {
+      style {
+        position: absolute
+        width: 108px
+        height: 108px
+        border-radius: 999px
+        background: radial-gradient(circle at 40% 40%, #fffbe0 0%, #ffd24c 52%, #ff7b29 100%)
+        box-shadow: 0 0 42px rgba(255, 180, 60, 0.72)
+        transform: scale(1)
+      }
+      style variant totality {
+        box-shadow: 0 0 68px rgba(255, 220, 140, 0.98), 0 0 110px rgba(255, 90, 147, 0.65)
+        transform: scale(1.04)
+      }
+      style variant diamond {
+        box-shadow: 0 0 58px rgba(255, 248, 210, 0.95)
+        transform: scale(1.02)
+      }
+    }
+
+    div moon {
+      style {
+        position: relative
+        z-index: 2
+        width: 104px
+        height: 104px
+        border-radius: 999px
+        background: radial-gradient(circle at 35% 35%, #161124 0%, #05030a 80%)
+        box-shadow: inset -6px -4px 16px rgba(255, 200, 120, 0.14)
+        transform: translate(-118px, 34px) scale(0.94)
+      }
+      style variant contact {
+        transform: translate(-44px, 12px) scale(0.98)
+      }
+      style variant totality {
+        box-shadow: inset 0 0 18px rgba(255, 224, 150, 0.45), 0 0 12px rgba(255, 240, 190, 0.6)
+        transform: translate(0px, 0px) scale(1)
+      }
+      style variant diamond {
+        transform: translate(32px, -10px) scale(0.99)
+      }
+    }
+
+    div diamondFlare {
+      style {
+        position: absolute
+        z-index: 3
+        width: 24px
+        height: 24px
+        border-radius: 999px
+        background: radial-gradient(circle, #ffffff 0%, rgba(255, 236, 179, 0.85) 36%, rgba(255, 171, 31, 0) 74%)
+        box-shadow: 0 0 36px #ffffff, 0 0 72px #ffab1f
+        transform: translate(-44px, 14px) scale(0.05)
+        opacity: 0
+      }
+      style variant totality {
+        transform: translate(-48px, 12px) scale(0.25)
+        opacity: 0.2
+      }
+      style variant diamond {
+        transform: translate(-50px, 14px) scale(2.8)
+        opacity: 1
+      }
+    }
+
+    span title {
+      style {
+        position: absolute
+        bottom: 18px
+        font-size: 11px
+        font-weight: 700
+        letter-spacing: 0.14em
+        text-transform: uppercase
+        color: rgba(255, 226, 170, 0.88)
+      }
+      text "TOTAL SOLAR ECLIPSE"
+    }
+  }
+}

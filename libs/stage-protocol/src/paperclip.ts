@@ -474,7 +474,37 @@ export type PcMutationOp =
       isPublic?: boolean;
       declarations: Array<[string, PcExpr]>;
     }
-  | { op: 'removeStyleMixin'; name: string };
+  | { op: 'removeStyleMixin'; name: string }
+  | {
+      op: 'setBlendProp';
+      component: string;
+      blendIndex: number;
+      property: string;
+      value?: PcExpr | null;
+    }
+  | {
+      op: 'upsertBlendStop';
+      component: string;
+      blendIndex: number;
+      stopIndex?: number | null;
+      insertAt?: number | null;
+      at: PcExpr;
+      state: string;
+      easing?: PcExpr | null;
+    }
+  | {
+      op: 'retimeBlendStop';
+      component: string;
+      blendIndex: number;
+      stopIndex: number;
+      at: PcExpr;
+    }
+  | {
+      op: 'removeBlendStop';
+      component: string;
+      blendIndex: number;
+      stopIndex: number;
+    };
 
 export type PcRefactorDeletePolicy =
   | 'refuseIfUsed'

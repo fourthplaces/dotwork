@@ -775,6 +775,9 @@ pub struct BlendStopDecl {
 pub struct BlendDecl {
     pub id: String,
     pub driver: String,
+    /// Optional human-readable track name (`blend time float { ... }`, matching `div <name>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<Decl>,
     pub stops: Vec<BlendStopDecl>,

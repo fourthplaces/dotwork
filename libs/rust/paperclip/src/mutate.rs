@@ -392,6 +392,50 @@ pub enum MutationOp {
         index: usize,
         block: Box<StyleBlock>,
     },
+    /// Set or clear a timing/gate property (`duration`, `loop`, `easing`, `stagger`, `when`)
+    /// inside a component's `blend` declaration. Exact inverse restores the prior value or removes it.
+    SetBlendProp {
+        component: String,
+        #[serde(alias = "blendIndex")]
+        blend_index: usize,
+        property: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Expr>,
+    },
+    /// Update an existing stop (`stop_index: Some(i)`) or insert a new stop (`stop_index: None`,
+    /// optionally at `insert_at`) inside a component's `blend` declaration.
+    UpsertBlendStop {
+        component: String,
+        #[serde(alias = "blendIndex")]
+        blend_index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "stopIndex")]
+        stop_index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "insertAt")]
+        insert_at: Option<usize>,
+        at: Expr,
+        state: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        easing: Option<Expr>,
+    },
+    /// Retime an existing blend stop's timestamp/percentage while preserving its `state` and inline `with <curve>`.
+    /// Exact inverse is `RetimeBlendStop` with the previous `at`.
+    RetimeBlendStop {
+        component: String,
+        #[serde(alias = "blendIndex")]
+        blend_index: usize,
+        #[serde(alias = "stopIndex")]
+        stop_index: usize,
+        at: Expr,
+    },
+    /// Remove a stop at `stop_index` from a component's `blend` declaration.
+    /// Exact inverse is `UpsertBlendStop` with `insert_at: Some(stop_index)`.
+    RemoveBlendStop {
+        component: String,
+        #[serde(alias = "blendIndex")]
+        blend_index: usize,
+        #[serde(alias = "stopIndex")]
+        stop_index: usize,
+    },
 }
 
 fn default_true() -> bool {
@@ -733,6 +777,38 @@ impl MutationOp {
                     block.name.clone().unwrap_or_default(),
                 ]
             }
+            MutationOp::SetBlendProp {
+                component,
+                blend_index,
+                property,
+                ..
+            } => vec![
+                "blend".to_string(),
+                component.clone(),
+                blend_index.to_string(),
+                "prop".to_string(),
+                property.clone(),
+            ],
+            MutationOp::UpsertBlendStop {
+                component,
+                blend_index,
+                ..
+            }
+            | MutationOp::RetimeBlendStop {
+                component,
+                blend_index,
+                ..
+            }
+            | MutationOp::RemoveBlendStop {
+                component,
+                blend_index,
+                ..
+            } => vec![
+                "blend".to_string(),
+                component.clone(),
+                blend_index.to_string(),
+                "stops".to_string(),
+            ],
         }
     }
 }
@@ -2236,6 +2312,150 @@ pub fn apply_mutation_with_inverse(doc: &mut Document, op: &MutationOp) -> Optio
             let pos = (*index).min(doc.styles.len());
             doc.styles.insert(pos, (**block).clone());
             Some(MutationOp::RemoveStyleMixin { name })
+        }
+        MutationOp::SetBlendProp {
+            component,
+            blend_index,
+            property,
+            value,
+        } => {
+            let comp = doc.components.iter_mut().find(|c| c.name == *component)?;
+            let blend = comp.blends.get_mut(*blend_index)?;
+            let existing_idx = blend.props.iter().position(|p| p.name == *property);
+            match (existing_idx, value) {
+                (Some(i), Some(next_val)) => {
+                    let prev = std::mem::replace(&mut blend.props[i].value, next_val.clone());
+                    Some(MutationOp::SetBlendProp {
+                        component: component.clone(),
+                        blend_index: *blend_index,
+                        property: property.clone(),
+                        value: Some(prev),
+                    })
+                }
+                (Some(i), None) => {
+                    let removed = blend.props.remove(i);
+                    Some(MutationOp::SetBlendProp {
+                        component: component.clone(),
+                        blend_index: *blend_index,
+                        property: property.clone(),
+                        value: Some(removed.value),
+                    })
+                }
+                (None, Some(next_val)) => {
+                    blend.props.push(Decl {
+                        id: format!("{}:prop:{property}", blend.id),
+                        name: property.clone(),
+                        value: next_val.clone(),
+                        span: Span::default(),
+                    });
+                    Some(MutationOp::SetBlendProp {
+                        component: component.clone(),
+                        blend_index: *blend_index,
+                        property: property.clone(),
+                        value: None,
+                    })
+                }
+                (None, None) => None,
+            }
+        }
+        MutationOp::UpsertBlendStop {
+            component,
+            blend_index,
+            stop_index,
+            insert_at,
+            at,
+            state,
+            easing,
+        } => {
+            let comp = doc.components.iter_mut().find(|c| c.name == *component)?;
+            if state != "*" && state != "base" {
+                let already_declared = comp.variants.iter().any(|v| match &v.kind {
+                    VariantKind::Boolean { name, .. } => name == state,
+                    VariantKind::Exclusive { states, .. } => states.iter().any(|s| s == state),
+                });
+                if !already_declared {
+                    comp.variants.push(VariantDecl {
+                        id: format!("{}:v:{state}", comp.id),
+                        kind: VariantKind::Boolean {
+                            name: state.clone(),
+                            triggers: Vec::new(),
+                        },
+                        span: Span::default(),
+                    });
+                }
+            }
+            let blend = comp.blends.get_mut(*blend_index)?;
+            if let Some(idx) = *stop_index {
+                let slot = blend.stops.get_mut(idx)?;
+                let prev = slot.clone();
+                slot.at = at.clone();
+                slot.state = state.clone();
+                slot.easing = easing.clone();
+                Some(MutationOp::UpsertBlendStop {
+                    component: component.clone(),
+                    blend_index: *blend_index,
+                    stop_index: Some(idx),
+                    insert_at: None,
+                    at: prev.at,
+                    state: prev.state,
+                    easing: prev.easing,
+                })
+            } else {
+                let inserted_idx = insert_at
+                    .map(|pos| pos.min(blend.stops.len()))
+                    .unwrap_or(blend.stops.len());
+                blend.stops.insert(
+                    inserted_idx,
+                    BlendStopDecl {
+                        at: at.clone(),
+                        state: state.clone(),
+                        easing: easing.clone(),
+                    },
+                );
+                Some(MutationOp::RemoveBlendStop {
+                    component: component.clone(),
+                    blend_index: *blend_index,
+                    stop_index: inserted_idx,
+                })
+            }
+        }
+        MutationOp::RetimeBlendStop {
+            component,
+            blend_index,
+            stop_index,
+            at,
+        } => {
+            let comp = doc.components.iter_mut().find(|c| c.name == *component)?;
+            let blend = comp.blends.get_mut(*blend_index)?;
+            let slot = blend.stops.get_mut(*stop_index)?;
+            let prev_at = std::mem::replace(&mut slot.at, at.clone());
+            Some(MutationOp::RetimeBlendStop {
+                component: component.clone(),
+                blend_index: *blend_index,
+                stop_index: *stop_index,
+                at: prev_at,
+            })
+        }
+        MutationOp::RemoveBlendStop {
+            component,
+            blend_index,
+            stop_index,
+        } => {
+            let comp = doc.components.iter_mut().find(|c| c.name == *component)?;
+            let blend = comp.blends.get_mut(*blend_index)?;
+            if *stop_index >= blend.stops.len() {
+                return None;
+            }
+            let removed = blend.stops.remove(*stop_index);
+            Some(MutationOp::UpsertBlendStop {
+                component: component.clone(),
+                blend_index: *blend_index,
+                stop_index: None,
+                insert_at: Some(*stop_index),
+                at: removed.at,
+                state: removed.state,
+                easing: removed.easing,
+            })
         }
     }
 }
@@ -4107,5 +4327,104 @@ public component Card {
 
         apply_mutation_with_inverse(&mut doc, &inv).expect("undo setElementTag");
         assert_eq!(serialize_document(&doc), original);
+    }
+
+    #[test]
+    fn blend_prop_and_stop_mutations_roundtrip_algebraic_inverse() {
+        let src = r#"
+target html
+
+public component PulseCard {
+  variant peak
+
+  blend time pulse {
+    duration: 2s
+    loop: infinite
+    0% -> *
+    50% -> peak with easeOut
+    100% -> *
+  }
+
+  render div root {
+    style { opacity: 0.5 }
+    style variant peak { opacity: 1 }
+  }
+}
+"#;
+        let mut doc = parse_document(src, "pulse.pc").expect("parse");
+        let original = serialize_document(&doc);
+
+        // 1. SetBlendProp (`loop: pingpong`) + inverse undo
+        let inv_loop = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::SetBlendProp {
+                component: "PulseCard".to_string(),
+                blend_index: 0,
+                property: "loop".to_string(),
+                value: Some(Expr::Keyword("pingpong".to_string())),
+            },
+        )
+        .expect("setBlendProp");
+        assert!(serialize_document(&doc).contains("loop: pingpong"));
+        apply_mutation_with_inverse(&mut doc, &inv_loop).expect("undo setBlendProp");
+        assert_eq!(serialize_document(&doc), original);
+
+        // 2. RetimeBlendStop (`50% -> 72%`) preserves `with easeOut` + exact inverse undo!
+        let inv_retime = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::RetimeBlendStop {
+                component: "PulseCard".to_string(),
+                blend_index: 0,
+                stop_index: 1,
+                at: Expr::Measurement {
+                    value: 72.0,
+                    unit: "%".to_string(),
+                },
+            },
+        )
+        .expect("retime stop");
+        assert!(
+            serialize_document(&doc).contains("72% -> peak with easeOut"),
+            "RetimeBlendStop must preserve inline easing"
+        );
+        apply_mutation_with_inverse(&mut doc, &inv_retime).expect("undo retime");
+        assert_eq!(serialize_document(&doc), original);
+
+        // 2b. RemoveBlendStop + exact-index restore inverse!
+        let inv_rm = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::RemoveBlendStop {
+                component: "PulseCard".to_string(),
+                blend_index: 0,
+                stop_index: 1,
+            },
+        )
+        .expect("remove stop");
+        assert!(!serialize_document(&doc).contains("50% -> peak"));
+        apply_mutation_with_inverse(&mut doc, &inv_rm).expect("undo remove at exact index");
+        assert_eq!(serialize_document(&doc), original);
+
+        // 3. Insert new stop (`30% -> beat30`) + inverse remove
+        let inv_add = apply_mutation_with_inverse(
+            &mut doc,
+            &MutationOp::UpsertBlendStop {
+                component: "PulseCard".to_string(),
+                blend_index: 0,
+                stop_index: None,
+                insert_at: None,
+                at: Expr::Measurement {
+                    value: 30.0,
+                    unit: "%".to_string(),
+                },
+                state: "beat30".to_string(),
+                easing: None,
+            },
+        )
+        .expect("insert stop");
+        let added = serialize_document(&doc);
+        assert!(added.contains("variant beat30"));
+        assert!(added.contains("30% -> beat30"));
+        apply_mutation_with_inverse(&mut doc, &inv_add).expect("undo insert");
+        assert!(!serialize_document(&doc).contains("30% -> beat30"));
     }
 }

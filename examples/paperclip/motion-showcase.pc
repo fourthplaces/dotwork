@@ -1,0 +1,213 @@
+target html
+
+import "./themes/midnight.pc" as midnight
+import "./themes/motion.pc" as motion
+
+/**
+ * Parallel Named Blends (`blend time float` + `blend time pulse`) auto-merged on the same element.
+ * @frame(x: 40, y: 40, width: 260, height: 220)
+ */
+public component OrbitalBeacon {
+  variant floatUp
+  variant glowPeak
+  blend time float {
+    duration: 3s
+    loop: infinite
+    0% -> *
+    50% -> floatUp with easeInOut
+    100% -> * with easeInOut
+  }
+  blend time pulse {
+    duration: 1.1s
+    loop: pingpong
+    0% -> *
+    100% -> glowPeak with easeOut
+  }
+
+  render article card {
+    style {
+      display: flex
+      flex-direction: column
+      align-items: center
+      justify-content: center
+      gap: 14px
+      width: 260px
+      height: 220px
+      border-radius: 20px
+      background: linear-gradient(155deg, #161026 0%, #0c0816 100%)
+      border: 1px solid rgba(201, 163, 234, 0.24)
+      font-family: Inter, -apple-system, sans-serif
+      color: #f6f3ff
+    }
+    div orb {
+      style {
+        width: 56px
+        height: 56px
+        border-radius: 999px
+        background: radial-gradient(circle at 35% 35%, var(midnight.hot3), var(midnight.hot2))
+        transform: translateY(0px) scale(1)
+        opacity: 0.72
+        box-shadow: 0 10px 24px rgba(255, 90, 147, 0.28)
+      }
+      style variant floatUp {
+        transform: translateY(-14px) scale(1.04)
+      }
+      style variant glowPeak {
+        opacity: 1
+        box-shadow: 0 16px 38px rgba(255, 171, 31, 0.56)
+      }
+    }
+    span label {
+      style {
+        font-size: 12px
+        font-weight: 600
+        letter-spacing: 0.06em
+        text-transform: uppercase
+        color: var(midnight.ink)
+      }
+      text "PARALLEL BLENDS"
+    }
+  }
+}
+
+/**
+ * Staggered Multi-Child Wave (`stagger: 90ms` + `loop: pingpong` + inline spring curves).
+ * @frame(x: 330, y: 40, width: 280, height: 220)
+ */
+public component StaggerDeck {
+  variant risen
+  blend time wave {
+    duration: 1.6s
+    loop: pingpong
+    stagger: 90ms
+    0% -> *
+    100% -> risen with motion.springBounce
+  }
+
+  render section deck {
+    style {
+      display: flex
+      flex-direction: column
+      justify-content: center
+      gap: 10px
+      width: 280px
+      height: 220px
+      padding: 20px
+      border-radius: 20px
+      background: #120d1e
+      border: 1px solid rgba(163, 213, 234, 0.22)
+      font-family: Inter, -apple-system, sans-serif
+      color: #eef6ff
+    }
+    div row1 {
+      style {
+        padding: 10px 14px
+        border-radius: 12px
+        background: rgba(123, 63, 208, 0.24)
+        font-size: 13px
+        font-weight: 600
+        transform: translateX(0px)
+        opacity: 0.65
+      }
+      style variant risen {
+        transform: translateX(10px)
+        opacity: 1
+      }
+      text "01 · Wave Lead (0ms)"
+    }
+    div row2 {
+      style {
+        padding: 10px 14px
+        border-radius: 12px
+        background: rgba(255, 90, 147, 0.22)
+        font-size: 13px
+        font-weight: 600
+        transform: translateX(0px)
+        opacity: 0.65
+      }
+      style variant risen {
+        transform: translateX(10px)
+        opacity: 1
+      }
+      text "02 · Staggered (+90ms)"
+    }
+    div row3 {
+      style {
+        padding: 10px 14px
+        border-radius: 12px
+        background: rgba(47, 127, 208, 0.24)
+        font-size: 13px
+        font-weight: 600
+        transform: translateX(0px)
+        opacity: 0.65
+      }
+      style variant risen {
+        transform: translateX(10px)
+        opacity: 1
+      }
+      text "03 · Staggered (+180ms)"
+    }
+  }
+}
+
+/**
+ * Zero-JS Continuous Prop Scrub (`blend progress` -> paused negative-delay CSS).
+ * @frame(x: 640, y: 40, width: 280, height: 220)
+ */
+public component UploadGauge {
+  prop progress = 0.68 where { label: "Progress", range: 0..1, step: 0.01 }
+
+  variant full
+  blend progress {
+    0 -> *
+    1 -> full
+  }
+
+  render article gauge {
+    style {
+      display: flex
+      flex-direction: column
+      justify-content: center
+      gap: 14px
+      width: 280px
+      height: 220px
+      padding: 22px
+      border-radius: 20px
+      background: #120d1e
+      border: 1px solid rgba(255, 171, 31, 0.26)
+      font-family: Inter, -apple-system, sans-serif
+      color: #fff6e6
+    }
+    span heading {
+      style {
+        font-size: 13px
+        font-weight: 600
+        letter-spacing: 0.05em
+        text-transform: uppercase
+        color: var(midnight.hot3)
+      }
+      text "PROP SCRUB · 0 JS"
+    }
+    div track {
+      style {
+        width: 100%
+        height: 12px
+        border-radius: 999px
+        background: rgba(255, 255, 255, 0.1)
+        overflow: hidden
+      }
+      div fill {
+        style {
+          width: 4%
+          height: 100%
+          border-radius: 999px
+          background: linear-gradient(90deg, var(midnight.far), var(midnight.hot2))
+        }
+        style variant full {
+          width: 100%
+          background: linear-gradient(90deg, var(midnight.hot2), var(midnight.hot3))
+        }
+      }
+    }
+  }
+}

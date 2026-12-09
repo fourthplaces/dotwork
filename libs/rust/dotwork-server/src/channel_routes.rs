@@ -1839,3 +1839,125 @@ pub fn channel_protocol_schema_summary() -> Value {
         "commands": commands,
     })
 }
+
+#[cfg(test)]
+mod proxy_wire_tests {
+    use super::*;
+    use crate::channel::{ChannelPolicy, PrincipalBadge};
+    use collab_guard::{
+        derive_scoped_proxy_secret, palette_color_for_slot, sign_proxy_identity,
+        verify_proxy_identity, NonEmptySecret, PrincipalKind, ProxyPrincipal, ProxyRole,
+        DEFAULT_PROXY_IDENTITY_MAX_AGE_MS, PROXY_IDENTITY_VERSION,
+    };
+
+    #[test]
+    fn mothership_signed_proxy_principal_roundtrips_into_dotwork_principal_and_palette() {
+        let master = NonEmptySecret::new("mothership-test-master-secret-32b").unwrap();
+        let surface_secret = derive_scoped_proxy_secret(&master, "port:8651");
+        let other_surface_secret = derive_scoped_proxy_secret(&master, "port:9999");
+        let now_ms = 1_700_000_000_000u64;
+
+        // 1. Human collaborator with attested warm ochre palette slot 1
+        let alex = ProxyPrincipal {
+            v: PROXY_IDENTITY_VERSION,
+            principal_id: "grant:g_alex".into(),
+            label: "Alex".into(),
+            role: ProxyRole::Collaborator,
+            kind: PrincipalKind::Human,
+            on_behalf_of: None,
+            palette_slot: Some(1),
+            avatar_hash: None,
+            surface_id: "surf-dotwork".into(),
+            issued_at_ms: now_ms,
+        };
+        let wire = sign_proxy_identity(&surface_secret, &alex).unwrap();
+        let verified = verify_proxy_identity(
+            &surface_secret,
+            &wire,
+            Some("surf-dotwork"),
+            now_ms + 500,
+            DEFAULT_PROXY_IDENTITY_MAX_AGE_MS,
+        )
+        .expect("valid signed header must verify");
+        assert_eq!(verified.palette_slot, Some(1));
+        assert_eq!(palette_color_for_slot(verified.palette_slot.unwrap()), "#C67D3B");
+        let dp = principal_from_proxy(&verified);
+        assert_eq!(dp.id, "grant:g_alex");
+        assert_eq!(dp.policy, ChannelPolicy::Editor);
+        assert_eq!(dp.badge, PrincipalBadge::Guest);
+        assert_eq!(dp.on_behalf_of, None);
+
+        // Wrong surface secret or tampered header fails closed.
+        assert!(verify_proxy_identity(
+            &other_surface_secret,
+            &wire,
+            Some("surf-dotwork"),
+            now_ms + 500,
+            DEFAULT_PROXY_IDENTITY_MAX_AGE_MS,
+        )
+        .is_err());
+
+        // 2. Omono-aligned PersonalAgent acting on_behalf_of Alex -> delegated Editor
+        let personal_agent = ProxyPrincipal {
+            v: PROXY_IDENTITY_VERSION,
+            principal_id: "agent:alex-claude".into(),
+            label: "@claude".into(),
+            role: ProxyRole::Agent,
+            kind: PrincipalKind::PersonalAgent,
+            on_behalf_of: Some("grant:g_alex".into()),
+            palette_slot: Some(1),
+            avatar_hash: None,
+            surface_id: "surf-dotwork".into(),
+            issued_at_ms: now_ms,
+        };
+        let wire_pa = sign_proxy_identity(&surface_secret, &personal_agent).unwrap();
+        let verified_pa = verify_proxy_identity(
+            &surface_secret,
+            &wire_pa,
+            Some("surf-dotwork"),
+            now_ms + 500,
+            DEFAULT_PROXY_IDENTITY_MAX_AGE_MS,
+        )
+        .unwrap();
+        let dp_pa = principal_from_proxy(&verified_pa);
+        assert_eq!(dp_pa.id, "agent:alex-claude");
+        assert_eq!(dp_pa.policy, ChannelPolicy::Editor);
+        assert_eq!(dp_pa.badge, PrincipalBadge::Delegated);
+        assert_eq!(dp_pa.on_behalf_of.as_deref(), Some("grant:g_alex"));
+
+        // 3. ServiceAgent has no human owner (`on_behalf_of: None`)
+        let service_agent = ProxyPrincipal {
+            v: PROXY_IDENTITY_VERSION,
+            principal_id: "agent:ci-bot".into(),
+            label: "CI Bot".into(),
+            role: ProxyRole::Agent,
+            kind: PrincipalKind::ServiceAgent,
+            on_behalf_of: None,
+            palette_slot: None,
+            avatar_hash: None,
+            surface_id: "surf-dotwork".into(),
+            issued_at_ms: now_ms,
+        };
+        let dp_sa = principal_from_proxy(&service_agent);
+        assert_eq!(dp_sa.id, "agent:ci-bot");
+        assert_eq!(dp_sa.badge, PrincipalBadge::Delegated);
+        assert_eq!(dp_sa.on_behalf_of, None);
+
+        // 4. Local owner canonicalizes `"local"` -> `"p:local-owner"`
+        let owner = ProxyPrincipal {
+            v: PROXY_IDENTITY_VERSION,
+            principal_id: "local".into(),
+            label: "Craig".into(),
+            role: ProxyRole::Owner,
+            kind: PrincipalKind::Human,
+            on_behalf_of: None,
+            palette_slot: Some(0),
+            avatar_hash: None,
+            surface_id: "surf-dotwork".into(),
+            issued_at_ms: now_ms,
+        };
+        let dp_owner = principal_from_proxy(&owner);
+        assert_eq!(dp_owner.id, "p:local-owner");
+        assert_eq!(dp_owner.policy, ChannelPolicy::Owner);
+    }
+}
