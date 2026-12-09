@@ -13,7 +13,7 @@ use crate::render_cmd::{execute_render, RenderArgs};
 
 const PREVIEW_USAGE: &str = "\
 Usage:
-  dotwork preview <file.dotwork> --metal [--ws <ws://...>] [--headless] [--width <px>] [--height <px>] [--frames <n>] [--out <file.png>]
+  dotwork preview <file.dotwork> --metal [--ws <ws://...>] [--scene <name>] [--storyboard <0..1>] [--headless] [--width <px>] [--height <px>] [--frames <n>] [--out <file.png>]
   dotwork preview <file.dotwork> --diff [--width <px>] [--height <px>] [--frames <n>] [--out-diff <file.png>] [--json]
 
 Options:
@@ -21,8 +21,10 @@ Options:
   --diff               Render both Apple Metal and wgpu reference and compute pixel parity metrics
   --headless           Render offscreen without opening a window
   --ws <url>           Optional Studio WebSocket URL for live Metal hot reload
-  --width <px>         Viewport width in pixels (default: 512 for --metal, 256 for --diff)
-  --height <px>        Viewport height in pixels (default: 512 for --metal, 256 for --diff)
+  --scene <name>       Initial scene name (for Brushwork bundles)
+  --storyboard <0..1>  Initial normalized storyboard driver position [0..1]
+  --width <px>         Viewport width in pixels (default: 1200 interactive, 512 headless, 256 --diff)
+  --height <px>        Viewport height in pixels (default: 760 interactive, 512 headless, 256 --diff)
   --frames <n>         Number of fixed-timestep frames to advance (default: 1)
   --out <file.png>     Write rendered Metal frame PNG
   --out-diff <png>     Write 16x amplified visual diff PNG (--diff mode)
@@ -166,16 +168,18 @@ fn resolve_metal_preview_command() -> Result<(String, Vec<String>), String> {
 
 fn run_metal_helper(
     bundle: &Path,
-    width: u32,
-    height: u32,
+    width: Option<u32>,
+    height: Option<u32>,
     frames: u32,
     headless: bool,
     out_png: Option<&Path>,
     ws_url: Option<&str>,
+    scene: Option<&str>,
+    storyboard: Option<f64>,
 ) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (bundle, width, height, frames, headless, out_png, ws_url);
+        let _ = (bundle, width, height, frames, headless, out_png, ws_url, scene, storyboard);
         return Err("`dotwork preview --metal` requires macOS with Apple Metal.".to_string());
     }
     #[cfg(target_os = "macos")]
@@ -183,10 +187,14 @@ fn run_metal_helper(
         let (bin, mut args) = resolve_metal_preview_command()?;
         args.push("--bundle".to_string());
         args.push(bundle.to_string_lossy().into_owned());
-        args.push("--width".to_string());
-        args.push(width.to_string());
-        args.push("--height".to_string());
-        args.push(height.to_string());
+        if let Some(w) = width {
+            args.push("--width".to_string());
+            args.push(w.to_string());
+        }
+        if let Some(h) = height {
+            args.push("--height".to_string());
+            args.push(h.to_string());
+        }
         args.push("--frames".to_string());
         args.push(frames.to_string());
         if headless || out_png.is_some() {
@@ -199,6 +207,14 @@ fn run_metal_helper(
         if let Some(ws) = ws_url {
             args.push("--ws".to_string());
             args.push(ws.to_string());
+        }
+        if let Some(sc) = scene {
+            args.push("--scene".to_string());
+            args.push(sc.to_string());
+        }
+        if let Some(sb) = storyboard {
+            args.push("--storyboard".to_string());
+            args.push(sb.to_string());
         }
         let mut cmd = Command::new(&bin);
         cmd.args(&args);
@@ -235,6 +251,8 @@ pub fn run_preview_cli(args: &[String]) -> u8 {
     let mut out_png: Option<PathBuf> = None;
     let mut out_diff: Option<PathBuf> = None;
     let mut ws_url: Option<String> = None;
+    let mut scene: Option<String> = None;
+    let mut storyboard: Option<f64> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -266,6 +284,14 @@ pub fn run_preview_cli(args: &[String]) -> u8 {
             "--ws" => {
                 i += 1;
                 ws_url = args.get(i).cloned();
+            }
+            "--scene" => {
+                i += 1;
+                scene = args.get(i).cloned();
+            }
+            "--storyboard" => {
+                i += 1;
+                storyboard = args.get(i).and_then(|s| s.parse().ok());
             }
             flag if flag.starts_with('-') => {
                 eprintln!("Unknown flag \"{flag}\".\n\n{PREVIEW_USAGE}");
@@ -300,7 +326,17 @@ pub fn run_preview_cli(args: &[String]) -> u8 {
             }
         };
         let metal_png = tmp_dir.path().join("metal.png");
-        if let Err(e) = run_metal_helper(&bundle_path, w, h, frames, true, Some(&metal_png), None) {
+        if let Err(e) = run_metal_helper(
+            &bundle_path,
+            Some(w),
+            Some(h),
+            frames,
+            true,
+            Some(&metal_png),
+            None,
+            scene.as_deref(),
+            storyboard,
+        ) {
             eprintln!("{e}");
             return exit::COMMAND_ERROR;
         }
@@ -387,16 +423,18 @@ pub fn run_preview_cli(args: &[String]) -> u8 {
         };
     }
 
-    let w = width.unwrap_or(512);
-    let h = height.unwrap_or(512);
+    let eff_w = width.unwrap_or(if headless || out_png.is_some() { 512 } else { 1200 });
+    let eff_h = height.unwrap_or(if headless || out_png.is_some() { 512 } else { 760 });
     match run_metal_helper(
         &bundle_path,
-        w,
-        h,
+        width.or(if headless || out_png.is_some() { Some(512) } else { None }),
+        height.or(if headless || out_png.is_some() { Some(512) } else { None }),
         frames,
         headless,
         out_png.as_deref(),
         ws_url.as_deref(),
+        scene.as_deref(),
+        storyboard,
     ) {
         Ok(()) => {
             if json_out {
@@ -405,8 +443,8 @@ pub fn run_preview_cli(args: &[String]) -> u8 {
                     json!({
                         "ok": true,
                         "bundle": bundle_path.display().to_string(),
-                        "width": w,
-                        "height": h,
+                        "width": eff_w,
+                        "height": eff_h,
                         "frames": frames,
                         "out": out_png.as_ref().map(|p| p.display().to_string()),
                     })

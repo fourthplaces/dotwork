@@ -11,6 +11,10 @@ target/
 .build/
 .swiftpm/
 libs/swift/Artifacts/
+libs/android/src/main/jniLibs/
+libs/android/.gradle/
+libs/android/.cxx/
+libs/android/build/
 *.xcodeproj/
 *.xcworkspace/
 designers/dotwork-desktop/src-tauri/gen/

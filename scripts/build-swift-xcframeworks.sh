@@ -57,7 +57,7 @@ cp "$PLAYER_HEADERS/dotwork_player_ffi.h" "$PLAYER_HEADERS/module.modulemap" "$S
 cp "$COMPILER_HEADERS/dotwork_compiler_ffi.h" "$COMPILER_HEADERS/module.modulemap" "$STAGE_DIR/compiler/CDotworkCompilerFFI/"
 
 echo "build-swift-xcframeworks: building dotwork-player-ffi (aarch64-apple-darwin, $PROFILE)"
-cargo build --manifest-path "$MANIFEST" -p dotwork-player-ffi --target aarch64-apple-darwin "${CARGO_FLAGS[@]}"
+cargo build --manifest-path "$MANIFEST" -p dotwork-player-ffi --target aarch64-apple-darwin ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
 PLAYER_ARGS=(
   -library "$ROOT/libs/rust/target/aarch64-apple-darwin/$PROFILE/libdotwork_player_ffi.a"
@@ -66,10 +66,10 @@ PLAYER_ARGS=(
 
 if [ "$MACOS_ONLY" -eq 0 ]; then
   echo "build-swift-xcframeworks: building dotwork-player-ffi (aarch64-apple-ios, $PROFILE)"
-  cargo build --manifest-path "$MANIFEST" -p dotwork-player-ffi --target aarch64-apple-ios "${CARGO_FLAGS[@]}"
+  cargo build --manifest-path "$MANIFEST" -p dotwork-player-ffi --target aarch64-apple-ios ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
   echo "build-swift-xcframeworks: building dotwork-player-ffi (aarch64-apple-ios-sim, $PROFILE)"
-  cargo build --manifest-path "$MANIFEST" -p dotwork-player-ffi --target aarch64-apple-ios-sim "${CARGO_FLAGS[@]}"
+  cargo build --manifest-path "$MANIFEST" -p dotwork-player-ffi --target aarch64-apple-ios-sim ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
   PLAYER_ARGS+=(
     -library "$ROOT/libs/rust/target/aarch64-apple-ios/$PROFILE/libdotwork_player_ffi.a"
@@ -80,7 +80,7 @@ if [ "$MACOS_ONLY" -eq 0 ]; then
 fi
 
 echo "build-swift-xcframeworks: building dotwork-compiler-ffi (aarch64-apple-darwin, $PROFILE)"
-cargo build --manifest-path "$MANIFEST" -p dotwork-compiler-ffi --target aarch64-apple-darwin "${CARGO_FLAGS[@]}"
+cargo build --manifest-path "$MANIFEST" -p dotwork-compiler-ffi --target aarch64-apple-darwin ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
 rm -rf "$OUT_DIR/DotworkPlayerFFI.xcframework" "$OUT_DIR/DotworkCompilerFFI.xcframework"
 

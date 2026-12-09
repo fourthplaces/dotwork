@@ -1,0 +1,933 @@
+//! Pure, zero-I/O, zero-GPU single-source Brushwork choreography & brushstroke instance engine.
+//!
+//! Written **once** in safe Rust and shared across:
+//! - Apple (iOS / iPadOS / macOS Metal) via `dotwork-player-ffi` C ABI
+//! - Android (Compose / GLES3 / Vulkan) via `dotwork-player-ffi` JNI / C ABI
+//! - Web (WebGPU / WebGL2) via `dotwork-wasm` (`WasmBrushworkEngine`)
+//!
+//! Emits tight 32-byte per-brushstroke instances (`BRUSHWORK_INSTANCE_STRIDE_BYTES`) and
+//! 32-byte `BrushworkParams` uniforms matching the single-source WGSL shaders
+//! (`brushwork_strokes.wgsl` + `brushwork_present.wgsl`) compiled by `dotwork-compiler` via Naga.
+
+use std::collections::HashMap;
+use std::f32::consts::PI;
+
+use serde_json::Value;
+
+/// Fixed 32-byte per-instance stride matching `brushwork_strokes.wgsl`:
+/// `p0: vec2<f32>` (0..8), `p1: vec2<f32>` (8..16), `size_depth: vec2<f32>` (16..24),
+/// `color: unorm8x4` (24..28), `brush: unorm8x4` (28..32).
+pub const BRUSHWORK_INSTANCE_STRIDE_BYTES: usize = 32;
+
+/// Number of `f32` values in `BrushworkParams` uniform block (32 bytes):
+/// `[ground_r, ground_g, ground_b, darker, smaller, dark_from, dark_over, glow]`.
+pub const BRUSHWORK_PARAMS_F32_COUNT: usize = 8;
+
+#[derive(Debug, Clone)]
+struct SwingMotion {
+    part_index: i32, // -1 means whole entity
+    about_x: f32,
+    about_y: f32,
+    angle: f32,
+    duration: f32,
+    phase: f32,
+    lag: f32,
+}
+
+#[derive(Debug, Clone)]
+struct RunMotion {
+    by_x: f32,
+    by_y: f32,
+    speed: f32,
+    round: bool,
+}
+
+#[derive(Debug, Clone)]
+struct SwirlMotion {
+    at_x: f32,
+    at_y: f32,
+    size: f32,
+    speed: f32,
+}
+
+#[derive(Debug, Clone)]
+struct PaintedCloud {
+    aspect: f32,
+    count: usize,
+    ux: Vec<f32>,
+    uy: Vec<f32>,
+    r: Vec<u8>,
+    g: Vec<u8>,
+    b: Vec<u8>,
+    a: Vec<u8>,
+    part: Vec<i16>,
+    angle_byte: Vec<u8>,
+    elong_byte: Vec<u8>,
+    size_scale: Vec<f32>,
+    seed_byte: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+struct EntityForm {
+    painting_key: String,
+    swings: Vec<SwingMotion>,
+    runs: Option<RunMotion>,
+    swirls: Vec<SwirlMotion>,
+    has_wave_path: bool,
+    wave_speed: f32,
+}
+
+#[derive(Debug, Clone)]
+struct EntityDef {
+    brush_scale: f32,
+    forms: HashMap<String, EntityForm>,
+    default_form_key: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct SceneHold {
+    entity_id: String,
+    form_name: String,
+    at_x: f32,
+    at_y: f32,
+    size: f32,
+    depth: f32,
+    alpha: f32,
+}
+
+#[derive(Debug, Clone)]
+struct SceneDef {
+    name: String,
+    ground_rgb: [f32; 3],
+    holds: Vec<SceneHold>,
+}
+
+/// Summary metadata from the most recent [`BrushworkEngine::step`] evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrushworkStepSummary {
+    pub instance_count: usize,
+    pub scene_index: usize,
+}
+
+/// Pure-Rust single-source Brushwork choreography & brushstroke instance generator.
+#[derive(Debug)]
+pub struct BrushworkEngine {
+    paintings: HashMap<String, PaintedCloud>,
+    entities: HashMap<String, EntityDef>,
+    scenes: Vec<SceneDef>,
+    default_ground: [f32; 3],
+    max_instances: usize,
+
+    prev_positions: HashMap<String, Vec<[f32; 2]>>,
+    current_scene_pos: f32,
+    target_scene_index: usize,
+    last_scene_id: Option<String>,
+
+    // Reusable output buffers (zero per-frame heap churn after warm-up).
+    instance_bytes: Vec<u8>,
+    instance_count: usize,
+    params_f32: [f32; BRUSHWORK_PARAMS_F32_COUNT],
+    active_scene_index: usize,
+}
+
+impl BrushworkEngine {
+    /// Decodes a Brushwork `book.json` (`skin.book`) byte slice into an executable engine.
+    pub fn from_book_json_bytes(book_bytes: &[u8], max_instances: usize) -> Result<Self, String> {
+        let root: Value = serde_json::from_slice(book_bytes)
+            .map_err(|e| format!("Invalid Brushwork book JSON: {e}"))?;
+        Self::from_book_value(&root, max_instances)
+    }
+
+    /// Decodes a parsed Brushwork `book` JSON [`Value`].
+    pub fn from_book_value(root: &Value, max_instances: usize) -> Result<Self, String> {
+        let Some(obj) = root.as_object() else {
+            return Err("Brushwork book JSON must be an object.".to_string());
+        };
+        let max_instances = max_instances.max(1024);
+
+        let mut ground = [0.055_f32, 0.071, 0.110];
+        if let Some(hex) = obj
+            .get("palette")
+            .and_then(Value::as_object)
+            .and_then(|p| p.get("ground"))
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("ground").and_then(Value::as_str))
+        {
+            ground = parse_hex_color(hex);
+        }
+
+        // 1. Decode paintings into compact SoA vectors.
+        let mut paintings = HashMap::new();
+        let mut painting_parts: HashMap<String, Vec<String>> = HashMap::new();
+        if let Some(raw_paintings) = obj.get("paintings").and_then(Value::as_object) {
+            for (key, val) in raw_paintings {
+                let Some(p_obj) = val.as_object() else { continue };
+                let Some(xs) = p_obj.get("x").and_then(Value::as_array) else { continue };
+                let Some(ys) = p_obj.get("y").and_then(Value::as_array) else { continue };
+                if xs.is_empty() || xs.len() != ys.len() {
+                    continue;
+                }
+                let width = num_f32(p_obj.get("width"), 640.0).max(1.0);
+                let height = num_f32(p_obj.get("height"), 480.0).max(1.0);
+                let aspect = height / width;
+
+                let pal_rgb: Vec<[f32; 3]> = p_obj
+                    .get("palette")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(parse_hex_color)
+                            .collect()
+                    })
+                    .filter(|v: &Vec<[f32; 3]>| !v.is_empty())
+                    .unwrap_or_else(|| vec![[0.9, 0.9, 0.9]]);
+
+                let parts_list: Vec<String> = p_obj
+                    .get("parts")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                painting_parts.insert(key.clone(), parts_list);
+
+                let cs = p_obj.get("c").and_then(Value::as_array);
+                let ps = p_obj.get("p").and_then(Value::as_array);
+                let angles = p_obj.get("a").and_then(Value::as_array);
+                let ws = p_obj.get("w").and_then(Value::as_array);
+                let rls = p_obj.get("rl").and_then(Value::as_array);
+
+                let n = xs.len();
+                let mut ux = Vec::with_capacity(n);
+                let mut uy = Vec::with_capacity(n);
+                let mut r_arr = Vec::with_capacity(n);
+                let mut g_arr = Vec::with_capacity(n);
+                let mut b_arr = Vec::with_capacity(n);
+                let mut a_arr = Vec::with_capacity(n);
+                let mut part_arr = Vec::with_capacity(n);
+                let mut angle_arr = Vec::with_capacity(n);
+                let mut elong_arr = Vec::with_capacity(n);
+                let mut size_arr = Vec::with_capacity(n);
+                let mut seed_arr = Vec::with_capacity(n);
+
+                for i in 0..n {
+                    let x_px = xs[i].as_f64().unwrap_or(0.0) as f32;
+                    let y_px = ys[i].as_f64().unwrap_or(0.0) as f32;
+                    ux.push(x_px / width - 0.5);
+                    uy.push((y_px / height - 0.5) * aspect);
+
+                    let ci = cs
+                        .and_then(|arr| arr.get(i))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0)
+                        .clamp(0, (pal_rgb.len() - 1) as i64) as usize;
+                    let rgb = pal_rgb[ci];
+                    r_arr.push((rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8);
+                    g_arr.push((rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8);
+                    b_arr.push((rgb[2] * 255.0).round().clamp(0.0, 255.0) as u8);
+                    a_arr.push(232);
+
+                    let p_idx = ps
+                        .and_then(|arr| arr.get(i))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0) as i16;
+                    part_arr.push(p_idx);
+
+                    let ang_byte = angles
+                        .and_then(|arr| arr.get(i))
+                        .and_then(Value::as_f64)
+                        .map(|deg| {
+                            let d = (deg as f32).rem_euclid(180.0) / 180.0;
+                            (d * 255.0).round().clamp(0.0, 255.0) as u8
+                        })
+                        .unwrap_or(0);
+                    angle_arr.push(ang_byte);
+
+                    let elong_byte = rls
+                        .and_then(|arr| arr.get(i))
+                        .and_then(Value::as_f64)
+                        .map(|rl| {
+                            let v = (rl as f32 / 28.0).clamp(0.0, 1.0);
+                            (v * 255.0).round().clamp(0.0, 255.0) as u8
+                        })
+                        .unwrap_or(90);
+                    elong_arr.push(elong_byte);
+
+                    let sz = ws
+                        .and_then(|arr| arr.get(i))
+                        .and_then(Value::as_f64)
+                        .map(|wv| (0.65 + (wv as f32 / 160.0) * 0.7).clamp(0.55, 1.8))
+                        .unwrap_or(1.0);
+                    size_arr.push(sz);
+
+                    let h = (i as u32).wrapping_mul(2_654_435_761);
+                    seed_arr.push(((h >> 24) & 0xFF) as u8);
+                }
+
+                paintings.insert(
+                    key.clone(),
+                    PaintedCloud {
+                        aspect,
+                        count: n,
+                        ux,
+                        uy,
+                        r: r_arr,
+                        g: g_arr,
+                        b: b_arr,
+                        a: a_arr,
+                        part: part_arr,
+                        angle_byte: angle_arr,
+                        elong_byte: elong_arr,
+                        size_scale: size_arr,
+                        seed_byte: seed_arr,
+                    },
+                );
+            }
+        }
+
+        // 2. Decode entities and their forms.
+        let mut entities = HashMap::new();
+        if let Some(raw_entities) = obj.get("entities").and_then(Value::as_object) {
+            for (eid, val) in raw_entities {
+                let Some(e_obj) = val.as_object() else { continue };
+                let brush = num_f32(e_obj.get("brush"), 0.5);
+                let mut forms = HashMap::new();
+                let mut default_form_key = None;
+
+                if let Some(raw_forms) = e_obj.get("forms").and_then(Value::as_object) {
+                    for (fname, fval) in raw_forms {
+                        let Some(f_obj) = fval.as_object() else { continue };
+                        let painting_key = f_obj
+                            .get("painting")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let p_parts = painting_parts.get(&painting_key);
+
+                        let mut swings = Vec::new();
+                        if let Some(raw_swings) = f_obj.get("swing").and_then(Value::as_array) {
+                            for sw in raw_swings {
+                                let Some(sw_obj) = sw.as_object() else { continue };
+                                let about = sw_obj.get("about").and_then(Value::as_array);
+                                let part_idx = sw_obj
+                                    .get("part")
+                                    .and_then(Value::as_str)
+                                    .and_then(|name| {
+                                        p_parts.and_then(|list| list.iter().position(|p| p == name))
+                                    })
+                                    .map(|idx| idx as i32)
+                                    .unwrap_or(-1);
+                                swings.push(SwingMotion {
+                                    part_index: part_idx,
+                                    about_x: about.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                                    about_y: about.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                                    angle: num_f32(sw_obj.get("angle"), 0.05),
+                                    duration: num_f32(sw_obj.get("duration"), 2.5).max(0.2),
+                                    phase: num_f32(sw_obj.get("phase"), 0.0),
+                                    lag: num_f32(sw_obj.get("lag"), 0.0),
+                                });
+                            }
+                        }
+
+                        let runs = f_obj.get("runs").and_then(Value::as_object).map(|r_obj| {
+                            let by = r_obj.get("by").and_then(Value::as_array);
+                            RunMotion {
+                                by_x: by.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(-1.0) as f32,
+                                by_y: by.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                                speed: num_f32(r_obj.get("speed"), 0.01),
+                                round: r_obj.get("round").and_then(Value::as_bool).unwrap_or(true),
+                            }
+                        });
+
+                        let mut swirls = Vec::new();
+                        let mut has_wave_path = false;
+                        let mut wave_speed = 0.25_f32;
+                        if let Some(raw_arrows) = f_obj.get("arrows").and_then(Value::as_array) {
+                            for ar in raw_arrows {
+                                let Some(ar_obj) = ar.as_object() else { continue };
+                                let speed = num_f32(ar_obj.get("speed"), 0.02);
+                                if let Some(sw_obj) = ar_obj.get("swirl").and_then(Value::as_object) {
+                                    let at = sw_obj.get("at").and_then(Value::as_array);
+                                    swirls.push(SwirlMotion {
+                                        at_x: at.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                                        at_y: at.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                                        size: num_f32(sw_obj.get("size"), 0.16),
+                                        speed,
+                                    });
+                                } else if ar_obj.get("path").is_some() {
+                                    has_wave_path = true;
+                                    wave_speed = (speed.abs() * 14.0).max(0.05);
+                                }
+                            }
+                        }
+
+                        if default_form_key.is_none() || fname == "main" {
+                            default_form_key = Some(fname.clone());
+                        }
+                        forms.insert(
+                            fname.clone(),
+                            EntityForm {
+                                painting_key,
+                                swings,
+                                runs,
+                                swirls,
+                                has_wave_path,
+                                wave_speed,
+                            },
+                        );
+                    }
+                }
+
+                entities.insert(
+                    eid.clone(),
+                    EntityDef {
+                        brush_scale: brush,
+                        forms,
+                        default_form_key,
+                    },
+                );
+            }
+        }
+
+        // 3. Decode scenes and sort holds back-to-front by depth.
+        let mut scenes = Vec::new();
+        if let Some(raw_scenes) = obj.get("scenes").and_then(Value::as_array) {
+            for (idx, sc) in raw_scenes.iter().enumerate() {
+                let Some(sc_obj) = sc.as_object() else { continue };
+                let name = sc_obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("scene-{idx}"));
+                let sc_ground = sc_obj
+                    .get("ground")
+                    .and_then(Value::as_str)
+                    .map(parse_hex_color)
+                    .unwrap_or(ground);
+                let mut holds = Vec::new();
+                if let Some(raw_holds) = sc_obj.get("holds").and_then(Value::as_object) {
+                    for (eid, hval) in raw_holds {
+                        let Some(h_obj) = hval.as_object() else { continue };
+                        let at = h_obj.get("at").and_then(Value::as_array);
+                        holds.push(SceneHold {
+                            entity_id: eid.clone(),
+                            form_name: h_obj
+                                .get("as")
+                                .and_then(Value::as_str)
+                                .unwrap_or("main")
+                                .to_string(),
+                            at_x: at.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                            at_y: at.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                            size: num_f32(h_obj.get("size"), 1.0),
+                            depth: num_f32(h_obj.get("depth"), 0.0),
+                            alpha: num_f32(h_obj.get("alpha"), 1.0),
+                        });
+                    }
+                }
+                holds.sort_by(|lhs, rhs| {
+                    if (lhs.depth - rhs.depth).abs() > 1e-4 {
+                        rhs.depth.total_cmp(&lhs.depth)
+                    } else {
+                        layer_order(&lhs.entity_id)
+                            .cmp(&layer_order(&rhs.entity_id))
+                            .then_with(|| lhs.entity_id.cmp(&rhs.entity_id))
+                    }
+                });
+                scenes.push(SceneDef {
+                    name,
+                    ground_rgb: sc_ground,
+                    holds,
+                });
+            }
+        }
+
+        let initial_params = pack_params(ground);
+        Ok(Self {
+            paintings,
+            entities,
+            scenes,
+            default_ground: ground,
+            max_instances,
+            prev_positions: HashMap::new(),
+            current_scene_pos: 0.0,
+            target_scene_index: 0,
+            last_scene_id: None,
+            instance_bytes: Vec::with_capacity(4096 * BRUSHWORK_INSTANCE_STRIDE_BYTES),
+            instance_count: 0,
+            params_f32: initial_params,
+            active_scene_index: 0,
+        })
+    }
+
+    /// Scene names declared by the loaded Brushwork book, in order.
+    pub fn scene_names(&self) -> Vec<&str> {
+        self.scenes.iter().map(|s| s.name.as_str()).collect()
+    }
+
+    /// Total painted brushstrokes across all loaded paintings.
+    pub fn total_painting_dots(&self) -> usize {
+        self.paintings.values().map(|p| p.count).sum()
+    }
+
+    /// Latest 32-byte-per-instance brushstroke vertex buffer generated by [`Self::step`].
+    pub fn instance_bytes(&self) -> &[u8] {
+        &self.instance_bytes
+    }
+
+    /// Latest instance count generated by [`Self::step`].
+    pub fn instance_count(&self) -> usize {
+        self.instance_count
+    }
+
+    /// Latest `BrushworkParams` uniform block (`8 x f32` = 32 bytes).
+    pub fn params_f32(&self) -> &[f32; BRUSHWORK_PARAMS_F32_COUNT] {
+        &self.params_f32
+    }
+
+    /// Active scene index after the latest [`Self::step`].
+    pub fn active_scene_index(&self) -> usize {
+        self.active_scene_index
+    }
+
+    /// Active scene name after the latest [`Self::step`].
+    pub fn active_scene_name(&self) -> &str {
+        self.scenes
+            .get(self.active_scene_index)
+            .map(|s| s.name.as_str())
+            .unwrap_or("")
+    }
+
+    /// Evaluates one frame into the reusable internal 32-byte brushstroke buffer & params block.
+    pub fn step(
+        &mut self,
+        time: f64,
+        dt: f64,
+        width: f64,
+        height: f64,
+        scene_id: Option<&str>,
+        storyboard: Option<f64>,
+        calm: bool,
+    ) -> BrushworkStepSummary {
+        let w = (width as f32).max(1.0);
+        let h = (height as f32).max(1.0);
+        let t = (if calm { time * 0.25 } else { time }) as f32;
+
+        self.instance_bytes.clear();
+        self.instance_count = 0;
+
+        if self.scenes.is_empty() {
+            self.params_f32 = pack_params(self.default_ground);
+            self.active_scene_index = 0;
+            return BrushworkStepSummary {
+                instance_count: 0,
+                scene_index: 0,
+            };
+        }
+
+        // Resolve continuous scene position from `storyboard` [0..1] OR discrete `scene_id`.
+        let scene_float = if let Some(sb) = storyboard {
+            if self.scenes.len() > 1 {
+                let clamped = (sb as f32).clamp(0.0, 1.0);
+                let pos = clamped * (self.scenes.len() - 1) as f32;
+                self.current_scene_pos = pos;
+                pos
+            } else {
+                self.current_scene_pos = 0.0;
+                0.0
+            }
+        } else {
+            if let Some(sid) = scene_id {
+                if self.last_scene_id.as_deref() != Some(sid) {
+                    self.last_scene_id = Some(sid.to_string());
+                    if let Some(idx) = self.scenes.iter().position(|s| s.name == sid) {
+                        self.target_scene_index = idx;
+                    }
+                }
+            }
+            let delta = self.target_scene_index as f32 - self.current_scene_pos;
+            let rate = ((dt as f32).max(0.001) * 3.5).min(1.0);
+            self.current_scene_pos = if delta.abs() < 0.002 {
+                self.target_scene_index as f32
+            } else {
+                self.current_scene_pos + delta * rate
+            };
+            self.current_scene_pos
+        };
+
+        let last_idx = self.scenes.len() - 1;
+        let idx_a = (scene_float.floor() as isize).clamp(0, last_idx as isize) as usize;
+        let idx_b = (idx_a + 1).min(last_idx);
+        let raw_blend = (scene_float - idx_a as f32).clamp(0.0, 1.0);
+        let blend = raw_blend * raw_blend * (3.0 - 2.0 * raw_blend);
+
+        let scene_a = &self.scenes[idx_a];
+        let scene_b = &self.scenes[idx_b];
+        let ground = [
+            mix(scene_a.ground_rgb[0], scene_b.ground_rgb[0], blend),
+            mix(scene_a.ground_rgb[1], scene_b.ground_rgb[1], blend),
+            mix(scene_a.ground_rgb[2], scene_b.ground_rgb[2], blend),
+        ];
+
+        let mut hold_a: HashMap<&str, &SceneHold> = HashMap::new();
+        let mut hold_b: HashMap<&str, &SceneHold> = HashMap::new();
+        for hold in &scene_a.holds {
+            hold_a.insert(hold.entity_id.as_str(), hold);
+        }
+        for hold in &scene_b.holds {
+            hold_b.insert(hold.entity_id.as_str(), hold);
+        }
+        let mut ordered_ids: Vec<&str> = scene_a.holds.iter().map(|h| h.entity_id.as_str()).collect();
+        for hold in &scene_b.holds {
+            if !hold_a.contains_key(hold.entity_id.as_str()) {
+                ordered_ids.push(hold.entity_id.as_str());
+            }
+        }
+        ordered_ids.sort_by(|a, b| {
+            let da = hold_a.get(a).or_else(|| hold_b.get(a)).map(|h| h.depth).unwrap_or(0.0);
+            let db = hold_a.get(b).or_else(|| hold_b.get(b)).map(|h| h.depth).unwrap_or(0.0);
+            if (da - db).abs() > 1e-4 {
+                db.total_cmp(&da)
+            } else {
+                layer_order(a).cmp(&layer_order(b)).then_with(|| a.cmp(b))
+            }
+        });
+
+        // Estimate total candidate dots for balanced downsampling if a scene exceeds `max_instances`.
+        let mut total_dots = 0usize;
+        for eid in &ordered_ids {
+            let Some(ent) = self.entities.get(*eid) else { continue };
+            let ha = hold_a.get(eid).copied();
+            let hb = hold_b.get(eid).copied();
+            let form_name = if blend >= 0.5 {
+                hb.or(ha).map(|h| h.form_name.as_str())
+            } else {
+                ha.or(hb).map(|h| h.form_name.as_str())
+            }
+            .unwrap_or("main");
+            if let Some(form) = resolve_form(ent, form_name) {
+                if let Some(cloud) = self.paintings.get(&form.painting_key) {
+                    total_dots += cloud.count;
+                }
+            }
+        }
+        let stride_step = ((total_dots as f64 / self.max_instances as f64).ceil() as usize).max(1);
+
+        let unit = w.min(h * (4.0 / 3.0));
+        let cx = w * 0.5;
+        let cy = h * 0.5;
+        let base_radius = (unit / 260.0).max(1.6);
+        let max_ribbon_sq = (unit * 0.08) * (unit * 0.08);
+
+        let target_cap = ((total_dots / stride_step) + 64).min(self.max_instances)
+            * BRUSHWORK_INSTANCE_STRIDE_BYTES;
+        if self.instance_bytes.capacity() < target_cap {
+            self.instance_bytes.reserve(target_cap - self.instance_bytes.len());
+        }
+
+        for eid in ordered_ids {
+            let Some(ent) = self.entities.get(eid) else { continue };
+            let ha = hold_a.get(eid).copied();
+            let hb = hold_b.get(eid).copied();
+
+            let (presence, at_x, at_y, size, depth, form_name, morph_arc) = match (ha, hb) {
+                (Some(a), Some(b)) => (
+                    mix(a.alpha, b.alpha, blend),
+                    mix(a.at_x, b.at_x, blend),
+                    mix(a.at_y, b.at_y, blend),
+                    mix(a.size, b.size, blend),
+                    mix(a.depth, b.depth, blend),
+                    if blend >= 0.5 { b.form_name.as_str() } else { a.form_name.as_str() },
+                    if a.form_name != b.form_name { (blend * PI).sin() } else { 0.0 },
+                ),
+                (Some(a), None) => (
+                    a.alpha * (1.0 - blend),
+                    a.at_x,
+                    a.at_y,
+                    a.size,
+                    a.depth,
+                    a.form_name.as_str(),
+                    blend,
+                ),
+                (None, Some(b)) => (
+                    b.alpha * blend,
+                    b.at_x,
+                    b.at_y,
+                    b.size,
+                    b.depth,
+                    b.form_name.as_str(),
+                    1.0 - blend,
+                ),
+                (None, None) => continue,
+            };
+
+            if presence <= 0.008 {
+                continue;
+            }
+            let Some(form) = resolve_form(ent, form_name) else { continue };
+            let Some(cloud) = self.paintings.get(&form.painting_key) else { continue };
+
+            let whole_swing = form.swings.iter().find(|s| s.part_index < 0);
+            let whole_angle = whole_swing
+                .map(|sw| (t * (2.0 * PI / sw.duration) + sw.phase).sin() * sw.angle)
+                .unwrap_or(0.0);
+            let cos_whole = whole_angle.cos();
+            let sin_whole = whole_angle.sin();
+
+            let ent_key = format!("{eid}::{}", form.painting_key);
+            let sampled_count = (cloud.count + stride_step - 1) / stride_step;
+            let had_prev = self
+                .prev_positions
+                .get(&ent_key)
+                .map(|v| v.len() == sampled_count)
+                .unwrap_or(false);
+            let prev_arr = self
+                .prev_positions
+                .entry(ent_key)
+                .or_insert_with(|| vec![[0.0; 2]; sampled_count]);
+            if prev_arr.len() != sampled_count {
+                prev_arr.resize(sampled_count, [0.0; 2]);
+            }
+
+            let dot_radius_base = base_radius
+                * (0.85 + ent.brush_scale * 1.15).clamp(0.85, 2.4)
+                * size.max(0.01).sqrt().clamp(0.65, 1.5);
+
+            let mut sample_idx = 0usize;
+            let mut i = 0usize;
+            while i < cloud.count && self.instance_count < self.max_instances {
+                let mut lx = cloud.ux[i];
+                let mut ly = cloud.uy[i];
+
+                // 1. Per-part articulated swing (e.g. gull left/right wingbeats).
+                let pi = cloud.part[i] as i32;
+                for sw in &form.swings {
+                    if sw.part_index >= 0 && sw.part_index == pi {
+                        let dx = lx - sw.about_x;
+                        let dy = ly - sw.about_y;
+                        let dist = dx.hypot(dy);
+                        let a = (t * (2.0 * PI / sw.duration) + sw.phase - dist * sw.lag * 4.0)
+                            .sin()
+                            * sw.angle;
+                        let ca = a.cos();
+                        let sa = a.sin();
+                        lx = sw.about_x + dx * ca - dy * sa;
+                        ly = sw.about_y + dx * sa + dy * ca;
+                    }
+                }
+
+                // 2. Whole-entity swing (e.g. boat rocking on the swell).
+                if let Some(sw) = whole_swing {
+                    let dx = lx - sw.about_x;
+                    let dy = ly - sw.about_y;
+                    lx = sw.about_x + dx * cos_whole - dy * sin_whole;
+                    ly = sw.about_y + dx * sin_whole + dy * cos_whole;
+                }
+
+                // 3. Wrapping cloud drift (`runs`).
+                if let Some(ref runs) = form.runs {
+                    lx += (t * runs.speed * runs.by_x) % 1.0;
+                    if runs.round {
+                        if lx < -0.5 {
+                            lx += 1.0;
+                        }
+                        if lx > 0.5 {
+                            lx -= 1.0;
+                        }
+                    }
+                    ly += (t * runs.speed * runs.by_y) % cloud.aspect.max(0.01);
+                }
+
+                // 4. Parallax ocean wave swells (`arrows` path).
+                if form.has_wave_path {
+                    let wave_phase = lx * 7.2 + t * form.wave_speed + depth * 3.1;
+                    ly += wave_phase.sin() * 0.018;
+                    lx += (wave_phase * 0.7).cos() * 0.008;
+                }
+
+                // 5. Starry sky swirl eddies (`arrows` swirl).
+                for sw in &form.swirls {
+                    let dx = lx - sw.at_x;
+                    let dy = ly - sw.at_y;
+                    let d = dx.hypot(dy);
+                    let reach = sw.size * 1.4;
+                    if d < reach && d > 1e-4 {
+                        let falloff = 1.0 - d / reach;
+                        let theta = t * sw.speed * 18.0 * falloff;
+                        let ct = theta.cos();
+                        let st = theta.sin();
+                        lx = sw.at_x + dx * ct - dy * st;
+                        ly = sw.at_y + dx * st + dy * ct;
+                    }
+                }
+
+                // 6. Painterly wind-stream dispersion during scene morphs.
+                let seed_byte = cloud.seed_byte[i];
+                let seed_norm = seed_byte as f32 / 255.0;
+                if morph_arc > 0.001 {
+                    let stream_angle = seed_norm * 6.283_185_5 + (i % 7) as f32 * 0.45;
+                    let swirl_lift = morph_arc * (0.14 + seed_norm * 0.22);
+                    lx += (stream_angle + t * 0.7).cos() * swirl_lift;
+                    ly += (stream_angle * 1.3 - t * 0.5).sin() * swirl_lift * 0.65
+                        - morph_arc * 0.04;
+                }
+
+                let px = cx + (at_x + lx * size) * unit;
+                let py = cy + (at_y + ly * size) * unit;
+
+                let (p0x, p0y) = if had_prev {
+                    let old = prev_arr[sample_idx];
+                    let dx = px - old[0];
+                    let dy = py - old[1];
+                    if dx * dx + dy * dy > max_ribbon_sq {
+                        (px, py)
+                    } else {
+                        (old[0], old[1])
+                    }
+                } else {
+                    (px, py)
+                };
+                prev_arr[sample_idx] = [px, py];
+
+                let alpha_byte = ((cloud.a[i] as f32 / 255.0) * presence * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let radius = dot_radius_base * cloud.size_scale[i];
+
+                // Pack 32 bytes matching `brushwork_strokes.wgsl` InstanceIn layout.
+                self.instance_bytes.extend_from_slice(&p0x.to_le_bytes());
+                self.instance_bytes.extend_from_slice(&p0y.to_le_bytes());
+                self.instance_bytes.extend_from_slice(&px.to_le_bytes());
+                self.instance_bytes.extend_from_slice(&py.to_le_bytes());
+                self.instance_bytes.extend_from_slice(&radius.to_le_bytes());
+                self.instance_bytes.extend_from_slice(&depth.to_le_bytes());
+                self.instance_bytes.push(cloud.r[i]);
+                self.instance_bytes.push(cloud.g[i]);
+                self.instance_bytes.push(cloud.b[i]);
+                self.instance_bytes.push(alpha_byte);
+                self.instance_bytes.push(cloud.elong_byte[i]);
+                self.instance_bytes.push(cloud.angle_byte[i]);
+                self.instance_bytes.push(seed_byte);
+                self.instance_bytes.push(255);
+
+                self.instance_count += 1;
+                sample_idx += 1;
+                i += stride_step;
+            }
+        }
+
+        self.params_f32 = pack_params(ground);
+        self.active_scene_index = if blend >= 0.5 { idx_b } else { idx_a };
+        BrushworkStepSummary {
+            instance_count: self.instance_count,
+            scene_index: self.active_scene_index,
+        }
+    }
+}
+
+fn resolve_form<'a>(ent: &'a EntityDef, name: &str) -> Option<&'a EntityForm> {
+    ent.forms.get(name).or_else(|| {
+        ent.default_form_key
+            .as_deref()
+            .and_then(|k| ent.forms.get(k))
+            .or_else(|| ent.forms.values().next())
+    })
+}
+
+fn pack_params(ground: [f32; 3]) -> [f32; BRUSHWORK_PARAMS_F32_COUNT] {
+    [
+        ground[0], ground[1], ground[2], 0.35, // ground_rgb + darker
+        0.25, -0.25, 1.35, 0.18, // smaller, dark_from, dark_over, glow
+    ]
+}
+
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn num_f32(val: Option<&Value>, fallback: f32) -> f32 {
+    val.and_then(Value::as_f64).map(|v| v as f32).unwrap_or(fallback)
+}
+
+fn layer_order(id: &str) -> u8 {
+    match id {
+        "sky" => 0,
+        "clouds" => 1,
+        "wave_far" => 2,
+        "wave_mid" => 3,
+        "boat" => 4,
+        "her" => 5,
+        "wave_near" => 6,
+        _ => 4,
+    }
+}
+
+fn parse_hex_color(hex: &str) -> [f32; 3] {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        if let Ok(val) = u32::from_str_radix(clean, 16) {
+            return [
+                ((val >> 16) & 0xFF) as f32 / 255.0,
+                ((val >> 8) & 0xFF) as f32 / 255.0,
+                (val & 0xFF) as f32 / 255.0,
+            ];
+        }
+    }
+    [0.08, 0.10, 0.16]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brushwork_engine_decodes_morphs_and_packs_32_byte_instances_deterministically() {
+        let book = serde_json::json!({
+            "name": "BoatUnit",
+            "palette": { "ground": "#0e121c" },
+            "paintings": {
+                "boat.v135": {
+                    "width": 100, "height": 100,
+                    "palette": ["#e8c47a", "#c85a3a"],
+                    "x": [40, 50, 60], "y": [40, 50, 60],
+                    "c": [0, 1, 0], "p": [0, 0, 0], "a": [15, 45, 75], "w": [120, 140, 160], "rl": [10, 14, 18]
+                },
+                "bird.starry": {
+                    "width": 100, "height": 100,
+                    "palette": ["#f6f1e6"],
+                    "x": [30, 70], "y": [25, 25],
+                    "c": [0, 0], "p": [0, 0], "a": [0, 90], "w": [130, 130], "rl": [12, 12]
+                }
+            },
+            "entities": {
+                "boat": { "brush": 0.8, "forms": { "main": { "painting": "boat.v135" } } },
+                "her": { "brush": 0.8, "forms": { "lifting": { "painting": "bird.starry" } } }
+            },
+            "scenes": [
+                { "name": "boat", "holds": { "boat": { "as": "main", "at": [0.0, 0.0], "size": 0.7 } } },
+                { "name": "gull", "holds": { "her": { "as": "lifting", "at": [0.0, 0.0], "size": 0.7 } } }
+            ]
+        });
+        let bytes = serde_json::to_vec(&book).unwrap();
+        let mut eng = BrushworkEngine::from_book_json_bytes(&bytes, 1024).unwrap();
+        assert_eq!(eng.scene_names(), vec!["boat", "gull"]);
+        assert_eq!(eng.total_painting_dots(), 5);
+
+        let s0 = eng.step(0.0, 1.0 / 60.0, 640.0, 480.0, None, Some(0.0), false);
+        assert_eq!(s0.scene_index, 0);
+        assert_eq!(s0.instance_count, 3);
+        assert_eq!(eng.instance_bytes().len(), 3 * BRUSHWORK_INSTANCE_STRIDE_BYTES);
+
+        // Mid-transition includes both blowing-out boat and gathering gull strokes!
+        let smid = eng.step(0.5, 1.0 / 60.0, 640.0, 480.0, None, Some(0.5), false);
+        assert_eq!(smid.instance_count, 5);
+
+        let s1 = eng.step(1.0, 1.0 / 60.0, 640.0, 480.0, None, Some(1.0), false);
+        assert_eq!(s1.scene_index, 1);
+        assert_eq!(s1.instance_count, 2);
+        assert_eq!(eng.active_scene_name(), "gull");
+    }
+}

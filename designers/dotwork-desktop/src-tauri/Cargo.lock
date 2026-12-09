@@ -708,7 +708,7 @@ dependencies = [
 [[package]]
 name = "collab-guard"
 version = "0.1.0"
-source = "git+https://github.com/fourthplaces/shared.git?rev=70b071b5e791118235535c88406ecc2a515ad33e#70b071b5e791118235535c88406ecc2a515ad33e"
+source = "git+https://github.com/fourthplaces/shared.git?rev=da0f1e0694e01f6d8a193e418fe313766314f9d8#da0f1e0694e01f6d8a193e418fe313766314f9d8"
 dependencies = [
  "getrandom 0.2.17",
  "serde",

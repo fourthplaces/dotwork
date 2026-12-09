@@ -96,6 +96,41 @@ int32_t dotwork_player_eval_frame_into(
     uint32_t *out_frame_rate_hz
 );
 
+/* Single-source Rust Brushwork engine C ABI (shared across Apple Metal & Android). */
+typedef struct DotworkBrushworkHandle DotworkBrushworkHandle;
+
+DotworkBrushworkHandle *dotwork_brushwork_create_from_json(
+    const uint8_t *book_bytes,
+    size_t book_len,
+    size_t max_instances
+);
+void dotwork_brushwork_destroy(DotworkBrushworkHandle *handle);
+char *dotwork_brushwork_scenes_json(const DotworkBrushworkHandle *handle);
+size_t dotwork_brushwork_total_dots(const DotworkBrushworkHandle *handle);
+
+int32_t dotwork_brushwork_step(
+    DotworkBrushworkHandle *handle,
+    double time_secs,
+    double dt_secs,
+    double width_px,
+    double height_px,
+    const char *scene_id_or_null,
+    bool has_storyboard,
+    double storyboard,
+    bool calm,
+    size_t *out_instance_count,
+    size_t *out_scene_index
+);
+
+const uint8_t *dotwork_brushwork_instances_ptr(
+    const DotworkBrushworkHandle *handle,
+    size_t *out_byte_len
+);
+const float *dotwork_brushwork_params_ptr(
+    const DotworkBrushworkHandle *handle,
+    size_t *out_float_count
+);
+
 #ifdef __cplusplus
 }
 #endif

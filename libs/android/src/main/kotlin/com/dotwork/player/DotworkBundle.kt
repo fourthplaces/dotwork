@@ -1,0 +1,205 @@
+package com.dotwork.player
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipInputStream
+
+enum class DotworkBundleKind {
+    SKIN,
+    BRUSHWORK,
+    PORTABLE_GPU,
+}
+
+data class DotworkInstanceAttribute(
+    val location: Int,
+    val format: String,
+    val offsetBytes: Int,
+)
+
+data class DotworkPortableGpuPass(
+    val id: String,
+    val blend: String,
+    val loadOp: String,
+    val isFinalPresent: Boolean,
+    val glslEs300Vs: String,
+    val glslEs300Fs: String,
+    val glslVertexUboBlocks: List<String>,
+    val glslFragmentUboBlocks: List<String>,
+    val glslUsesFirstInstanceUniform: Boolean,
+    val instanceStrideBytes: Int,
+    val instanceAttributes: List<DotworkInstanceAttribute>,
+)
+
+data class DotworkPortableGpuSpec(
+    val maxInstances: Int,
+    val strideBytes: Int,
+    val fixedStepSecs: Double,
+    val passes: List<DotworkPortableGpuPass>,
+)
+
+/**
+ * Pure-data `.dotwork` bundle reader for Android (supports both JSON and ZIP containers).
+ *
+ * Extracts the canonical Brushwork `book.json` payload (evaluated by the shared Rust engine via JNI)
+ * and the single-source Naga-compiled OpenGL ES 3.00 shaders (`glslEs300Vs` / `glslEs300Fs`) —
+ * zero runtime shader translation, zero WebView.
+ */
+class DotworkBundle private constructor(
+    val kind: DotworkBundleKind,
+    val title: String,
+    val brushworkBookJson: ByteArray?,
+    val portableGpuSpec: DotworkPortableGpuSpec?,
+) {
+    companion object {
+        private const val MAX_ENTRY_BYTES = 64 * 1024 * 1024
+
+        fun fromAsset(context: Context, bundleName: String): DotworkBundle {
+            val assetPath = if (bundleName.endsWith(".dotwork")) bundleName else "$bundleName.dotwork"
+            context.assets.open(assetPath).use { stream ->
+                return fromStream(stream)
+            }
+        }
+
+        fun fromStream(stream: InputStream): DotworkBundle = fromBytes(stream.readBytes())
+
+        fun fromBytes(bytes: ByteArray): DotworkBundle {
+            val entries = HashMap<String, ByteArray>()
+            val manifestBytes: ByteArray = if (isZip(bytes)) {
+                readZipEntries(bytes, entries)
+                entries["bundle.json"]
+                    ?: throw IllegalArgumentException("ZIP .dotwork archive is missing bundle.json")
+            } else {
+                bytes
+            }
+
+            val root = JSONObject(String(manifestBytes, StandardCharsets.UTF_8))
+            val runtimeClass = root.optString("runtimeClass", "")
+            val kindStr = root.optString("kind", "")
+            val caps = readStringList(root.optJSONArray("capabilities")) +
+                readStringList(root.optJSONArray("requiredCapabilities"))
+
+            val pgObj = root.optJSONObject("portableGpu")
+            val portableSpec = pgObj?.let { parsePortableGpuSpec(it) }
+
+            val isBrushwork = kindStr == "brushwork" ||
+                runtimeClass == "brushwork" ||
+                caps.contains("brushwork-gpu") ||
+                caps.contains("brushwork-js")
+
+            val kind = when {
+                isBrushwork -> DotworkBundleKind.BRUSHWORK
+                runtimeClass == "portable-gpu" || caps.contains("portable-gpu") -> DotworkBundleKind.PORTABLE_GPU
+                else -> DotworkBundleKind.SKIN
+            }
+
+            val bookBytes: ByteArray? = if (kind == DotworkBundleKind.BRUSHWORK) {
+                val bookPath = root.optJSONObject("brushwork")?.optString("bookPath", "book.json")
+                    ?.takeIf { it.isNotEmpty() } ?: "book.json"
+                entries[bookPath]
+                    ?: entries["assets/$bookPath"]
+                    ?: root.optJSONObject("skin")?.optJSONObject("book")
+                        ?.toString()
+                        ?.toByteArray(StandardCharsets.UTF_8)
+            } else {
+                null
+            }
+
+            val title = root.optString("title", "").ifEmpty { root.optString("id", "Dotwork") }
+            return DotworkBundle(
+                kind = kind,
+                title = title,
+                brushworkBookJson = bookBytes,
+                portableGpuSpec = portableSpec,
+            )
+        }
+
+        private fun isZip(bytes: ByteArray): Boolean =
+            bytes.size >= 4 &&
+                bytes[0] == 0x50.toByte() &&
+                bytes[1] == 0x4B.toByte() &&
+                bytes[2] == 0x03.toByte() &&
+                bytes[3] == 0x04.toByte()
+
+        private fun readZipEntries(bytes: ByteArray, out: MutableMap<String, ByteArray>) {
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val name = entry.name
+                    if (!entry.isDirectory && isSafePath(name)) {
+                        val data = zis.readBytes()
+                        if (data.size <= MAX_ENTRY_BYTES) {
+                            out[name] = data
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+        }
+
+        private fun isSafePath(path: String): Boolean {
+            if (path.isEmpty() || path.startsWith("/") || path.contains("\\") || path.contains(":")) {
+                return false
+            }
+            return path.split("/").none { it.isEmpty() || it == "." || it == ".." }
+        }
+
+        private fun parsePortableGpuSpec(pg: JSONObject): DotworkPortableGpuSpec? {
+            val rawPasses = pg.optJSONArray("passes") ?: return null
+            if (rawPasses.length() == 0) return null
+            val defaultStride = pg.optInt("strideBytes", 32)
+            val passes = ArrayList<DotworkPortableGpuPass>(rawPasses.length())
+            for (i in 0 until rawPasses.length()) {
+                val p = rawPasses.getJSONObject(i)
+                val layoutObj = p.optJSONObject("instanceLayout")
+                val attrsArr = layoutObj?.optJSONArray("attributes")
+                val attrs = ArrayList<DotworkInstanceAttribute>()
+                if (attrsArr != null) {
+                    for (j in 0 until attrsArr.length()) {
+                        val a = attrsArr.getJSONObject(j)
+                        attrs.add(
+                            DotworkInstanceAttribute(
+                                location = a.getInt("location"),
+                                format = a.getString("format"),
+                                offsetBytes = a.getInt("offsetBytes"),
+                            ),
+                        )
+                    }
+                }
+                passes.add(
+                    DotworkPortableGpuPass(
+                        id = p.getString("id"),
+                        blend = p.optString("blend", "none"),
+                        loadOp = p.optString("loadOp", "clear"),
+                        isFinalPresent = p.optBoolean("isFinalPresent", false),
+                        glslEs300Vs = p.getString("glslEs300Vs"),
+                        glslEs300Fs = p.getString("glslEs300Fs"),
+                        glslVertexUboBlocks = readStringList(p.optJSONArray("glslVertexUboBlocks")),
+                        glslFragmentUboBlocks = readStringList(p.optJSONArray("glslFragmentUboBlocks")),
+                        glslUsesFirstInstanceUniform = p.optBoolean("glslUsesFirstInstanceUniform", false),
+                        instanceStrideBytes = layoutObj?.optInt("strideBytes", defaultStride) ?: defaultStride,
+                        instanceAttributes = attrs,
+                    ),
+                )
+            }
+            return DotworkPortableGpuSpec(
+                maxInstances = pg.optInt("maxInstances", 65_536),
+                strideBytes = defaultStride,
+                fixedStepSecs = pg.optDouble("fixedStepSecs", 1.0 / 60.0),
+                passes = passes,
+            )
+        }
+
+        private fun readStringList(arr: JSONArray?): List<String> {
+            if (arr == null) return emptyList()
+            val list = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                list.add(arr.getString(i))
+            }
+            return list
+        }
+    }
+}

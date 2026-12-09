@@ -92,10 +92,10 @@ pub fn brushwork_target_schema() -> TargetSchema {
     TargetSchema {
         id: "dotwork/brushwork".to_string(),
         label: "Dotwork Brushwork".to_string(),
-        description: "Painterly particle storybooks with 3D entities, sampled/decomposed paintings, flows, arrows, and wind transitions.".to_string(),
-        runtime: TargetRuntimeKind::WebDom,
+        description: "Portable-GPU painterly particle storybooks (single-source Rust engine + Naga WGSL -> MSL / WGSL / GLSL ES 3.00) with 3D entities, sampled paintings, flows, arrows, and wind transitions.".to_string(),
+        runtime: TargetRuntimeKind::PortableGpu,
         mountable: true,
-        embed_modes: vec![EmbedMode::Layer],
+        embed_modes: vec![EmbedMode::Layer, EmbedMode::Texture, EmbedMode::Overlay],
         pointer_mode: PointerMode::Interactive,
         allow_unknown_elements: false,
         supports_child_mounts: false,

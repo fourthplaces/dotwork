@@ -822,3 +822,174 @@ pub unsafe extern "C" fn dotwork_player_eval_frame_into(
         }
     }
 }
+
+/* ============================================================================
+ * Single-source Rust Brushwork C ABI (Apple Metal + Android GLES3/Vulkan)
+ * ============================================================================ */
+
+pub struct DotworkBrushworkHandle {
+    engine: dotwork_runtime::brushwork::BrushworkEngine,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_create_from_json(
+    book_bytes: *const u8,
+    book_len: usize,
+    max_instances: usize,
+) -> *mut DotworkBrushworkHandle {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        if book_bytes.is_null() || book_len == 0 {
+            return Err("Empty Brushwork book JSON.".to_string());
+        }
+        let bytes = slice::from_raw_parts(book_bytes, book_len);
+        let engine = dotwork_runtime::brushwork::BrushworkEngine::from_book_json_bytes(
+            bytes,
+            max_instances,
+        )?;
+        Ok(Box::into_raw(Box::new(DotworkBrushworkHandle { engine })))
+    }));
+    match res {
+        Ok(Ok(ptr)) => ptr,
+        Ok(Err(msg)) => {
+            set_last_error(msg);
+            ptr::null_mut()
+        }
+        Err(payload) => {
+            set_last_error(panic_message(payload));
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_destroy(handle: *mut DotworkBrushworkHandle) {
+    if !handle.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            drop(Box::from_raw(handle));
+        }));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_scenes_json(
+    handle: *const DotworkBrushworkHandle,
+) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        let Some(h) = handle.as_ref() else {
+            return Err("Null brushwork handle.".to_string());
+        };
+        let names = h.engine.scene_names();
+        Ok(serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_string()))
+    }));
+    match res {
+        Ok(Ok(text)) => into_c_string(text),
+        Ok(Err(msg)) => {
+            set_last_error(msg);
+            ptr::null_mut()
+        }
+        Err(payload) => {
+            set_last_error(panic_message(payload));
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_total_dots(
+    handle: *const DotworkBrushworkHandle,
+) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        handle.as_ref().map(|h| h.engine.total_painting_dots()).unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_step(
+    handle: *mut DotworkBrushworkHandle,
+    time_secs: f64,
+    dt_secs: f64,
+    width_px: f64,
+    height_px: f64,
+    scene_id_or_null: *const c_char,
+    has_storyboard: bool,
+    storyboard: f64,
+    calm: bool,
+    out_instance_count: *mut usize,
+    out_scene_index: *mut usize,
+) -> i32 {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        clear_last_error();
+        let Some(h) = handle.as_mut() else {
+            set_last_error("Null brushwork handle.");
+            return -1;
+        };
+        let scene_id = if scene_id_or_null.is_null() {
+            None
+        } else {
+            CStr::from_ptr(scene_id_or_null).to_str().ok()
+        };
+        let sb = if has_storyboard { Some(storyboard) } else { None };
+        let summary = h
+            .engine
+            .step(time_secs, dt_secs, width_px, height_px, scene_id, sb, calm);
+        if !out_instance_count.is_null() {
+            *out_instance_count = summary.instance_count;
+        }
+        if !out_scene_index.is_null() {
+            *out_scene_index = summary.scene_index;
+        }
+        0
+    }));
+    match res {
+        Ok(code) => code,
+        Err(payload) => {
+            set_last_error(panic_message(payload));
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_instances_ptr(
+    handle: *const DotworkBrushworkHandle,
+    out_byte_len: *mut usize,
+) -> *const u8 {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_ref() else {
+            if !out_byte_len.is_null() {
+                *out_byte_len = 0;
+            }
+            return ptr::null();
+        };
+        let bytes = h.engine.instance_bytes();
+        if !out_byte_len.is_null() {
+            *out_byte_len = bytes.len();
+        }
+        if bytes.is_empty() { ptr::null() } else { bytes.as_ptr() }
+    }));
+    res.unwrap_or(ptr::null())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dotwork_brushwork_params_ptr(
+    handle: *const DotworkBrushworkHandle,
+    out_float_count: *mut usize,
+) -> *const f32 {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let Some(h) = handle.as_ref() else {
+            if !out_float_count.is_null() {
+                *out_float_count = 0;
+            }
+            return ptr::null();
+        };
+        let params = h.engine.params_f32();
+        if !out_float_count.is_null() {
+            *out_float_count = params.len();
+        }
+        params.as_ptr()
+    }));
+    res.unwrap_or(ptr::null())
+}
