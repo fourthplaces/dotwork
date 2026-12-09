@@ -2,6 +2,7 @@
 //! golden pixel parity verification.
 
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use dotwork_compiler::export::Remix;
@@ -118,6 +119,7 @@ pub fn compute_image_diff(
     ))
 }
 
+#[cfg(target_os = "macos")]
 fn find_swift_package_dir(start: &Path) -> Option<PathBuf> {
     let mut cur = Some(start);
     while let Some(dir) = cur {
@@ -130,6 +132,7 @@ fn find_swift_package_dir(start: &Path) -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "macos")]
 fn resolve_metal_preview_command() -> Result<(String, Vec<String>), String> {
     if let Ok(explicit) = std::env::var("DOTWORK_METAL_PREVIEW_BIN") {
         let p = PathBuf::from(&explicit);

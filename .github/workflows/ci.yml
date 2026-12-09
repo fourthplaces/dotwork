@@ -17,6 +17,12 @@ jobs:
   linux-check:
     name: Rust Workspace, Walls & Web Builds (Linux)
     runs-on: ubuntu-latest
+    env:
+      # Disable DWARF debuginfo and incremental artifacts for Linux dev/test builds so
+      # linking workspace integration tests never exhausts GitHub runner disk (lld SIGBUS).
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -31,6 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: libs/rust -> target
+          key: linux-nodebug-v1
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
       - name: Architecture walls, spec checks & generated runtime

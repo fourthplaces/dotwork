@@ -24,7 +24,13 @@ impl WasmBrushworkEngine {
 
     #[wasm_bindgen(js_name = sceneNamesJson)]
     pub fn scene_names_json(&self) -> String {
-        serde_json::to_string(&self.inner.scene_names()).unwrap_or_else(|_| "[]".to_string())
+        let arr: Vec<serde_json::Value> = self
+            .inner
+            .scene_names()
+            .into_iter()
+            .map(|s| serde_json::Value::String(s.to_owned()))
+            .collect();
+        serde_json::Value::Array(arr).to_string()
     }
 
     #[wasm_bindgen(js_name = totalDots)]

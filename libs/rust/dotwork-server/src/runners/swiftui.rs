@@ -4,14 +4,22 @@
 //! files next to the `.pc` file) together with [`swiftui_stream_harness.swift`] via `swiftc -Onone`,
 //! caching compiled runner binaries by SHA-256.
 
+#[cfg(target_os = "macos")]
 use std::collections::BTreeMap;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
 use serde_json::{json, Value};
+#[cfg(target_os = "macos")]
 use sha2::{Digest, Sha256};
 
-use crate::native_preview::{parse_swiftc_diagnostics, strip_swift_imports};
+#[cfg(target_os = "macos")]
+use crate::native_preview::parse_swiftc_diagnostics;
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+use crate::native_preview::strip_swift_imports;
 use crate::surface_runner::{
     PreparedRunner, SurfacePresetDescriptor, SurfacePrimitivesDescriptor, SurfaceRunnerBackend,
     SurfaceRunnerDescriptor, SurfaceRunnerError, SurfaceRunnerLaunch,
@@ -21,7 +29,9 @@ pub struct SwiftUiRunnerBackend;
 
 pub static SWIFTUI_RUNNER_BACKEND: SwiftUiRunnerBackend = SwiftUiRunnerBackend;
 
+#[cfg(target_os = "macos")]
 const HARNESS_VERSION: &str = "dw-swiftui-stream-v3";
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SWIFTUI_HARNESS_TEMPLATE: &str = include_str!("swiftui_stream_harness.swift");
 #[cfg(target_os = "macos")]
 const SURFACE_STREAM_CORE_SWIFT: &str = surface_stream::SWIFT_STREAM_CORE;
@@ -264,6 +274,7 @@ fn prepare_macos_swiftui_runner(
     })
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_valid_swift_ident(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
@@ -273,6 +284,7 @@ fn is_valid_swift_ident(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn load_sibling_swift_controllers(pc_path: Option<&Path>) -> Vec<(String, String)> {
     let Some(pc_file) = pc_path else {
         return Vec::new();
@@ -321,6 +333,7 @@ fn load_sibling_swift_controllers(pc_path: Option<&Path>) -> Vec<(String, String
         .collect()
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn build_swiftui_stream_harness(
     instrumented_swift: &str,
     companion_sources: &[(String, String)],

@@ -13,7 +13,6 @@
 //! at load time so [`BrushworkEngine::step`] performs **zero heap allocations per frame** on the
 //! 60/120fps hot path (verified by `tests/brushwork_alloc.rs`).
 
-use std::collections::HashMap;
 use std::f32::consts::PI;
 
 use serde_json::Value;
@@ -162,7 +161,9 @@ pub struct BrushworkEngine {
 impl BrushworkEngine {
     /// Decodes a Brushwork `book.json` (`skin.book`) byte slice into an executable engine.
     pub fn from_book_json_bytes(book_bytes: &[u8], max_instances: usize) -> Result<Self, String> {
-        let root: Value = serde_json::from_slice(book_bytes)
+        let text = std::str::from_utf8(book_bytes)
+            .map_err(|e| format!("Invalid Brushwork book UTF-8: {e}"))?;
+        let root: Value = serde_json::from_str(text)
             .map_err(|e| format!("Invalid Brushwork book JSON: {e}"))?;
         Self::from_book_value(&root, max_instances)
     }
@@ -187,8 +188,8 @@ impl BrushworkEngine {
 
         // 1. Decode paintings into compact SoA vectors indexed by `usize`.
         let mut paintings: Vec<PaintedCloud> = Vec::new();
-        let mut painting_name_to_idx: HashMap<String, usize> = HashMap::new();
-        let mut painting_parts: HashMap<String, Vec<String>> = HashMap::new();
+        let mut painting_names: Vec<&str> = Vec::new();
+        let mut painting_parts: Vec<Vec<&str>> = Vec::new();
 
         if let Some(raw_paintings) = obj.get("paintings").and_then(Value::as_object) {
             for (key, val) in raw_paintings {
@@ -214,17 +215,11 @@ impl BrushworkEngine {
                     .filter(|v: &Vec<[f32; 3]>| !v.is_empty())
                     .unwrap_or_else(|| vec![[0.9, 0.9, 0.9]]);
 
-                let parts_list: Vec<String> = p_obj
+                let parts_list: Vec<&str> = p_obj
                     .get("parts")
                     .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
+                    .map(|arr| arr.iter().filter_map(Value::as_str).collect())
                     .unwrap_or_default();
-                painting_parts.insert(key.clone(), parts_list);
 
                 let cs = p_obj.get("c").and_then(Value::as_array);
                 let ps = p_obj.get("p").and_then(Value::as_array);
@@ -299,8 +294,8 @@ impl BrushworkEngine {
                     seed_arr.push(((h >> 24) & 0xFF) as u8);
                 }
 
-                let idx = paintings.len();
-                painting_name_to_idx.insert(key.clone(), idx);
+                painting_names.push(key.as_str());
+                painting_parts.push(parts_list);
                 paintings.push(PaintedCloud {
                     aspect,
                     count: n,
@@ -321,8 +316,8 @@ impl BrushworkEngine {
 
         // 2. Decode entities and forms into dense `usize`-indexed arrays, pre-allocating previous-position slots.
         let mut entities: Vec<EntityDef> = Vec::new();
-        let mut entity_name_to_idx: HashMap<String, usize> = HashMap::new();
-        let mut entity_form_maps: Vec<(HashMap<String, usize>, usize)> = Vec::new();
+        let mut entity_names: Vec<&str> = Vec::new();
+        let mut entity_form_maps: Vec<(Vec<&str>, usize)> = Vec::new();
         let mut prev_slots: Vec<PrevPositionSlot> = Vec::new();
 
         if let Some(raw_entities) = obj.get("entities").and_then(Value::as_object) {
@@ -330,9 +325,9 @@ impl BrushworkEngine {
                 let Some(e_obj) = val.as_object() else { continue };
                 let brush = num_f32(e_obj.get("brush"), 0.5);
                 let mut forms: Vec<EntityForm> = Vec::new();
-                let mut form_name_to_idx: HashMap<String, usize> = HashMap::new();
+                let mut form_names: Vec<&str> = Vec::new();
                 let mut default_form_idx = 0usize;
-                let mut prev_slot_by_painting: HashMap<usize, usize> = HashMap::new();
+                let mut prev_slot_by_painting: Vec<Option<usize>> = vec![None; paintings.len()];
 
                 if let Some(raw_forms) = e_obj.get("forms").and_then(Value::as_object) {
                     for (fname, fval) in raw_forms {
@@ -341,19 +336,22 @@ impl BrushworkEngine {
                             .get("painting")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        let painting_idx = painting_name_to_idx.get(painting_key).copied();
+                        let painting_idx = painting_names.iter().position(|&k| k == painting_key);
                         let prev_slot_idx = painting_idx.map(|p_idx| {
-                            *prev_slot_by_painting.entry(p_idx).or_insert_with(|| {
+                            if let Some(slot_idx) = prev_slot_by_painting[p_idx] {
+                                slot_idx
+                            } else {
                                 let slot_idx = prev_slots.len();
                                 let cap = paintings[p_idx].count;
                                 prev_slots.push(PrevPositionSlot {
                                     positions: vec![[0.0; 2]; cap],
                                     valid_len: 0,
                                 });
+                                prev_slot_by_painting[p_idx] = Some(slot_idx);
                                 slot_idx
-                            })
+                            }
                         });
-                        let p_parts = painting_parts.get(painting_key);
+                        let p_parts = painting_idx.map(|p_idx| &painting_parts[p_idx]);
 
                         let mut swings = Vec::new();
                         if let Some(raw_swings) = f_obj.get("swing").and_then(Value::as_array) {
@@ -364,7 +362,7 @@ impl BrushworkEngine {
                                     .get("part")
                                     .and_then(Value::as_str)
                                     .and_then(|name| {
-                                        p_parts.and_then(|list| list.iter().position(|p| p == name))
+                                        p_parts.and_then(|list| list.iter().position(|&p| p == name))
                                     })
                                     .map(|idx| idx as i32)
                                     .unwrap_or(-1);
@@ -416,7 +414,7 @@ impl BrushworkEngine {
                         if f_idx == 0 || fname == "main" {
                             default_form_idx = f_idx;
                         }
-                        form_name_to_idx.insert(fname.clone(), f_idx);
+                        form_names.push(fname.as_str());
                         forms.push(EntityForm {
                             painting_idx,
                             prev_slot_idx,
@@ -429,9 +427,8 @@ impl BrushworkEngine {
                     }
                 }
 
-                let e_idx = entities.len();
-                entity_name_to_idx.insert(eid.clone(), e_idx);
-                entity_form_maps.push((form_name_to_idx, default_form_idx));
+                entity_names.push(eid.as_str());
+                entity_form_maps.push((form_names, default_form_idx));
                 entities.push(EntityDef {
                     brush_scale: brush,
                     forms,
@@ -458,15 +455,15 @@ impl BrushworkEngine {
                 let mut holds = Vec::new();
                 if let Some(raw_holds) = sc_obj.get("holds").and_then(Value::as_object) {
                     for (eid, hval) in raw_holds {
-                        let Some(&entity_idx) = entity_name_to_idx.get(eid) else { continue };
+                        let Some(entity_idx) = entity_names.iter().position(|&k| k == eid.as_str()) else { continue };
                         if entities[entity_idx].forms.is_empty() {
                             continue;
                         }
                         let Some(h_obj) = hval.as_object() else { continue };
                         let at = h_obj.get("at").and_then(Value::as_array);
-                        let (ref form_map, default_form_idx) = entity_form_maps[entity_idx];
+                        let (ref form_names, default_form_idx) = entity_form_maps[entity_idx];
                         let form_name = h_obj.get("as").and_then(Value::as_str).unwrap_or("main");
-                        let form_idx = form_map.get(form_name).copied().unwrap_or(default_form_idx);
+                        let form_idx = form_names.iter().position(|&k| k == form_name).unwrap_or(default_form_idx);
                         let order = h_obj
                             .get("order")
                             .and_then(Value::as_i64)
