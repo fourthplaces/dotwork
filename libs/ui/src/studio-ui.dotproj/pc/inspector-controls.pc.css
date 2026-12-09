@@ -289,7 +289,7 @@
 
 ._pc_InspectorSlider_input_4abb29f3_0 {
   appearance: none;
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--dw-tintActive, rgba(255, 255, 255, 0.13));
   cursor: pointer;
   height: 3px;
   margin: 0;
@@ -368,7 +368,7 @@
 
 ._pc_InspectorProvenanceChip_span_5f7fe897_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-muted, #8d8c88);
   display: inline-flex;
@@ -515,7 +515,7 @@
 
 ._pc_InspectorAngleField_div_860b272c_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   cursor: grab;
   display: flex;
@@ -625,7 +625,7 @@
 
 ._pc_InspectorToggle_button_92f818fc_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
   border: 1px solid var(--dw-borderStrong, #343440);
   cursor: pointer;
   display: inline-flex;
@@ -661,7 +661,7 @@
 
 ._pc_InspectorColorChip_label_bd5c10f5_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-border, #24242c);
   cursor: pointer;
   display: inline-flex;
@@ -682,7 +682,7 @@
 
 ._pc_InspectorColorChip_span_330198f6_0 {
   background: var(--dw-slotBlue, #6095ff);
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border: 1px solid var(--dw-tintBorder, rgba(255, 255, 255, 0.18));
   flex-shrink: 0;
   height: 12px;
   border-radius: 3px;
@@ -711,7 +711,7 @@
 ._pc_InspectorSwatchBtn_button_38d05f2c_0 {
   aspect-ratio: 1;
   background: var(--dw-slotBlue, #6095ff);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border: 1px solid var(--dw-tintBorder, rgba(255, 255, 255, 0.18));
   cursor: pointer;
   max-width: 18px;
   padding: 0;
@@ -755,7 +755,7 @@
 }
 
 ._pc_InspectorTextInput_input_9d19406f_0 {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-border, #24242c);
   color: var(--dw-ink, #f3f2ed);
   font-family: inherit;
@@ -801,7 +801,7 @@
 
 ._pc_InspectorMicroBtn_button_10f71c1c_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-border, #24242c);
   color: var(--dw-prose, #d4d3ce);
   cursor: pointer;
@@ -842,7 +842,7 @@
 }
 
 ._pc_InspectorPill_button_05cd3f21_0 {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-border, #24242c);
   color: var(--dw-prose, #d4d3ce);
   cursor: pointer;
@@ -881,7 +881,7 @@
 
 ._pc_InspectorActionBtn_button_f5a919e6_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-borderStrong, #343440);
   color: var(--dw-prose, #d4d3ce);
   cursor: pointer;
@@ -995,7 +995,7 @@
 
 ._pc_InspectorTokenChip_button_9f20d1d5_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-border, #24242c);
   color: var(--dw-muted, #8d8c88);
   cursor: pointer;
@@ -1029,7 +1029,7 @@
 
 ._pc_InspectorLinkToggle_button_1e17816c_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border: 1px solid var(--dw-border, #24242c);
   color: var(--dw-muted, #8d8c88);
   cursor: pointer;
@@ -1089,7 +1089,7 @@
   background-image: linear-gradient(45deg, rgba(255,255,255,0.14) 25%, transparent 25%), linear-gradient(-45deg, rgba(255,255,255,0.14) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.14) 75%), linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.14) 75%);
   background-position: 0 0, 0 4px, 4px -4px, -4px 0;
   background-size: 8px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border: 1px solid var(--dw-tintBorder, rgba(255, 255, 255, 0.18));
   flex-shrink: 0;
   height: 16px;
   overflow: hidden;
@@ -1388,7 +1388,7 @@
   background-image: linear-gradient(45deg, rgba(255,255,255,0.14) 25%, transparent 25%), linear-gradient(-45deg, rgba(255,255,255,0.14) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.14) 75%), linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.14) 75%);
   background-position: 0 0, 0 4px, 4px -4px, -4px 0;
   background-size: 8px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  border: 1px solid var(--dw-tintBorder, rgba(255, 255, 255, 0.18));
   cursor: pointer;
   flex-shrink: 0;
   height: 20px;

@@ -117,7 +117,11 @@
 
 .dw-toast--error {
   border-color: var(--dw-danger);
-  color: #ffd5da;
+  color: var(--dw-dangerInk);
+}
+
+[data-pc-variant~="light"] .dw-toast {
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
 }
 
 .dw-pill-btn {
@@ -126,7 +130,7 @@
   border: 1px solid var(--dw-border);
   font-size: 12px;
   color: var(--dw-ink);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--dw-tint-subtle);
 }
 
 .dw-pill-btn:hover {
@@ -144,7 +148,7 @@
   margin: 8px 10px 0;
   padding: 7px 10px;
   border-radius: 8px;
-  background: rgba(236, 235, 230, 0.09);
+  background: var(--dw-tint-hover);
   border: 1px solid var(--dw-border-strong);
   display: flex;
   align-items: center;

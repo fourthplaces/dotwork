@@ -1,7 +1,7 @@
 ._pc_BadgePill_span_6fc8f957_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--dw-faint, #5f5e5a);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
+  color: var(--dw-muted, #8d8c88);
   display: inline-flex;
   flex-shrink: 0;
   font-size: var(--dw-text2xs, 10px);
@@ -87,13 +87,13 @@
 }
 
 ._pc_MenuRow_button_c785098c_0.v-hovered, ._pc_MenuRow_button_c785098c_0:hover {
-  background: rgba(236, 235, 230, 0.09);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
   color: var(--dw-ink, #f3f2ed);
 }
 
 ._pc_MenuRow_button_c785098c_0.v-active {
-  background: rgba(110, 231, 183, 0.12);
-  color: #ecfdf5;
+  background: rgba(110, 231, 183, 0.14);
+  color: var(--dw-canvasGreen, #6ee7b7);
 }
 
 ._pc_MenuRow_button_c785098c_0.v-danger {
@@ -101,8 +101,8 @@
 }
 
 ._pc_MenuRow_button_c785098c_0.v-danger.v-hovered, ._pc_MenuRow_button_c785098c_0.v-danger:hover {
-  background: rgba(255, 92, 92, 0.14);
-  color: #fecaca;
+  background: var(--dw-dangerBg, rgba(224, 92, 92, 0.22));
+  color: var(--dw-dangerInk, #fca5a5);
 }
 
 ._pc_MenuRow_span_4257ef69_0 {
@@ -138,6 +138,11 @@
   font-size: var(--dw-textSm, 12px);
   overflow: hidden;
   border-radius: 12px;
+}
+
+:host([data-pc-variant~="light"]) ._pc_Panel_aside_f130f889_0, [data-pc-variant~="light"] ._pc_Panel_aside_f130f889_0 {
+  border: 1px solid var(--dw-border, #24242c);
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
 }
 
 ._pc_Panel_aside_f130f889_0.v-left {

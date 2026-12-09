@@ -4,6 +4,10 @@
   --dw-panel-strong: var(--dw-panelStrong);
   --dw-panel-hover: var(--dw-panelHover);
   --dw-surface-hover: var(--dw-surfaceHover);
+  --dw-tint-subtle: var(--dw-tintSubtle);
+  --dw-tint-hover: var(--dw-tintHover);
+  --dw-tint-active: var(--dw-tintActive);
+  --dw-tint-border: var(--dw-tintBorder);
   --dw-border-strong: var(--dw-borderStrong);
   --dw-ink-dim: var(--dw-inkDim);
   --dw-ink-muted: var(--dw-muted);

@@ -37,13 +37,13 @@
 }
 
 ._pc_StageToolBtn_button_32006044_0.v-hovered {
-  background: rgba(236, 235, 230, 0.09);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
   color: var(--dw-ink, #f3f2ed);
 }
 
 ._pc_StageToolBtn_button_32006044_0.v-active {
-  background: var(--dw-ink, #f3f2ed);
-  color: var(--dw-bg, #0a0a0d);
+  background: var(--dw-ivory, #f2f0e8);
+  color: var(--dw-ivoryInk, #101217);
 }
 
 ._pc_StageToolBtn_button_32006044_0.v-disabled {
@@ -106,13 +106,13 @@
 }
 
 ._pc_StageModeBtn_button_869db6d1_0.v-hovered, ._pc_StageModeBtn_button_869db6d1_0:hover {
-  background: rgba(236, 235, 230, 0.09);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
   color: var(--dw-ink, #f3f2ed);
 }
 
 ._pc_StageModeBtn_button_869db6d1_0.v-active {
-  background: var(--dw-ink, #f3f2ed);
-  color: var(--dw-bg, #0a0a0d);
+  background: var(--dw-ivory, #f2f0e8);
+  color: var(--dw-ivoryInk, #101217);
   font-weight: 600;
 }
 
@@ -151,14 +151,14 @@
 }
 
 ._pc_PipelineStageBtn_button_db2caca4_0.v-hovered {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--dw-tintHover, rgba(255, 255, 255, 0.08));
   color: var(--dw-ink, #f3f2ed);
 }
 
 ._pc_PipelineStageBtn_button_db2caca4_0.v-active {
-  background: var(--dw-ink, #f3f2ed);
-  border: 1px solid var(--dw-ink, #f3f2ed);
-  color: var(--dw-bg, #0a0a0d);
+  background: var(--dw-ivory, #f2f0e8);
+  border: 1px solid var(--dw-ivory, #f2f0e8);
+  color: var(--dw-ivoryInk, #101217);
 }
 
 ._pc_PipelineStageBtn_button_db2caca4_0.v-disabled {

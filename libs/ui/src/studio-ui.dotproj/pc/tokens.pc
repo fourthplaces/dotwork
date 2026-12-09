@@ -23,6 +23,10 @@ public token {
   surfaceHover: #1c1c22
   glass: rgba(16, 16, 20, 0.9)
   panelGlass: rgba(15, 16, 21, 0.72)
+  tintSubtle: rgba(255, 255, 255, 0.035)
+  tintHover: rgba(255, 255, 255, 0.08)
+  tintActive: rgba(255, 255, 255, 0.13)
+  tintBorder: rgba(255, 255, 255, 0.18)
   border: #24242c
   borderStrong: #343440
   ink: #f3f2ed
@@ -83,23 +87,27 @@ public token {
 }
 
 token variant light {
-  bg: #f4f5f7
+  bg: #f0f1f4
   panel: #ffffff
-  panelStrong: #eef0f4
-  panelHover: rgba(17, 18, 22, 0.055)
-  surface: #ffffff
-  surfaceHover: #eef0f4
-  glass: rgba(255, 255, 255, 0.92)
-  panelGlass: rgba(255, 255, 255, 0.74)
-  border: #e2e5ec
-  borderStrong: #cbd1dc
-  ink: #111216
-  inkDim: rgba(17, 18, 22, 0.58)
-  prose: #2c2f38
-  muted: #5d6270
-  faint: #757b8a
-  ivory: #111216
-  ivoryInk: #f4f5f7
+  panelStrong: #f5f6f8
+  panelHover: rgba(15, 23, 42, 0.05)
+  surface: #f6f7f9
+  surfaceHover: #ebedf2
+  glass: rgba(255, 255, 255, 0.97)
+  panelGlass: rgba(255, 255, 255, 0.96)
+  tintSubtle: rgba(15, 23, 42, 0.035)
+  tintHover: rgba(15, 23, 42, 0.065)
+  tintActive: rgba(15, 23, 42, 0.11)
+  tintBorder: rgba(15, 23, 42, 0.16)
+  border: rgba(15, 23, 42, 0.09)
+  borderStrong: rgba(15, 23, 42, 0.16)
+  ink: #0f172a
+  inkDim: rgba(15, 23, 42, 0.56)
+  prose: #334155
+  muted: #64748b
+  faint: #94a3b8
+  ivory: #0f172a
+  ivoryInk: #ffffff
 
   componentInk: #6d28d9
   instanceInk: #7c3aed

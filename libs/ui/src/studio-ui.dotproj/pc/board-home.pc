@@ -140,7 +140,7 @@ public component ProjectCard {
         position: relative
         width: 100%
         aspectRatio: "16 / 10"
-        background: rgba(255, 255, 255, 0.03)
+        background: theme.tintSubtle
         borderBottom: { width: 1px, style: solid, color: theme.border }
         overflow: hidden
       }
@@ -228,7 +228,7 @@ public component PaletteTile {
     }
     style variant hovered {
       border: { width: 1px, style: solid, color: theme.ink }
-      background: rgba(255, 255, 255, 0.03)
+      background: theme.tintSubtle
     }
 
     div swatch {
@@ -236,7 +236,7 @@ public component PaletteTile {
         width: 28px
         height: 28px
         radius: theme.radiusPill
-        border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.22) }
+        border: { width: 1px, style: solid, color: theme.tintBorder }
       }
       slot swatch
     }

@@ -53,7 +53,7 @@
 
 ._pc_ScopeSubhead_div_98c365dd_0 {
   align-items: center;
-  background: rgba(236, 235, 230, 0.02);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
   border-bottom: 1px solid var(--dw-border, #24242c);
   display: flex;
   flex-shrink: 0;
@@ -63,8 +63,8 @@
 
 ._pc_SegmentedPillGroup_div_cea903df_0 {
   align-items: center;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--dw-tintSubtle, rgba(255, 255, 255, 0.035));
+  border: 1px solid var(--dw-border, #24242c);
   display: flex;
   gap: var(--dw-space02, 4px);
   padding: var(--dw-space02, 4px);
@@ -95,7 +95,7 @@
 }
 
 ._pc_SegmentedPillBtn_button_b41e118d_0.v-active {
-  background: rgba(236, 235, 230, 0.14);
+  background: var(--dw-tintActive, rgba(255, 255, 255, 0.13));
   color: var(--dw-ink, #f3f2ed);
   font-weight: 560;
 }
@@ -335,7 +335,7 @@
 }
 
 ._pc_PseudoStateHeader_span_c233d8c8_0 {
-  color: #c4b5fd;
+  color: var(--dw-componentInk, #e9d5ff);
 }
 
 :host([data-pc-variant~="light"]) ._pc_PseudoStateHeader_div_2faeab73_0 ._pc_PseudoStateHeader_span_c233d8c8_0, [data-pc-variant~="light"] ._pc_PseudoStateHeader_div_2faeab73_0 ._pc_PseudoStateHeader_span_c233d8c8_0 {

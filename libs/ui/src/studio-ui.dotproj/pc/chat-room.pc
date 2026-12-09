@@ -19,7 +19,7 @@ public component RoomThreadBar {
       padding: { x: theme.space04, y: theme.space03 }
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.035)
+      background: theme.tintSubtle
     }
     style variant resolved {
       borderColor: rgba(110, 231, 183, 0.28)
@@ -64,7 +64,7 @@ public component RoomActionBtn {
       padding: { x: theme.space04, y: 5px }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.05)
+      background: theme.tintSubtle
       color: theme.ink
       font: { family: inherit, size: theme.textXs, weight: 550 }
       whiteSpace: nowrap
@@ -73,9 +73,9 @@ public component RoomActionBtn {
       transition: background 110ms ease, color 110ms ease, border-color 110ms ease
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.12)
+      background: theme.tintHover
       color: theme.ink
-      borderColor: rgba(255, 255, 255, 0.28)
+      borderColor: theme.tintBorder
     }
     style variant accent {
       borderColor: rgba(110, 231, 183, 0.42)
@@ -136,7 +136,7 @@ public component ChatAgentBubble {
       padding: { x: theme.space06, y: theme.space05 }
       radius: 12px
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.035)
+      background: theme.tintSubtle
       color: theme.ink
       font: { size: theme.textSm, weight: 430 }
       lineHeight: 1.6
@@ -171,7 +171,7 @@ public component QuickReplyChip {
       padding: { x: theme.space04, y: 6px }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.05)
+      background: theme.tintSubtle
       color: theme.prose
       font: { family: inherit, size: theme.textXs, weight: 520 }
       cursor: pointer
@@ -606,7 +606,7 @@ public component DiagnosticsBadge {
     }
     style variant hovered {
       background: theme.surfaceHover
-      borderColor: rgba(255, 255, 255, 0.3)
+      borderColor: theme.tintBorder
       color: theme.ink
     }
     style variant clean {
@@ -616,7 +616,7 @@ public component DiagnosticsBadge {
     style variant warn {
       borderColor: rgba(251, 191, 36, 0.42)
       background: rgba(251, 191, 36, 0.1)
-      color: #fde68a
+      color: theme.warnInk
     }
     style variant error {
       borderColor: rgba(252, 165, 165, 0.48)
@@ -648,13 +648,16 @@ public component DiagnosticsPopover {
       padding: theme.space04
       radius: 12px
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(14, 14, 18, 0.96)
+      background: theme.glass
       backdropFilter: blur(18px)
       color: theme.ink
       shadow: { x: 0, y: 18px, blur: 44px, color: rgba(0, 0, 0, 0.65) }
       display: flex
       flexDirection: column
       gap: theme.space03
+    }
+    style variant theme.light {
+      shadow: { x: 0, y: 12px, blur: 32px, color: rgba(15, 23, 42, 0.14) }
     }
 
     div header {
@@ -696,14 +699,14 @@ public component DiagnosticRow {
       padding: { x: theme.space03, y: theme.space03 }
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.03)
+      background: theme.tintSubtle
       display: flex
       flexDirection: column
       gap: theme.space01
       transition: background 110ms ease, border-color 110ms ease
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.06)
+      background: theme.tintHover
       borderColor: theme.borderStrong
     }
     style variant error {
@@ -952,7 +955,7 @@ public component RoomAttachmentChip {
       padding: { x: theme.space03, y: theme.space01 }
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.04)
+      background: theme.tintSubtle
       maxWidth: 100%
     }
 
@@ -1104,14 +1107,14 @@ public component RoomPromptOptionBtn {
       padding: { x: theme.space03, y: theme.space02 }
       radius: theme.radiusSm
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.035)
+      background: theme.tintSubtle
       color: theme.ink
       font: { family: inherit, size: theme.textXs, weight: 520 }
       cursor: pointer
       transition: background 110ms ease, border-color 110ms ease
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.08)
+      background: theme.tintHover
       borderColor: rgba(125, 211, 252, 0.45)
     }
     style variant selected {
@@ -1168,7 +1171,7 @@ public component RoomGalleryCard {
       padding: theme.space02
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.03)
+      background: theme.tintSubtle
       color: theme.ink
       textAlign: left
       font: { family: inherit, size: theme.textXs }
@@ -1176,7 +1179,7 @@ public component RoomGalleryCard {
       transition: background 110ms ease, border-color 110ms ease
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.07)
+      background: theme.tintHover
       borderColor: rgba(125, 211, 252, 0.42)
     }
     style variant selected {
@@ -1234,15 +1237,15 @@ public component RoomReactionPill {
       padding: { x: theme.space02, y: 1px }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.05)
+      background: theme.tintSubtle
       color: theme.ink
       font: { family: inherit, size: theme.text2xs, weight: 550 }
       cursor: pointer
       transition: background 110ms ease, border-color 110ms ease
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.11)
-      borderColor: rgba(255, 255, 255, 0.3)
+      background: theme.tintHover
+      borderColor: theme.tintBorder
     }
 
     slot emoji {

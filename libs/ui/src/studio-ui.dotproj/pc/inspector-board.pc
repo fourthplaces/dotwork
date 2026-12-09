@@ -43,7 +43,7 @@ public component InspectorControlRow {
       padding: { x: theme.space05, y: theme.space04 }
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.025)
+      background: theme.tintSubtle
     }
     style variant overridden {
       borderColor: rgba(96, 149, 255, 0.36)
@@ -119,7 +119,7 @@ public component InspectorSliderBar {
       width: 100%
       height: 6px
       radius: theme.radiusPill
-      background: rgba(255, 255, 255, 0.09)
+      background: theme.tintHover
       display: flex
       alignItems: center
     }
@@ -157,7 +157,7 @@ public component InspectorSwatchChip {
       padding: { x: theme.space03, y: theme.space02 }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.04)
+      background: theme.tintSubtle
       color: theme.prose
       font: { family: inherit, size: theme.text2xs, weight: 550 }
       whiteSpace: nowrap
@@ -198,7 +198,7 @@ public component BoardNodeCard {
       transition: border-color 120ms ease, background 120ms ease
     }
     style variant hovered {
-      borderColor: rgba(255, 255, 255, 0.32)
+      borderColor: theme.tintBorder
       background: theme.surfaceHover
     }
     style variant active {
@@ -267,7 +267,7 @@ public component ActivityRow {
       padding: { x: theme.space04, y: theme.space03 }
       radius: theme.radiusMd
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.025)
+      background: theme.tintSubtle
       transition: background 110ms ease
     }
     style variant agent {

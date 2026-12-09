@@ -24,7 +24,7 @@ public component SidebarTabBar {
         gap: theme.space02
         padding: theme.space02
         radius: 8px
-        background: rgba(255, 255, 255, 0.04)
+        background: theme.tintSubtle
       }
       slot tabs {
         SidebarTab(active: true) {
@@ -63,7 +63,7 @@ public component SidebarTab {
       color: theme.ink
     }
     style variant active {
-      background: rgba(255, 255, 255, 0.1)
+      background: theme.tintActive
       color: theme.ink
       font: { weight: 550 }
     }
@@ -289,8 +289,8 @@ public component ComponentDefRow {
       transition: background 90ms ease, color 90ms ease
     }
     style variant hovered {
-      background: rgba(236, 235, 230, 0.06)
-      color: #f3e8ff
+      background: theme.tintHover
+      color: theme.componentInk
     }
 
     slot icon
@@ -349,19 +349,15 @@ public component RowIconAction {
       transition: color 100ms ease, background 100ms ease
     }
     style variant hovered {
-      background: rgba(255, 255, 255, 0.09)
-      color: theme.ink
-    }
-    style variant theme.light + hovered {
-      background: rgba(15, 23, 42, 0.08)
+      background: theme.tintHover
       color: theme.ink
     }
     style variant slot {
-      color: #93c5fd
+      color: theme.slotText
     }
     style variant slot + hovered {
-      background: rgba(96, 149, 255, 0.2)
-      color: #eff6ff
+      background: rgba(96, 149, 255, 0.18)
+      color: theme.slotBlue
     }
     style variant danger + hovered {
       background: rgba(255, 92, 92, 0.16)

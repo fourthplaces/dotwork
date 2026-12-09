@@ -419,7 +419,7 @@ public component InspectorProvenanceChip {
       padding: { x: 6px, y: 1px }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.04)
+      background: theme.tintSubtle
       color: theme.muted
       font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 9.5px, weight: 550 }
       lineHeight: 1.4
@@ -504,7 +504,7 @@ public component InspectorSlider {
         width: 100%
         height: 3px
         radius: theme.radiusPill
-        background: rgba(255, 255, 255, 0.14)
+        background: theme.tintActive
         outline: none
         cursor: pointer
         margin: 0
@@ -673,7 +673,7 @@ public component InspectorAngleField {
         height: 26px
         radius: theme.radiusPill
         border: { width: 1px, style: solid, color: theme.borderStrong }
-        background: rgba(255, 255, 255, 0.04)
+        background: theme.tintSubtle
         display: flex
         alignItems: center
         justifyContent: center
@@ -842,7 +842,7 @@ public component InspectorToggle {
       padding: theme.space01
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.08)
+      background: theme.tintHover
       display: inline-flex
       alignItems: center
       cursor: pointer
@@ -886,7 +886,7 @@ public component InspectorColorChip {
       padding: { top: 3px, right: 7px, bottom: 3px, left: 5px }
       radius: 6px
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.04)
+      background: theme.tintSubtle
       cursor: pointer
       transition: border-color 110ms ease, background 110ms ease
     }
@@ -901,7 +901,7 @@ public component InspectorColorChip {
         width: 12px
         height: 12px
         radius: 3px
-        border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.24) }
+        border: { width: 1px, style: solid, color: theme.tintBorder }
         background: theme.slotBlue
         flexShrink: 0
       }
@@ -979,7 +979,7 @@ public component InspectorSwatchBtn {
       maxWidth: 18px
       padding: 0
       radius: 4px
-      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.2) }
+      border: { width: 1px, style: solid, color: theme.tintBorder }
       background: theme.slotBlue
       cursor: pointer
       transition: transform 110ms ease, border-color 110ms ease, box-shadow 110ms ease
@@ -1013,7 +1013,7 @@ public component InspectorTextInput {
       padding: { x: theme.space03, y: 0 }
       radius: 6px
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.04)
+      background: theme.tintSubtle
       color: theme.ink
       font: { family: inherit, size: theme.textXs, weight: 450 }
       outline: none
@@ -1074,7 +1074,7 @@ public component InspectorMicroBtn {
       padding: { x: theme.space03, y: 0 }
       radius: 6px
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.05)
+      background: theme.tintSubtle
       color: theme.prose
       font: { family: inherit, size: 11px, weight: 500 }
       display: inline-flex
@@ -1143,7 +1143,7 @@ public component InspectorPill {
       padding: { x: 9px, y: 0 }
       radius: theme.radiusPill
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.04)
+      background: theme.tintSubtle
       color: theme.prose
       font: { family: inherit, size: 11px, weight: 500 }
       cursor: pointer
@@ -1190,7 +1190,7 @@ public component InspectorActionBtn {
       padding: { x: theme.space03, y: 0 }
       radius: 6px
       border: { width: 1px, style: solid, color: theme.borderStrong }
-      background: rgba(255, 255, 255, 0.05)
+      background: theme.tintSubtle
       color: theme.prose
       font: { family: inherit, size: theme.textXs, weight: 520 }
       display: inline-flex
@@ -1352,7 +1352,7 @@ public component InspectorTokenChip {
       padding: { x: 6px, y: 0 }
       radius: theme.radiusSm
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.03)
+      background: theme.tintSubtle
       color: theme.muted
       font: { family: "ui-monospace, SFMono-Regular, Menlo, monospace", size: 9.5px, weight: 500 }
       display: inline-flex
@@ -1395,7 +1395,7 @@ public component InspectorLinkToggle {
       padding: 0
       radius: theme.radiusSm
       border: { width: 1px, style: solid, color: theme.border }
-      background: rgba(255, 255, 255, 0.03)
+      background: theme.tintSubtle
       color: theme.muted
       font: { size: 11px }
       display: inline-flex
@@ -1483,7 +1483,7 @@ public component ColorFieldTrigger {
         width: 16px
         height: 16px
         radius: theme.radiusSm
-        border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.24) }
+        border: { width: 1px, style: solid, color: theme.tintBorder }
         overflow: hidden
         flexShrink: 0
       }
@@ -1872,7 +1872,7 @@ public component ColorTokenSwatch {
       height: 20px
       padding: 0
       radius: theme.radiusSm
-      border: { width: 1px, style: solid, color: rgba(255, 255, 255, 0.22) }
+      border: { width: 1px, style: solid, color: theme.tintBorder }
       overflow: hidden
       cursor: pointer
       flexShrink: 0
