@@ -1702,7 +1702,6 @@ export function StageBottomBar(props: {
     if (ent) return ent.name;
     return null;
   }, [activeSceneIndex, entities, pcTree, runtimeLayers, selectedEntityId]);
-  if (previewMode) return null;
 
   const activeScopeTargetId =
     (scopeStack.length > 1 ? scopeStack[scopeStack.length - 1]!.targetId : null) ??
