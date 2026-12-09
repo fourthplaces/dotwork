@@ -53,7 +53,7 @@ data class DotworkPortableGpuSpec(
  * Supports all three canonical Dotwork runtime classes:
  * - `SKIN` (`dotwork/skin`): multi-pass shader skins driven by Rust `DotworkNativeSession` + Naga GLSL ES 3.00
  * - `BRUSHWORK` (`dotwork/brushwork`): painterly storybooks driven by Rust `DotworkNativeBrushwork` + Naga GLSL ES 3.00
- * - `PORTABLE_GPU` (`custom/*` portable-gpu): custom multi-pass instanced GPU engines + Naga GLSL ES 3.00
+ * - `PORTABLE_GPU` (custom `portable-gpu` engines): multi-pass instanced GPU engines + Naga GLSL ES 3.00
  *
  * Zero runtime shader translation, zero WebView, zero third-party JSON/ZIP dependencies.
  */
