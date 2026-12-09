@@ -8,14 +8,14 @@ import {
   type SurfaceRunnerDescriptor,
 } from '@dotwork/code-runtime';
 import { isSafeRelativeEnginePath, type RenderEnginePlugin } from '@dotwork/stage-protocol';
-import { DotworkStudio, type StudioSessionSnapshot } from '@dotwork/studio';
+import { dispatchStudioDeepLink, DotworkStudio, type StudioSessionSnapshot } from '@dotwork/studio';
 import {
   COMPACT_CANVAS_BREAKPOINT_PX,
   DEFAULT_SERVER_BASE,
   parseEmbedParams,
   type EmbedParams,
 } from '../embedParams';
-import { postContext, readEmbedTarget } from '../embedTarget';
+import { postContext, readEmbedTarget, subscribeHostFocus } from '../embedTarget';
 import { buildRegistryForSession, resolveTargetId, toStudioProject } from '../machine/registry';
 import type { OpenedTab } from '../machine/types';
 
@@ -360,6 +360,33 @@ export function EmbedStudioView(): React.ReactElement {
     const title = resolved.snapshot.title || 'Untitled Project';
     document.title = `${title} • Dotwork`;
   }, [resolved]);
+
+  const pendingHostFocusRef = useRef<string | null>(null);
+  const resolvedSessionIdRef = useRef<string | null>(null);
+  resolvedSessionIdRef.current = resolved?.sessionId ?? null;
+
+  useEffect(() => {
+    return subscribeHostFocus(target, (uri) => {
+      const sid = resolvedSessionIdRef.current;
+      if (sid) {
+        dispatchStudioDeepLink(uri, sid);
+      } else {
+        pendingHostFocusRef.current = uri;
+      }
+    });
+  }, [target]);
+
+  useEffect(() => {
+    const sid = resolved?.sessionId;
+    const queued = pendingHostFocusRef.current;
+    if (!sid || !queued) return;
+    pendingHostFocusRef.current = null;
+    // Defer one tick so `<DotworkStudio />`'s WebAttentionAdapter mounts its listener first.
+    const timer = window.setTimeout(() => {
+      dispatchStudioDeepLink(queued, sid);
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [resolved?.sessionId]);
 
   const studioConfig = useMemo(() => {
     if (!resolved) return null;

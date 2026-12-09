@@ -18,6 +18,7 @@ import { resolveTrustedHttpBase, resolveTrustedOrigin } from '@dotwork/stage-pro
 export interface EmbedTarget {
   server: string;
   parentOrigin: string | null;
+  explicitParentOrigin: boolean;
   sessionId: string | null;
   openPath: string | null;
   layout: 'slim' | 'full';
@@ -41,9 +42,8 @@ export function readEmbedTarget(search: string, origin: string, pathname: string
   const derivedBase = servedByServer ? `${origin}${pathname.slice(0, studioIdx)}` : DEFAULT_SERVER;
   const explicitServer = resolveTrustedHttpBase(text('server'), origin);
   const server = (explicitServer ?? derivedBase).replace(/\/+$/, '');
-  const parentOrigin =
-    resolveTrustedOrigin(text('parentOrigin'), origin) ??
-    resolveTrustedOrigin(origin, origin);
+  const trustedExplicitParent = resolveTrustedOrigin(text('parentOrigin'), origin);
+  const parentOrigin = trustedExplicitParent ?? resolveTrustedOrigin(origin, origin);
   const embed = text('embed');
   const rawViewport = text('viewport');
   const viewport: 'auto' | 'mobile' | 'desktop' =
@@ -55,6 +55,7 @@ export function readEmbedTarget(search: string, origin: string, pathname: string
   return {
     server,
     parentOrigin,
+    explicitParentOrigin: trustedExplicitParent !== null,
     sessionId: text('session'),
     openPath: text('open'),
     layout: text('layout') === 'full' ? 'full' : 'slim',
@@ -70,6 +71,18 @@ export interface ContextMessage {
   data: unknown;
 }
 
+function resolveEffectiveParentOrigin(target: EmbedTarget, win: Window): string | null {
+  if (target.explicitParentOrigin && target.parentOrigin) {
+    return target.parentOrigin;
+  }
+  const currentOrigin = typeof win.location?.origin === 'string' ? win.location.origin : null;
+  const refOrigin =
+    typeof win.document?.referrer === 'string'
+      ? resolveTrustedOrigin(win.document.referrer, currentOrigin)
+      : null;
+  return refOrigin ?? target.parentOrigin;
+}
+
 /** Posts a selection to whichever host is listening; a no-op on a plain page. */
 export function postContext(target: EmbedTarget, label: string, data: unknown, win: Window = window): void {
   const message: ContextMessage = { type: 'context', label, data };
@@ -77,14 +90,38 @@ export function postContext(target: EmbedTarget, label: string, data: unknown, w
     .webkit?.messageHandlers;
   if (target.hostHandler) handlers?.[target.hostHandler]?.postMessage(message);
   if (win.parent && win.parent !== win) {
-    const currentOrigin = typeof win.location?.origin === 'string' ? win.location.origin : null;
-    const refOrigin =
-      typeof win.document?.referrer === 'string'
-        ? resolveTrustedOrigin(win.document.referrer, currentOrigin)
-        : null;
-    const targetOrigin = target.parentOrigin ?? refOrigin;
+    const targetOrigin = resolveEffectiveParentOrigin(target, win);
     if (targetOrigin) {
       win.parent.postMessage({ source: 'dotwork', ...message }, targetOrigin);
     }
   }
+}
+
+/**
+ * Listens for zero-reload host focus commands (`{ type: 'fourthplaces:focus' | 'focus', uri }`)
+ * strictly bound to `win.parent` and the validated parent origin (never wildcard).
+ */
+export function subscribeHostFocus(
+  target: EmbedTarget,
+  onFocus: (uri: string) => void,
+  win: Window = window,
+): () => void {
+  if (!win || !win.parent || win.parent === win || typeof win.addEventListener !== 'function') {
+    return () => {};
+  }
+  const onMessage = (ev: MessageEvent) => {
+    if (ev.source !== win.parent) return;
+    const expectedOrigin = resolveEffectiveParentOrigin(target, win);
+    if (!expectedOrigin || ev.origin !== expectedOrigin) return;
+    const raw = ev.data;
+    if (!raw || typeof raw !== 'object') return;
+    const msg = raw as Record<string, unknown>;
+    const kind = typeof msg.type === 'string' ? msg.type : '';
+    if (kind !== 'fourthplaces:focus' && kind !== 'focus') return;
+    const uri = typeof msg.uri === 'string' ? msg.uri.trim() : '';
+    if (!uri) return;
+    onFocus(uri);
+  };
+  win.addEventListener('message', onMessage);
+  return () => win.removeEventListener('message', onMessage);
 }

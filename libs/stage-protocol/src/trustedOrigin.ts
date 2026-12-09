@@ -39,12 +39,31 @@ export function resolveTrustedHttpBase(
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
 }
 
-/** Validate a candidate URL and return its clean `origin` if same-origin or loopback. */
+/**
+ * Validate a candidate URL and return its clean `origin` if same-origin, loopback HTTP(S),
+ * or the Tauri v2 desktop origin (`tauri://localhost`).
+ */
 export function resolveTrustedOrigin(
   candidate: string | null | undefined,
   currentOrigin?: string | null,
 ): string | null {
-  const base = resolveTrustedHttpBase(candidate, currentOrigin);
+  const trimmed = candidate?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === 'tauri:' &&
+      parsed.hostname.toLowerCase() === 'localhost' &&
+      !parsed.port &&
+      !parsed.username &&
+      !parsed.password
+    ) {
+      return 'tauri://localhost';
+    }
+  } catch {
+    return null;
+  }
+  const base = resolveTrustedHttpBase(trimmed, currentOrigin);
   if (!base) return null;
   try {
     return new URL(base).origin;
