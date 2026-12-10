@@ -916,6 +916,15 @@ export const stageEngine: EngineCreator<DotworkState, DotworkEvent, StageEngineD
           host.send({ kind: 'selectTimeline', timelineId: event.timelineId });
           return;
         }
+        case 'ui/previewViewportWidthSelected': {
+          const val = state.stage.previewViewportWidth ?? 0;
+          if (host.authoring?.setControl) {
+            host.authoring.setControl('previewViewportWidth', val);
+          } else {
+            host.send({ kind: 'setControl', controlId: 'previewViewportWidth', value: val });
+          }
+          return;
+        }
         case 'ui/docVariantToggled': {
           const val = state.stage.activeDocVariants.join(' ');
           if (host.authoring?.setControl) {

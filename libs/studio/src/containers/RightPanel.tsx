@@ -15,6 +15,8 @@ import {
   type PcInspectorPseudoStyleGroup,
   type PcInspectorStyleItem,
   type PcInspectorUsedByItem,
+  type PcTargetSibling,
+  type PreviewEnvProps,
   type SaveColorTokenRequest,
   type SaveColorTokenResult,
   type ThreadViewActivePeer,
@@ -189,6 +191,8 @@ export function RightPanel(props: {
   const pcPages = useDotwork((s) => s.session.pcPages);
   const stageRects = useDotwork((s) => s.stage.rects);
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
+  const previewViewportWidth = useDotwork((s) => s.stage.previewViewportWidth);
+  const pcDiagnostics = useDotwork((s) => s.stage.pcDiagnostics);
   const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
   const entityRows = useDotwork(selectEntityRows);
   const activeCompScope = useDotwork(selectActiveComponentScope);
@@ -467,10 +471,37 @@ export function RightPanel(props: {
           })),
       ];
 
+  const stripPrefixLabel = (name: string, prefix: string): string => {
+    const rest = name.startsWith(prefix) ? name.slice(prefix.length) : name;
+    return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : name;
+  };
+  const pageDocVariants = docVariants
+    .filter((dv) => /^page[A-Z]/.test(dv.name) && dv.name !== 'pageWhite')
+    .map((dv) => ({ id: dv.name, label: stripPrefixLabel(dv.name, 'page') }));
+  const accentDocVariants = docVariants
+    .filter((dv) => /^accent[A-Z]/.test(dv.name) && dv.name !== 'accentWhite')
+    .map((dv) => ({ id: dv.name, label: stripPrefixLabel(dv.name, 'accent') }));
+  const hasDarkDocVariant = docVariants.some((dv) => dv.name === 'dark');
+  const isPaperclipTarget = Boolean(pcInterface || pcPages.length > 0);
+  const previewEnv: PreviewEnvProps | null = isPaperclipTarget
+    ? {
+        activeDocVariants,
+        hasDarkVariant: hasDarkDocVariant,
+        pageVariants: pageDocVariants,
+        accentVariants: accentDocVariants,
+        previewViewportWidth,
+        onToggleDocVariant: (name, exclusivePeers) =>
+          send({ type: 'ui/docVariantToggled', name, exclusivePeers }),
+        onSelectViewportWidth: (widthPx) =>
+          send({ type: 'ui/previewViewportWidthSelected', widthPx }),
+      }
+    : null;
+
   const statesSection = (
     <StatesSection
       isEntityScope={isEntityScope && !selectedComponentInterface}
       scopeLabel={selectedComponentInterface?.name ?? null}
+      previewEnv={previewEnv}
       instanceComponent={
         instanceComponent &&
         bareComponentName(instanceComponent.name) !== selectedComponentInterface?.name
@@ -824,11 +855,41 @@ export function RightPanel(props: {
 
   const pcTokenSuggestions = (pcInterface?.tokens ?? []).map((t) => t.name);
 
+  const activeImplementsContract =
+    pcInspectedNode?.implementsContract ?? selectedComponentInterface?.implements ?? null;
+  const activeComponentNameForSwitch =
+    selectedComponentInterface?.name ?? pcInspectedNode?.componentRef ?? pcInspectedNode?.name ?? '';
+  const TARGET_DISPLAY_LABELS: Record<string, string> = {
+    html: 'Web',
+    swiftui: 'iOS',
+    compose: 'Android',
+  };
+  const pcTargetSiblings: PcTargetSibling[] = activeImplementsContract
+    ? pcPages
+        .filter((p) => Boolean(p.target) && p.target in TARGET_DISPLAY_LABELS)
+        .map((p) => ({
+          target: p.target,
+          label: TARGET_DISPLAY_LABELS[p.target] ?? p.label ?? p.target,
+          file: p.path,
+          componentName: activeComponentNameForSwitch,
+          active: p.active || p.path === activeEntryFile,
+          errorCount: pcDiagnostics.filter(
+            (d) =>
+              d.severity === 'error' &&
+              (d.file === p.path || d.file.endsWith(`/${p.path}`)),
+          ).length,
+        }))
+    : [];
+
   const pcPanelSharedProps = {
     nodeId: activePcSourceId,
     nodeName: activePcNode?.name ?? '',
     nodeTag: activePcNode?.tag ?? null,
     activeVariantCombo: variantComboForEdit,
+    implementsContract: activeImplementsContract,
+    targetSiblings: pcTargetSiblings,
+    modes: pcInspectedNode?.modes ?? [],
+    availableModes: pcInspectedNode?.availableModes ?? [],
     frameBounds: isRootFrameSelection ? selectedFrameRect : null,
     styles: pcStyles,
     pseudoStyles: pcPseudoStyles,
@@ -851,6 +912,33 @@ export function RightPanel(props: {
           ? 'All Declarations'
           : 'Style',
     defaultStyleCollapsed: activePcNode?.kind === 'slot' ? false : hasStructuredStyleSections,
+    onSwitchTarget: props.onSelectPcPage
+      ? (file: string, compName: string) => props.onSelectPcPage!(file, compName || undefined)
+      : undefined,
+    onSetModes:
+      props.onPcLayerMutate && !pcIsReadOnly
+        ? (elementId: string, nextModes: string[]) => {
+            if (nextModes.length === 0) {
+              props.onPcLayerMutate!(
+                { op: 'removeElementArg', elementId, arg: 'mode' },
+                'Clear frame mode',
+              );
+              return;
+            }
+            const toModeExpr = (ref: string): PcExpr => ({
+              kind: 'var',
+              value: { segments: ref.split('.').filter(Boolean) },
+            });
+            const value: PcExpr =
+              nextModes.length === 1
+                ? toModeExpr(nextModes[0]!)
+                : { kind: 'list', value: nextModes.map(toModeExpr) };
+            props.onPcLayerMutate!(
+              { op: 'setElementArg', elementId, arg: 'mode', value },
+              `Set mode: ${nextModes.join(', ')}`,
+            );
+          }
+        : undefined,
     onOverrideSlot: props.onOverridePcSlot,
     onResetSlot: props.onPcLayerMutate
       ? (insertId: string, slotName: string) =>

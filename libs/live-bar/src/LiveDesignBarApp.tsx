@@ -15,11 +15,16 @@ import {
   type ImpactGraftStrategy,
 } from '@dotwork/ui';
 import {
+  resolveEditorHandoffUrl,
+  type EditorHandoffSpec,
+} from '@dotwork/stage-protocol';
+import {
   applyFlightCssPatch,
   buildHitForElement,
   clearFlightCssPatch,
   inspectElementAtPoint,
   isEditableElement,
+  toLiveHitTarget,
   type LiveDomHit,
   type PcSourceMap,
 } from './domTarget.ts';
@@ -42,6 +47,8 @@ interface BarConfigResponse {
   refName: string;
   mode: 'draft' | 'disk';
   projectRoot?: string;
+  mcpEndpoint?: string;
+  editorHandoff?: EditorHandoffSpec | null;
   manifest: LiveDraftManifest;
 }
 
@@ -268,39 +275,138 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [armed, targeting, activeHit, saveState?.open]);
 
+  // Open-state shield: keep host dropdowns, popovers, and menus open when clicking any
+  // non-editable button on `<dotwork-design-bar>`. Blocks both focus theft (preventDefault on
+  // pointerdown/mousedown) and document/window outside-click listeners (capture & bubble).
+  useEffect(() => {
+    const host = props.hostElement;
+    const isInsideBar = (e: Event): boolean => {
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      return path.includes(host) || host.contains(e.target as Node);
+    };
+    const onBarPointerOrMouseDown = (e: Event) => {
+      if (!isInsideBar(e)) return;
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      const leaf = path[0] as Element | undefined;
+      if (leaf && isEditableElement(leaf)) return;
+      // Preserve activeElement on open host dropdowns and defeat capture-phase dismiss listeners
+      // (e.g. Radix DismissableLayer) while allowing the separate `click` event to fire our buttons.
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const stopBubbleToHost = (e: Event) => {
+      e.stopPropagation();
+    };
+    const bubbleEvents = [
+      'pointerdown',
+      'mousedown',
+      'pointerup',
+      'mouseup',
+      'click',
+      'contextmenu',
+    ] as const;
+
+    window.addEventListener('pointerdown', onBarPointerOrMouseDown, true);
+    window.addEventListener('mousedown', onBarPointerOrMouseDown, true);
+    for (const ev of bubbleEvents) {
+      host.addEventListener(ev, stopBubbleToHost, false);
+    }
+    return () => {
+      window.removeEventListener('pointerdown', onBarPointerOrMouseDown, true);
+      window.removeEventListener('mousedown', onBarPointerOrMouseDown, true);
+      for (const ev of bubbleEvents) {
+        host.removeEventListener(ev, stopBubbleToHost, false);
+      }
+    };
+  }, [props.hostElement]);
+
   // Hover & click targeting when targeting mode is armed (0 overhead when dormant!).
+  // Suppresses host pointerdown/mousedown/mouseup/click at capture phase so picking an item
+  // inside an open dropdown selects it cleanly without triggering it or closing the menu.
   useEffect(() => {
     if (!targeting) {
       setHoverHit(null);
       return;
     }
     let rafId = 0;
+    const isInsideBar = (e: Event): boolean => {
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      return path.includes(props.hostElement) || props.hostElement.contains(e.target as Node);
+    };
     const onMove = (e: PointerEvent) => {
-      if (props.hostElement.contains(e.target as Node)) return;
+      if (isInsideBar(e)) return;
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         const hit = inspectElementAtPoint(e.clientX, e.clientY, props.hostElement, sourceMap);
         setHoverHit(hit);
       });
     };
+    const onPointerSuppress = (e: Event) => {
+      if (isInsideBar(e)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
     const onClick = (e: MouseEvent) => {
-      if (e.target === props.hostElement || props.hostElement.contains(e.target as Node)) return;
+      if (isInsideBar(e)) return;
       const hit = inspectElementAtPoint(e.clientX, e.clientY, props.hostElement, sourceMap);
       if (!hit) return;
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       setActiveHit(hit);
       setComposerText('');
       setTimeout(() => inputRef.current?.focus(), 0);
     };
     window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerdown', onPointerSuppress, true);
+    window.addEventListener('mousedown', onPointerSuppress, true);
+    window.addEventListener('pointerup', onPointerSuppress, true);
+    window.addEventListener('mouseup', onPointerSuppress, true);
     window.addEventListener('click', onClick, true);
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerdown', onPointerSuppress, true);
+      window.removeEventListener('mousedown', onPointerSuppress, true);
+      window.removeEventListener('pointerup', onPointerSuppress, true);
+      window.removeEventListener('mouseup', onPointerSuppress, true);
       window.removeEventListener('click', onClick, true);
     };
   }, [targeting, props.hostElement, sourceMap]);
+
+  const handleOpenEditor = useCallback(
+    (hit?: LiveDomHit | null) => {
+      const handoff = config?.editorHandoff;
+      if (!handoff || !config?.sessionId) return;
+      const ctx = {
+        sessionId: config.sessionId,
+        refName: config.refName,
+        pcId: hit?.pcId,
+        file: hit?.file,
+        nodeId: hit?.nodeId,
+        componentName: hit?.componentName,
+        layerId: hit?.layerId,
+      };
+      if (handoff.mode === 'event') {
+        window.dispatchEvent(
+          new CustomEvent(handoff.eventName || 'dotwork:open-editor', {
+            detail: {
+              ...ctx,
+              target: hit ? toLiveHitTarget(hit) : null,
+            },
+          }),
+        );
+        return;
+      }
+      if (!handoff.urlTemplate) return;
+      const url = resolveEditorHandoffUrl(handoff.urlTemplate, ctx);
+      if (handoff.mode === 'deeplink') {
+        window.location.assign(url);
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    },
+    [config],
+  );
 
   const dispatchPinTurn = useCallback(
     async (pinId: string, hit: LiveDomHit, prompt: string) => {
@@ -787,7 +893,7 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
             gap: 8,
           }}
         >
-          {/* Semantic layer label + parent breadcrumbs (zero code noise!) */}
+          {/* Semantic layer label + parent breadcrumbs + optional Studio handoff */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
             {activeHit.breadcrumbs.slice(0, 4).map((crumb, idx) => (
               <React.Fragment key={`${crumb.label}-${idx}`}>
@@ -810,6 +916,27 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
                 </button>
               </React.Fragment>
             ))}
+            {config?.editorHandoff && (
+              <button
+                type="button"
+                onClick={() => handleOpenEditor(activeHit)}
+                title={`Open ${activeHit.label} in ${config.editorHandoff.label ?? 'Studio'}`}
+                style={{
+                  marginLeft: 'auto',
+                  background: 'transparent',
+                  color: '#a1a1aa',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: 5,
+                  padding: '1px 6px',
+                  fontSize: 10,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {`${config.editorHandoff.label ?? 'Studio'} ↗`}
+              </button>
+            )}
           </div>
 
           <textarea
@@ -1154,6 +1281,19 @@ export function LiveDesignBarApp(props: { hostElement: HTMLElement }) {
                   style={{ padding: '0 10px', height: 28, whiteSpace: 'nowrap' }}
                 >
                   {`Save (${unsavedCount})`}
+                </StageModeBtn>
+              </>
+            )}
+
+            {config?.editorHandoff && (
+              <>
+                <StageToolSep />
+                <StageModeBtn
+                  onClick={() => handleOpenEditor(activeHit)}
+                  title={`Open in ${config.editorHandoff.label ?? 'Studio'}`}
+                  style={{ padding: '0 10px', height: 28, whiteSpace: 'nowrap' }}
+                >
+                  {`${config.editorHandoff.label ?? 'Studio'} ↗`}
                 </StageModeBtn>
               </>
             )}

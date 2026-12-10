@@ -21,9 +21,93 @@ export interface DaemonHandle {
   endpoint: string;
   sessionId: string;
   projectRoot: string;
+  /** Nearest Git / workspace repository root containing `projectRoot`. */
+  repoRoot: string;
+  /** Verified live `/studio/` URL on this daemon (omitted when no Studio bundle is available). */
+  studioUrl?: string;
   token?: string;
   spawned: boolean;
   close(): Promise<void>;
+}
+
+/** Find the enclosing Git repository root (or unwrap `design/*.dotproj`) for clean MCP discovery. */
+export function resolveRepoRoot(projectRoot: string): string {
+  const start = fs.existsSync(projectRoot)
+    ? fs.realpathSync(projectRoot)
+    : path.resolve(projectRoot);
+  let dir = fs.existsSync(start) && fs.statSync(start).isFile() ? path.dirname(start) : start;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (fs.existsSync(path.join(dir, '.git'))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  // Fallback: if projectRoot is `.../design/foo.dotproj`, return the repo folder above `design/`.
+  if (start.endsWith('.dotproj')) {
+    const parent = path.dirname(start);
+    return path.basename(parent) === 'design' ? path.dirname(parent) : parent;
+  }
+  return start;
+}
+
+function hasStudioEntry(dir: string): boolean {
+  return fs.existsSync(path.join(dir, 'embed.html')) || fs.existsSync(path.join(dir, 'index.html'));
+}
+
+/** Locate a built Studio static bundle (`embed.html` or `index.html`) for local `/studio/` serving. */
+export function resolveStudioDir(binaryPath?: string): string | null {
+  const candidates: string[] = [];
+  if (process.env.DOTWORK_STUDIO_DIR) candidates.push(process.env.DOTWORK_STUDIO_DIR);
+  if (process.env.DOTWORK_STUDIO_UI_DIR) candidates.push(process.env.DOTWORK_STUDIO_UI_DIR);
+
+  if (binaryPath) {
+    const binDir = path.dirname(binaryPath);
+    candidates.push(path.join(binDir, 'studio'));
+    candidates.push(path.join(path.dirname(binDir), 'share', 'dotwork', 'studio'));
+  }
+
+  // Check local Dotwork monorepo `designers/dotwork-web/dist` relative to this module.
+  let cur = path.dirname(new URL(import.meta.url).pathname);
+  for (let i = 0; i < 6; i += 1) {
+    candidates.push(path.join(cur, 'designers', 'dotwork-web', 'dist'));
+    candidates.push(path.join(cur, 'designers', 'dotwork-desktop', 'dist'));
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+
+  candidates.push(path.join(os.homedir(), '.local', 'share', 'dotwork', 'studio'));
+
+  for (const cand of candidates) {
+    if (cand && hasStudioEntry(cand)) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+async function probeStudioUrl(endpoint: string, token?: string): Promise<string | undefined> {
+  const studioBase = `${endpoint.replace(/\/+$/, '')}/studio/`;
+  try {
+    const headers: Record<string, string> = {};
+    if (token) headers.authorization = `Bearer ${token}`;
+    const res = await fetch(studioBase, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(1200),
+    });
+    if (res.ok) {
+      const ct = res.headers.get('content-type') ?? '';
+      if (ct.includes('text/html')) {
+        return studioBase;
+      }
+    }
+  } catch {
+    // No Studio UI hosted on this daemon — omit studioUrl so the bar never shows a 404 button.
+  }
+  return undefined;
 }
 
 function repoHash(projectRoot: string): string {
@@ -165,12 +249,19 @@ async function spawnHeadlessDaemon(
 ): Promise<{ endpoint: string; proc: ChildProcess }> {
   return new Promise((resolvePromise, rejectPromise) => {
     const parentRoot = path.dirname(projectRoot);
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (!env.DOTWORK_STUDIO_DIR && !env.DOTWORK_STUDIO_UI_DIR) {
+      const studioDir = resolveStudioDir(binary);
+      if (studioDir) {
+        env.DOTWORK_STUDIO_DIR = studioDir;
+      }
+    }
     const proc = spawn(
       binary,
       ['--bind', '127.0.0.1', '--port', '0', '--root', projectRoot, '--root', parentRoot],
       {
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env },
+        env,
       },
     );
 
@@ -218,6 +309,7 @@ async function spawnHeadlessDaemon(
  */
 export async function connectOrSpawnDaemon(options: DotworkDaemonOptions): Promise<DaemonHandle> {
   const projectRoot = path.resolve(options.projectRoot);
+  const repoRoot = resolveRepoRoot(projectRoot);
   const lockDir = path.join(os.homedir(), '.dotwork', 'daemons');
   const lockFile = path.join(lockDir, `${repoHash(projectRoot)}.json`);
 
@@ -227,16 +319,20 @@ export async function connectOrSpawnDaemon(options: DotworkDaemonOptions): Promi
     if (!ok) {
       throw new Error(`Configured Dotwork endpoint ${options.endpoint} is not reachable.`);
     }
+    const endpoint = options.endpoint.replace(/\/+$/, '');
     const sessionId = await openOrAttachSession(
-      options.endpoint,
+      endpoint,
       projectRoot,
       options.token,
       options.importGitHistory ?? false,
     );
+    const studioUrl = await probeStudioUrl(endpoint, options.token);
     return {
-      endpoint: options.endpoint.replace(/\/+$/, ''),
+      endpoint,
       sessionId,
       projectRoot,
+      repoRoot,
+      studioUrl,
       token: options.token,
       spawned: false,
       async close() {},
@@ -251,16 +347,20 @@ export async function connectOrSpawnDaemon(options: DotworkDaemonOptions): Promi
         token?: string;
       };
       if (info.endpoint && (await probeHealth(info.endpoint, info.token))) {
+        const endpoint = info.endpoint.replace(/\/+$/, '');
         const sessionId = await openOrAttachSession(
-          info.endpoint,
+          endpoint,
           projectRoot,
           info.token,
           options.importGitHistory ?? false,
         );
+        const studioUrl = await probeStudioUrl(endpoint, info.token);
         return {
-          endpoint: info.endpoint.replace(/\/+$/, ''),
+          endpoint,
           sessionId,
           projectRoot,
+          repoRoot,
+          studioUrl,
           token: info.token,
           spawned: false,
           async close() {},
@@ -280,16 +380,6 @@ export async function connectOrSpawnDaemon(options: DotworkDaemonOptions): Promi
   }
 
   const { endpoint, proc } = await spawnHeadlessDaemon(binary, projectRoot);
-  try {
-    fs.mkdirSync(lockDir, { recursive: true });
-    fs.writeFileSync(
-      lockFile,
-      JSON.stringify({ pid: proc.pid, endpoint, projectRoot, startedAt: Date.now() }, null, 2),
-      'utf8',
-    );
-  } catch {
-    // Non-fatal if home dir is read-only.
-  }
 
   const cleanup = () => {
     try {
@@ -318,10 +408,38 @@ export async function connectOrSpawnDaemon(options: DotworkDaemonOptions): Promi
     cleanup();
     throw err;
   }
+
+  const studioUrl = await probeStudioUrl(endpoint, options.token);
+
+  try {
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.writeFileSync(
+      lockFile,
+      JSON.stringify(
+        {
+          pid: proc.pid,
+          endpoint,
+          sessionId,
+          projectRoot,
+          repoRoot,
+          studioUrl,
+          startedAt: Date.now(),
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+  } catch {
+    // Non-fatal if home dir is read-only.
+  }
+
   return {
     endpoint,
     sessionId,
     projectRoot,
+    repoRoot,
+    studioUrl,
     token: options.token,
     spawned: true,
     async close() {

@@ -44,6 +44,20 @@ pub struct InspectedSlotInfo {
     pub can_clear_slot: bool,
 }
 
+/// Available `mode:` option backed by a `public variant` with at least one `token variant` block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableModeOption {
+    /// Paperclip reference path valid in the inspected node's file (e.g. `"t.block"`, `"t.dark"`).
+    pub ref_path: String,
+    /// Unqualified variant identifier (e.g. `"block"`, `"dark"`).
+    pub name: String,
+    /// Human-readable display label (e.g. `"Block"`, `"Dark"`).
+    pub label: String,
+    /// Defining token/document file path.
+    pub file: String,
+}
+
 /// Complete Tier 2 inspection payload for a single selected `virt_id` at graph `revision`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,8 +84,17 @@ pub struct InspectedNode {
     pub component_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component_file: Option<String>,
+    /// Shared `public type ...Props` contract implemented by this component (when inspecting a component root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implements_contract: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot_info: Option<InspectedSlotInfo>,
+    /// Active frame/element modes declared via `mode: t.block` or `mode: [t.dark, t.block]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<String>,
+    /// All `public variant`s backed by `token variant` blocks reachable from this file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_modes: Vec<AvailableModeOption>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub args: BTreeMap<String, EvaluatedValue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -201,12 +224,14 @@ pub fn inspect_node_with_registry(
 
         // Direct hit on component definition (`render.id`, `comp.id`, or component name)
         if target_virt_id == comp_virt || target_virt_id == comp.id || target_virt_id == comp.name {
+            let impl_contract = comp.implements.as_ref().map(|r| r.segments.join("."));
             if let Some(ref root) = comp.render {
                 let mut root_ctx = ctx.clone();
                 apply_element_mode_variants(graph, &graph.entry, root, &mut root_ctx.active_variants);
                 let mut node = eval_single_element(graph, root, &root_ctx, PcLayerKind::Component);
                 node.virt_id = comp_virt;
                 node.name = Some(comp.name.clone());
+                node.implements_contract = impl_contract;
                 return Ok(node);
             }
             return Ok(InspectedNode {
@@ -223,7 +248,10 @@ pub fn inspect_node_with_registry(
                 owner_instance_source_id: None,
                 component_ref: None,
                 component_file: None,
+                implements_contract: impl_contract,
                 slot_info: None,
+                modes: Vec::new(),
+                available_modes: collect_available_modes(graph, &graph.entry),
                 args: BTreeMap::new(),
                 styles: BTreeMap::new(),
                 pseudo_styles: BTreeMap::new(),
@@ -352,6 +380,85 @@ fn apply_element_mode_variants(
     }
 }
 
+fn extract_element_modes(el: &ElementNode) -> Vec<String> {
+    let Some((_, mode_expr)) = el.args.iter().find(|(k, _)| k == "mode") else {
+        return Vec::new();
+    };
+    fn push_expr(expr: &Expr, out: &mut Vec<String>) {
+        match expr {
+            Expr::List(items) => {
+                for item in items {
+                    push_expr(item, out);
+                }
+            }
+            Expr::Var(path) | Expr::Reference(path) => {
+                if !path.segments.is_empty() {
+                    out.push(path.segments.join("."));
+                }
+            }
+            Expr::Keyword(k) | Expr::Str(k) | Expr::Raw(k) => {
+                let s = k.trim();
+                if !s.is_empty() {
+                    out.push(s.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    push_expr(mode_expr, &mut out);
+    out
+}
+
+fn format_mode_label(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (i, ch) in name.chars().enumerate() {
+        if i == 0 {
+            for uc in ch.to_uppercase() {
+                out.push(uc);
+            }
+        } else if ch.is_uppercase() {
+            out.push(' ');
+            out.push(ch);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn collect_available_modes(graph: &PcGraph, file: &str) -> Vec<AvailableModeOption> {
+    let mut token_backed: BTreeSet<(String, String)> = BTreeSet::new();
+    for (owner_file, tv) in graph.collect_all_token_variants() {
+        for combo in &tv.variant_combos {
+            for vpath in combo {
+                if let Some(last) = vpath.segments.last() {
+                    token_backed.insert((owner_file.clone(), last.clone()));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (ref_path, owner_file, dv) in graph.collect_visible_doc_variants(file) {
+        if !dv.triggers.is_empty() {
+            continue;
+        }
+        let is_backed = token_backed.contains(&(owner_file.clone(), dv.name.clone()));
+        // Also allow default sibling variants (e.g. `pageCoconut` / `accentCoconut`) when their
+        // file owns at least one `token variant` block.
+        let file_has_token_variants = token_backed.iter().any(|(f, _)| f == &owner_file);
+        if is_backed || (file_has_token_variants && (dv.name.starts_with("page") || dv.name.starts_with("accent"))) {
+            out.push(AvailableModeOption {
+                ref_path,
+                name: dv.name.clone(),
+                label: format_mode_label(&dv.name),
+                file: owner_file,
+            });
+        }
+    }
+    out
+}
+
 fn search_element(
     graph: &PcGraph,
     el: &ElementNode,
@@ -467,7 +574,10 @@ fn search_element(
                     owner_instance_source_id: Some(el.id.clone()),
                     component_ref: Some(target_comp.name.clone()),
                     component_file: Some(target_file.clone()),
+                    implements_contract: None,
                     slot_info: Some(slot_info),
+                    modes: Vec::new(),
+                    available_modes: Vec::new(),
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
                     pseudo_styles: BTreeMap::new(),
@@ -528,7 +638,10 @@ fn search_element(
                             owner_instance_source_id: Some(el.id.clone()),
                             component_ref: Some(target_comp.name.clone()),
                             component_file: Some(target_file.clone()),
+                            implements_contract: None,
                             slot_info: None,
+                            modes: Vec::new(),
+                            available_modes: Vec::new(),
                             args: BTreeMap::new(),
                             styles: BTreeMap::new(),
                             pseudo_styles: BTreeMap::new(),
@@ -683,7 +796,10 @@ fn search_child(
                     owner_instance_source_id: ctx.owner_instance_source_id.clone(),
                     component_ref: None,
                     component_file: None,
+                    implements_contract: None,
                     slot_info: ctx.enclosing_slot_info.clone(),
+                    modes: Vec::new(),
+                    available_modes: Vec::new(),
                     args: BTreeMap::new(),
                     styles,
                     pseudo_styles,
@@ -730,7 +846,10 @@ fn search_child(
                     owner_instance_source_id: ctx.owner_instance_source_id.clone(),
                     component_ref: None,
                     component_file: None,
+                    implements_contract: None,
                     slot_info: ctx.enclosing_slot_info.clone(),
+                    modes: Vec::new(),
+                    available_modes: Vec::new(),
                     args: BTreeMap::new(),
                     styles: BTreeMap::new(),
                     pseudo_styles: BTreeMap::new(),
@@ -992,7 +1111,10 @@ fn eval_instance_node(
         owner_instance_source_id: caller_ctx.owner_instance_source_id.clone(),
         component_ref: Some(target_comp.name.clone()),
         component_file: Some(target_file.to_string()),
+        implements_contract: target_comp.implements.as_ref().map(|r| r.segments.join(".")),
         slot_info: caller_ctx.enclosing_slot_info.clone(),
+        modes: extract_element_modes(instance),
+        available_modes: collect_available_modes(graph, caller_ctx.file),
         args,
         styles,
         pseudo_styles,
@@ -1085,7 +1207,10 @@ fn eval_single_element(
         owner_instance_source_id: ctx.owner_instance_source_id.clone(),
         component_ref: None,
         component_file: None,
+        implements_contract: None,
         slot_info: ctx.enclosing_slot_info.clone(),
+        modes: extract_element_modes(el),
+        available_modes: collect_available_modes(graph, ctx.file),
         args,
         styles,
         pseudo_styles,
@@ -1191,7 +1316,10 @@ fn eval_text_node(
         owner_instance_source_id: ctx.owner_instance_source_id.clone(),
         component_ref: None,
         component_file: None,
+        implements_contract: None,
         slot_info: ctx.enclosing_slot_info.clone(),
+        modes: Vec::new(),
+        available_modes: Vec::new(),
         args,
         styles,
         pseudo_styles,

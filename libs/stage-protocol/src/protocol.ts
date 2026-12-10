@@ -921,6 +921,8 @@ export type InspectorControlSpec = (
       supportsTokenRef?: boolean;
       /** When true, the color picker exposes Solid | Gradient authoring (`linear`/`radial`/`conic`). */
       allowGradient?: boolean;
+      /** When true, the color picker exposes a Glass tab (`glass(blur: ..., fallback: ...)`). */
+      allowGlass?: boolean;
       /** Stream live 0ms preview updates while dragging inside the color/gradient picker. */
       livePreview?: boolean;
       rowGroup?: string;

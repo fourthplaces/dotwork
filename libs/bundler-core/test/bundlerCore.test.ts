@@ -55,6 +55,7 @@ test('DraftOverlayController resolves direct .pc and Mothership-style .pc.tsx / 
         endpoint: 'http://127.0.0.1:1',
         sessionId: 's1',
         projectRoot: tmp,
+        repoRoot: tmp,
         spawned: false,
         async close() {},
       },

@@ -156,6 +156,7 @@ export {
   PcPropertiesPanel,
   type PcPropertiesPanelMode,
   type PcPropertiesPanelProps,
+  type PcTargetSibling,
   type PcInspectorStyleItem,
   type PcInspectorAttrItem,
   type PcInspectorUsedByItem,
@@ -177,6 +178,8 @@ export {
   type StatesSectionProps as VariantsSectionProps,
   type EntityStatesScope,
   type EntityStateOption,
+  type PreviewEnvOption,
+  type PreviewEnvProps,
 } from './views/panels/StatesSection.tsx';
 export {
   TransitionSection,

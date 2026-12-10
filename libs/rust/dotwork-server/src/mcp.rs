@@ -977,6 +977,49 @@ pub fn tools_list() -> Value {
             }
         }),
         json!({
+            "name": "dotwork_live_draft_status",
+            "description": "Inspect the active Live Design Bar Draft Take (`take/live-bar/default`), including unsaved file changes, open user spatial pins on live app elements, and optional universal `PcSourceMap` AST lookup.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "refName": { "type": "string", "description": "Optional Draft Take ref (default `take/live-bar/default`)." },
+                    "includeSourceMap": { "type": "boolean", "description": "Include workspace `PcSourceMap` mapping every `<file>#<ast_id>` to spans, layers, and expressions (default false)." }
+                },
+                "required": ["sessionId"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "dotwork_live_draft_stage",
+            "description": "Stage pre-validated `.pc` or source edits strictly into the live app's in-memory Draft Take (`take/live-bar/default`) for instant HMR preview with ZERO disk writes until the user clicks Save.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "refName": { "type": "string", "description": "Optional Draft Take ref (default `take/live-bar/default`)." },
+                    "label": { "type": "string", "description": "Short summary shown in the Live Design Bar toast." },
+                    "files": {
+                        "type": "array",
+                        "description": "Files to stage (e.g. `[{ \"path\": \"pc/buttons.pc\", \"content\": \"...\" }]`).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "content": { "type": "string" }
+                            },
+                            "required": ["path", "content"]
+                        }
+                    },
+                    "deletes": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                },
+                "required": ["sessionId", "files"]
+            }
+        }),
+        json!({
             "name": "dotwork_workspace_tx",
             "description": "Apply an atomic multi-file transaction to the Studio WorkspaceDocumentStore across ANY file types (.pc, JS/TS, shaders, custom engines, assets). Automatically records ONE undoable delta history step and triggers all interested engine reactors (JS bundler, HTML VDOM differ, Brushwork lowering, Skin tokens).",
             "inputSchema": {
@@ -3203,6 +3246,60 @@ export default plugin;
                 allow_warnings,
             )?;
             Ok(ToolReply::json(&json!({ "ok": true, "sessionId": sid, "applied": applied })))
+        }
+        "dotwork_live_draft_status" => {
+            let sid = str_arg("sessionId")?;
+            let ref_name = args.get("refName").and_then(Value::as_str);
+            let include_source_map = args
+                .get("includeSourceMap")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut manifest = store.live_draft_manifest(&sid, ref_name)?;
+            if include_source_map {
+                let sm = store.live_draft_source_map(&sid, ref_name)?;
+                if let Some(obj) = manifest.as_object_mut() {
+                    obj.insert("sourceMap".to_string(), sm["sourceMap"].clone());
+                }
+            }
+            Ok(ToolReply::json(&manifest))
+        }
+        "dotwork_live_draft_stage" => {
+            let sid = str_arg("sessionId")?;
+            let ref_name = args.get("refName").and_then(Value::as_str);
+            let label = args
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("MCP live draft edit");
+            let files: Vec<(String, String)> = args
+                .get("files")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Missing `files` array.".to_string())?
+                .iter()
+                .filter_map(|item| {
+                    let p = item.get("path").and_then(Value::as_str)?;
+                    let c = item.get("content").and_then(Value::as_str)?;
+                    Some((p.to_string(), c.to_string()))
+                })
+                .collect();
+            let deletes: Vec<String> = args
+                .get("deletes")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let staged = store.live_draft_stage_files(
+                &sid,
+                ref_name,
+                files,
+                deletes,
+                &mcp_client_name,
+                label,
+                None,
+            )?;
+            Ok(ToolReply::json(&staged))
         }
         "dotwork_workspace_tx" => {
             let sid = str_arg("sessionId")?;

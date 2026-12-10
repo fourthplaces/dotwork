@@ -113,6 +113,59 @@ export interface LiveHitTarget {
   fallback?: LiveHitFallback;
 }
 
+/** How the Live Design Bar hands off a live element to a full visual designer destination. */
+export type EditorHandoffMode = 'tab' | 'deeplink' | 'event';
+
+/**
+ * Pluggable destination descriptor allowing the Live Design Bar to open the selected element in:
+ * - Local Web Studio (`/studio/?session={sessionId}&file={file}#node={nodeId}`)
+ * - Native Dotwork Desktop (`dotwork://open?session={sessionId}&file={file}&node={nodeId}`)
+ * - Cloud / Online Visual Editor (`https://...`)
+ * - Host-embedded in-app designer (`mode: 'event'`, e.g. Mothership's own design surface)
+ */
+export interface EditorHandoffSpec {
+  mode: EditorHandoffMode;
+  /** Short button label (defaults to `"Studio"`). */
+  label?: string;
+  /** URL template supporting `{sessionId}`, `{refName}`, `{pcId}`, `{file}`, `{nodeId}`, `{component}`, `{layerId}`. */
+  urlTemplate?: string;
+  /** Custom DOM event name when `mode === 'event'` (defaults to `"dotwork:open-editor"`). */
+  eventName?: string;
+}
+
+export interface EditorHandoffContext {
+  sessionId: string;
+  refName?: string;
+  pcId?: string;
+  file?: string;
+  nodeId?: string;
+  componentName?: string;
+  layerId?: string;
+}
+
+/** Resolve an `EditorHandoffSpec.urlTemplate` cleanly with URL-encoded target parameters. */
+export function resolveEditorHandoffUrl(template: string, ctx: EditorHandoffContext): string {
+  const vars: Record<string, string> = {
+    sessionId: encodeURIComponent(ctx.sessionId),
+    refName: encodeURIComponent(ctx.refName ?? ''),
+    pcId: encodeURIComponent(ctx.pcId ?? ''),
+    file: encodeURIComponent(ctx.file ?? ''),
+    nodeId: encodeURIComponent(ctx.nodeId ?? ''),
+    component: encodeURIComponent(ctx.componentName ?? ''),
+    layerId: encodeURIComponent(ctx.layerId ?? ''),
+  };
+  let resolved = template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key: string) => vars[key] ?? '');
+  // Clean empty query/hash fragments when opening without an active node selection.
+  resolved = resolved
+    .replace(/([?&])(file|node|pcId|component|layerId|refName)=(?=&|#|$)/g, '$1')
+    .replace(/\?&+/g, '?')
+    .replace(/&{2,}/g, '&')
+    .replace(/[?&]#/g, '#')
+    .replace(/[?&]$/, '')
+    .replace(/#node=$/, '');
+  return resolved;
+}
+
 /** Format a canonical Paperclip provenance key (`"<file>#<ast_id>"`). */
 export function formatPcSourceId(file: string, nodeId: string): string {
   const cleanFile = file.trim().replace(/^\/+/, '');

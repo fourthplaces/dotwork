@@ -544,6 +544,14 @@ export function createHtmlStageHost(
         }
         return;
       }
+      if (controlId === 'previewViewportWidth') {
+        const w = typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+        for (const s of surfaces.values()) {
+          s.setPreviewViewportWidth(w);
+        }
+        emitRectsAll();
+        return;
+      }
       if (controlId === 'docVariants') {
         const list =
           typeof value === 'string'

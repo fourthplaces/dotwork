@@ -97,7 +97,14 @@ function formatEvaluatedStyleValue(value: unknown): string {
       const args: string[] = [];
       for (const [k, v] of Object.entries(rec)) {
         if (k === 'kind') continue;
-        if (typeof v === 'number' && Number.isFinite(v)) {
+        const s = formatEvaluatedStyleValue(v);
+        if (fnLower === 'glass') {
+          if (typeof v === 'number' && Number.isFinite(v)) {
+            args.push(`${k}: ${v}px`);
+          } else if (s) {
+            args.push(`${k}: ${s}`);
+          }
+        } else if (typeof v === 'number' && Number.isFinite(v)) {
           if (CSS_DEG_FN_NAMES.has(fnLower)) {
             args.push(`${v}deg`);
           } else if (CSS_PX_FN_NAMES.has(fnLower)) {
@@ -105,9 +112,8 @@ function formatEvaluatedStyleValue(value: unknown): string {
           } else {
             args.push(String(v));
           }
-        } else {
-          const s = formatEvaluatedStyleValue(v);
-          if (s) args.push(s);
+        } else if (s) {
+          args.push(s);
         }
       }
       return `${fn}(${args.join(', ')})`;
@@ -260,6 +266,7 @@ function parseCssQuad(
 function parseCssBorder(styles: Record<string, PcEvaluatedValue>): {
   active: boolean;
   width: number;
+  isHairline: boolean;
   style: string;
   color: string;
   primaryEv?: PcEvaluatedValue;
@@ -271,6 +278,7 @@ function parseCssBorder(styles: Record<string, PcEvaluatedValue>): {
 
   const active = Boolean(borderEv || widthEv || styleEv || colorEv);
   let width = 1;
+  let isHairline = false;
   let style = 'solid';
   let color = '#ffffff';
 
@@ -280,7 +288,9 @@ function parseCssBorder(styles: Record<string, PcEvaluatedValue>): {
     );
     for (const tok of tokens) {
       const lower = tok.toLowerCase();
-      if (BORDER_STYLES.has(lower)) {
+      if (lower === 'hairline') {
+        isHairline = true;
+      } else if (BORDER_STYLES.has(lower)) {
         style = lower;
       } else if (MEASUREMENT_RE.test(tok)) {
         const m = MEASUREMENT_RE.exec(tok);
@@ -294,8 +304,16 @@ function parseCssBorder(styles: Record<string, PcEvaluatedValue>): {
     }
   }
 
-  const wm = parseMeasurement(widthEv, 'px');
-  if (wm) width = wm.value;
+  const widthRaw = rawStyleString(widthEv).toLowerCase();
+  if (widthRaw === 'hairline') {
+    isHairline = true;
+  } else {
+    const wm = parseMeasurement(widthEv, 'px');
+    if (wm) {
+      width = wm.value;
+      isHairline = false;
+    }
+  }
   if (styleEv) {
     const s = rawStyleString(styleEv).toLowerCase();
     if (BORDER_STYLES.has(s)) style = s;
@@ -308,6 +326,7 @@ function parseCssBorder(styles: Record<string, PcEvaluatedValue>): {
   return {
     active,
     width,
+    isHairline,
     style,
     color,
     primaryEv: borderEv ?? colorEv ?? widthEv ?? styleEv,
@@ -1471,6 +1490,9 @@ export function buildHtmlStyleSections(
   const radiusParsed = parseNumberOrToken(styles['border-radius'], 0, 'px');
   const radiusChips = chips.radii.length > 0 ? chips.radii : chips.lengths;
 
+  const cornerShapeRaw = rawStyleString(styles['corner-shape']).toLowerCase();
+  const cornerShapeVal = cornerShapeRaw === 'squircle' ? 'squircle' : 'round';
+
   const fillControls: InspectorControlSpec[] = [
     {
       kind: 'color',
@@ -1478,6 +1500,7 @@ export function buildHtmlStyleSections(
       label: 'Background',
       value: bgDisplayValue,
       allowGradient: true,
+      allowGlass: true,
       livePreview: true,
       tokenSwatches: chips.colors.length > 0 ? chips.colors : undefined,
       provenance: describeStyleProvenance(bgEv),
@@ -1510,6 +1533,17 @@ export function buildHtmlStyleSections(
       tokenChips: radiusChips.length > 0 ? radiusChips : undefined,
       provenance: describeStyleProvenance(styles['border-radius']),
     },
+    {
+      kind: 'segmented',
+      id: `${PC_HTML_PREFIX}corner-shape`,
+      label: 'Smoothing',
+      value: cornerShapeVal,
+      options: [
+        { value: 'round', label: 'Round' },
+        { value: 'squircle', label: 'Squircle' },
+      ],
+      provenance: describeStyleProvenance(styles['corner-shape']),
+    },
   ];
 
   sections.push({
@@ -1538,17 +1572,32 @@ export function buildHtmlStyleSections(
     controls: border.active
       ? [
           {
-            kind: 'number',
-            id: `${PC_HTML_PREFIX}border.width`,
-            label: 'Width',
-            value: border.width,
-            min: 0,
-            max: 32,
-            step: 1,
-            unit: 'px',
-            livePreview: false,
+            kind: 'segmented',
+            id: `${PC_HTML_PREFIX}border.hairline`,
+            label: 'Weight',
+            value: border.isHairline ? 'hairline' : 'custom',
+            options: [
+              { value: 'hairline', label: 'Hairline' },
+              { value: 'custom', label: 'Custom' },
+            ],
             provenance: describeStyleProvenance(styles['border-width'] ?? border.primaryEv),
           },
+          ...(border.isHairline
+            ? []
+            : [
+                {
+                  kind: 'number' as const,
+                  id: `${PC_HTML_PREFIX}border.width`,
+                  label: 'Width',
+                  value: border.width,
+                  min: 0,
+                  max: 32,
+                  step: 1,
+                  unit: 'px',
+                  livePreview: false,
+                  provenance: describeStyleProvenance(styles['border-width'] ?? border.primaryEv),
+                },
+              ]),
           {
             kind: 'segmented',
             id: `${PC_HTML_PREFIX}border.style`,
@@ -1703,6 +1752,7 @@ const CSS_KEYWORD_PROPS = new Set([
   'text-transform',
   'text-decoration',
   'border-style',
+  'corner-shape',
   'cursor',
 ]);
 
@@ -2015,9 +2065,40 @@ export function buildHtmlStyleMutation(
     return ops;
   }
 
+  // 1-click Hairline border weight preset (`borderWidth: hairline` vs custom `px`)
+  if (field === 'border.hairline') {
+    const cur = parseCssBorder(styles);
+    const wantHairline = String(value) === 'hairline';
+    const ops: PcMutationOp[] = [];
+    if (styles.border) {
+      ops.push(rmDecl('border'));
+      ops.push(setDecl('border-style', { kind: 'keyword', value: cur.style }));
+      ops.push(setDecl('border-color', cssColorToPcExpr(cur.color)));
+    }
+    ops.push(
+      wantHairline
+        ? setDecl('border-width', { kind: 'keyword', value: 'hairline' })
+        : setDecl('border-width', {
+            kind: 'measurement',
+            value: { value: cur.width > 0 ? cur.width : 1, unit: 'px' },
+          }),
+    );
+    return ops;
+  }
+
   // Border composite fields (`border.width`, `border.style`, `border.color`)
   if (field === 'border.width' || field === 'border.style' || field === 'border.color') {
     const cur = parseCssBorder(styles);
+    if (field === 'border.width' && String(value).trim().toLowerCase() === 'hairline') {
+      const ops: PcMutationOp[] = [];
+      if (styles.border) {
+        ops.push(rmDecl('border'));
+        ops.push(setDecl('border-style', { kind: 'keyword', value: cur.style }));
+        ops.push(setDecl('border-color', cssColorToPcExpr(cur.color)));
+      }
+      ops.push(setDecl('border-width', { kind: 'keyword', value: 'hairline' }));
+      return ops;
+    }
     const nextWidth =
       field === 'border.width' && typeof value === 'number' && Number.isFinite(value)
         ? value
@@ -2068,11 +2149,11 @@ export function buildHtmlStyleMutation(
     return ops;
   }
 
-  // Color & gradient fields (`color`, `background`)
+  // Color, gradient, and glass fields (`color`, `background`)
   if (field === 'color' || field === 'background') {
     const str = String(value).trim();
-    const isGrad = /^(linear|radial|conic)-gradient\(/i.test(str);
-    if (field === 'background' && isGrad) {
+    const isGradOrGlass = /^(?:(?:linear|radial|conic)-gradient|glass)\(/i.test(str);
+    if (field === 'background' && isGradOrGlass) {
       const ops: PcMutationOp[] = [setDecl('background', cssColorToPcExpr(str))];
       if (styles['background-color']) ops.push(rmDecl('background-color'));
       return ops;
@@ -2180,8 +2261,8 @@ export function buildHtmlStyleResetMutation(
     return ops;
   }
 
-  if (field === 'border.width' || field === 'border.style' || field === 'border.color') {
-    const longhand = field.replace('.', '-');
+  if (field === 'border.hairline' || field === 'border.width' || field === 'border.style' || field === 'border.color') {
+    const longhand = field === 'border.hairline' ? 'border-width' : field.replace('.', '-');
     if (styles[longhand]) {
       return [rmDecl(longhand)];
     }
@@ -2246,6 +2327,22 @@ export function buildHtmlLiveCssPreview(
         continue;
       }
       const cssVal = formatPcExprForLiveCss(op.value).trim();
+      if ((op.property === 'corner-shape' || op.property === 'cornerShape') && cssVal) {
+        out.push({
+          property: 'corner-shape',
+          value: cssVal === 'squircle' ? 'superellipse(1.3)' : 'round',
+        });
+        continue;
+      }
+      if (op.property === 'background' && /^glass\(/i.test(cssVal)) {
+        const blurMatch = /blur\s*:\s*([0-9.]+(?:px|rem)?)/i.exec(cssVal);
+        const blurVal = blurMatch ? blurMatch[1]! : '20px';
+        out.push(
+          { property: 'backdrop-filter', value: `blur(${blurVal})` },
+          { property: 'background', value: 'color-mix(in oklab, Canvas 68%, transparent)' },
+        );
+        continue;
+      }
       if (cssVal) out.push({ property: op.property, value: cssVal });
     } else if (op.op === 'removeElementStyleDecl') {
       if (op.property === 'line-clamp' || op.property === 'lineClamp') {

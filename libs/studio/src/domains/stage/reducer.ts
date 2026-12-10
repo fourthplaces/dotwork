@@ -901,6 +901,13 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
       st.activeDocVariants = [];
       return;
     }
+    case 'ui/previewViewportWidthSelected': {
+      st.previewViewportWidth =
+        typeof event.widthPx === 'number' && Number.isFinite(event.widthPx) && event.widthPx > 0
+          ? Math.round(event.widthPx)
+          : null;
+      return;
+    }
     case 'ui/docVariantToggled': {
       const name = event.name.trim();
       if (!name) return;

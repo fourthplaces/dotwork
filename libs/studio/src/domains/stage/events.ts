@@ -119,6 +119,7 @@ export type StageEvent =
   | { type: 'stage/pcDiagnosticsSynced'; diagnostics: import('../../session/types.ts').PcDiagnosticItem[] }
   | { type: 'stage/mountedArtifactsSynced'; artifacts: Record<string, CompiledMountArtifact>; merge?: boolean }
   | { type: 'ui/docVariantToggled'; name: string; exclusivePeers?: string[] }
+  | { type: 'ui/previewViewportWidthSelected'; widthPx: number | null }
   | { type: 'stage/liveControlCommitted'; key: string; seq: number }
   | { type: 'stage/cutoutFinished'; ok: boolean; text: string }
   | { type: 'stage/exportFinished'; ok: boolean; text: string };

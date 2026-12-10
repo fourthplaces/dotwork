@@ -130,6 +130,152 @@ pub fn normalize_mcp_url(raw: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredDaemon {
+    pub endpoint: String,
+    pub session_id: Option<String>,
+    pub bearer_token: Option<String>,
+}
+
+fn default_daemons_dir() -> Option<PathBuf> {
+    if let Ok(override_dir) = std::env::var("DOTWORK_DAEMONS_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".dotwork").join("daemons"))
+}
+
+fn canon_or_abs(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn probe_daemon_health(endpoint: &str, token: Option<&str>) -> bool {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or("");
+    let Ok(mut addrs) = authority.to_socket_addrs() else {
+        return false;
+    };
+    let Some(addr) = addrs.next() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let auth = token
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| format!("Authorization: Bearer {}\r\n", t.trim()))
+        .unwrap_or_default();
+    let req = format!(
+        "GET /api/dotwork/health HTTP/1.1\r\nHost: {authority}\r\n{auth}Connection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 256];
+    let Ok(n) = stream.read(&mut buf) else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&buf[..n]);
+    head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+}
+
+/// Auto-discover a live `dotwork-serve` daemon registered in `daemons_dir` (`~/.dotwork/daemons/*.json`)
+/// matching `cwd` across exact project root, nested `.dotproj`, or enclosing Git `repoRoot`.
+pub fn discover_live_daemon_in_dir(daemons_dir: &Path, cwd: &Path) -> Option<DiscoveredDaemon> {
+    let entries = std::fs::read_dir(daemons_dir).ok()?;
+    let cwd_canon = canon_or_abs(cwd);
+    let mut ranked: Vec<(u32, u64, PathBuf, DiscoveredDaemon)> = Vec::new();
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(endpoint) = val
+            .get("endpoint")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let proj_path = val
+            .get("projectRoot")
+            .and_then(Value::as_str)
+            .map(|s| canon_or_abs(Path::new(s)));
+        let repo_path = val
+            .get("repoRoot")
+            .and_then(Value::as_str)
+            .map(|s| canon_or_abs(Path::new(s)));
+
+        let mut score = 0u32;
+        if let Some(ref p) = proj_path {
+            if *p == cwd_canon {
+                score = score.max(300);
+            } else if cwd_canon.starts_with(p) || p.starts_with(&cwd_canon) {
+                score = score.max(200);
+            }
+        }
+        if let Some(ref r) = repo_path {
+            if *r == cwd_canon {
+                score = score.max(250);
+            } else if cwd_canon.starts_with(r) || r.starts_with(&cwd_canon) {
+                score = score.max(150);
+            }
+        }
+        if score == 0 {
+            continue;
+        }
+        let started_at = val.get("startedAt").and_then(Value::as_u64).unwrap_or(0);
+        let session_id = val
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let bearer_token = val
+            .get("token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        ranked.push((
+            score,
+            started_at,
+            path,
+            DiscoveredDaemon {
+                endpoint: endpoint.to_string(),
+                session_id,
+                bearer_token,
+            },
+        ));
+    }
+
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, lock_path, cand) in ranked {
+        if probe_daemon_health(&cand.endpoint, cand.bearer_token.as_deref()) {
+            return Some(cand);
+        }
+        let _ = std::fs::remove_file(lock_path);
+    }
+    None
+}
+
 pub fn local_tools_list() -> Vec<Value> {
     vec![
         json!({
@@ -965,12 +1111,12 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
         eprintln!("--worktree {}: {e}", cwd.display());
         return 2;
     }
-    let session_id = session_arg.or_else(|| {
+    let mut session_id = session_arg.or_else(|| {
         std::env::var("DOTWORK_SESSION_ID").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
     });
     let project_cfg = DotworkConfig::load(&cwd);
 
-    let remote_url = if standalone {
+    let explicit_url = if standalone {
         None
     } else {
         url_arg
@@ -980,8 +1126,24 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
                     .filter(|s| !s.trim().is_empty())
             })
             .or(project_cfg.mcp.url)
+    };
+
+    let discovered = if !standalone && explicit_url.is_none() {
+        default_daemons_dir().and_then(|dir| discover_live_daemon_in_dir(&dir, &cwd))
+    } else {
+        None
+    };
+
+    let remote_url = if standalone {
+        None
+    } else {
+        explicit_url
+            .or_else(|| discovered.as_ref().map(|d| d.endpoint.clone()))
             .map(|u| normalize_mcp_url(&u))
     };
+    if session_id.is_none() {
+        session_id = discovered.as_ref().and_then(|d| d.session_id.clone());
+    }
 
     let bearer_token = std::env::var("DOTWORK_SERVER_TOKEN")
         .ok()
@@ -990,7 +1152,8 @@ pub fn run_mcp_cli(arguments: &[String]) -> u8 {
             std::env::var("DOTWORK_AUTH_TOKEN")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
-        });
+        })
+        .or_else(|| discovered.and_then(|d| d.bearer_token));
 
     let window_id = window_arg.or_else(|| {
         std::env::var("DOTWORK_WINDOW_ID")
@@ -1168,5 +1331,70 @@ mod session_binding_tests {
         assert_eq!(log[3].0, "tools/call");
         assert_eq!(log[3].1.as_deref(), Some("srv-mcp-sess-3"));
         assert_eq!(log[3].2.as_deref(), Some("win-chat-b"));
+    }
+
+    #[test]
+    fn auto_discovers_live_daemon_across_nested_dotproj_and_prunes_dead_locks() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock health server");
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                );
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("dotwork_mcp_disc_{}", std::process::id()));
+        let daemons_dir = tmp.join("daemons");
+        let repo_root = tmp.join("mothership");
+        let dotproj = repo_root.join("design").join("mothership.dotproj");
+        std::fs::create_dir_all(&daemons_dir).unwrap();
+        std::fs::create_dir_all(&dotproj).unwrap();
+
+        // Stale dead daemon entry (unreachable port) should be skipped & pruned.
+        let dead_lock = daemons_dir.join("dead.json");
+        std::fs::write(
+            &dead_lock,
+            serde_json::to_string(&json!({
+                "endpoint": "http://127.0.0.1:1",
+                "sessionId": "dead-sess",
+                "projectRoot": dotproj.display().to_string(),
+                "repoRoot": repo_root.display().to_string(),
+                "startedAt": 9999999999999u64,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Live daemon registered at nested `design/mothership.dotproj` should match from `repo_root`.
+        let live_lock = daemons_dir.join("live.json");
+        std::fs::write(
+            &live_lock,
+            serde_json::to_string(&json!({
+                "endpoint": format!("http://{addr}"),
+                "sessionId": "live-sess-42",
+                "projectRoot": dotproj.display().to_string(),
+                "repoRoot": repo_root.display().to_string(),
+                "startedAt": 1000u64,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let found = discover_live_daemon_in_dir(&daemons_dir, &repo_root)
+            .expect("should discover live daemon from enclosing repo root");
+        srv.join().expect("health thread");
+
+        assert_eq!(found.endpoint, format!("http://{addr}"));
+        assert_eq!(found.session_id.as_deref(), Some("live-sess-42"));
+        assert!(!dead_lock.exists(), "dead daemon lockfile should be auto-pruned");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

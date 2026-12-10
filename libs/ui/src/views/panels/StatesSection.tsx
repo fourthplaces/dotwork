@@ -33,6 +33,26 @@ export type EntityStatesScope = {
   onSelect: (value: string) => void;
 };
 
+export type PreviewEnvOption = {
+  id: string;
+  label: string;
+};
+
+export type PreviewEnvProps = {
+  /** Active document-level variant flags (e.g. `['dark', 'pageBlueberry', 'accentPlum', 'highContrast', 'rtl']`). */
+  activeDocVariants: string[];
+  /** Whether a `dark` document variant is available. */
+  hasDarkVariant?: boolean;
+  /** Orthogonal Page Color variants (e.g. `pageCoconut`, `pageBlueberry`, `pageSystem`). */
+  pageVariants?: PreviewEnvOption[];
+  /** Orthogonal Accent variants (e.g. `accentCoconut`, `accentPlum`, `accentSystem`). */
+  accentVariants?: PreviewEnvOption[];
+  /** Active device breakpoint preview width in CSS px / pt (`null` = auto). */
+  previewViewportWidth?: number | null;
+  onToggleDocVariant: (name: string, exclusivePeers?: string[]) => void;
+  onSelectViewportWidth?: (widthPx: number | null) => void;
+};
+
 export type StatesSectionProps = {
   /** True when the Design panel is scoped to a selected or focused entity (never leak Canvas scenes). */
   isEntityScope?: boolean;
@@ -42,6 +62,8 @@ export type StatesSectionProps = {
   instanceComponent?: { name: string; onGoToComponent: () => void } | null;
   /** When an entity with multi-form states (e.g. Perched / Gliding / Lifting) is selected, show its Form switcher. */
   entityStates?: EntityStatesScope | null;
+  /** Optional Paperclip Preview Environment bar (Light/Dark, orthogonal Page × Accent, A11y prefs, device widths). */
+  previewEnv?: PreviewEnvProps | null;
   /** Canvas-level permanent States & Variants (built-in scenes live in Left Sidebar; style variants & groups live here). */
   variants: VariantItem[];
   /** Defined multi-variant combinations (e.g. `Hover + Dark`) carrying combo-specific overrides. */
@@ -153,6 +175,200 @@ function statesUiReducer(state: StatesUiState, action: StatesUiAction): StatesUi
     case 'cancelRename':
       return { ...state, renamingId: null, renameDraft: '' };
   }
+}
+
+const DEVICE_WIDTH_PRESETS: Array<{ width: number | null; label: string; title: string }> = [
+  { width: null, label: 'Auto', title: 'Natural artboard width' },
+  { width: 390, label: '390', title: 'iPhone (390pt)' },
+  { width: 507, label: '507', title: 'iPad Split View (507pt)' },
+  { width: 1024, label: '1024', title: 'iPad Landscape (1024pt)' },
+  { width: 1440, label: '1440', title: 'Desktop (1440px)' },
+];
+
+const A11Y_PREVIEW_FLAGS: Array<{ id: string; label: string; title: string }> = [
+  { id: 'highContrast', label: 'Contrast', title: 'Simulate High Contrast (prefers-contrast: more)' },
+  { id: 'reducedTransparency', label: 'No Blur', title: 'Simulate Reduced Transparency (prefers-reduced-transparency: reduce)' },
+  { id: 'reducedMotion', label: 'Calm', title: 'Simulate Reduced Motion (prefers-reduced-motion: reduce)' },
+  { id: 'rtl', label: 'RTL', title: 'Simulate Right-to-Left layout direction (dir="rtl")' },
+];
+
+function PreviewEnvironmentBar({ env }: { env: PreviewEnvProps }) {
+  const activeSet = new Set(env.activeDocVariants);
+  const pageVariants = env.pageVariants ?? [];
+  const accentVariants = env.accentVariants ?? [];
+  const activePage = pageVariants.find((p) => activeSet.has(p.id))?.id ?? pageVariants[0]?.id ?? '';
+  const activeAccent = accentVariants.find((a) => activeSet.has(a.id))?.id ?? accentVariants[0]?.id ?? '';
+  const isDark = activeSet.has('dark');
+
+  const pillBtnStyle = (active: boolean): React.CSSProperties => ({
+    height: 22,
+    padding: '0 6px',
+    borderRadius: 5,
+    border: active
+      ? '1px solid var(--dw-accent, #7c9bff)'
+      : '1px solid var(--dw-border, rgba(255,255,255,0.1))',
+    background: active ? 'var(--dw-accentSoft, rgba(124,155,255,0.16))' : 'transparent',
+    color: 'inherit',
+    fontSize: 10,
+    fontWeight: active ? 600 : 500,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  });
+
+  const selectStyle: React.CSSProperties = {
+    flex: 1,
+    minWidth: 0,
+    height: 22,
+    padding: '0 5px',
+    borderRadius: 5,
+    border: '1px solid var(--dw-border, rgba(255,255,255,0.12))',
+    background: 'var(--dw-surface, rgba(255,255,255,0.04))',
+    color: 'inherit',
+    fontSize: 10.5,
+    outline: 'none',
+    cursor: 'pointer',
+  };
+
+  return (
+    <div
+      data-testid="preview-environment-bar"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        padding: '6px 10px 8px',
+        borderBottom: '1px solid var(--dw-border, rgba(255,255,255,0.08))',
+      }}
+    >
+      {/* Orthogonal Theme: Light/Dark + Page Color × Accent */}
+      {env.hasDarkVariant || pageVariants.length > 0 || accentVariants.length > 0 ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+          {env.hasDarkVariant ? (
+            <div style={{ display: 'inline-flex', gap: 2 }} role="group" aria-label="Appearance">
+              <button
+                type="button"
+                data-testid="preview-mode-light"
+                aria-pressed={!isDark}
+                style={pillBtnStyle(!isDark)}
+                onClick={() => {
+                  if (isDark) env.onToggleDocVariant('dark');
+                }}
+              >
+                Light
+              </button>
+              <button
+                type="button"
+                data-testid="preview-mode-dark"
+                aria-pressed={isDark}
+                style={pillBtnStyle(isDark)}
+                onClick={() => {
+                  if (!isDark) env.onToggleDocVariant('dark');
+                }}
+              >
+                Dark
+              </button>
+            </div>
+          ) : null}
+
+          {pageVariants.length > 0 ? (
+            <select
+              aria-label="Page Color"
+              data-testid="preview-page-color"
+              value={activePage}
+              style={selectStyle}
+              onChange={(e) => {
+                const next = e.target.value;
+                const peers = pageVariants.map((p) => p.id);
+                if (next && !activeSet.has(next)) {
+                  env.onToggleDocVariant(next, peers);
+                }
+              }}
+            >
+              {pageVariants.map((p) => (
+                <option key={p.id} value={p.id}>
+                  Page: {p.label}
+                </option>
+              ))}
+            </select>
+          ) : null}
+
+          {accentVariants.length > 0 ? (
+            <select
+              aria-label="Accent Color"
+              data-testid="preview-accent-color"
+              value={activeAccent}
+              style={selectStyle}
+              onChange={(e) => {
+                const next = e.target.value;
+                const peers = accentVariants.map((a) => a.id);
+                if (next && !activeSet.has(next)) {
+                  env.onToggleDocVariant(next, peers);
+                }
+              }}
+            >
+              {accentVariants.map((a) => (
+                <option key={a.id} value={a.id}>
+                  Accent: {a.label}
+                </option>
+              ))}
+            </select>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Device Breakpoint Presets */}
+      {env.onSelectViewportWidth ? (
+        <div
+          style={{ display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}
+          role="group"
+          aria-label="Viewport breakpoint presets"
+        >
+          <span style={{ fontSize: 9.5, opacity: 0.55, marginRight: 2 }}>Width</span>
+          {DEVICE_WIDTH_PRESETS.map((preset) => {
+            const active = (env.previewViewportWidth ?? null) === preset.width;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                title={preset.title}
+                aria-pressed={active}
+                data-testid={`preview-viewport-${preset.width ?? 'auto'}`}
+                style={pillBtnStyle(active)}
+                onClick={() => env.onSelectViewportWidth?.(preset.width)}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* Portable OS Accessibility Toggles */}
+      <div
+        style={{ display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}
+        role="group"
+        aria-label="Accessibility preferences"
+      >
+        <span style={{ fontSize: 9.5, opacity: 0.55, marginRight: 2 }}>A11y</span>
+        {A11Y_PREVIEW_FLAGS.map((flag) => {
+          const active = activeSet.has(flag.id);
+          return (
+            <button
+              key={flag.id}
+              type="button"
+              title={flag.title}
+              aria-pressed={active}
+              data-testid={`preview-a11y-${flag.id}`}
+              style={pillBtnStyle(active)}
+              onClick={() => env.onToggleDocVariant(flag.id)}
+            >
+              {flag.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export function StatesSection(props: StatesSectionProps) {
@@ -830,6 +1046,7 @@ export function StatesSection(props: StatesSectionProps) {
         ) : null
       }
     />
+    {props.previewEnv ? <PreviewEnvironmentBar env={props.previewEnv} /> : null}
     </>
   );
 }

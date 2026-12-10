@@ -153,6 +153,7 @@ export type StageState = {
   pcDiagnostics: import('../../session/types.ts').PcDiagnosticItem[];
   /** Active document-level global theme/mode variants (e.g. `['light']`, `['light', 'compact']`). */
   activeDocVariants: string[];
+  previewViewportWidth: number | null;
   /** Compiled cross-target child artifacts keyed by `sourceFile::componentName`. */
   mountedArtifacts: Record<string, CompiledMountArtifact>;
   /**
@@ -217,6 +218,7 @@ export const initialStageState: StageState = {
   computedSelectionRev: 0,
   pcDiagnostics: [],
   activeDocVariants: [],
+  previewViewportWidth: null,
   mountedArtifacts: {},
   liveControlOverrides: {},
   liveControlSeq: 0,

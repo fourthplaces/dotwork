@@ -94,13 +94,45 @@ function resolveTokenDisplayValue(
   return s;
 }
 
+type ParsedGlass = {
+  blur: number;
+  fallback: string;
+};
+
+function isGlassValue(raw: string): boolean {
+  return /^glass\s*\(/i.test(raw.trim());
+}
+
+function parseGlassValue(raw: string): ParsedGlass | null {
+  const s = raw.trim();
+  if (!isGlassValue(s)) return null;
+  const blurMatch = /blur\s*:\s*([0-9.]+)\s*(?:px)?/i.exec(s);
+  const fallbackMatch = /fallback\s*:\s*([^,)]+)/i.exec(s);
+  const blur = blurMatch ? Math.max(0, Math.min(80, Math.round(Number(blurMatch[1])))) : 20;
+  const fallback = fallbackMatch ? fallbackMatch[1]!.trim() : '#ffffff';
+  return { blur: Number.isFinite(blur) ? blur : 20, fallback };
+}
+
+function formatGlassValue(glass: ParsedGlass): string {
+  const fb = glass.fallback.trim() || '#ffffff';
+  const cleanFb = /^var\(\s*([a-zA-Z0-9_.-]+)\s*\)$/.exec(fb)?.[1] ?? fb;
+  return `glass(blur: ${Math.max(0, Math.round(glass.blur))}px, fallback: ${cleanFb})`;
+}
+
 function summarizeTriggerValue(args: {
   provenanceLabel?: string;
   isTokenized: boolean;
+  glass: ParsedGlass | null;
   gradient: ParsedGradient | null;
   rgba: RgbaColor;
 }): { primary: string; alpha: string } {
-  const { provenanceLabel, isTokenized, gradient, rgba } = args;
+  const { provenanceLabel, isTokenized, glass, gradient, rgba } = args;
+  if (glass) {
+    return {
+      primary: `Glass · ${glass.blur}px`,
+      alpha: glass.fallback,
+    };
+  }
   if (isTokenized && provenanceLabel) {
     return {
       primary: provenanceLabel,
@@ -155,18 +187,42 @@ const COMPACT_ALPHA_STYLE: React.CSSProperties = {
 
 type LocalColorState = {
   syncedExternal: string;
-  mode: 'solid' | 'gradient';
+  mode: 'solid' | 'gradient' | 'glass';
   hsva: HsvaColor;
   gradient: ParsedGradient;
+  glass: ParsedGlass;
   selectedStopId: string;
 };
 
 function deriveInitialLocalState(
   resolvedCss: string,
   allowGradient: boolean,
+  allowGlass: boolean,
+  tokenSwatches?: InspectorTokenSwatch[],
   prevHue?: number,
   prevSelectedStopId?: string,
 ): LocalColorState {
+  const defaultFallback =
+    tokenSwatches?.find((t) => /overlay|surface|ground|block/i.test(t.name))?.ref.replace(/^var\((.*)\)$/, '$1') ??
+    '#ffffff';
+  const parsedGlass = allowGlass ? parseGlassValue(resolvedCss) : null;
+  if (parsedGlass) {
+    const resolvedFb = resolveTokenDisplayValue(
+      parsedGlass.fallback.includes('.') && !parsedGlass.fallback.startsWith('var(')
+        ? `var(${parsedGlass.fallback})`
+        : parsedGlass.fallback,
+      tokenSwatches,
+    );
+    const solid = parseCssColor(resolvedFb) ?? { r: 245, g: 245, b: 245, a: 0.85 };
+    return {
+      syncedExternal: resolvedCss,
+      mode: 'glass',
+      hsva: rgbaToHsva(solid),
+      gradient: createDefaultGradientFromColor(solid),
+      glass: parsedGlass,
+      selectedStopId: 'stop-0',
+    };
+  }
   const parsedGrad = allowGradient && isCssGradient(resolvedCss) ? parseCssGradient(resolvedCss) : null;
   if (parsedGrad) {
     const activeStop =
@@ -182,6 +238,7 @@ function deriveInitialLocalState(
       mode: 'gradient',
       hsva,
       gradient: parsedGrad,
+      glass: { blur: 20, fallback: defaultFallback },
       selectedStopId: activeStop.id,
     };
   }
@@ -196,6 +253,7 @@ function deriveInitialLocalState(
     mode: 'solid',
     hsva,
     gradient: createDefaultGradientFromColor(solid),
+    glass: { blur: 20, fallback: defaultFallback },
     selectedStopId: 'stop-0',
   };
 }
@@ -211,6 +269,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
   } = props;
 
   const allowGradient = Boolean(control.allowGradient);
+  const allowGlass = Boolean(control.allowGlass);
   const resolvedCss = useMemo(
     () => resolveTokenDisplayValue(control.value, control.tokenSwatches),
     [control.value, control.tokenSwatches],
@@ -227,7 +286,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
   const [alphaDraft, setAlphaDraft] = useState<string | null>(null);
 
   const [local, setLocal] = useState<LocalColorState>(() =>
-    deriveInitialLocalState(resolvedCss, allowGradient),
+    deriveInitialLocalState(resolvedCss, allowGradient, allowGlass, control.tokenSwatches),
   );
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -243,10 +302,17 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
   // Pure render-time derivation when external value changes while idle (zero useEffect!)
   const activeState: LocalColorState =
     !draggingRef.current && local.syncedExternal !== resolvedCss
-      ? deriveInitialLocalState(resolvedCss, allowGradient, local.hsva.h, local.selectedStopId)
+      ? deriveInitialLocalState(
+          resolvedCss,
+          allowGradient,
+          allowGlass,
+          control.tokenSwatches,
+          local.hsva.h,
+          local.selectedStopId,
+        )
       : local;
 
-  const { mode, hsva, gradient, selectedStopId } = activeState;
+  const { mode, hsva, gradient, glass, selectedStopId } = activeState;
   const activeRgba = useMemo(() => hsvaToRgba(hsva), [hsva]);
 
   const emitColorValue = useCallback(
@@ -261,7 +327,20 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
       setTextDraft(null);
       setAlphaDraft(null);
       const nextRgba = hsvaToRgba(nextHsva);
-      if (mode === 'gradient' && allowGradient) {
+      if (mode === 'glass' && allowGlass) {
+        const fbHex = nextRgba.a < 0.996 ? rgbaToCssString(nextRgba) : rgbaToHex(nextRgba);
+        const nextGlass: ParsedGlass = { ...glass, fallback: fbHex };
+        const expr = formatGlassValue(nextGlass);
+        setLocal({
+          syncedExternal: expr,
+          mode: 'glass',
+          hsva: nextHsva,
+          gradient,
+          glass: nextGlass,
+          selectedStopId,
+        });
+        emitColorValue(expr, coalesceKey);
+      } else if (mode === 'gradient' && allowGradient) {
         const nextStops = gradient.stops.map((s) =>
           s.id === selectedStopId ? { ...s, color: nextRgba } : s,
         );
@@ -272,6 +351,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
           mode: 'gradient',
           hsva: nextHsva,
           gradient: nextGrad,
+          glass,
           selectedStopId,
         });
         emitColorValue(css, coalesceKey);
@@ -282,12 +362,13 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
           mode: 'solid',
           hsva: nextHsva,
           gradient,
+          glass,
           selectedStopId,
         });
         emitColorValue(out, coalesceKey);
       }
     },
-    [mode, allowGradient, gradient, selectedStopId, emitColorValue],
+    [mode, allowGradient, allowGlass, gradient, glass, selectedStopId, emitColorValue],
   );
 
   const beginDrag = useCallback(() => {
@@ -345,12 +426,30 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
     [hsva, commitHsva],
   );
 
-  // ── Gradient Controls ──
-  const switchMode = (nextMode: 'solid' | 'gradient') => {
+  // ── Gradient & Glass Controls ──
+  const updateGlass = (patch: Partial<ParsedGlass>, coalesceKey?: string) => {
+    const nextGlass: ParsedGlass = { ...glass, ...patch };
+    const expr = formatGlassValue(nextGlass);
+    setLocal({ ...activeState, syncedExternal: expr, mode: 'glass', glass: nextGlass });
+    emitColorValue(expr, coalesceKey);
+  };
+
+  const switchMode = (nextMode: 'solid' | 'gradient' | 'glass') => {
     if (nextMode === mode) return;
     setTextDraft(null);
     setAlphaDraft(null);
-    if (nextMode === 'gradient') {
+    if (nextMode === 'glass' && allowGlass) {
+      const expr = formatGlassValue(glass);
+      setLocal({
+        syncedExternal: expr,
+        mode: 'glass',
+        hsva,
+        gradient,
+        glass,
+        selectedStopId,
+      });
+      emitColorValue(expr);
+    } else if (nextMode === 'gradient') {
       const baseGrad = isCssGradient(resolvedCss)
         ? (parseCssGradient(resolvedCss) ?? createDefaultGradientFromColor(activeRgba))
         : createDefaultGradientFromColor(activeRgba);
@@ -361,6 +460,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
         mode: 'gradient',
         hsva: rgbaToHsva(firstStop.color),
         gradient: baseGrad,
+        glass,
         selectedStopId: firstStop.id,
       });
       emitColorValue(css);
@@ -371,6 +471,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
         mode: 'solid',
         hsva,
         gradient,
+        glass,
         selectedStopId,
       });
       emitColorValue(solidVal);
@@ -423,6 +524,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
       mode: 'gradient',
       hsva: rgbaToHsva(sampled),
       gradient: nextGrad,
+      glass,
       selectedStopId: newId,
     });
     emitColorValue(css);
@@ -452,6 +554,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
       mode: 'gradient',
       hsva: rgbaToHsva(fallback.color),
       gradient: nextGrad,
+      glass,
       selectedStopId: fallback.id,
     });
     emitColorValue(css);
@@ -484,6 +587,13 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
     setTextDraft(null);
     const trimmed = raw.trim();
     if (!trimmed) return;
+    if (allowGlass && isGlassValue(trimmed)) {
+      const pg = parseGlassValue(trimmed);
+      if (pg) {
+        updateGlass(pg);
+        return;
+      }
+    }
     if (allowGradient && isCssGradient(trimmed)) {
       const pg = parseCssGradient(trimmed);
       if (pg) {
@@ -493,6 +603,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
           mode: 'gradient',
           hsva: rgbaToHsva(pg.stops[0]!.color),
           gradient: pg,
+          glass,
           selectedStopId: pg.stops[0]!.id,
         });
         emitColorValue(css);
@@ -516,6 +627,21 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
   // ── Project Color Swatch Click ──
   const handleSelectTokenSwatch = (tok: InspectorTokenSwatch) => {
     setSaveNotice(null);
+    if (mode === 'glass' && allowGlass) {
+      const cleanRef = /^var\(\s*([a-zA-Z0-9_.-]+)\s*\)$/.exec(tok.ref)?.[1] ?? tok.ref;
+      const parsed = parseCssColor(tok.value);
+      const nextGlass: ParsedGlass = { ...glass, fallback: cleanRef };
+      const expr = formatGlassValue(nextGlass);
+      setLocal({
+        ...activeState,
+        syncedExternal: expr,
+        mode: 'glass',
+        glass: nextGlass,
+        hsva: parsed ? rgbaToHsva(parsed) : hsva,
+      });
+      emitColorValue(expr);
+      return;
+    }
     if (mode === 'gradient' && allowGradient) {
       if (isCssGradient(tok.value)) {
         const pg = parseCssGradient(tok.value);
@@ -525,6 +651,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
             mode: 'gradient',
             hsva: rgbaToHsva(pg.stops[0]!.color),
             gradient: pg,
+            glass,
             selectedStopId: pg.stops[0]!.id,
           });
         }
@@ -547,6 +674,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
           mode: 'gradient',
           hsva: rgbaToHsva(pg.stops[0]!.color),
           gradient: pg,
+          glass,
           selectedStopId: pg.stops[0]!.id,
         });
       }
@@ -598,13 +726,16 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
 
   const isTokenized = control.provenance?.kind === 'token';
   const triggerPreviewCss =
-    mode === 'gradient' && allowGradient
-      ? serializeCssGradient(gradient)
-      : rgbaToCssString(activeRgba);
+    mode === 'glass' && allowGlass
+      ? `linear-gradient(135deg, rgba(255,255,255,0.45), ${rgbaToCssString({ ...activeRgba, a: 0.45 })})`
+      : mode === 'gradient' && allowGradient
+        ? serializeCssGradient(gradient)
+        : rgbaToCssString(activeRgba);
 
   const summary = summarizeTriggerValue({
     provenanceLabel: control.provenance?.label,
     isTokenized,
+    glass: mode === 'glass' && allowGlass ? glass : null,
     gradient: mode === 'gradient' && allowGradient ? gradient : null,
     rgba: activeRgba,
   });
@@ -670,7 +801,7 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
         <ColorPopoverCard>
           <ColorPopoverHead
             left={
-              allowGradient ? (
+              allowGradient || allowGlass ? (
                 <InspectorSegmented>
                   <InspectorSegmentedOption
                     active={mode === 'solid'}
@@ -681,15 +812,28 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
                   >
                     Solid
                   </InspectorSegmentedOption>
-                  <InspectorSegmentedOption
-                    active={mode === 'gradient'}
-                    root={{
-                      'data-testid': `color-mode-gradient-${control.id}`,
-                      onClick: () => switchMode('gradient'),
-                    }}
-                  >
-                    Gradient
-                  </InspectorSegmentedOption>
+                  {allowGradient ? (
+                    <InspectorSegmentedOption
+                      active={mode === 'gradient'}
+                      root={{
+                        'data-testid': `color-mode-gradient-${control.id}`,
+                        onClick: () => switchMode('gradient'),
+                      }}
+                    >
+                      Gradient
+                    </InspectorSegmentedOption>
+                  ) : null}
+                  {allowGlass ? (
+                    <InspectorSegmentedOption
+                      active={mode === 'glass'}
+                      root={{
+                        'data-testid': `color-mode-glass-${control.id}`,
+                        onClick: () => switchMode('glass'),
+                      }}
+                    >
+                      Glass
+                    </InspectorSegmentedOption>
+                  ) : null}
                 </InspectorSegmented>
               ) : (
                 <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--dw-ink)' }}>
@@ -703,6 +847,66 @@ export function ColorPickerControl(props: ColorPickerControlProps) {
               onClick: () => setOpen(false),
             }}
           />
+
+          {/* Glass Fill Controls: Blur Slider + Fallback Color Token */}
+          {mode === 'glass' && allowGlass ? (
+            <div
+              data-testid={`color-glass-panel-${control.id}`}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                padding: '6px 8px',
+                borderRadius: 6,
+                border: '1px solid var(--dw-border, rgba(255,255,255,0.1))',
+                background: 'var(--dw-surface, rgba(255,255,255,0.04))',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--dw-ink)' }}>Blur</span>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontVariantNumeric: 'tabular-nums',
+                    color: 'var(--dw-muted)',
+                  }}
+                >
+                  {glass.blur}px
+                </span>
+              </div>
+              <input
+                type="range"
+                aria-label="Glass blur radius"
+                data-testid={`color-glass-blur-${control.id}`}
+                min={0}
+                max={60}
+                step={1}
+                value={glass.blur}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n)) updateGlass({ blur: n }, `${targetId ?? 'scene'}:${control.id}:glass-blur`);
+                }}
+                style={{ width: '100%', accentColor: 'var(--dw-accent, #7c9bff)' }}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--dw-ink)' }}>Fallback</span>
+                <span
+                  data-testid={`color-glass-fallback-${control.id}`}
+                  style={{
+                    fontSize: 10,
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    color: 'var(--dw-muted)',
+                  }}
+                >
+                  {glass.fallback}
+                </span>
+              </div>
+              <div style={{ fontSize: 10, color: 'var(--dw-muted)' }}>
+                Pick a token swatch below or adjust the color above for Reduced Transparency fallback.
+              </div>
+            </div>
+          ) : null}
 
           {/* Gradient Type, Angle & Interactive Draggable Stops Bar */}
           {mode === 'gradient' && allowGradient ? (

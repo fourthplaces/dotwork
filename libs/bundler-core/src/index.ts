@@ -2,6 +2,8 @@ export {
   connectOrSpawnDaemon,
   resolveDotworkBinary,
   resolveProjectRoot,
+  resolveRepoRoot,
+  resolveStudioDir,
   type DaemonHandle,
   type DotworkDaemonOptions,
 } from './daemon.ts';

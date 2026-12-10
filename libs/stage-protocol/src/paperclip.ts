@@ -167,6 +167,8 @@ export interface PcComponentInterface {
   readOnly?: boolean;
   label?: string;
   docText?: string;
+  /** Optional shared `public type ...Props` contract implemented by this component (e.g. `"api.FeedStoryCardProps"`). */
+  implements?: string | null;
   rootTag?: string;
   /** True when `rootTag` is declared with `ElementRole::Document` in the target's `TargetSchema`. */
   isDocumentRoot?: boolean;
@@ -285,6 +287,17 @@ export interface PcInspectedSlotInfo {
   canClearSlot: boolean;
 }
 
+export interface PcAvailableModeOption {
+  /** Valid Paperclip ref path in the inspected file (e.g. `"t.block"`, `"t.dark"`). */
+  refPath: string;
+  /** Unqualified variant name (e.g. `"block"`, `"dark"`). */
+  name: string;
+  /** Human-readable display label (e.g. `"Block"`, `"Dark"`). */
+  label: string;
+  /** Defining token/document file path. */
+  file: string;
+}
+
 export interface PcInspectedNode {
   virtId: string;
   sourceId?: string | null;
@@ -299,7 +312,13 @@ export interface PcInspectedNode {
   ownerInstanceSourceId?: string | null;
   componentRef?: string | null;
   componentFile?: string | null;
+  /** Shared `public type ...Props` contract implemented by this component (when inspecting a component root). */
+  implementsContract?: string | null;
   slotInfo?: PcInspectedSlotInfo | null;
+  /** Active frame/element modes declared via `mode: t.block` or `mode: [t.dark, t.block]`. */
+  modes?: string[];
+  /** All `public variant`s backed by `token variant` blocks reachable from this file. */
+  availableModes?: PcAvailableModeOption[];
   args: Record<string, PcEvaluatedValue>;
   styles: Record<string, PcEvaluatedValue>;
   pseudoStyles?: Record<string, Record<string, PcEvaluatedValue>>;

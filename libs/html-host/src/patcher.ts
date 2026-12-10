@@ -310,15 +310,47 @@ export interface HtmlPatchSurfaceOptions {
 }
 
 /**
- * Rewrite viewport `@media (max-width/min-width: ...)` rules to `@container (...)` when rendering
- * inside a Shadow DOM artboard frame (`container-type: inline-size`) so responsive breakpoints
- * react to the artboard's width rather than the outer Designer window width.
+ * Rewrite viewport `@media (min-width / max-width / width < ...)` rules to `@container (...)`
+ * when rendering inside a Shadow DOM artboard frame (`container-type: inline-size`) so responsive
+ * breakpoints react to the artboard's width rather than the outer Designer window width.
  */
 export function rewriteArtboardMediaRule(cssText: string): string {
   return cssText.replace(
-    /@media\s*\(((?:min|max)-width\s*:[^)]+)\)/gi,
+    /@media\s*\(((?:(?:min|max)-width\s*:[^)]+)|(?:[^)]*\bwidth\s*(?:<=|>=|<|>|=)[^)]+)|(?:[^)]*(?:<=|>=|<|>)\s*width[^)]*))\)/gi,
     '@container ($1)',
   );
+}
+
+/**
+ * Derive a live Studio preview override rule for portable OS accessibility `@media` queries
+ * (`prefers-contrast: more`, `prefers-reduced-transparency: reduce`, `prefers-reduced-motion: reduce`)
+ * so toggling `highContrast` / `reducedTransparency` / `reducedMotion` in Studio's Preview Bar
+ * activates them immediately without changing OS System Settings.
+ */
+export function buildPreviewA11yMirrorRule(cssText: string): string | null {
+  const m =
+    /^@media\s*\(\s*prefers-(contrast:\s*more|reduced-transparency:\s*reduce|reduced-motion:\s*reduce)\s*\)\s*\{([\s\S]*)\}\s*$/i.exec(
+      cssText.trim(),
+    );
+  if (!m) return null;
+  const cond = m[1]!.toLowerCase();
+  const variant = cond.startsWith('contrast')
+    ? 'highContrast'
+    : cond.startsWith('reduced-transparency')
+      ? 'reducedTransparency'
+      : 'reducedMotion';
+  const inner = m[2]!.trim();
+  const braceIdx = inner.indexOf('{');
+  if (braceIdx <= 0) return null;
+  const selectorList = inner.slice(0, braceIdx).trim();
+  const body = inner.slice(braceIdx);
+  const prefixed = selectorList
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => `[data-pc-variant~="${variant}"] ${s}`)
+    .join(', ');
+  return prefixed ? `${prefixed} ${body}` : null;
 }
 
 export function formatCssRuleText(rule: HtmlCssRule, artboardScoped = true): string {
@@ -360,10 +392,13 @@ export class HtmlPatchSurface {
   private baseStyleEl: HTMLStyleElement | null = null;
   private readonly tokenStyleEl: HTMLStyleElement;
   private readonly rulesStyleEl: HTMLStyleElement;
+  private readonly previewA11yStyleEl: HTMLStyleElement;
   private readonly adoptedTokenSheet: CSSStyleSheet | null = null;
   private readonly adoptedRulesSheet: CSSStyleSheet | null = null;
+  private readonly adoptedPreviewA11ySheet: CSSStyleSheet | null = null;
   private frameEls: HTMLElement[] = [];
   private frameBounds: Array<HtmlFrameBounds | null> = [];
+  private previewViewportWidth: number | null = null;
   private readonly mountManager: HtmlMountManager;
   private readonly livePreviewStyles = new Map<HTMLElement, Set<string>>();
   private backingMounts: Array<{
@@ -430,6 +465,8 @@ export class HtmlPatchSurface {
     this.tokenStyleEl.setAttribute('data-pc-sheet', 'tokens');
     this.rulesStyleEl = this.doc.createElement('style');
     this.rulesStyleEl.setAttribute('data-pc-sheet', 'rules');
+    this.previewA11yStyleEl = this.doc.createElement('style');
+    this.previewA11yStyleEl.setAttribute('data-pc-sheet', 'preview-a11y');
 
     this.rootEl = this.doc.createElement('div');
     this.rootEl.setAttribute('data-pc-stage-root', 'true');
@@ -450,10 +487,12 @@ export class HtmlPatchSurface {
       baseSheet.replaceSync(DRAG_INFLATION_BASE_CSS);
       this.adoptedTokenSheet = new CSSStyleSheet();
       this.adoptedRulesSheet = new CSSStyleSheet();
+      this.adoptedPreviewA11ySheet = new CSSStyleSheet();
       (mountParent as ShadowRoot).adoptedStyleSheets = [
         baseSheet,
         this.adoptedTokenSheet,
         this.adoptedRulesSheet,
+        this.adoptedPreviewA11ySheet,
       ];
       mountParent.appendChild(this.rootEl);
     } else {
@@ -464,6 +503,7 @@ export class HtmlPatchSurface {
       mountParent.appendChild(baseStyleEl);
       mountParent.appendChild(this.tokenStyleEl);
       mountParent.appendChild(this.rulesStyleEl);
+      mountParent.appendChild(this.previewA11yStyleEl);
       mountParent.appendChild(this.rootEl);
     }
   }
@@ -577,6 +617,14 @@ export class HtmlPatchSurface {
     this.docVariants = clean;
     this.syncDocVariants();
     this.mountManager.setDocVariants(this.docVariants);
+  }
+
+  /** Set an ephemeral Studio device-breakpoint preview width (e.g. `390`, `507`, `1024`, `1440`, or `null` for auto). */
+  setPreviewViewportWidth(widthPx: number | null): void {
+    const next = typeof widthPx === 'number' && Number.isFinite(widthPx) && widthPx > 0 ? Math.round(widthPx) : null;
+    if (this.previewViewportWidth === next) return;
+    this.previewViewportWidth = next;
+    this.relayoutFrames();
   }
 
   /** Store / update precompiled cross-target child artifacts in-place without tearing down WebGL. */
@@ -730,6 +778,11 @@ export class HtmlPatchSurface {
     } else {
       this.container.removeAttribute('data-pc-variant');
       this.rootEl.removeAttribute('data-pc-variant');
+    }
+    if (this.docVariants.includes('rtl')) {
+      this.rootEl.setAttribute('dir', 'rtl');
+    } else {
+      this.rootEl.removeAttribute('dir');
     }
   }
 
@@ -1587,6 +1640,7 @@ export class HtmlPatchSurface {
     this.baseStyleEl = null;
     this.tokenStyleEl.remove();
     this.rulesStyleEl.remove();
+    this.previewA11yStyleEl.remove();
   }
 
   private mountComponentBackingScripts(
@@ -1780,6 +1834,21 @@ export class HtmlPatchSurface {
     } else {
       this.rulesStyleEl.textContent = rules.join('\n');
     }
+    this.syncPreviewA11yRules();
+  }
+
+  private syncPreviewA11yRules(): void {
+    const mirrored: string[] = [];
+    for (const rule of this.currentRulesText) {
+      const m = buildPreviewA11yMirrorRule(rule);
+      if (m) mirrored.push(m);
+    }
+    const text = mirrored.join('\n');
+    if (this.adoptedPreviewA11ySheet) {
+      this.adoptedPreviewA11ySheet.replaceSync(text);
+    } else {
+      this.previewA11yStyleEl.textContent = text;
+    }
   }
 
   private insertCssRule(index: number, cssText: string): void {
@@ -1794,6 +1863,7 @@ export class HtmlPatchSurface {
     ) {
       try {
         sheet.insertRule(cssText, safeIdx);
+        this.syncPreviewA11yRules();
         return;
       } catch {
         // Fallback to full sheet sync if browser rejects an experimental at-rule
@@ -1814,6 +1884,7 @@ export class HtmlPatchSurface {
     ) {
       try {
         sheet.deleteRule(index);
+        this.syncPreviewA11yRules();
         return;
       } catch {
         // Fallback
@@ -1839,6 +1910,7 @@ export class HtmlPatchSurface {
       try {
         sheet.deleteRule(index);
         sheet.insertRule(cssText, index);
+        this.syncPreviewA11yRules();
         return;
       } catch {
         // Fallback
@@ -1902,9 +1974,9 @@ export class HtmlPatchSurface {
         wrapper.style.position = 'relative';
         wrapper.style.left = '';
         wrapper.style.top = '';
-        wrapper.style.width = 'fit-content';
+        wrapper.style.width = this.previewViewportWidth ? `${this.previewViewportWidth}px` : 'fit-content';
         wrapper.style.height = '';
-        wrapper.style.minWidth = '220px';
+        wrapper.style.minWidth = this.previewViewportWidth ? `${this.previewViewportWidth}px` : '220px';
         wrapper.style.minHeight = '';
       }
       return;

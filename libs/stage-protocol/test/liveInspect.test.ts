@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   formatPcSourceId,
   parsePcSourceId,
+  resolveEditorHandoffUrl,
   type LiveHitTarget,
   type PcSourceMap,
 } from '../src/index.ts';
@@ -51,4 +52,27 @@ test('LiveHitTarget accommodates Paperclip, SwiftUI/Compose, custom engine sub-l
   assert.deepEqual(sm.nodes[engineHit.pcId!]?.styleMixins, ['kit/styles.pc#cardChrome']);
   assert.equal(sm.styleMixinReuseCounts?.['kit/styles.pc#cardChrome'], 7);
   assert.equal(engineHit.layerId, 'brush_stroke_sky');
+});
+
+test('resolveEditorHandoffUrl fills target tokens and trims empty params cleanly', () => {
+  const tpl = 'http://127.0.0.1:8651/studio/?session={sessionId}&file={file}#node={nodeId}';
+  assert.equal(
+    resolveEditorHandoffUrl(tpl, {
+      sessionId: 'sess_1',
+      file: 'kit/buttons.pc',
+      nodeId: 'el_9',
+    }),
+    'http://127.0.0.1:8651/studio/?session=sess_1&file=kit%2Fbuttons.pc#node=el_9',
+  );
+  assert.equal(
+    resolveEditorHandoffUrl(tpl, { sessionId: 'sess_1' }),
+    'http://127.0.0.1:8651/studio/?session=sess_1',
+  );
+  assert.equal(
+    resolveEditorHandoffUrl('dotwork://open?session={sessionId}&pcId={pcId}', {
+      sessionId: 'sess_1',
+      pcId: 'app/chat.pc#el_2',
+    }),
+    'dotwork://open?session=sess_1&pcId=app%2Fchat.pc%23el_2',
+  );
 });

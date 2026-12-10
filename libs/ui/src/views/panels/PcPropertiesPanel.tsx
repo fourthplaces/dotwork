@@ -1,5 +1,5 @@
 import { useReducer } from 'react';
-import type { InspectorControlDiagnostic } from '@dotwork/stage-protocol';
+import type { InspectorControlDiagnostic, PcAvailableModeOption } from '@dotwork/stage-protocol';
 import { IconChevron, IconPlus } from '../../primitives/Icons.tsx';
 import { InspectorInlineDiagnostic } from '../../studio-ui.dotproj/pc/inspector-controls.pc.tsx';
 import { RowIconAction } from '../../studio-ui.dotproj/pc/left-sidebar.pc.tsx';
@@ -77,6 +77,15 @@ export type PcInspectorGlobalStyleGroup = {
 
 export type PcPropertiesPanelMode = 'all' | 'design' | 'properties';
 
+export type PcTargetSibling = {
+  target: string;
+  label: string;
+  file: string;
+  componentName: string;
+  active: boolean;
+  errorCount?: number;
+};
+
 export type PcPropertiesPanelProps = {
   /** Which slice of Paperclip node metadata to render (`'design'` = frame/styles/pseudo, `'properties'` = identity/text/attrs/slots/usedBy). */
   mode?: PcPropertiesPanelMode;
@@ -84,6 +93,14 @@ export type PcPropertiesPanelProps = {
   nodeName: string;
   nodeTag: string | null;
   activeVariantCombo?: string[];
+  /** Shared `public type ...Props` interface implemented by this component (e.g. `api.FeedStoryCardProps`). */
+  implementsContract?: string | null;
+  /** Peer target implementations (`Web`, `iOS`, `Android`) implementing the same shared contract. */
+  targetSiblings?: PcTargetSibling[];
+  /** Active Figma-style Frame Modes (`mode: t.block` / `mode: [t.dark, t.block]`). */
+  modes?: string[];
+  /** Available token-backed `public variant` modes reachable from this file. */
+  availableModes?: PcAvailableModeOption[];
   frameBounds?: PcInspectorFrameBounds | null;
   styles: PcInspectorStyleItem[];
   pseudoStyles?: PcInspectorPseudoStyleGroup[];
@@ -103,6 +120,8 @@ export type PcPropertiesPanelProps = {
   styleSectionTitle?: string;
   defaultStyleCollapsed?: boolean;
   onRenameNode?: (nodeId: string, nextName: string) => void;
+  onSetModes?: (nodeId: string, nextModes: string[]) => void;
+  onSwitchTarget?: (file: string, componentName: string) => void;
   onSetFrameBounds?: (nodeId: string, bounds: PcInspectorFrameBounds) => void;
   onSetStyleDecl?: (nodeId: string, property: string, rawValue: string) => void;
   onRemoveStyleDecl?: (nodeId: string, property: string) => void;
@@ -328,6 +347,10 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     nodeName,
     nodeTag,
     activeVariantCombo = [],
+    implementsContract = null,
+    targetSiblings = [],
+    modes = [],
+    availableModes = [],
     frameBounds,
     styles,
     pseudoStyles = [],
@@ -346,6 +369,8 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
     styleSectionTitle = 'Style',
     defaultStyleCollapsed = false,
     onRenameNode: rawOnRenameNode,
+    onSetModes: rawOnSetModes,
+    onSwitchTarget,
     onSetFrameBounds: rawOnSetFrameBounds,
     onSetStyleDecl: rawOnSetStyleDecl,
     onRemoveStyleDecl: rawOnRemoveStyleDecl,
@@ -363,6 +388,7 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
 
   // Enforce strict read-only boundary on fallback preview / shadow descendants (Copy-on-Write only)
   const onRenameNode = isReadOnly ? undefined : rawOnRenameNode;
+  const onSetModes = isReadOnly ? undefined : rawOnSetModes;
   const onSetFrameBounds = isReadOnly ? undefined : rawOnSetFrameBounds;
   const onSetStyleDecl = isReadOnly ? undefined : rawOnSetStyleDecl;
   const onRemoveStyleDecl = isReadOnly ? undefined : rawOnRemoveStyleDecl;
@@ -554,6 +580,182 @@ export function PcPropertiesPanel(props: PcPropertiesPanelProps) {
             </div>
           ))}
         />
+      ) : null}
+
+      {/* Multi-Target Shared Interface Switcher (`implements api.*Props` -> Web | iOS | Android) */}
+      {showDesign && implementsContract ? (
+        <div
+          data-testid="pc-implements-switcher"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: '8px 10px',
+            borderBottom: '1px solid var(--dw-border, rgba(255,255,255,0.08))',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.04em', opacity: 0.6 }}>
+              Implements
+            </span>
+            <BadgePill>{implementsContract}</BadgePill>
+          </div>
+          {targetSiblings.length > 0 ? (
+            <div
+              role="tablist"
+              aria-label={`Target implementations for ${implementsContract}`}
+              style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}
+            >
+              {targetSiblings.map((sib) => (
+                <button
+                  key={`${sib.target}:${sib.file}:${sib.componentName}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={sib.active}
+                  data-testid={`pc-target-switch-${sib.target}`}
+                  onClick={() => {
+                    if (!sib.active) onSwitchTarget?.(sib.file, sib.componentName);
+                  }}
+                  style={{
+                    flex: 1,
+                    minWidth: 54,
+                    height: 24,
+                    padding: '0 8px',
+                    borderRadius: 6,
+                    border: sib.active
+                      ? '1px solid var(--dw-accent, #7c9bff)'
+                      : '1px solid var(--dw-border, rgba(255,255,255,0.12))',
+                    background: sib.active ? 'var(--dw-accentSoft, rgba(124,155,255,0.16))' : 'transparent',
+                    color: 'inherit',
+                    fontSize: 11,
+                    fontWeight: sib.active ? 600 : 500,
+                    cursor: sib.active ? 'default' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <span>{sib.label}</span>
+                  {sib.errorCount && sib.errorCount > 0 ? (
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        padding: '0 4px',
+                        borderRadius: 999,
+                        background: 'rgba(239,68,68,0.22)',
+                        color: 'var(--dw-danger, #f87171)',
+                      }}
+                    >
+                      {sib.errorCount}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Figma-style Frame Mode Multi-Select (`mode: t.block` / `mode: [t.dark, t.block]`) */}
+      {showDesign && nodeId && (availableModes.length > 0 || modes.length > 0) ? (
+        <SidebarSectionPanel
+          collapsed={Boolean(collapsedSections.frameModes)}
+          toggleBtn={{ onClick: () => toggleSection('frameModes') }}
+          chevron={<IconChevron open={!collapsedSections.frameModes} />}
+          title="Mode"
+          actions={
+            modes.length > 0 ? (
+              <BadgePill>{modes.length === 1 ? modes[0] : `${modes.length} active`}</BadgePill>
+            ) : (
+              <span style={{ fontSize: 10.5, opacity: 0.55 }}>Auto</span>
+            )
+          }
+          body={{ style: { gap: '6px', padding: '4px 10px 10px' } }}
+        >
+          <div data-testid="pc-frame-modes" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {modes.length > 0 ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {modes.map((m) => (
+                  <span
+                    key={m}
+                    data-testid={`pc-active-mode-${m}`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      fontSize: 10.5,
+                      fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+                      background: 'var(--dw-accentSoft, rgba(124,155,255,0.16))',
+                      border: '1px solid var(--dw-accent, #7c9bff)',
+                    }}
+                  >
+                    <span>{m}</span>
+                    {onSetModes ? (
+                      <button
+                        type="button"
+                        aria-label={`Remove mode ${m}`}
+                        onClick={() => onSetModes(nodeId, modes.filter((x) => x !== m))}
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'inherit',
+                          cursor: 'pointer',
+                          padding: 0,
+                          fontSize: 11,
+                          lineHeight: 1,
+                          opacity: 0.8,
+                        }}
+                      >
+                        ×
+                      </button>
+                    ) : null}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {onSetModes && availableModes.length > 0 ? (
+              <select
+                aria-label="Add frame mode"
+                data-testid="pc-frame-mode-select"
+                value=""
+                onChange={(e) => {
+                  const chosen = e.target.value;
+                  if (!chosen) return;
+                  if (chosen === '__clear__') {
+                    onSetModes(nodeId, []);
+                    return;
+                  }
+                  const next = modes.includes(chosen)
+                    ? modes.filter((x) => x !== chosen)
+                    : [...modes, chosen];
+                  onSetModes(nodeId, next);
+                }}
+                style={{
+                  ...INPUT_STYLE,
+                  width: '100%',
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+              >
+                <option value="">
+                  {modes.length > 0 ? '+ Add or toggle mode…' : 'Inherit parent mode (Auto)…'}
+                </option>
+                {availableModes.map((opt) => {
+                  const active = modes.includes(opt.refPath);
+                  return (
+                    <option key={opt.refPath} value={opt.refPath}>
+                      {active ? `✓ ${opt.label} (${opt.refPath})` : `${opt.label} (${opt.refPath})`}
+                    </option>
+                  );
+                })}
+                {modes.length > 0 ? <option value="__clear__">Reset to Auto (clear modes)</option> : null}
+              </select>
+            ) : null}
+          </div>
+        </SidebarSectionPanel>
       ) : null}
 
       {/* Frame Bounds in Design mode */}

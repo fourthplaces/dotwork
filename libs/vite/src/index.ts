@@ -10,6 +10,13 @@ import {
   type OverlayViewMode,
 } from '@dotwork/bundler-core';
 
+export interface EditorHandoffOption {
+  mode: 'tab' | 'deeplink' | 'event';
+  label?: string;
+  urlTemplate?: string;
+  eventName?: string;
+}
+
 export interface DotworkViteOptions {
   /** Path to `.dotproj`, `dotwork.toml`, or `pc/` directory (auto-detected if omitted). */
   project?: string;
@@ -25,10 +32,18 @@ export interface DotworkViteOptions {
   refName?: string;
   /** Stamp dev `data-dw-src` provenance onto hand-written JSX/TSX elements (default `true`). */
   stampHostJsx?: boolean;
-  /** Auto-inject the closed Shadow-DOM Live Design Bar into dev HTML (default `true`). */
+  /** Auto-inject the Shadow-DOM Live Design Bar into dev HTML (default `true`). */
   injectBar?: boolean;
-  /** Hydrate Git history into `GraphHistoryStore` on startup (default `true`). */
+  /** Hydrate Git history into `GraphHistoryStore` on startup (default `false`). */
   importGitHistory?: boolean;
+  /**
+   * Optional pluggable destination for the "Open in Studio" affordance:
+   * - Omit (default): auto-opens local `dotwork-serve`'s `/studio/` tab ONLY when verified live.
+   * - String URL/scheme: `'https://studio.example.com/...'` (`tab`) or `'dotwork://open?...'` (`deeplink`).
+   * - Object: `{ mode: 'tab' | 'deeplink' | 'event', label?, urlTemplate?, eventName? }`.
+   * - `false`: disable handoff button.
+   */
+  editor?: EditorHandoffOption | string | false;
 }
 
 /** Minimal structural Vite types so `@dotwork/vite` compiles without forcing a Vite dep in core checks. */
@@ -240,11 +255,35 @@ export function dotwork(options: DotworkViteOptions = {}): DotworkVitePlugin {
 
           if (pathname === '/config' && method === 'GET') {
             const manifest = await active.refreshManifest();
+            let editorHandoff: EditorHandoffOption | null = null;
+            if (options.editor === false) {
+              editorHandoff = null;
+            } else if (typeof options.editor === 'string') {
+              const trimmed = options.editor.trim();
+              if (trimmed) {
+                const isWeb = /^https?:\/\//i.test(trimmed);
+                editorHandoff = {
+                  mode: isWeb ? 'tab' : 'deeplink',
+                  label: 'Studio',
+                  urlTemplate: trimmed,
+                };
+              }
+            } else if (options.editor && typeof options.editor === 'object') {
+              editorHandoff = options.editor;
+            } else if (active.daemon.studioUrl) {
+              editorHandoff = {
+                mode: 'tab',
+                label: 'Studio',
+                urlTemplate: `${active.daemon.studioUrl}?session={sessionId}&file={file}#node={nodeId}`,
+              };
+            }
             sendJson(res, 200, {
               sessionId: active.daemon.sessionId,
               refName: active.refName,
               mode: active.getMode(),
               projectRoot: active.daemon.projectRoot,
+              mcpEndpoint: '/__dotwork/mcp',
+              editorHandoff,
               manifest,
             });
             return;
@@ -271,6 +310,34 @@ export function dotwork(options: DotworkViteOptions = {}): DotworkVitePlugin {
             res.setHeader('content-type', 'application/javascript; charset=utf-8');
             res.setHeader('cache-control', 'no-store');
             res.end(text);
+            return;
+          }
+
+          if (pathname === '/mcp' || pathname.startsWith('/mcp/')) {
+            const suffix = pathname === '/mcp' ? '' : pathname.slice('/mcp'.length);
+            const upstreamUrl = `${active.daemon.endpoint}/mcp${suffix}${query ? `?${query}` : ''}`;
+            const headers: Record<string, string> = {};
+            for (const key of ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version']) {
+              const val = req.headers[key];
+              if (val) headers[key] = Array.isArray(val) ? val.join(', ') : String(val);
+            }
+            if (active.daemon.token) {
+              headers.authorization = `Bearer ${active.daemon.token}`;
+            }
+            const body = method === 'GET' || method === 'HEAD' ? undefined : await readRequestBody(req);
+            const upstream = await fetch(upstreamUrl, {
+              method,
+              headers,
+              body: body && body.length > 0 ? new Uint8Array(body) : undefined,
+            });
+            res.statusCode = upstream.status;
+            const ct = upstream.headers.get('content-type');
+            if (ct) res.setHeader('content-type', ct);
+            const mcpSid = upstream.headers.get('mcp-session-id');
+            if (mcpSid) res.setHeader('mcp-session-id', mcpSid);
+            res.setHeader('cache-control', 'no-store');
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            res.end(buf);
             return;
           }
 

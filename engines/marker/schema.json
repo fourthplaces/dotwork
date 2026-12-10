@@ -1,0 +1,51 @@
+{
+  "id": "custom/marker",
+  "label": "Prism Marker",
+  "description": "Portable hand-drawn highlighter, two-pass felt-pen underline, and circle loop engine extracted from Prism UI.",
+  "runtime": "web-dom",
+  "mountable": true,
+  "embedModes": ["layer"],
+  "allowUnknownElements": false,
+  "elements": [
+    {
+      "tag": "Stage",
+      "description": "Root Prism Marker tuning canvas.",
+      "allowedArgs": ["background", "ink", "fontSize", "animate", "showGuides"],
+      "args": [
+        { "name": "background", "label": "Page Ground", "group": "Surface", "type": "color", "default": "#fbfaf8", "doc": "Page ground surface color" },
+        { "name": "ink", "label": "Text Ink", "group": "Surface", "type": "color", "default": "#1c1917", "doc": "Primary typography ink color" },
+        { "name": "fontSize", "label": "Font Size", "group": "Typography", "type": "number", "default": 36, "min": 14, "max": 72, "step": 1, "unit": "px", "doc": "Base font size (em) scaling pen width" },
+        { "name": "animate", "label": "Auto Draw", "group": "Playback", "type": "boolean", "default": true, "doc": "Animate draw-in in Preview mode" },
+        { "name": "showGuides", "label": "Ink Guides", "group": "Tuning", "type": "boolean", "default": false, "doc": "Show glyph ink box and ribbon seam guides" }
+      ],
+      "strictArgs": false
+    },
+    {
+      "tag": "Mark",
+      "description": "Deterministic Mulberry32 hand-drawn emphasis mark (highlight, two-pass felt-pen underline, or circle loop).",
+      "allowedArgs": [
+        "text", "variant", "seed", "progress", "color", "tint",
+        "width", "taperStart", "taperEnd", "overshoot", "bendMiddle",
+        "returnLength", "returnDrift", "x", "y"
+      ],
+      "args": [
+        { "name": "text", "label": "Text", "group": "Content", "type": "string", "default": "every time", "doc": "Marked phrase" },
+        { "name": "variant", "label": "Variant", "group": "Mark", "display": "segmented", "type": "enum", "options": ["highlight", "underline", "circle"], "default": "underline", "doc": "Mark geometry style" },
+        { "name": "seed", "label": "Seed", "group": "Mark", "type": "string", "default": "prism-1", "doc": "Deterministic Mulberry32 seed" },
+        { "name": "progress", "label": "Progress", "group": "Mark", "display": "slider", "type": "number", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01, "sweetRange": [0.0, 1.0], "doc": "Normalized stroke draw progress (0..1)" },
+        { "name": "color", "label": "Color", "group": "Style", "type": "color", "default": "#b65a18", "doc": "Mark fill/ink color (bindable to Prism tokens)" },
+        { "name": "tint", "label": "Category Tint", "group": "Style", "type": "color", "default": "", "doc": "Optional chart category color override" },
+        { "name": "width", "label": "Pen Width", "group": "Stroke", "display": "slider", "type": "number", "default": 0.085, "min": 0.03, "max": 0.2, "step": 0.005, "unit": "em", "sweetRange": [0.065, 0.11], "doc": "Stroke width in em at 44px reference" },
+        { "name": "taperStart", "label": "Taper Start", "group": "Stroke", "rowGroup": "taper", "display": "slider", "type": "number", "default": 0.25, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Entry pressure taper" },
+        { "name": "taperEnd", "label": "Taper End", "group": "Stroke", "rowGroup": "taper", "display": "slider", "type": "number", "default": 0.25, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Lift pressure taper" },
+        { "name": "overshoot", "label": "Overshoot", "group": "Underline", "display": "slider", "type": "number", "default": 0.13, "min": 0.0, "max": 0.4, "step": 0.01, "unit": "em", "doc": "End overshoot past glyph ink" },
+        { "name": "bendMiddle", "label": "Bend Middle", "group": "Underline", "display": "slider", "type": "number", "default": -0.025, "min": -0.12, "max": 0.12, "step": 0.005, "unit": "em", "doc": "Signed arch (+ up, - sag)" },
+        { "name": "returnLength", "label": "Return Len", "group": "Underline", "rowGroup": "return", "display": "slider", "type": "number", "default": 0.77, "min": 0.0, "max": 1.0, "step": 0.02, "doc": "Second pass return share of first pass" },
+        { "name": "returnDrift", "label": "Return Drift", "group": "Underline", "rowGroup": "return", "display": "slider", "type": "number", "default": 1.55, "min": 0.0, "max": 3.5, "step": 0.05, "unit": "sw", "doc": "Return drift below first pass in stroke widths" },
+        { "name": "x", "label": "X", "prefix": "X", "group": "Placement", "rowGroup": "pos", "display": "box", "type": "number", "default": 360, "min": 40, "max": 1200, "step": 4, "doc": "Center X" },
+        { "name": "y", "label": "Y", "prefix": "Y", "group": "Placement", "rowGroup": "pos", "display": "box", "type": "number", "default": 160, "min": 40, "max": 900, "step": 4, "doc": "Baseline Y" }
+      ],
+      "strictArgs": false
+    }
+  ]
+}

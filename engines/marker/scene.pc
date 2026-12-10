@@ -1,0 +1,53 @@
+target custom/marker
+
+/**
+ * Prism Marker — Portable Hand-Drawn Emphasis Tuning Bench.
+ * Deterministic Mulberry32 geometry extracted from Prism UI (`Marker/shapes.ts`):
+ * chisel-tip highlight, two-pass felt-pen underline, and uneven-pressure circle loop.
+ * Scrub `progress`, `taperStart`, `taperEnd`, `overshoot`, `bendMiddle`, `returnLength`,
+ * and `returnDrift` live in Dotwork Studio's Lego Inspector or hit Preview to watch draw-in!
+ * @frame(x: 40, y: 40, width: 760, height: 420)
+ */
+public component PrismMarkerBench {
+  render Stage bench(background: "#fbfaf8", ink: "#1c1917", fontSize: 40, animate: true, showGuides: false) {
+    Mark highlightSample(
+      text: "the one thing",
+      variant: "highlight",
+      seed: "prism-highlight",
+      progress: 1.0,
+      color: "#feea74",
+      x: 380,
+      y: 112
+    )
+
+    Mark underlineSample(
+      text: "every time",
+      variant: "underline",
+      seed: "prism-underline",
+      progress: 1.0,
+      color: "#b65a18",
+      width: 0.085,
+      taperStart: 0.25,
+      taperEnd: 0.25,
+      overshoot: 0.13,
+      bendMiddle: -0.025,
+      returnLength: 0.77,
+      returnDrift: 1.55,
+      x: 380,
+      y: 224
+    )
+
+    Mark circleSample(
+      text: "28% faster",
+      variant: "circle",
+      seed: "prism-circle",
+      progress: 1.0,
+      color: "#006c07",
+      width: 0.075,
+      taperStart: 0.85,
+      taperEnd: 0.54,
+      x: 380,
+      y: 336
+    )
+  }
+}

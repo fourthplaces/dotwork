@@ -2641,6 +2641,44 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
           }
           break;
         }
+        case 'setControl': {
+          if (command.controlId === 'previewViewportWidth') {
+            const w = typeof command.value === 'number' && Number.isFinite(command.value) && command.value > 0
+              ? Math.round(command.value)
+              : null;
+            if (w && w !== device.width) {
+              device = { ...device, width: w };
+              syncDeviceFrameChrome();
+              if (wsConnected) {
+                sendStreamJson({
+                  type: 'resize',
+                  width: device.width,
+                  height: device.height,
+                  scale: device.scale,
+                });
+              } else {
+                void requestNativeRender();
+              }
+            }
+          } else if (command.controlId === 'docVariants') {
+            const list =
+              typeof command.value === 'string'
+                ? command.value.split(/\s+/).filter(Boolean)
+                : [];
+            const nextScheme: 'dark' | 'light' = list.includes('dark') ? 'dark' : 'light';
+            if (nextScheme !== colorScheme) {
+              colorScheme = nextScheme;
+              syncDeviceFrameChrome();
+            }
+            if (wsConnected) {
+              sendStreamJson({ type: 'colorScheme', value: colorScheme });
+              sendStreamJson({ type: 'variants', value: list });
+            } else {
+              void requestNativeRender();
+            }
+          }
+          break;
+        }
         case 'setVariants': {
           const darkFlag = command.variants?.dark ?? command.variants?.['color-scheme'];
           if (typeof darkFlag === 'boolean') {

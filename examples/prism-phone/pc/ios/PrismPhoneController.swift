@@ -14,18 +14,17 @@ import DotworkPlayer
 //   `mode: t.block` contextual surface remapping, and `DotworkView` tinted live by OKLCH tokens.
 
 public enum PrismPageColor: String, CaseIterable, Identifiable, Sendable {
-    case stone = "pageStone"
-    case sand = "pageSand"
-    case ivory = "pageIvory"
-    case sage = "pageSage"
-    case mint = "pageMint"
-    case sky = "pageSky"
-    case slate = "pageSlate"
-    case lavender = "pageLavender"
-    case rose = "pageRose"
-    case blush = "pageBlush"
-    case ash = "pageAsh"
-    case obsidian = "pageObsidian"
+    case coconut = "pageCoconut"
+    case system = "pageSystem"
+    case pear = "pagePear"
+    case peach = "pagePeach"
+    case apricot = "pageApricot"
+    case almond = "pageAlmond"
+    case lemon = "pageLemon"
+    case honeydew = "pageHoneydew"
+    case lime = "pageLime"
+    case blueberry = "pageBlueberry"
+    case plum = "pagePlum"
 
     public var id: String { rawValue }
     public var label: String {
@@ -34,18 +33,17 @@ public enum PrismPageColor: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum PrismAccentColor: String, CaseIterable, Identifiable, Sendable {
-    case amber = "accentAmber"
-    case terracotta = "accentTerracotta"
-    case crimson = "accentCrimson"
-    case rosewood = "accentRosewood"
+    case coconut = "accentCoconut"
+    case system = "accentSystem"
+    case pear = "accentPear"
+    case peach = "accentPeach"
+    case apricot = "accentApricot"
+    case almond = "accentAlmond"
+    case lemon = "accentLemon"
+    case honeydew = "accentHoneydew"
+    case lime = "accentLime"
+    case blueberry = "accentBlueberry"
     case plum = "accentPlum"
-    case indigo = "accentIndigo"
-    case cobalt = "accentCobalt"
-    case cerulean = "accentCerulean"
-    case teal = "accentTeal"
-    case emerald = "accentEmerald"
-    case olive = "accentOlive"
-    case ochre = "accentOchre"
 
     public var id: String { rawValue }
     public var label: String {
@@ -75,8 +73,8 @@ public struct DotworkPreviewRoot: View {
     @State private var selectedTab: Int = 0
     @State private var navPath: [PrismStoryItem] = []
     @State private var forcedDark: Bool? = nil
-    @State private var pageColor: PrismPageColor = .stone
-    @State private var accentColor: PrismAccentColor = .amber
+    @State private var pageColor: PrismPageColor = .coconut
+    @State private var accentColor: PrismAccentColor = .coconut
     @State private var showFiltersSheet: Bool = false
     @State private var savedOnly: Bool = false
     @State private var sortMode: String = "Recent"
@@ -351,6 +349,23 @@ public struct DotworkPreviewRoot: View {
                     .font(.title2.weight(.bold))
                     .fontDesign(.serif)
                     .foregroundStyle(theme.text)
+
+                // Portable `engines/marker/` native SwiftUI companion: deterministic Mulberry32
+                // highlight + two-pass felt-pen underline + circle loop tinted live by Prism OKLCH tokens!
+                HStack(spacing: 12) {
+                    PrismMarker(variant: .highlight, color: theme.marker, seed: "\(story.id)-hl", fontSize: 15) {
+                        Text("Primary telemetry")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(theme.text)
+                    }
+                    PrismMarker(variant: .underline, color: theme.accent, seed: "\(story.id)-ul", fontSize: 15) {
+                        Text("\(story.claimCount) verified claims")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(theme.text)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 2)
 
                 Text(story.bodyProse)
                     .font(.body)

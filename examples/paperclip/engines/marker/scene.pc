@@ -1,0 +1,77 @@
+target custom/marker
+
+// Prism OKLCH warm archival paper & marker emphasis tokens
+// (matching fourthplaces/prism-ui/src/tokens/color.stylex.ts)
+public token prismGround       = #fbfaf8
+public token prismMarkerYellow = #ffdd00
+public token prismMarkerOrange = #e8723e
+public token prismMarkerBerry  = #96225e
+public token prismMarkerBlue   = #5aaaff
+
+/**
+ * Marker Tuning Bench — showcases Tim's 3 procedural hand-drawn variants
+ * (Chisel-Tip Highlighter, Two-Pass Felt-Pen Underline, and Graphite Pencil Circle Loop)
+ * compiled as a portable-gpu engine running identically on Apple Metal, WebGPU, and WebGL2.
+ */
+public component MarkerBench {
+  prop progress = 1.0 { range: 0.0..1.0 }
+  variant calm
+
+  render Sheet page(paper: var(prismGround), paperGrain: 0.22, progress: progress) {
+    Mark highlightBand(
+      variant: "highlight",
+      medium: "highlighter",
+      color: var(prismMarkerYellow),
+      opacity: 0.48,
+      durationMs: 450,
+      seed: "the one thing",
+      tooth: 0.18,
+      x: 0.14,
+      y: 0.16,
+      w: 0.72,
+      h: 0.14,
+      fontSize: 1.0
+    )
+
+    Mark feltUnderline(
+      variant: "underline",
+      medium: "felt",
+      color: var(prismMarkerOrange),
+      opacity: 0.94,
+      durationMs: 480,
+      seed: "every time",
+      width: 0.085,
+      taperStart: 0.25,
+      taperEnd: 0.25,
+      overshootStart: 0.05,
+      overshootEnd: 0.13,
+      bendMiddle: -0.025,
+      returnLength: 0.77,
+      returnDrift: 1.55,
+      tooth: 0.22,
+      x: 0.16,
+      y: 0.44,
+      w: 0.68,
+      h: 0.13,
+      fontSize: 1.0
+    )
+
+    Mark pencilCircle(
+      variant: "circle",
+      medium: "pencil",
+      color: var(prismMarkerBerry),
+      opacity: 0.92,
+      durationMs: 850,
+      seed: "42",
+      width: 0.075,
+      taperStart: 0.85,
+      taperEnd: 0.54,
+      tooth: 0.56,
+      x: 0.30,
+      y: 0.71,
+      w: 0.40,
+      h: 0.16,
+      fontSize: 1.0
+    )
+  }
+}

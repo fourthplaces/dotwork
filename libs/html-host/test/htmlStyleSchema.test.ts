@@ -7,6 +7,7 @@ import {
   buildHtmlStyleSections,
 } from '../src/htmlStyleSchema.ts';
 import { htmlSelectionManipulator } from '../src/selectionManipulator.ts';
+import { buildPreviewA11yMirrorRule, rewriteArtboardMediaRule } from '../src/patcher.ts';
 import type { PcGraphInterface, PcInspectedNode } from '@dotwork/stage-protocol';
 
 const THEME_IFACE: PcGraphInterface = {
@@ -778,5 +779,100 @@ describe('Declarative HTML Style Schema (Slice 4)', () => {
       inspectorSections: compoundFnSections,
     });
     assert.equal(compoundCaps.rotationDeg, -18);
+  });
+
+  it('supports T59 Corner Smoothing (squircle), Hairline border preset, Glass fill, and viewport/a11y preview rewrites', () => {
+    const node = makeNode({
+      background: {
+        value: 'glass(blur: 20px, fallback: t.overlay)',
+        origin: { kind: 'baseStyle', styleId: 's1' },
+      },
+      cornerShape: {
+        value: 'squircle',
+        origin: { kind: 'baseStyle', styleId: 's1' },
+      },
+      borderWidth: {
+        value: 'hairline',
+        origin: { kind: 'baseStyle', styleId: 's1' },
+      },
+      borderStyle: {
+        value: 'solid',
+        origin: { kind: 'baseStyle', styleId: 's1' },
+      },
+      borderColor: {
+        value: '#ffffff',
+        origin: { kind: 'baseStyle', styleId: 's1' },
+      },
+    });
+    const sections = buildHtmlStyleSections(node, THEME_IFACE);
+    const fill = sections.find((s) => s.id === 'pc.html.fill')!;
+    const bgCtl = fill.controls.find((c) => c.id === 'pc.html.background')!;
+    assert.equal(bgCtl.kind, 'color');
+    assert.equal(bgCtl.allowGlass, true);
+    assert.equal(bgCtl.value, 'glass(blur: 20px, fallback: t.overlay)');
+
+    const shapeCtl = fill.controls.find((c) => c.id === 'pc.html.corner-shape')!;
+    assert.equal(shapeCtl.kind, 'segmented');
+    assert.equal(shapeCtl.value, 'squircle');
+
+    const border = sections.find((s) => s.id === 'pc.html.border')!;
+    const hairlineCtl = border.controls.find((c) => c.id === 'pc.html.border.hairline')!;
+    assert.equal(hairlineCtl.kind, 'segmented');
+    assert.equal(hairlineCtl.value, 'hairline');
+
+    // Verify mutations for cornerShape, hairline, and glass
+    const squircleOps = buildHtmlStyleMutation('pc.html.corner-shape', 'squircle', {
+      elementId: 'el1',
+      node,
+    });
+    assert.deepEqual(squircleOps, [
+      {
+        op: 'setElementStyleDecl',
+        elementId: 'el1',
+        property: 'cornerShape',
+        value: { kind: 'keyword', value: 'squircle' },
+      },
+    ]);
+
+    const hairlineOps = buildHtmlStyleMutation('pc.html.border.hairline', 'hairline', {
+      elementId: 'el1',
+      node,
+    });
+    assert.deepEqual(hairlineOps, [
+      {
+        op: 'setElementStyleDecl',
+        elementId: 'el1',
+        property: 'borderWidth',
+        value: { kind: 'keyword', value: 'hairline' },
+      },
+    ]);
+
+    const glassOps = buildHtmlStyleMutation(
+      'pc.html.background',
+      'glass(blur: 24px, fallback: t.overlay)',
+      { elementId: 'el1', node },
+    );
+    assert.deepEqual(glassOps, [
+      {
+        op: 'setElementStyleDecl',
+        elementId: 'el1',
+        property: 'background',
+        value: { kind: 'raw', value: 'glass(blur: 24px, fallback: t.overlay)' },
+      },
+    ]);
+
+    // Verify CSS Media Queries Level 4 width range rewrite & portable OS a11y preview mirror
+    assert.equal(
+      rewriteArtboardMediaRule('@media (width < 640px) { :root { --dw-bodySize: 17px; } }'),
+      '@container (width < 640px) { :root { --dw-bodySize: 17px; } }',
+    );
+    assert.equal(
+      buildPreviewA11yMirrorRule('@media (prefers-contrast: more) { .c_card { border-color: #000; } }'),
+      '[data-pc-variant~="highContrast"] .c_card { border-color: #000; }',
+    );
+    assert.equal(
+      buildPreviewA11yMirrorRule('@media (prefers-reduced-transparency: reduce) { .c_bar { background: #fff; } }'),
+      '[data-pc-variant~="reducedTransparency"] .c_bar { background: #fff; }',
+    );
   });
 });

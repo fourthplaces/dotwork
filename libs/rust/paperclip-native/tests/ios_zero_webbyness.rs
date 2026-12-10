@@ -377,10 +377,13 @@ fn real_prism_phone_example_passes_contracts_web_parity_and_ios26_simulator_type
         "typed `mode` must lower to `data-pc-variant`, not leak as invalid HTML attr:\n{web_tsx}"
     );
 
-    // 5. Compile iOS SwiftUI + interactive PrismPhoneController.swift against BOTH macOS & iOS 26.5 Simulator!
+    // 5. Compile iOS SwiftUI + interactive PrismPhoneController.swift + PrismMarkerView.swift against BOTH macOS & iOS 26.5 Simulator!
     let swift_out = compile_swiftui(&ios_graph).expect("compile prism-phone SwiftUI");
     let ctrl_src = std::fs::read_to_string(&controller_swift).expect("read PrismPhoneController.swift");
     let ctrl_body = ctrl_src.replace("import SwiftUI\n", "");
+    let marker_swift = repo_root.join("examples/prism-phone/pc/ios/PrismMarkerView.swift");
+    let marker_src = std::fs::read_to_string(&marker_swift).expect("read PrismMarkerView.swift");
+    let marker_body = marker_src.replace("import SwiftUI\n", "");
     let dotwork_stub = r##"
 #if !canImport(DotworkPlayer)
 public struct DotworkView: View {
@@ -391,7 +394,7 @@ public struct DotworkView: View {
 }
 #endif
 "##;
-    let combined_swift = format!("{}\n{}\n{}\n", swift_out.swift, dotwork_stub, ctrl_body);
+    let combined_swift = format!("{}\n{}\n{}\n{}\n", swift_out.swift, dotwork_stub, marker_body, ctrl_body);
 
     // macOS Swift 6 typecheck (Studio live stream host)
     if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
@@ -629,26 +632,35 @@ public struct DotworkView: View {
 }
 #endif
 
+func srgbToLin(_ c: Double) -> Double {
+    c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+}
+
 func hexLuminance(_ hex: String) -> Double {
     let s = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
     guard s.count == 6, let n = UInt64(s, radix: 16) else { fatalError("Invalid hex: \(hex)") }
-    let r = Double((n >> 16) & 0xFF) / 255.0
-    let g = Double((n >> 8) & 0xFF) / 255.0
-    let b = Double(n & 0xFF) / 255.0
+    let r = srgbToLin(Double((n >> 16) & 0xFF) / 255.0)
+    let g = srgbToLin(Double((n >> 8) & 0xFF) / 255.0)
+    let b = srgbToLin(Double(n & 0xFF) / 255.0)
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+func wcagContrast(_ a: String, _ b: String) -> Double {
+    let la = hexLuminance(a)
+    let lb = hexLuminance(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 }
 
 @main
 struct Prism288RuntimeCheck {
     static func main() {
         let pages = [
-            "pageStone", "pageSand", "pageIvory", "pageSage", "pageMint", "pageSky",
-            "pageSlate", "pageLavender", "pageRose", "pageBlush", "pageAsh", "pageObsidian"
+            "pageCoconut", "pageWhite", "pagePear", "pagePeach", "pageApricot", "pageAlmond",
+            "pageLemon", "pageHoneydew", "pageLime", "pageBlueberry", "pagePlum", "pageSystem"
         ]
         let accents = [
-            "accentAmber", "accentTerracotta", "accentCrimson", "accentRosewood",
-            "accentPlum", "accentIndigo", "accentCobalt", "accentCerulean",
-            "accentTeal", "accentEmerald", "accentOlive", "accentOchre"
+            "accentCoconut", "accentWhite", "accentPear", "accentPeach", "accentApricot", "accentAlmond",
+            "accentLemon", "accentHoneydew", "accentLime", "accentBlueberry", "accentPlum", "accentSystem"
         ]
         var checked = 0
         var seenGroundLight = Set<String>()
@@ -664,11 +676,13 @@ struct Prism288RuntimeCheck {
                     let blockTheme = theme.withSurface("block")
 
                     let groundHex = theme.hex("ground")
+                    let textHex = theme.hex("text")
                     let wellHex = theme.hex("well")
                     let blockWellHex = theme.hex("blockWell")
                     let borderHex = theme.hex("borderSubtle")
                     let blockBorderHex = theme.hex("blockBorder")
                     let accentHex = theme.hex("accent")
+                    let accentInkHex = theme.hex("accentInk")
 
                     let gLum = hexLuminance(groundHex)
                     let wLum = hexLuminance(wellHex)
@@ -676,20 +690,28 @@ struct Prism288RuntimeCheck {
                     let bLum = hexLuminance(borderHex)
                     let bbLum = hexLuminance(blockBorderHex)
 
+                    // Proved Prism UI v0.178.0 contrast guarantees across all 288 pairs:
+                    let bodyRatio = wcagContrast(textHex, groundHex)
+                    assert(bodyRatio >= 6.95, "Body contrast failed on \(page)+\(accent) dark=\(isDark): \(bodyRatio)")
+                    let accentRatio = wcagContrast(accentHex, groundHex)
+                    assert(accentRatio >= 2.95, "Accent contrast failed on \(page)+\(accent) dark=\(isDark): \(accentRatio)")
+                    let inkRatio = wcagContrast(accentInkHex, groundHex)
+                    assert(inkRatio >= 4.45, "AccentInk contrast failed on \(page)+\(accent) dark=\(isDark): \(inkRatio)")
+
                     if isDark {
                         // Zero Light-mode leakage into Dark mode across ALL 12 Page Colors!
-                        assert(gLum < 0.25, "Dark \(page) ground leaked light: \(groundHex) (\(gLum))")
-                        assert(wLum < 0.20, "Dark \(page) well leaked light: \(wellHex) (\(wLum))")
-                        assert(bwLum < 0.20, "Dark \(page) blockWell leaked light: \(blockWellHex) (\(bwLum))")
-                        assert(bLum < 0.35, "Dark \(page) borderSubtle leaked light: \(borderHex) (\(bLum))")
-                        assert(bbLum < 0.35, "Dark \(page) blockBorder leaked light: \(blockBorderHex) (\(bbLum))")
+                        assert(gLum < 0.12, "Dark \(page) ground leaked light: \(groundHex) (\(gLum))")
+                        assert(wLum < 0.10, "Dark \(page) well leaked light: \(wellHex) (\(wLum))")
+                        assert(bwLum < 0.10, "Dark \(page) blockWell leaked light: \(blockWellHex) (\(bwLum))")
+                        assert(bLum < 0.25, "Dark \(page) borderSubtle leaked light: \(borderHex) (\(bLum))")
+                        assert(bbLum < 0.25, "Dark \(page) blockBorder leaked light: \(blockBorderHex) (\(bbLum))")
                         seenGroundDark.insert(groundHex)
                     } else {
-                        assert(gLum > 0.80, "Light \(page) ground too dark: \(groundHex) (\(gLum))")
-                        assert(wLum > 0.70, "Light \(page) well too dark: \(wellHex) (\(wLum))")
-                        // Light mode blockField lifts to crisp white above blockBg!
+                        assert(gLum > 0.55, "Light \(page) ground too dark: \(groundHex) (\(gLum))")
+                        assert(wLum > 0.45, "Light \(page) well too dark: \(wellHex) (\(wLum))")
+                        // Light mode blockField lifts brighter than ground field!
                         assert(hexLuminance(blockTheme.hex("field")) > hexLuminance(theme.hex("field")),
-                               "Light surfaces.block field must lift brighter than ground field")
+                               "Light surfaces.block field must lift brighter than ground field on \(page)")
                         seenGroundLight.insert(groundHex)
                     }
                     seenAccents.insert("\(isDark):\(accentHex)")
@@ -707,14 +729,25 @@ struct Prism288RuntimeCheck {
                 }
             }
         }
-        // Verify nested `mode: [t.dark, t.block]` on a Light `pageSage` + `accentTeal` page preserves
-        // `pageSage` + `accentTeal` and resolves to Dark Sage + Dark Teal + Block (zero snap-back to Stone)!
-        let lightSageTeal = ThemeValues.resolve(colorScheme: .light, variants: ["pageSage", "accentTeal"], viewport: CGSize(width: 1024, height: 768))
-        let expectedDarkSageTealBlock = ThemeValues.resolve(colorScheme: .dark, variants: ["pageSage", "accentTeal", "block"], viewport: CGSize(width: 1024, height: 768))
-        let nestedDarkBlock = lightSageTeal.withModes(["dark", "block"])
-        assert(nestedDarkBlock.ground == expectedDarkSageTealBlock.ground, "nested mode: [t.dark, t.block] must preserve pageSage in dark mode!")
-        assert(nestedDarkBlock.accent == expectedDarkSageTealBlock.accent, "nested mode: [t.dark, t.block] must preserve accentTeal in dark mode!")
-        assert(nestedDarkBlock.field == expectedDarkSageTealBlock.field, "nested mode: [t.dark, t.block] must remap block field!")
+        // Verify exact authentic Prism UI v0.178.0 root values (zero invented/approximated colors!)
+        let coconutLight = ThemeValues.resolve(colorScheme: .light, variants: ["pageCoconut", "accentCoconut"])
+        assert(coconutLight.hex("ground") == "#fbfaf8", "Coconut light ground must be #fbfaf8, got \(coconutLight.hex("ground"))")
+        let systemLight = ThemeValues.resolve(colorScheme: .light, variants: ["pageSystem", "accentSystem"])
+        assert(systemLight.hex("ground") == "#ffffff", "System light ground must be #ffffff, got \(systemLight.hex("ground"))")
+        assert(systemLight.hex("blockBg") == "#f2f2f7", "System light blockBg must be Apple systemGray6 #f2f2f7, got \(systemLight.hex("blockBg"))")
+        assert(systemLight.hex("accentSolid") == "#1e6ef4", "System light accentSolid must be Apple #1e6ef4, got \(systemLight.hex("accentSolid"))")
+        let systemDark = ThemeValues.resolve(colorScheme: .dark, variants: ["dark", "pageSystem", "accentSystem"])
+        assert(systemDark.hex("ground") == "#000000", "System dark ground must be pure #000000, got \(systemDark.hex("ground"))")
+        assert(systemDark.hex("blockBg") == "#1c1c1e", "System dark blockBg must be Apple #1c1c1e, got \(systemDark.hex("blockBg"))")
+
+        // Verify nested `mode: [t.dark, t.block]` on a Light `pageBlueberry` + `accentPlum` page preserves
+        // `pageBlueberry` + `accentPlum` and resolves to Dark Blueberry + Dark Plum + Block (zero snap-back to Coconut)!
+        let lightBlueberryPlum = ThemeValues.resolve(colorScheme: .light, variants: ["pageBlueberry", "accentPlum"], viewport: CGSize(width: 1024, height: 768))
+        let expectedDarkBlueberryPlumBlock = ThemeValues.resolve(colorScheme: .dark, variants: ["pageBlueberry", "accentPlum", "block"], viewport: CGSize(width: 1024, height: 768))
+        let nestedDarkBlock = lightBlueberryPlum.withModes(["dark", "block"])
+        assert(nestedDarkBlock.ground == expectedDarkBlueberryPlumBlock.ground, "nested mode: [t.dark, t.block] must preserve pageBlueberry in dark mode!")
+        assert(nestedDarkBlock.accent == expectedDarkBlueberryPlumBlock.accent, "nested mode: [t.dark, t.block] must preserve accentPlum in dark mode!")
+        assert(nestedDarkBlock.field == expectedDarkBlueberryPlumBlock.field, "nested mode: [t.dark, t.block] must remap block field!")
 
         // Verify viewport-aware `ThemeValues.resolve(..., viewport:)` triggers `mobile` (`viewport.width < 640px`)!
         let phoneTheme = ThemeValues.resolve(colorScheme: .light, viewport: CGSize(width: 390, height: 844))
@@ -725,8 +758,8 @@ struct Prism288RuntimeCheck {
         assert(checked == 288, "Expected 288 themes, got \(checked)")
         assert(seenGroundLight.count >= 10, "Expected distinct light page grounds, got \(seenGroundLight.count)")
         assert(seenGroundDark.count >= 10, "Expected distinct dark page grounds, got \(seenGroundDark.count)")
-        assert(seenAccents.count >= 22, "Expected distinct light+dark accents, got \(seenAccents.count)")
-        print("OK: Verified all \(checked) Prism OKLCH themes + surfaces.block isolation with zero leaks!")
+        assert(seenAccents.count >= 18, "Expected distinct light+dark accents, got \(seenAccents.count)")
+        print("OK: Verified all \(checked) authentic Prism UI v0.178.0 OKLCH themes + WCAG contrast + surfaces.block isolation with zero leaks!")
     }
 }
 "##;

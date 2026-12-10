@@ -343,6 +343,9 @@ pub struct ComponentInterface {
     pub read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_text: Option<String>,
+    /// Optional shared `public type ...Props` contract implemented by this component (e.g. `"api.FeedStoryCardProps"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implements: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<InferredProp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1387,6 +1390,7 @@ pub fn infer_component_interface(
         package: pkg_meta.map(|p| p.name.clone()),
         read_only: pkg_meta.is_some_and(|p| p.is_read_only()),
         doc_text,
+        implements: comp.implements.as_ref().map(|r| r.segments.join(".")),
         props,
         variants,
         slots,
