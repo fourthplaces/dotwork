@@ -1324,3 +1324,36 @@ Explore turning Dotwork + Paperclip (`.pc`) + Tinker Tank's `.machine` circuit b
 
 ### Done when
 (1) Wave 1 (5-module unified Rust core stacked cleanly on PR #36) passes full `pnpm check:all` and merges to `main`, and (2) Wave 2 wires `dotwork_map`, warm-CDP `dotwork_heal`/`dotwork_board`, and live `merge_component_3way` into `dotwork-server` + Studio for real-time 2–10s collaborative Web & native iOS/Android UI synthesis and Day-2 editing.
+
+---
+
+## T65 — Paperclip Native Template Boundary Exploration (`each`, Named Native `insert`/`slot`s, Interactive Previews & Native Craft) `[exploration]`
+**Priority:** High (P1 — Native Ergonomics & DSL Design) · **Size:** M *(Builds on `0cd47c2` Unconstrained Native Core & `T63`)*  
+**Scope:** `docs/`, `libs/rust/paperclip`, `libs/rust/paperclip-native`, `libs/rust/paperclip-html`, `libs/rust/paperclip-lsp`, `libs/studio`
+
+### Goal
+Define crisp, Occam's-razor boundaries between **Paperclip (`.pc` visual templates)** and **host code (`.tsx` / `.swift` / `.kt` logic)**, and explore the highest-leverage template & native-codegen capabilities needed so real Web, iOS (SwiftUI 6), and Android (Jetpack Compose) apps feel effortless to design visually and wire in code.
+
+### Design Principle (Non-Negotiable)
+- **Zero conditional rendering in `.pc`:** All application logic—`if`/`else` branching, loading/empty/error states, data fetching, filtering, routing, and state machines—lives strictly in code (`script(...)` controllers or host callers).
+- **Pure visual template responsibility in `.pc`:** `.pc` owns layout, design tokens, visual variants, named slots, native chrome, and (under exploration) pure declarative collection repetition (`each`), keeping every `.pc` node 100% statically inspectable, visually editable in Studio, and cleanly round-trippable through 3-way AST merge.
+
+### Exploration Tracks
+- [ ] **Track 1 — Declarative `each` Template Node (`ChildNode::Each`) vs. Pure `slot` Pattern:**
+  - Compare Option A (zero DSL change: named `slot`s + `LazyListScope` slots on Compose, caller owns `ForEach`/`items`/`.map`) vs. Option B (one pure template node `each item in items { ... }` with zero expressions/conditionals).
+  - Design the Studio visual-editing story for `each`: how canvas renders concrete editable sample rows (e.g. default/preview fixture items or inline fallback preview children), how click-to-select provenance maps back to the single template AST subtree, how `key` / `Identifiable` stays clean across React/SwiftUI/Compose, and how `paperclip::graft::merge` + LSP autocomplete handle `item.<field>` typing.
+- [ ] **Track 2 — Named Native `insert` Modifier & Chrome Slots (Zero DSL Change):**
+  - Lower existing `ChildNode::Insert` (`insert <name> { ... }`) natively instead of ignoring it on SwiftUI/Compose:
+    - **SwiftUI:** `insert toolbar`, `insert sheet`, `insert popover`, `insert contextMenu`, `insert overlay`, `insert background`, `insert swipeActions` → native `@ViewBuilder` view modifiers.
+    - **Compose:** `insert topBar`, `insert bottomBar`, `insert fab`, `insert actions`, `insert leadingIcon`, `insert trailingIcon`, `insert supportingText` → native Material 3 named composable lambda parameters (`Scaffold`, `TopAppBar`, `OutlinedTextField`, etc.).
+- [ ] **Track 3 — Multi-Named Component `slot`s & Virtualized `LazyListScope` Slots (Zero DSL Change):**
+  - Upgrade `swift.rs` and `compose.rs` from a single unnamed `content` closure to full multi-named slots (`slot header`, `slot items`, `slot footer`) matching React's already-working named slot props, including native `LazyListScope.() -> Unit` when a `slot` sits directly inside `LazyColumn`/`LazyRow`/`LazyVerticalGrid`.
+- [ ] **Track 4 — Interactive `#Preview` / `@Preview` State Harnesses (Zero DSL Change):**
+  - Emit lightweight `@Previewable @State` (SwiftUI 6) and `remember { mutableStateOf(...) }` (Compose) preview wrappers so `TextField`, `Toggle`/`Switch`, `Slider`, and `Picker` controls are immediately interactive in Xcode and Android Studio previews without hand-written glue.
+- [ ] **Track 5 — Real Kotlin / Jetpack Compose Compiler Verification in Local & CI Tests:**
+  - Wire `kotlinc` / Compose compiler verification alongside our existing macOS & iOS Simulator `swiftc -swift-version 6` tests so Compose codegen has the same real-compiler guarantee as SwiftUI.
+- [ ] **Track 6 — High-Craft Native Platform Primitives Audit (Zero DSL Change):**
+  - Audit remaining real-world mobile polish gaps that make generated apps feel indistinguishable from hand-crafted iOS/Android: safe-area insets & keyboard avoidance (`ignoresSafeArea` / `imePadding` / `WindowInsets`), Dynamic Type / font scaling (`@ScaledMetric` / `sp`), native haptic feedback cues on interactions, SF Symbols / Material icon weights & rendering modes, and navigation route/sheet presentation ergonomics.
+
+### Done when
+A short design homework doc (`docs/paperclip-template-boundary-homework.md`) settles the `each` vs. `slot` decision with concrete Web + SwiftUI + Compose examples and Studio canvas UX, and tracks 2–6 are prioritized into scoped implementation waves.
