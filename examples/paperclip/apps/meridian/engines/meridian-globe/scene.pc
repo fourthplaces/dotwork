@@ -1,0 +1,27 @@
+target custom/meridian-globe
+
+public component MeridianGlobe {
+  prop targetLon: number = 139.65 { range: -180..180, step: 1 }
+  prop targetLat: number = 35.68 { range: -70..70, step: 1 }
+  prop sunAngle: number = 0.65 { range: -3.14..3.14, step: 0.05 }
+  prop atmosphere: number = 1.05 { range: 0.2..2.0, step: 0.05 }
+  prop arcIntensity: number = 1.15 { range: 0.0..2.0, step: 0.05 }
+  prop spinSpeed: number = 0.14 { range: 0.0..0.8, step: 0.02 }
+  prop radius: number = 18 { range: 0..32, step: 1 }
+  prop oceanColor: color = #0c223c
+  prop atmosphereColor: color = #4da8ff
+  prop beaconColor: color = #ff7a3d
+
+  render Globe(
+    targetLon: targetLon,
+    targetLat: targetLat,
+    sunAngle: sunAngle,
+    atmosphere: atmosphere,
+    arcIntensity: arcIntensity,
+    spinSpeed: spinSpeed,
+    radius: radius,
+    oceanColor: oceanColor,
+    atmosphereColor: atmosphereColor,
+    beaconColor: beaconColor
+  )
+}

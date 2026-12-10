@@ -103,6 +103,27 @@ export type HitTestResult = {
   handled?: boolean;
 };
 
+export type HitTestBoxRequest = {
+  requestId: number;
+  surfaceId: SurfaceId;
+  /** Drag start point in surface-local logical CSS pixels (used for enclosing-container exclusion). */
+  start: Point;
+  /** Current/end drag point in surface-local logical CSS pixels. */
+  current: Point;
+  /** When true (Cmd/Ctrl held), drill through containers & component instances to deepest leaf hits. */
+  deep?: boolean;
+  /** Optional active editing scope (e.g. Component Workshop root ref). */
+  currentScope?: NodeRef | null;
+};
+
+export type HitTestBoxResult = {
+  requestId: number;
+  revision: number;
+  frameId?: number;
+  /** Engine-resolved winning candidates intersected by the marquee box (ordered, hierarchy-pruned). */
+  targets: HitCandidate[];
+};
+
 export type DropSource = {
   kind: 'component' | 'element' | 'asset';
   id: string;
@@ -164,6 +185,13 @@ export type DropCommitResult =
  */
 export interface StageInteractionHost {
   hitTest(request: HitTestRequest): Promise<HitTestResult>;
+
+  /**
+   * Optional engine-owned marquee / rubber-band box hit-test. Engines that implement `hitTestBox`
+   * answer rectangular selection queries directly from their live scene/DOM/spatial index so
+   * Studio stays 100% target-agnostic across HTML, 3D, WebGPU, vector, and mounted child engines.
+   */
+  hitTestBox?(request: HitTestBoxRequest): Promise<HitTestBoxResult>;
 
   /** Fast per-frame overlay channel for animated targets (Brushwork/3D) — bypasses Redux/React. */
   observeSelection?(

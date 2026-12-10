@@ -1539,6 +1539,13 @@ export function defineWebEngine<TState = Record<string, unknown>, TRuntime = unk
           const res = geometry.hitTest(request);
           return { ...res, revision };
         },
+        async hitTestBox(request) {
+          if (spec.getNodeBounds) {
+            commitBoundsToGeometry(true);
+          }
+          const res = geometry.hitTestBox(request);
+          return { ...res, revision };
+        },
         observeSelection(refs, listener) {
           return geometry.observeSelection(refs, listener);
         },

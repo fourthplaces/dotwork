@@ -2809,6 +2809,9 @@ export function createMainStageHost(
     async hitTest(req) {
       return geometry.hitTest(req, { filter: (node) => node.role !== 'surface' });
     },
+    async hitTestBox(req) {
+      return geometry.hitTestBox(req, { filter: (node) => node.role !== 'surface' });
+    },
     observeSelection(refs, onChange) {
       return geometry.observeSelection(refs, onChange);
     },

@@ -1063,6 +1063,9 @@ export function Stage(props: {
                       current: payload.current,
                       additive: payload.additive,
                       deep: payload.deep,
+                      ...(payload.resolvedHits !== undefined
+                        ? { resolvedHits: payload.resolvedHits }
+                        : {}),
                     };
                     if (payload.phase === 'start') {
                       send({ type: 'ui/marqueeStarted', ...gesture });
@@ -1075,6 +1078,18 @@ export function Stage(props: {
                     }
                   }
                 : undefined
+            }
+            marqueeScopeRef={
+              activeCompScope?.componentVirtId
+                ? {
+                    targetId: activeScopeTargetId ?? project?.targetId ?? 'html',
+                    surfaceId: 'main',
+                    mountPath: [],
+                    runtimeId: activeCompScope.componentVirtId,
+                    virtId: activeCompScope.componentVirtId,
+                    sourceId: activeCompScope.componentSourceId ?? activeCompScope.componentVirtId,
+                  }
+                : null
             }
             onPanViewport={
               previewMode

@@ -1,10 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type {
-  Box,
-  EngineSelectionManipulator,
-  NodeRect,
-  PcLayerTree,
+import {
+  createStageGeometryChannel,
+  type Box,
+  type EngineSelectionManipulator,
+  type NodeRect,
+  type PcLayerTree,
 } from '@dotwork/stage-protocol';
 import {
   normalizeMarqueeBox,
@@ -452,5 +453,62 @@ describe('Canvas marquee drag-to-select, group move & global store Select All', 
         { op: 'setFrameBounds', targetId: 'site-root', x: 570, y: 80, width: 480, height: 320 },
       ]);
     }
+  });
+
+  it('supports engine-owned StageGeometryChannel.hitTestBox and preserves engine NodeRef in store', () => {
+    const channel = createStageGeometryChannel({
+      targetId: 'custom/demo',
+      space: 'world-px',
+      emit: () => {},
+    });
+    channel.commit({
+      revision: 1,
+      nodes: [
+        { nodeId: 'surface', sourceId: 'surface', role: 'surface', bounds: { x: 0, y: 0, width: 800, height: 600 } },
+        { nodeId: 'card', sourceId: 'card', role: 'frame', bounds: { x: 50, y: 50, width: 300, height: 200 } },
+        { nodeId: 'btnA', sourceId: 'btnA', role: 'object', bounds: { x: 70, y: 120, width: 80, height: 36 } },
+        { nodeId: 'btnB', sourceId: 'btnB', role: 'object', bounds: { x: 170, y: 120, width: 80, height: 36 } },
+      ],
+    });
+
+    // Dragging inside `card` across `btnA` + `btnB` excludes enclosing `card` and `surface`
+    const boxRes = channel.hitTestBox({
+      requestId: 7,
+      surfaceId: 'main',
+      start: { x: 60, y: 110 },
+      current: { x: 260, y: 165 },
+    });
+    assert.equal(boxRes.requestId, 7);
+    assert.deepEqual(
+      boxRes.targets.map((t) => t.ref.runtimeId),
+      ['btnA', 'btnB'],
+    );
+
+    // Engine-owned resolvedHits preserve exact engine NodeRef (mountPath / componentRef) on single hit
+    let state = buildWorkspaceState();
+    const mountRef = {
+      targetId: 'custom/demo',
+      surfaceId: 'main' as const,
+      mountPath: ['mount-hero'],
+      runtimeId: 'btnA',
+      virtId: 'btnA',
+      sourceId: 'btnA',
+    };
+    state = rootReducer(
+      state,
+      stamp(
+        {
+          type: 'ui/marqueeCommitted' as const,
+          start: { x: 60, y: 110 },
+          current: { x: 140, y: 160 },
+          additive: false,
+          deep: false,
+          resolvedHits: [{ id: 'btnA', ref: mountRef }],
+        },
+        99,
+      ),
+    );
+    assert.deepEqual(state.selection.entityIds, ['btnA']);
+    assert.deepEqual(state.selection.selectedRef, mountRef);
   });
 });

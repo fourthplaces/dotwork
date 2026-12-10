@@ -268,7 +268,11 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
 function applyBatchSelection(
   draft: DotworkState,
   hitIds: readonly string[],
-  opts: { additive: boolean; baseIds?: readonly string[] },
+  opts: {
+    additive: boolean;
+    baseIds?: readonly string[];
+    resolvedRefsById?: ReadonlyMap<string, DotworkState['selection']['selectedRef']>;
+  },
 ): void {
   const sel = draft.selection;
   const pcTree = draft.session.pcTree;
@@ -294,14 +298,19 @@ function applyBatchSelection(
   let nextRef: DotworkState['selection']['selectedRef'] = null;
   if (merged.length === 1) {
     const singleId = merged[0]!;
-    const pcNode = resolvePcNodeByRuntimeId(pcTree, singleId, sceneIndex);
-    const rectMeta = draft.stage.nodeRects[singleId];
-    nextRef = buildSelectionNodeRef({
-      id: singleId,
-      pcNode,
-      rectMeta,
-      targetId: resolveTargetIdForSelection(draft),
-    });
+    const engineRef = opts.resolvedRefsById?.get(singleId) ?? null;
+    if (engineRef) {
+      nextRef = engineRef;
+    } else {
+      const pcNode = resolvePcNodeByRuntimeId(pcTree, singleId, sceneIndex);
+      const rectMeta = draft.stage.nodeRects[singleId];
+      nextRef = buildSelectionNodeRef({
+        id: singleId,
+        pcNode,
+        rectMeta,
+        targetId: resolveTargetIdForSelection(draft),
+      });
+    }
   }
 
   const unchanged =
@@ -326,6 +335,42 @@ function applyBatchSelection(
   sel.selectedRef = nextRef;
   sel.pinId = null;
   sel.draftPin = null;
+}
+
+function resolveMarqueeEventHits(
+  draft: DotworkState,
+  event: {
+    start: Point;
+    current: Point;
+    deep: boolean;
+    resolvedHits?: ReadonlyArray<{ id: string; ref?: DotworkState['selection']['selectedRef'] }>;
+  },
+): {
+  hitIds: string[];
+  resolvedRefsById?: Map<string, DotworkState['selection']['selectedRef']>;
+} {
+  if (event.resolvedHits !== undefined) {
+    const hitIds: string[] = [];
+    const resolvedRefsById = new Map<string, DotworkState['selection']['selectedRef']>();
+    for (const h of event.resolvedHits) {
+      if (!h.id) continue;
+      hitIds.push(h.id);
+      if (h.ref) resolvedRefsById.set(h.id, h.ref);
+    }
+    return { hitIds, resolvedRefsById };
+  }
+  return {
+    hitIds: resolveMarqueeSelection({
+      start: event.start,
+      current: event.current,
+      pcTree: draft.session.pcTree,
+      nodeRects: draft.stage.nodeRects,
+      rects: draft.stage.rects,
+      entities: draft.session.pcTree ? undefined : buildFlatMarqueeEntities(draft),
+      scopeStack: draft.selection.scopeStack,
+      deep: event.deep,
+    }),
+  };
 }
 
 export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) => {
@@ -561,48 +606,33 @@ export const selectionReducer: Recipe<DotworkState, DotworkEvent> = (draft, even
         entityIds: baseIds,
         selectedRef: sel.selectedRef,
       };
-      const hits = resolveMarqueeSelection({
-        start: event.start,
-        current: event.current,
-        pcTree: draft.session.pcTree,
-        nodeRects: draft.stage.nodeRects,
-        rects: draft.stage.rects,
-        entities: draft.session.pcTree ? undefined : buildFlatMarqueeEntities(draft),
-        scopeStack: sel.scopeStack,
-        deep: event.deep,
+      const { hitIds, resolvedRefsById } = resolveMarqueeEventHits(draft, event);
+      applyBatchSelection(draft, hitIds, {
+        additive: event.additive,
+        baseIds,
+        resolvedRefsById,
       });
-      applyBatchSelection(draft, hits, { additive: event.additive, baseIds });
       return;
     }
     case 'ui/marqueeUpdated': {
       const baseIds = sel.marqueeOrigin?.entityIds ?? [];
-      const hits = resolveMarqueeSelection({
-        start: event.start,
-        current: event.current,
-        pcTree: draft.session.pcTree,
-        nodeRects: draft.stage.nodeRects,
-        rects: draft.stage.rects,
-        entities: draft.session.pcTree ? undefined : buildFlatMarqueeEntities(draft),
-        scopeStack: sel.scopeStack,
-        deep: event.deep,
+      const { hitIds, resolvedRefsById } = resolveMarqueeEventHits(draft, event);
+      applyBatchSelection(draft, hitIds, {
+        additive: event.additive,
+        baseIds,
+        resolvedRefsById,
       });
-      applyBatchSelection(draft, hits, { additive: event.additive, baseIds });
       return;
     }
     case 'ui/marqueeCommitted': {
       const baseIds = sel.marqueeOrigin?.entityIds ?? [];
       sel.marqueeOrigin = null;
-      const hits = resolveMarqueeSelection({
-        start: event.start,
-        current: event.current,
-        pcTree: draft.session.pcTree,
-        nodeRects: draft.stage.nodeRects,
-        rects: draft.stage.rects,
-        entities: draft.session.pcTree ? undefined : buildFlatMarqueeEntities(draft),
-        scopeStack: sel.scopeStack,
-        deep: event.deep,
+      const { hitIds, resolvedRefsById } = resolveMarqueeEventHits(draft, event);
+      applyBatchSelection(draft, hitIds, {
+        additive: event.additive,
+        baseIds,
+        resolvedRefsById,
       });
-      applyBatchSelection(draft, hits, { additive: event.additive, baseIds });
       return;
     }
     case 'ui/marqueeCancelled': {

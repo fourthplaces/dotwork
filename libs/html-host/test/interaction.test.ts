@@ -1010,3 +1010,130 @@ test('HtmlStageHost caches hit-test geometry per layout epoch and clears inspect
 
   host.dispose();
 });
+
+test('HtmlStageHost interaction.hitTestBox resolves artboards, excludes enclosing containers, and deep-selects leaves via cached hit index', async () => {
+  const doc = new FakeDoc();
+  const container = doc.createElement('div');
+  const registry = new RenderEngineRegistry().register(htmlEnginePlugin);
+  const host = createHtmlStageHost({ registry }, { useShadowDom: false });
+  assert.ok(host.interaction?.hitTestBox);
+  host.authoring?.attachSurfaceElement?.('main', container as unknown as HTMLElement);
+
+  const payload: HtmlCssOutput = {
+    components: [
+      {
+        name: 'Card',
+        isPublic: true,
+        variants: [],
+        rootClass: 'Card_root',
+        root: {
+          kind: 'element',
+          sourceId: 'src_card',
+          virtId: 'card_0',
+          tag: 'div',
+          className: 'Card_root',
+          children: [
+            {
+              kind: 'element',
+              sourceId: 'src_actions',
+              virtId: 'actions_0',
+              tag: 'div',
+              className: 'Card_actions',
+              children: [
+                {
+                  kind: 'element',
+                  sourceId: 'src_btn1',
+                  virtId: 'btn1_0',
+                  tag: 'button',
+                  className: 'Card_btn1',
+                  children: [],
+                },
+                {
+                  kind: 'element',
+                  sourceId: 'src_btn2',
+                  virtId: 'btn2_0',
+                  tag: 'button',
+                  className: 'Card_btn2',
+                  children: [],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        name: 'Site',
+        isPublic: true,
+        variants: [],
+        rootClass: 'Site_root',
+        root: {
+          kind: 'element',
+          sourceId: 'src_site',
+          virtId: 'site_0',
+          tag: 'div',
+          className: 'Site_root',
+          children: [],
+        },
+      },
+    ],
+    frames: [],
+    rules: [],
+    keyframes: [],
+    css: '',
+  };
+
+  host.send({ kind: 'applyPayload', payload });
+  const rootEl = container.querySelector('[data-pc-stage-root="true"]')!;
+  rootEl.offsetWidth = 1200;
+  rootEl.offsetHeight = 800;
+  rootEl.rect = { left: 0, top: 0, width: 1200, height: 800, right: 1200, bottom: 800 };
+  const frame0 = rootEl.querySelector('[data-pc-node-id="frame:0"]')!;
+  frame0.rect = { left: 80, top: 80, width: 420, height: 240, right: 500, bottom: 320 };
+  const actionsEl = rootEl.querySelector('[data-pc-virt-id="actions_0"]')!;
+  actionsEl.rect = { left: 100, top: 240, width: 320, height: 40, right: 420, bottom: 280 };
+  const btn1El = rootEl.querySelector('[data-pc-virt-id="btn1_0"]')!;
+  btn1El.rect = { left: 100, top: 244, width: 110, height: 32, right: 210, bottom: 276 };
+  const btn2El = rootEl.querySelector('[data-pc-virt-id="btn2_0"]')!;
+  btn2El.rect = { left: 224, top: 244, width: 120, height: 32, right: 344, bottom: 276 };
+  const frame1 = rootEl.querySelector('[data-pc-node-id="frame:1"]')!;
+  frame1.rect = { left: 560, top: 80, width: 480, height: 320, right: 1040, bottom: 400 };
+
+  // 1. Marquee from empty canvas across both artboards -> selects both top-level artboards without nested noise
+  const bothFrames = await host.interaction.hitTestBox({
+    requestId: 1,
+    surfaceId: 'main',
+    start: { x: 20, y: 20 },
+    current: { x: 640, y: 360 },
+  });
+  assert.deepEqual(
+    bothFrames.targets.map((t) => t.ref.virtId),
+    ['card_0', 'site_0'],
+  );
+
+  // 2. Deep-select across Card -> drills past card_0 + actions_0 to leaf buttons
+  const deepHits = await host.interaction.hitTestBox({
+    requestId: 2,
+    surfaceId: 'main',
+    start: { x: 20, y: 20 },
+    current: { x: 520, y: 340 },
+    deep: true,
+  });
+  assert.deepEqual(
+    deepHits.targets.map((t) => t.ref.virtId),
+    ['btn1_0', 'btn2_0'],
+  );
+
+  // 3. Marquee starting inside `actions_0` across both buttons -> excludes card_0 + actions_0, selects both buttons
+  const innerButtons = await host.interaction.hitTestBox({
+    requestId: 3,
+    surfaceId: 'main',
+    start: { x: 104, y: 250 },
+    current: { x: 340, y: 274 },
+  });
+  assert.deepEqual(
+    innerButtons.targets.map((t) => t.ref.virtId),
+    ['btn1_0', 'btn2_0'],
+  );
+
+  host.dispose();
+});

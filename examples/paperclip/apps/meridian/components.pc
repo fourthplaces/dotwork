@@ -1,0 +1,164 @@
+target html
+
+import "./tokens.pc" as t
+import "./engines/glass-key/scene.pc" as gx
+
+/**
+ * Clickable Global Relay Node Row for the MERIDIAN sidebar.
+ */
+public component RelayRow {
+  prop idAttr: string = "hub-tyo"
+  prop code: string = "TYO-04"
+  prop city: string = "Tokyo Orbital"
+  prop region: string = "Asia-Pacific"
+  prop latency: string = "14.2 ms"
+
+  variant active
+
+  render button row(id: idAttr, type: "button") {
+    style {
+      appearance: none
+      width: 100%
+      display: flex
+      alignItems: center
+      justifyContent: space-between
+      gap: 10px
+      padding: 10px 12px
+      borderRadius: 11px
+      background: rgba(255, 255, 255, 0.02)
+      border: 1px solid rgba(255, 255, 255, 0.06)
+      color: t.ink
+      fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+      textAlign: left
+      cursor: pointer
+      minHeight: 44px
+    }
+    style variant active {
+      background: rgba(77, 168, 255, 0.12)
+      border: 1px solid rgba(77, 168, 255, 0.42)
+    }
+    div leftCol {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 2px
+      }
+      div codeRow {
+        style {
+          display: flex
+          alignItems: center
+          gap: 7px
+        }
+        span dot {
+          style {
+            width: 6px
+            height: 6px
+            borderRadius: 999px
+            background: t.emerald
+            display: inline-block
+          }
+        }
+        span codeTxt {
+          style {
+            fontSize: 12px
+            fontWeight: 600
+            letterSpacing: 0.04em
+            color: t.ink
+          }
+          text code
+        }
+      }
+      span cityTxt {
+        style {
+          fontSize: 12px
+          color: t.inkMuted
+          paddingLeft: 13px
+        }
+        text city
+      }
+    }
+    div rightCol {
+      style {
+        display: flex
+        flexDirection: column
+        alignItems: flex-end
+        gap: 2px
+      }
+      span latTxt {
+        style {
+          fontSize: 12px
+          fontWeight: 600
+          color: t.cyan
+          fontVariantNumeric: tabular-nums
+          whiteSpace: nowrap
+        }
+        text latency
+      }
+      span regTxt {
+        style {
+          fontSize: 10px
+          color: t.inkDim
+          whiteSpace: nowrap
+        }
+        text region
+      }
+    }
+  }
+}
+
+/**
+ * Smoked Optical-Glass KPI Card wrapping real HTML telemetry metrics.
+ */
+public component MetricTile {
+  prop label: string = "ACTIVE RELAYS"
+  prop value: string = "148 / 150"
+  prop sub: string = "+4 orbital uplinks"
+  prop tint: color = #4da8ff
+
+  render gx.GlassSurface card(
+    tintColor: tint,
+    baseColor: #0f131c,
+    intensity: 0.65,
+    radius: 12
+  ) {
+    style {
+      width: 100%
+      borderRadius: 12px
+    }
+    div inner {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 4px
+        padding: 13px 15px
+        fontFamily: Inter, -apple-system, BlinkMacSystemFont, sans-serif
+      }
+      span lbl {
+        style {
+          fontSize: 10px
+          fontWeight: 600
+          letterSpacing: 0.12em
+          color: t.inkDim
+        }
+        text label
+      }
+      span val {
+        style {
+          fontSize: 20px
+          fontWeight: 700
+          letterSpacing: -0.02em
+          color: t.ink
+          fontVariantNumeric: tabular-nums
+        }
+        text value
+      }
+      span delta {
+        style {
+          fontSize: 11px
+          color: t.inkMuted
+        }
+        text sub
+      }
+    }
+  }
+}

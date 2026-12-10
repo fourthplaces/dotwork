@@ -10,6 +10,8 @@ import {
   type DropZoneSpec,
   type HitCandidate,
   type HitCandidateRole,
+  type HitTestBoxRequest,
+  type HitTestBoxResult,
   type HitTestRequest,
   type HitTestResult,
   type NodeRef,
@@ -1013,6 +1015,188 @@ export function createHtmlInteractionHost(opts: {
         revision,
         target: winning,
         path,
+      };
+    },
+
+    async hitTestBox(request: HitTestBoxRequest): Promise<HitTestBoxResult> {
+      const revision = opts.getRevision();
+      const mx = Math.min(request.start.x, request.current.x);
+      const my = Math.min(request.start.y, request.current.y);
+      const mw = Math.abs(request.current.x - request.start.x);
+      const mh = Math.abs(request.current.y - request.start.y);
+      if (mw < 1 && mh < 1) {
+        return { requestId: request.requestId, revision, targets: [] };
+      }
+
+      const surface = resolveSurface(request.surfaceId);
+      if (!surface) {
+        return { requestId: request.requestId, revision, targets: [] };
+      }
+      const rootEl = surface.getRootElement();
+      if (!rootEl || typeof rootEl.querySelectorAll !== 'function') {
+        return { requestId: request.requestId, revision, targets: [] };
+      }
+
+      // 1. Active drilled-in `<Mount>` scope: tunnel marquee box through the mount's 2D affine matrix.
+      const activeScopeId = opts.getActiveMountScope?.() ?? null;
+      if (activeScopeId) {
+        const scopedMount =
+          surface.getMountManager().getByVirtId(activeScopeId) ??
+          Array.from(surface.getChildMounts().values()).find(
+            (m) =>
+              m.virtId === activeScopeId ||
+              m.nodeId === activeScopeId ||
+              m.container.getAttribute('data-pc-source-id') === activeScopeId,
+          );
+        if (scopedMount?.host?.interaction?.hitTestBox) {
+          const mat = computeElementMatrixToRoot(scopedMount.container, rootEl);
+          const localStart = invertPoint2D(mat, request.start);
+          const localCurrent = invertPoint2D(mat, request.current);
+          if (localStart && localCurrent) {
+            const childW =
+              typeof scopedMount.container.offsetWidth === 'number' &&
+              scopedMount.container.offsetWidth > 0
+                ? scopedMount.container.offsetWidth
+                : (scopedMount.container.getBoundingClientRect?.().width ?? 0);
+            const childH =
+              typeof scopedMount.container.offsetHeight === 'number' &&
+              scopedMount.container.offsetHeight > 0
+                ? scopedMount.container.offsetHeight
+                : (scopedMount.container.getBoundingClientRect?.().height ?? 0);
+            const childRes = await scopedMount.host.interaction.hitTestBox({
+              ...request,
+              surfaceId: scopedMount.virtId,
+              start: localStart,
+              current: localCurrent,
+            });
+            return {
+              requestId: request.requestId,
+              revision,
+              targets: childRes.targets.map((cand) => ({
+                ...cand,
+                ref: {
+                  ...cand.ref,
+                  mountPath: [scopedMount.virtId, ...cand.ref.mountPath],
+                },
+                overlays: cand.overlays.map((ov) => ({
+                  ...ov,
+                  shape: transformOverlayShape(ov.shape, mat, { width: childW, height: childH }),
+                })),
+              })),
+            };
+          }
+        }
+      }
+
+      const index = getHitIndex(surface, rootEl);
+      if (index.elements.length === 0) {
+        return { requestId: request.requestId, revision, targets: [] };
+      }
+
+      const deep = Boolean(request.deep);
+      const boxIntersectsMarquee = (b: Box): boolean =>
+        b.width > 0 &&
+        b.height > 0 &&
+        mx <= b.x + b.width &&
+        mx + mw >= b.x &&
+        my <= b.y + b.height &&
+        my + mh >= b.y;
+
+      const entryByEl = new Map<HTMLElement, CachedHitElement>();
+      for (const entry of index.elements) {
+        entryByEl.set(entry.el, entry);
+      }
+
+      const childrenByEl = new Map<HTMLElement, CachedHitElement[]>();
+      const topEntries: CachedHitElement[] = [];
+      for (const entry of index.elements) {
+        let parentEntry: CachedHitElement | undefined;
+        let cur: HTMLElement | null = entry.el.parentElement;
+        while (cur && cur !== rootEl) {
+          const hit = entryByEl.get(cur);
+          if (hit) {
+            parentEntry = hit;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+        if (parentEntry) {
+          let list = childrenByEl.get(parentEntry.el);
+          if (!list) {
+            list = [];
+            childrenByEl.set(parentEntry.el, list);
+          }
+          list.push(entry);
+        } else {
+          topEntries.push(entry);
+        }
+      }
+
+      // 2. Scope roots: Component Workshop (`request.currentScope`) or top-level artboard frames.
+      let rootEntries: CachedHitElement[] = topEntries;
+      const scopeVirt = request.currentScope?.virtId ?? request.currentScope?.runtimeId;
+      if (scopeVirt) {
+        const scopedEntry = index.elements.find(
+          (entry) =>
+            entry.el.getAttribute('data-pc-virt-id') === scopeVirt ||
+            entry.el.getAttribute('data-pc-node-id') === scopeVirt ||
+            entry.el.getAttribute('data-pc-source-id') === scopeVirt,
+        );
+        if (scopedEntry) {
+          rootEntries = [scopedEntry];
+        }
+      }
+
+      const targets: HitCandidate[] = [];
+      const seen = new Set<string>();
+      const pushCandidate = (entry: CachedHitElement) => {
+        const cand = buildCandidate(entry.el, request.surfaceId, surface, entry.box, 'selection');
+        const key = cand.ref.virtId ?? cand.ref.runtimeId;
+        if (!seen.has(key)) {
+          seen.add(key);
+          targets.push(cand);
+        }
+      };
+
+      const collect = (entries: readonly CachedHitElement[]): boolean => {
+        let matchedAny = false;
+        for (const entry of entries) {
+          const { el, box } = entry;
+          const kids = childrenByEl.get(el) ?? [];
+          const isInstance = Boolean(el.getAttribute('data-pc-component-ref-name'));
+          const isMount = Boolean(el.getAttribute('data-pc-mount-target'));
+          const canDescend = kids.length > 0 && !isMount && (!isInstance || deep);
+
+          if (!boxIntersectsMarquee(box)) continue;
+
+          const startInside = pointInBox(request.start, box);
+          if (startInside && canDescend) {
+            if (collect(kids)) {
+              matchedAny = true;
+            }
+            continue;
+          }
+
+          if (deep && canDescend) {
+            const beforeLen = targets.length;
+            const childMatched = collect(kids);
+            if (childMatched || targets.length > beforeLen) {
+              matchedAny = true;
+              continue;
+            }
+          }
+
+          pushCandidate(entry);
+          matchedAny = true;
+        }
+        return matchedAny;
+      };
+
+      collect(rootEntries);
+      return {
+        requestId: request.requestId,
+        revision,
+        targets,
       };
     },
 

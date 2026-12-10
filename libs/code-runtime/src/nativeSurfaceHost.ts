@@ -2509,6 +2509,9 @@ export function createNativeSurfaceHost(options: NativeSurfaceHostOptions): Stag
       }
       return res;
     },
+    async hitTestBox(request) {
+      return geometry.hitTestBox(request);
+    },
   };
 
   return {

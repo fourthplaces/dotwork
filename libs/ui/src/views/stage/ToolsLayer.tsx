@@ -25,9 +25,14 @@ import {
   type SelectableAccentColor,
   type SelectableSnapGuides,
 } from './Selectable.tsx';
-import { computeEdgeAutoPan, toSurfacePoint } from './stageGeometry.ts';
+import { toSurfacePoint } from './stageGeometry.ts';
 import { MarqueeOverlay, type LiveMarqueeState } from './MarqueeOverlay.tsx';
 import { MultiSelectionGroupBox, type GroupDragOffset } from './MultiSelectionGroupBox.tsx';
+import {
+  createMarqueeController,
+  type MarqueeController,
+  type MarqueeSelectEmission,
+} from './marqueeController.ts';
 import { OverlayRenderer } from './OverlayRenderer.tsx';
 import { DoodleLayer, type StageDoodleStroke } from './DoodleLayer.tsx';
 import { PinOverlayLayer, type StageDraftPin, type StagePinItem } from './PinOverlayLayer.tsx';
@@ -48,15 +53,7 @@ export type CanvasClickTarget = {
   box?: Box | null;
 };
 
-export type StageMarqueeSelectPayload = {
-  /** Drag start point in world/surface coordinates. */
-  start: Point;
-  /** Current drag point in world/surface coordinates. */
-  current: Point;
-  phase: 'start' | 'move' | 'commit' | 'cancel';
-  additive: boolean;
-  deep: boolean;
-};
+export type StageMarqueeSelectPayload = MarqueeSelectEmission;
 
 export type ToolsLayerProps = {
   stageSize: Size;
@@ -119,6 +116,8 @@ export type ToolsLayerProps = {
   onSelectRef?: (ref: NodeRef | null, label?: string, opts?: { additive?: boolean }) => void;
   /** Invoked during drag-to-select (marquee / rubber-band) gestures on the canvas in Select mode. */
   onMarqueeSelect?: (payload: StageMarqueeSelectPayload) => void;
+  /** Optional active editing scope ref (e.g. Component Workshop root) forwarded to `interaction.hitTestBox`. */
+  marqueeScopeRef?: NodeRef | null;
   /** Invoked when dragging a marquee near viewport edges to smoothly auto-pan the camera. */
   onPanViewport?: (dxScreen: number, dyScreen: number) => void;
   /** Invoked when a frame header strip is clicked. */
@@ -285,23 +284,24 @@ export function ToolsLayer(props: ToolsLayerProps) {
     null,
   );
   const [liveMarquee, setLiveMarquee] = useState<LiveMarqueeState | null>(null);
-  const marqueeCandidateRef = useRef<{
-    pointerId: number;
-    startClient: Point;
-    lastClient: Point;
-    startSurface: Point;
-    currentSurface: Point;
-    additive: boolean;
-    deep: boolean;
-    spaceHeld: boolean;
-  } | null>(null);
-  const marqueeActiveRef = useRef(false);
-  const transformRef = useRef(props.transform);
-  transformRef.current = props.transform;
-  const onMarqueeSelectRef = useRef(props.onMarqueeSelect);
-  onMarqueeSelectRef.current = props.onMarqueeSelect;
-  const onPanViewportRef = useRef(props.onPanViewport);
-  onPanViewportRef.current = props.onPanViewport;
+  const marqueeControllerRef = useRef<MarqueeController | null>(null);
+  const marqueeContextRef = useRef<{
+    isAllowed: boolean;
+    transform: Transform;
+    interaction: StageInteractionHost | null | undefined;
+    scopeRef: NodeRef | null | undefined;
+    onSelect: ((payload: StageMarqueeSelectPayload) => void) | undefined;
+    onToolEvent: ((event: CanvasToolEvent) => void) | undefined;
+    onPanViewport: ((dxScreen: number, dyScreen: number) => void) | undefined;
+  }>({
+    isAllowed: false,
+    transform: props.transform,
+    interaction: props.interaction,
+    scopeRef: props.marqueeScopeRef,
+    onSelect: props.onMarqueeSelect,
+    onToolEvent: props.onToolEvent,
+    onPanViewport: props.onPanViewport,
+  });
   const [groupDragOffset, setGroupDragOffset] = useState<GroupDragOffset | null>(null);
   const groupDragCleanupRef = useRef<(() => void) | null>(null);
   const toolStrokeRef = useRef<Array<readonly [number, number]>>([]);
@@ -745,6 +745,7 @@ export function ToolsLayer(props: ToolsLayerProps) {
 
   const isMarqueeAllowed = Boolean(
     props.onMarqueeSelect &&
+      hoverAllowed &&
       !isDoodleActive &&
       !isActiveDrawTool &&
       !props.placingComment &&
@@ -755,157 +756,38 @@ export function ToolsLayer(props: ToolsLayerProps) {
       !selectionGestureActive,
   );
 
-  const cancelActiveMarquee = (ev?: ReactPointerEvent<HTMLDivElement>) => {
-    const cand = marqueeCandidateRef.current;
-    const wasActive = marqueeActiveRef.current;
-    marqueeCandidateRef.current = null;
-    marqueeActiveRef.current = false;
-    if (!wasActive) return;
-    if (ev && ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
-      try {
-        ev.currentTarget.releasePointerCapture(ev.pointerId);
-      } catch {
-        /* ignore */
-      }
-    }
-    setLiveMarquee(null);
-    props.onToolEvent?.({ type: 'cancel' });
-    if (cand) {
-      onMarqueeSelectRef.current?.({
-        start: cand.startSurface,
-        current: cand.startSurface,
-        phase: 'cancel',
-        additive: cand.additive,
-        deep: cand.deep,
-      });
-    }
+  marqueeContextRef.current = {
+    isAllowed: isMarqueeAllowed,
+    transform: props.transform,
+    interaction: props.interaction,
+    scopeRef: props.marqueeScopeRef,
+    onSelect: props.onMarqueeSelect,
+    onToolEvent: props.onToolEvent,
+    onPanViewport: props.onPanViewport,
   };
 
-  // Instant mid-drag keyboard handling while marquee is active:
-  // - Escape cancels marquee and restores base selection
-  // - Space holds box dimensions constant and translates both corners with pointer movement
-  // - Shift / Cmd / Ctrl immediately live-preview additive / deep selection without waiting for mousemove
-  const isMarqueeVisuallyActive = Boolean(liveMarquee);
-  useEffect(() => {
-    if (!isMarqueeVisuallyActive) return;
-    const syncModifiers = (e: KeyboardEvent, isDown: boolean) => {
-      const cand = marqueeCandidateRef.current;
-      if (!cand || !marqueeActiveRef.current) return;
-      if (isDown && e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        cancelActiveMarquee();
-        return;
-      }
-      if (e.code === 'Space') {
-        e.preventDefault();
-        if (cand.spaceHeld !== isDown) {
-          cand.spaceHeld = isDown;
-          setLiveMarquee({
-            startSurface: cand.startSurface,
-            currentSurface: cand.currentSurface,
-            additive: cand.additive,
-            deep: cand.deep,
-            spaceHeld: cand.spaceHeld,
-          });
-        }
-        return;
-      }
-      if (e.key === 'Shift' || e.key === 'Meta' || e.key === 'Control') {
-        const nextAdditive = e.shiftKey;
-        const nextDeep = e.metaKey || e.ctrlKey;
-        if (cand.additive !== nextAdditive || cand.deep !== nextDeep) {
-          cand.additive = nextAdditive;
-          cand.deep = nextDeep;
-          setLiveMarquee({
-            startSurface: cand.startSurface,
-            currentSurface: cand.currentSurface,
-            additive: nextAdditive,
-            deep: nextDeep,
-            spaceHeld: cand.spaceHeld,
-          });
-          onMarqueeSelectRef.current?.({
-            start: cand.startSurface,
-            current: cand.currentSurface,
-            phase: 'move',
-            additive: nextAdditive,
-            deep: nextDeep,
-          });
-        }
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => syncModifiers(e, true);
-    const onKeyUp = (e: KeyboardEvent) => syncModifiers(e, false);
-    const onBlur = () => cancelActiveMarquee();
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('keyup', onKeyUp, true);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('keyup', onKeyUp, true);
-      window.removeEventListener('blur', onBlur);
-    };
-  }, [isMarqueeVisuallyActive]);
+  if (!marqueeControllerRef.current) {
+    marqueeControllerRef.current = createMarqueeController({
+      isAllowed: () => marqueeContextRef.current.isAllowed,
+      getTransform: () => marqueeContextRef.current.transform,
+      getStageElement: () => toolsRef.current,
+      getInteraction: () => marqueeContextRef.current.interaction,
+      getScopeRef: () => marqueeContextRef.current.scopeRef,
+      onLiveMarqueeChange: setLiveMarquee,
+      onSelect: (payload) => marqueeContextRef.current.onSelect?.(payload),
+      onToolEvent: (event) => marqueeContextRef.current.onToolEvent?.(event),
+      onPanViewport: (dx, dy) => marqueeContextRef.current.onPanViewport?.(dx, dy),
+      onActivateDrag: () => {
+        suppressNextClickRef.current = true;
+        clearHoverOverlays();
+      },
+    });
+  }
 
-  // Smooth 60fps edge auto-pan when dragging a marquee near or past the viewport edges.
-  useEffect(() => {
-    if (!isMarqueeVisuallyActive || !props.onPanViewport) return;
-    let rafId: number | null = null;
-    const tick = () => {
-      rafId = null;
-      const cand = marqueeCandidateRef.current;
-      const el = toolsRef.current;
-      if (!marqueeActiveRef.current || !cand || !el) return;
-      if (!cand.spaceHeld) {
-        const rect = el.getBoundingClientRect();
-        const pan = computeEdgeAutoPan(cand.lastClient, {
-          x: rect.left,
-          y: rect.top,
-          width: rect.width,
-          height: rect.height,
-        });
-        if (pan.x !== 0 || pan.y !== 0) {
-          onPanViewportRef.current?.(pan.x, pan.y);
-          const curTf = transformRef.current;
-          const nextTf: Transform = {
-            x: curTf.x - pan.x,
-            y: curTf.y - pan.y,
-            z: curTf.z,
-          };
-          transformRef.current = nextTf;
-          const curScreen: Point = {
-            x: cand.lastClient.x - rect.left,
-            y: cand.lastClient.y - rect.top,
-          };
-          const nextSurface = toSurfacePoint(curScreen, nextTf);
-          cand.currentSurface = nextSurface;
-          setLiveMarquee({
-            startSurface: cand.startSurface,
-            currentSurface: nextSurface,
-            additive: cand.additive,
-            deep: cand.deep,
-            spaceHeld: cand.spaceHeld,
-          });
-          onMarqueeSelectRef.current?.({
-            start: cand.startSurface,
-            current: nextSurface,
-            phase: 'move',
-            additive: cand.additive,
-            deep: cand.deep,
-          });
-        }
-      }
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
-    return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-    };
-  }, [isMarqueeVisuallyActive, Boolean(props.onPanViewport)]);
-
-  // Cleanup any in-flight multi-selection group drag on unmount.
+  // Cleanup any in-flight marquee or multi-selection group drag on unmount.
   useEffect(() => {
     return () => {
+      marqueeControllerRef.current?.dispose();
       groupDragCleanupRef.current?.();
       groupDragCleanupRef.current = null;
     };
@@ -972,25 +854,8 @@ export function ToolsLayer(props: ToolsLayerProps) {
             targetEl?.classList?.contains('dw-selectable') ||
               targetEl?.dataset?.testid === 'multi-selection-group-box',
           );
-        if (
-          isMarqueeAllowed &&
-          ev.pointerType !== 'touch' &&
-          (ev.target === ev.currentTarget || canStartFromOverlayWithMod)
-        ) {
-          const rect = ev.currentTarget.getBoundingClientRect();
-          const startScreen: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
-          const startSurface = toSurfacePoint(startScreen, props.transform);
-          marqueeCandidateRef.current = {
-            pointerId: ev.pointerId,
-            startClient: { x: ev.clientX, y: ev.clientY },
-            lastClient: { x: ev.clientX, y: ev.clientY },
-            startSurface,
-            currentSurface: startSurface,
-            additive: ev.shiftKey,
-            deep: ev.metaKey || ev.ctrlKey,
-            spaceHeld: false,
-          };
-          marqueeActiveRef.current = false;
+        if (ev.target === ev.currentTarget || canStartFromOverlayWithMod) {
+          marqueeControllerRef.current?.handlePointerDown(ev, ev.currentTarget);
         }
       }
       return;
@@ -1012,63 +877,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
 
   const handleToolPointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (!toolDrawingRef.current) {
-      const cand = marqueeCandidateRef.current;
-      if (!cand || cand.pointerId !== ev.pointerId) return;
-      const dist = Math.hypot(
-        ev.clientX - cand.startClient.x,
-        ev.clientY - cand.startClient.y,
-      );
-      const isFirstFrame = !marqueeActiveRef.current;
-      if (isFirstFrame) {
-        if (dist < 4) return;
-        marqueeActiveRef.current = true;
-        suppressNextClickRef.current = true;
-        clearHoverOverlays();
-        try {
-          ev.currentTarget.setPointerCapture(ev.pointerId);
-        } catch {
-          /* ignore synthetic pointer events */
-        }
-        props.onToolEvent?.({ type: 'marqueeStart', point: cand.startSurface });
+      if (marqueeControllerRef.current?.handlePointerMove(ev, ev.currentTarget)) {
+        ev.stopPropagation();
       }
-      ev.stopPropagation();
-      const rect = ev.currentTarget.getBoundingClientRect();
-      const tf = transformRef.current;
-      const z = Math.max(0.05, tf.z || 1);
-      if (cand.spaceHeld) {
-        const dxWorld = (ev.clientX - cand.lastClient.x) / z;
-        const dyWorld = (ev.clientY - cand.lastClient.y) / z;
-        cand.startSurface = {
-          x: cand.startSurface.x + dxWorld,
-          y: cand.startSurface.y + dyWorld,
-        };
-        cand.currentSurface = {
-          x: cand.currentSurface.x + dxWorld,
-          y: cand.currentSurface.y + dyWorld,
-        };
-      } else {
-        const curScreen: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
-        cand.currentSurface = toSurfacePoint(curScreen, tf);
-      }
-      cand.lastClient = { x: ev.clientX, y: ev.clientY };
-      cand.additive = ev.shiftKey;
-      cand.deep = ev.metaKey || ev.ctrlKey;
-      const phase = isFirstFrame ? 'start' : 'move';
-      setLiveMarquee({
-        startSurface: cand.startSurface,
-        currentSurface: cand.currentSurface,
-        additive: cand.additive,
-        deep: cand.deep,
-        spaceHeld: cand.spaceHeld,
-      });
-      props.onToolEvent?.({ type: 'marqueeMove', point: cand.currentSurface });
-      onMarqueeSelectRef.current?.({
-        start: cand.startSurface,
-        current: cand.currentSurface,
-        phase,
-        additive: cand.additive,
-        deep: cand.deep,
-      });
       return;
     }
     ev.stopPropagation();
@@ -1084,34 +895,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
 
   const handleToolPointerUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (!toolDrawingRef.current) {
-      const cand = marqueeCandidateRef.current;
-      const wasActive = marqueeActiveRef.current;
-      marqueeCandidateRef.current = null;
-      marqueeActiveRef.current = false;
-      if (!wasActive || !cand) return;
-      ev.stopPropagation();
-      if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
-        try {
-          ev.currentTarget.releasePointerCapture(ev.pointerId);
-        } catch {
-          /* ignore */
-        }
+      if (marqueeControllerRef.current?.handlePointerUp(ev, ev.currentTarget)) {
+        ev.stopPropagation();
       }
-      let finalCurrent = cand.currentSurface;
-      if (!cand.spaceHeld) {
-        const rect = ev.currentTarget.getBoundingClientRect();
-        const curScreen: Point = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
-        finalCurrent = toSurfacePoint(curScreen, transformRef.current);
-      }
-      setLiveMarquee(null);
-      props.onToolEvent?.({ type: 'marqueeEnd' });
-      onMarqueeSelectRef.current?.({
-        start: cand.startSurface,
-        current: finalCurrent,
-        phase: 'commit',
-        additive: ev.shiftKey,
-        deep: ev.metaKey || ev.ctrlKey,
-      });
       return;
     }
     ev.stopPropagation();
@@ -1139,9 +925,9 @@ export function ToolsLayer(props: ToolsLayerProps) {
   };
 
   const handleToolPointerCancel = (ev: ReactPointerEvent<HTMLDivElement>) => {
-    if (marqueeActiveRef.current || marqueeCandidateRef.current) {
+    if (marqueeControllerRef.current?.hasCandidate()) {
       ev.stopPropagation();
-      cancelActiveMarquee(ev);
+      marqueeControllerRef.current.cancel(ev.currentTarget);
     }
   };
 

@@ -640,6 +640,9 @@ export function defineGpuEngine<TState = Record<string, unknown>>(
         async hitTest(request: HitTestRequest): Promise<HitTestResult> {
           return geometry.hitTest(request);
         },
+        async hitTestBox(request) {
+          return geometry.hitTestBox(request);
+        },
         observeSelection(refs, listener) {
           return geometry.observeSelection(refs, listener);
         },

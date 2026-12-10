@@ -740,6 +740,16 @@ export function createBrushworkEnginePlugin(options?: MainStageHostOptions): Ren
             frameId: frameSeq,
           };
         },
+        async hitTestBox(req) {
+          const res = geometry.hitTestBox(req, {
+            filter: (node) => node.role !== 'surface',
+          });
+          return {
+            ...res,
+            revision: documentRevision,
+            frameId: frameSeq,
+          };
+        },
         observeSelection(refs, listener) {
           return geometry.observeSelection(refs, listener);
         },
