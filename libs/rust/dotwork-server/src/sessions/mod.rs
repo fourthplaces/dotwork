@@ -152,6 +152,11 @@ const STREAM_IDLE_TTL_MS: u64 = 30_000;
 pub struct StreamPcBuffer {
     pub stream_id: String,
     pub path: String,
+    /// When `Some(name)`, this ephemeral buffer owns ONLY that single component slice inside
+    /// `path`. `active_streaming_overlays()` composes all active slice buffers deterministically
+    /// onto the latest committed `Document` so N parallel workers streaming into the same `.pc`
+    /// file never overwrite each other or clobber concurrent human edits.
+    pub component_name: Option<String>,
     pub actor_id: String,
     pub base_rev: Option<u64>,
     pub content: String,
@@ -1768,36 +1773,129 @@ impl Session {
         }
     }
 
-    /// Pre-parsed [`paperclip::Document`] overlays for all active non-expired live streams,
-    /// ordered by recency (single-parse: zero re-serialization or redundant parsing).
-    pub(crate) fn active_streaming_overlays(
-        &mut self,
-        now_ms: u64,
-    ) -> BTreeMap<String, paperclip::Document> {
-        self.evict_expired_streams(now_ms);
-        let mut buffers: Vec<&StreamPcBuffer> = self.streaming_pc_buffers.values().collect();
-        buffers.sort_by_key(|b| b.updated_at_ms);
+    /// Compose all currently active live-streaming buffers into per-file [`paperclip::Document`]
+    /// overlays without mutating committed workspace state.
+    ///
+    /// - Whole-file buffers (`component_name: None`) apply in recency order.
+    /// - Component-scoped slice buffers (`component_name: Some(name)`) compose deterministically
+    ///   (sorted by `component_name`, then `stream_id`) onto the latest committed `Document` for
+    ///   `path` (or the latest whole-file stream if one is active), so N parallel workers
+    ///   streaming into the same file never overwrite each other, never jitter artboard order,
+    ///   and never clobber concurrent human edits.
+    pub(crate) fn compose_streaming_overlays(&self) -> BTreeMap<String, paperclip::Document> {
+        let mut whole_by_path: BTreeMap<String, Vec<&StreamPcBuffer>> = BTreeMap::new();
+        let mut slices_by_path: BTreeMap<String, Vec<&StreamPcBuffer>> = BTreeMap::new();
+        let mut all_paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+        for buf in self.streaming_pc_buffers.values() {
+            let norm = paperclip::semantic::normalize_path(&buf.path);
+            all_paths.insert(norm.clone());
+            if buf.component_name.is_some() {
+                slices_by_path.entry(norm).or_default().push(buf);
+            } else {
+                whole_by_path.entry(norm).or_default().push(buf);
+            }
+        }
+
         let mut overlays = BTreeMap::new();
-        for buf in buffers {
-            if let Some(ref doc) = buf.parsed {
-                overlays.insert(paperclip::semantic::normalize_path(&buf.path), doc.clone());
+        for norm in all_paths {
+            let mut base_doc: Option<paperclip::Document> = None;
+
+            if let Some(mut wholes) = whole_by_path.remove(&norm) {
+                wholes.sort_by_key(|b| (b.updated_at_ms, b.stream_id.as_str()));
+                for buf in wholes {
+                    if let Some(ref doc) = buf.parsed {
+                        base_doc = Some(doc.clone());
+                    } else if let Ok((doc, _)) =
+                        paperclip::parse_document_streaming(&buf.content, &buf.path)
+                    {
+                        base_doc = Some(doc);
+                    }
+                }
+            }
+
+            if let Some(mut slices) = slices_by_path.remove(&norm) {
+                // Deterministic order by component name so parallel workers never swap DOM order!
+                slices.sort_by(|a, b| {
+                    a.component_name
+                        .as_deref()
+                        .cmp(&b.component_name.as_deref())
+                        .then_with(|| a.stream_id.cmp(&b.stream_id))
+                });
+
+                let mut composed = base_doc
+                    .or_else(|| {
+                        let committed = self.workspace.read_text(&format!("pc/{norm}"))?;
+                        paperclip::parse_document(&committed, &norm)
+                            .ok()
+                            .or_else(|| {
+                                paperclip::parse_document_streaming(&committed, &norm)
+                                    .ok()
+                                    .map(|(d, _)| d)
+                            })
+                    })
+                    .unwrap_or_else(|| {
+                        let first_target = slices
+                            .iter()
+                            .find_map(|b| b.parsed.as_ref().and_then(|d| d.target.clone()));
+                        paperclip::Document {
+                            target: first_target,
+                            ..Default::default()
+                        }
+                    });
+
+                for buf in slices {
+                    let Some(ref slice_doc) = buf.parsed else {
+                        continue;
+                    };
+                    for imp in &slice_doc.imports {
+                        if !composed
+                            .imports
+                            .iter()
+                            .any(|e| e.namespace == imp.namespace || e.path == imp.path)
+                        {
+                            composed.imports.push(imp.clone());
+                        }
+                    }
+                    let target_name = buf.component_name.as_deref();
+                    let comp = target_name
+                        .and_then(|n| slice_doc.components.iter().find(|c| c.name == n))
+                        .or_else(|| slice_doc.components.first());
+                    if let Some(comp) = comp {
+                        if let Some(existing) = composed
+                            .components
+                            .iter_mut()
+                            .find(|c| c.name == comp.name)
+                        {
+                            *existing = comp.clone();
+                        } else {
+                            composed.components.push(comp.clone());
+                        }
+                    }
+                }
+                overlays.insert(norm, composed);
+            } else if let Some(doc) = base_doc {
+                overlays.insert(norm, doc);
             }
         }
         overlays
     }
 
+    /// Pre-parsed [`paperclip::Document`] overlays for all active non-expired live streams.
+    pub(crate) fn active_streaming_overlays(
+        &mut self,
+        now_ms: u64,
+    ) -> BTreeMap<String, paperclip::Document> {
+        self.evict_expired_streams(now_ms);
+        self.compose_streaming_overlays()
+    }
+
     /// Committed `pc/` files overlaid with any active tolerant-parsed live-streaming buffers
-    /// (applied in recency order so distinct `stream_id`s never overwrite each other in storage).
+    /// (composing per-slice streams deterministically onto the latest committed AST).
     pub(crate) fn effective_pc_files(&self) -> BTreeMap<String, String> {
         let mut files = self.workspace.text_map_under("pc/");
-        let mut buffers: Vec<&StreamPcBuffer> = self.streaming_pc_buffers.values().collect();
-        buffers.sort_by_key(|b| b.updated_at_ms);
-        for buf in buffers {
-            if let Some(ref doc) = buf.parsed {
-                files.insert(buf.path.clone(), paperclip::serialize_document(doc));
-            } else if let Ok((doc, _)) = paperclip::parse_document_streaming(&buf.content, &buf.path) {
-                files.insert(buf.path.clone(), paperclip::serialize_document(&doc));
-            }
+        for (norm, doc) in self.compose_streaming_overlays() {
+            files.insert(norm, paperclip::serialize_document(&doc));
         }
         files
     }
@@ -1980,7 +2078,7 @@ impl Session {
         changed_paths: &[String],
         reason: WorkspaceChangeReason,
     ) -> ReactorReport {
-        let report = {
+        let mut report = {
             let mut ctx = ReactorContext {
                 workspace: &mut self.workspace,
                 html_cache: &mut self.html_cache,
@@ -1994,6 +2092,7 @@ impl Session {
             };
             reactors.react(&mut ctx, changed_paths)
         };
+        self.reconcile_live_html_after_commit(&mut report);
         let mut meta_dirty = false;
         if let Some(ref eng) = report.inferred_engine {
             if self.engine.as_deref() != Some(eng.as_str()) {
@@ -2014,6 +2113,122 @@ impl Session {
             self.workspace.update_current_meta(updated_meta);
         }
         report
+    }
+
+    /// Enforce the Client-View Diff Invariant across commits while live streaming is active:
+    ///
+    /// Whenever `self.live_html_cache` is `Some(...)`, connected Studio clients' DOMs currently
+    /// display `live_html_cache` rather than committed `self.html_cache`.
+    /// - If sibling streams are STILL active: keep committed `self.html_cache` pure while diffing
+    ///   `live_html_cache` against `[new committed + remaining active streams]` so sibling
+    ///   streaming components NEVER blink or vanish when one slice commits or the human edits.
+    /// - If the last active stream just cleared: bridge connected clients smoothly from
+    ///   `prev_live -> new committed html_cache` (zero duplicate nodes / index mismatch), then
+    ///   drop `self.live_html_cache`.
+    fn reconcile_live_html_after_commit(&mut self, report: &mut ReactorReport) {
+        if self.live_html_cache.is_none() {
+            return;
+        }
+        let now = now_epoch_ms();
+        self.streaming_pc_buffers
+            .retain(|_, b| now.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
+
+        let mut canvas_set = std::collections::BTreeSet::new();
+        for k in report.html_outputs_by_canvas.keys() {
+            canvas_set.insert(k.clone());
+        }
+        for k in report.html_patches_by_canvas.keys() {
+            canvas_set.insert(k.clone());
+        }
+        let canvases: Vec<String> = canvas_set.into_iter().collect();
+        if canvases.is_empty() {
+            if self.streaming_pc_buffers.is_empty() {
+                self.live_html_cache = None;
+            }
+            return;
+        }
+
+        if !self.streaming_pc_buffers.is_empty() {
+            let overlays = self.compose_streaming_overlays();
+            let mut mem = paperclip::MemoryFileLoader::default();
+            for (rel, content) in self.workspace.text_map_under("pc/") {
+                mem = mem.with_file(rel, content);
+            }
+            let live_cache = self
+                .live_html_cache
+                .as_mut()
+                .expect("live_html_cache present");
+            let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
+                &mem,
+                &canvases,
+                live_cache,
+                &mut self.pc_ast_cache,
+                &overlays,
+            );
+            report.html_output = batch.html_output;
+            report.html_outputs_by_canvas = batch.html_outputs_by_canvas;
+            report.html_patches = batch.html_patches;
+            report.html_patches_by_canvas = batch.html_patches_by_canvas;
+            for env in batch.live_envelopes {
+                if !report.live_envelopes.iter().any(|e| e.file == env.file) {
+                    report.live_envelopes.push(env);
+                }
+            }
+        } else {
+            let prev_live = self
+                .live_html_cache
+                .take()
+                .expect("live_html_cache present");
+            let mut bridged_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
+                BTreeMap::new();
+            let mut first_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
+            for canvas in &canvases {
+                let Some(committed_out) = self.html_cache.get(canvas) else {
+                    continue;
+                };
+                let patches = match prev_live.get(canvas) {
+                    Some(ephemeral_out) => paperclip_html::diff_html(ephemeral_out, committed_out),
+                    None => report
+                        .html_patches_by_canvas
+                        .get(canvas)
+                        .cloned()
+                        .unwrap_or_default(),
+                };
+                if !patches.is_empty() {
+                    if first_patches.is_none() {
+                        first_patches = Some(patches.clone());
+                    }
+                    bridged_by_canvas.insert(canvas.clone(), patches);
+                }
+            }
+            report.html_patches = first_patches;
+            report.html_patches_by_canvas = bridged_by_canvas;
+        }
+
+        for ev in &mut report.events {
+            if ev.event_type == "pc_updated" {
+                if let Some(obj) = ev.payload.as_object_mut() {
+                    obj.insert("htmlOutput".into(), json!(report.html_output));
+                    obj.insert(
+                        "htmlOutputsByCanvas".into(),
+                        json!(report.html_outputs_by_canvas),
+                    );
+                    obj.insert(
+                        "htmlPatches".into(),
+                        if report.html_patches_by_canvas.is_empty() {
+                            json!(report.html_patches)
+                        } else {
+                            Value::Null
+                        },
+                    );
+                    obj.insert(
+                        "htmlPatchesByCanvas".into(),
+                        json!(report.html_patches_by_canvas),
+                    );
+                    obj.insert("liveEnvelopes".into(), json!(report.live_envelopes));
+                }
+            }
+        }
     }
 
     pub fn snapshot_json(&self) -> Value {

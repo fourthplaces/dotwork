@@ -2028,14 +2028,13 @@ public component {comp_name} {{\n\
     }
 
     /// Clear an active ephemeral streaming preview entry right before an authoritative commit
-    /// (`project_write_pc`) so the stream buffer & `live_html_cache` don't linger until TTL.
+    /// (`project_write_pc` or `upsert_ui_slices`). Intentionally leaves `live_html_cache` intact
+    /// so the immediately following `run_reactors` bridges connected clients smoothly from
+    /// `live_html_cache -> new committed (+ any remaining sibling streams)` before dropping it.
     pub fn clear_streaming_preview(&self, session_id: &str, stream_id: &str) {
         let mut guard = self.sessions.write();
         if let Some(s) = guard.get_mut(session_id) {
             s.streaming_pc_buffers.remove(stream_id);
-            if s.streaming_pc_buffers.is_empty() {
-                s.live_html_cache = None;
-            }
         }
     }
 
@@ -2094,9 +2093,6 @@ public component {comp_name} {{\n\
                     .get_mut(session_id)
                     .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
                 let buffered = s.streaming_pc_buffers.remove(&sid_key);
-                if s.streaming_pc_buffers.is_empty() {
-                    s.live_html_cache = None;
-                }
                 let buffered_base = buffered.as_ref().and_then(|b| b.base_rev);
                 let content = if chunk.is_empty() {
                     buffered.map(|b| b.content).unwrap_or_default()
@@ -2154,61 +2150,86 @@ public component {comp_name} {{\n\
                 let s = guard
                     .get_mut(session_id)
                     .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+                let now = now_epoch_ms();
                 s.streaming_pc_buffers.remove(&sid_key);
-                // Revert connected clients cleanly from the ephemeral `live_html_cache` back to
-                // the untouched committed `html_cache`, then drop `live_html_cache` if idle.
-                let mut revert_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
-                    BTreeMap::new();
-                let mut first_revert_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
-                if let Some(live_cache) = s.live_html_cache.as_mut() {
-                    for (canvas, committed_out) in &s.html_cache {
-                        if let Some(ephemeral_out) = live_cache.get(canvas) {
-                            let patches = paperclip_html::diff_html(ephemeral_out, committed_out);
-                            if !patches.is_empty() {
-                                if first_revert_patches.is_none() {
-                                    first_revert_patches = Some(patches.clone());
+                s.streaming_pc_buffers
+                    .retain(|_, b| now.saturating_sub(b.updated_at_ms) <= STREAM_IDLE_TTL_MS);
+
+                if !s.streaming_pc_buffers.is_empty() {
+                    // Sibling streams are STILL active (e.g. 3 other Shotgun workers):
+                    // diff `live_html_cache` against `[committed + remaining active streams]`
+                    // so ONLY this aborted stream disappears without blinking sibling streams!
+                    let (_, _, _, mut payload) = self.render_streaming_overlay_locked(
+                        s,
+                        clean,
+                        "html",
+                        false,
+                        true,
+                        now,
+                        Some(&sid_key),
+                        None,
+                    );
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("aborted".into(), json!(true));
+                    }
+                    (s.rev, payload)
+                } else {
+                    // No active streams remain: revert connected clients cleanly from the
+                    // ephemeral `live_html_cache` back to untouched committed `html_cache`,
+                    // then drop `live_html_cache`.
+                    let mut revert_patches_by_canvas: BTreeMap<String, Vec<paperclip_html::HtmlPatch>> =
+                        BTreeMap::new();
+                    let mut first_revert_patches: Option<Vec<paperclip_html::HtmlPatch>> = None;
+                    if let Some(live_cache) = s.live_html_cache.as_mut() {
+                        for (canvas, committed_out) in &s.html_cache {
+                            if let Some(ephemeral_out) = live_cache.get(canvas) {
+                                let patches =
+                                    paperclip_html::diff_html(ephemeral_out, committed_out);
+                                if !patches.is_empty() {
+                                    if first_revert_patches.is_none() {
+                                        first_revert_patches = Some(patches.clone());
+                                    }
+                                    revert_patches_by_canvas.insert(canvas.clone(), patches);
                                 }
-                                revert_patches_by_canvas.insert(canvas.clone(), patches);
                             }
                         }
                     }
-                }
-                if s.streaming_pc_buffers.is_empty() {
                     s.live_html_cache = None;
-                }
-                let mut revert_artifacts = BTreeMap::new();
-                for key in s
-                    .mount_index
-                    .affected_artifact_keys_for_files(&[clean.to_string()])
-                {
-                    if let Some(committed) = s.mount_index.artifacts.get(&key) {
-                        revert_artifacts.insert(key, committed.clone());
+                    let mut revert_artifacts = BTreeMap::new();
+                    for key in s
+                        .mount_index
+                        .affected_artifact_keys_for_files(&[clean.to_string()])
+                    {
+                        if let Some(committed) = s.mount_index.artifacts.get(&key) {
+                            revert_artifacts.insert(key, committed.clone());
+                        }
                     }
+                    let payload =
+                        if !revert_patches_by_canvas.is_empty() || !revert_artifacts.is_empty() {
+                            json!({
+                                "path": clean,
+                                "aborted": true,
+                                "hotReloaded": true,
+                                "htmlPatches": first_revert_patches,
+                                "htmlPatchesByCanvas": revert_patches_by_canvas,
+                                "mountedArtifactsUpdated": revert_artifacts,
+                                "rev": s.rev,
+                            })
+                        } else {
+                            let report = s.run_reactors(
+                                &self.reactors,
+                                &[format!("pc/{clean}")],
+                                WorkspaceChangeReason::Restore,
+                            );
+                            report
+                                .events
+                                .into_iter()
+                                .find(|e| e.event_type == "pc_updated")
+                                .map(|e| e.payload)
+                                .unwrap_or_else(|| json!({ "path": clean, "aborted": true }))
+                        };
+                    (s.rev, payload)
                 }
-                let payload = if !revert_patches_by_canvas.is_empty() || !revert_artifacts.is_empty() {
-                    json!({
-                        "path": clean,
-                        "aborted": true,
-                        "hotReloaded": true,
-                        "htmlPatches": first_revert_patches,
-                        "htmlPatchesByCanvas": revert_patches_by_canvas,
-                        "mountedArtifactsUpdated": revert_artifacts,
-                        "rev": s.rev,
-                    })
-                } else {
-                    let report = s.run_reactors(
-                        &self.reactors,
-                        &[format!("pc/{clean}")],
-                        WorkspaceChangeReason::Restore,
-                    );
-                    report
-                        .events
-                        .into_iter()
-                        .find(|e| e.event_type == "pc_updated")
-                        .map(|e| e.payload)
-                        .unwrap_or_else(|| json!({ "path": clean, "aborted": true }))
-                };
-                (s.rev, payload)
             };
             self.emit(session_id, "pc_updated", rev, payload);
             return Ok(json!({ "ok": true, "mode": "abort", "streamId": sid_key, "path": clean }));
@@ -2230,6 +2251,7 @@ public component {comp_name} {{\n\
                         .or_insert_with(|| StreamPcBuffer {
                             stream_id: sid_key.clone(),
                             path: clean.to_string(),
+                            component_name: None,
                             actor_id: actor.id.clone(),
                             base_rev,
                             content: s
@@ -2253,6 +2275,7 @@ public component {comp_name} {{\n\
                         StreamPcBuffer {
                             stream_id: sid_key.clone(),
                             path: clean.to_string(),
+                            component_name: None,
                             actor_id: actor.id.clone(),
                             base_rev: base_rev.or(prev_base),
                             content: chunk.to_string(),
@@ -2296,103 +2319,18 @@ public component {comp_name} {{\n\
             }
 
             let target = parsed_doc.effective_target().to_string();
-            let ws_files = s.workspace.text_map_under("pc/");
-            let mem = SessionPcLoader::for_session(s, &ws_files, self.allowed_roots());
-            let overlays = s.active_streaming_overlays(now);
-
-            let engine_files = s.workspace.text_map_under("engines/");
-            let diagnostics = if fast_preview {
-                Vec::new()
-            } else {
-                let reg = session_engine_registry(&engine_files);
-                paperclip::PcGraph::load_cached_with_overlays(
+            let (patch_count, hot_reloaded, diagnostics, payload) = self
+                .render_streaming_overlay_locked(
+                    s,
                     clean,
-                    &mem,
-                    &mut s.pc_ast_cache,
-                    &overlays,
-                )
-                .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
-                .unwrap_or_default()
-            };
-
-            let mut candidate_html_entries = Vec::new();
-            for entry in s.pc_entries.iter().filter(|e| e.active && e.target == "html") {
-                if !candidate_html_entries.contains(&entry.path) {
-                    candidate_html_entries.push(entry.path.clone());
-                }
-            }
-            if target == "html" && !candidate_html_entries.iter().any(|p| p == clean) {
-                candidate_html_entries.push(clean.to_string());
-            }
-            for entry in &s.pc_entries {
-                if entry.target == "html" && !candidate_html_entries.contains(&entry.path) {
-                    candidate_html_entries.push(entry.path.clone());
-                }
-            }
-                let mut html_entries = s.pc_ast_cache.affected_entries_with_overlays(
-                    &[clean.to_string()],
-                    &candidate_html_entries,
-                    &mem,
-                    &overlays,
+                    &target,
+                    recovered,
+                    fast_preview,
+                    now,
+                    Some(&sid_key),
+                    None,
                 );
-                for canvas in s.mount_index.affected_canvases_for_files(&[clean.to_string()]) {
-                    if !html_entries.contains(&canvas) {
-                        html_entries.push(canvas);
-                    }
-                }
-
-                // Seed isolated `live_html_cache` lazily from committed `s.html_cache` so streaming
-                // never contaminates the committed baseline!
-                if s.live_html_cache.is_none() {
-                    s.live_html_cache = Some(s.html_cache.clone());
-                }
-                let live_cache = s.live_html_cache.as_mut().expect("live_html_cache seeded");
-                let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
-                    &mem,
-                    &html_entries,
-                    live_cache,
-                    &mut s.pc_ast_cache,
-                    &overlays,
-                );
-                let workspace_pc_files = s.workspace.text_map_under("pc/");
-                let mounted_artifacts_updated =
-                    crate::workspace_reactors::compile_mounted_artifacts_for_canvases(
-                        &mem,
-                        &html_entries,
-                        &[clean.to_string()],
-                        &mut s.pc_ast_cache,
-                        &overlays,
-                        &engine_files,
-                        &workspace_pc_files,
-                        s.project_root.as_deref(),
-                        None,
-                    );
-
-                let hot_reloaded = !batch.html_outputs_by_canvas.is_empty()
-                    || !batch.html_patches_by_canvas.is_empty()
-                    || !mounted_artifacts_updated.is_empty();
-                let mut payload = json!({
-                    "path": clean,
-                    "target": target,
-                    "streaming": true,
-                    "recovered": recovered,
-                    "hotReloaded": hot_reloaded,
-                    "htmlOutput": batch.html_output,
-                    "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
-                    "htmlPatches": if batch.html_patches_by_canvas.is_empty() {
-                        batch.html_patches
-                    } else {
-                        None
-                    },
-                    "htmlPatchesByCanvas": batch.html_patches_by_canvas,
-                    "mountedArtifactsUpdated": mounted_artifacts_updated,
-                    "liveEnvelopes": batch.live_envelopes,
-                    "rev": s.rev,
-                });
-                if !fast_preview {
-                    payload["diagnostics"] = json!(diagnostics);
-                }
-            (s.rev, true, recovered, batch.total_patches, hot_reloaded, diagnostics, payload)
+            (s.rev, true, recovered, patch_count, hot_reloaded, diagnostics, payload)
         };
 
         if !fast_preview || hot_reloaded {
@@ -2407,6 +2345,128 @@ public component {comp_name} {{\n\
             "patchCount": patch_count,
             "diagnostics": diagnostics,
         }))
+    }
+
+    /// Shared zero-duplication streaming preview renderer for both whole-file (`stream_pc_chunk`)
+    /// and component-scoped per-slice (`stream_ui_slice_preview`) overlays.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_streaming_overlay_locked(
+        &self,
+        s: &mut Session,
+        clean: &str,
+        target: &str,
+        recovered: bool,
+        fast_preview: bool,
+        now: u64,
+        stream_id: Option<&str>,
+        component_name: Option<&str>,
+    ) -> (usize, bool, Vec<paperclip::Diagnostic>, Value) {
+        let ws_files = s.workspace.text_map_under("pc/");
+        let mem = SessionPcLoader::for_session(s, &ws_files, self.allowed_roots());
+        let overlays = s.active_streaming_overlays(now);
+
+        let engine_files = s.workspace.text_map_under("engines/");
+        let diagnostics = if fast_preview {
+            Vec::new()
+        } else {
+            let reg = session_engine_registry(&engine_files);
+            paperclip::PcGraph::load_cached_with_overlays(
+                clean,
+                &mem,
+                &mut s.pc_ast_cache,
+                &overlays,
+            )
+            .map(|g| paperclip::validate_graph(&g, &reg.schema_registry()))
+            .unwrap_or_default()
+        };
+
+        let mut candidate_html_entries = Vec::new();
+        for entry in s.pc_entries.iter().filter(|e| e.active && e.target == "html") {
+            if !candidate_html_entries.contains(&entry.path) {
+                candidate_html_entries.push(entry.path.clone());
+            }
+        }
+        if target == "html" && !candidate_html_entries.iter().any(|p| p == clean) {
+            candidate_html_entries.push(clean.to_string());
+        }
+        for entry in &s.pc_entries {
+            if entry.target == "html" && !candidate_html_entries.contains(&entry.path) {
+                candidate_html_entries.push(entry.path.clone());
+            }
+        }
+        let mut html_entries = s.pc_ast_cache.affected_entries_with_overlays(
+            &[clean.to_string()],
+            &candidate_html_entries,
+            &mem,
+            &overlays,
+        );
+        for canvas in s
+            .mount_index
+            .affected_canvases_for_files(&[clean.to_string()])
+        {
+            if !html_entries.contains(&canvas) {
+                html_entries.push(canvas);
+            }
+        }
+
+        // Seed isolated `live_html_cache` lazily from committed `s.html_cache` so streaming
+        // never contaminates the committed baseline!
+        if s.live_html_cache.is_none() {
+            s.live_html_cache = Some(s.html_cache.clone());
+        }
+        let live_cache = s.live_html_cache.as_mut().expect("live_html_cache seeded");
+        let batch = crate::workspace_reactors::lower_and_diff_html_entries_with_overlays(
+            &mem,
+            &html_entries,
+            live_cache,
+            &mut s.pc_ast_cache,
+            &overlays,
+        );
+        let workspace_pc_files = s.workspace.text_map_under("pc/");
+        let mounted_artifacts_updated =
+            crate::workspace_reactors::compile_mounted_artifacts_for_canvases(
+                &mem,
+                &html_entries,
+                &[clean.to_string()],
+                &mut s.pc_ast_cache,
+                &overlays,
+                &engine_files,
+                &workspace_pc_files,
+                s.project_root.as_deref(),
+                None,
+            );
+
+        let hot_reloaded = !batch.html_outputs_by_canvas.is_empty()
+            || !batch.html_patches_by_canvas.is_empty()
+            || !mounted_artifacts_updated.is_empty();
+        let mut payload = json!({
+            "path": clean,
+            "target": target,
+            "streaming": true,
+            "recovered": recovered,
+            "hotReloaded": hot_reloaded,
+            "htmlOutput": batch.html_output,
+            "htmlOutputsByCanvas": batch.html_outputs_by_canvas,
+            "htmlPatches": if batch.html_patches_by_canvas.is_empty() {
+                batch.html_patches
+            } else {
+                None
+            },
+            "htmlPatchesByCanvas": batch.html_patches_by_canvas,
+            "mountedArtifactsUpdated": mounted_artifacts_updated,
+            "liveEnvelopes": batch.live_envelopes,
+            "rev": s.rev,
+        });
+        if let Some(sid) = stream_id {
+            payload["streamId"] = json!(sid);
+        }
+        if let Some(cname) = component_name {
+            payload["componentName"] = json!(cname);
+        }
+        if !fast_preview {
+            payload["diagnostics"] = json!(diagnostics);
+        }
+        (batch.total_patches, hot_reloaded, diagnostics, payload)
     }
 
 

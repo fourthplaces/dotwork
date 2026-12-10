@@ -188,7 +188,7 @@ impl DesignerProvider for MockUniversalDesigner {
         &'a self,
         system_prompt: &'a str,
         user_prompt: &'a str,
-        _on_delta: TokenDeltaCallback,
+        on_delta: TokenDeltaCallback,
     ) -> VisionTextFuture<'a> {
         let delay = self.worker_delay_ms;
         let in_flight = self.in_flight.clone();
@@ -214,20 +214,13 @@ impl DesignerProvider for MockUniversalDesigner {
                     Err(p) => prev = p,
                 }
             }
-            if delay > 0 {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-            }
-            in_flight.fetch_sub(1, Ordering::SeqCst);
 
-            if prompt.contains("LiquidSurface") {
-                return Ok(r#"public component LiquidSurface {
+            let full = if prompt.contains("LiquidSurface") {
+                r#"public component LiquidSurface {
   prop viscosity: number = 0.45 { range: 0.05..1.0, step: 0.01 }
   render Surface(viscosity: viscosity)
 }"#
-                .to_string());
-            }
-
-            let html = if prompt.contains("MetricStrip") {
+            } else if prompt.contains("MetricStrip") {
                 "<section class=\"flex flex-col gap-2 p-6 bg-[#f6f2ea] rounded-xl\"><span class=\"text-xs uppercase text-[#6e685f]\">Revenue</span><h2 class=\"text-3xl font-semibold text-[#141210]\">$48.2K</h2></section>"
             } else if prompt.contains("ActivityFeed") {
                 "<div class=\"flex flex-col gap-3 p-5 bg-[#f6f2ea] rounded-xl\"><h3 class=\"text-base font-medium text-[#141210]\">Activity</h3><p class=\"text-sm text-[#6e685f]\">Universal 2-primitive architecture.</p></div>"
@@ -236,7 +229,16 @@ impl DesignerProvider for MockUniversalDesigner {
             } else {
                 "<footer class=\"flex flex-row items-center justify-between px-6 py-3 bg-[#f6f2ea]\"><span class=\"text-xs text-[#6e685f]\">Issue 04</span></footer>"
             };
-            Ok(html.to_string())
+
+            let mid = full.len() / 2;
+            let split = full.ceil_char_boundary(mid);
+            on_delta(&full[..split]);
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            on_delta(&full[split..]);
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(full.to_string())
         })
     }
 }
@@ -614,4 +616,63 @@ async fn shotgun_05_monolithic_json_architect_fallback_works_seamlessly() {
     assert_eq!(out.committed_components.len(), 4);
     let app_after = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
     assert!(paperclip::parse_document(&app_after, "app.pc").is_ok());
+}
+
+#[tokio::test]
+async fn shotgun_06_live_wave_emits_intra_slice_streaming_pc_updated_and_cleans_up() {
+    let designer = Arc::new(MockUniversalDesigner::new(
+        ArchitectMode::StreamingNdjson { line_delay_ms: 10 },
+        90,
+    ));
+    let (store, ws_id, _tmp) = make_store(designer);
+    let mut rx = store.subscribe();
+
+    let out = store
+        .run_shotgun(
+            &ws_id,
+            ShotgunRequest {
+                prompt: "Build 4 streaming cards".into(),
+                max_workers: Some(4),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("streaming shotgun wave succeeds");
+
+    assert_eq!(out.committed_components.len(), 4);
+
+    let mut streaming_components = Vec::new();
+    let mut saw_stream_before_first_ready = false;
+    let mut saw_first_ready = false;
+    while let Ok(ev) = rx.try_recv() {
+        if ev.session_id != ws_id {
+            continue;
+        }
+        if ev.event_type == "pc_updated" && ev.payload["streaming"] == json!(true) {
+            if !saw_first_ready {
+                saw_stream_before_first_ready = true;
+            }
+            if let Some(c) = ev.payload["componentName"].as_str() {
+                streaming_components.push(c.to_string());
+            }
+        } else if ev.event_type == "shotgun_slice_ready" {
+            saw_first_ready = true;
+        }
+    }
+
+    assert!(
+        saw_stream_before_first_ready,
+        "intra-slice streaming `pc_updated` events must arrive BEFORE workers commit!"
+    );
+    assert!(
+        streaming_components.len() >= 2,
+        "multiple parallel workers should emit keyed intra-slice previews, got: {streaming_components:?}"
+    );
+
+    let app_after = store.read_pc_file(&ws_id, "app.pc").unwrap().unwrap();
+    assert!(paperclip::parse_document(&app_after, "app.pc").is_ok());
+    assert!(app_after.contains("public component MetricStrip"));
+    assert!(app_after.contains("public component ActivityFeed"));
+    assert!(app_after.contains("public component QuickActions"));
+    assert!(app_after.contains("public component ColophonBar"));
 }

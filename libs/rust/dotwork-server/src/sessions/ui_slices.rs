@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 
 use dotwork_paperclip::slice::{
-    compile_ui_slice, merge_doc_imports, merge_ui_foundation, UiFoundationSpec, UiImportSpec,
-    UiSliceSpec,
+    compile_ui_slice, compile_ui_slice_streaming, merge_doc_imports, merge_ui_foundation,
+    sanitize_component_name, UiFoundationSpec, UiImportSpec, UiSliceSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -304,5 +304,105 @@ impl SessionStore {
             committed_components,
             rev: final_rev,
         })
+    }
+
+    /// Ephemeral component-scoped live preview for intra-slice streaming.
+    ///
+    /// Keyed by `(stream_id, path, component_name)` in `Session::streaming_pc_buffers` so N
+    /// parallel workers streaming into the SAME `.pc` file compose deterministically onto the
+    /// latest committed AST without overwriting each other, clobbering human edits, or polluting
+    /// committed `html_cache`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stream_ui_slice_preview(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        tokens_file: Option<&str>,
+        spec: &UiSliceSpec,
+        actor: Actor,
+        stream_id: &str,
+    ) -> Result<bool, String> {
+        let clean = rel_path.trim_start_matches('/').trim_start_matches("pc/");
+        if clean.is_empty() || clean.contains("..") {
+            return Err(format!("Invalid .pc path \"{rel_path}\"."));
+        }
+
+        let workspace_files = {
+            let guard = self.sessions.read();
+            let s = guard
+                .get(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            s.workspace.text_map_under("pc/")
+        };
+
+        let Some(slice_doc) =
+            compile_ui_slice_streaming(spec, tokens_file, clean, &workspace_files)
+        else {
+            return Ok(false);
+        };
+
+        let comp_name = sanitize_component_name(&spec.name, 0);
+        let target = slice_doc.effective_target().to_string();
+
+        let (rev, should_emit, emit_payload) = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let now = now_epoch_ms();
+            let first_live_frame = s.live_html_cache.is_none();
+            s.evict_expired_streams(now);
+            s.streaming_pc_buffers.insert(
+                stream_id.to_string(),
+                StreamPcBuffer {
+                    stream_id: stream_id.to_string(),
+                    path: clean.to_string(),
+                    component_name: Some(comp_name.clone()),
+                    actor_id: actor.id,
+                    base_rev: None,
+                    content: String::new(),
+                    parsed: Some(slice_doc),
+                    updated_at_ms: now,
+                },
+            );
+
+            let (patch_count, hot_reloaded, _, payload) = self.render_streaming_overlay_locked(
+                s,
+                clean,
+                &target,
+                true,
+                true,
+                now,
+                Some(stream_id),
+                Some(&comp_name),
+            );
+            let should_emit = hot_reloaded && (patch_count > 0 || first_live_frame);
+            (s.rev, should_emit, payload)
+        };
+
+        if should_emit {
+            self.emit(session_id, "pc_updated", rev, emit_payload);
+        }
+        Ok(should_emit)
+    }
+
+    /// Abort a single component-scoped streaming preview without disturbing sibling active streams.
+    pub fn abort_ui_slice_preview(
+        &self,
+        session_id: &str,
+        rel_path: &str,
+        actor: Actor,
+        stream_id: &str,
+    ) {
+        let _ = self.stream_pc_chunk_with_options(
+            session_id,
+            rel_path,
+            "abort",
+            "",
+            actor,
+            Some(stream_id),
+            None,
+            false,
+        );
     }
 }
