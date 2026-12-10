@@ -1272,3 +1272,131 @@ public component TextInput {
 
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn dotwork_project_and_apply_three_way_merges_concurrent_edits_and_refuses_conflicts() {
+    let work = scratch("lens-three-way-cli");
+    let pc_dir = work.join("pc");
+    std::fs::create_dir_all(&pc_dir).unwrap();
+    std::fs::write(work.join("dotwork.toml"), "[paperclip]\ndirs = [\"pc\"]\n").unwrap();
+    let card_pc = pc_dir.join("hero.pc");
+    let base_src = r#"target html
+
+public component HeroCard {
+  render div root {
+    style {
+      display: flex
+      flexDirection: column
+      gap: 16px
+      padding: 24px
+      background: #0f172a
+    }
+    h1 title {
+      style {
+        fontSize: 28px
+        color: #f8fafc
+      }
+      text "Hello"
+    }
+    button cta(type: "button") {
+      style {
+        padding: 12px 20px
+        background: #334155
+        color: #ffffff
+      }
+      text "Launch"
+    }
+  }
+}
+"#;
+    std::fs::write(&card_pc, base_src).unwrap();
+
+    // 1. External agent runs `dotwork project pc/hero.pc --out lens.tw.html --json`
+    //    -> embeds `base-hash` AND caches `.dotwork/lens-bases/<hash>.pc` automatically!
+    let lens_html_path = work.join("lens.tw.html");
+    let (p_code, p_val, p_err) = run_json(
+        &[
+            "project",
+            "pc/hero.pc",
+            "--out",
+            lens_html_path.to_str().unwrap(),
+            "--json",
+        ],
+        Some(&work),
+    );
+    assert_eq!(p_code, 0, "stderr: {p_err}\nval: {p_val}");
+    assert_eq!(p_val["ok"], json!(true));
+    let base_hash = p_val["baseHash"].as_str().expect("baseHash");
+    assert_eq!(base_hash.len(), 16);
+    assert!(work
+        .join(".dotwork")
+        .join("lens-bases")
+        .join(format!("{base_hash}.pc"))
+        .is_file());
+
+    // 2. Concurrent teammate edits `pc/hero.pc` on disk (changes title color to #38bdf8 + adds badge)
+    let concurrent_src = base_src
+        .replace("color: #f8fafc", "color: #38bdf8")
+        .replace(
+            "    h1 title {",
+            "    span badge {\n      text \"LIVE\"\n    }\n    h1 title {",
+        );
+    std::fs::write(&card_pc, &concurrent_src).unwrap();
+
+    // 3. External agent edits ONLY CTA background in its V0 HTML and runs `dotwork apply`
+    let lens_html = std::fs::read_to_string(&lens_html_path).unwrap();
+    let edited_disjoint = work.join("lens-disjoint.tw.html");
+    std::fs::write(
+        &edited_disjoint,
+        lens_html.replace("bg-[#334155]", "bg-[#6366f1]"),
+    )
+    .unwrap();
+
+    let (a_code, a_val, a_err) = run_json(
+        &[
+            "apply",
+            "pc/hero.pc",
+            "--from",
+            edited_disjoint.to_str().unwrap(),
+            "--json",
+        ],
+        Some(&work),
+    );
+    assert_eq!(a_code, 0, "stderr: {a_err}\nval: {a_val}");
+    assert_eq!(a_val["ok"], json!(true));
+    assert_eq!(a_val["mergedThreeWay"], json!(true));
+    assert!(a_val["conflicts"].as_array().unwrap().is_empty());
+    let merged_disk = std::fs::read_to_string(&card_pc).unwrap();
+    assert!(merged_disk.contains("LIVE"), "teammate badge lost:\n{merged_disk}");
+    assert!(merged_disk.contains("#38bdf8"), "teammate title color lost:\n{merged_disk}");
+    assert!(merged_disk.contains("#6366f1"), "agent CTA color lost:\n{merged_disk}");
+
+    // 4. True same-property conflict: teammate changed title color -> #38bdf8,
+    //    agent ALSO changed title color -> #ef4444 from V0 -> `dotwork apply` MUST REFUSE to clobber!
+    let edited_conflict = work.join("lens-conflict.tw.html");
+    std::fs::write(
+        &edited_conflict,
+        lens_html.replace("text-[#f8fafc]", "text-[#ef4444]"),
+    )
+    .unwrap();
+    let (c_code, c_val, _c_err) = run_json(
+        &[
+            "apply",
+            "pc/hero.pc",
+            "--from",
+            edited_conflict.to_str().unwrap(),
+            "--json",
+        ],
+        Some(&work),
+    );
+    assert_ne!(c_code, 0, "true conflict must exit non-zero: {c_val}");
+    assert_eq!(c_val["ok"], json!(false));
+    assert!(
+        !c_val["conflicts"].as_array().unwrap().is_empty(),
+        "expected structured conflict list: {c_val}"
+    );
+    let untouched = std::fs::read_to_string(&card_pc).unwrap();
+    assert!(untouched.contains("#38bdf8") && !untouched.contains("#ef4444"));
+
+    let _ = std::fs::remove_dir_all(&work);
+}

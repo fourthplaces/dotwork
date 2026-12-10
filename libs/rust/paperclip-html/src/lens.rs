@@ -15,9 +15,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use paperclip::graft::{merge_pc_documents, DocumentMergeConflict};
 use paperclip::{
     parse_document, serialize_document, ChildNode, ComponentDecl, Decl, Document, ElementNode,
-    Expr, ImportDecl, PropDecl, RefPath, Span, StyleBlock, VariantDecl, VariantKind,
+    Expr, ImportDecl, MutationOp, PropDecl, RefPath, Span, StyleBlock, VariantDecl, VariantKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,7 @@ use crate::import::{
 pub struct LensProjection {
     pub component_name: String,
     pub html: String,
+    pub base_hash: String,
     pub node_count: usize,
     pub opaque_anchors: Vec<String>,
     pub preserved_features: Vec<String>,
@@ -65,6 +67,69 @@ pub struct LensApplyResult {
     pub has_errors: bool,
 }
 
+/// Result of diffing an edited Lens HTML snapshot against its base `.pc` into granular
+/// algebraically invertible [`paperclip::MutationOp`]s for `SessionReconciler` (live locks,
+/// drag leases, commutative stale-`base_rev` merge, and per-actor selective Undo).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LensOpsResult {
+    pub component_name: String,
+    pub desired_pc: String,
+    pub ops: Vec<MutationOp>,
+    pub used_component_fallback: bool,
+    pub diff: LensDiffSummary,
+    pub snapped_tokens: Vec<SnappedToken>,
+    pub unmapped_classes: Vec<String>,
+    pub diagnostics: Vec<ImportDiagnostic>,
+    pub has_errors: bool,
+}
+
+/// Result of 3-way base-aware Lens reconciliation against a concurrently edited `.pc` file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LensThreeWayResult {
+    pub component_name: String,
+    pub pc_source: String,
+    pub merged_three_way: bool,
+    pub conflicts: Vec<DocumentMergeConflict>,
+    pub mutation_ops: Vec<MutationOp>,
+    pub used_component_fallback: bool,
+    pub diff: LensDiffSummary,
+    pub snapped_tokens: Vec<SnappedToken>,
+    pub unmapped_classes: Vec<String>,
+    pub diagnostics: Vec<ImportDiagnostic>,
+    pub has_errors: bool,
+}
+
+/// Deterministic 64-bit FNV-1a hex fingerprint of a `.pc` source document (CRLF-normalized).
+pub fn compute_lens_base_hash(pc_source: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in pc_source.bytes() {
+        if byte == b'\r' {
+            continue;
+        }
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Extract `base-hash: <16-hex>` embedded in a projected Lens HTML header comment, if present.
+pub fn extract_lens_base_hash(edited_html: &str) -> Option<String> {
+    let marker = "base-hash:";
+    let idx = edited_html.find(marker)?;
+    let rest = edited_html[idx + marker.len()..].trim_start();
+    let hex: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
+    if hex.len() == 16 {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 1. Forward Lens: `.pc` -> `data-pc-id` Constrained HTML + Tailwind
 // ---------------------------------------------------------------------------
@@ -73,7 +138,18 @@ pub fn project_pc_to_html_lens(
     pc_source: &str,
     component_name: Option<&str>,
 ) -> Result<LensProjection, String> {
-    let doc = parse_document(pc_source, "lens.pc")
+    project_pc_to_html_lens_for_path(pc_source, "lens.pc", component_name)
+}
+
+/// Forward Lens using the real workspace `file_path` so every `data-pc-id` matches
+/// `parse_document(pc_source, file_path)` and `dotwork-server`'s `SessionReconciler` `FieldPath`s
+/// bit-for-bit identically.
+pub fn project_pc_to_html_lens_for_path(
+    pc_source: &str,
+    file_path: &str,
+    component_name: Option<&str>,
+) -> Result<LensProjection, String> {
+    let doc = parse_document(pc_source, file_path)
         .map_err(|e| format!("Failed to parse .pc source: {e}"))?;
 
     let comp = select_component(&doc, component_name)?;
@@ -111,12 +187,19 @@ pub fn project_pc_to_html_lens(
     }
 
     let preserved_features = summarize_preserved_features(&doc, comp);
+    let base_hash = compute_lens_base_hash(pc_source);
     let mut html = String::new();
     if !preserved_features.is_empty() {
         html.push_str(&format!(
-            "<!-- Paperclip Lens for `{}` — keep `data-pc-id` intact on existing elements.\n     Preserved automatically in .pc: {} -->\n",
+            "<!-- Paperclip Lens for `{}` | base-hash: {} — keep `data-pc-id` intact on existing elements.\n     Preserved automatically in .pc: {} -->\n",
             comp.name,
+            base_hash,
             preserved_features.join(", ")
+        ));
+    } else {
+        html.push_str(&format!(
+            "<!-- Paperclip Lens for `{}` | base-hash: {} — keep `data-pc-id` intact on existing elements. -->\n",
+            comp.name, base_hash
         ));
     }
 
@@ -140,6 +223,7 @@ pub fn project_pc_to_html_lens(
     Ok(LensProjection {
         component_name: comp.name.clone(),
         html,
+        base_hash,
         node_count,
         opaque_anchors,
         preserved_features,
@@ -404,7 +488,140 @@ pub fn apply_html_lens_to_pc(
     component_name: Option<&str>,
     options: &ImportOptions,
 ) -> Result<LensApplyResult, String> {
-    let mut doc = parse_document(original_pc, "lens.pc")
+    let (_doc, res) =
+        apply_html_lens_to_doc(original_pc, "lens.pc", edited_html, component_name, options)?;
+    Ok(res)
+}
+
+/// Diff an edited Lens HTML snapshot against its base `.pc` source into granular, algebraically
+/// invertible [`paperclip::MutationOp`]s ready for `dotwork-server`'s `SessionReconciler`
+/// (giving external Claude Code / CLI / MCP edits the exact same `FieldLock`, `FieldLease`,
+/// commutative stale-`base_rev` merge, and per-actor selective Undo as Studio UI edits).
+pub fn diff_html_lens_to_ops(
+    base_pc: &str,
+    edited_html: &str,
+    component_name: Option<&str>,
+    options: &ImportOptions,
+) -> Result<LensOpsResult, String> {
+    diff_html_lens_to_ops_for_path(base_pc, "lens.pc", edited_html, component_name, options)
+}
+
+/// Same as [`diff_html_lens_to_ops`], parsing with the real workspace `file_path` so every
+/// emitted `MutationOp.element_id` / `text_id` matches live `SessionReconciler` `FieldPath`s!
+pub fn diff_html_lens_to_ops_for_path(
+    base_pc: &str,
+    file_path: &str,
+    edited_html: &str,
+    component_name: Option<&str>,
+    options: &ImportOptions,
+) -> Result<LensOpsResult, String> {
+    let base_doc = parse_document(base_pc, file_path)
+        .map_err(|e| format!("Failed to parse base .pc source: {e}"))?;
+    let (desired_doc, applied) =
+        apply_html_lens_to_doc(base_pc, file_path, edited_html, component_name, options)?;
+    let (ops, used_component_fallback) =
+        diff_documents_to_mutation_ops(&base_doc, &desired_doc, &applied.component_name);
+    Ok(LensOpsResult {
+        component_name: applied.component_name,
+        desired_pc: applied.pc_source,
+        ops,
+        used_component_fallback,
+        diff: applied.diff,
+        snapped_tokens: applied.snapped_tokens,
+        unmapped_classes: applied.unmapped_classes,
+        diagnostics: applied.diagnostics,
+        has_errors: applied.has_errors,
+    })
+}
+
+/// Three-way base-aware Lens reconciliation:
+/// 1. Projects `edited_html` against the `base_pc` snapshot it was originally projected from,
+/// 2. Extracts granular [`paperclip::MutationOp`]s (`base_pc -> desired_pc`) for live reconcilers,
+/// 3. If `current_pc` diverged concurrently (e.g. a teammate edited Studio or renamed a token
+///    while the agent was editing HTML), merges `(base_pc, current_pc, desired_pc)` at
+///    element & style-property granularity via [`paperclip::graft::merge_pc_documents`] —
+///    preserving disjoint peer edits and surfacing true same-property collisions cleanly.
+pub fn apply_html_lens_three_way(
+    base_pc: &str,
+    current_pc: &str,
+    edited_html: &str,
+    component_name: Option<&str>,
+    options: &ImportOptions,
+) -> Result<LensThreeWayResult, String> {
+    apply_html_lens_three_way_for_path(
+        base_pc,
+        current_pc,
+        "lens.pc",
+        edited_html,
+        component_name,
+        options,
+    )
+}
+
+/// Same as [`apply_html_lens_three_way`], parsing with the real workspace `file_path` so emitted
+/// `mutation_ops` match live `dotwork-server` `FieldPath`s bit-for-bit!
+pub fn apply_html_lens_three_way_for_path(
+    base_pc: &str,
+    current_pc: &str,
+    file_path: &str,
+    edited_html: &str,
+    component_name: Option<&str>,
+    options: &ImportOptions,
+) -> Result<LensThreeWayResult, String> {
+    let base_doc = parse_document(base_pc, file_path)
+        .map_err(|e| format!("Failed to parse base .pc source: {e}"))?;
+    let (desired_in_mem, applied) =
+        apply_html_lens_to_doc(base_pc, file_path, edited_html, component_name, options)?;
+    let (mutation_ops, used_component_fallback) =
+        diff_documents_to_mutation_ops(&base_doc, &desired_in_mem, &applied.component_name);
+
+    if compute_lens_base_hash(base_pc) == compute_lens_base_hash(current_pc) {
+        return Ok(LensThreeWayResult {
+            component_name: applied.component_name,
+            pc_source: applied.pc_source,
+            merged_three_way: false,
+            conflicts: Vec::new(),
+            mutation_ops,
+            used_component_fallback,
+            diff: applied.diff,
+            snapped_tokens: applied.snapped_tokens,
+            unmapped_classes: applied.unmapped_classes,
+            diagnostics: applied.diagnostics,
+            has_errors: applied.has_errors,
+        });
+    }
+
+    let current_doc = parse_document(current_pc, file_path)
+        .map_err(|e| format!("Failed to parse current .pc source: {e}"))?;
+    let desired_doc = parse_document(&applied.pc_source, file_path)
+        .map_err(|e| format!("Failed to parse desired .pc source: {e}"))?;
+    let merged = merge_pc_documents(&base_doc, &current_doc, &desired_doc);
+    let merged_source = serialize_document(&merged.merged);
+    let has_errors = applied.has_errors || !merged.conflicts.is_empty();
+
+    Ok(LensThreeWayResult {
+        component_name: applied.component_name,
+        pc_source: merged_source,
+        merged_three_way: true,
+        conflicts: merged.conflicts,
+        mutation_ops,
+        used_component_fallback,
+        diff: applied.diff,
+        snapped_tokens: applied.snapped_tokens,
+        unmapped_classes: applied.unmapped_classes,
+        diagnostics: applied.diagnostics,
+        has_errors,
+    })
+}
+
+fn apply_html_lens_to_doc(
+    original_pc: &str,
+    file_path: &str,
+    edited_html: &str,
+    component_name: Option<&str>,
+    options: &ImportOptions,
+) -> Result<(Document, LensApplyResult), String> {
+    let mut doc = parse_document(original_pc, file_path)
         .map_err(|e| format!("Failed to parse original .pc source: {e}"))?;
 
     let mut diagnostics = Vec::new();
@@ -489,24 +706,30 @@ pub fn apply_html_lens_to_pc(
                 VariantKind::Exclusive { group: g, .. } => g == &group,
                 _ => false,
             }) {
-                let prev_states = match &prev.kind {
-                    VariantKind::Exclusive { states, .. } => states.clone(),
-                    _ => Vec::new(),
+                let (prev_initial, prev_states, prev_triggers) = match &prev.kind {
+                    VariantKind::Exclusive {
+                        initial,
+                        states,
+                        triggers,
+                        ..
+                    } => (initial.clone(), states.clone(), triggers.clone()),
+                    _ => (String::new(), Vec::new(), Vec::new()),
                 };
                 for a in &arms {
                     if !prev_states.contains(a) {
                         variants_added.push(format!("{group}.{a}"));
                     }
                 }
-                let prev_triggers = match &prev.kind {
-                    VariantKind::Exclusive { triggers, .. } => triggers.clone(),
-                    _ => Vec::new(),
+                let next_initial = if arms.contains(&prev_initial) {
+                    prev_initial
+                } else {
+                    arms[0].clone()
                 };
                 next_variants.push(VariantDecl {
                     id: prev.id.clone(),
                     kind: VariantKind::Exclusive {
                         group: group.clone(),
-                        initial: arms[0].clone(),
+                        initial: next_initial,
                         states: arms,
                         triggers: prev_triggers,
                     },
@@ -562,6 +785,12 @@ pub fn apply_html_lens_to_pc(
         }
     }
 
+    let used_elem_ids: BTreeSet<String> = orig_elems.keys().cloned().collect();
+    let used_elem_names: BTreeSet<String> = orig_elems
+        .values()
+        .filter_map(|e| e.name.clone())
+        .collect();
+
     let mut patch_ctx = PatchCtx {
         options,
         orig_elems: &orig_elems,
@@ -570,6 +799,8 @@ pub fn apply_html_lens_to_pc(
         variant_arm_lookup: &variant_arm_lookup,
         referenced_props: BTreeMap::new(),
         visited_elem_ids: BTreeSet::new(),
+        used_elem_ids,
+        used_elem_names,
         used_tokens: false,
         snapped_tokens: Vec::new(),
         unmapped_classes: BTreeSet::new(),
@@ -591,7 +822,8 @@ pub fn apply_html_lens_to_pc(
         }
     }
 
-    // Reconcile props: keep existing prop metadata/types, update defaults, append newly added props.
+    // Reconcile props: preserve ALL existing props (including unwired draft string props,
+    // callbacks, numbers, booleans), update defaults when referenced, and append newly added props.
     let comp = &mut doc.components[comp_idx];
     let existing_props: HashMap<String, PropDecl> = comp
         .props
@@ -601,7 +833,6 @@ pub fn apply_html_lens_to_pc(
     let mut next_props: Vec<PropDecl> = Vec::new();
     let mut handled_props = BTreeSet::new();
 
-    // Preserve order of existing props that are still referenced (or typed/non-string).
     for prev in &comp.props {
         if let Some(new_def_opt) = patch_ctx.referenced_props.get(&prev.name) {
             let mut updated = prev.clone();
@@ -610,8 +841,9 @@ pub fn apply_html_lens_to_pc(
             }
             next_props.push(updated);
             handled_props.insert(prev.name.clone());
-        } else if prev.prop_type.as_deref() != Some("string") {
-            // Keep non-string props (e.g. callbacks/numbers/booleans used by host or scripts).
+        } else {
+            // Never silently drop an existing component prop (e.g. unwired studio draft props,
+            // callbacks, or props consumed by opaque child mounts / host bindings).
             next_props.push(prev.clone());
             handled_props.insert(prev.name.clone());
         }
@@ -665,15 +897,323 @@ pub fn apply_html_lens_to_pc(
     let unmapped_classes = patch_ctx.unmapped_classes.into_iter().collect();
     let has_errors = diagnostics.iter().any(|d| d.severity == "error");
 
-    Ok(LensApplyResult {
-        component_name: comp_name,
-        pc_source,
-        diff,
-        snapped_tokens,
-        unmapped_classes,
-        diagnostics,
-        has_errors,
-    })
+    Ok((
+        doc,
+        LensApplyResult {
+            component_name: comp_name,
+            pc_source,
+            diff,
+            snapped_tokens,
+            unmapped_classes,
+            diagnostics,
+            has_errors,
+        },
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// 3. Granular AST Diff: `(base_doc, desired_doc) -> Vec<paperclip::MutationOp>`
+// ---------------------------------------------------------------------------
+
+fn diff_documents_to_mutation_ops(
+    base_doc: &Document,
+    desired_doc: &Document,
+    component_name: &str,
+) -> (Vec<MutationOp>, bool) {
+    let mut ops = Vec::new();
+
+    // 1. Newly introduced imports
+    for imp in &desired_doc.imports {
+        let existed = base_doc
+            .imports
+            .iter()
+            .any(|b| b.namespace == imp.namespace && b.path == imp.path);
+        if !existed {
+            ops.push(MutationOp::EnsureImport {
+                path: imp.path.clone(),
+                namespace: imp.namespace.clone(),
+            });
+        }
+    }
+
+    let (Some(base_comp), Some(desired_comp)) = (
+        base_doc.components.iter().find(|c| c.name == component_name),
+        desired_doc
+            .components
+            .iter()
+            .find(|c| c.name == component_name),
+    ) else {
+        return (ops, false);
+    };
+
+    // Check if structural component-level fields (added/removed props, variants, blends, transitions)
+    // require a component-scoped `UpsertComponentSource` fallback.
+    let props_structural_change = base_comp.props.len() != desired_comp.props.len()
+        || base_comp
+            .props
+            .iter()
+            .zip(desired_comp.props.iter())
+            .any(|(a, b)| a.name != b.name || a.prop_type != b.prop_type);
+    let variants_changed = base_comp.variants.len() != desired_comp.variants.len()
+        || base_comp
+            .variants
+            .iter()
+            .zip(desired_comp.variants.iter())
+            .any(|(a, b)| a.kind != b.kind);
+
+    if props_structural_change || variants_changed {
+        let mut single = desired_doc.clone();
+        single.components = vec![desired_comp.clone()];
+        single.tokens.clear();
+        single.styles.clear();
+        single.frames.clear();
+        ops.push(MutationOp::UpsertComponentSource {
+            name: component_name.to_string(),
+            source: serialize_document(&single),
+        });
+        return (ops, true);
+    }
+
+    // 2. Prop default updates
+    for (bp, dp) in base_comp.props.iter().zip(desired_comp.props.iter()) {
+        if bp.default != dp.default {
+            if let Some(ref val) = dp.default {
+                ops.push(MutationOp::SetPropDefault {
+                    component: component_name.to_string(),
+                    prop: dp.name.clone(),
+                    value: val.clone(),
+                });
+            }
+        }
+    }
+
+    // 3. Recursive element-tree diff
+    if let (Some(base_root), Some(desired_root)) = (&base_comp.render, &desired_comp.render) {
+        let mut granular_ok = true;
+        diff_element_nodes(base_root, desired_root, &mut ops, &mut granular_ok);
+        if !granular_ok {
+            ops.retain(|op| matches!(op, MutationOp::EnsureImport { .. }));
+            let mut single = desired_doc.clone();
+            single.components = vec![desired_comp.clone()];
+            single.tokens.clear();
+            single.styles.clear();
+            single.frames.clear();
+            ops.push(MutationOp::UpsertComponentSource {
+                name: component_name.to_string(),
+                source: serialize_document(&single),
+            });
+            return (ops, true);
+        }
+    }
+
+    (ops, false)
+}
+
+fn diff_element_nodes(
+    base: &ElementNode,
+    desired: &ElementNode,
+    ops: &mut Vec<MutationOp>,
+    granular_ok: &mut bool,
+) {
+    if !*granular_ok {
+        return;
+    }
+    let el_id = &base.id;
+
+    // Tag change
+    if base.tag != desired.tag {
+        ops.push(MutationOp::SetElementTag {
+            element_id: el_id.clone(),
+            tag: desired.tag.clone(),
+        });
+    }
+
+    // Args diff
+    let base_args: BTreeMap<&str, &Expr> =
+        base.args.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    let desired_args: BTreeMap<&str, &Expr> =
+        desired.args.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    for (k, dv) in &desired_args {
+        let changed = match base_args.get(k) {
+            Some(bv) => format_expr_compact(bv) != format_expr_compact(dv),
+            None => true,
+        };
+        if changed {
+            ops.push(MutationOp::SetElementArg {
+                element_id: el_id.clone(),
+                arg: (*k).to_string(),
+                path: Vec::new(),
+                value: (*dv).clone(),
+            });
+        }
+    }
+    for k in base_args.keys() {
+        if !desired_args.contains_key(k) {
+            ops.push(MutationOp::RemoveElementArg {
+                element_id: el_id.clone(),
+                arg: (*k).to_string(),
+                path: Vec::new(),
+            });
+        }
+    }
+
+    // Style declarations diff (base + single-variant combos)
+    let collect_style_map = |styles: &[StyleBlock]| -> BTreeMap<Vec<String>, BTreeMap<String, Expr>> {
+        let mut out: BTreeMap<Vec<String>, BTreeMap<String, Expr>> = BTreeMap::new();
+        for sb in styles {
+            if sb.pseudo.is_some() || sb.global_target.is_some() {
+                continue;
+            }
+            if sb.variant_combos.is_empty() {
+                let entry = out.entry(Vec::new()).or_default();
+                for d in &sb.declarations {
+                    entry.insert(d.name.clone(), d.value.clone());
+                }
+            } else if sb.variant_combos.len() == 1 {
+                let entry = out.entry(sb.variant_combos[0].clone()).or_default();
+                for d in &sb.declarations {
+                    entry.insert(d.name.clone(), d.value.clone());
+                }
+            }
+        }
+        out
+    };
+    let base_styles = collect_style_map(&base.styles);
+    let desired_styles = collect_style_map(&desired.styles);
+    let mut all_combos: BTreeSet<Vec<String>> = BTreeSet::new();
+    all_combos.extend(base_styles.keys().cloned());
+    all_combos.extend(desired_styles.keys().cloned());
+
+    for combo in all_combos {
+        let bm = base_styles.get(&combo);
+        let dm = desired_styles.get(&combo);
+        if let Some(dm) = dm {
+            for (prop, dv) in dm {
+                let changed = match bm.and_then(|m| m.get(prop)) {
+                    Some(bv) => format_expr_compact(bv) != format_expr_compact(dv),
+                    None => true,
+                };
+                if changed {
+                    ops.push(MutationOp::SetElementStyleDecl {
+                        element_id: el_id.clone(),
+                        variant_combo: combo.clone(),
+                        property: prop.clone(),
+                        value: dv.clone(),
+                    });
+                }
+            }
+        }
+        if let Some(bm) = bm {
+            for prop in bm.keys() {
+                let still_present = dm.is_some_and(|m| m.contains_key(prop));
+                if !still_present {
+                    ops.push(MutationOp::RemoveElementStyleDecl {
+                        element_id: el_id.clone(),
+                        variant_combo: combo.clone(),
+                        property: prop.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    // Children diff:
+    // 1. Direct text nodes (positional match when same text count)
+    let base_texts: Vec<(&str, &Expr)> = base
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            ChildNode::Text { id, value, .. } => Some((id.as_str(), value)),
+            _ => None,
+        })
+        .collect();
+    let desired_texts: Vec<&Expr> = desired
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            ChildNode::Text { value, .. } => Some(value),
+            _ => None,
+        })
+        .collect();
+    if base_texts.len() == desired_texts.len() {
+        for ((tid, bval), dval) in base_texts.iter().zip(desired_texts.iter()) {
+            if format_expr_compact(bval) != format_expr_compact(dval) {
+                ops.push(MutationOp::SetTextValue {
+                    text_id: (*tid).to_string(),
+                    value: (*dval).clone(),
+                });
+            }
+        }
+    } else {
+        *granular_ok = false;
+        return;
+    }
+
+    // 2. Direct slot/insert structural parity check
+    let base_slots: Vec<&str> = base
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            ChildNode::Slot { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let desired_slots: Vec<&str> = desired
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            ChildNode::Slot { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    if base_slots != desired_slots {
+        *granular_ok = false;
+        return;
+    }
+
+    // 3. Direct element children (keyed by preserved `id`)
+    let base_els: Vec<&ElementNode> = base
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            ChildNode::Element(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    let desired_els: Vec<&ElementNode> = desired
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            ChildNode::Element(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+
+    let base_el_map: HashMap<&str, &ElementNode> =
+        base_els.iter().map(|e| (e.id.as_str(), *e)).collect();
+    let desired_el_ids: BTreeSet<&str> = desired_els.iter().map(|e| e.id.as_str()).collect();
+
+    // Removals
+    for be in &base_els {
+        if !desired_el_ids.contains(be.id.as_str()) {
+            ops.push(MutationOp::RemoveChildElement {
+                parent_id: el_id.clone(),
+                child_id: be.id.clone(),
+            });
+        }
+    }
+    // Insertions & recursive updates
+    for (idx, de) in desired_els.iter().enumerate() {
+        if let Some(be) = base_el_map.get(de.id.as_str()) {
+            diff_element_nodes(be, de, ops, granular_ok);
+        } else {
+            ops.push(MutationOp::InsertChildElement {
+                parent_id: el_id.clone(),
+                index: Some(idx),
+                element: Box::new((*de).clone()),
+            });
+        }
+    }
 }
 
 struct PatchCtx<'a> {
@@ -684,12 +1224,41 @@ struct PatchCtx<'a> {
     variant_arm_lookup: &'a BTreeMap<String, String>,
     referenced_props: BTreeMap<String, Option<String>>,
     visited_elem_ids: BTreeSet<String>,
+    used_elem_ids: BTreeSet<String>,
+    used_elem_names: BTreeSet<String>,
     used_tokens: bool,
     snapped_tokens: Vec<SnappedToken>,
     unmapped_classes: BTreeSet<String>,
     diagnostics: &'a mut Vec<ImportDiagnostic>,
     diff: LensDiffSummary,
     new_node_counter: usize,
+}
+
+impl PatchCtx<'_> {
+    fn mint_unique_elem_id(&mut self) -> String {
+        loop {
+            self.new_node_counter += 1;
+            let cand = format!("el_lens_{}", self.new_node_counter);
+            if self.used_elem_ids.insert(cand.clone()) {
+                return cand;
+            }
+        }
+    }
+
+    fn mint_unique_elem_name(&mut self, el: &LensHtmlElement, tag_lower: &str) -> String {
+        let base = infer_lens_node_name(el, tag_lower, self.new_node_counter);
+        if self.used_elem_names.insert(base.clone()) {
+            return base;
+        }
+        let mut suffix = 2usize;
+        loop {
+            let cand = format!("{base}_{suffix}");
+            if self.used_elem_names.insert(cand.clone()) {
+                return cand;
+            }
+            suffix += 1;
+        }
+    }
 }
 
 fn reconcile_element(
@@ -730,12 +1299,25 @@ fn reconcile_element(
         .unwrap_or("");
     let style_attr = el.attr("style");
 
+    // Do not inject unsolicited `auto_a11y` resets (`margin: 0px`, `minHeight: 44px`,
+    // `borderWidth: 0px`) onto EXISTING elements that were already in `.pc`!
+    let decode_opts_owned;
+    let decode_opts: &ImportOptions = if existing.is_some() && ctx.options.auto_a11y {
+        decode_opts_owned = ImportOptions {
+            auto_a11y: false,
+            ..ctx.options.clone()
+        };
+        &decode_opts_owned
+    } else {
+        ctx.options
+    };
+
     let decoded = decode_element_styles_for_lens(
         &tag_lower,
         class_attr,
         style_attr,
         ctx.variant_arm_lookup,
-        ctx.options,
+        decode_opts,
         ctx.diagnostics,
     );
     if decoded.used_tokens {
@@ -750,11 +1332,37 @@ fn reconcile_element(
             ctx.snapped_tokens.push(s);
         }
     }
-    for u in decoded.unmapped_classes {
-        ctx.unmapped_classes.insert(u);
+    // Restore any stale token class (e.g. `bg-accent` after an external cross-file rename
+    // `t.accent -> t.brandPrimary`) from `orig`'s base declarations so 3-way merge sees the
+    // property as untouched on the Lens side instead of silently erasing it!
+    let mut restored_base_decls: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut restored_unmapped: BTreeSet<String> = BTreeSet::new();
+    if let Some(ref orig) = existing {
+        if let Some(orig_base) = orig.styles.iter().find(|s| s.is_base()) {
+            for d in &orig_base.declarations {
+                if decoded.base.contains_key(&d.name) {
+                    continue;
+                }
+                let raw_val = format_expr_compact(&d.value);
+                if let Some(proj_cls) = decl_to_tailwind(&d.name, &raw_val) {
+                    if decoded.unmapped_classes.iter().any(|u| u == &proj_cls) {
+                        restored_base_decls.insert(d.name.clone(), d.value.clone());
+                        restored_unmapped.insert(proj_cls);
+                    }
+                }
+            }
+        }
     }
 
-    // Build reconciled StyleBlocks: preserve `extends`, `pseudo`, `global_target`, and complex combos!
+    for u in decoded.unmapped_classes {
+        if !restored_unmapped.contains(&u) {
+            ctx.unmapped_classes.insert(u);
+        }
+    }
+
+    // Build reconciled StyleBlocks: preserve `extends`, `pseudo`, `global_target`, complex combos,
+    // AND any non-Tailwind-projectable declarations inside single-variant style blocks
+    // (e.g. `boxShadow`, `linear-gradient(...)`, `transform`, `backdropFilter`).
     let mut next_styles: Vec<StyleBlock> = Vec::new();
     let orig_extends: Vec<RefPath> = existing
         .as_ref()
@@ -762,7 +1370,7 @@ fn reconcile_element(
         .map(|s| s.extends.clone())
         .unwrap_or_default();
 
-    let base_decls: Vec<Decl> = decoded
+    let mut base_decls: Vec<Decl> = decoded
         .base
         .iter()
         .map(|(k, v)| Decl {
@@ -772,6 +1380,14 @@ fn reconcile_element(
             span: Span::default(),
         })
         .collect();
+    for (k, expr) in restored_base_decls {
+        base_decls.push(Decl {
+            id: format!("d_lens_{k}_{}", ctx.new_node_counter),
+            name: k,
+            value: expr,
+            span: Span::default(),
+        });
+    }
     if !base_decls.is_empty() || !orig_extends.is_empty() {
         next_styles.push(StyleBlock {
             id: existing
@@ -785,16 +1401,33 @@ fn reconcile_element(
             global_target: None,
             extends: orig_extends,
             declarations: base_decls,
-            nested_styles: Vec::new(),
+            nested_styles: existing
+                .as_ref()
+                .and_then(|o| o.styles.iter().find(|s| s.is_base()).map(|s| s.nested_styles.clone()))
+                .unwrap_or_default(),
             span: Span::default(),
         });
     }
 
-    for (var_name, decl_map) in &decoded.variants {
-        if decl_map.is_empty() {
-            continue;
+    // Index single-variant original style blocks so we preserve their unprojectable CSS decls,
+    // `extends`, and `nested_styles` without silent attrition on round-trip!
+    let mut orig_single_variants: BTreeMap<String, &StyleBlock> = BTreeMap::new();
+    if let Some(ref orig) = existing {
+        for sb in &orig.styles {
+            if sb.pseudo.is_none()
+                && sb.global_target.is_none()
+                && sb.variant_combos.len() == 1
+                && sb.variant_combos[0].len() == 1
+            {
+                orig_single_variants.insert(sb.variant_combos[0][0].clone(), sb);
+            }
         }
-        let decls: Vec<Decl> = decl_map
+    }
+
+    let mut handled_single_variants: BTreeSet<String> = BTreeSet::new();
+    for (var_name, decl_map) in &decoded.variants {
+        handled_single_variants.insert(var_name.clone());
+        let mut decls: Vec<Decl> = decl_map
             .iter()
             .map(|(k, v)| Decl {
                 id: format!("d_lens_{var_name}_{k}_{}", ctx.new_node_counter),
@@ -803,18 +1436,67 @@ fn reconcile_element(
                 span: Span::default(),
             })
             .collect();
+        let mut var_extends = Vec::new();
+        let mut var_nested = Vec::new();
+        let mut var_id = format!("st_lens_v_{var_name}_{}", ctx.new_node_counter);
+        if let Some(orig_sb) = orig_single_variants.get(var_name) {
+            var_id = orig_sb.id.clone();
+            var_extends = orig_sb.extends.clone();
+            var_nested = orig_sb.nested_styles.clone();
+            for d in &orig_sb.declarations {
+                if decl_map.contains_key(&d.name) {
+                    continue;
+                }
+                let raw_val = format_expr_compact(&d.value);
+                if decl_to_tailwind(&d.name, &raw_val).is_none() {
+                    decls.push(d.clone());
+                }
+            }
+        }
+        if decls.is_empty() && var_extends.is_empty() && var_nested.is_empty() {
+            continue;
+        }
         next_styles.push(StyleBlock {
-            id: format!("st_lens_v_{var_name}_{}", ctx.new_node_counter),
+            id: var_id,
             is_public: false,
             name: None,
             variant_combos: vec![vec![var_name.clone()]],
             pseudo: None,
             global_target: None,
-            extends: Vec::new(),
+            extends: var_extends,
             declarations: decls,
-            nested_styles: Vec::new(),
+            nested_styles: var_nested,
             span: Span::default(),
         });
+    }
+
+    // Re-attach single-variant blocks whose declarations were ALL unprojectable to Tailwind
+    // (e.g. `style variant pro { boxShadow: ...; background: linear-gradient(...); transform: ... }`).
+    for (var_name, orig_sb) in &orig_single_variants {
+        if handled_single_variants.contains(var_name) {
+            continue;
+        }
+        let preserved_decls: Vec<Decl> = orig_sb
+            .declarations
+            .iter()
+            .filter(|d| decl_to_tailwind(&d.name, &format_expr_compact(&d.value)).is_none())
+            .cloned()
+            .collect();
+        if !preserved_decls.is_empty() || !orig_sb.extends.is_empty() || !orig_sb.nested_styles.is_empty()
+        {
+            next_styles.push(StyleBlock {
+                id: orig_sb.id.clone(),
+                is_public: false,
+                name: None,
+                variant_combos: orig_sb.variant_combos.clone(),
+                pseudo: None,
+                global_target: None,
+                extends: orig_sb.extends.clone(),
+                declarations: preserved_decls,
+                nested_styles: orig_sb.nested_styles.clone(),
+                span: orig_sb.span,
+            });
+        }
     }
 
     // Re-attach preserved pseudo/global/multi-combo style blocks from original node!
@@ -892,17 +1574,17 @@ fn reconcile_element(
             span: Span::default(),
         }
     } else {
-        ctx.new_node_counter += 1;
+        let new_id = ctx.mint_unique_elem_id();
         ctx.diff.nodes_added += 1;
         let name = if is_root {
             Some("root".into())
         } else {
             el.attr("data-name")
                 .map(str::to_string)
-                .or_else(|| Some(infer_lens_node_name(el, &tag_lower, ctx.new_node_counter)))
+                .or_else(|| Some(ctx.mint_unique_elem_name(el, &tag_lower)))
         };
         ElementNode {
-            id: format!("el_lens_{}", ctx.new_node_counter),
+            id: new_id,
             namespace: None,
             tag: tag_lower,
             name,

@@ -499,16 +499,20 @@ pub fn local_tools_list() -> Vec<Value> {
         }),
         json!({
             "name": "paperclip_apply_html",
-            "description": "Backward Projection: reconcile edited `data-pc-id` HTML + Tailwind back onto an existing `.pc` file (preserving `@frame`, mixins, transitions, opaque mounts), verify, and optionally capture a Chrome visual contact sheet.",
+            "description": "Backward Projection: diffs edited `data-pc-id` HTML + Tailwind against its base `.pc` snapshot (auto-loaded via `base-hash` or `basePc`) into granular invertible `MutationOp`s. Routes through `dotwork_pc_mutate` (`SessionReconciler`: locks, drag leases, stale `baseRev` merge, per-actor Undo) when connected to a live Studio session, or performs lossless 3-way element/property AST merge offline.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Workspace-relative path to existing `.pc` file." },
                     "html": { "type": "string", "description": "Edited Constrained HTML + Tailwind from `paperclip_project_html`." },
                     "component": { "type": "string", "description": "Optional component name." },
+                    "basePc": { "type": "string", "description": "Optional explicit base `.pc` source snapshot for 3-way merge (otherwise auto-resolved via `base-hash`)." },
+                    "baseRev": { "type": "integer", "description": "Optional live session revision for commutative reconciliation through `SessionReconciler`." },
+                    "sessionId": { "type": "string", "description": "Optional live Studio session ID (routes granular `MutationOp`s through `dotwork_pc_mutate`)." },
+                    "force": { "type": "boolean", "description": "Force apply even when offline 3-way merge reports same-property conflicts." },
                     "strict": { "type": "boolean", "description": "Verify with strict lint preset." },
                     "captureVisual": { "type": "boolean", "description": "Capture headless Chrome contact-sheet PNG & layout audit." },
-                    "dryRun": { "type": "boolean", "description": "Preview projected `.pc` and diff without writing to disk." }
+                    "dryRun": { "type": "boolean", "description": "Preview projected `.pc`, `mutationOps`, and diff without writing." }
                 },
                 "required": ["path", "html"]
             }
@@ -1282,14 +1286,75 @@ fn execute_local_tool(cfg: &McpBridgeConfig, name: &str, args: &Value) -> Result
                 .and_then(Value::as_str)
                 .ok_or_else(|| "paperclip_apply_html requires `html`.".to_string())?;
             let component = args.get("component").and_then(Value::as_str);
+            let base_pc = args.get("basePc").and_then(Value::as_str);
+            let base_rev = args.get("baseRev").and_then(Value::as_u64);
+            let session_id = args
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .or(cfg.session_id.as_deref());
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
             let visual = args
                 .get("captureVisual")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+
+            // When connected to a live `dotwork-server` session, route the Lens diff as granular
+            // invertible `MutationOp`s through `dotwork_pc_mutate` (`SessionReconciler`: locks,
+            // drag leases, stale `baseRev` commutative merge, live agent cursor, per-actor Undo).
+            if !dry_run {
+                if let (Some(url), Some(sid)) = (cfg.remote_url.as_deref(), session_id) {
+                    let (_full, _root, prepared) = crate::import_cmd::prepare_lens_three_way_local(
+                        &cfg.cwd, path, html, component, None, base_pc, strict,
+                    )?;
+                    if !prepared.mutation_ops.is_empty() {
+                        let mut mutate_args = json!({
+                            "sessionId": sid,
+                            "path": path,
+                            "ops": prepared.mutation_ops,
+                            "label": format!("Lens apply ({})", prepared.component_name),
+                        });
+                        if let Some(rev) = base_rev {
+                            mutate_args["baseRev"] = json!(rev);
+                        }
+                        let rpc = json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "dotwork_pc_mutate",
+                                "arguments": mutate_args
+                            }
+                        });
+                        let remote = http_post_json(url, cfg, &rpc)
+                            .map_err(|e| format!("Live dotwork_pc_mutate reconcile failed: {e}"))?;
+                        let is_err = remote
+                            .pointer("/result/isError")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            || remote.get("error").is_some();
+                        let reply = json!({
+                            "ok": !is_err,
+                            "reconciledLive": true,
+                            "path": path,
+                            "componentName": prepared.component_name,
+                            "mutationOps": prepared.mutation_ops,
+                            "usedComponentFallback": prepared.used_component_fallback,
+                            "diff": prepared.diff,
+                            "liveResponse": remote.get("result").or_else(|| remote.get("error")).cloned().unwrap_or(Value::Null),
+                        });
+                        if is_err {
+                            return Err(serde_json::to_string_pretty(&reply)
+                                .unwrap_or_else(|_| "Live reconcile blocked".into()));
+                        }
+                        return Ok(text_block(&reply));
+                    }
+                }
+            }
+
             let (val, png_opt) = crate::import_cmd::execute_apply_local(
-                &cfg.cwd, path, html, component, None, strict, visual, dry_run,
+                &cfg.cwd, path, html, component, None, base_pc, force, strict, visual, dry_run,
             )?;
             let mut content = text_block(&val);
             if let Some(png) = png_opt {

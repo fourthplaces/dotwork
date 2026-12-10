@@ -35,8 +35,10 @@ pub use import::{
     SnappedToken, StyleMixinCatalog, StyleMixinEntry, TokenCatalog, TokenEntry, TokenKind,
 };
 pub use lens::{
-    apply_html_lens_to_pc, project_pc_to_html_lens, LensApplyResult, LensDiffSummary,
-    LensProjection,
+    apply_html_lens_three_way, apply_html_lens_three_way_for_path, apply_html_lens_to_pc,
+    compute_lens_base_hash, diff_html_lens_to_ops, diff_html_lens_to_ops_for_path,
+    extract_lens_base_hash, project_pc_to_html_lens, project_pc_to_html_lens_for_path,
+    LensApplyResult, LensDiffSummary, LensOpsResult, LensProjection, LensThreeWayResult,
 };
 pub use lint::HtmlLinter;
 pub use live::{sanitize_live_css, HtmlLiveTarget};

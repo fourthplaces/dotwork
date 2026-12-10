@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use dotwork_paperclip::detect_workspace_token_file;
 use paperclip::LintPreset;
 use paperclip_html::{
-    apply_html_lens_to_pc, project_pc_to_html_lens, ImportOptions, ImportTarget,
-    StyleMixinCatalog, TokenCatalog,
+    apply_html_lens_three_way_for_path, extract_lens_base_hash, project_pc_to_html_lens_for_path,
+    ImportOptions, ImportTarget, LensThreeWayResult, StyleMixinCatalog, TokenCatalog,
 };
 use serde_json::{json, Value};
 
@@ -27,11 +27,11 @@ with `data-pc-id` anchors so edits can be projected back via `dotwork apply` wit
 
 const APPLY_USAGE: &str = "\
 Usage: dotwork apply <file.pc> --from <edited.tw.html|-> [--component <Name>] [--tokens <tokens.pc>]
-                     [--strict] [--visual] [--dry-run] [--json]
+                     [--base <base.pc>] [--force] [--strict] [--visual] [--dry-run] [--json]
 
-Backward Lens: diffs edited Constrained HTML + Tailwind against the existing `.pc` file,
-projects only the changed nodes/styles/variants/props back onto the `.pc` AST (preserving
-untouched `@frame`, mixins, transitions, and opaque engine mounts), and verifies the result.";
+Backward Lens: diffs edited Constrained HTML + Tailwind against the projected base `.pc` snapshot
+(auto-loaded via `base-hash` or `--base`), performs 3-way element/property AST merge against any
+concurrent peer edits, emits granular invertible `MutationOp`s, and verifies the result.";
 
 pub fn run_project_cli(args: &[String]) -> u8 {
     let mut pc_path: Option<String> = None;
@@ -120,6 +120,8 @@ pub fn run_apply_cli(args: &[String]) -> u8 {
     let mut from_path: Option<String> = None;
     let mut component: Option<String> = None;
     let mut tokens_path: Option<String> = None;
+    let mut base_path: Option<String> = None;
+    let mut force = false;
     let mut strict = false;
     let mut visual = false;
     let mut dry_run = false;
@@ -156,6 +158,15 @@ pub fn run_apply_cli(args: &[String]) -> u8 {
                 }
                 tokens_path = Some(args[i].clone());
             }
+            "--base" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("dotwork apply: --base requires a base .pc file path.");
+                    return exit::USAGE;
+                }
+                base_path = Some(args[i].clone());
+            }
+            "--force" => force = true,
             "--strict" => strict = true,
             "--visual" => visual = true,
             "--dry-run" => dry_run = true,
@@ -199,6 +210,17 @@ pub fn run_apply_cli(args: &[String]) -> u8 {
         },
     };
 
+    let base_pc_override = match base_path.as_deref() {
+        Some(bp) => match fs::read_to_string(bp) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("dotwork apply: failed to read --base `{bp}`: {e}");
+                return exit::COMMAND_ERROR;
+            }
+        },
+        None => None,
+    };
+
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     match execute_apply_local(
         &cwd,
@@ -206,6 +228,8 @@ pub fn run_apply_cli(args: &[String]) -> u8 {
         &edited_html,
         component.as_deref(),
         tokens_path.as_deref(),
+        base_pc_override.as_deref(),
+        force,
         strict,
         visual,
         dry_run,
@@ -249,6 +273,13 @@ pub fn run_apply_cli(args: &[String]) -> u8 {
     }
 }
 
+fn lens_base_cache_path(project_root: &Path, base_hash: &str) -> PathBuf {
+    project_root
+        .join(".dotwork")
+        .join("lens-bases")
+        .join(format!("{base_hash}.pc"))
+}
+
 pub(crate) fn execute_project_local(
     cwd: &Path,
     pc_path: &str,
@@ -258,7 +289,21 @@ pub(crate) fn execute_project_local(
     let full = resolve_out_path(cwd, pc_path);
     let pc_source = fs::read_to_string(&full)
         .map_err(|e| format!("Failed to read `{pc_path}`: {e}"))?;
-    let proj = project_pc_to_html_lens(&pc_source, component)?;
+    let project_root = resolve_project_root_or(&full, cwd);
+    let parse_path = full
+        .strip_prefix(&project_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| pc_path.replace('\\', "/"));
+    let proj = project_pc_to_html_lens_for_path(&pc_source, &parse_path, component)?;
+
+    // Best-effort cache of the projected base `.pc` snapshot so `dotwork apply` can perform
+    // lossless 3-way element/property merge if a teammate edits `<file.pc>` concurrently.
+    let cache_file = lens_base_cache_path(&project_root, &proj.base_hash);
+    if let Some(parent) = cache_file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&cache_file, &pc_source);
+
     if let Some(out_rel) = out_path {
         let out_full = resolve_out_path(cwd, out_rel);
         if let Some(parent) = out_full.parent() {
@@ -272,6 +317,7 @@ pub(crate) fn execute_project_local(
         "path": pc_path,
         "outPath": out_path,
         "componentName": proj.component_name,
+        "baseHash": proj.base_hash,
         "nodeCount": proj.node_count,
         "opaqueAnchors": proj.opaque_anchors,
         "preservedFeatures": proj.preserved_features,
@@ -280,18 +326,17 @@ pub(crate) fn execute_project_local(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_apply_local(
+pub(crate) fn prepare_lens_three_way_local(
     cwd: &Path,
     pc_path: &str,
     edited_html: &str,
     component: Option<&str>,
     explicit_tokens_path: Option<&str>,
+    base_pc_override: Option<&str>,
     strict: bool,
-    visual: bool,
-    dry_run: bool,
-) -> Result<(Value, Option<Vec<u8>>), String> {
+) -> Result<(PathBuf, PathBuf, LensThreeWayResult), String> {
     let full_pc = resolve_out_path(cwd, pc_path);
-    let original_pc = fs::read_to_string(&full_pc)
+    let current_pc = fs::read_to_string(&full_pc)
         .map_err(|e| format!("Failed to read `{pc_path}`: {e}"))?;
     let project_root = resolve_project_root_or(&full_pc, cwd);
 
@@ -340,7 +385,77 @@ pub(crate) fn execute_apply_local(
         auto_dedupe: false,
     };
 
-    let applied = apply_html_lens_to_pc(&original_pc, edited_html, component, &opts)?;
+    let resolved_base = if let Some(explicit) = base_pc_override {
+        explicit.to_string()
+    } else if let Some(hash) = extract_lens_base_hash(edited_html) {
+        let cached = lens_base_cache_path(&project_root, &hash);
+        fs::read_to_string(&cached).unwrap_or_else(|_| current_pc.clone())
+    } else {
+        current_pc.clone()
+    };
+
+    let parse_path = full_pc
+        .strip_prefix(&project_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| pc_path.replace('\\', "/"));
+    let applied = apply_html_lens_three_way_for_path(
+        &resolved_base,
+        &current_pc,
+        &parse_path,
+        edited_html,
+        component,
+        &opts,
+    )?;
+    Ok((full_pc, project_root, applied))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_apply_local(
+    cwd: &Path,
+    pc_path: &str,
+    edited_html: &str,
+    component: Option<&str>,
+    explicit_tokens_path: Option<&str>,
+    base_pc_override: Option<&str>,
+    force: bool,
+    strict: bool,
+    visual: bool,
+    dry_run: bool,
+) -> Result<(Value, Option<Vec<u8>>), String> {
+    let (full_pc, project_root, applied) = prepare_lens_three_way_local(
+        cwd,
+        pc_path,
+        edited_html,
+        component,
+        explicit_tokens_path,
+        base_pc_override,
+        strict,
+    )?;
+
+    if !applied.conflicts.is_empty() && !force {
+        return Ok((
+            json!({
+                "ok": false,
+                "path": pc_path,
+                "dryRun": dry_run,
+                "componentName": applied.component_name,
+                "mergedThreeWay": applied.merged_three_way,
+                "conflicts": applied.conflicts,
+                "mutationOps": applied.mutation_ops,
+                "usedComponentFallback": applied.used_component_fallback,
+                "diff": applied.diff,
+                "snappedTokens": applied.snapped_tokens,
+                "unmappedClasses": applied.unmapped_classes,
+                "diagnostics": applied.diagnostics,
+                "error": format!(
+                    "Concurrent edit conflict ({} conflict(s)) detected while 3-way merging `{pc_path}`. Re-project or pass --force to overwrite.",
+                    applied.conflicts.len()
+                ),
+            }),
+            None,
+        ));
+    }
+
     let mut final_pc = applied.pc_source.clone();
 
     if !dry_run {
@@ -363,7 +478,7 @@ pub(crate) fn execute_apply_local(
         final_pc = patched.clone();
     }
 
-    let mut ok = !applied.has_errors && vres.valid;
+    let mut ok = (!applied.has_errors || force) && vres.valid;
     let mut visual_val: Option<Value> = None;
     let mut visual_png: Option<Vec<u8>> = None;
 
@@ -390,6 +505,10 @@ pub(crate) fn execute_apply_local(
         "path": pc_path,
         "dryRun": dry_run,
         "componentName": applied.component_name,
+        "mergedThreeWay": applied.merged_three_way,
+        "conflicts": applied.conflicts,
+        "mutationOps": applied.mutation_ops,
+        "usedComponentFallback": applied.used_component_fallback,
         "diff": applied.diff,
         "snappedTokens": applied.snapped_tokens,
         "unmappedClasses": applied.unmapped_classes,

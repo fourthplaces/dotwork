@@ -29,7 +29,9 @@ mod lens;
 
 pub(crate) use batch::{execute_batch_manifest_import, execute_bundle_import};
 pub use lens::{run_apply_cli, run_project_cli};
-pub(crate) use lens::{execute_apply_local, execute_project_local};
+pub(crate) use lens::{
+    execute_apply_local, execute_project_local, prepare_lens_three_way_local,
+};
 
 const IMPORT_USAGE: &str = "\
 Usage: dotwork import [<file.html|file.tsx|file.css|->] [--out <file.pc>] [--name <ComponentName>]
