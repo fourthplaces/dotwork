@@ -1,0 +1,247 @@
+target swiftui
+
+import "./kit.pc" as kit
+// SwiftUI Native — Notes Templates (11 boards)
+
+/**
+ * SwiftUI Native — Notes: Workspace (template-workspace)
+ * @frame(x: 40, y: 40, width: 540, height: 480)
+ */
+public component WorkspaceBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Workspace",
+      sectionName: "Notes",
+      blurb: "A notes frame: nav column, file tabs, a side pane and a peek",
+      k1: "FILES",
+      k2: "CALENDAR",
+      h1: "Pinned",
+      h2: "Types",
+      h3: "Tags",
+      d1: "Side pane",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Editor (template-editor)
+ * @frame(x: 640, y: 40, width: 540, height: 480)
+ */
+public component EditorBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Editor",
+      sectionName: "Notes",
+      blurb: "A Notion-style editor on Plate: blocks, / and @ menus, files that link",
+      k1: "LINK TO A FILE",
+      k2: "EMBED A FILE",
+      h1: "Blocks",
+      h2: "Media and layout",
+      h3: "Files",
+      d1: "Its title, in the line",
+      m1: "1.",
+      m2: "4 / 3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: File page (template-file-page)
+ * @frame(x: 1240, y: 40, width: 540, height: 480)
+ */
+public component FilePageBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "File page",
+      sectionName: "Notes",
+      blurb: "One file: its properties edited in place, its body and backlinks",
+      k1: "GLAZE LEAD",
+      k2: "KILN TECH",
+      h1: "Celadon 3",
+      h2: "Shino, carbon trap",
+      h3: "Mira Okafor",
+      d1: "A glaze we mix: what goes in, how it fires, how it came out.",
+      m1: "2026-03-14",
+      m2: "2026-02-02"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Type settings (template-type-settings)
+ * @frame(x: 1840, y: 40, width: 540, height: 480)
+ */
+public component TypeSettingsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Type settings",
+      sectionName: "Notes",
+      blurb: "One user-made type: icon, properties, templates, layout, fields",
+      k1: "ADD PROPERTY",
+      k2: "UNTITLED TYPE",
+      h1: "Add property",
+      h2: "Untitled type",
+      h3: "Icon and color",
+      d1: "Add property",
+      m1: "40%",
+      m2: "30%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Tasks (template-tasks)
+ * @frame(x: 40, y: 600, width: 540, height: 480)
+ */
+public component TasksBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Tasks",
+      sectionName: "Notes",
+      blurb: "Inbox, Today and Scheduled; tasks for people or agents, runs live",
+      k1: "QUEUED",
+      k2: "WORKING",
+      h1: "Read the question",
+      h2: "Found two likely causes",
+      h3: "Write a test into the question",
+      d1: "Two causes fit: a thick coat, or dust on the bisque. I’d add a test for each to your note.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Calendar (template-calendar)
+ * @frame(x: 640, y: 600, width: 540, height: 480)
+ */
+public component CalendarBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Calendar",
+      sectionName: "Notes",
+      blurb: "Day notes and files by day: day, three days, month, a mini calendar",
+      k1: "NEW",
+      k2: "HAS A NOTE",
+      h1: "Celadon 4",
+      h2: "Shino 3",
+      h3: "tile-shino.png",
+      d1: "Has a note",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Links (template-links)
+ * @frame(x: 1240, y: 600, width: 540, height: 480)
+ */
+public component LinksBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Links",
+      sectionName: "Notes",
+      blurb: "A file with its backlinks and its own graph; every link opens",
+      k1: "LINKS TO",
+      k2: "EMBEDS",
+      h1: "Linked from",
+      h2: "Embedded in",
+      h3: "Nothing links here yet.",
+      d1: "Linked from",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Type dashboard (template-type-dashboard)
+ * @frame(x: 1840, y: 600, width: 540, height: 480)
+ */
+public component TypeDashboardBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Type dashboard",
+      sectionName: "Notes",
+      blurb: "One type of file: stacks by stage and query, three views, filters",
+      k1: "TITLE",
+      k2: "UPDATED",
+      h1: "Keepers",
+      h2: "Changed this week",
+      h3: "Glaze recipe",
+      d1: "Glaze recipe",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Tag page (template-tag-page)
+ * @frame(x: 40, y: 1160, width: 540, height: 480)
+ */
+public component TagPageBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Tag page",
+      sectionName: "Notes",
+      blurb: "One tag’s files in any view, and the tags that share them",
+      k1: "TAG · #HOUSING",
+      k2: "GUIDE",
+      h1: "Housing & Tenant Rights",
+      h2: "Tenant Letter Clinic Offers Help Organizing Repair Requests",
+      h3: "A Reader’s Guide to Northside Housing Data",
+      d1: "Every note, story, guide, and resource linked under #housing across the workspace.",
+      m1: "14",
+      m2: "6"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Query (template-query)
+ * @frame(x: 640, y: 1160, width: 540, height: 480)
+ */
+public component QueryBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Query",
+      sectionName: "Notes",
+      blurb: "Build a filter over every file, see the results, keep it as a query",
+      k1: "RECIPES CHANGED THIS WE…",
+      k2: "UNANSWERED QUESTIONS",
+      h1: "Recipes changed this week",
+      h2: "Unanswered questions",
+      h3: "About the kiln",
+      d1: "Recipes changed this week",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Reading (template-reading)
+ * @frame(x: 1240, y: 1160, width: 540, height: 480)
+ */
+public component ReadingBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Reading",
+      sectionName: "Notes",
+      blurb: "A PDF with highlights and notes beside it; a talk with timed notes",
+      k1: "ADA PARK",
+      k2: "JUN EXAMPLE",
+      h1: "Firing guide, section 4",
+      h2: "Cooling, with the kiln tech",
+      h3: "Source",
+      d1: "So it’s the cooling, not the recipe. Check against load 14.",
+      m1: "0 0",
+      m2: "+18%"
+    )
+  }
+}
+

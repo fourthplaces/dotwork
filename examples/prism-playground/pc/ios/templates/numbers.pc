@@ -1,0 +1,137 @@
+target swiftui
+
+import "./kit.pc" as kit
+// SwiftUI Native — Numbers Templates (6 boards)
+
+/**
+ * SwiftUI Native — Numbers: Data report (template-data-report)
+ * @frame(x: 40, y: 40, width: 540, height: 480)
+ */
+public component DataReportBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Data report",
+      sectionName: "Numbers",
+      blurb: "A field report whose sentences light the figures they name",
+      k1: "SUMMARY",
+      k2: "SEGMENT MEASUREMENTS",
+      h1: "Shade Route Field Audit",
+      h2: "Corridor dataset",
+      h3: "Methodology",
+      d1: "Midday exposure along the 2.3-kilometre pedestrian corridor between North Library and the Eighth Street clinic.",
+      m1: "1:30",
+      m2: "2.3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: What changed (template-what-changed)
+ * @frame(x: 640, y: 40, width: 540, height: 480)
+ */
+public component WhatChangedBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "What changed",
+      sectionName: "Numbers",
+      blurb: "A change a year on: what got better, what got worse, what’s unknown",
+      k1: "ONE YEAR ON",
+      k2: "REACH",
+      h1: "What changed when Larkfield redrew its buses",
+      h2: "What got better",
+      h3: "What got worse",
+      d1: "Fourteen straight routes replaced twenty-two winding ones. More people ride and waits are shorter; some people walk f…",
+      m1: "31",
+      m2: "2024"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: The numbers (template-the-numbers)
+ * @frame(x: 1240, y: 40, width: 540, height: 480)
+ */
+public component TheNumbersBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "The numbers",
+      sectionName: "Numbers",
+      blurb: "A town’s year in figures; sentences light the bars they name",
+      k1: "THE YEAR IN FIGURES",
+      k2: "LOANS",
+      h1: "Alder Bend’s 2025, in numbers",
+      h2: "Books lent",
+      h3: "Money spent",
+      d1: "Three things the town counted closely this year: books lent, money spent, buses on time.",
+      m1: "$0.4M",
+      m2: "$400K"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: Financials (template-financials)
+ * @frame(x: 1840, y: 40, width: 540, height: 480)
+ */
+public component FinancialsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Financials",
+      sectionName: "Numbers",
+      blurb: "A company’s money: runway, where costs flow, the monthly statement",
+      k1: "ALL COHORTS",
+      k2: "PAID BACK",
+      h1: "Coming in",
+      h2: "Going out",
+      h3: "Catch decisions before the vote",
+      d1: "Updates launched",
+      m1: "10%",
+      m2: "4 3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: Cohorts (template-cohorts)
+ * @frame(x: 40, y: 600, width: 540, height: 480)
+ */
+public component CohortsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Cohorts",
+      sectionName: "Numbers",
+      blurb: "Readers by the month they joined: retention and payback",
+      k1: "ALL COHORTS",
+      k2: "PAID BACK",
+      h1: "Coming in",
+      h2: "Going out",
+      h3: "Catch decisions before the vote",
+      d1: "Updates launched",
+      m1: "10%",
+      m2: "4 3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: Guess the numbers (template-guess-the-numbers)
+ * @frame(x: 640, y: 600, width: 540, height: 480)
+ */
+public component GuessTheNumbersBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Guess the numbers",
+      sectionName: "Numbers",
+      blurb: "A run of guesses about one river, then how close you were",
+      k1: "KILOMETRES, SOURCE TO S…",
+      k2: "BRIDGES OVER THE RIVER",
+      h1: "The Ostry, in five numbers",
+      h2: "How long is the Ostry, from its spring under the pass to the sea?",
+      h3: "How many bridges cross it?",
+      d1: "The river that runs through Kellen Ford, from the pass to the sea. Guess each figure before you see it.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+

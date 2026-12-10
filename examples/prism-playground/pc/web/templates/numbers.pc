@@ -1,0 +1,127 @@
+target html
+
+import "./kit.pc" as kit
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+// Numbers Templates (6 boards)
+
+/**
+ * Numbers: Data report (template-data-report)
+ * @frame(x: 40, y: 40, width: 920, height: 580)
+ */
+public component DataReportBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NumbersBoard(boardTitle: "Data report", sectionName: "Numbers", blurb: "A field report whose sentences light the figures they name", k1: "SUMMARY", k2: "SEGMENT MEASUREMENTS", h1: "Shade Route Field Audit", h2: "Corridor dataset", h3: "Methodology", d1: "Midday exposure along the 2.3-kilometre pedestrian corridor between North Library and the Eighth Street clinic.", h4: "Definitions and limitations", k3: "PRIORITY READING", m1: "1:30", m2: "2.3", m3: "41", m4: "7.8")
+  }
+}
+
+/**
+ * Numbers: What changed (template-what-changed)
+ * @frame(x: 1040, y: 40, width: 920, height: 580)
+ */
+public component WhatChangedBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NumbersBoard(boardTitle: "What changed", sectionName: "Numbers", blurb: "A change a year on: what got better, what got worse, what’s unknown", k1: "ONE YEAR ON", k2: "REACH", h1: "What changed when Larkfield redrew its buses", h2: "What got better", h3: "What got worse", d1: "Fourteen straight routes replaced twenty-two winding ones. More people ride and waits are shorter; some people walk f…", h4: "Too soon to say", k3: "WAITING", m1: "31", m2: "2024", m3: "58", m4: "2025")
+  }
+}
+
+/**
+ * Numbers: The numbers (template-the-numbers)
+ * @frame(x: 2040, y: 40, width: 920, height: 580)
+ */
+public component TheNumbersBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NumbersBoard(boardTitle: "The numbers", sectionName: "Numbers", blurb: "A town’s year in figures; sentences light the bars they name", k1: "THE YEAR IN FIGURES", k2: "LOANS", h1: "Alder Bend’s 2025, in numbers", h2: "Books lent", h3: "Money spent", d1: "Three things the town counted closely this year: books lent, money spent, buses on time.", h4: "Buses on time", k3: "SPENT", m1: "$0.4M", m2: "$400K", m3: "5.0K", m4: "2024")
+  }
+}
+
+/**
+ * Numbers: Financials (template-financials)
+ * @frame(x: 3040, y: 40, width: 920, height: 580)
+ */
+public component FinancialsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NumbersBoard(boardTitle: "Financials", sectionName: "Numbers", blurb: "A company’s money: runway, where costs flow, the monthly statement", k1: "ALL COHORTS", k2: "PAID BACK", h1: "Coming in", h2: "Going out", h3: "Catch decisions before the vote", d1: "Updates launched", h4: "Back every claim with a link", k3: "COSTS TO SERVE", m1: "10%", m2: "4 3", m3: "5 4", m4: "50%")
+  }
+}
+
+/**
+ * Numbers: Cohorts (template-cohorts)
+ * @frame(x: 40, y: 720, width: 920, height: 580)
+ */
+public component CohortsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NumbersBoard(boardTitle: "Cohorts", sectionName: "Numbers", blurb: "Readers by the month they joined: retention and payback", k1: "ALL COHORTS", k2: "PAID BACK", h1: "Coming in", h2: "Going out", h3: "Catch decisions before the vote", d1: "Updates launched", h4: "Back every claim with a link", k3: "COSTS TO SERVE", m1: "10%", m2: "4 3", m3: "5 4", m4: "50%")
+  }
+}
+
+/**
+ * Numbers: Guess the numbers (template-guess-the-numbers)
+ * @frame(x: 1040, y: 720, width: 920, height: 580)
+ */
+public component GuessTheNumbersBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NumbersBoard(boardTitle: "Guess the numbers", sectionName: "Numbers", blurb: "A run of guesses about one river, then how close you were", k1: "KILOMETRES, SOURCE TO S…", k2: "BRIDGES OVER THE RIVER", h1: "The Ostry, in five numbers", h2: "How long is the Ostry, from its spring under the pass to the sea?", h3: "How many bridges cross it?", d1: "The river that runs through Kellen Ford, from the pass to the sea. Guess each figure before you see it.", h4: "How much of Kellen Ford’s tap water comes from the river?", k3: "SHARE OF THE TOWN’S WAT…", m1: "14", m2: "+18%", m3: "38", m4: "9:00")
+  }
+}
+

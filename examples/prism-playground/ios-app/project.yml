@@ -17,6 +17,8 @@ targets:
       - path: ../pc/ios/PrismPlaygroundController.swift
       - path: ../pc/ios/BroadsheetStudyEngine.swift
       - path: ../pc/ios/BroadsheetStudyView.swift
+      - path: ../pc/ios/PrismTemplateCatalogData.swift
+      - path: ../pc/ios/TemplatesGalleryView.swift
       - path: ../../prism-phone/pc/ios/PrismMarkerView.swift
       - path: Resources/agent-thinking.dotwork
         buildPhase: resources

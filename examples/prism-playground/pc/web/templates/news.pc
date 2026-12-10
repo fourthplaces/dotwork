@@ -1,0 +1,235 @@
+target html
+
+import "./kit.pc" as kit
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+// News Templates (15 boards)
+
+/**
+ * News: News (template-news)
+ * @frame(x: 40, y: 40, width: 920, height: 580)
+ */
+public component NewsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.BroadsheetBoard(boardTitle: "News", sectionName: "News", blurb: "A news topic page with a grid of story cards", k1: "POPULAR", k2: "FOR YOU", h1: "Sample County Mails Thousands of Delayed Placeholder Registrations", h2: "Mockrosoft Repackages Its Assistant as an Enterprise Stub", h3: "Appeals Court Upholds Ruling in Example v. Fixture Labs", d1: "A fixture error in a third-party update left counties rushing to clear a backlog before the synthetic deadline.", h4: "Stub Bureau Portal Breach Exposes Synthetic Records", d2: "The relaunch is designed to turn free users into paid seats and test whether demand for placeholder com…", k3: "TECHNOLOGY", m1: "14", m2: "+18%")
+  }
+}
+
+/**
+ * News: Broadsheet (template-broadsheet)
+ * @frame(x: 1040, y: 40, width: 920, height: 580)
+ */
+public component BroadsheetBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.BroadsheetBoard(boardTitle: "Broadsheet", sectionName: "News", blurb: "A public newspaper front page, sections, and articles", k1: "COMMUNITY", k2: "PUBLIC LIFE", h1: "Minnesota, Together.", h2: "The Neighbors Who Keep Showing Up, One Grocery Box at a Time", h3: "Three Libraries Test Later Weeknight Hours", d1: "The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through Decembe…", h4: "A Block Club’s Tool Library Makes Repairs a Shared Affair", d2: "A shared garage of tools helps renters and homeowners finish small repairs while trading practical know…", k3: "NEIGHBOR TO NEIGHBOR", m1: "50%", m2: "400")
+  }
+}
+
+/**
+ * News: Broadsheet by time (template-broadsheet-by-time)
+ * @frame(x: 2040, y: 40, width: 920, height: 580)
+ */
+public component BroadsheetByTimeBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.BroadsheetBoard(boardTitle: "Broadsheet by time", sectionName: "News", blurb: "The broadsheet fitted to 1, 3 or 10 minutes; stories open in place", k1: "1 MIN", k2: "3 MIN", h1: "Front page by time", h2: "Reading time", h3: "Show less", d1: "titleLead", h4: "Geist Mono", d2: "Front page by time", k3: "10 MIN", m1: "3", m2: "400")
+  }
+}
+
+/**
+ * News: Front page (template-front-page)
+ * @frame(x: 3040, y: 40, width: 920, height: 580)
+ */
+public component FrontPageBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.FrontPageBoard(boardTitle: "Front page", sectionName: "News", blurb: "A front page of briefs; each slot’s size sets how much it says", k1: "TRANSIT", k2: "SCHOOLS", h1: "Larkfield’s ferry is back, and the fare is staying put", h2: "Later school start wins a first vote, with buses still the catch", h3: "Night market vendors get one permit instead of three", d1: "The Mathilde went back on the water after eleven weeks of hull repairs, and the board kept the $4 fare until it votes…", h4: "Branch libraries add Sunday hours", d2: "The school board backed an 8:40 first bell; drivers say two routes can’t make it without a third bus.", k3: "FOOD", m1: "1200", m2: "900", m3: "390", m4: "8:40")
+  }
+}
+
+/**
+ * News: Story front (template-story-front)
+ * @frame(x: 40, y: 720, width: 920, height: 580)
+ */
+public component StoryFrontBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.BroadsheetBoard(boardTitle: "Story front", sectionName: "News", blurb: "A reader’s front page and library: briefs, rows, topics", k1: "TRANSIT", k2: "SCHOOLS", h1: "Larkfield’s ferry is back, and the fare is staying put", h2: "Later school start wins a first vote, with buses still the catch", h3: "Night market vendors get one permit instead of three", d1: "The Mathilde went back on the water after eleven weeks of hull repairs, and the board kept the $4 fare until it votes…", h4: "Branch libraries add Sunday hours", d2: "The school board backed an 8:40 first bell in a first reading; drivers say two routes can’t make it wit…", k3: "FOOD", m1: "8:40", m2: "3 → 1")
+  }
+}
+
+/**
+ * News: News reader (template-news-reader)
+ * @frame(x: 1040, y: 720, width: 920, height: 580)
+ */
+public component NewsReaderBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ReadingBoard(boardTitle: "News reader", sectionName: "News", blurb: "A news reader: a day’s stories, each opening in place into its evidence", k1: "MARA ELLISON", k2: "CHAIR, LARKHAVEN TRANSI…", h1: "What changes", h2: "Who it affects", h3: "Transit board approves a year of free rides on the downtown loop", d1: "Free for a year", d2: "A small loss")
+  }
+}
+
+/**
+ * News: News reader, in columns (template-news-columns)
+ * @frame(x: 2040, y: 720, width: 920, height: 580)
+ */
+public component NewsColumnsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.BroadsheetBoard(boardTitle: "News reader, in columns", sectionName: "News", blurb: "The news reader in three columns: stories, the story, its sources", k1: "MARA ELLISON", k2: "CHAIR, LARKHAVEN TRANSI…", h1: "What changes", h2: "Who it affects", h3: "Transit board approves a year of free rides on the downtown loop", d1: "Free for a year", h4: "Alder Court tenants win a hearing on their three-week heating outage", d2: "A small loss", k3: "PRESIDENT, TRANSIT WORK…", m1: "0 0 28 28", m2: "3")
+  }
+}
+
+/**
+ * News: Vertical stories (template-stories)
+ * @frame(x: 3040, y: 720, width: 920, height: 580)
+ */
+public component StoriesBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.FrontPageBoard(boardTitle: "Vertical stories", sectionName: "News", blurb: "A paper’s vertical stories, and the day told one screen at a time", k1: "THIS MORNING", k2: "TRANSIT", h1: "Four things before you head out.", h2: "The Fenwick Street bridge closes to cars at 9 tonight.", h3: "Buses 4 and 12 go by Mill Road until it reopens.", d1: "A bridge closes tonight, frost by dawn, a budget passed, and the market moves indoors.", h4: "Walking and cycling stay open.", d2: "Deck repairs run through Sunday evening.", k3: "TONIGHT", m1: "14", m2: "+18%", m3: "38", m4: "9:00")
+  }
+}
+
+/**
+ * News: Live blog (template-live-blog)
+ * @frame(x: 40, y: 1400, width: 920, height: 580)
+ */
+public component LiveBlogBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ComparisonBoard(boardTitle: "Live blog", sectionName: "News", blurb: "Breaking news as it comes: posts newest first under what we know", k1: "LIVE · WRENMOUTH", k2: "WHAT WE KNOW", h1: "Water main breaks under Market Street", h2: "A main has broken under Market Street", h3: "Market Street closed from Tanner Lane to the quay", d1: "What we know", h4: "Low pressure east of the river", d2: "Add a post", k3: "ADD A POST")
+  }
+}
+
+/**
+ * News: Examined claim (template-examined-claim)
+ * @frame(x: 1040, y: 1400, width: 920, height: 580)
+ */
+public component ExaminedClaimBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ComparisonBoard(boardTitle: "Examined claim", sectionName: "News", blurb: "One claim examined: the story, its wiki entry, and who says what", k1: "NEWS · HARBOR LEDGER", k2: "REFERENCE · BAYSIDE WIKI", h1: "Notice 1142: Harbor Street terminal closure", h2: "Harbor Street pier: underwater inspection", h3: "Ferry boardings by stop, 2025", d1: "Worn pilings under the pier shut Bayside’s busiest terminal from November 3. Boats call at Canal Row instead.", h4: "Canal Row braces for the ferry crowd", d2: "A timber pier at the foot of Harbor Street, home to Bayside’s busiest ferry terminal.", k3: "HISTORY")
+  }
+}
+
+/**
+ * News: Two accounts (template-two-accounts)
+ * @frame(x: 2040, y: 1400, width: 920, height: 580)
+ */
+public component TwoAccountsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ComparisonBoard(boardTitle: "Two accounts", sectionName: "News", blurb: "Two sources on one event, side by side, and what each rests on", k1: "TWO ACCOUNTS · OSTMERE", k2: "ENTRY 14", h1: "The Linnet at the north breakwater", h2: "The two accounts, point by point", h3: "Harbor office", d1: "The evening ferry from Corran struck the harbor wall on November 1. The harbor office and the Ostmere Ledger tell it…", h4: "Incident notice, Nov 2", d2: "The two accounts, point by point", k3: "THE APPROACH")
+  }
+}
+
+/**
+ * News: Where sources stand (template-where-sources-stand)
+ * @frame(x: 3040, y: 1400, width: 920, height: 580)
+ */
+public component WhereSourcesStandBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ComparisonBoard(boardTitle: "Where sources stand", sectionName: "News", blurb: "One contested claim, a sentence per row: where each source stands", k1: "NORTHMERE · TRAFFIC", k2: "WHERE THE SOURCES STAND…", h1: "Closing Weir Lane made it quieter without moving the traffic elsewhere", h2: "Weir Lane: six months on", h3: "What we counted", d1: "All four sources agree the lane is quieter. They split on where its traffic went and on what the people who live on i…", h4: "Traffic around a closed street: Weir Lane, May to September 2026", d2: "Where the sources stand on each sentence", k3: "CLOSING WEIR LANE MADE…")
+  }
+}
+
+/**
+ * News: Debate (template-debate)
+ * @frame(x: 40, y: 2080, width: 920, height: 580)
+ */
+public component DebateBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ComparisonBoard(boardTitle: "Debate", sectionName: "News", blurb: "Two op-eds, point by point: each writer’s stance and own words", k1: "OPINION · HALDEN COURIER", k2: "THE TWO OP-EDS, POINT B…", h1: "Should Ferry Street stay closed to cars?", h2: "The trial brought more customers to Ferry Street’s shops.", h3: "The street was safer with no cars on it.", d1: "Halden closed its main street to cars for a four-month trial. The council votes on November 18. Two op-eds, point by…", h4: "People who can’t walk far can still reach every shop.", d2: "My till says yes, and so do my neighbors’.", k3: "SHOULD FERRY STREET STA…")
+  }
+}
+
+/**
+ * News: Timelines (template-timelines)
+ * @frame(x: 1040, y: 2080, width: 920, height: 580)
+ */
+public component TimelinesBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ComparisonBoard(boardTitle: "Timelines", sectionName: "News", blurb: "One running story in time: the week’s shape, then its dispatches", k1: "RUNNING STORY", k2: "REGIONAL WEATHER OFFICE", h1: "High water on the Sable", h2: "Nov 5, 7:40 AM", h3: "Dispatches", d1: "A week of the river at Larkfield, from the first rain to the crest.", h4: "Running story", d2: "Nov 5, 7:40 AM", k3: "COUNTY RIVER GAUGE")
+  }
+}
+
+/**
+ * News: Entity index (template-entity-index)
+ * @frame(x: 2040, y: 2080, width: 920, height: 580)
+ */
+public component EntityIndexBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ToolsBoard(boardTitle: "Entity index", sectionName: "News", blurb: "An index of names in columns, each opening the passages that name it", k1: "THE WRENFIELD LEDGER ·…", k2: "ALL", h1: "Index of names", h2: "Rowing Club wins its first regatta", h3: "The ferry slip reopens after six weeks", d1: "Phone book", h4: "Harvest Market moves to the Commons", d2: "Two panes")
+  }
+}
+

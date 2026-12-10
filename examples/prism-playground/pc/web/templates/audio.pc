@@ -1,0 +1,91 @@
+target html
+
+import "./kit.pc" as kit
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+// Audio Templates (3 boards)
+
+/**
+ * Audio: Podcasts (template-podcasts)
+ * @frame(x: 40, y: 40, width: 920, height: 580)
+ */
+public component PodcastsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.AudioBoard(boardTitle: "Podcasts", sectionName: "Audio", blurb: "A catalog of podcasts to browse", k1: "HOST", k2: "GUEST", h1: "Week of Aug 17, 2026 to Aug 21, 2026", h2: "Week of Aug 10, 2026 to Aug 16, 2026", h3: "Week of Aug 3, 2026 to Aug 9, 2026", d1: "Search podcasts and episodes", m1: "14", m2: "+18%")
+  }
+}
+
+/**
+ * Audio: Podcast show (template-podcast-show)
+ * @frame(x: 1040, y: 40, width: 920, height: 580)
+ */
+public component PodcastShowBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.AudioBoard(boardTitle: "Podcast show", sectionName: "Audio", blurb: "One show: its art, hosts, topics, and episodes", k1: "HOST", k2: "GUEST", h1: "Week of Aug 17, 2026 to Aug 21, 2026", h2: "Week of Aug 10, 2026 to Aug 16, 2026", h3: "Week of Aug 3, 2026 to Aug 9, 2026", d1: "Placeholder Economics Radio", m1: "14", m2: "+18%")
+  }
+}
+
+/**
+ * Audio: Mentions (template-mentions)
+ * @frame(x: 2040, y: 40, width: 920, height: 580)
+ */
+public component MentionsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.AudioBoard(boardTitle: "Mentions", sectionName: "Audio", blurb: "Where a film is mentioned across podcasts", k1: "HOST", k2: "GUEST", h1: "Week of Aug 17, 2026 to Aug 21, 2026", h2: "Week of Aug 10, 2026 to Aug 16, 2026", h3: "Week of Aug 3, 2026 to Aug 9, 2026", d1: "The Paper Lantern", m1: "12m", m2: "75k")
+  }
+}
+

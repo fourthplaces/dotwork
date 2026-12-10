@@ -1,0 +1,187 @@
+target html
+
+import "./kit.pc" as kit
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+// Notes Templates (11 boards)
+
+/**
+ * Notes: Workspace (template-workspace)
+ * @frame(x: 40, y: 40, width: 920, height: 580)
+ */
+public component WorkspaceBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Workspace", sectionName: "Notes", blurb: "A notes frame: nav column, file tabs, a side pane and a peek", k1: "FILES", k2: "CALENDAR", h1: "Pinned", h2: "Types", h3: "Tags", d1: "Side pane", h4: "Links", d2: "Linked from")
+  }
+}
+
+/**
+ * Notes: Editor (template-editor)
+ * @frame(x: 1040, y: 40, width: 920, height: 580)
+ */
+public component EditorBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Editor", sectionName: "Notes", blurb: "A Notion-style editor on Plate: blocks, / and @ menus, files that link", k1: "LINK TO A FILE", k2: "EMBED A FILE", h1: "Blocks", h2: "Media and layout", h3: "Files", d1: "Its title, in the line", h4: "Studio notebook", d2: "The file itself, live, in this one")
+  }
+}
+
+/**
+ * Notes: File page (template-file-page)
+ * @frame(x: 2040, y: 40, width: 920, height: 580)
+ */
+public component FilePageBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "File page", sectionName: "Notes", blurb: "One file: its properties edited in place, its body and backlinks", k1: "GLAZE LEAD", k2: "KILN TECH", h1: "Celadon 3", h2: "Shino, carbon trap", h3: "Mira Okafor", d1: "A glaze we mix: what goes in, how it fires, how it came out.", h4: "Teo Lindqvist", d2: "Someone we work with.")
+  }
+}
+
+/**
+ * Notes: Type settings (template-type-settings)
+ * @frame(x: 3040, y: 40, width: 920, height: 580)
+ */
+public component TypeSettingsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Type settings", sectionName: "Notes", blurb: "One user-made type: icon, properties, templates, layout, fields", k1: "ADD PROPERTY", k2: "UNTITLED TYPE", h1: "Add property", h2: "Untitled type", h3: "Icon and color", d1: "Add property", h4: "Shown beside every file of this type, and on its chip.", d2: "Untitled type")
+  }
+}
+
+/**
+ * Notes: Tasks (template-tasks)
+ * @frame(x: 40, y: 720, width: 920, height: 580)
+ */
+public component TasksBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Tasks", sectionName: "Notes", blurb: "Inbox, Today and Scheduled; tasks for people or agents, runs live", k1: "QUEUED", k2: "WORKING", h1: "Read the question", h2: "Found two likely causes", h3: "Write a test into the question", d1: "Two causes fit: a thick coat, or dust on the bisque. I’d add a test for each to your note.", h4: "Add a test plan", d2: "Inbox is empty")
+  }
+}
+
+/**
+ * Notes: Calendar (template-calendar)
+ * @frame(x: 1040, y: 720, width: 920, height: 580)
+ */
+public component CalendarBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Calendar", sectionName: "Notes", blurb: "Day notes and files by day: day, three days, month, a mini calendar", k1: "NEW", k2: "HAS A NOTE", h1: "Celadon 4", h2: "Shino 3", h3: "tile-shino.png", d1: "Has a note", h4: "tile-ash.png", d2: "Days with notes")
+  }
+}
+
+/**
+ * Notes: Links (template-links)
+ * @frame(x: 2040, y: 720, width: 920, height: 580)
+ */
+public component LinksBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Links", sectionName: "Notes", blurb: "A file with its backlinks and its own graph; every link opens", k1: "LINKS TO", k2: "EMBEDS", h1: "Linked from", h2: "Embedded in", h3: "Nothing links here yet.", d1: "Linked from", h4: "Glaze book", d2: "Embedded in")
+  }
+}
+
+/**
+ * Notes: Type dashboard (template-type-dashboard)
+ * @frame(x: 3040, y: 720, width: 920, height: 580)
+ */
+public component TypeDashboardBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Type dashboard", sectionName: "Notes", blurb: "One type of file: stacks by stage and query, three views, filters", k1: "TITLE", k2: "UPDATED", h1: "Keepers", h2: "Changed this week", h3: "Glaze recipe", d1: "Glaze recipe", h4: "Recently changed", d2: "Changed this week")
+  }
+}
+
+/**
+ * Notes: Tag page (template-tag-page)
+ * @frame(x: 40, y: 1400, width: 920, height: 580)
+ */
+public component TagPageBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Tag page", sectionName: "Notes", blurb: "One tag’s files in any view, and the tags that share them", k1: "TAG · #HOUSING", k2: "GUIDE", h1: "Housing & Tenant Rights", h2: "Tenant Letter Clinic Offers Help Organizing Repair Requests", h3: "A Reader’s Guide to Northside Housing Data", d1: "Every note, story, guide, and resource linked under #housing across the workspace.", h4: "A Simple Record-Keeping Checklist for Renters", d2: "Filtered by type, updated date, and source confidence.")
+  }
+}
+
+/**
+ * Notes: Query (template-query)
+ * @frame(x: 1040, y: 1400, width: 920, height: 580)
+ */
+public component QueryBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Query", sectionName: "Notes", blurb: "Build a filter over every file, see the results, keep it as a query", k1: "RECIPES CHANGED THIS WE…", k2: "UNANSWERED QUESTIONS", h1: "Recipes changed this week", h2: "Unanswered questions", h3: "About the kiln", d1: "Recipes changed this week", h4: "New query", d2: "Unanswered questions")
+  }
+}
+
+/**
+ * Notes: Reading (template-reading)
+ * @frame(x: 2040, y: 1400, width: 920, height: 580)
+ */
+public component ReadingBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.NotesBoard(boardTitle: "Reading", sectionName: "Notes", blurb: "A PDF with highlights and notes beside it; a talk with timed notes", k1: "ADA PARK", k2: "JUN EXAMPLE", h1: "Firing guide, section 4", h2: "Cooling, with the kiln tech", h3: "Source", d1: "So it’s the cooling, not the recipe. Check against load 14.", h4: "Studio talk", d2: "Does this hold for the shino too?")
+  }
+}
+

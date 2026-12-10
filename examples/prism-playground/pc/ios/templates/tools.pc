@@ -1,0 +1,115 @@
+target swiftui
+
+import "./kit.pc" as kit
+// SwiftUI Native — Tools Templates (5 boards)
+
+/**
+ * SwiftUI Native — Tools: Research desk (template-research-desk)
+ * @frame(x: 40, y: 40, width: 540, height: 480)
+ */
+public component ResearchDeskBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Research desk",
+      sectionName: "Tools",
+      blurb: "A source, your clips and a chat, with keys for everything",
+      k1: "ASK ABOUT THE REVIEW",
+      k2: "CLEAR THE PICKED ROUTES",
+      h1: "Night buses in Port Ellery: a first-year review",
+      h2: "What the review asked",
+      h3: "Riders",
+      d1: "Six routes, one year, and a gap between 1 and 3 a.m. that no route covers.",
+      m1: "3",
+      m2: "4"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Tools: Code docs (template-code-docs)
+ * @frame(x: 640, y: 40, width: 540, height: 480)
+ */
+public component CodeDocsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Code docs",
+      sectionName: "Tools",
+      blurb: "A library’s guide as a ruled document: code, contents, keys",
+      k1: "GUIDES",
+      k2: "ON THIS PAGE",
+      h1: "Retries and backoff",
+      h2: "Set a retry policy",
+      h3: "Options",
+      d1: "On this page",
+      m1: "5m",
+      m2: "3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Tools: Vault (template-vault)
+ * @frame(x: 1240, y: 40, width: 540, height: 480)
+ */
+public component VaultBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Vault",
+      sectionName: "Tools",
+      blurb: "Two years of notes as a graph of typed links, with each note’s links",
+      k1: "MENTIONS",
+      k2: "PART OF",
+      h1: "Mentioned in",
+      h2: "Followed by",
+      h3: "Contradicts",
+      d1: "Mentioned in",
+      m1: "2024-11-06",
+      m2: "2024-11-07"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Tools: How-to (template-how-to)
+ * @frame(x: 1840, y: 40, width: 540, height: 480)
+ */
+public component HowToBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "How-to",
+      sectionName: "Tools",
+      blurb: "A practical how-to: what it takes, every step at rest, questions",
+      k1: "HOW-TO · SAMPLETON WATER",
+      k2: "A BARREL",
+      h1: "Set up a rain barrel",
+      h2: "Pick the downspout",
+      h3: "Build a level base",
+      d1: "One barrel under one downspout. An afternoon’s work, and the city pays $40 of it back.",
+      m1: "$95",
+      m2: "$40"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Tools: Persona (template-persona)
+ * @frame(x: 40, y: 600, width: 540, height: 480)
+ */
+public component PersonaBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Persona",
+      sectionName: "Tools",
+      blurb: "One persona from a segment and interviews: a poster or a week",
+      k1: "ALL COHORTS",
+      k2: "PAID BACK",
+      h1: "Coming in",
+      h2: "Going out",
+      h3: "Catch decisions before the vote",
+      d1: "Updates launched",
+      m1: "10%",
+      m2: "4 3"
+    )
+  }
+}
+

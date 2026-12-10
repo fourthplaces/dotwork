@@ -1,0 +1,93 @@
+target swiftui
+
+import "./kit.pc" as kit
+// SwiftUI Native — Study Templates (4 boards)
+
+/**
+ * SwiftUI Native — Study: Study guide (template-study-guide)
+ * @frame(x: 40, y: 40, width: 540, height: 480)
+ */
+public component StudyGuideBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Study guide",
+      sectionName: "Study",
+      blurb: "Where a student is in a unit: lessons, what’s due, links to cards and l…",
+      k1: "BEHAVIOR",
+      k2: "SENSES",
+      h1: "The lumen moth migration",
+      h2: "Leaving the valley",
+      h3: "Steering by lichen glow",
+      d1: "Why a small moth crosses a cold mountain pass in the dark, and how anyone counts it.",
+      m1: "2026-11-06",
+      m2: "2026-11-09"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Study: Study lesson (template-study-lesson)
+ * @frame(x: 640, y: 40, width: 540, height: 480)
+ */
+public component StudyLessonBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Study lesson",
+      sectionName: "Study",
+      blurb: "One lesson as a reading page: a guess first, then the next lesson",
+      k1: "BEHAVIOR",
+      k2: "SENSES",
+      h1: "The lumen moth migration",
+      h2: "Leaving the valley",
+      h3: "Steering by lichen glow",
+      d1: "Why a small moth crosses a cold mountain pass in the dark, and how anyone counts it.",
+      m1: "2026-11-06",
+      m2: "2026-11-09"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Study: Flashcards (template-flashcards)
+ * @frame(x: 1240, y: 40, width: 540, height: 480)
+ */
+public component FlashcardsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Flashcards",
+      sectionName: "Study",
+      blurb: "One deck of study cards, the page made for working it",
+      k1: "STUDY DECK",
+      k2: "CARD 4 OF 18",
+      h1: "Spaced-repetition study deck",
+      h2: "What distinguishes OKLCH from HSL?",
+      h3: "Why does Paperclip isolate style cascades?",
+      d1: "Front and back cards with confidence ratings, daily streak tracking, and keyboard shortcuts.",
+      m1: "18",
+      m2: "84%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Study: Practice log (template-practice-log)
+ * @frame(x: 1840, y: 40, width: 540, height: 480)
+ */
+public component PracticeLogBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Practice log",
+      sectionName: "Study",
+      blurb: "A student’s study log: the term in weeks, the month large, the notes",
+      k1: "DAYS LOGGED",
+      k2: "LONGEST RUN",
+      h1: "The term so far",
+      h2: "Study days this term",
+      h3: "First week. Read the unit 1 overview twice and still mixed up scree…",
+      d1: "The term so far",
+      m1: "2026-08",
+      m2: "2026-11"
+    )
+  }
+}
+

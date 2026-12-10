@@ -1,0 +1,103 @@
+target html
+
+import "./kit.pc" as kit
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+// Study Templates (4 boards)
+
+/**
+ * Study: Study guide (template-study-guide)
+ * @frame(x: 40, y: 40, width: 920, height: 580)
+ */
+public component StudyGuideBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.StudyBoard(boardTitle: "Study guide", sectionName: "Study", blurb: "Where a student is in a unit: lessons, what’s due, links to cards and l…", k1: "BEHAVIOR", k2: "SENSES", h1: "The lumen moth migration", h2: "Leaving the valley", h3: "Steering by lichen glow", d1: "Why a small moth crosses a cold mountain pass in the dark, and how anyone counts it.", d2: "Where the moths go each autumn, and the route over the pass.", m1: "2026-11-06")
+  }
+}
+
+/**
+ * Study: Study lesson (template-study-lesson)
+ * @frame(x: 1040, y: 40, width: 920, height: 580)
+ */
+public component StudyLessonBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.StudyBoard(boardTitle: "Study lesson", sectionName: "Study", blurb: "One lesson as a reading page: a guess first, then the next lesson", k1: "BEHAVIOR", k2: "SENSES", h1: "The lumen moth migration", h2: "Leaving the valley", h3: "Steering by lichen glow", d1: "Why a small moth crosses a cold mountain pass in the dark, and how anyone counts it.", d2: "Where the moths go each autumn, and the route over the pass.", m1: "2026-11-06")
+  }
+}
+
+/**
+ * Study: Flashcards (template-flashcards)
+ * @frame(x: 2040, y: 40, width: 920, height: 580)
+ */
+public component FlashcardsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.StudyBoard(boardTitle: "Flashcards", sectionName: "Study", blurb: "One deck of study cards, the page made for working it", k1: "STUDY DECK", k2: "CARD 4 OF 18", h1: "Spaced-repetition study deck", h2: "What distinguishes OKLCH from HSL?", h3: "Why does Paperclip isolate style cascades?", d1: "Front and back cards with confidence ratings, daily streak tracking, and keyboard shortcuts.", d2: "Perceptual lightness stays uniform across hues so contrast targets hold mathematically.", m1: "18")
+  }
+}
+
+/**
+ * Study: Practice log (template-practice-log)
+ * @frame(x: 3040, y: 40, width: 920, height: 580)
+ */
+public component PracticeLogBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.StudyBoard(boardTitle: "Practice log", sectionName: "Study", blurb: "A student’s study log: the term in weeks, the month large, the notes", k1: "DAYS LOGGED", k2: "LONGEST RUN", h1: "The term so far", h2: "Study days this term", h3: "First week. Read the unit 1 overview twice and still mixed up scree…", d1: "The term so far", d2: "Study days this term", m1: "2026-08")
+  }
+}
+

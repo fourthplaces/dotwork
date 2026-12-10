@@ -1,0 +1,115 @@
+target html
+
+import "./kit.pc" as kit
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+// Tools Templates (5 boards)
+
+/**
+ * Tools: Research desk (template-research-desk)
+ * @frame(x: 40, y: 40, width: 920, height: 580)
+ */
+public component ResearchDeskBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ToolsBoard(boardTitle: "Research desk", sectionName: "Tools", blurb: "A source, your clips and a chat, with keys for everything", k1: "ASK ABOUT THE REVIEW", k2: "CLEAR THE PICKED ROUTES", h1: "Night buses in Port Ellery: a first-year review", h2: "What the review asked", h3: "Riders", d1: "Six routes, one year, and a gap between 1 and 3 a.m. that no route covers.", h4: "Late buses", d2: "The council asked one question: did the night routes reach the people who work late?")
+  }
+}
+
+/**
+ * Tools: Code docs (template-code-docs)
+ * @frame(x: 1040, y: 40, width: 920, height: 580)
+ */
+public component CodeDocsBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ToolsBoard(boardTitle: "Code docs", sectionName: "Tools", blurb: "A library’s guide as a ruled document: code, contents, keys", k1: "GUIDES", k2: "ON THIS PAGE", h1: "Retries and backoff", h2: "Set a retry policy", h3: "Options", d1: "On this page", h4: "How the wait grows", d2: "Structure")
+  }
+}
+
+/**
+ * Tools: Vault (template-vault)
+ * @frame(x: 2040, y: 40, width: 920, height: 580)
+ */
+public component VaultBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ToolsBoard(boardTitle: "Vault", sectionName: "Tools", blurb: "Two years of notes as a graph of typed links, with each note’s links", k1: "MENTIONS", k2: "PART OF", h1: "Mentioned in", h2: "Followed by", h3: "Contradicts", d1: "Mentioned in", h4: "Contradicted by", d2: "Followed by")
+  }
+}
+
+/**
+ * Tools: How-to (template-how-to)
+ * @frame(x: 3040, y: 40, width: 920, height: 580)
+ */
+public component HowToBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ToolsBoard(boardTitle: "How-to", sectionName: "Tools", blurb: "A practical how-to: what it takes, every step at rest, questions", k1: "HOW-TO · SAMPLETON WATER", k2: "A BARREL", h1: "Set up a rain barrel", h2: "Pick the downspout", h3: "Build a level base", d1: "One barrel under one downspout. An afternoon’s work, and the city pays $40 of it back.", h4: "Mark and cut the downspout", d2: "Time")
+  }
+}
+
+/**
+ * Tools: Persona (template-persona)
+ * @frame(x: 40, y: 720, width: 920, height: 580)
+ */
+public component PersonaBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.ToolsBoard(boardTitle: "Persona", sectionName: "Tools", blurb: "One persona from a segment and interviews: a poster or a week", k1: "ALL COHORTS", k2: "PAID BACK", h1: "Coming in", h2: "Going out", h3: "Catch decisions before the vote", d1: "Updates launched", h4: "Back every claim with a link", d2: "Workspaces")
+  }
+}
+

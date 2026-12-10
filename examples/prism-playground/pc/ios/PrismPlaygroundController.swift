@@ -21,6 +21,7 @@ public enum PrismPalette: String, CaseIterable, Identifiable, Sendable {
 
 public enum PlaygroundSection: String, CaseIterable, Identifiable, Sendable {
     case broadsheet = "Broadsheet"
+    case templates = "Templates (59)"
     case frontPage = "Front Page"
     case ask = "Ask & Metal"
     case components = "Components"
@@ -30,6 +31,7 @@ public enum PlaygroundSection: String, CaseIterable, Identifiable, Sendable {
     public var subtitle: String {
         switch self {
         case .broadsheet: return "Minnesota, Together."
+        case .templates: return "All 59 Prism UI Boards"
         case .frontPage: return "The Larkfield Reader"
         case .ask: return "Pure-Metal DotworkView"
         case .components: return "Marker, CardStack & Controls"
@@ -39,6 +41,7 @@ public enum PlaygroundSection: String, CaseIterable, Identifiable, Sendable {
     public var symbol: String {
         switch self {
         case .broadsheet: return "newspaper"
+        case .templates: return "square.grid.3x3"
         case .frontPage: return "rectangle.grid.3x2"
         case .ask: return "sparkles"
         case .components: return "square.stack.3d.up"
@@ -424,7 +427,7 @@ public struct DotworkPreviewRoot: View {
                     .navigationSplitViewStyle(.balanced)
                 } else {
                     TabView(selection: $selectedSection) {
-                        ForEach([PlaygroundSection.broadsheet, .frontPage, .ask, .components]) { section in
+                        ForEach([PlaygroundSection.broadsheet, .templates, .frontPage, .ask, .components]) { section in
                             NavigationStack {
                                 detailContent(for: section, theme: theme, width: geo.size.width)
                                     .navigationDestination(item: $activeArticle) { article in
@@ -523,6 +526,17 @@ public struct DotworkPreviewRoot: View {
                 viewportWidth: width
             )
             .navigationTitle("Broadsheet")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+        case .templates:
+            TemplatesGalleryView(
+                theme: theme,
+                pageLabel: pagePalette.label,
+                accentLabel: accentPalette.label,
+                viewportWidth: width
+            )
+            .navigationTitle("Templates (59)")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

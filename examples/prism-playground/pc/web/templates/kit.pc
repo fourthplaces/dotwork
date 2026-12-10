@@ -1,0 +1,997 @@
+target html
+
+import "../../tokens.pc" as t
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+
+public style boardChrome {
+  background: t.ground
+  color: t.text
+  fontFamily: "Fabric Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif
+  padding: 26px 32px 30px 32px
+  width: 100%
+  minHeight: 100%
+  boxSizing: border-box
+  display: flex
+  flexDirection: column
+  gap: 18px
+}
+
+public style eyebrow {
+  fontSize: 11px
+  fontWeight: 600
+  letterSpacing: 0.08em
+  textTransform: uppercase
+  color: t.accentInk
+}
+
+public style serifHeadline {
+  margin: 0px
+  fontFamily: "Fabric Serif", "New York", Georgia, serif
+  fontWeight: 700
+  lineHeight: 1.16
+  letterSpacing: -0.015em
+  color: t.text
+}
+
+public style condensedDisplay {
+  margin: 0px
+  fontFamily: "Fabric Sans Display Condensed", "Arial Narrow", sans-serif
+  fontWeight: 500
+  letterSpacing: -0.03em
+  lineHeight: 0.9
+  textTransform: uppercase
+  color: t.text
+}
+
+public style blockPanel {
+  background: t.blockBg
+  borderRadius: t.radiusSm
+  padding: 16px
+  display: flex
+  flexDirection: column
+  gap: 8px
+}
+
+public style topHairline {
+  borderTopStyle: solid
+  borderTopWidth: 1px
+  borderTopColor: t.borderSubtle
+  paddingTop: 14px
+}
+
+// 1. Broadsheet / Newspaper archetype
+public component BroadsheetBoard {
+  prop boardTitle: string = "Broadsheet"
+  prop sectionName: string = "News"
+  prop blurb: string = ""
+  prop k1: string = "COMMUNITY"
+  prop k2: string = "PUBLIC LIFE"
+  prop k3: string = "IN BRIEF"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop h4: string = ""
+  prop d1: string = ""
+  prop d2: string = ""
+  prop m1: string = "14"
+  prop m2: string = "38"
+
+  render div root {
+    style extends boardChrome {}
+    header mast {
+      style {
+        display: flex
+        flexDirection: column
+        gap: 8px
+        borderBottomStyle: solid
+        borderBottomWidth: 1px
+        borderBottomColor: t.borderSubtle
+        paddingBottom: 14px
+      }
+      div meta {
+        style {
+          display: flex
+          justifyContent: space-between
+          fontSize: 11px
+          fontWeight: 600
+          letterSpacing: 0.06em
+          textTransform: uppercase
+          color: t.textSecondary
+        }
+        span sec { text sectionName }
+        span sub { text blurb }
+      }
+      h1 plate {
+        style extends condensedDisplay {
+          fontSize: 58px
+        }
+        text boardTitle
+      }
+    }
+    div cols {
+      style {
+        display: grid
+        gridTemplateColumns: minmax(0, 6fr) minmax(0, 3fr) minmax(0, 3fr)
+        gap: 22px
+        alignItems: start
+        flex: 1
+      }
+      article lead {
+        style { display: flex
+          flexDirection: column
+          gap: 10px }
+        div heroBox {
+          style {
+            width: 100%
+            height: 170px
+            background: t.blockBg
+            borderStyle: solid
+            borderWidth: hairline
+            borderColor: t.borderSubtle
+            display: flex
+            alignItems: center
+            justifyContent: center
+          }
+          span heroTag {
+            style { fontSize: 11px
+          letterSpacing: 0.08em
+          textTransform: uppercase
+          color: t.textTertiary }
+            text "PRISM EDITORIAL VISUAL · 3:2"
+          }
+        }
+        span k { style extends eyebrow {} text k1 }
+        h2 title { style extends serifHeadline { fontSize: 28px } text h1 }
+        p deck { style { margin: 0px
+          fontSize: 14px
+          lineHeight: 1.45
+          color: t.textSecondary } text d1 }
+      }
+      div mid {
+        style {
+          display: flex
+          flexDirection: column
+          gap: 16px
+          borderLeftStyle: solid
+          borderLeftWidth: 1px
+          borderLeftColor: t.borderSubtle
+          paddingLeft: 16px
+        }
+        div s1 {
+          style { display: flex
+          flexDirection: column
+          gap: 6px }
+          span k { style extends eyebrow {} text k2 }
+          h3 t2 { style extends serifHeadline { fontSize: 19px } text h2 }
+          p p2 { style { margin: 0px
+          fontSize: 13px
+          lineHeight: 1.4
+          color: t.textSecondary } text d2 }
+        }
+        div s2 {
+          style extends topHairline { display: flex
+          flexDirection: column
+          gap: 6px }
+          span k { style extends eyebrow {} text k3 }
+          h3 t3 { style extends serifHeadline { fontSize: 18px } text h3 }
+        }
+      }
+      div rail {
+        style {
+          display: flex
+          flexDirection: column
+          gap: 14px
+          borderLeftStyle: solid
+          borderLeftWidth: 1px
+          borderLeftColor: t.borderSubtle
+          paddingLeft: 16px
+        }
+        div pCard {
+          style extends blockPanel {}
+          span k { style extends eyebrow {} text k3 }
+          h3 t4 { style extends serifHeadline { fontSize: 17px } text h4 }
+          span pill {
+            style {
+              alignSelf: flex-start
+          padding: 4px 10px
+          borderRadius: t.radiusPill
+              background: t.accentTint
+          color: t.accentInk
+          fontSize: 11px
+          fontWeight: 600
+            }
+            text "Read guide →"
+          }
+        }
+        div statRow {
+          style extends topHairline { display: flex
+          justifyContent: space-between
+          alignItems: baseline }
+          span val { style extends condensedDisplay { fontSize: 34px
+          color: t.accentInk } text m1 }
+          span lbl { style { fontSize: 12px
+          color: t.textSecondary } text m2 }
+        }
+      }
+    }
+  }
+}
+
+// 2. Front Page / Modular Block Grid archetype
+public component FrontPageBoard {
+  prop boardTitle: string = "Front Page"
+  prop sectionName: string = "News"
+  prop blurb: string = ""
+  prop k1: string = "TRANSIT"
+  prop k2: string = "SCHOOLS"
+  prop k3: string = "FOOD"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop h4: string = ""
+  prop d1: string = ""
+  prop d2: string = ""
+  prop m1: string = "11 wks"
+  prop m2: string = "8:40"
+  prop m3: string = "3 → 1"
+  prop m4: string = "4"
+
+  render div root {
+    style extends boardChrome {}
+    header mast {
+      style { display: flex
+          justifyContent: space-between
+          alignItems: baseline
+          borderBottomStyle: solid
+          borderBottomWidth: 1px
+          borderBottomColor: t.borderSubtle
+          paddingBottom: 12px }
+      h1 plate { style extends condensedDisplay { fontSize: 48px } text boardTitle }
+      span sub { style { fontSize: 12px
+          color: t.textSecondary } text blurb }
+    }
+    div topGrid {
+      style { display: grid
+          gridTemplateColumns: 1fr 1fr
+          gap: 14px
+          flex: 1 }
+      article lead(mode: t.block) {
+        style extends blockPanel { justifyContent: space-between
+          padding: 20px }
+        div row {
+          style { display: flex
+          justifyContent: space-between
+          alignItems: baseline }
+          span k { style extends eyebrow {} text k1 }
+          span fig { style extends condensedDisplay { fontSize: 28px
+          color: t.accentInk } text m1 }
+        }
+        h2 title { style extends serifHeadline { fontSize: 26px } text h1 }
+        p deck { style { margin: 0px
+          fontSize: 14px
+          lineHeight: 1.45
+          color: t.textSecondary } text d1 }
+      }
+      div right {
+        style { display: flex
+          flexDirection: column
+          gap: 14px }
+        article mid(mode: t.block) {
+          style extends blockPanel {}
+          div row {
+            style { display: flex
+          justifyContent: space-between
+          alignItems: baseline }
+            span k { style extends eyebrow {} text k2 }
+            span fig { style extends condensedDisplay { fontSize: 24px
+          color: t.accentInk } text m2 }
+          }
+          h3 t2 { style extends serifHeadline { fontSize: 20px } text h2 }
+          p p2 { style { margin: 0px
+          fontSize: 13px
+          color: t.textSecondary } text d2 }
+        }
+        div pair {
+          style { display: grid
+          gridTemplateColumns: 1fr 1fr
+          gap: 12px }
+          article c3(mode: t.block) {
+            style extends blockPanel {}
+            div r { style { display: flex
+          justifyContent: space-between }
+          span k { style extends eyebrow {} text k3 }
+          span f { style extends condensedDisplay { fontSize: 20px
+          color: t.accentInk } text m3 } }
+            h4 t3 { style extends serifHeadline { fontSize: 16px } text h3 }
+          }
+          article c4(mode: t.block) {
+            style extends blockPanel {}
+            div r { style { display: flex
+          justifyContent: space-between }
+          span k { style extends eyebrow {} text sectionName }
+          span f { style extends condensedDisplay { fontSize: 20px
+          color: t.accentInk } text m4 } }
+            h4 t4 { style extends serifHeadline { fontSize: 16px } text h4 }
+          }
+        }
+      }
+    }
+  }
+}
+
+// 3. Long-Form Reading / Essay / Book archetype
+public component ReadingBoard {
+  prop boardTitle: string = "Article"
+  prop sectionName: string = "Reading"
+  prop blurb: string = ""
+  prop k1: string = "READING"
+  prop k2: string = "NOTES"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop d1: string = ""
+  prop d2: string = ""
+
+  render div root {
+    style extends boardChrome {}
+    div bar {
+      style { display: flex
+          justifyContent: space-between
+          alignItems: center
+          borderBottomStyle: solid
+          borderBottomWidth: 1px
+          borderBottomColor: t.borderSubtle
+          paddingBottom: 10px }
+      span name { style extends condensedDisplay { fontSize: 22px } text boardTitle }
+      span tag { style extends eyebrow {} text sectionName }
+    }
+    div split {
+      style { display: grid
+          gridTemplateColumns: minmax(0, 7fr) minmax(0, 3fr)
+          gap: 30px
+          alignItems: start
+          flex: 1 }
+      article essay {
+        style { display: flex
+          flexDirection: column
+          gap: 14px }
+        span k { style extends eyebrow {} text k1 }
+        h1 headline { style extends serifHeadline { fontSize: 34px
+          lineHeight: 1.1 } text h1 }
+        p deck { style { margin: 0px
+          fontSize: 16px
+          lineHeight: 1.45
+          color: t.textSecondary } text d1 }
+        div markLine {
+          style {
+            padding: 10px 14px
+          borderLeftStyle: solid
+          borderLeftWidth: 3px
+          borderLeftColor: t.accent
+            background: t.accentTint
+          borderRadius: t.radiusXs
+          }
+          p pull { style { margin: 0px
+          fontFamily: "Fabric Serif", Georgia, serif
+          fontSize: 16px
+          fontWeight: 600
+          color: t.text } text h2 }
+        }
+        p body { style { margin: 0px
+          fontFamily: "Fabric Serif", Georgia, serif
+          fontSize: 16px
+          lineHeight: 1.6
+          color: t.text } text d2 }
+      }
+      aside rail {
+        style extends topHairline { display: flex
+          flexDirection: column
+          gap: 12px }
+        span k { style extends eyebrow {} text k2 }
+        div ctx(mode: t.block) {
+          style extends blockPanel {}
+          span lbl { style { fontSize: 12px
+          fontWeight: 700
+          color: t.text } text h3 }
+          p desc { style { margin: 0px
+          fontSize: 13px
+          lineHeight: 1.45
+          color: t.textSecondary } text blurb }
+        }
+      }
+    }
+  }
+}
+
+// 4. Comparison / Claims / Debate / Live Blog / Timeline archetype
+public component ComparisonBoard {
+  prop boardTitle: string = "Two Accounts"
+  prop sectionName: string = "News"
+  prop blurb: string = ""
+  prop k1: string = "ACCOUNT A"
+  prop k2: string = "ACCOUNT B"
+  prop k3: string = "VERDICT"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop h4: string = ""
+  prop d1: string = ""
+  prop d2: string = ""
+
+  render div root {
+    style extends boardChrome {}
+    header head {
+      style { display: flex
+          flexDirection: column
+          gap: 6px
+          borderBottomStyle: solid
+          borderBottomWidth: 1px
+          borderBottomColor: t.borderSubtle
+          paddingBottom: 14px }
+      span k { style extends eyebrow {} text sectionName }
+      h1 title { style extends serifHeadline { fontSize: 30px } text boardTitle }
+      p sub { style { margin: 0px
+          fontSize: 14px
+          color: t.textSecondary } text blurb }
+    }
+    div pair {
+      style { display: grid
+          gridTemplateColumns: 1fr 1fr
+          gap: 20px
+          flex: 1 }
+      article left(mode: t.block) {
+        style extends blockPanel { padding: 18px
+          gap: 10px }
+        span k { style extends eyebrow {} text k1 }
+        h2 t1 { style extends serifHeadline { fontSize: 21px } text h1 }
+        p p1 { style { margin: 0px
+          fontSize: 14px
+          lineHeight: 1.45
+          color: t.textSecondary } text d1 }
+        span badge { style { alignSelf: flex-start
+          padding: 4px 10px
+          borderRadius: t.radiusPill
+          background: t.accentTint
+          color: t.accentInk
+          fontSize: 11px
+          fontWeight: 600 } text h3 }
+      }
+      article right(mode: t.block) {
+        style extends blockPanel { padding: 18px
+          gap: 10px }
+        span k { style extends eyebrow {} text k2 }
+        h2 t2 { style extends serifHeadline { fontSize: 21px } text h2 }
+        p p2 { style { margin: 0px
+          fontSize: 14px
+          lineHeight: 1.45
+          color: t.textSecondary } text d2 }
+        span badge { style { alignSelf: flex-start
+          padding: 4px 10px
+          borderRadius: t.radiusPill
+          background: t.fill
+          color: t.textSecondary
+          fontSize: 11px
+          fontWeight: 600 } text h4 }
+      }
+    }
+  }
+}
+
+// 5. Numbers / Data Report / Financials / Cohorts archetype
+public component NumbersBoard {
+  prop boardTitle: string = "Data Report"
+  prop sectionName: string = "Numbers"
+  prop blurb: string = ""
+  prop k1: string = "PRIMARY"
+  prop k2: string = "DELTA"
+  prop k3: string = "COHORT"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop h4: string = ""
+  prop d1: string = ""
+  prop m1: string = "$4.8M"
+  prop m2: string = "+14.2%"
+  prop m3: string = "92.4%"
+  prop m4: string = "1,284"
+
+  render div root {
+    style extends boardChrome {}
+    header head {
+      style { display: flex
+          justifyContent: space-between
+          alignItems: baseline
+          borderBottomStyle: solid
+          borderBottomWidth: 1px
+          borderBottomColor: t.borderSubtle
+          paddingBottom: 12px }
+      div lhs {
+        style { display: flex
+          flexDirection: column
+          gap: 4px }
+        span k { style extends eyebrow {} text sectionName }
+        h1 title { style extends serifHeadline { fontSize: 28px } text boardTitle }
+      }
+      span sub { style { fontSize: 13px
+          color: t.textSecondary } text blurb }
+    }
+    div kpis {
+      style { display: grid
+          gridTemplateColumns: repeat(4, minmax(0, 1fr))
+          gap: 12px }
+      div c1(mode: t.block) {
+        style extends blockPanel {}
+        span l { style extends eyebrow {} text k1 }
+        span v { style extends condensedDisplay { fontSize: 40px
+          color: t.accentInk } text m1 }
+      }
+      div c2(mode: t.block) {
+        style extends blockPanel {}
+        span l { style extends eyebrow {} text k2 }
+        span v { style extends condensedDisplay { fontSize: 40px
+          color: t.text } text m2 }
+      }
+      div c3(mode: t.block) {
+        style extends blockPanel {}
+        span l { style extends eyebrow {} text k3 }
+        span v { style extends condensedDisplay { fontSize: 40px
+          color: t.text } text m3 }
+      }
+      div c4(mode: t.block) {
+        style extends blockPanel {}
+        span l { style extends eyebrow {} text "TOTAL" }
+        span v { style extends condensedDisplay { fontSize: 40px
+          color: t.text } text m4 }
+      }
+    }
+    div tableBox {
+      style extends topHairline { display: flex
+          flexDirection: column
+          gap: 10px }
+      div r1 {
+        style { display: flex
+          justifyContent: space-between
+          alignItems: center
+          paddingBottom: 10px
+          borderBottomStyle: solid
+          borderBottomWidth: 1px
+          borderBottomColor: t.borderSubtle }
+        span t1 { style { fontSize: 15px
+          fontWeight: 600 } text h1 }
+        span v1 { style { fontSize: 14px
+          fontWeight: 700
+          color: t.accentInk
+          fontVariantNumeric: tabular-nums } text m1 }
+      }
+      div r2 {
+        style { display: flex
+          justifyContent: space-between
+          alignItems: center
+          paddingBottom: 10px
+          borderBottomStyle: solid
+          borderBottomWidth: 1px
+          borderBottomColor: t.borderSubtle }
+        span t2 { style { fontSize: 15px
+          fontWeight: 600 } text h2 }
+        span v2 { style { fontSize: 14px
+          fontWeight: 700
+          color: t.textSecondary
+          fontVariantNumeric: tabular-nums } text m2 }
+      }
+      div r3 {
+        style { display: flex
+          justifyContent: space-between
+          alignItems: center }
+        span t3 { style { fontSize: 15px
+          fontWeight: 600 } text h3 }
+        span v3 { style { fontSize: 14px
+          fontWeight: 700
+          color: t.textSecondary
+          fontVariantNumeric: tabular-nums } text m3 }
+      }
+    }
+  }
+}
+
+// 6. Study / Lesson / Flashcards / Practice Log archetype
+public component StudyBoard {
+  prop boardTitle: string = "Study Guide"
+  prop sectionName: string = "Study"
+  prop blurb: string = ""
+  prop k1: string = "UNIT 01"
+  prop k2: string = "CHECKPOINT"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop d1: string = ""
+  prop d2: string = ""
+  prop m1: string = "78%"
+
+  render div root {
+    style extends boardChrome {}
+    header head {
+      style { display: flex
+          justifyContent: space-between
+          alignItems: center
+          borderBottomStyle: solid
+          borderBottomWidth: 1px
+          borderBottomColor: t.borderSubtle
+          paddingBottom: 12px }
+      div lhs {
+        style { display: flex
+          flexDirection: column
+          gap: 4px }
+        span k { style extends eyebrow {} text sectionName }
+        h1 title { style extends serifHeadline { fontSize: 28px } text boardTitle }
+      }
+      span pct { style extends condensedDisplay { fontSize: 34px
+          color: t.accentInk } text m1 }
+    }
+    div card(mode: t.block) {
+      style extends blockPanel { padding: 24px
+          gap: 12px }
+      span k { style extends eyebrow {} text k1 }
+      h2 prompt { style extends serifHeadline { fontSize: 26px } text h1 }
+      p body { style { margin: 0px
+          fontSize: 15px
+          lineHeight: 1.5
+          color: t.textSecondary } text d1 }
+      div actions {
+        style { display: flex
+          gap: 10px
+          paddingTop: 6px }
+        span b1 { style { padding: 7px 16px
+          borderRadius: t.radiusPill
+          background: t.accentSolid
+          color: t.onAccentSolid
+          fontSize: 13px
+          fontWeight: 600 } text "Reveal answer" }
+        span b2 { style { padding: 7px 16px
+          borderRadius: t.radiusPill
+          background: t.fill
+          color: t.text
+          fontSize: 13px
+          fontWeight: 600 } text "Next card →" }
+      }
+    }
+    div nextRow {
+      style { display: grid
+          gridTemplateColumns: 1fr 1fr
+          gap: 14px }
+      div s1 { style extends topHairline { display: flex
+          flexDirection: column
+          gap: 4px }
+          span k { style extends eyebrow {} text k2 }
+          span t { style { fontSize: 15px
+          fontWeight: 600 } text h2 } }
+      div s2 { style extends topHairline { display: flex
+          flexDirection: column
+          gap: 4px }
+          span k { style extends eyebrow {} text "UP NEXT" }
+          span t { style { fontSize: 15px
+          fontWeight: 600 } text h3 } }
+    }
+  }
+}
+
+// 7. Audio / Podcasts / Mentions archetype
+public component AudioBoard {
+  prop boardTitle: string = "Podcasts"
+  prop sectionName: string = "Audio"
+  prop blurb: string = ""
+  prop k1: string = "NOW PLAYING"
+  prop k2: string = "EPISODES"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop d1: string = ""
+  prop m1: string = "42:18"
+  prop m2: string = "28:05"
+
+  render div root {
+    style extends boardChrome {}
+    header head {
+      style { display: flex
+          justifyContent: space-between
+          alignItems: baseline
+          borderBottomStyle: solid
+          borderBottomWidth: 1px
+          borderBottomColor: t.borderSubtle
+          paddingBottom: 12px }
+      h1 title { style extends serifHeadline { fontSize: 30px } text boardTitle }
+      span sub { style { fontSize: 13px
+          color: t.textSecondary } text blurb }
+    }
+    div hero(mode: t.block) {
+      style extends blockPanel { flexDirection: row
+          alignItems: center
+          gap: 18px
+          padding: 18px }
+      div art {
+        style { width: 96px
+          height: 96px
+          borderRadius: t.radiusSm
+          background: t.accentSolid
+          color: t.onAccentSolid
+          display: flex
+          alignItems: center
+          justifyContent: center
+          flexShrink: 0 }
+        span sym { style extends condensedDisplay { fontSize: 28px
+          color: t.onAccentSolid } text "PLAY" }
+      }
+      div info {
+        style { display: flex
+          flexDirection: column
+          gap: 6px
+          flex: 1 }
+        span k { style extends eyebrow {} text k1 }
+        h2 ep { style extends serifHeadline { fontSize: 22px } text h1 }
+        p desc { style { margin: 0px
+          fontSize: 13px
+          color: t.textSecondary } text d1 }
+      }
+      span dur { style extends condensedDisplay { fontSize: 24px
+          color: t.accentInk } text m1 }
+    }
+    div queue {
+      style { display: flex
+          flexDirection: column
+          gap: 12px }
+      span k { style extends eyebrow {} text k2 }
+      div q1 { style extends topHairline { display: flex
+          justifyContent: space-between }
+          span t { style { fontSize: 15px
+          fontWeight: 600 } text h2 }
+          span d { style { fontSize: 13px
+          color: t.textSecondary } text m2 } }
+      div q2 { style extends topHairline { display: flex
+          justifyContent: space-between }
+          span t { style { fontSize: 15px
+          fontWeight: 600 } text h3 }
+          span d { style { fontSize: 13px
+          color: t.textSecondary } text "19:40" } }
+    }
+  }
+}
+
+// 8. Tools / Research Desk / Code Docs / Vault / How-To archetype
+public component ToolsBoard {
+  prop boardTitle: string = "Research Desk"
+  prop sectionName: string = "Tools"
+  prop blurb: string = ""
+  prop k1: string = "WORKSPACE"
+  prop k2: string = "INSPECTOR"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop h4: string = ""
+  prop d1: string = ""
+  prop d2: string = ""
+
+  render div root {
+    style extends boardChrome {}
+    div shell {
+      style { display: grid
+          gridTemplateColumns: 210px minmax(0, 1fr)
+          gap: 22px
+          flex: 1 }
+      aside navRail(mode: t.block) {
+        style extends blockPanel { gap: 10px }
+        span sec { style extends eyebrow {} text sectionName }
+        strong name { style { fontSize: 17px
+          fontWeight: 700 } text boardTitle }
+        span i1 { style { fontSize: 13px
+          fontWeight: 600
+          color: t.accentInk
+          paddingTop: 6px } text h1 }
+        span i2 { style { fontSize: 13px
+          color: t.textSecondary } text h2 }
+        span i3 { style { fontSize: 13px
+          color: t.textSecondary } text h3 }
+        span i4 { style { fontSize: 13px
+          color: t.textSecondary } text h4 }
+      }
+      div main {
+        style { display: flex
+          flexDirection: column
+          gap: 14px }
+        span k { style extends eyebrow {} text k1 }
+        h1 heading { style extends serifHeadline { fontSize: 28px } text h1 }
+        p desc { style { margin: 0px
+          fontSize: 14px
+          lineHeight: 1.5
+          color: t.textSecondary } text d1 }
+        div detail(mode: t.block) {
+          style extends blockPanel {}
+          span k2lbl { style extends eyebrow {} text k2 }
+          p d2txt { style { margin: 0px
+          fontSize: 13px
+          lineHeight: 1.5
+          color: t.text } text d2 }
+        }
+      }
+    }
+  }
+}
+
+// 9. Notes / Workspace / Editor / Tasks / Calendar / Query archetype
+public component NotesBoard {
+  prop boardTitle: string = "Workspace"
+  prop sectionName: string = "Notes"
+  prop blurb: string = ""
+  prop k1: string = "NOTES"
+  prop k2: string = "PROPERTIES"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop h4: string = ""
+  prop d1: string = ""
+  prop d2: string = ""
+
+  render div root {
+    style extends boardChrome {}
+    div shell {
+      style { display: grid
+          gridTemplateColumns: 190px minmax(0, 1fr) 210px
+          gap: 20px
+          flex: 1 }
+      aside sidebar {
+        style { display: flex
+          flexDirection: column
+          gap: 8px
+          borderRightStyle: solid
+          borderRightWidth: 1px
+          borderRightColor: t.borderSubtle
+          paddingRight: 16px }
+        span sec { style extends eyebrow {} text sectionName }
+        strong name { style { fontSize: 16px
+          fontWeight: 700
+          paddingBottom: 6px } text boardTitle }
+        span a1 { style { padding: 6px 10px
+          borderRadius: t.radiusXs
+          background: t.accentTint
+          color: t.accentInk
+          fontSize: 13px
+          fontWeight: 600 } text h1 }
+        span a2 { style { padding: 6px 10px
+          fontSize: 13px
+          color: t.textSecondary } text h2 }
+        span a3 { style { padding: 6px 10px
+          fontSize: 13px
+          color: t.textSecondary } text h3 }
+      }
+      div canvas {
+        style { display: flex
+          flexDirection: column
+          gap: 12px }
+        span k { style extends eyebrow {} text k1 }
+        h1 heading { style extends serifHeadline { fontSize: 28px } text h1 }
+        p desc { style { margin: 0px
+          fontSize: 14px
+          lineHeight: 1.5
+          color: t.textSecondary } text d1 }
+        div row1 { style extends topHairline { fontSize: 14px
+          fontWeight: 600 } text h2 }
+        div row2 { style extends topHairline { fontSize: 14px
+          fontWeight: 600 } text h3 }
+        div row3 { style extends topHairline { fontSize: 14px
+          fontWeight: 600 } text h4 }
+      }
+      aside props(mode: t.block) {
+        style extends blockPanel {}
+        span k { style extends eyebrow {} text k2 }
+        p note { style { margin: 0px
+          fontSize: 13px
+          lineHeight: 1.45
+          color: t.textSecondary } text d2 }
+        span chip { style { alignSelf: flex-start
+          padding: 4px 10px
+          borderRadius: t.radiusPill
+          background: t.accentSolid
+          color: t.onAccentSolid
+          fontSize: 11px
+          fontWeight: 600 } text blurb }
+      }
+    }
+  }
+}
+
+// 10. Phone mobile archetype (393x852)
+public component PhoneBoard {
+  prop boardTitle: string = "Phone"
+  prop sectionName: string = "Phone"
+  prop blurb: string = ""
+  prop k1: string = "TODAY"
+  prop k2: string = "UPDATES"
+  prop h1: string = ""
+  prop h2: string = ""
+  prop h3: string = ""
+  prop d1: string = ""
+
+  render div root {
+    style extends boardChrome {
+      padding: 20px 18px 24px 18px
+      borderRadius: 36px
+      borderStyle: solid
+      borderWidth: 1px
+      borderColor: t.borderStrong
+    }
+    div status {
+      style { display: flex
+          justifyContent: space-between
+          fontSize: 12px
+          fontWeight: 700 }
+      span time { text "9:41" }
+      span net { text "5G · 100%" }
+    }
+    h1 title { style extends serifHeadline { fontSize: 30px } text boardTitle }
+    div card1(mode: t.block) {
+      style extends blockPanel {}
+      span k { style extends eyebrow {} text k1 }
+      h2 t1 { style extends serifHeadline { fontSize: 20px } text h1 }
+      p p1 { style { margin: 0px
+          fontSize: 13px
+          lineHeight: 1.45
+          color: t.textSecondary } text d1 }
+    }
+    div card2(mode: t.block) {
+      style extends blockPanel {}
+      span k { style extends eyebrow {} text k2 }
+      h3 t2 { style extends serifHeadline { fontSize: 18px } text h2 }
+    }
+    div card3(mode: t.block) {
+      style extends blockPanel {}
+      h3 t3 { style extends serifHeadline { fontSize: 18px } text h3 }
+    }
+  }
+}

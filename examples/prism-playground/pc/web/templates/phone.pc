@@ -1,0 +1,67 @@
+target html
+
+import "./kit.pc" as kit
+
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+
+// Phone Templates (1 boards)
+
+/**
+ * Phone: Phone (template-phone)
+ * @frame(x: 40, y: 40, width: 393, height: 760)
+ */
+public component PhoneBoard {
+  render div frameRoot {
+    style { width: 100%
+          minHeight: 100% }
+    kit.PhoneBoard(boardTitle: "Phone", sectionName: "Phone", blurb: "One local news app on a phone: feed, story, filters, ask", k1: "TRANSIT", k2: "LIBRARIES", h1: "Council backs bus lanes on Mill Road after a two-hour hearing", h2: "East branch library opens on Sundays from January", h3: "Water bills rise 4 percent in July, the first rise since 2022", d1: "The 5 to 2 vote paints the lanes by March. Shop owners asked for loading zones; staff will bring a plan in January.")
+  }
+}
+

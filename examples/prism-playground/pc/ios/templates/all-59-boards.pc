@@ -1,0 +1,1311 @@
+target swiftui
+
+import "./kit.pc" as kit
+// Master SwiftUI Native Wall: All 59 Prism UI Template Boards grouped in 8 rows
+
+// ── Row: News (15) ──
+/**
+ * SwiftUI Native — News: News (template-news)
+ * @frame(x: 40, y: 40, width: 540, height: 480)
+ */
+public component NewsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "News",
+      sectionName: "News",
+      blurb: "A news topic page with a grid of story cards",
+      k1: "POPULAR",
+      k2: "FOR YOU",
+      h1: "Sample County Mails Thousands of Delayed Placeholder Registrations",
+      h2: "Mockrosoft Repackages Its Assistant as an Enterprise Stub",
+      h3: "Appeals Court Upholds Ruling in Example v. Fixture Labs",
+      d1: "A fixture error in a third-party update left counties rushing to clear a backlog before the synthetic deadline.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Broadsheet (template-broadsheet)
+ * @frame(x: 640, y: 40, width: 540, height: 480)
+ */
+public component BroadsheetBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Broadsheet",
+      sectionName: "News",
+      blurb: "A public newspaper front page, sections, and articles",
+      k1: "COMMUNITY",
+      k2: "PUBLIC LIFE",
+      h1: "Minnesota, Together.",
+      h2: "The Neighbors Who Keep Showing Up, One Grocery Box at a Time",
+      h3: "Three Libraries Test Later Weeknight Hours",
+      d1: "The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through Decembe…",
+      m1: "50%",
+      m2: "400"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Broadsheet by time (template-broadsheet-by-time)
+ * @frame(x: 1240, y: 40, width: 540, height: 480)
+ */
+public component BroadsheetByTimeBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Broadsheet by time",
+      sectionName: "News",
+      blurb: "The broadsheet fitted to 1, 3 or 10 minutes; stories open in place",
+      k1: "1 MIN",
+      k2: "3 MIN",
+      h1: "Front page by time",
+      h2: "Reading time",
+      h3: "Show less",
+      d1: "titleLead",
+      m1: "3",
+      m2: "400"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Front page (template-front-page)
+ * @frame(x: 1840, y: 40, width: 540, height: 480)
+ */
+public component FrontPageBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Front page",
+      sectionName: "News",
+      blurb: "A front page of briefs; each slot’s size sets how much it says",
+      k1: "TRANSIT",
+      k2: "SCHOOLS",
+      h1: "Larkfield’s ferry is back, and the fare is staying put",
+      h2: "Later school start wins a first vote, with buses still the catch",
+      h3: "Night market vendors get one permit instead of three",
+      d1: "The Mathilde went back on the water after eleven weeks of hull repairs, and the board kept the $4 fare until it votes…",
+      m1: "1200",
+      m2: "900"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Story front (template-story-front)
+ * @frame(x: 2440, y: 40, width: 540, height: 480)
+ */
+public component StoryFrontBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Story front",
+      sectionName: "News",
+      blurb: "A reader’s front page and library: briefs, rows, topics",
+      k1: "TRANSIT",
+      k2: "SCHOOLS",
+      h1: "Larkfield’s ferry is back, and the fare is staying put",
+      h2: "Later school start wins a first vote, with buses still the catch",
+      h3: "Night market vendors get one permit instead of three",
+      d1: "The Mathilde went back on the water after eleven weeks of hull repairs, and the board kept the $4 fare until it votes…",
+      m1: "8:40",
+      m2: "3 → 1"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: News reader (template-news-reader)
+ * @frame(x: 3040, y: 40, width: 540, height: 480)
+ */
+public component NewsReaderBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "News reader",
+      sectionName: "News",
+      blurb: "A news reader: a day’s stories, each opening in place into its evidence",
+      k1: "MARA ELLISON",
+      k2: "CHAIR, LARKHAVEN TRANSI…",
+      h1: "What changes",
+      h2: "Who it affects",
+      h3: "Transit board approves a year of free rides on the downtown loop",
+      d1: "Free for a year",
+      m1: "0 0 28 28",
+      m2: "3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: News reader, in columns (template-news-columns)
+ * @frame(x: 3640, y: 40, width: 540, height: 480)
+ */
+public component NewsColumnsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "News reader, in columns",
+      sectionName: "News",
+      blurb: "The news reader in three columns: stories, the story, its sources",
+      k1: "MARA ELLISON",
+      k2: "CHAIR, LARKHAVEN TRANSI…",
+      h1: "What changes",
+      h2: "Who it affects",
+      h3: "Transit board approves a year of free rides on the downtown loop",
+      d1: "Free for a year",
+      m1: "0 0 28 28",
+      m2: "3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Vertical stories (template-stories)
+ * @frame(x: 4240, y: 40, width: 540, height: 480)
+ */
+public component StoriesBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Vertical stories",
+      sectionName: "News",
+      blurb: "A paper’s vertical stories, and the day told one screen at a time",
+      k1: "THIS MORNING",
+      k2: "TRANSIT",
+      h1: "Four things before you head out.",
+      h2: "The Fenwick Street bridge closes to cars at 9 tonight.",
+      h3: "Buses 4 and 12 go by Mill Road until it reopens.",
+      d1: "A bridge closes tonight, frost by dawn, a budget passed, and the market moves indoors.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Live blog (template-live-blog)
+ * @frame(x: 4840, y: 40, width: 540, height: 480)
+ */
+public component LiveBlogBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Live blog",
+      sectionName: "News",
+      blurb: "Breaking news as it comes: posts newest first under what we know",
+      k1: "LIVE · WRENMOUTH",
+      k2: "WHAT WE KNOW",
+      h1: "Water main breaks under Market Street",
+      h2: "A main has broken under Market Street",
+      h3: "Market Street closed from Tanner Lane to the quay",
+      d1: "What we know",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Examined claim (template-examined-claim)
+ * @frame(x: 5440, y: 40, width: 540, height: 480)
+ */
+public component ExaminedClaimBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Examined claim",
+      sectionName: "News",
+      blurb: "One claim examined: the story, its wiki entry, and who says what",
+      k1: "NEWS · HARBOR LEDGER",
+      k2: "REFERENCE · BAYSIDE WIKI",
+      h1: "Notice 1142: Harbor Street terminal closure",
+      h2: "Harbor Street pier: underwater inspection",
+      h3: "Ferry boardings by stop, 2025",
+      d1: "Worn pilings under the pier shut Bayside’s busiest terminal from November 3. Boats call at Canal Row instead.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Two accounts (template-two-accounts)
+ * @frame(x: 6040, y: 40, width: 540, height: 480)
+ */
+public component TwoAccountsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Two accounts",
+      sectionName: "News",
+      blurb: "Two sources on one event, side by side, and what each rests on",
+      k1: "TWO ACCOUNTS · OSTMERE",
+      k2: "ENTRY 14",
+      h1: "The Linnet at the north breakwater",
+      h2: "The two accounts, point by point",
+      h3: "Harbor office",
+      d1: "The evening ferry from Corran struck the harbor wall on November 1. The harbor office and the Ostmere Ledger tell it…",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Where sources stand (template-where-sources-stand)
+ * @frame(x: 6640, y: 40, width: 540, height: 480)
+ */
+public component WhereSourcesStandBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Where sources stand",
+      sectionName: "News",
+      blurb: "One contested claim, a sentence per row: where each source stands",
+      k1: "NORTHMERE · TRAFFIC",
+      k2: "WHERE THE SOURCES STAND…",
+      h1: "Closing Weir Lane made it quieter without moving the traffic elsewhere",
+      h2: "Weir Lane: six months on",
+      h3: "What we counted",
+      d1: "All four sources agree the lane is quieter. They split on where its traffic went and on what the people who live on i…",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Debate (template-debate)
+ * @frame(x: 7240, y: 40, width: 540, height: 480)
+ */
+public component DebateBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Debate",
+      sectionName: "News",
+      blurb: "Two op-eds, point by point: each writer’s stance and own words",
+      k1: "OPINION · HALDEN COURIER",
+      k2: "THE TWO OP-EDS, POINT B…",
+      h1: "Should Ferry Street stay closed to cars?",
+      h2: "The trial brought more customers to Ferry Street’s shops.",
+      h3: "The street was safer with no cars on it.",
+      d1: "Halden closed its main street to cars for a four-month trial. The council votes on November 18. Two op-eds, point by…",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Timelines (template-timelines)
+ * @frame(x: 7840, y: 40, width: 540, height: 480)
+ */
+public component TimelinesBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Timelines",
+      sectionName: "News",
+      blurb: "One running story in time: the week’s shape, then its dispatches",
+      k1: "RUNNING STORY",
+      k2: "REGIONAL WEATHER OFFICE",
+      h1: "High water on the Sable",
+      h2: "Nov 5, 7:40 AM",
+      h3: "Dispatches",
+      d1: "A week of the river at Larkfield, from the first rain to the crest.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — News: Entity index (template-entity-index)
+ * @frame(x: 8440, y: 40, width: 540, height: 480)
+ */
+public component EntityIndexBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Entity index",
+      sectionName: "News",
+      blurb: "An index of names in columns, each opening the passages that name it",
+      k1: "THE WRENFIELD LEDGER ·…",
+      k2: "ALL",
+      h1: "Index of names",
+      h2: "Rowing Club wins its first regatta",
+      h3: "The ferry slip reopens after six weeks",
+      d1: "Phone book",
+      m1: "1 / -1",
+      m2: "+18%"
+    )
+  }
+}
+
+// ── Row: Reading (14) ──
+/**
+ * SwiftUI Native — Reading: Article (template-article)
+ * @frame(x: 40, y: 640, width: 540, height: 480)
+ */
+public component ArticleBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Article",
+      sectionName: "Reading",
+      blurb: "One story as a newspaper article, its evidence beside it",
+      k1: "HIGHLIGHTS",
+      k2: "PERSPECTIVES",
+      h1: "Highlights",
+      h2: "Perspectives",
+      h3: "The story so far",
+      d1: "Route 1 riders pay nothing from January 5. A state grant covers the lost fares for a year; nobody has said who pays f…",
+      m1: "400",
+      m2: "500"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Long read (template-long-read)
+ * @frame(x: 640, y: 640, width: 540, height: 480)
+ */
+public component LongReadBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Long read",
+      sectionName: "Reading",
+      blurb: "A long read: sections at their first paragraph, notes in the margin",
+      k1: "THE HEAT WALKS · PART 3…",
+      k2: "OPENING",
+      h1: "Shade is a route, not a tree",
+      h2: "The exposed mile",
+      h3: "A measurement people can feel",
+      d1: "A made-up walk audit shows why a comfortable block depends less on one landmark tree than on an unbroken run of small…",
+      m1: "2.3",
+      m2: "14"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Explainer (template-explainer)
+ * @frame(x: 1240, y: 640, width: 540, height: 480)
+ */
+public component ExplainerBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Explainer",
+      sectionName: "Reading",
+      blurb: "One topic at your depth: each section at its point, questions answered",
+      k1: "EXPLAINER · SAMPLETON W…",
+      k2: "NEW TO THIS",
+      h1: "How your water rate is set",
+      h2: "What the rate pays for",
+      h3: "It starts as a budget",
+      d1: "From the utility’s budget to the number on your bill, in six steps.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: A letter (template-letter)
+ * @frame(x: 1840, y: 640, width: 540, height: 480)
+ */
+public component LetterBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "A letter",
+      sectionName: "Reading",
+      blurb: "A quiet page: a short story, then a letter from the desk",
+      k1: "TRANSIT",
+      k2: "AFTER AN ARTICLE",
+      h1: "The Mathilde is back on the water",
+      h2: "After an article",
+      h3: "A letter from the river desk",
+      d1: "Larkfield’s ferry made its first crossing in eleven weeks on Wednesday. The fare stays where it is, for now.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Chapter book (template-chapter-book)
+ * @frame(x: 2440, y: 640, width: 540, height: 480)
+ */
+public component ChapterBookBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Chapter book",
+      sectionName: "Reading",
+      blurb: "A book in chapters, each on its own page color",
+      k1: "A KEEPER’S NOTEBOOK",
+      k2: "FOREWORD",
+      h1: "A Year at Sample Point",
+      h2: "Spring",
+      h3: "Summer",
+      d1: "Four seasons at a small light on a made-up coast, one chapter each.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Annotated essay (template-annotated-essay)
+ * @frame(x: 3040, y: 640, width: 540, height: 480)
+ */
+public component AnnotatedEssayBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Annotated essay",
+      sectionName: "Reading",
+      blurb: "One essay whose margin holds its notes, glosses and figures",
+      k1: "ESSAY",
+      k2: "PLACEHOLDER FIELD BOOKS…",
+      h1: "The chart that was wrong in the right places",
+      h2: "A chart in a drawer",
+      h3: "How a bay was measured",
+      d1: "An 1871 survey of Sample Bay put the channel a boat’s length off, and no ship that sailed by it ran aground. On choos…",
+      m1: "1,412",
+      m2: "3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Focus reading (template-focus-reading)
+ * @frame(x: 3640, y: 640, width: 540, height: 480)
+ */
+public component FocusReadingBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Focus reading",
+      sectionName: "Reading",
+      blurb: "One long essay on a bare page; text off the reading line softens",
+      k1: "FOCUS BLUR",
+      k2: "ABOUT FOCUS BLUR",
+      h1: "The climb",
+      h2: "The notebook",
+      h3: "Why it keeps going",
+      d1: "Focus blur",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Highlight and keep (template-highlights)
+ * @frame(x: 4240, y: 640, width: 540, height: 480)
+ */
+public component HighlightsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Highlight and keep",
+      sectionName: "Reading",
+      blurb: "Read with a marker: mark words, and keep the marks beside the text",
+      k1: "THE SHED THAT LENDS DRI…",
+      k2: "INES PLACEHOLDER",
+      h1: "The shed that lends drills",
+      h2: "Ines Placeholder",
+      h3: "How lending works",
+      d1: "A tool library on Sample Street has lent the same 400 tools for eleven years. Almost nothing has gone missing.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Clippings (template-clippings)
+ * @frame(x: 4840, y: 640, width: 540, height: 480)
+ */
+public component ClippingsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Clippings",
+      sectionName: "Reading",
+      blurb: "A long report beside the clips and notes you kept from it",
+      k1: "N MORE WORDS",
+      k2: "PUBLIC REPORT",
+      h1: "Street trees and summer heat",
+      h2: "In brief",
+      h3: "How the trees were counted",
+      d1: "Larchmere’s 2026 canopy survey: where the shade is, where it isn’t, and what it would take to close the gap.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Reading room (template-reading-room)
+ * @frame(x: 5440, y: 640, width: 540, height: 480)
+ */
+public component ReadingRoomBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Reading room",
+      sectionName: "Reading",
+      blurb: "A long document beside a rail that holds your section, whole",
+      k1: "LEVELS ON THE MILL STRE…",
+      k2: "READING KEYS",
+      h1: "Flood warden field manual",
+      h2: "Your stretch",
+      h3: "Before the season",
+      d1: "For volunteer wardens on the Ashby River between the Hollins weir and the Low Lane footbridge. Edition 4, spring 2026.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Keyboard reader (template-keyboard-reader)
+ * @frame(x: 6040, y: 640, width: 540, height: 480)
+ */
+public component KeyboardReaderBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Keyboard reader",
+      sectionName: "Reading",
+      blurb: "A long nested policy read from the keys: move, fold, open, peek",
+      k1: "SHOW SECTIONS ONLY",
+      k2: "SHOW SECTIONS AND SUBSE…",
+      h1: "Lending and use policy",
+      h2: "Reading keys",
+      h3: "Show sections only",
+      d1: "Adopted by the library board on 4 March 2026. It replaces the 2019 policy.",
+      m1: "3",
+      m2: "2.3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Read aloud (template-read-aloud)
+ * @frame(x: 6640, y: 640, width: 540, height: 480)
+ */
+public component ReadAloudBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Read aloud",
+      sectionName: "Reading",
+      blurb: "A short speech in a large teleprompter, for reading aloud",
+      k1: "LINE",
+      k2: "PHRASE",
+      h1: "Reopening the Calloway reading room",
+      h2: "ArrowLeft",
+      h3: "ArrowRight",
+      d1: "ArrowLeft",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: The story so far (template-story-so-far)
+ * @frame(x: 7240, y: 640, width: 540, height: 480)
+ */
+public component StorySoFarBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "The story so far",
+      sectionName: "Reading",
+      blurb: "An article that ends in the story so far, each line backed",
+      k1: "TRANSPORT",
+      k2: "STILL OPEN",
+      h1: "The Calder Street bridge stays shut into the new year",
+      h2: "Changed · Nov 4",
+      h3: "Calder Street bridge",
+      d1: "A late part pushes the reopening of Larkfield’s busiest crossing back by five weeks.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Reading: Biography (template-biography)
+ * @frame(x: 7840, y: 640, width: 540, height: 480)
+ */
+public component BiographyBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Biography",
+      sectionName: "Reading",
+      blurb: "A life in dated passages under a lifeline that follows the reading",
+      k1: "GULL HARBOR LIVES",
+      k2: "TERN ISLAND",
+      h1: "Hester Kallio, 94, the pilot who knew every rock",
+      h2: "Tern Island",
+      h3: "The mainland",
+      d1: "She ran the Gull Harbor ferry for twenty-nine years, then the harbor itself, and has written down the tide every morn…",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+// ── Row: Numbers (6) ──
+/**
+ * SwiftUI Native — Numbers: Data report (template-data-report)
+ * @frame(x: 40, y: 1240, width: 540, height: 480)
+ */
+public component DataReportBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Data report",
+      sectionName: "Numbers",
+      blurb: "A field report whose sentences light the figures they name",
+      k1: "SUMMARY",
+      k2: "SEGMENT MEASUREMENTS",
+      h1: "Shade Route Field Audit",
+      h2: "Corridor dataset",
+      h3: "Methodology",
+      d1: "Midday exposure along the 2.3-kilometre pedestrian corridor between North Library and the Eighth Street clinic.",
+      m1: "1:30",
+      m2: "2.3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: What changed (template-what-changed)
+ * @frame(x: 640, y: 1240, width: 540, height: 480)
+ */
+public component WhatChangedBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "What changed",
+      sectionName: "Numbers",
+      blurb: "A change a year on: what got better, what got worse, what’s unknown",
+      k1: "ONE YEAR ON",
+      k2: "REACH",
+      h1: "What changed when Larkfield redrew its buses",
+      h2: "What got better",
+      h3: "What got worse",
+      d1: "Fourteen straight routes replaced twenty-two winding ones. More people ride and waits are shorter; some people walk f…",
+      m1: "31",
+      m2: "2024"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: The numbers (template-the-numbers)
+ * @frame(x: 1240, y: 1240, width: 540, height: 480)
+ */
+public component TheNumbersBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "The numbers",
+      sectionName: "Numbers",
+      blurb: "A town’s year in figures; sentences light the bars they name",
+      k1: "THE YEAR IN FIGURES",
+      k2: "LOANS",
+      h1: "Alder Bend’s 2025, in numbers",
+      h2: "Books lent",
+      h3: "Money spent",
+      d1: "Three things the town counted closely this year: books lent, money spent, buses on time.",
+      m1: "$0.4M",
+      m2: "$400K"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: Financials (template-financials)
+ * @frame(x: 1840, y: 1240, width: 540, height: 480)
+ */
+public component FinancialsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Financials",
+      sectionName: "Numbers",
+      blurb: "A company’s money: runway, where costs flow, the monthly statement",
+      k1: "ALL COHORTS",
+      k2: "PAID BACK",
+      h1: "Coming in",
+      h2: "Going out",
+      h3: "Catch decisions before the vote",
+      d1: "Updates launched",
+      m1: "10%",
+      m2: "4 3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: Cohorts (template-cohorts)
+ * @frame(x: 2440, y: 1240, width: 540, height: 480)
+ */
+public component CohortsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Cohorts",
+      sectionName: "Numbers",
+      blurb: "Readers by the month they joined: retention and payback",
+      k1: "ALL COHORTS",
+      k2: "PAID BACK",
+      h1: "Coming in",
+      h2: "Going out",
+      h3: "Catch decisions before the vote",
+      d1: "Updates launched",
+      m1: "10%",
+      m2: "4 3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Numbers: Guess the numbers (template-guess-the-numbers)
+ * @frame(x: 3040, y: 1240, width: 540, height: 480)
+ */
+public component GuessTheNumbersBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Guess the numbers",
+      sectionName: "Numbers",
+      blurb: "A run of guesses about one river, then how close you were",
+      k1: "KILOMETRES, SOURCE TO S…",
+      k2: "BRIDGES OVER THE RIVER",
+      h1: "The Ostry, in five numbers",
+      h2: "How long is the Ostry, from its spring under the pass to the sea?",
+      h3: "How many bridges cross it?",
+      d1: "The river that runs through Kellen Ford, from the pass to the sea. Guess each figure before you see it.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+// ── Row: Study (4) ──
+/**
+ * SwiftUI Native — Study: Study guide (template-study-guide)
+ * @frame(x: 40, y: 1840, width: 540, height: 480)
+ */
+public component StudyGuideBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Study guide",
+      sectionName: "Study",
+      blurb: "Where a student is in a unit: lessons, what’s due, links to cards and l…",
+      k1: "BEHAVIOR",
+      k2: "SENSES",
+      h1: "The lumen moth migration",
+      h2: "Leaving the valley",
+      h3: "Steering by lichen glow",
+      d1: "Why a small moth crosses a cold mountain pass in the dark, and how anyone counts it.",
+      m1: "2026-11-06",
+      m2: "2026-11-09"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Study: Study lesson (template-study-lesson)
+ * @frame(x: 640, y: 1840, width: 540, height: 480)
+ */
+public component StudyLessonBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Study lesson",
+      sectionName: "Study",
+      blurb: "One lesson as a reading page: a guess first, then the next lesson",
+      k1: "BEHAVIOR",
+      k2: "SENSES",
+      h1: "The lumen moth migration",
+      h2: "Leaving the valley",
+      h3: "Steering by lichen glow",
+      d1: "Why a small moth crosses a cold mountain pass in the dark, and how anyone counts it.",
+      m1: "2026-11-06",
+      m2: "2026-11-09"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Study: Flashcards (template-flashcards)
+ * @frame(x: 1240, y: 1840, width: 540, height: 480)
+ */
+public component FlashcardsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Flashcards",
+      sectionName: "Study",
+      blurb: "One deck of study cards, the page made for working it",
+      k1: "STUDY DECK",
+      k2: "CARD 4 OF 18",
+      h1: "Spaced-repetition study deck",
+      h2: "What distinguishes OKLCH from HSL?",
+      h3: "Why does Paperclip isolate style cascades?",
+      d1: "Front and back cards with confidence ratings, daily streak tracking, and keyboard shortcuts.",
+      m1: "18",
+      m2: "84%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Study: Practice log (template-practice-log)
+ * @frame(x: 1840, y: 1840, width: 540, height: 480)
+ */
+public component PracticeLogBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Practice log",
+      sectionName: "Study",
+      blurb: "A student’s study log: the term in weeks, the month large, the notes",
+      k1: "DAYS LOGGED",
+      k2: "LONGEST RUN",
+      h1: "The term so far",
+      h2: "Study days this term",
+      h3: "First week. Read the unit 1 overview twice and still mixed up scree…",
+      d1: "The term so far",
+      m1: "2026-08",
+      m2: "2026-11"
+    )
+  }
+}
+
+// ── Row: Audio (3) ──
+/**
+ * SwiftUI Native — Audio: Podcasts (template-podcasts)
+ * @frame(x: 40, y: 2440, width: 540, height: 480)
+ */
+public component PodcastsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Podcasts",
+      sectionName: "Audio",
+      blurb: "A catalog of podcasts to browse",
+      k1: "HOST",
+      k2: "GUEST",
+      h1: "Week of Aug 17, 2026 to Aug 21, 2026",
+      h2: "Week of Aug 10, 2026 to Aug 16, 2026",
+      h3: "Week of Aug 3, 2026 to Aug 9, 2026",
+      d1: "Search podcasts and episodes",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Audio: Podcast show (template-podcast-show)
+ * @frame(x: 640, y: 2440, width: 540, height: 480)
+ */
+public component PodcastShowBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Podcast show",
+      sectionName: "Audio",
+      blurb: "One show: its art, hosts, topics, and episodes",
+      k1: "HOST",
+      k2: "GUEST",
+      h1: "Week of Aug 17, 2026 to Aug 21, 2026",
+      h2: "Week of Aug 10, 2026 to Aug 16, 2026",
+      h3: "Week of Aug 3, 2026 to Aug 9, 2026",
+      d1: "Placeholder Economics Radio",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Audio: Mentions (template-mentions)
+ * @frame(x: 1240, y: 2440, width: 540, height: 480)
+ */
+public component MentionsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Mentions",
+      sectionName: "Audio",
+      blurb: "Where a film is mentioned across podcasts",
+      k1: "HOST",
+      k2: "GUEST",
+      h1: "Week of Aug 17, 2026 to Aug 21, 2026",
+      h2: "Week of Aug 10, 2026 to Aug 16, 2026",
+      h3: "Week of Aug 3, 2026 to Aug 9, 2026",
+      d1: "The Paper Lantern",
+      m1: "12m",
+      m2: "75k"
+    )
+  }
+}
+
+// ── Row: Tools (5) ──
+/**
+ * SwiftUI Native — Tools: Research desk (template-research-desk)
+ * @frame(x: 40, y: 3040, width: 540, height: 480)
+ */
+public component ResearchDeskBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Research desk",
+      sectionName: "Tools",
+      blurb: "A source, your clips and a chat, with keys for everything",
+      k1: "ASK ABOUT THE REVIEW",
+      k2: "CLEAR THE PICKED ROUTES",
+      h1: "Night buses in Port Ellery: a first-year review",
+      h2: "What the review asked",
+      h3: "Riders",
+      d1: "Six routes, one year, and a gap between 1 and 3 a.m. that no route covers.",
+      m1: "3",
+      m2: "4"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Tools: Code docs (template-code-docs)
+ * @frame(x: 640, y: 3040, width: 540, height: 480)
+ */
+public component CodeDocsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Code docs",
+      sectionName: "Tools",
+      blurb: "A library’s guide as a ruled document: code, contents, keys",
+      k1: "GUIDES",
+      k2: "ON THIS PAGE",
+      h1: "Retries and backoff",
+      h2: "Set a retry policy",
+      h3: "Options",
+      d1: "On this page",
+      m1: "5m",
+      m2: "3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Tools: Vault (template-vault)
+ * @frame(x: 1240, y: 3040, width: 540, height: 480)
+ */
+public component VaultBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Vault",
+      sectionName: "Tools",
+      blurb: "Two years of notes as a graph of typed links, with each note’s links",
+      k1: "MENTIONS",
+      k2: "PART OF",
+      h1: "Mentioned in",
+      h2: "Followed by",
+      h3: "Contradicts",
+      d1: "Mentioned in",
+      m1: "2024-11-06",
+      m2: "2024-11-07"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Tools: How-to (template-how-to)
+ * @frame(x: 1840, y: 3040, width: 540, height: 480)
+ */
+public component HowToBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "How-to",
+      sectionName: "Tools",
+      blurb: "A practical how-to: what it takes, every step at rest, questions",
+      k1: "HOW-TO · SAMPLETON WATER",
+      k2: "A BARREL",
+      h1: "Set up a rain barrel",
+      h2: "Pick the downspout",
+      h3: "Build a level base",
+      d1: "One barrel under one downspout. An afternoon’s work, and the city pays $40 of it back.",
+      m1: "$95",
+      m2: "$40"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Tools: Persona (template-persona)
+ * @frame(x: 2440, y: 3040, width: 540, height: 480)
+ */
+public component PersonaBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Persona",
+      sectionName: "Tools",
+      blurb: "One persona from a segment and interviews: a poster or a week",
+      k1: "ALL COHORTS",
+      k2: "PAID BACK",
+      h1: "Coming in",
+      h2: "Going out",
+      h3: "Catch decisions before the vote",
+      d1: "Updates launched",
+      m1: "10%",
+      m2: "4 3"
+    )
+  }
+}
+
+// ── Row: Notes (11) ──
+/**
+ * SwiftUI Native — Notes: Workspace (template-workspace)
+ * @frame(x: 40, y: 3640, width: 540, height: 480)
+ */
+public component WorkspaceBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Workspace",
+      sectionName: "Notes",
+      blurb: "A notes frame: nav column, file tabs, a side pane and a peek",
+      k1: "FILES",
+      k2: "CALENDAR",
+      h1: "Pinned",
+      h2: "Types",
+      h3: "Tags",
+      d1: "Side pane",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Editor (template-editor)
+ * @frame(x: 640, y: 3640, width: 540, height: 480)
+ */
+public component EditorBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Editor",
+      sectionName: "Notes",
+      blurb: "A Notion-style editor on Plate: blocks, / and @ menus, files that link",
+      k1: "LINK TO A FILE",
+      k2: "EMBED A FILE",
+      h1: "Blocks",
+      h2: "Media and layout",
+      h3: "Files",
+      d1: "Its title, in the line",
+      m1: "1.",
+      m2: "4 / 3"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: File page (template-file-page)
+ * @frame(x: 1240, y: 3640, width: 540, height: 480)
+ */
+public component FilePageBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "File page",
+      sectionName: "Notes",
+      blurb: "One file: its properties edited in place, its body and backlinks",
+      k1: "GLAZE LEAD",
+      k2: "KILN TECH",
+      h1: "Celadon 3",
+      h2: "Shino, carbon trap",
+      h3: "Mira Okafor",
+      d1: "A glaze we mix: what goes in, how it fires, how it came out.",
+      m1: "2026-03-14",
+      m2: "2026-02-02"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Type settings (template-type-settings)
+ * @frame(x: 1840, y: 3640, width: 540, height: 480)
+ */
+public component TypeSettingsBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Type settings",
+      sectionName: "Notes",
+      blurb: "One user-made type: icon, properties, templates, layout, fields",
+      k1: "ADD PROPERTY",
+      k2: "UNTITLED TYPE",
+      h1: "Add property",
+      h2: "Untitled type",
+      h3: "Icon and color",
+      d1: "Add property",
+      m1: "40%",
+      m2: "30%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Tasks (template-tasks)
+ * @frame(x: 2440, y: 3640, width: 540, height: 480)
+ */
+public component TasksBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Tasks",
+      sectionName: "Notes",
+      blurb: "Inbox, Today and Scheduled; tasks for people or agents, runs live",
+      k1: "QUEUED",
+      k2: "WORKING",
+      h1: "Read the question",
+      h2: "Found two likely causes",
+      h3: "Write a test into the question",
+      d1: "Two causes fit: a thick coat, or dust on the bisque. I’d add a test for each to your note.",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Calendar (template-calendar)
+ * @frame(x: 3040, y: 3640, width: 540, height: 480)
+ */
+public component CalendarBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Calendar",
+      sectionName: "Notes",
+      blurb: "Day notes and files by day: day, three days, month, a mini calendar",
+      k1: "NEW",
+      k2: "HAS A NOTE",
+      h1: "Celadon 4",
+      h2: "Shino 3",
+      h3: "tile-shino.png",
+      d1: "Has a note",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Links (template-links)
+ * @frame(x: 3640, y: 3640, width: 540, height: 480)
+ */
+public component LinksBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Links",
+      sectionName: "Notes",
+      blurb: "A file with its backlinks and its own graph; every link opens",
+      k1: "LINKS TO",
+      k2: "EMBEDS",
+      h1: "Linked from",
+      h2: "Embedded in",
+      h3: "Nothing links here yet.",
+      d1: "Linked from",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Type dashboard (template-type-dashboard)
+ * @frame(x: 4240, y: 3640, width: 540, height: 480)
+ */
+public component TypeDashboardBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Type dashboard",
+      sectionName: "Notes",
+      blurb: "One type of file: stacks by stage and query, three views, filters",
+      k1: "TITLE",
+      k2: "UPDATED",
+      h1: "Keepers",
+      h2: "Changed this week",
+      h3: "Glaze recipe",
+      d1: "Glaze recipe",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Tag page (template-tag-page)
+ * @frame(x: 4840, y: 3640, width: 540, height: 480)
+ */
+public component TagPageBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Tag page",
+      sectionName: "Notes",
+      blurb: "One tag’s files in any view, and the tags that share them",
+      k1: "TAG · #HOUSING",
+      k2: "GUIDE",
+      h1: "Housing & Tenant Rights",
+      h2: "Tenant Letter Clinic Offers Help Organizing Repair Requests",
+      h3: "A Reader’s Guide to Northside Housing Data",
+      d1: "Every note, story, guide, and resource linked under #housing across the workspace.",
+      m1: "14",
+      m2: "6"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Query (template-query)
+ * @frame(x: 5440, y: 3640, width: 540, height: 480)
+ */
+public component QueryBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Query",
+      sectionName: "Notes",
+      blurb: "Build a filter over every file, see the results, keep it as a query",
+      k1: "RECIPES CHANGED THIS WE…",
+      k2: "UNANSWERED QUESTIONS",
+      h1: "Recipes changed this week",
+      h2: "Unanswered questions",
+      h3: "About the kiln",
+      d1: "Recipes changed this week",
+      m1: "14",
+      m2: "+18%"
+    )
+  }
+}
+
+/**
+ * SwiftUI Native — Notes: Reading (template-reading)
+ * @frame(x: 6040, y: 3640, width: 540, height: 480)
+ */
+public component ReadingBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Reading",
+      sectionName: "Notes",
+      blurb: "A PDF with highlights and notes beside it; a talk with timed notes",
+      k1: "ADA PARK",
+      k2: "JUN EXAMPLE",
+      h1: "Firing guide, section 4",
+      h2: "Cooling, with the kiln tech",
+      h3: "Source",
+      d1: "So it’s the cooling, not the recipe. Check against load 14.",
+      m1: "0 0",
+      m2: "+18%"
+    )
+  }
+}
+
+// ── Row: Phone (1) ──
+/**
+ * SwiftUI Native — Phone: Phone (template-phone)
+ * @frame(x: 40, y: 4240, width: 393, height: 720)
+ */
+public component PhoneBoard {
+  render VStack frameRoot(alignment: leading, spacing: 0) {
+    kit.PrismTemplateBoard(
+      boardTitle: "Phone",
+      sectionName: "Phone",
+      blurb: "One local news app on a phone: feed, story, filters, ask",
+      k1: "TRANSIT",
+      k2: "LIBRARIES",
+      h1: "Council backs bus lanes on Mill Road after a two-hour hearing",
+      h2: "East branch library opens on Sundays from January",
+      h3: "Water bills rise 4 percent in July, the first rise since 2022",
+      d1: "The 5 to 2 vote paints the lanes by March. Shop owners asked for loading zones; staff will bring a plan in January.",
+      m1: "3 / 2",
+      m2: "+18%"
+    )
+  }
+}
+
