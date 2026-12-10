@@ -276,6 +276,77 @@ pub struct ComponentImportEntry {
     pub import_path: String,
 }
 
+/// Reusable `public style` mixin parsed from a workspace `styles.pc` for automatic `style extends`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleMixinEntry {
+    pub name: String,
+    pub namespace: String,
+    pub import_path: String,
+    pub declarations: BTreeMap<String, String>,
+}
+
+/// Catalog of workspace `public style` mixins used to eliminate `prefer-mixin` duplication automatically.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleMixinCatalog {
+    pub entries: Vec<StyleMixinEntry>,
+}
+
+impl StyleMixinCatalog {
+    /// Parse all top-level `public style` blocks from a `.pc` stylesheet into a mixin catalog.
+    pub fn from_styles_pc(source: &str, namespace: &str, import_path: &str) -> Self {
+        let mut entries = Vec::new();
+        let Ok(doc) = parse_document(source, "styles.pc") else {
+            return Self::default();
+        };
+        for st in &doc.styles {
+            if !st.is_public || !st.is_base() {
+                continue;
+            }
+            let Some(ref name) = st.name else {
+                continue;
+            };
+            let mut decls = BTreeMap::new();
+            for d in &st.declarations {
+                let val = format_expr_compact(&d.value);
+                if !val.is_empty() {
+                    decls.insert(d.name.clone(), val);
+                }
+            }
+            if decls.len() >= 3 {
+                entries.push(StyleMixinEntry {
+                    name: name.clone(),
+                    namespace: namespace.to_string(),
+                    import_path: import_path.to_string(),
+                    declarations: decls,
+                });
+            }
+        }
+        Self { entries }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Contract binding parsed from `contracts.pc` / `manifest.json` so `flash_lite` workers
+/// hit 100% Attempt-1 `implements api.<Contract>` accuracy with zero regex post-patching.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContractBinding {
+    pub import_path: String,
+    pub namespace: String,
+    pub contract_name: String,
+    /// Required string props (`name -> default_value`) guaranteed to exist on the component.
+    #[serde(default)]
+    pub required_props: BTreeMap<String, String>,
+    /// Canonical exclusive/boolean variants (`group -> arms`) overriding partial worker attrs.
+    #[serde(default)]
+    pub variants: BTreeMap<String, Vec<String>>,
+}
+
 /// Options controlling HTML/JSX + Tailwind + CSS -> `.pc` translation.
 #[derive(Debug, Clone)]
 pub struct ImportOptions {
@@ -286,12 +357,18 @@ pub struct ImportOptions {
     pub tokens: TokenCatalog,
     /// Workspace public components available for `<MetricTile ... />` composition.
     pub components: BTreeMap<String, ComponentImportEntry>,
+    /// Workspace `public style` mixins (`styles.pc`) for automatic `style extends s.<mixin>`.
+    pub style_mixins: StyleMixinCatalog,
+    /// Optional shared `contracts.pc` binding (`implements api.<Slice>Props` + canonical variants/props).
+    pub contract: Option<ContractBinding>,
     /// Optional Studio canvas frame (`(x, y, width, height)`) stamped as `@frame(...)`.
     pub frame: Option<(i32, i32, u32, u32)>,
     /// When true, raw literals that cannot be snapped emit strict warnings/errors.
     pub strict_tokens: bool,
     /// Ensure interactive buttons satisfy 44px touch-target & focus ring defaults when missing.
     pub auto_a11y: bool,
+    /// Automatically extract local DRY `style <name>Base` mixins when 2+ nodes share >= 4 decls.
+    pub auto_dedupe: bool,
 }
 
 impl Default for ImportOptions {
@@ -303,9 +380,12 @@ impl Default for ImportOptions {
             token_alias: "t".to_string(),
             tokens: TokenCatalog::default(),
             components: BTreeMap::new(),
+            style_mixins: StyleMixinCatalog::default(),
+            contract: None,
             frame: None,
             strict_tokens: false,
             auto_a11y: true,
+            auto_dedupe: true,
         }
     }
 }
@@ -434,15 +514,49 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "ImportedComponent".into());
 
-    // Discover declared variants on root (`data-variant-<group>="a | b | c"` or boolean `data-variant-<name>`).
+    // Discover declared variants from ContractBinding (highest authority) + root `data-variant-*`.
     let mut variant_decls: Vec<VariantDecl> = Vec::new();
     let mut variant_arm_lookup: BTreeMap<String, String> = BTreeMap::new(); // prefix -> arm name
-    for (k, v) in &root_elem.attrs {
-        if let Some(rest) = k.strip_prefix("data-variant-") {
-            let group = to_camel_case(rest);
+    let mut seen_variant_groups: BTreeSet<String> = BTreeSet::new();
+
+    if let Some(ref cb) = options.contract {
+        for (raw_group, raw_arms) in &cb.variants {
+            let group = to_camel_case(raw_group);
             if group.is_empty() {
                 continue;
             }
+            seen_variant_groups.insert(group.clone());
+            let arms: Vec<String> = raw_arms
+                .iter()
+                .map(|s| to_camel_case(s.trim()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if arms.len() >= 2 {
+                let initial_arm = &arms[0];
+                variant_arm_lookup.insert(format!("{group}-{initial_arm}"), String::new());
+                variant_arm_lookup.insert(format!("{raw_group}-{initial_arm}"), String::new());
+                variant_arm_lookup.insert(initial_arm.clone(), String::new());
+                for arm in &arms[1..] {
+                    variant_arm_lookup.insert(format!("{group}-{arm}"), arm.clone());
+                    variant_arm_lookup.insert(format!("{raw_group}-{arm}"), arm.clone());
+                    variant_arm_lookup.insert(arm.clone(), arm.clone());
+                }
+                variant_decls.push(VariantDecl::Exclusive { group, arms });
+            } else {
+                variant_arm_lookup.insert(group.clone(), group.clone());
+                variant_arm_lookup.insert(raw_group.clone(), group.clone());
+                variant_decls.push(VariantDecl::Boolean(group));
+            }
+        }
+    }
+
+    for (k, v) in &root_elem.attrs {
+        if let Some(rest) = k.strip_prefix("data-variant-") {
+            let group = to_camel_case(rest);
+            if group.is_empty() || seen_variant_groups.contains(&group) {
+                continue;
+            }
+            seen_variant_groups.insert(group.clone());
             let arms: Vec<String> = v
                 .split('|')
                 .map(|s| to_camel_case(s.trim()))
@@ -495,14 +609,44 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
         node_counter: 0,
     };
 
-    let ir_root = lower_element(&root_elem, true, &mut ctx);
-    let used_tokens = ctx.used_tokens;
+    let mut ir_root = lower_element(&root_elem, true, &mut ctx);
+    let mut used_tokens = ctx.used_tokens;
     let used_component_imports = ctx.used_component_imports;
     let used_triggers = ctx.used_triggers;
     let slots: Vec<String> = ctx.slots.into_iter().collect();
     let snapped_tokens = ctx.snapped_tokens;
     let proposed_tokens = ctx.proposed_tokens;
     let unmapped_classes: Vec<String> = ctx.unmapped_classes.into_iter().collect();
+
+    // Ensure every contract-required prop exists (so `implements api.<Contract>` passes Turn 1!).
+    if let Some(ref cb) = options.contract {
+        for (req_prop, req_default) in &cb.required_props {
+            props
+                .entry(req_prop.clone())
+                .or_insert_with(|| req_default.clone());
+        }
+    }
+
+    // Pass 1: Match workspace `styles.pc` mixins (`style extends s.<mixin>`) on HTML target.
+    let mut used_style_imports: BTreeMap<String, String> = BTreeMap::new();
+    let mut local_mixins: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    if options.target == ImportTarget::Html {
+        if !options.style_mixins.is_empty() {
+            apply_external_style_mixins(&mut ir_root, &options.style_mixins, &mut used_style_imports);
+        }
+        // Pass 2: Intra-file auto-DRY mixin extraction (eliminates `pc.lint.extract-mixin` warnings!).
+        if options.auto_dedupe {
+            extract_local_dry_mixins(&mut ir_root, &mut local_mixins);
+            if !local_mixins.is_empty()
+                && local_mixins.iter().any(|(_, m)| {
+                    m.values()
+                        .any(|v| v.starts_with(&format!("{}.", options.token_alias)))
+                })
+            {
+                used_tokens = true;
+            }
+        }
+    }
 
     // Emit Paperclip source.
     let mut out = String::new();
@@ -513,6 +657,14 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
             out.push_str(&format!("import \"{tok_path}\" as {}\n", options.token_alias));
             emitted_imports = true;
         }
+    }
+    if let Some(ref cb) = options.contract {
+        out.push_str(&format!("import \"{}\" as {}\n", cb.import_path, cb.namespace));
+        emitted_imports = true;
+    }
+    for (ns, path) in &used_style_imports {
+        out.push_str(&format!("import \"{path}\" as {ns}\n"));
+        emitted_imports = true;
     }
     for (ns, path) in &used_component_imports {
         out.push_str(&format!("import \"{path}\" as {ns}\n"));
@@ -533,13 +685,26 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
         out.push('\n');
     }
 
+    for (mixin_name, decls) in &local_mixins {
+        out.push_str(&format!("style {mixin_name} {{\n"));
+        for (k, v) in decls {
+            out.push_str(&format!("  {k}: {v}\n"));
+        }
+        out.push_str("}\n\n");
+    }
+
     if let Some((fx, fy, fw, fh)) = options.frame {
         out.push_str(&format!(
             "/**\n * @frame(x: {fx}, y: {fy}, width: {fw}, height: {fh})\n */\n"
         ));
     }
 
-    out.push_str(&format!("public component {component_name} {{\n"));
+    let implements_clause = options
+        .contract
+        .as_ref()
+        .map(|cb| format!(" implements {}.{}", cb.namespace, cb.contract_name))
+        .unwrap_or_default();
+    out.push_str(&format!("public component {component_name}{implements_clause} {{\n"));
 
     // SwiftUI reserved prop guard (mirroring Paperclip SwiftUI rules).
     let mut prop_list = Vec::new();
@@ -685,6 +850,8 @@ struct IrNode {
     component_ref: Option<(String, String)>,
     name: String,
     attrs: BTreeMap<String, String>,
+    /// Optional `style extends <ref>` bound from `styles.pc` or intra-file auto-DRY extraction.
+    extends_styles: Vec<String>,
     base_styles: BTreeMap<String, String>,
     variant_styles: BTreeMap<String, BTreeMap<String, String>>,
     children: Vec<IrChild>,
@@ -807,6 +974,7 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
             component_ref: Some((entry.namespace, entry.component_name)),
             name: inst_name,
             attrs,
+            extends_styles: Vec::new(),
             base_styles: BTreeMap::new(),
             variant_styles: BTreeMap::new(),
             children,
@@ -1013,6 +1181,7 @@ fn lower_element(el: &HtmlElement, is_root: bool, ctx: &mut LowerCtx<'_>) -> IrN
         component_ref: None,
         name: node_name,
         attrs,
+        extends_styles: Vec::new(),
         base_styles,
         variant_styles,
         children,
@@ -1127,12 +1296,22 @@ fn emit_ir_html(
         format!("({})", joined.join(", "))
     };
     if let Some((ref ns, ref comp_name)) = node.component_ref {
-        if node.base_styles.is_empty() && node.variant_styles.is_empty() && node.children.is_empty() {
+        if node.extends_styles.is_empty()
+            && node.base_styles.is_empty()
+            && node.variant_styles.is_empty()
+            && node.children.is_empty()
+        {
             out.push_str(&format!("{pad}{ns}.{comp_name} {}{attrs_str}\n", node.name));
             return;
         }
         out.push_str(&format!("{pad}{ns}.{comp_name} {}{attrs_str} {{\n", node.name));
-        emit_style_blocks(&node.base_styles, &node.variant_styles, indent + 1, out);
+        emit_style_blocks(
+            &node.extends_styles,
+            &node.base_styles,
+            &node.variant_styles,
+            indent + 1,
+            out,
+        );
         for child in &node.children {
             emit_ir_child_html(child, indent + 1, prop_renames, out);
         }
@@ -1140,7 +1319,13 @@ fn emit_ir_html(
         return;
     }
     out.push_str(&format!("{pad}{prefix}{} {}{attrs_str} {{\n", node.tag, node.name));
-    emit_style_blocks(&node.base_styles, &node.variant_styles, indent + 1, out);
+    emit_style_blocks(
+        &node.extends_styles,
+        &node.base_styles,
+        &node.variant_styles,
+        indent + 1,
+        out,
+    );
 
     for child in &node.children {
         emit_ir_child_html(child, indent + 1, prop_renames, out);
@@ -1254,13 +1439,13 @@ fn emit_ir_native(
     }
 
     out.push_str(&format!("{pad}{prefix}{native_tag} {} {{\n", node.name));
-    emit_style_blocks(&container_base, &container_variants, indent + 1, out);
+    emit_style_blocks(&[], &container_base, &container_variants, indent + 1, out);
 
     if is_button && is_text_only {
         // Native `Button` wraps text in an explicit `Text` child so typography styles apply cleanly.
         let inner_pad = "  ".repeat(indent + 1);
         out.push_str(&format!("{inner_pad}Text {}Label {{\n", node.name));
-        emit_style_blocks(&text_base, &text_variants, indent + 2, out);
+        emit_style_blocks(&[], &text_base, &text_variants, indent + 2, out);
         for child in &node.children {
             emit_ir_child_native(child, indent + 2, target, prop_renames, out);
         }
@@ -1276,7 +1461,7 @@ fn emit_ir_native(
                     let inner_pad = "  ".repeat(indent + 1);
                     out.push_str(&format!("{inner_pad}Text textNode {{\n"));
                     if !text_base.is_empty() || !text_variants.is_empty() {
-                        emit_style_blocks(&text_base, &text_variants, indent + 2, out);
+                        emit_style_blocks(&[], &text_base, &text_variants, indent + 2, out);
                     }
                     emit_ir_child_native(child, indent + 2, target, prop_renames, out);
                     out.push_str(&format!("{inner_pad}}}\n"));
@@ -1385,18 +1570,32 @@ fn split_native_styles(
 }
 
 fn emit_style_blocks(
+    extends_styles: &[String],
     base: &BTreeMap<String, String>,
     variants: &BTreeMap<String, BTreeMap<String, String>>,
     indent: usize,
     out: &mut String,
 ) {
     let pad = "  ".repeat(indent);
-    if !base.is_empty() {
-        out.push_str(&format!("{pad}style {{\n"));
-        for (k, v) in base {
-            out.push_str(&format!("{pad}  {k}: {v}\n"));
+    if !extends_styles.is_empty() || !base.is_empty() {
+        if !extends_styles.is_empty() {
+            let ext = extends_styles.join(", ");
+            if base.is_empty() {
+                out.push_str(&format!("{pad}style extends {ext}\n"));
+            } else {
+                out.push_str(&format!("{pad}style extends {ext} {{\n"));
+                for (k, v) in base {
+                    out.push_str(&format!("{pad}  {k}: {v}\n"));
+                }
+                out.push_str(&format!("{pad}}}\n"));
+            }
+        } else {
+            out.push_str(&format!("{pad}style {{\n"));
+            for (k, v) in base {
+                out.push_str(&format!("{pad}  {k}: {v}\n"));
+            }
+            out.push_str(&format!("{pad}}}\n"));
         }
-        out.push_str(&format!("{pad}}}\n"));
     }
     for (var_name, decls) in variants {
         if decls.is_empty() {
@@ -1407,6 +1606,233 @@ fn emit_style_blocks(
             out.push_str(&format!("{pad}  {k}: {v}\n"));
         }
         out.push_str(&format!("{pad}}}\n"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// External `styles.pc` Mixin Matching + Intra-File Auto-DRY Extraction
+// ---------------------------------------------------------------------------
+
+fn css_initial_reset(prop: &str) -> Option<&'static str> {
+    match prop {
+        "width" | "height" | "cursor" => Some("auto"),
+        "justifyContent" => Some("flex-start"),
+        "alignItems" => Some("stretch"),
+        "flexDirection" => Some("row"),
+        "flexWrap" => Some("nowrap"),
+        "gap" | "padding" | "paddingInline" | "paddingBlock" | "margin" | "borderRadius"
+        | "borderWidth" | "minHeight" | "minWidth" => Some("0px"),
+        "borderStyle" => Some("none"),
+        "background" | "backgroundColor" | "borderColor" => Some("transparent"),
+        "overflow" => Some("visible"),
+        "flex" => Some("0 1 auto"),
+        _ => None,
+    }
+}
+
+fn apply_external_style_mixins(
+    node: &mut IrNode,
+    catalog: &StyleMixinCatalog,
+    used_imports: &mut BTreeMap<String, String>,
+) {
+    if node.component_ref.is_none() && node.base_styles.len() >= 3 {
+        // Greedily compose up to 3 orthogonal mixins (e.g. `style extends s.borderedCard, s.rowBar`)
+        // so elements never trip `pc.lint.prefer-mixin` on their remaining declarations!
+        let mut inherited_keys: BTreeSet<String> = BTreeSet::new();
+        for _ in 0..3 {
+            if node.base_styles.len() < 3 {
+                break;
+            }
+            let mut best: Option<(&StyleMixinEntry, usize, f64)> = None;
+            for entry in &catalog.entries {
+                if entry.declarations.len() < 3 {
+                    continue;
+                }
+                let ext_ref = format!("{}.{}", entry.namespace, entry.name);
+                if node.extends_styles.contains(&ext_ref) {
+                    continue;
+                }
+                // Don't apply a second mixin that would clobber keys already inherited from an earlier mixin.
+                if entry
+                    .declarations
+                    .keys()
+                    .any(|k| inherited_keys.contains(k) && !node.base_styles.contains_key(k))
+                {
+                    continue;
+                }
+                let exact_matches = entry
+                    .declarations
+                    .iter()
+                    .filter(|(k, v)| node.base_styles.get(*k) == Some(*v))
+                    .count();
+                let ratio = exact_matches as f64 / entry.declarations.len() as f64;
+                let missing_resettable = entry
+                    .declarations
+                    .keys()
+                    .filter(|k| !node.base_styles.contains_key(*k))
+                    .all(|k| css_initial_reset(k).is_some());
+                if exact_matches >= 3 && ratio >= 0.75 && missing_resettable {
+                    let better = match best {
+                        None => true,
+                        Some((_, b_cnt, b_ratio)) => {
+                            exact_matches > b_cnt || (exact_matches == b_cnt && ratio > b_ratio)
+                        }
+                    };
+                    if better {
+                        best = Some((entry, exact_matches, ratio));
+                    }
+                }
+            }
+            if let Some((entry, _, _)) = best {
+                node.extends_styles
+                    .push(format!("{}.{}", entry.namespace, entry.name));
+                used_imports.insert(entry.namespace.clone(), entry.import_path.clone());
+                for (k, v) in &entry.declarations {
+                    inherited_keys.insert(k.clone());
+                    if node.base_styles.get(k) == Some(v) {
+                        node.base_styles.remove(k);
+                    } else if !node.base_styles.contains_key(k) {
+                        if let Some(reset) = css_initial_reset(k) {
+                            node.base_styles.insert(k.clone(), reset.to_string());
+                        }
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    for child in &mut node.children {
+        match child {
+            IrChild::Element(el) => apply_external_style_mixins(el, catalog, used_imports),
+            IrChild::Slot { fallback, .. } => {
+                for fc in fallback {
+                    if let IrChild::Element(el) = fc {
+                        apply_external_style_mixins(el, catalog, used_imports);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_node_styles_snapshot(
+    node: &IrNode,
+    out: &mut Vec<(String, BTreeMap<String, String>)>,
+) {
+    if node.component_ref.is_none() && node.extends_styles.is_empty() && node.base_styles.len() >= 4 {
+        out.push((node.tag.clone(), node.base_styles.clone()));
+    }
+    for child in &node.children {
+        match child {
+            IrChild::Element(el) => collect_node_styles_snapshot(el, out),
+            IrChild::Slot { fallback, .. } => {
+                for fc in fallback {
+                    if let IrChild::Element(el) = fc {
+                        collect_node_styles_snapshot(el, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_local_mixin_to_tree(
+    node: &mut IrNode,
+    mixin_name: &str,
+    shared: &BTreeMap<String, String>,
+) {
+    if node.component_ref.is_none()
+        && !node.extends_styles.iter().any(|s| s == mixin_name)
+        && shared.len() >= 3
+    {
+        let exact_matches = shared
+            .iter()
+            .filter(|(k, v)| node.base_styles.get(*k) == Some(*v))
+            .count();
+        let ratio = exact_matches as f64 / shared.len() as f64;
+        let missing_resettable = shared
+            .keys()
+            .filter(|k| !node.base_styles.contains_key(*k))
+            .all(|k| css_initial_reset(k).is_some());
+        if exact_matches >= 3 && ratio >= 0.75 && missing_resettable {
+            node.extends_styles.push(mixin_name.to_string());
+            for (k, v) in shared {
+                if node.base_styles.get(k) == Some(v) {
+                    node.base_styles.remove(k);
+                } else if !node.base_styles.contains_key(k) {
+                    if let Some(reset) = css_initial_reset(k) {
+                        node.base_styles.insert(k.clone(), reset.to_string());
+                    }
+                }
+            }
+        }
+    }
+    for child in &mut node.children {
+        match child {
+            IrChild::Element(el) => apply_local_mixin_to_tree(el, mixin_name, shared),
+            IrChild::Slot { fallback, .. } => {
+                for fc in fallback {
+                    if let IrChild::Element(el) = fc {
+                        apply_local_mixin_to_tree(el, mixin_name, shared);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn extract_local_dry_mixins(
+    root: &mut IrNode,
+    out_mixins: &mut Vec<(String, BTreeMap<String, String>)>,
+) {
+    for round in 1..=5 {
+        let mut nodes = Vec::new();
+        collect_node_styles_snapshot(root, &mut nodes);
+        if nodes.len() < 2 {
+            break;
+        }
+        let mut best_shared: Option<(String, BTreeMap<String, String>, usize)> = None;
+        for i in 0..nodes.len() {
+            for j in (i + 1)..nodes.len() {
+                let mut inter = BTreeMap::new();
+                for (k, v) in &nodes[i].1 {
+                    if nodes[j].1.get(k) == Some(v) {
+                        inter.insert(k.clone(), v.clone());
+                    }
+                }
+                if inter.len() < 4 {
+                    continue;
+                }
+                let match_count = nodes
+                    .iter()
+                    .filter(|(_, m)| inter.iter().all(|(k, v)| m.get(k) == Some(v)))
+                    .count();
+                let score = match_count * inter.len();
+                if best_shared.as_ref().map(|(_, _, s)| score > *s).unwrap_or(true) {
+                    let hint = if nodes[i].0 == nodes[j].0 {
+                        nodes[i].0.clone()
+                    } else {
+                        "shared".to_string()
+                    };
+                    best_shared = Some((hint, inter, score));
+                }
+            }
+        }
+        let Some((hint, shared, _)) = best_shared else {
+            break;
+        };
+        let suffix = if round == 1 {
+            "Base".to_string()
+        } else {
+            format!("Base{round}")
+        };
+        let mixin_name = format!("{hint}{suffix}");
+        apply_local_mixin_to_tree(root, &mixin_name, &shared);
+        out_mixins.push((mixin_name, shared));
     }
 }
 
@@ -1603,6 +2029,58 @@ fn decode_tailwind_utility(
                 out.push(("borderTopColor".into(), format!("{}.{}", ctx.options.token_alias, tok.name)));
             }
             return out;
+        }
+        "border-l" => {
+            let mut out = vec![
+                ("borderLeftWidth".into(), "1px".into()),
+                ("borderLeftStyle".into(), "solid".into()),
+            ];
+            if let Some(tok) = ctx.options.tokens.find_by_name("border") {
+                ctx.used_tokens = true;
+                out.push(("borderLeftColor".into(), format!("{}.{}", ctx.options.token_alias, tok.name)));
+            }
+            return out;
+        }
+        "border-r" => {
+            let mut out = vec![
+                ("borderRightWidth".into(), "1px".into()),
+                ("borderRightStyle".into(), "solid".into()),
+            ];
+            if let Some(tok) = ctx.options.tokens.find_by_name("border") {
+                ctx.used_tokens = true;
+                out.push(("borderRightColor".into(), format!("{}.{}", ctx.options.token_alias, tok.name)));
+            }
+            return out;
+        }
+        "font-mono" => {
+            if let Some(tok) = ctx.options.tokens.find_by_name("fontMono") {
+                ctx.used_tokens = true;
+                return vec![("fontFamily".into(), format!("{}.{}", ctx.options.token_alias, tok.name))];
+            }
+            if ctx.options.strict_tokens {
+                return vec![("fontVariantNumeric".into(), "tabular-nums".into())];
+            }
+            return vec![("fontFamily".into(), "monospace".into())];
+        }
+        "font-sans" => {
+            if let Some(tok) = ctx.options.tokens.find_by_name("fontSans") {
+                ctx.used_tokens = true;
+                return vec![("fontFamily".into(), format!("{}.{}", ctx.options.token_alias, tok.name))];
+            }
+            if ctx.options.strict_tokens {
+                return Vec::new();
+            }
+            return vec![("fontFamily".into(), "sans-serif".into())];
+        }
+        "font-serif" => {
+            if let Some(tok) = ctx.options.tokens.find_by_name("fontSerif") {
+                ctx.used_tokens = true;
+                return vec![("fontFamily".into(), format!("{}.{}", ctx.options.token_alias, tok.name))];
+            }
+            if ctx.options.strict_tokens {
+                return Vec::new();
+            }
+            return vec![("fontFamily".into(), "serif".into())];
         }
         "border-b" => {
             let mut out = vec![
@@ -3154,5 +3632,72 @@ public token opacityDisabled = 0.5
         assert!(pc.contains("public token spaceMd = 16px"), "{pc}");
         assert!(pc.contains("token variant light"), "{pc}");
         assert!(parse_document(&pc, "tokens.pc").is_ok(), "{pc}");
+    }
+
+    #[test]
+    fn auto_extends_external_mixins_contracts_and_dedupes_local_styles() {
+        let styles_pc = r#"
+target html
+import "./tokens.pc" as t
+
+public style rowBar {
+  display: flex
+  alignItems: center
+  justifyContent: space-between
+  gap: t.spaceSm
+}
+
+public style borderedCard {
+  background: t.surfaceAlt
+  borderWidth: 1px
+  borderStyle: solid
+  borderColor: t.border
+  borderRadius: t.radiusMd
+  padding: t.spaceMd
+}
+"#;
+        let html = r#"
+        <section data-component="InvoicePanel" class="flex flex-col gap-4 p-4 bg-surface text-ink">
+          <div class="flex items-center justify-between gap-2 bg-surface-alt border rounded-md p-4">
+            <span>{title ?? "Invoices"}</span>
+            <span class="px-2 py-1 rounded-full border text-sm text-ink-muted">Paid</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span>Total</span>
+            <span class="px-2 py-1 rounded-full border text-sm text-ink-muted">$4,200</span>
+          </div>
+        </section>
+        "#;
+        let catalog = StyleMixinCatalog::from_styles_pc(styles_pc, "s", "../styles.pc");
+        let opts = ImportOptions {
+            target: ImportTarget::Html,
+            token_import: Some("../tokens.pc".into()),
+            tokens: TokenCatalog::from_tokens_pc(SAMPLE_TOKENS),
+            style_mixins: catalog,
+            contract: Some(ContractBinding {
+                import_path: "../contracts.pc".into(),
+                namespace: "api".into(),
+                contract_name: "InvoicePanelProps".into(),
+                ..Default::default()
+            }),
+            auto_dedupe: true,
+            ..Default::default()
+        };
+        let res = import_html_to_pc(html, &opts);
+        assert!(!res.has_errors, "diagnostics: {:?}", res.diagnostics);
+        assert!(
+            res.pc_source.contains("public component InvoicePanel implements api.InvoicePanelProps"),
+            "{}",
+            res.pc_source
+        );
+        assert!(res.pc_source.contains("import \"../contracts.pc\" as api"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("import \"../styles.pc\" as s"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("s.borderedCard"), "{}", res.pc_source);
+        assert!(res.pc_source.contains("s.rowBar"), "{}", res.pc_source);
+        assert!(
+            parse_document(&res.pc_source, "invoice-panel.pc").is_ok(),
+            "generated .pc failed to parse:\n{}",
+            res.pc_source
+        );
     }
 }
