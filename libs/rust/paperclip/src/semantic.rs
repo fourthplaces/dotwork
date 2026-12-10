@@ -303,6 +303,108 @@ impl PcGraph {
         Ok(graph)
     }
 
+    /// Load multiple entry `.pc` files into a single unified [`PcGraph`], reading and parsing
+    /// each file and shared transitive import at most once ($O(N)$).
+    ///
+    /// Returns `(graph, load_errors)` where `load_errors` holds `(entry_path, message)` for any
+    /// entry that failed to load/parse, while all valid files remain present in `graph`.
+    pub fn load_workspace_with(
+        entries: &[String],
+        loader: &dyn FileLoader,
+    ) -> (Self, Vec<(String, String)>) {
+        let mut cache = ParsedDocCache::new();
+        let overlays = BTreeMap::new();
+        let mut graph = PcGraph {
+            entry: entries
+                .first()
+                .map(|e| normalize_path(e))
+                .unwrap_or_default(),
+            documents: BTreeMap::new(),
+            resolved_imports: BTreeMap::new(),
+            resolved_import_targets: BTreeMap::new(),
+            file_packages: BTreeMap::new(),
+            file_module_ids: BTreeMap::new(),
+        };
+        let mut errors = Vec::new();
+        for entry in entries {
+            let entry_norm = normalize_path(entry);
+            let mut visiting = BTreeSet::new();
+            if let Err(err) =
+                graph.load_recursive_cached(&entry_norm, loader, &mut cache, &overlays, &mut visiting)
+            {
+                errors.push((entry_norm, err));
+            }
+        }
+        (graph, errors)
+    }
+
+    /// Filesystem convenience wrapper around [`PcGraph::load_workspace_with`] that resolves
+    /// workspace packages and reads/parses every `.pc` file at most once.
+    pub fn load_workspace_fs(entries: &[PathBuf]) -> (Self, Vec<(String, String)>) {
+        let canonical: Vec<PathBuf> = entries
+            .iter()
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+            .collect();
+        let anchor = canonical
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let loader = crate::resolver::PackageFileLoader::for_path(&anchor);
+        let entry_strs: Vec<String> = canonical
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        Self::load_workspace_with(&entry_strs, &loader)
+    }
+
+    /// Extract the reachable subgraph rooted at `entry` without touching disk or re-parsing.
+    pub fn subgraph_for(&self, entry: &str) -> Option<Self> {
+        let root = normalize_path(entry);
+        if !self.documents.contains_key(&root) {
+            return None;
+        }
+        let mut sub = PcGraph {
+            entry: root.clone(),
+            documents: BTreeMap::new(),
+            resolved_imports: BTreeMap::new(),
+            resolved_import_targets: BTreeMap::new(),
+            file_packages: BTreeMap::new(),
+            file_module_ids: BTreeMap::new(),
+        };
+        let mut stack = vec![root];
+        while let Some(cur) = stack.pop() {
+            if sub.documents.contains_key(&cur) {
+                continue;
+            }
+            let Some(doc) = self.documents.get(&cur) else {
+                continue;
+            };
+            sub.documents.insert(cur.clone(), doc.clone());
+            if let Some(mid) = self.file_module_ids.get(&cur) {
+                sub.file_module_ids.insert(cur.clone(), mid.clone());
+            }
+            if let Some(pkg) = self.file_packages.get(&cur) {
+                sub.file_packages.insert(cur.clone(), pkg.clone());
+            }
+            for imp in &doc.imports {
+                let edge = (cur.clone(), imp.namespace.clone());
+                let target = if let Some(t) = self.resolved_imports.get(&edge) {
+                    sub.resolved_imports.insert(edge.clone(), t.clone());
+                    t.clone()
+                } else {
+                    normalize_path(&resolve_relative_path(&cur, &imp.path))
+                };
+                if let Some(info) = self.resolved_import_targets.get(&edge) {
+                    sub.resolved_import_targets.insert(edge, info.clone());
+                }
+                if !sub.documents.contains_key(&target) {
+                    stack.push(target);
+                }
+            }
+        }
+        Some(sub)
+    }
+
     fn load_recursive_cached(
         &mut self,
         file_path: &str,
@@ -1258,24 +1360,46 @@ impl PcGraph {
                             file: ifile.clone(),
                             component: icomp.clone(),
                         }
+                    } else if let Some((ifile, icomp)) =
+                        impls.get(&(t_file.clone(), td.name.clone(), "any".to_string()))
+                    {
+                        ContractTargetStatus::InheritedFallback {
+                            from_target: "any".to_string(),
+                            file: ifile.clone(),
+                            component: icomp.clone(),
+                        }
                     } else {
                         let mut resolved = ContractTargetStatus::Missing;
-                        for fb in fallbacks {
-                            if is_cross_paradigm_fallback(target, fb) {
+                        let mut visited = BTreeSet::new();
+                        visited.insert(target.clone());
+                        let mut queue: std::collections::VecDeque<String> =
+                            fallbacks.iter().cloned().collect();
+                        while let Some(fb) = queue.pop_front() {
+                            if is_cross_paradigm_fallback(target, &fb) {
                                 resolved = ContractTargetStatus::ForbiddenFallback {
-                                    attempted_fallback: fb.clone(),
+                                    attempted_fallback: fb,
                                 };
                                 break;
+                            }
+                            if !visited.insert(fb.clone()) {
+                                continue;
                             }
                             if let Some((ifile, icomp)) =
                                 impls.get(&(t_file.clone(), td.name.clone(), fb.clone()))
                             {
                                 resolved = ContractTargetStatus::InheritedFallback {
-                                    from_target: fb.clone(),
+                                    from_target: fb,
                                     file: ifile.clone(),
                                     component: icomp.clone(),
                                 };
                                 break;
+                            }
+                            if let Some(next_chain) = target_fallbacks.get(&fb) {
+                                for n in next_chain {
+                                    if !visited.contains(n) {
+                                        queue.push_back(n.clone());
+                                    }
+                                }
                             }
                         }
                         resolved

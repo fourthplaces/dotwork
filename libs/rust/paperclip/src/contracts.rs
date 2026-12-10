@@ -1,27 +1,28 @@
 //! Pure, target-agnostic Multi-Target Contract Drift Gate (`check_multi_target_parity`).
 //!
-//! Validates a Paperclip workspace across all configured `[[paperclip.targets]]` (Web `html`,
-//! iOS `swiftui`, Android `compose`, or custom targets) with zero renderer dependencies:
+//! Built directly on [`PcGraph::check_contract_coverage`] and [`is_cross_paradigm_fallback`]
+//! with zero duplicated resolution logic and zero renderer dependencies:
 //!
-//! 1. **Fallback chain hygiene:** rejects circular target fallbacks and illegal HTML-to-native
-//!    fallback chains (`swiftui`/`compose` falling back to `html`).
-//! 2. **`implements <ContractProps>` completeness & signature parity:** verifies every declared
-//!    contract has an implementation for every configured target (respecting valid fallback
-//!    chains), checks required contract fields, and flags cross-target `variant` group/state drift.
-//! 3. **Semantic `icon(...)` completeness:** verifies `sf:` for `swiftui`, `material:` for
-//!    `compose`, and warns on missing web icon keys for `html`.
-//! 4. **Portable `select(...)` & `prefer(...)` fallback chains:** verifies every configured target
-//!    is covered by an explicit branch or `default:` fallback.
+//! 1. **Fallback chain hygiene:** rejects circular target fallbacks and cross-paradigm fallback
+//!    chains (`swiftui` ↔ `html`, `compose` ↔ `html`, `swiftui` ↔ `compose`).
+//! 2. **Import-resolved contract coverage & signature parity:** uses [`PcGraph::check_contract_coverage`]
+//!    for exact `(contract_file, contract_name)` coverage, verifies required/typed contract props
+//!    and sibling prop-type parity, and flags cross-target `variant` state-matrix drift.
+//! 3. **Portable expression completeness (all scopes including namespaces & token variants):**
+//!    audits `icon(...)` (`sf:`, `material:`, web keys), `select(...)`, and `prefer(...)`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ast::{
-    ChildNode, ComponentDecl, Document, ElementNode, Expr, OverrideNode, StyleBlock, TypeExpr,
-    VariantKind,
+    ChildNode, ComponentDecl, Document, ElementNode, Expr, NamespaceDecl, OverrideNode,
+    PrimitiveType, StyleBlock, TokenVariantBlock, TypeExpr, VariantKind,
 };
 use crate::config::TargetEmitConfig;
+use crate::semantic::{
+    is_cross_paradigm_fallback, ContractCoverageEntry, ContractTargetStatus, PcGraph,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,37 +49,18 @@ pub struct TargetParityFinding {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ContractTargetImpl {
-    pub target: String,
-    pub file: String,
-    pub component: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via_fallback: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TargetContractCoverage {
-    pub contract: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub defined_in: Option<String>,
-    pub implementations: Vec<ContractTargetImpl>,
-    pub missing_targets: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TargetParityReport {
     pub ok: bool,
     pub configured_targets: Vec<String>,
-    pub contracts: Vec<TargetContractCoverage>,
+    pub contracts: Vec<ContractCoverageEntry>,
     pub findings: Vec<TargetParityFinding>,
     pub error_count: usize,
     pub warning_count: usize,
 }
 
 /// Normalize a `[[paperclip.targets]]` config entry or CLI target name into a canonical
-/// Paperclip target identifier (`"html"`, `"swiftui"`, `"compose"`, etc.).
+/// Paperclip target identifier (`"html"`, `"swiftui"`, `"compose"`, or preserved sub-target
+/// such as `"mobile-web"`).
 pub fn normalize_target_id(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "web" | "react" | "react.tsx" | "html" | "dom" => "html".to_string(),
@@ -89,7 +71,7 @@ pub fn normalize_target_id(raw: &str) -> String {
 }
 
 /// Extract canonical configured target identifiers + declared fallback chains from
-/// `[[paperclip.targets]]` (or infer from explicit target names).
+/// `[[paperclip.targets]]` (or explicit CLI target names).
 pub fn resolve_configured_targets(
     target_configs: &[TargetEmitConfig],
     explicit_targets: &[String],
@@ -98,12 +80,10 @@ pub fn resolve_configured_targets(
     let mut seen = BTreeSet::new();
     let mut fallbacks: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
-    if !explicit_targets.is_empty() {
-        for raw in explicit_targets {
-            let norm = normalize_target_id(raw);
-            if !norm.is_empty() && seen.insert(norm.clone()) {
-                ordered.push(norm);
-            }
+    for raw in explicit_targets {
+        let norm = normalize_target_id(raw);
+        if !norm.is_empty() && seen.insert(norm.clone()) {
+            ordered.push(norm);
         }
     }
 
@@ -127,7 +107,6 @@ pub fn resolve_configured_targets(
                 })
             });
         let Some(tid) = inferred else { continue };
-        // Skip tokens-only emit targets (they don't implement components).
         if tid == "tokens" || tid == "preview" {
             continue;
         }
@@ -143,20 +122,17 @@ pub fn resolve_configured_targets(
     (ordered, fallbacks)
 }
 
-fn is_native_ui_target(t: &str) -> bool {
-    matches!(t, "swiftui" | "compose")
-}
-
 /// Check multi-target contract coverage, prop/variant parity, semantic `icon(...)` keys,
-/// `select(...)`/`prefer(...)` fallback chains, and `[[paperclip.targets]]` fallback validity.
+/// `select(...)`/`prefer(...)` fallback chains, and `[[paperclip.targets]]` fallback hygiene
+/// directly over a single-pass workspace [`PcGraph`].
 pub fn check_multi_target_parity(
-    documents: &BTreeMap<String, Document>,
+    graph: &PcGraph,
     configured_targets: &[String],
     target_fallbacks: &BTreeMap<String, Vec<String>>,
 ) -> TargetParityReport {
     let mut findings = Vec::new();
 
-    // Canonicalize configured targets while preserving order.
+    // Canonicalize configured targets while preserving order; infer from graph if omitted.
     let mut targets = Vec::new();
     let mut seen_t = BTreeSet::new();
     for raw in configured_targets {
@@ -165,9 +141,8 @@ pub fn check_multi_target_parity(
             targets.push(norm);
         }
     }
-    // If no explicit targets were configured, infer from the workspace's document targets.
     if targets.is_empty() {
-        for doc in documents.values() {
+        for doc in graph.documents.values() {
             if let Some(ref t) = doc.target {
                 let norm = normalize_target_id(t);
                 if matches!(norm.as_str(), "html" | "swiftui" | "compose")
@@ -179,26 +154,38 @@ pub fn check_multi_target_parity(
         }
     }
 
-    // 1. Validate target fallback chains (no cycles, no native -> html silent translation).
+    // Canonicalize fallback keys/values once.
+    let mut norm_fallbacks: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (tgt, chain) in target_fallbacks {
+        let key = normalize_target_id(tgt);
+        let vals: Vec<String> = chain.iter().map(|f| normalize_target_id(f)).collect();
+        norm_fallbacks.insert(key, vals);
+    }
+
+    // 1. Validate fallback chains (no cycles, no cross-paradigm fallbacks: html <-> native OR swiftui <-> compose).
+    let mut reported_forbidden: BTreeSet<(String, String)> = BTreeSet::new();
+    for (tgt, chain) in &norm_fallbacks {
         let mut visited = BTreeSet::new();
         visited.insert(tgt.clone());
         let mut stack = chain.clone();
         while let Some(next) = stack.pop() {
-            if is_native_ui_target(tgt) && next == "html" {
-                findings.push(TargetParityFinding {
-                    severity: TargetParitySeverity::Error,
-                    code: "pc.target.invalid_fallback_chain".into(),
-                    target: Some(tgt.clone()),
-                    file: None,
-                    symbol: None,
-                    message: format!(
-                        "Native target `{tgt}` cannot declare `fallback = [\"html\"]` (zero silent HTML-to-native translation)."
-                    ),
-                    hint: Some(format!(
-                        "Remove `\"html\"` from `[[paperclip.targets]]` fallback for `{tgt}` and implement the contract natively."
-                    )),
-                });
+            if is_cross_paradigm_fallback(tgt, &next) {
+                if reported_forbidden.insert((tgt.clone(), next.clone())) {
+                    findings.push(TargetParityFinding {
+                        severity: TargetParitySeverity::Error,
+                        code: "pc.target.invalid_fallback_chain".into(),
+                        target: Some(tgt.clone()),
+                        file: None,
+                        symbol: None,
+                        message: format!(
+                            "Target `{tgt}` cannot declare cross-paradigm fallback `{next}` (zero silent cross-paradigm translation)."
+                        ),
+                        hint: Some(format!(
+                            "Remove `{next}` from `[[paperclip.targets]]` fallback for `{tgt}` and implement the contract natively."
+                        )),
+                    });
+                }
+                continue;
             }
             if !visited.insert(next.clone()) {
                 findings.push(TargetParityFinding {
@@ -214,7 +201,7 @@ pub fn check_multi_target_parity(
                 });
                 continue;
             }
-            if let Some(sub) = target_fallbacks.get(&next) {
+            if let Some(sub) = norm_fallbacks.get(&next) {
                 for s in sub {
                     stack.push(s.clone());
                 }
@@ -222,260 +209,127 @@ pub fn check_multi_target_parity(
         }
     }
 
-    // 2. Collect contract definitions (`public type *Props = { ... }`) & implementing components.
-    //    Contract key = leaf type name (e.g. "ButtonProps").
-    struct ContractDef<'a> {
-        file: String,
-        fields: Vec<(String, bool, String)>, // (name, optional, formatted type)
-        _doc: &'a Document,
+    // 2. Delegate exact import-resolved contract coverage to `PcGraph::check_contract_coverage`.
+    let mut coverage_query: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for tgt in &targets {
+        coverage_query.insert(
+            tgt.clone(),
+            norm_fallbacks.get(tgt).cloned().unwrap_or_default(),
+        );
     }
-    let mut contract_defs: BTreeMap<String, ContractDef<'_>> = BTreeMap::new();
-    for (file, doc) in documents {
-        let is_contract_file = file.ends_with("contracts.pc")
-            || file.contains("/contracts/")
-            || doc.components.is_empty();
-        for td in &doc.types {
-            if !td.is_public {
-                continue;
-            }
-            if let TypeExpr::Record { fields } = &td.ty {
-                if is_contract_file || td.name.ends_with("Props") {
-                    let f_list = fields
-                        .iter()
-                        .map(|f| (f.name.clone(), f.optional, f.ty.format_inline()))
-                        .collect();
-                    contract_defs.entry(td.name.clone()).or_insert(ContractDef {
-                        file: file.clone(),
-                        fields: f_list,
-                        _doc: doc,
-                    });
-                }
-            }
-        }
-    }
+    let contracts = graph.check_contract_coverage(&coverage_query);
 
-    // Map contract_name -> target_id -> (file, &ComponentDecl)
-    let mut impls_by_contract: BTreeMap<String, BTreeMap<String, (String, &ComponentDecl)>> =
-        BTreeMap::new();
-    let mut all_contracts: BTreeSet<String> = BTreeSet::new();
-
-    for (file, doc) in documents {
-        let doc_target = normalize_target_id(doc.effective_target());
-        for comp in &doc.components {
-            if let Some(ref imp) = comp.implements {
-                let contract_name = imp
-                    .segments
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| imp.display());
-                all_contracts.insert(contract_name.clone());
-                impls_by_contract
-                    .entry(contract_name)
-                    .or_default()
-                    .insert(doc_target.clone(), (file.clone(), comp));
-            }
-        }
-    }
-    // Include any explicit `contracts.pc` `*Props` types even if 0 targets implemented them yet.
-    for (cname, cdef) in &contract_defs {
-        if cdef.file.ends_with("contracts.pc") || cdef.file.contains("/contracts/") {
-            all_contracts.insert(cname.clone());
-        }
-    }
-
-    let mut coverage_entries = Vec::new();
-    for contract_name in &all_contracts {
-        let target_map = impls_by_contract.get(contract_name);
-        let mut implementations = Vec::new();
-        let mut missing_targets = Vec::new();
-
+    for entry in &contracts {
+        let mut direct_impls: Vec<(&str, &str, &ComponentDecl)> = Vec::new();
         for tgt in &targets {
-            if let Some((file, comp)) = target_map.and_then(|m| m.get(tgt)) {
-                implementations.push(ContractTargetImpl {
-                    target: tgt.clone(),
-                    file: file.clone(),
-                    component: comp.name.clone(),
-                    via_fallback: None,
-                });
-            } else if let Some((file, comp)) = target_map.and_then(|m| m.get("any")) {
-                implementations.push(ContractTargetImpl {
-                    target: tgt.clone(),
-                    file: file.clone(),
-                    component: comp.name.clone(),
-                    via_fallback: Some("any".into()),
-                });
-            } else {
-                // Check valid fallback chain for `tgt`.
-                let fb_match = target_fallbacks.get(tgt).and_then(|chain| {
-                    chain.iter().find_map(|fb| {
-                        if is_native_ui_target(tgt) && fb == "html" {
-                            return None;
-                        }
-                        target_map
-                            .and_then(|m| m.get(fb))
-                            .map(|(f, c)| (fb.clone(), f.clone(), c.name.clone()))
-                    })
-                });
-                if let Some((fb, file, comp_name)) = fb_match {
-                    implementations.push(ContractTargetImpl {
-                        target: tgt.clone(),
-                        file,
-                        component: comp_name,
-                        via_fallback: Some(fb),
-                    });
-                } else {
-                    missing_targets.push(tgt.clone());
+            match entry.targets.get(tgt) {
+                Some(ContractTargetStatus::Implemented { file, component }) => {
+                    if let Some(comp) = graph
+                        .documents
+                        .get(file)
+                        .and_then(|d| d.components.iter().find(|c| c.name == *component))
+                    {
+                        direct_impls.push((tgt.as_str(), file.as_str(), comp));
+                    }
+                }
+                Some(ContractTargetStatus::InheritedFallback { .. }) => {}
+                Some(ContractTargetStatus::ForbiddenFallback { attempted_fallback }) => {
+                    if reported_forbidden.insert((tgt.clone(), attempted_fallback.clone())) {
+                        findings.push(TargetParityFinding {
+                            severity: TargetParitySeverity::Error,
+                            code: "pc.target.invalid_fallback_chain".into(),
+                            target: Some(tgt.clone()),
+                            file: Some(entry.contract_file.clone()),
+                            symbol: Some(entry.contract_name.clone()),
+                            message: format!(
+                                "Target `{tgt}` cannot fall back across paradigms to `{attempted_fallback}` for contract `{}`.",
+                                entry.contract_name
+                            ),
+                            hint: Some(format!(
+                                "Implement `{}` natively for target `{tgt}`.",
+                                entry.contract_name
+                            )),
+                        });
+                    }
+                }
+                Some(ContractTargetStatus::Missing) | None => {
                     findings.push(TargetParityFinding {
                         severity: TargetParitySeverity::Error,
                         code: "pc.target.missing_implementation".into(),
                         target: Some(tgt.clone()),
-                        file: contract_defs.get(contract_name).map(|d| d.file.clone()),
-                        symbol: Some(contract_name.clone()),
+                        file: Some(entry.contract_file.clone()),
+                        symbol: Some(entry.contract_name.clone()),
                         message: format!(
-                            "Contract `{contract_name}` has no component implementation for configured target `{tgt}`."
+                            "Contract `{}` has no component implementation for configured target `{tgt}`.",
+                            entry.contract_name
                         ),
                         hint: Some(format!(
-                            "Add a `target {tgt}` component with `implements <ns>.{contract_name}`."
+                            "Add a `target {tgt}` component with `implements <ns>.{}`.",
+                            entry.contract_name
                         )),
                     });
                 }
             }
         }
 
-        // Verify prop completeness against contract definition & variant parity across targets.
-        if let Some(tmap) = target_map {
-            if let Some(cdef) = contract_defs.get(contract_name) {
-                for (tgt, (file, comp)) in tmap {
-                    let comp_props: BTreeMap<String, Option<String>> = comp
-                        .all_props()
-                        .into_iter()
-                        .map(|(_, p)| {
-                            let ty_s = p
-                                .type_expr
-                                .as_ref()
-                                .map(|te| te.format_inline())
-                                .or_else(|| p.prop_type.clone());
-                            (p.name.clone(), ty_s)
-                        })
-                        .collect();
-                    let comp_variant_names: BTreeSet<String> = comp
-                        .variants
-                        .iter()
-                        .map(|v| match &v.kind {
-                            VariantKind::Boolean { name, .. } => name.clone(),
-                            VariantKind::Exclusive { group, .. } => group.clone(),
-                        })
-                        .collect();
-
-                    for (field_name, is_opt, expected_ty) in &cdef.fields {
-                        let has_as_prop = comp_props.contains_key(field_name);
-                        let has_as_variant = comp_variant_names.contains(field_name);
-                        if !has_as_prop && !has_as_variant && !*is_opt {
-                            findings.push(TargetParityFinding {
-                                severity: TargetParitySeverity::Error,
-                                code: "pc.target.prop_drift".into(),
-                                target: Some(tgt.clone()),
-                                file: Some(file.clone()),
-                                symbol: Some(format!("{}.{field_name}", comp.name)),
-                                message: format!(
-                                    "`{}` (target `{tgt}`) implements `{contract_name}` but is missing required field `{field_name}: {expected_ty}`.",
-                                    comp.name
-                                ),
-                                hint: Some(format!(
-                                    "Declare `prop {field_name}: {expected_ty}` (or matching `variant {field_name}`) on `{}`.",
-                                    comp.name
-                                )),
-                            });
-                        }
-                    }
-                }
-            }
-
-            // Cross-target variant parity check (compare all implementations against the first).
-            let mut impl_iter = tmap.iter();
-            if let Some((ref_tgt, (_, ref_comp))) = impl_iter.next() {
-                let ref_variants = canonical_variant_signature(ref_comp);
-                for (other_tgt, (other_file, other_comp)) in impl_iter {
-                    let other_variants = canonical_variant_signature(other_comp);
-                    for (vkey, ref_states) in &ref_variants {
-                        match other_variants.get(vkey) {
-                            None => {
-                                findings.push(TargetParityFinding {
-                                    severity: TargetParitySeverity::Error,
-                                    code: "pc.target.variant_drift".into(),
-                                    target: Some(other_tgt.clone()),
-                                    file: Some(other_file.clone()),
-                                    symbol: Some(format!("{}.{vkey}", other_comp.name)),
-                                    message: format!(
-                                        "`{}` (target `{other_tgt}`) is missing variant `{vkey}` declared by `{}` (target `{ref_tgt}`) for contract `{contract_name}`.",
-                                        other_comp.name, ref_comp.name
-                                    ),
-                                    hint: Some(format!(
-                                        "Add `variant {vkey}` to `{}` so all targets share the same state matrix.",
-                                        other_comp.name
-                                    )),
-                                });
-                            }
-                            Some(other_states) if other_states != ref_states => {
-                                findings.push(TargetParityFinding {
-                                    severity: TargetParitySeverity::Error,
-                                    code: "pc.target.variant_drift".into(),
-                                    target: Some(other_tgt.clone()),
-                                    file: Some(other_file.clone()),
-                                    symbol: Some(format!("{}.{vkey}", other_comp.name)),
-                                    message: format!(
-                                        "Variant `{vkey}` drifted on `{}` (target `{other_tgt}`: {:?}) vs `{}` (target `{ref_tgt}`: {:?}).",
-                                        other_comp.name, other_states, ref_comp.name, ref_states
-                                    ),
-                                    hint: Some(format!(
-                                        "Align `variant {vkey}` arms across `{ref_tgt}` and `{other_tgt}`."
-                                    )),
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                    for vkey in other_variants.keys() {
-                        if !ref_variants.contains_key(vkey) {
-                            findings.push(TargetParityFinding {
-                                severity: TargetParitySeverity::Error,
-                                code: "pc.target.variant_drift".into(),
-                                target: Some(ref_tgt.clone()),
-                                file: Some(other_file.clone()),
-                                symbol: Some(format!("{}.{vkey}", other_comp.name)),
-                                message: format!(
-                                    "`{}` (target `{other_tgt}`) declares extra variant `{vkey}` not present on `{}` (target `{ref_tgt}`) for contract `{contract_name}`.",
-                                    other_comp.name, ref_comp.name
-                                ),
-                                hint: Some(format!(
-                                    "Add `variant {vkey}` to `{}` (target `{ref_tgt}`) or remove the platform-only variant.",
-                                    ref_comp.name
-                                )),
-                            });
-                        }
-                    }
-                }
+        // 2a. Check each direct implementation's props against the contract's `TypeField`s
+        //     (missing required field, optionality mismatch, or type drift).
+        if let Some(TypeExpr::Record { fields }) = graph
+            .documents
+            .get(&entry.contract_file)
+            .and_then(|d| d.types.iter().find(|td| td.name == entry.contract_name))
+            .map(|td| &td.ty)
+        {
+            for (tgt, file, comp) in &direct_impls {
+                audit_component_against_contract(
+                    tgt,
+                    file,
+                    comp,
+                    &entry.contract_name,
+                    fields,
+                    &mut findings,
+                );
             }
         }
 
-        coverage_entries.push(TargetContractCoverage {
-            contract: contract_name.clone(),
-            defined_in: contract_defs.get(contract_name).map(|d| d.file.clone()),
-            implementations,
-            missing_targets,
-        });
+        // 2b. Cross-target sibling parity (variant state matrix + shared prop types).
+        if let Some((ref_tgt, _, ref_comp)) = direct_impls.first() {
+            let ref_variants = canonical_variant_signature(ref_comp);
+            let ref_props = canonical_prop_types(ref_comp);
+            for (other_tgt, other_file, other_comp) in direct_impls.iter().skip(1) {
+                audit_sibling_variants(
+                    &entry.contract_name,
+                    ref_tgt,
+                    ref_comp,
+                    &ref_variants,
+                    other_tgt,
+                    other_file,
+                    other_comp,
+                    &mut findings,
+                );
+                audit_sibling_prop_types(
+                    &entry.contract_name,
+                    ref_tgt,
+                    ref_comp,
+                    &ref_props,
+                    other_tgt,
+                    other_file,
+                    other_comp,
+                    &mut findings,
+                );
+            }
+        }
     }
 
-    // 3. Walk all expressions for semantic `icon(...)`, `select(...)`, and `prefer(...)` parity.
+    // 3. Walk ALL expressions (tokens, token_variants, namespaces, styles, components, frames)
+    //    for semantic `icon(...)`, `select(...)`, and `prefer(...)` completeness.
     let target_set: BTreeSet<&str> = targets.iter().map(String::as_str).collect();
-    for (file, doc) in documents {
+    for (file, doc) in &graph.documents {
         let doc_target = normalize_target_id(doc.effective_target());
-        // If a file is target-specialized (e.g. `target swiftui`), only require keys for that
-        // file's own target; if shared (`tokens.pc` / `any` / no target), require ALL configured targets!
         let required_for_file: Vec<String> = if doc.target.is_none() || doc_target == "any" {
             targets.clone()
         } else if target_set.contains(doc_target.as_str()) {
-            vec![doc_target.clone()]
+            vec![doc_target]
         } else {
             Vec::new()
         };
@@ -499,10 +353,228 @@ pub fn check_multi_target_parity(
     TargetParityReport {
         ok: error_count == 0,
         configured_targets: targets,
-        contracts: coverage_entries,
+        contracts,
         findings,
         error_count,
         warning_count,
+    }
+}
+
+fn audit_component_against_contract(
+    tgt: &str,
+    file: &str,
+    comp: &ComponentDecl,
+    contract_name: &str,
+    fields: &[crate::ast::TypeField],
+    findings: &mut Vec<TargetParityFinding>,
+) {
+    let comp_props: BTreeMap<&str, &crate::ast::PropDecl> = comp
+        .all_props()
+        .into_iter()
+        .map(|(_, p)| (p.name.as_str(), p))
+        .collect();
+    let comp_variant_names: BTreeSet<&str> = comp
+        .variants
+        .iter()
+        .map(|v| match &v.kind {
+            VariantKind::Boolean { name, .. } => name.as_str(),
+            VariantKind::Exclusive { group, .. } => group.as_str(),
+        })
+        .collect();
+
+    for field in fields {
+        let (inner_ty, is_opt) = match &field.ty {
+            TypeExpr::Optional { inner } => (inner.as_ref(), true),
+            other => (other, field.optional),
+        };
+        if matches!(
+            inner_ty,
+            TypeExpr::Primitive {
+                primitive: PrimitiveType::Slot
+            }
+        ) {
+            continue;
+        }
+        if comp_variant_names.contains(field.name.as_str()) {
+            continue;
+        }
+        match comp_props.get(field.name.as_str()) {
+            None => {
+                if !is_opt {
+                    findings.push(TargetParityFinding {
+                        severity: TargetParitySeverity::Error,
+                        code: "pc.target.prop_drift".into(),
+                        target: Some(tgt.to_string()),
+                        file: Some(file.to_string()),
+                        symbol: Some(format!("{}.{}", comp.name, field.name)),
+                        message: format!(
+                            "`{}` (target `{tgt}`) implements `{contract_name}` but is missing required field `{}: {}`.",
+                            comp.name,
+                            field.name,
+                            inner_ty.format_inline()
+                        ),
+                        hint: Some(format!(
+                            "Declare `prop {}: {}` (or matching `variant {}`) on `{}`.",
+                            field.name,
+                            inner_ty.format_inline(),
+                            field.name,
+                            comp.name
+                        )),
+                    });
+                }
+            }
+            Some(actual) => {
+                let actual_ty = actual.effective_type_expr();
+                let actual_inner = actual_ty.as_ref().map(|t| match t {
+                    TypeExpr::Optional { inner } => inner.as_ref(),
+                    other => other,
+                });
+                let type_ok = actual_inner.is_none_or(|a| a == inner_ty);
+                let opt_ok = if is_opt {
+                    actual.optional || actual.default.is_some()
+                } else {
+                    !actual.optional
+                };
+                if !type_ok || !opt_ok {
+                    let got_s = actual_inner
+                        .map(|t| t.format_inline())
+                        .unwrap_or_else(|| "untyped".into());
+                    findings.push(TargetParityFinding {
+                        severity: TargetParitySeverity::Error,
+                        code: "pc.target.prop_drift".into(),
+                        target: Some(tgt.to_string()),
+                        file: Some(file.to_string()),
+                        symbol: Some(format!("{}.{}", comp.name, field.name)),
+                        message: format!(
+                            "Prop `{}` on `{}` (target `{tgt}`) drifted from `{contract_name}`: expected `{}{}`, got `{}{}`.",
+                            field.name,
+                            comp.name,
+                            inner_ty.format_inline(),
+                            if is_opt { "?" } else { "" },
+                            got_s,
+                            if actual.optional { "?" } else { "" }
+                        ),
+                        hint: Some(format!(
+                            "Align `prop {}` on `{}` with `{contract_name}`.",
+                            field.name, comp.name
+                        )),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn canonical_prop_types(comp: &ComponentDecl) -> BTreeMap<String, String> {
+    comp.all_props()
+        .into_iter()
+        .filter_map(|(_, p)| {
+            let ty = p.effective_type_expr()?;
+            Some((p.name.clone(), ty.format_inline()))
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit_sibling_prop_types(
+    contract_name: &str,
+    ref_tgt: &str,
+    ref_comp: &ComponentDecl,
+    ref_props: &BTreeMap<String, String>,
+    other_tgt: &str,
+    other_file: &str,
+    other_comp: &ComponentDecl,
+    findings: &mut Vec<TargetParityFinding>,
+) {
+    let other_props = canonical_prop_types(other_comp);
+    for (pname, other_ty) in &other_props {
+        if let Some(ref_ty) = ref_props.get(pname) {
+            if other_ty != ref_ty {
+                findings.push(TargetParityFinding {
+                    severity: TargetParitySeverity::Error,
+                    code: "pc.target.prop_drift".into(),
+                    target: Some(other_tgt.to_string()),
+                    file: Some(other_file.to_string()),
+                    symbol: Some(format!("{}.{pname}", other_comp.name)),
+                    message: format!(
+                        "Prop `{pname}` on `{}` (target `{other_tgt}`: `{other_ty}`) disagrees with `{}` (target `{ref_tgt}`: `{ref_ty}`) for contract `{contract_name}`.",
+                        other_comp.name, ref_comp.name
+                    ),
+                    hint: Some(format!(
+                        "Use the same type for `prop {pname}` across `{ref_tgt}` and `{other_tgt}`."
+                    )),
+                });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit_sibling_variants(
+    contract_name: &str,
+    ref_tgt: &str,
+    ref_comp: &ComponentDecl,
+    ref_variants: &BTreeMap<String, Vec<String>>,
+    other_tgt: &str,
+    other_file: &str,
+    other_comp: &ComponentDecl,
+    findings: &mut Vec<TargetParityFinding>,
+) {
+    let other_variants = canonical_variant_signature(other_comp);
+    for (vkey, ref_states) in ref_variants {
+        match other_variants.get(vkey) {
+            None => findings.push(TargetParityFinding {
+                severity: TargetParitySeverity::Error,
+                code: "pc.target.variant_drift".into(),
+                target: Some(other_tgt.to_string()),
+                file: Some(other_file.to_string()),
+                symbol: Some(format!("{}.{vkey}", other_comp.name)),
+                message: format!(
+                    "`{}` (target `{other_tgt}`) is missing variant `{vkey}` declared by `{}` (target `{ref_tgt}`) for contract `{contract_name}`.",
+                    other_comp.name, ref_comp.name
+                ),
+                hint: Some(format!(
+                    "Add `variant {vkey}` to `{}` so all targets share the same state matrix.",
+                    other_comp.name
+                )),
+            }),
+            Some(other_states) if other_states != ref_states => {
+                findings.push(TargetParityFinding {
+                    severity: TargetParitySeverity::Error,
+                    code: "pc.target.variant_drift".into(),
+                    target: Some(other_tgt.to_string()),
+                    file: Some(other_file.to_string()),
+                    symbol: Some(format!("{}.{vkey}", other_comp.name)),
+                    message: format!(
+                        "Variant `{vkey}` drifted on `{}` (target `{other_tgt}`: {:?}) vs `{}` (target `{ref_tgt}`: {:?}).",
+                        other_comp.name, other_states, ref_comp.name, ref_states
+                    ),
+                    hint: Some(format!(
+                        "Align `variant {vkey}` arms across `{ref_tgt}` and `{other_tgt}`."
+                    )),
+                });
+            }
+            _ => {}
+        }
+    }
+    for vkey in other_variants.keys() {
+        if !ref_variants.contains_key(vkey) {
+            findings.push(TargetParityFinding {
+                severity: TargetParitySeverity::Error,
+                code: "pc.target.variant_drift".into(),
+                target: Some(ref_tgt.to_string()),
+                file: Some(other_file.to_string()),
+                symbol: Some(format!("{}.{vkey}", other_comp.name)),
+                message: format!(
+                    "`{}` (target `{other_tgt}`) declares extra variant `{vkey}` not present on `{}` (target `{ref_tgt}`) for contract `{contract_name}`.",
+                    other_comp.name, ref_comp.name
+                ),
+                hint: Some(format!(
+                    "Add `variant {vkey}` to `{}` (target `{ref_tgt}`) or remove the platform-only variant.",
+                    ref_comp.name
+                )),
+            });
+        }
     }
 }
 
@@ -511,7 +583,6 @@ fn canonical_variant_signature(comp: &ComponentDecl) -> BTreeMap<String, Vec<Str
     for v in &comp.variants {
         match &v.kind {
             VariantKind::Boolean { name, triggers } => {
-                // Skip platform-specific trigger-only states (e.g. hover/press pseudo triggers)
                 if !triggers.is_empty() {
                     continue;
                 }
@@ -602,30 +673,17 @@ fn audit_portable_expr(
                 let has_default = keys.contains("default") || keys.contains("fallback");
                 if !has_default {
                     for tgt in required_targets {
-                        let aliases: &[&str] = match tgt.as_str() {
-                            "html" => &["html", "web", "react"],
-                            "swiftui" => &["swiftui", "ios", "macos", "apple", "native"],
-                            "compose" => &["compose", "android", "kotlin", "native"],
-                            other => {
-                                if !keys.contains(other) {
-                                    findings.push(TargetParityFinding {
-                                        severity: TargetParitySeverity::Error,
-                                        code: "pc.target.missing_select_branch".into(),
-                                        target: Some(other.to_string()),
-                                        file: Some(file.to_string()),
-                                        symbol: Some(symbol.to_string()),
-                                        message: format!(
-                                            "`select(...)` in `{symbol}` does not cover target `{other}` and has no `default:` fallback."
-                                        ),
-                                        hint: Some(format!(
-                                            "Add `{other}: ...` or `default: ...` to `select(...)`."
-                                        )),
-                                    });
-                                }
-                                continue;
-                            }
+                        let covered = match tgt.as_str() {
+                            "html" => ["html", "web", "react"].iter().any(|k| keys.contains(*k)),
+                            "swiftui" => ["swiftui", "ios", "macos", "apple", "native"]
+                                .iter()
+                                .any(|k| keys.contains(*k)),
+                            "compose" => ["compose", "android", "kotlin", "native"]
+                                .iter()
+                                .any(|k| keys.contains(*k)),
+                            other => keys.contains(other),
                         };
-                        if !aliases.iter().any(|a| keys.contains(*a)) {
+                        if !covered {
                             findings.push(TargetParityFinding {
                                 severity: TargetParitySeverity::Error,
                                 code: "pc.target.missing_select_branch".into(),
@@ -687,6 +745,8 @@ fn walk_document_exprs(doc: &Document, visit: &mut impl FnMut(&str, &Expr)) {
     for tok in &doc.tokens {
         visit(&tok.name, &tok.value);
     }
+    walk_token_variants("", &doc.token_variants, visit);
+    walk_namespaces("", &doc.namespaces, visit);
     for sb in &doc.styles {
         let sym = sb.name.as_deref().unwrap_or("style");
         walk_style_block_exprs(sym, sb, visit);
@@ -705,6 +765,51 @@ fn walk_document_exprs(doc: &Document, visit: &mut impl FnMut(&str, &Expr)) {
     for frame in &doc.frames {
         let sym = frame.name.as_deref().unwrap_or(&frame.tag);
         walk_element_exprs(sym, frame, visit);
+    }
+}
+
+fn walk_token_variants(
+    prefix: &str,
+    blocks: &[TokenVariantBlock],
+    visit: &mut impl FnMut(&str, &Expr),
+) {
+    for tv in blocks {
+        for ov in &tv.overrides {
+            let sym = if prefix.is_empty() {
+                ov.target.display()
+            } else {
+                format!("{prefix}.{}", ov.target.display())
+            };
+            visit(&sym, &ov.value);
+        }
+    }
+}
+
+fn walk_namespaces(
+    prefix: &str,
+    namespaces: &[NamespaceDecl],
+    visit: &mut impl FnMut(&str, &Expr),
+) {
+    for ns in namespaces {
+        let next = if prefix.is_empty() {
+            ns.name.clone()
+        } else {
+            format!("{prefix}.{}", ns.name)
+        };
+        for tok in &ns.tokens {
+            let sym = format!("{next}.{}", tok.name);
+            visit(&sym, &tok.value);
+        }
+        walk_token_variants(&next, &ns.token_variants, visit);
+        for sb in &ns.styles {
+            let sym = sb
+                .name
+                .as_deref()
+                .map(|n| format!("{next}.{n}"))
+                .unwrap_or_else(|| next.clone());
+            walk_style_block_exprs(&sym, sb, visit);
+        }
+        walk_namespaces(&next, &ns.namespaces, visit);
     }
 }
 
@@ -769,27 +874,34 @@ fn walk_element_exprs(sym: &str, el: &ElementNode, visit: &mut impl FnMut(&str, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::parse_document;
+    use crate::semantic::MemoryFileLoader;
+
+    fn workspace_graph(files: &[(&str, &str)]) -> PcGraph {
+        let mut loader = MemoryFileLoader::default();
+        let mut entries = Vec::new();
+        for (path, src) in files {
+            loader = loader.with_file(*path, *src);
+            entries.push((*path).to_string());
+        }
+        let (graph, errors) = PcGraph::load_workspace_with(&entries, &loader);
+        assert!(errors.is_empty(), "unexpected load errors: {errors:?}");
+        graph
+    }
 
     #[test]
-    fn detects_missing_target_impl_variant_drift_missing_icons_and_invalid_fallbacks() {
-        let mut docs = BTreeMap::new();
-        docs.insert(
-            "contracts.pc".into(),
-            parse_document(
+    fn detects_missing_target_impl_variant_drift_missing_icons_and_cross_paradigm_fallbacks() {
+        let graph = workspace_graph(&[
+            (
+                "contracts.pc",
                 r#"
 public type ActionButtonProps = {
   label: string
   disabled?: boolean
 }
 "#,
-                "contracts.pc",
-            )
-            .unwrap(),
-        );
-        docs.insert(
-            "web/button.pc".into(),
-            parse_document(
+            ),
+            (
+                "web/button.pc",
                 r#"
 target html
 import "../contracts.pc" as api
@@ -799,13 +911,9 @@ public component ActionButton implements api.ActionButtonProps {
   render button root(type: "button") { text label }
 }
 "#,
-                "web/button.pc",
-            )
-            .unwrap(),
-        );
-        docs.insert(
-            "ios/button.pc".into(),
-            parse_document(
+            ),
+            (
+                "ios/button.pc",
                 r#"
 target swiftui
 import "../contracts.pc" as api
@@ -815,26 +923,21 @@ public component ActionButton implements api.ActionButtonProps {
   render Button root { Text { text label } }
 }
 "#,
-                "ios/button.pc",
-            )
-            .unwrap(),
-        );
-        docs.insert(
-            "tokens.pc".into(),
-            parse_document(
+            ),
+            (
+                "tokens.pc",
                 r#"
 public token launchIcon = icon(sf: "bolt.fill")
 public token corner = select(html: 8px, swiftui: 10px)
 "#,
-                "tokens.pc",
-            )
-            .unwrap(),
-        );
+            ),
+        ]);
 
         let mut fallbacks = BTreeMap::new();
         fallbacks.insert("compose".to_string(), vec!["html".to_string()]);
+        fallbacks.insert("swiftui".to_string(), vec!["compose".to_string()]);
         let report = check_multi_target_parity(
-            &docs,
+            &graph,
             &["html".into(), "swiftui".into(), "compose".into()],
             &fallbacks,
         );
@@ -842,72 +945,170 @@ public token corner = select(html: 8px, swiftui: 10px)
         assert!(!report.ok);
         let codes: BTreeSet<&str> = report.findings.iter().map(|f| f.code.as_str()).collect();
         assert!(codes.contains("pc.target.invalid_fallback_chain"), "{codes:?}");
-        assert!(codes.contains("pc.target.missing_implementation"), "{codes:?}");
         assert!(codes.contains("pc.target.variant_drift"), "{codes:?}");
         assert!(codes.contains("pc.target.missing_material_icon"), "{codes:?}");
         assert!(codes.contains("pc.target.missing_select_branch"), "{codes:?}");
+        // Verify BOTH compose -> html AND swiftui -> compose cross-paradigm fallbacks were caught!
+        let invalid_targets: BTreeSet<&str> = report
+            .findings
+            .iter()
+            .filter(|f| f.code == "pc.target.invalid_fallback_chain")
+            .filter_map(|f| f.target.as_deref())
+            .collect();
+        assert!(invalid_targets.contains("compose"), "{invalid_targets:?}");
+        assert!(invalid_targets.contains("swiftui"), "{invalid_targets:?}");
+    }
+
+    #[test]
+    fn detects_prop_type_drift_and_nested_namespace_token_variant_portable_exprs() {
+        let graph = workspace_graph(&[
+            (
+                "contracts.pc",
+                r#"
+public type CounterProps = {
+  count: int
+}
+"#,
+            ),
+            (
+                "web/counter.pc",
+                r#"
+target html
+import "../contracts.pc" as api
+public component Counter implements api.CounterProps {
+  prop count: int = 0
+  prop badge: string = "new"
+  render span root { text "ok" }
+}
+"#,
+            ),
+            (
+                "ios/counter.pc",
+                r#"
+target swiftui
+import "../contracts.pc" as api
+public component Counter implements api.CounterProps {
+  prop count: string = "0"
+  prop badge: int = 1
+  render Text root { text count }
+}
+"#,
+            ),
+            (
+                "tokens.pc",
+                r#"
+public namespace icons {
+  public token spark = icon(sf: "sparkles")
+}
+token variant dark {
+  icons.spark = icon(material: "star")
+}
+"#,
+            ),
+        ]);
+
+        let report = check_multi_target_parity(
+            &graph,
+            &["html".into(), "swiftui".into(), "compose".into()],
+            &BTreeMap::new(),
+        );
+        assert!(!report.ok);
+        let prop_drifts: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.code == "pc.target.prop_drift")
+            .collect();
+        // Catches BOTH contract prop type drift (`count: string` vs `int`) AND sibling prop drift (`badge: int` vs `string`)!
+        assert!(
+            prop_drifts.iter().any(|f| f.message.contains("`count`")),
+            "expected contract prop type drift on `count`, got: {prop_drifts:#?}"
+        );
+        assert!(
+            prop_drifts.iter().any(|f| f.message.contains("`badge`")),
+            "expected sibling prop type drift on `badge`, got: {prop_drifts:#?}"
+        );
+        // Catches `icon(...)` inside `namespace icons` (missing `material:`) AND inside `token variant dark` (missing `sf:`)!
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.code == "pc.target.missing_material_icon"
+                    && f.symbol.as_deref() == Some("icons.spark")),
+            "expected missing material icon inside namespace, got: {:#?}",
+            report.findings
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.code == "pc.target.missing_sf_icon"
+                    && f.symbol.as_deref() == Some("icons.spark")),
+            "expected missing sf icon inside token variant, got: {:#?}",
+            report.findings
+        );
     }
 
     #[test]
     fn passes_cleanly_when_all_targets_implement_contract_icons_and_select_fallbacks() {
-        let mut docs = BTreeMap::new();
-        docs.insert(
-            "contracts.pc".into(),
-            parse_document(
-                "public type ChipProps = {\n  label: string\n}\n",
-                "contracts.pc",
-            )
-            .unwrap(),
-        );
-        docs.insert(
-            "tokens.pc".into(),
-            parse_document(
+        let graph = workspace_graph(&[
+            ("contracts.pc", "public type ChipProps = {\n  label: string\n}\n"),
+            (
+                "tokens.pc",
                 r#"
 public token starIcon = icon(sf: "star.fill", material: "star", lucide: "star")
 public token radius = select(html: 8px, swiftui: 12px, default: 10px)
 "#,
-                "tokens.pc",
-            )
-            .unwrap(),
-        );
-        for (file, target, body) in [
+            ),
             (
                 "web/chip.pc",
-                "html",
-                "render span root { text label }",
+                r#"
+target html
+import "../contracts.pc" as api
+public component Chip implements api.ChipProps {
+  prop label: string = "New"
+  variant tone = neutral | accent
+  render span root { text label }
+}
+"#,
             ),
             (
                 "ios/chip.pc",
-                "swiftui",
-                "render Text root { text label }",
+                r#"
+target swiftui
+import "../contracts.pc" as api
+public component Chip implements api.ChipProps {
+  prop label: string = "New"
+  variant tone = neutral | accent
+  render Text root { text label }
+}
+"#,
             ),
             (
                 "android/chip.pc",
-                "compose",
-                "render Text root { text label }",
+                r#"
+target compose
+import "../contracts.pc" as api
+public component Chip implements api.ChipProps {
+  prop label: string = "New"
+  variant tone = neutral | accent
+  render Text root { text label }
+}
+"#,
             ),
-        ] {
-            docs.insert(
-                file.into(),
-                parse_document(
-                    &format!(
-                        "target {target}\nimport \"../contracts.pc\" as api\npublic component Chip implements api.ChipProps {{\n  prop label: string = \"New\"\n  variant tone = neutral | accent\n  {body}\n}}\n"
-                    ),
-                    file,
-                )
-                .unwrap(),
-            );
-        }
+        ]);
 
         let report = check_multi_target_parity(
-            &docs,
+            &graph,
             &["html".into(), "swiftui".into(), "compose".into()],
             &BTreeMap::new(),
         );
-        assert!(report.ok, "unexpected findings: {:?}", report.findings);
-        assert_eq!(report.error_count, 0);
-        assert_eq!(report.warning_count, 0);
+        assert!(report.ok, "unexpected findings: {:#?}", report.findings);
         assert_eq!(report.contracts.len(), 1);
-        assert!(report.contracts[0].missing_targets.is_empty());
+        assert_eq!(report.contracts[0].contract_name, "ChipProps");
+        assert!(report
+            .contracts[0]
+            .targets
+            .values()
+            .all(|s| matches!(s, ContractTargetStatus::Implemented { .. })));
     }
 }

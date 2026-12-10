@@ -1558,6 +1558,9 @@ public component ExploreScreen {
       }
     }
     LazyColumn feed {
+      style {
+        gap: 12px
+      }
       Row itemRow {
         Icon star(name: t.starIcon, contentDescription: "Featured") {
           style {
@@ -1575,6 +1578,7 @@ public component ExploreScreen {
     ModalBottomSheet details {
       style {
         background: t.surface
+        borderRadius: t.radius
       }
       Text {
         text "Details"
@@ -1597,10 +1601,49 @@ public component ExploreScreen {
     let out = compile_compose(&graph).expect("compile compose");
     let kt = &out.kotlin;
     assert!(kt.contains("@OptIn(ExperimentalMaterial3Api::class)"), "{kt}");
-    assert!(kt.contains("TopAppBar(") && kt.contains("TopAppBarDefaults.topAppBarColors("), "{kt}");
-    assert!(kt.contains("LazyColumn(") && kt.contains("item {"), "{kt}");
-    assert!(kt.contains("Icons.Rounded.Star") && kt.contains("androidx.compose.material.icons.rounded.Star"), "{kt}");
-    assert!(kt.contains("NavigationBar(") && kt.contains("NavigationBarItem(") && kt.contains("Icons.Rounded.Home"), "{kt}");
-    assert!(kt.contains("ModalBottomSheet("), "{kt}");
+    assert!(
+        kt.contains("TopAppBar(")
+            && kt.contains("TopAppBarDefaults.topAppBarColors(containerColor =")
+            && kt.contains("titleContentColor ="),
+        "expected TopAppBar with containerColor and titleContentColor:\n{kt}"
+    );
+    // M3 chrome that owns `containerColor` must NOT also emit outer `.background(...)` on modifier
+    for line in kt.lines() {
+        if line.contains("TopAppBar(") || line.contains("ModalBottomSheet(") {
+            assert!(
+                !line.contains(".background("),
+                "M3 surface element must not emit redundant outer .background(): {line}"
+            );
+        }
+    }
+    assert!(
+        kt.contains("LazyColumn(")
+            && kt.contains("verticalArrangement = Arrangement.spacedBy(12.dp)")
+            && kt.contains("item {"),
+        "expected LazyColumn with Arrangement.spacedBy(12.dp):\n{kt}"
+    );
+    assert!(
+        kt.contains("Icons.Rounded.Star")
+            && kt.contains("androidx.compose.material.icons.rounded.Star")
+            && kt.contains("tint = ThemeTokens.accent"),
+        "expected Icon with Icons.Rounded.Star and tint:\n{kt}"
+    );
+    assert!(
+        kt.contains("onHomeTabClick: (() -> Unit)? = null")
+            && kt.contains("NavigationBar(")
+            && kt.contains("NavigationBarItem(")
+            && kt.contains("onClick = { onHomeTabClick?.invoke() }")
+            && kt.contains("Icons.Rounded.Home"),
+        "expected NavigationBarItem wired to onHomeTabClick:\n{kt}"
+    );
+    assert!(
+        kt.contains("onDetailsDismiss: (() -> Unit)? = null")
+            && kt.contains("ModalBottomSheet(onDismissRequest = { onDetailsDismiss?.invoke() }")
+            && kt.contains("shape = RoundedCornerShape(")
+            && kt.contains("ThemeTokens.radius")
+            && kt.contains("containerColor =")
+            && kt.contains("ThemeTokens.surface"),
+        "expected ModalBottomSheet wired to onDetailsDismiss, shape, and containerColor:\n{kt}"
+    );
     assert!(kt.contains("Settings.Global.ANIMATOR_DURATION_SCALE") && kt.contains("val calm = _pcReduceMotion"), "{kt}");
 }

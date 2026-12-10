@@ -1425,7 +1425,18 @@ impl<'a> ComposeCtx<'a> {
                 skip_args.push("skipHeight = true");
             }
         }
-        let is_m3_control = matches!(el.tag.as_str(), "Button" | "TextField" | "Switch" | "Slider");
+        let handles_own_surface = matches!(
+            el.tag.as_str(),
+            "Button"
+                | "TextField"
+                | "Switch"
+                | "Slider"
+                | "TopAppBar"
+                | "CenterAlignedTopAppBar"
+                | "NavigationBar"
+                | "ModalBottomSheet"
+        );
+        let uses_m3_colors = handles_own_surface || el.tag == "Icon";
         let resolved_radius = self.kotlin_animated_style_expr(
             file,
             comp,
@@ -1448,7 +1459,7 @@ impl<'a> ComposeCtx<'a> {
             "background",
             ov_patch.as_deref().map(|o| format!("{o}.background")),
         );
-        let resolved_fg = if is_m3_control {
+        let resolved_fg = if uses_m3_colors {
             self.kotlin_layered_style_expr(
                 file,
                 comp,
@@ -1460,7 +1471,7 @@ impl<'a> ComposeCtx<'a> {
         } else {
             None
         };
-        let resolved_tint = if is_m3_control {
+        let resolved_tint = if uses_m3_colors {
             el.args
                 .iter()
                 .find(|(k, _)| k == "tint")
@@ -1487,9 +1498,10 @@ impl<'a> ComposeCtx<'a> {
         );
 
         // In Jetpack Compose, modifier order is outer-to-inner: clip -> background -> border -> padding -> alpha.
-        // For Material 3 interactive controls (`Button`, `TextField`, `Switch`, `Slider`), shape/colors/contentPadding
-        // are routed into the native Material 3 defaults so default Material containers never paint over `.pc` styles.
-        if !is_m3_control {
+        // For Material 3 controls & chrome that own their containerColor/shape (`Button`, `TextField`,
+        // `Switch`, `Slider`, `TopAppBar`, `CenterAlignedTopAppBar`, `NavigationBar`, `ModalBottomSheet`),
+        // route surface styling into the native Material 3 arguments so outer modifiers never double-paint or clip.
+        if !handles_own_surface {
             if let Some(ref r) = resolved_radius {
                 mod_chain.push_str(&format!(".clip(RoundedCornerShape({r}))"));
                 if ov_patch.is_some() {
@@ -1982,6 +1994,9 @@ impl<'a> ComposeCtx<'a> {
                     format!("onDismissRequest = {on_dismiss}"),
                     format!("modifier = {mod_chain}"),
                 ];
+                if let Some(ref r) = resolved_radius {
+                    sheet_args.push(format!("shape = RoundedCornerShape({r})"));
+                }
                 if let Some(ref bg) = resolved_bg {
                     sheet_args.push(format!("containerColor = {bg}"));
                 }
@@ -2007,7 +2022,18 @@ impl<'a> ComposeCtx<'a> {
             }
             "LazyColumn" => {
                 self.require_import("androidx.compose.foundation.lazy.LazyColumn");
-                out.push_str(&format!("{pad}LazyColumn(modifier = {mod_chain}) {{\n"));
+                let mut lc_args = vec![format!("modifier = {mod_chain}")];
+                if let Some(gap) = self.kotlin_layered_style_expr(
+                    file,
+                    comp,
+                    el,
+                    &["gap", "rowGap", "row-gap"],
+                    PrimitiveType::Length,
+                    "0.dp",
+                ) {
+                    lc_args.push(format!("verticalArrangement = Arrangement.spacedBy({gap})"));
+                }
+                out.push_str(&format!("{pad}LazyColumn({}) {{\n", lc_args.join(", ")));
                 for c in &el.children {
                     out.push_str(&format!("{pad}    item {{\n"));
                     self.emit_child(
@@ -3517,11 +3543,24 @@ impl<'a> ComposeCtx<'a> {
             } else if let Some(ref raw_name) = el.name {
                 let pascal = pascal_case(raw_name);
                 match el.tag.as_str() {
-                    "Button" => {
+                    "Button" | "NavigationBarItem" => {
                         let (pref, fb) = if el.id == root_id && raw_name == "root" {
                             ("onClick".to_string(), "onRootClick".to_string())
                         } else {
                             (format!("on{pascal}Click"), format!("on{pascal}Action"))
+                        };
+                        let ident = reserve_ident(pref, fb, used);
+                        out.params.push(ComposeInteractionParam {
+                            ident: ident.clone(),
+                            kotlin_type: "(() -> Unit)?".to_string(),
+                        });
+                        out.element_primary.insert(el.id.clone(), ident);
+                    }
+                    "ModalBottomSheet" => {
+                        let (pref, fb) = if el.id == root_id && raw_name == "root" {
+                            ("onDismiss".to_string(), "onRootDismiss".to_string())
+                        } else {
+                            (format!("on{pascal}Dismiss"), format!("on{pascal}Close"))
                         };
                         let ident = reserve_ident(pref, fb, used);
                         out.params.push(ComposeInteractionParam {

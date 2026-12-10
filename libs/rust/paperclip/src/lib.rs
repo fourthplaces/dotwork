@@ -81,8 +81,7 @@ pub use config::{
 };
 pub use contracts::{
     check_multi_target_parity, normalize_target_id, resolve_configured_targets,
-    ContractTargetImpl, TargetContractCoverage, TargetParityFinding, TargetParityReport,
-    TargetParitySeverity,
+    TargetParityFinding, TargetParityReport, TargetParitySeverity,
 };
 pub use doc_diff::{
     apply_refactor_after_raw_edit, diff_documents, suggest_graph_refactors, RefactorSuggestion,

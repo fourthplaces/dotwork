@@ -1480,7 +1480,10 @@ emit = ["compose"]
     assert_eq!(code_ok, 0, "stderr: {err_ok}\nres: {res_ok}");
     assert_eq!(res_ok["ok"], json!(true));
     assert_eq!(res_ok["errorCount"], json!(0));
-    assert_eq!(res_ok["contracts"][0]["missingTargets"], json!([]));
+    assert_eq!(res_ok["contracts"][0]["contractName"], json!("PillProps"));
+    assert_eq!(res_ok["contracts"][0]["targets"]["html"]["kind"], json!("implemented"));
+    assert_eq!(res_ok["contracts"][0]["targets"]["swiftui"]["kind"], json!("implemented"));
+    assert_eq!(res_ok["contracts"][0]["targets"]["compose"]["kind"], json!("implemented"));
 
     let _ = std::fs::remove_dir_all(&work);
 }
