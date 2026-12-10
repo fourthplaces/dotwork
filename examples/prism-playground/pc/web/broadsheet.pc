@@ -3,8 +3,55 @@ target html
 import "../tokens.pc" as t
 import "../../../paperclip/currents.pc" as currents
 
-// 1:1 Paperclip Broadsheet Edition for Dotwork Studio Designer
-// Authored directly in `.pc` with live Prism OKLCH tokens + live `currents.Currents` WGSL shader mount.
+// Monokrom Fabric Editorial Fonts (first-class Paperclip font declarations, served live by Dotwork Studio)
+font FabricCondMedium {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-MediumCond.woff2")
+  weight: "500"
+  display: "swap"
+}
+font FabricCondBlack {
+  family: "Fabric Sans Display Condensed"
+  src: asset("web/fonts/FabricSansDisplayTrial-BlackCond.woff2")
+  weight: "800 900"
+  display: "swap"
+}
+font FabricSerifRegular {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSerifMedium {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSerifBold {
+  family: "Fabric Serif"
+  src: asset("web/fonts/FabricSerifTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
+font FabricSansRegular {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Regular.woff2")
+  weight: "400"
+  display: "swap"
+}
+font FabricSansMedium {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Medium.woff2")
+  weight: "500 600"
+  display: "swap"
+}
+font FabricSansBold {
+  family: "Fabric Sans"
+  src: asset("web/fonts/FabricSansTrial-Bold.woff2")
+  weight: "700"
+  display: "swap"
+}
 
 component PhotoPlaceholder {
   prop caption: string = "A placeholder for a photograph."
@@ -60,6 +107,7 @@ component StoryCard {
   prop facts: string = ""
   prop cta: string = ""
   prop titleSize: string = "26px"
+
   variant panel
   variant ruled
 
@@ -108,7 +156,7 @@ component StoryCard {
     h3 headline {
       style {
         margin: 0px
-        fontFamily: "New York", "Iowan Old Style", Georgia, serif
+        fontFamily: "Fabric Serif", "New York", Georgia, serif
         fontSize: 24px
         fontWeight: 700
         lineHeight: 1.18
@@ -182,7 +230,7 @@ component EventStoryCard {
       }
       strong dayLabel {
         style {
-          fontFamily: "Helvetica Neue", "Arial Narrow", sans-serif
+          fontFamily: "Fabric Sans Display Condensed", "Arial Narrow", sans-serif
           fontSize: 42px
           fontWeight: 800
           lineHeight: 0.88
@@ -212,7 +260,7 @@ component EventStoryCard {
       h3 headline {
         style {
           margin: 0px
-          fontFamily: "New York", "Iowan Old Style", Georgia, serif
+          fontFamily: "Fabric Serif", "New York", Georgia, serif
           fontSize: 25px
           fontWeight: 700
           lineHeight: 1.18
@@ -247,14 +295,14 @@ component EventStoryCard {
 
 /**
  * Full 1:1 MN Together Broadsheet Edition artboard for Dotwork Studio.
- * @frame(x: 40, y: 40, width: 1280, height: 2260)
+ * @frame(x: -206, y: 40, width: 1526, height: 2672)
  */
 public component BroadsheetEdition {
   render div page {
     style {
       background: t.ground
       color: t.text
-      fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif
+      fontFamily: "Fabric Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif
       padding: 24px 64px 56px 64px
       width: 100%
       minHeight: 100%
@@ -263,8 +311,6 @@ public component BroadsheetEdition {
       flexDirection: column
       gap: 0px
     }
-
-    // ── Masthead ──
     header masthead {
       style {
         display: flex
@@ -281,18 +327,23 @@ public component BroadsheetEdition {
           textTransform: uppercase
           color: t.textSecondary
         }
-        span leftUtil { text "Independent community notes for Minnesota" }
-        span rightUtil { text "Example weekly edition" }
+        span leftUtil {
+          text "Independent community notes for Minnesota"
+        }
+        span rightUtil {
+          text "Example weekly edition"
+        }
       }
       h1 nameplate {
         style {
-          margin: 10px 0px 0px 0px
-          fontFamily: "Helvetica Neue", "Arial Narrow", sans-serif
-          fontSize: 112px
-          fontWeight: 800
-          letterSpacing: -0.045em
-          lineHeight: 0.88
+          margin: 14px 0px 0px 0px
+          fontFamily: "Fabric Sans Display Condensed", "Arial Narrow", sans-serif
+          fontSize: 130px
+          fontWeight: 500
+          letterSpacing: -0.035em
+          lineHeight: 0.86
           textTransform: uppercase
+          whiteSpace: nowrap
           color: t.text
         }
         text "MINNESOTA, TOGETHER."
@@ -310,13 +361,23 @@ public component BroadsheetEdition {
           color: t.textSecondary
         }
         span dateStr {
-          style { color: t.text }
+          style {
+            color: t.text
+          }
           text "MONDAY, SEPTEMBER 14, 2026"
         }
-        span sep1 { text "·" }
-        span volStr { text "TWIN CITIES · VOL. 1, NO. 3" }
-        span sep2 { text "·" }
-        span sampleStr { text "EXAMPLE CONTENT THROUGHOUT" }
+        span sep1 {
+          text "·"
+        }
+        span volStr {
+          text "TWIN CITIES · VOL. 1, NO. 3"
+        }
+        span sep2 {
+          text "·"
+        }
+        span sampleStr {
+          text "EXAMPLE CONTENT THROUGHOUT"
+        }
       }
       nav sectionNav {
         style {
@@ -334,16 +395,26 @@ public component BroadsheetEdition {
           borderBottomWidth: 1px
           borderBottomColor: t.borderSubtle
         }
-        span s1 { text "Community" }
-        span s2 { text "Housing" }
-        span s3 { text "Food" }
-        span s4 { text "Events" }
-        span s5 { text "Getting Around" }
-        span s6 { text "Resources" }
+        span s1 {
+          text "Community"
+        }
+        span s2 {
+          text "Housing"
+        }
+        span s3 {
+          text "Food"
+        }
+        span s4 {
+          text "Events"
+        }
+        span s5 {
+          text "Getting Around"
+        }
+        span s6 {
+          text "Resources"
+        }
       }
     }
-
-    // ── Band 1: THE WEEK IN MINNESOTA (6:3:3) ──
     section leadBand {
       style {
         display: flex
@@ -373,7 +444,6 @@ public component BroadsheetEdition {
           gap: 36px
           alignItems: start
         }
-        // Col 1: Lead Story with live WGSL Currents GPU mount
         article leadCol {
           style {
             display: flex
@@ -412,7 +482,7 @@ public component BroadsheetEdition {
           h2 leadHeadline {
             style {
               margin: 0px
-              fontFamily: "New York", "Iowan Old Style", Georgia, serif
+              fontFamily: "Fabric Serif", "New York", Georgia, serif
               fontSize: 36px
               fontWeight: 700
               lineHeight: 1.15
@@ -450,8 +520,6 @@ public component BroadsheetEdition {
             text "MINNEAPOLIS"
           }
         }
-
-        // Col 2: Supporting Stories
         div midCol {
           style {
             display: flex
@@ -469,23 +537,10 @@ public component BroadsheetEdition {
               gap: 0px
             }
             PhotoPlaceholder(caption: "A placeholder for a photograph. PRISM SAMPLE")
-            StoryCard(
-              kicker: "PUBLIC LIFE",
-              title: "Three Libraries Test Later Weeknight Hours",
-              deck: "The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through December.",
-              facts: "SAINT PAUL"
-            )
+            StoryCard(kicker: "PUBLIC LIFE", title: "Three Libraries Test Later Weeknight Hours", deck: "The sample pilot adds evening study, computer, and meeting-room access at three neighborhood branches through December.", facts: "SAINT PAUL")
           }
-          StoryCard(
-            ruled: true,
-            kicker: "NEIGHBOR TO NEIGHBOR",
-            title: "A Block Club’s Tool Library Makes Repairs a Shared Affair",
-            deck: "A shared garage of tools helps renters and homeowners finish small repairs while trading practical knowledge across generations.",
-            facts: "MINNEAPOLIS"
-          )
+          StoryCard(ruled: true, kicker: "NEIGHBOR TO NEIGHBOR", title: "A Block Club’s Tool Library Makes Repairs a Shared Affair", deck: "A shared garage of tools helps renters and homeowners finish small repairs while trading practical knowledge across generations.", facts: "MINNEAPOLIS")
         }
-
-        // Col 3: Briefs Rail
         div railCol {
           style {
             display: flex
@@ -496,35 +551,12 @@ public component BroadsheetEdition {
             borderLeftColor: t.borderSubtle
             paddingLeft: 20px
           }
-          StoryCard(
-            kicker: "EXPLAINER",
-            timestamp: "SEP. 12, 2026",
-            title: "How to Read the Fall School-Meal Map",
-            deck: "A plain-language guide to the fields families should check before choosing a meal site.",
-            cta: "Read guide →"
-          )
-          StoryCard(
-            ruled: true,
-            kicker: "ENVIRONMENT",
-            timestamp: "SEP. 11, 2026",
-            title: "What the River Cleanup Crew Found After the Rain",
-            deck: "A volunteer team’s careful tally changed how it plans the next cleanup.",
-            facts: "SAINT PAUL",
-            cta: "Read story →"
-          )
-          StoryCard(
-            ruled: true,
-            kicker: "IN BRIEF",
-            timestamp: "SEP. 11, 2026",
-            title: "The Weekend Community Notebook",
-            deck: "Five sample gatherings worth knowing about this weekend.",
-            cta: "Open notebook →"
-          )
+          StoryCard(kicker: "EXPLAINER", timestamp: "SEP. 12, 2026", title: "How to Read the Fall School-Meal Map", deck: "A plain-language guide to the fields families should check before choosing a meal site.", cta: "Read guide →")
+          StoryCard(ruled: true, kicker: "ENVIRONMENT", timestamp: "SEP. 11, 2026", title: "What the River Cleanup Crew Found After the Rain", deck: "A volunteer team’s careful tally changed how it plans the next cleanup.", facts: "SAINT PAUL", cta: "Read story →")
+          StoryCard(ruled: true, kicker: "IN BRIEF", timestamp: "SEP. 11, 2026", title: "The Weekend Community Notebook", deck: "Five sample gatherings worth knowing about this weekend.", cta: "Open notebook →")
         }
       }
     }
-
-    // ── Band 2: Around the neighborhood (3x3 ruled trios) ──
     section aroundBand {
       style {
         display: flex
@@ -539,7 +571,7 @@ public component BroadsheetEdition {
       h2 aroundTitle {
         style {
           margin: 0px
-          fontFamily: "New York", "Iowan Old Style", Georgia, serif
+          fontFamily: "Fabric Serif", "New York", Georgia, serif
           fontSize: 38px
           fontWeight: 500
           letterSpacing: -0.02em
@@ -554,27 +586,9 @@ public component BroadsheetEdition {
           gap: 32px
           alignItems: start
         }
-        EventStoryCard(
-          month: "SEP",
-          day: "19",
-          kicker: "ARTS",
-          title: "Youth Mural Workshop Opens Its Doors to New Painters",
-          deck: "A sample hands-on workshop invites teenagers to help develop a neighborhood mural concept.",
-          facts: "SAT, SEP 19, 10:00 AM · MINNEAPOLIS · EXAMPLE: FREE"
-        )
-        StoryCard(
-          kicker: "GETTING AROUND",
-          title: "The Long Campaign for Five More Bus-Stop Benches",
-          deck: "Residents made the case for seating with patient observation, public testimony, and a map of the people each stop serves.",
-          facts: "SAINT PAUL"
-        )
-        StoryCard(
-          panel: true,
-          kicker: "HOUSING HELP",
-          title: "Tenant Letter Clinic Offers Help Organizing Repair Requests",
-          deck: "A sample drop-in clinic focuses on documenting maintenance problems clearly and keeping copies.",
-          facts: "TUE, SEP 22, 5:30 PM · MINNEAPOLIS · EXAMPLE: FREE"
-        )
+        EventStoryCard(month: "SEP", day: "19", kicker: "ARTS", title: "Youth Mural Workshop Opens Its Doors to New Painters", deck: "A sample hands-on workshop invites teenagers to help develop a neighborhood mural concept.", facts: "SAT, SEP 19, 10:00 AM · MINNEAPOLIS · EXAMPLE: FREE")
+        StoryCard(kicker: "GETTING AROUND", title: "The Long Campaign for Five More Bus-Stop Benches", deck: "Residents made the case for seating with patient observation, public testimony, and a map of the people each stop serves.", facts: "SAINT PAUL")
+        StoryCard(panel: true, kicker: "HOUSING HELP", title: "Tenant Letter Clinic Offers Help Organizing Repair Requests", deck: "A sample drop-in clinic focuses on documenting maintenance problems clearly and keeping copies.", facts: "TUE, SEP 22, 5:30 PM · MINNEAPOLIS · EXAMPLE: FREE")
       }
       div trioRow2 {
         style {
@@ -587,32 +601,11 @@ public component BroadsheetEdition {
           borderTopColor: t.borderSubtle
           paddingTop: 28px
         }
-        EventStoryCard(
-          month: "SEP",
-          day: "26",
-          kicker: "SATURDAY",
-          title: "Garden Harvest Table and Seed Swap",
-          deck: "A sample all-ages harvest table pairs a produce exchange with seed-saving demonstrations.",
-          facts: "SAT, SEP 26, 9:00 AM · SAINT PAUL · EXAMPLE: FREE"
-        )
-        StoryCard(
-          kicker: "REPAIR",
-          title: "Open Bench Hours for Basic Bicycle Repairs",
-          deck: "A sample open shop provides tools and guidance for flats, brakes, and fit checks.",
-          facts: "MINNEAPOLIS · EXAMPLE LISTING"
-        )
-        EventStoryCard(
-          month: "SEP",
-          day: "24",
-          kicker: "LEARNING",
-          title: "Newcomer Language Tables Begin a Six-Week Session",
-          deck: "A sample series makes room for English practice through ordinary conversation and shared meals.",
-          facts: "THU, SEP 24, 6:00 PM · SAINT PAUL · EXAMPLE: FREE"
-        )
+        EventStoryCard(month: "SEP", day: "26", kicker: "SATURDAY", title: "Garden Harvest Table and Seed Swap", deck: "A sample all-ages harvest table pairs a produce exchange with seed-saving demonstrations.", facts: "SAT, SEP 26, 9:00 AM · SAINT PAUL · EXAMPLE: FREE")
+        StoryCard(kicker: "REPAIR", title: "Open Bench Hours for Basic Bicycle Repairs", deck: "A sample open shop provides tools and guidance for flats, brakes, and fit checks.", facts: "MINNEAPOLIS · EXAMPLE LISTING")
+        EventStoryCard(month: "SEP", day: "24", kicker: "LEARNING", title: "Newcomer Language Tables Begin a Six-Week Session", deck: "A sample series makes room for English practice through ordinary conversation and shared meals.", facts: "THU, SEP 24, 6:00 PM · SAINT PAUL · EXAMPLE: FREE")
       }
     }
-
-    // ── Band 3: Help & ways to take part (2-col ledger) ──
     section ledgerBand {
       style {
         display: flex
@@ -627,7 +620,7 @@ public component BroadsheetEdition {
       h2 ledgerTitle {
         style {
           margin: 0px
-          fontFamily: "New York", "Iowan Old Style", Georgia, serif
+          fontFamily: "Fabric Serif", "New York", Georgia, serif
           fontSize: 38px
           fontWeight: 500
           letterSpacing: -0.02em
@@ -642,46 +635,12 @@ public component BroadsheetEdition {
           gap: 32px
           alignItems: start
         }
-        StoryCard(
-          panel: true,
-          kicker: "MONEY",
-          timestamp: "SEP. 3, 2026",
-          title: "Free Tax-Preparation Orientation for First-Time Filers",
-          deck: "A sample orientation helps first-time filers assemble documents before an appointment.",
-          facts: "SAT, OCT 3, 11:00 AM · SAINT PAUL · EXAMPLE: FREE",
-          cta: "View details →"
-        )
-        StoryCard(
-          ruled: true,
-          kicker: "GIVE TIME",
-          timestamp: "SEP. 3, 2026",
-          title: "Coat-Sorting Shift Needs Careful Labelers",
-          deck: "A sample two-hour shift prepares winter clothing for distribution.",
-          facts: "SUN, SEP 27, 1:00 PM · MINNEAPOLIS · EXAMPLE NEED",
-          cta: "View details →"
-        )
-        StoryCard(
-          ruled: true,
-          kicker: "VOLUNTEER NEED",
-          timestamp: "SEP. 2, 2026",
-          title: "After-School Reading Partners Requested for Tuesdays",
-          deck: "A prototype listing clearly states the weekly commitment for prospective reading partners.",
-          facts: "TUE, SEP 29, 3:30 PM · SAINT PAUL · EXAMPLE NEED",
-          cta: "View details →"
-        )
-        StoryCard(
-          panel: true,
-          kicker: "KNOW BEFORE YOU GO",
-          timestamp: "SEP. 2, 2026",
-          title: "Before You Go: Understanding Sample Food-Shelf Eligibility Notes",
-          deck: "A sample checklist keeps eligibility details visible before a trip.",
-          facts: "TWIN CITIES · EXAMPLE GUIDE",
-          cta: "Read guide →"
-        )
+        StoryCard(panel: true, kicker: "MONEY", timestamp: "SEP. 3, 2026", title: "Free Tax-Preparation Orientation for First-Time Filers", deck: "A sample orientation helps first-time filers assemble documents before an appointment.", facts: "SAT, OCT 3, 11:00 AM · SAINT PAUL · EXAMPLE: FREE", cta: "View details →")
+        StoryCard(ruled: true, kicker: "GIVE TIME", timestamp: "SEP. 3, 2026", title: "Coat-Sorting Shift Needs Careful Labelers", deck: "A sample two-hour shift prepares winter clothing for distribution.", facts: "SUN, SEP 27, 1:00 PM · MINNEAPOLIS · EXAMPLE NEED", cta: "View details →")
+        StoryCard(ruled: true, kicker: "VOLUNTEER NEED", timestamp: "SEP. 2, 2026", title: "After-School Reading Partners Requested for Tuesdays", deck: "A prototype listing clearly states the weekly commitment for prospective reading partners.", facts: "TUE, SEP 29, 3:30 PM · SAINT PAUL · EXAMPLE NEED", cta: "View details →")
+        StoryCard(panel: true, kicker: "KNOW BEFORE YOU GO", timestamp: "SEP. 2, 2026", title: "Before You Go: Understanding Sample Food-Shelf Eligibility Notes", deck: "A sample checklist keeps eligibility details visible before a trip.", facts: "TWIN CITIES · EXAMPLE GUIDE", cta: "Read guide →")
       }
     }
-
-    // ── Footer ──
     footer paperFooter {
       style {
         display: flex
@@ -693,7 +652,7 @@ public component BroadsheetEdition {
       }
       span footerWordmark {
         style {
-          fontFamily: "Helvetica Neue", "Arial Narrow", sans-serif
+          fontFamily: "Fabric Sans Display Condensed", "Arial Narrow", sans-serif
           fontSize: 22px
           fontWeight: 800
           textTransform: uppercase
