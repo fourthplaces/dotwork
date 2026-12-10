@@ -1038,6 +1038,16 @@ private final class _DWStreamRunnerServer {
         case "component":
             if let name = msg["name"] as? String, components.contains(name) {
                 model.componentName = name
+                if !model.activeVariants.isEmpty {
+                    let snapshot = Array(model.activeVariants)
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(
+                            name: DotworkStreamHost.variantsDidChangeNotification,
+                            object: nil,
+                            userInfo: ["variants": snapshot]
+                        )
+                    }
+                }
                 rectsDirty = true
                 sendImmediatePng = true
                 hub.broadcastText(helloPayload())

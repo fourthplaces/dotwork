@@ -15,6 +15,7 @@ import DotworkPlayer
 
 public enum PrismPageColor: String, CaseIterable, Identifiable, Sendable {
     case coconut = "pageCoconut"
+    case white = "pageWhite"
     case system = "pageSystem"
     case pear = "pagePear"
     case peach = "pagePeach"
@@ -34,6 +35,7 @@ public enum PrismPageColor: String, CaseIterable, Identifiable, Sendable {
 
 public enum PrismAccentColor: String, CaseIterable, Identifiable, Sendable {
     case coconut = "accentCoconut"
+    case white = "accentWhite"
     case system = "accentSystem"
     case pear = "accentPear"
     case peach = "accentPeach"
@@ -383,12 +385,25 @@ public struct DotworkPreviewRoot: View {
                 // Portable `engines/marker/` native SwiftUI companion: deterministic Mulberry32
                 // highlight + two-pass felt-pen underline + circle loop tinted live by Prism OKLCH tokens!
                 HStack(spacing: 12) {
-                    PrismMarker(variant: .highlight, color: theme.marker, seed: "\(story.id)-hl", fontSize: 15) {
+                    let calmMotion = reduceMotion || studioExtraVariants.contains("reducedMotion")
+                    PrismMarker(
+                        variant: .highlight,
+                        color: theme.marker,
+                        seed: "\(story.id)-hl",
+                        fontSize: 15,
+                        reducedMotion: calmMotion
+                    ) {
                         Text("Primary telemetry")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(theme.text)
                     }
-                    PrismMarker(variant: .underline, color: theme.accent, seed: "\(story.id)-ul", fontSize: 15) {
+                    PrismMarker(
+                        variant: .underline,
+                        color: theme.accent,
+                        seed: "\(story.id)-ul",
+                        fontSize: 15,
+                        reducedMotion: calmMotion
+                    ) {
                         Text("\(story.claimCount) verified claims")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(theme.text)

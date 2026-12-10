@@ -16,6 +16,7 @@ libs/android/.gradle/
 libs/android/.cxx/
 libs/android/build/
 *.xcodeproj/
+.derived-data/
 *.xcworkspace/
 designers/dotwork-desktop/src-tauri/gen/
 dist-embed/
