@@ -7,7 +7,7 @@
 //! `flexWrap: wrap`, `minHeight: 44px`), serializes via `paperclip::serialize_document`,
 //! and re-verifies in Chrome — zero LLM tokens required!
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -162,19 +162,6 @@ pub(crate) fn execute_heal_local(
         }));
     }
 
-    let mut need_overflow_fix = false;
-    let mut need_touch_fix = false;
-    if let Some(ref lr) = before.layout_report {
-        for tile in &lr.tiles {
-            if tile.horizontal_overflow || !tile.clipped_nodes.is_empty() {
-                need_overflow_fix = true;
-            }
-            if !tile.small_touch_targets.is_empty() {
-                need_touch_fix = true;
-            }
-        }
-    }
-
     let original_src = fs::read_to_string(&full)
         .map_err(|e| format!("Failed to read `{}`: {e}", full.display()))?;
     let mut doc = parse_document(&original_src, &rel)
@@ -182,35 +169,75 @@ pub(crate) fn execute_heal_local(
 
     let mut patches_applied = 0usize;
     let mut patch_log: Vec<String> = Vec::new();
-    for comp in &mut doc.components {
-        if let Some(ref mut root_el) = comp.render {
-            heal_element_tree(
-                root_el,
-                true,
-                need_overflow_fix,
-                need_touch_fix,
-                &mut patches_applied,
-                &mut patch_log,
-            );
+    let mut current_report = before.layout_report.clone();
+    let mut after = before;
+
+    // Up to 2 surgical `data-pc-id` passes: Pass 1 heals initially reported offending nodes;
+    // if another sibling becomes exposed after Pass 1, Pass 2 heals only those newly reported nodes.
+    for _pass in 0..2 {
+        let mut need_overflow_fix = false;
+        let mut need_touch_fix = false;
+        let mut overflow_target_ids: BTreeSet<String> = BTreeSet::new();
+        let mut touch_target_ids: BTreeSet<String> = BTreeSet::new();
+        let mut german_fuzz_failed = false;
+        if let Some(ref lr) = current_report {
+            for tile in &lr.tiles {
+                if tile.horizontal_overflow || tile.vertical_clipped || !tile.clipped_nodes.is_empty() {
+                    need_overflow_fix = true;
+                    if tile.id.contains("german_2x") {
+                        german_fuzz_failed = true;
+                    }
+                    for oid in &tile.overflow_node_ids {
+                        overflow_target_ids.insert(oid.clone());
+                    }
+                }
+                if !tile.small_touch_targets.is_empty() {
+                    need_touch_fix = true;
+                    for tid in &tile.small_touch_node_ids {
+                        touch_target_ids.insert(tid.clone());
+                    }
+                }
+            }
+        }
+        let pass_before = patches_applied;
+        for comp in &mut doc.components {
+            if let Some(ref mut root_el) = comp.render {
+                heal_element_tree(
+                    root_el,
+                    true,
+                    false,
+                    need_overflow_fix,
+                    need_touch_fix,
+                    german_fuzz_failed,
+                    &overflow_target_ids,
+                    &touch_target_ids,
+                    &mut patches_applied,
+                    &mut patch_log,
+                );
+            }
+        }
+        if patches_applied == pass_before {
+            break;
+        }
+        let healed_src = serialize_document(&doc);
+        if !dry_run {
+            fs::write(&full, &healed_src)
+                .map_err(|e| format!("Failed to write healed `{}`: {e}", full.display()))?;
+        }
+        after = run_visual_matrix_for_file_with_fuzz(
+            &root,
+            &rel,
+            if dry_run { Some(healed_src.as_str()) } else { None },
+            &BTreeMap::new(),
+            out_png_pb.as_deref(),
+            None,
+            fuzz,
+        )?;
+        current_report = after.layout_report.clone();
+        if after.layout_passed {
+            break;
         }
     }
-
-    let healed_src = serialize_document(&doc);
-    if !dry_run {
-        fs::write(&full, &healed_src)
-            .map_err(|e| format!("Failed to write healed `{}`: {e}", full.display()))?;
-    }
-
-    // Pass 2: Re-verify in headless Chrome to prove the deterministic heal fixed all tiles!
-    let after = run_visual_matrix_for_file_with_fuzz(
-        &root,
-        &rel,
-        if dry_run { Some(healed_src.as_str()) } else { None },
-        &BTreeMap::new(),
-        out_png_pb.as_deref(),
-        None,
-        fuzz,
-    )?;
 
     let after_failed = after
         .layout_report
@@ -234,15 +261,49 @@ pub(crate) fn execute_heal_local(
     }))
 }
 
+fn subtree_contains_any_id(el: &ElementNode, ids: &BTreeSet<String>) -> bool {
+    if ids.contains(&el.id) {
+        return true;
+    }
+    for ch in &el.children {
+        match ch {
+            ChildNode::Element(c) if subtree_contains_any_id(c, ids) => return true,
+            ChildNode::Slot { children, .. } => {
+                for sc in children {
+                    if let ChildNode::Element(c) = sc {
+                        if subtree_contains_any_id(c, ids) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn heal_element_tree(
     el: &mut ElementNode,
     is_root: bool,
+    inside_overflow_target: bool,
     fix_overflow: bool,
     fix_touch: bool,
+    german_fuzz_failed: bool,
+    overflow_target_ids: &BTreeSet<String>,
+    touch_target_ids: &BTreeSet<String>,
     patches: &mut usize,
     log: &mut Vec<String>,
 ) {
     let tag = el.tag.to_ascii_lowercase();
+    // Never mutate SVG vector primitives (avoids injecting empty `style {}` on `<path>`/`<polygon>`).
+    if matches!(
+        tag.as_str(),
+        "svg" | "path" | "circle" | "ellipse" | "rect" | "line" | "polyline" | "polygon" | "defs" | "g" | "lineargradient" | "radialgradient" | "stop" | "text" | "tspan"
+    ) {
+        return;
+    }
+
     let has_children = !el.children.is_empty();
     let el_label = el.name.clone().unwrap_or_else(|| tag.clone());
     let has_text_child = el
@@ -251,17 +312,23 @@ fn heal_element_tree(
         .any(|c| matches!(c, ChildNode::Text { .. }));
     let is_interactive = matches!(tag.as_str(), "button" | "a" | "input" | "select" | "textarea");
 
-    if el.namespace.is_none() {
+    // Surgical targeting: when Chrome reported specific offending `data-pc-id` nodes,
+    // patch ONLY those nodes, their text descendants, and their ancestor layout containers!
+    let is_direct_overflow_target =
+        overflow_target_ids.is_empty() || inside_overflow_target || overflow_target_ids.contains(&el.id);
+    let overflow_in_scope = fix_overflow
+        && (is_root
+            || is_direct_overflow_target
+            || subtree_contains_any_id(el, overflow_target_ids));
+    let touch_in_scope = fix_touch
+        && is_interactive
+        && (touch_target_ids.is_empty() || touch_target_ids.contains(&el.id));
+
+    if el.namespace.is_none() && (overflow_in_scope || touch_in_scope) {
         let base = ensure_base_style(el);
 
-        if fix_overflow {
-            // 1. Ensure root & containers never exceed viewport width.
+        if overflow_in_scope {
             if is_root {
-                if ensure_decl(base, "maxWidth", Expr::Measurement { value: 100.0, unit: "%".into() }, false) {
-                    *patches += 1;
-                    log.push("root: ensured maxWidth <= 100%".into());
-                }
-                // If root had a fixed px `width` > 320px, convert it to `width: 100%` + `maxWidth`.
                 if let Some(pos) = base.declarations.iter().position(|d| d.name == "width") {
                     if let Expr::Measurement { value, unit } = &base.declarations[pos].value {
                         if unit == "px" && *value > 320.0 {
@@ -277,16 +344,18 @@ fn heal_element_tree(
                                     value: w_px,
                                     unit: "px".into(),
                                 },
-                                false,
+                                true,
                             );
                             *patches += 1;
                             log.push(format!("root: converted fixed width {w_px}px -> width: 100% + maxWidth: {w_px}px"));
                         }
                     }
+                } else if ensure_decl(base, "maxWidth", Expr::Measurement { value: 100.0, unit: "%".into() }, false) {
+                    *patches += 1;
+                    log.push("root: ensured maxWidth <= 100%".into());
                 }
             }
 
-            // 2. Flex & grid containers need `minWidth: 0px` and horizontal flex rows need `flexWrap: wrap`.
             let is_flex = base
                 .declarations
                 .iter()
@@ -300,7 +369,7 @@ fn heal_element_tree(
                 .iter()
                 .any(|d| d.name == "display" && matches!(d.value.as_str_like(), Some("grid" | "inline-grid")));
 
-            if is_flex || is_grid || has_children {
+            if is_flex || is_grid || (is_direct_overflow_target && has_children) {
                 if ensure_decl(base, "minWidth", Expr::Measurement { value: 0.0, unit: "px".into() }, false) {
                     *patches += 1;
                 }
@@ -315,37 +384,40 @@ fn heal_element_tree(
                 }
             }
 
-            // 3. Remove `flexShrink: 0` on text-bearing elements/pills and `whiteSpace: nowrap`.
-            let before_len = base.declarations.len();
-            base.declarations.retain(|d| {
-                if d.name == "whiteSpace" && d.value.as_str_like() == Some("nowrap") {
-                    return false;
+            if is_direct_overflow_target {
+                let before_len = base.declarations.len();
+                base.declarations.retain(|d| {
+                    if d.name == "whiteSpace" && d.value.as_str_like() == Some("nowrap") {
+                        return false;
+                    }
+                    if d.name == "flexShrink"
+                        && matches!(d.value.as_f64(), Some(n) if n == 0.0)
+                        && has_text_child
+                    {
+                        return false;
+                    }
+                    true
+                });
+                if base.declarations.len() < before_len {
+                    *patches += before_len - base.declarations.len();
+                    log.push(format!("{el_label}: removed nowrap/flexShrink:0"));
                 }
-                if d.name == "flexShrink"
-                    && matches!(d.value.as_f64(), Some(n) if n == 0.0)
-                    && (has_text_child || has_children)
-                {
-                    return false;
-                }
-                true
-            });
-            if base.declarations.len() < before_len {
-                *patches += before_len - base.declarations.len();
-                log.push(format!("{el_label}: removed nowrap/flexShrink:0"));
-            }
 
-            // 4. Add `overflowWrap: anywhere` to text-bearing elements so 40-char German compounds wrap!
-            if has_text_child || matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "span" | "label" | "button") {
-                if ensure_decl(base, "overflowWrap", Expr::Keyword("anywhere".into()), false) {
-                    *patches += 1;
-                }
-                if ensure_decl(base, "minWidth", Expr::Measurement { value: 0.0, unit: "px".into() }, false) {
-                    *patches += 1;
+                // Prefer `break-word` (never breaks short English words like "Latency" mid-syllable!);
+                // escalate to `anywhere` only when German 2x compound-word chaos overflow failed!
+                if has_text_child || matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "span" | "label" | "button") {
+                    let wrap_mode = if german_fuzz_failed { "anywhere" } else { "break-word" };
+                    if ensure_decl(base, "overflowWrap", Expr::Keyword(wrap_mode.into()), false) {
+                        *patches += 1;
+                    }
+                    if ensure_decl(base, "minWidth", Expr::Measurement { value: 0.0, unit: "px".into() }, false) {
+                        *patches += 1;
+                    }
                 }
             }
         }
 
-        if fix_touch && is_interactive {
+        if touch_in_scope {
             if ensure_decl(base, "minHeight", Expr::Measurement { value: 44.0, unit: "px".into() }, true) {
                 *patches += 1;
                 log.push(format!("{el_label}: enforced minHeight: 44px"));
@@ -356,15 +428,38 @@ fn heal_element_tree(
         }
     }
 
+    let next_inside = inside_overflow_target || overflow_target_ids.contains(&el.id);
     for ch in &mut el.children {
         match ch {
             ChildNode::Element(child_el) => {
-                heal_element_tree(child_el, false, fix_overflow, fix_touch, patches, log);
+                heal_element_tree(
+                    child_el,
+                    false,
+                    next_inside,
+                    fix_overflow,
+                    fix_touch,
+                    german_fuzz_failed,
+                    overflow_target_ids,
+                    touch_target_ids,
+                    patches,
+                    log,
+                );
             }
             ChildNode::Slot { children, .. } => {
                 for sc in children {
                     if let ChildNode::Element(child_el) = sc {
-                        heal_element_tree(child_el, false, fix_overflow, fix_touch, patches, log);
+                        heal_element_tree(
+                            child_el,
+                            false,
+                            next_inside,
+                            fix_overflow,
+                            fix_touch,
+                            german_fuzz_failed,
+                            overflow_target_ids,
+                            touch_target_ids,
+                            patches,
+                            log,
+                        );
                     }
                 }
             }

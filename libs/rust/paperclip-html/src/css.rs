@@ -240,6 +240,9 @@ pub enum HtmlNode {
         /// Backwards-compatible boolean variant flag snapshot.
         #[serde(default)]
         variants: BTreeMap<String, bool>,
+        /// Optional wrapped semantic HTML children when this mount acts as a mixed-media wrapper.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        children: Vec<HtmlNode>,
     },
 }
 
@@ -2048,6 +2051,21 @@ impl<'a> CssLowerCtx<'a> {
                     }
                 }
 
+                let mut children = Vec::new();
+                for ch in &el.children {
+                    self.lower_child_into(
+                        file,
+                        owner_comp,
+                        ch,
+                        root_class,
+                        emit_base_css,
+                        prop_bindings,
+                        slot_inserts,
+                        incoming_overrides,
+                        &mut children,
+                    );
+                }
+
                 return HtmlNode::MountedTarget {
                     virt_id,
                     source_id: el.id.clone(),
@@ -2059,6 +2077,7 @@ impl<'a> CssLowerCtx<'a> {
                     bindings,
                     pins,
                     variants,
+                    children,
                 };
             }
 
@@ -6353,6 +6372,10 @@ pub struct MountCodegen {
     /// Optional compiled asset extension (e.g. `".bundle"`) — when set, emits `src={new URL(...)}`
     /// in React and `src="./<stem><ext>"` in HTML preview.
     pub bundle_extension: Option<String>,
+    /// Optional direct ESM engine module import path (e.g. `"../engines/liquid-glass/engine"`) —
+    /// when set, React codegen imports the engine module directly and passes `engine={<ident>}`
+    /// so Vite/Next/Webpack bundle and HMR the custom renderer with zero export-copy drift.
+    pub esm_module_import: Option<String>,
     /// Optional `PropDecl.constraints` key whose presence routes a binding into a `roles` map
     /// (resolved as CSS `var(--<canonical>)` for `BindingSource::Token`).
     pub role_constraint_key: Option<String>,
@@ -6370,6 +6393,7 @@ impl Default for MountCodegen {
             react_component: "PaperclipMount".to_string(),
             html_tag: "paperclip-mount".to_string(),
             bundle_extension: None,
+            esm_module_import: None,
             role_constraint_key: None,
             per_target: BTreeMap::new(),
             mount_interfaces: BTreeMap::new(),
@@ -6519,7 +6543,12 @@ fn collect_component_react_meta_raw(
         HtmlNode::SlotStart { name, .. } => {
             slots.insert(name.clone());
         }
-        HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } | HtmlNode::MountedTarget { .. } => {}
+        HtmlNode::MountedTarget { children, .. } => {
+            for ch in children {
+                collect_component_react_meta_raw(ch, path, slots, out);
+            }
+        }
+        HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } => {}
     }
 }
 
@@ -7081,10 +7110,12 @@ fn collect_used_import_namespaces(node: &HtmlNode, out: &mut BTreeSet<String>) {
                 collect_used_import_namespaces(ch, out);
             }
         }
-        HtmlNode::SlotStart { .. }
-        | HtmlNode::SlotEnd { .. }
-        | HtmlNode::Text { .. }
-        | HtmlNode::MountedTarget { .. } => {}
+        HtmlNode::MountedTarget { children, .. } => {
+            for ch in children {
+                collect_used_import_namespaces(ch, out);
+            }
+        }
+        HtmlNode::SlotStart { .. } | HtmlNode::SlotEnd { .. } | HtmlNode::Text { .. } => {}
     }
 }
 
@@ -7122,8 +7153,14 @@ fn collect_mounted_targets_rec(node: &HtmlNode, out: &mut Vec<(String, String, S
             target,
             source_file,
             component_name,
+            children,
             ..
-        } => out.push((target.clone(), source_file.clone(), component_name.clone())),
+        } => {
+            out.push((target.clone(), source_file.clone(), component_name.clone()));
+            for ch in children {
+                collect_mounted_targets_rec(ch, out);
+            }
+        }
         HtmlNode::Element { children, .. } => {
             for ch in children {
                 collect_mounted_targets_rec(ch, out);
@@ -7228,6 +7265,7 @@ pub fn emit_react_tsx_with_options(
         out.push_str(&format!("import {{ {joined} }} from \"{imp_path}\";\n"));
     }
     let mut emitted_bundle_srcs = BTreeSet::new();
+    let mut emitted_esm_engines = BTreeSet::new();
     for (target, source_file, component_name) in &mounted_refs {
         let mc = opts.mount.resolve_for_target(target);
         if let Some(ref ext) = mc.bundle_extension {
@@ -7237,6 +7275,13 @@ pub fn emit_react_tsx_with_options(
                 out.push_str(&format!(
                     "const {ident} = new URL(\"./{stem}{ext}\", import.meta.url).href;\n"
                 ));
+            }
+        } else if let Some(ref esm_path) = mc.esm_module_import {
+            let ident = mount_src_ident(source_file, component_name);
+            if emitted_esm_engines.insert(ident.clone()) {
+                let safe_path =
+                    serde_json::to_string(esm_path).unwrap_or_else(|_| "\"\"".to_string());
+                out.push_str(&format!("import {ident} from {safe_path};\n"));
             }
         }
     }
@@ -8129,6 +8174,7 @@ fn write_jsx_node(
             bindings,
             pins,
             variants,
+            children,
             ..
         } => {
             let mc = opts.mount.resolve_for_target(target);
@@ -8143,6 +8189,7 @@ fn write_jsx_node(
 
             let mut param_entries: Vec<(String, String)> = Vec::new();
             let mut role_entries: Vec<(String, String)> = Vec::new();
+            let mut token_entries: Vec<(String, String)> = Vec::new();
             if !bindings.is_empty() {
                 for (raw_key, binding) in bindings {
                     let spec = iface.and_then(|mi| {
@@ -8160,6 +8207,13 @@ fn write_jsx_node(
                             role_name.to_string(),
                             format_binding_jsx_value(binding, true),
                         ));
+                    } else if mc.esm_module_import.is_some()
+                        && matches!(binding, BindingSource::Token { .. })
+                    {
+                        let bound_key = spec
+                            .and_then(|s| s.bind.clone())
+                            .unwrap_or_else(|| raw_key.clone());
+                        token_entries.push((bound_key, format_binding_jsx_value(binding, true)));
                     } else {
                         let bound_key = spec
                             .and_then(|s| s.bind.clone())
@@ -8176,7 +8230,7 @@ fn write_jsx_node(
                 }
             }
 
-            if mc.bundle_extension.is_some() {
+            let open_tag = if mc.bundle_extension.is_some() {
                 let src_ident = mount_src_ident(source_file, component_name);
                 let mut attrs = vec![
                     format!("className=\"{class_name}\""),
@@ -8203,7 +8257,25 @@ fn write_jsx_node(
                 if let Some(scene_id) = pinned_scene {
                     attrs.push(format!("scene=\"{scene_id}\""));
                 }
-                out.push_str(&format!("{pad}<{} {} />\n", mc.react_component, attrs.join(" ")));
+                format!("{} {}", mc.react_component, attrs.join(" "))
+            } else if mc.esm_module_import.is_some() {
+                let engine_ident = mount_src_ident(source_file, component_name);
+                let mut attrs = vec![
+                    format!("className=\"{class_name}\""),
+                    format!("engine={{{engine_ident}}}"),
+                ];
+                if !param_entries.is_empty() {
+                    attrs.push(format!("params={{{}}}", format_jsx_obj(&param_entries)));
+                }
+                if !token_entries.is_empty() {
+                    attrs.push(format!("tokens={{{}}}", format_jsx_obj(&token_entries)));
+                }
+                if !variants.is_empty() {
+                    let variants_json =
+                        serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string());
+                    attrs.push(format!("variants={{{variants_json}}}"));
+                }
+                format!("{} {}", mc.react_component, attrs.join(" "))
             } else {
                 let params_expr = if param_entries.is_empty() {
                     "{}".to_string()
@@ -8212,10 +8284,26 @@ fn write_jsx_node(
                 };
                 let variants_json =
                     serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string());
-                out.push_str(&format!(
-                    "{pad}<{} className=\"{class_name}\" target=\"{target}\" design=\"{component_name}\" params={{{params_expr}}} variants={{{variants_json}}} />\n",
+                format!(
+                    "{} className=\"{class_name}\" target=\"{target}\" design=\"{component_name}\" params={{{params_expr}}} variants={{{variants_json}}}",
                     mc.react_component
-                ));
+                )
+            };
+
+            if children.is_empty() {
+                out.push_str(&format!("{pad}<{open_tag} />\n"));
+            } else {
+                out.push_str(&format!("{pad}<{open_tag}>\n"));
+                write_jsx_children(
+                    out,
+                    children,
+                    indent_lvl + 1,
+                    meta,
+                    required_props,
+                    comp_name,
+                    opts,
+                );
+                out.push_str(&format!("{pad}</{}>\n", mc.react_component));
             }
         }
     }
@@ -8376,16 +8464,22 @@ pub fn emit_html_matrix_sheet(
     title: &str,
 ) -> (String, u32, u32) {
     let mount = MountCodegen::default();
-    let cols: u32 = if cases.len() <= 1 { 1 } else { 2 };
     let max_tile_w = cases
         .iter()
         .map(|c| c.viewport_width)
         .max()
         .unwrap_or(720)
-        .clamp(390, 760);
-    let sheet_w = (cols * (max_tile_w + 24) + 32).min(1600);
+        .clamp(390, 1400);
+    let cols: u32 = if cases.len() <= 1 || max_tile_w >= 1100 { 1 } else { 2 };
+    let sheet_w = (cols * (max_tile_w + 24) + 32).min(2200);
+    let max_tile_h = cases
+        .iter()
+        .map(|c| c.viewport_height)
+        .max()
+        .unwrap_or(420)
+        .clamp(320, 1000);
     let rows = (cases.len() as u32).div_ceil(cols).max(1);
-    let sheet_h = (rows * 440 + 96).clamp(480, 3200);
+    let sheet_h = (rows * (max_tile_h + 64) + 96).clamp(480, 4200);
 
     let mut out = String::with_capacity(16_384);
     out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n");
@@ -8457,9 +8551,10 @@ pub fn emit_html_matrix_sheet(
             None => String::new(),
         };
 
+        let body_pad = if case.has_explicit_frame { "0" } else { "16px" };
         let mut inner = String::with_capacity(4_096);
         inner.push_str(&format!(
-            "<!doctype html><html lang=\"en\"{variant_attr}{dir_attr}><head><meta charset=\"utf-8\" /><style>*{{box-sizing:border-box;}}html,body{{margin:0;padding:16px;background:{tile_bg};color:{tile_fg};font-family:-apple-system,BlinkMacSystemFont,sans-serif;overflow-x:visible;{zoom_css}}}dialog[open]{{position:static;margin:0;}}</style><style>"
+            "<!doctype html><html lang=\"en\"{variant_attr}{dir_attr}><head><meta charset=\"utf-8\" /><style>*{{box-sizing:border-box;}}html,body{{margin:0;padding:{body_pad};background:{tile_bg};color:{tile_fg};font-family:-apple-system,BlinkMacSystemFont,sans-serif;overflow-x:visible;{zoom_css}}}dialog[open]{{position:static;margin:0;}}</style><style>"
         ));
         for font in &output.fonts {
             if let Some(ref rule) = font.css_rule {
@@ -8486,11 +8581,12 @@ pub fn emit_html_matrix_sheet(
         inner.push_str("</div></body></html>");
 
         out.push_str(&format!(
-            "    <section class=\"dw-tile\" data-case-id=\"{}\" data-component=\"{}\" data-label=\"{}\" data-width=\"{}\"{fuzz_attr}>\n",
+            "    <section class=\"dw-tile\" data-case-id=\"{}\" data-component=\"{}\" data-label=\"{}\" data-width=\"{}\" data-height=\"{}\"{fuzz_attr}>\n",
             escape_html(&case.id),
             escape_html(&case.component),
             escape_html(&case.label),
-            case.viewport_width
+            case.viewport_width,
+            case.viewport_height
         ));
         out.push_str(&format!(
             "      <div class=\"dw-tile-bar\"><span>{}</span><span class=\"dw-badge dw-badge-ok\" data-badge>OK</span></div>\n",
@@ -8499,7 +8595,7 @@ pub fn emit_html_matrix_sheet(
         out.push_str(&format!(
             "      <iframe class=\"dw-frame\" width=\"{}\" height=\"{}\" srcdoc=\"{}\"></iframe>\n    </section>\n",
             case.viewport_width,
-            case.viewport_height.min(360),
+            case.viewport_height.clamp(240, 1000),
             escape_html(&inner)
         ));
     }
@@ -8519,6 +8615,7 @@ pub fn emit_html_matrix_sheet(
         var comp = tile.getAttribute('data-component') || '';
         var label = tile.getAttribute('data-label') || '';
         var vw = parseInt(tile.getAttribute('data-width') || '720', 10);
+        var vh = parseInt(tile.getAttribute('data-height') || '420', 10);
         var item = {
           id: id,
           component: comp,
@@ -8527,9 +8624,12 @@ pub fn emit_html_matrix_sheet(
           contentHeight: 0,
           horizontalOverflow: false,
           overflowPx: 0,
+          verticalClipped: false,
           zeroSize: false,
           clippedNodes: [],
           smallTouchTargets: [],
+          overflowNodeIds: [],
+          smallTouchNodeIds: [],
           passed: true
         };
         try {
@@ -8568,8 +8668,8 @@ pub fn emit_html_matrix_sheet(
             }
             var first = root.firstElementChild;
             var rootRect = root.getBoundingClientRect();
-            var h = Math.ceil(Math.max(rootRect.height + 32, 96));
-            iframe.style.height = Math.min(Math.max(h, 96), 460) + 'px';
+            var h = Math.ceil(Math.max(rootRect.height + (vh >= 500 ? 0 : 32), 96));
+            iframe.style.height = Math.min(Math.max(h, vh, 96), 1100) + 'px';
             item.contentHeight = h;
 
             var sw = doc.documentElement.scrollWidth;
@@ -8582,29 +8682,41 @@ pub fn emit_html_matrix_sheet(
               if (fr.width < 1 || fr.height < 1) {
                 item.zeroSize = true;
               }
+              var fcs = doc.defaultView.getComputedStyle(first);
+              if ((fcs.overflowY === 'hidden' || fcs.overflowY === 'clip') && first.scrollHeight > first.clientHeight + 4 && first.clientHeight > 0) {
+                item.verticalClipped = true;
+              }
             } else {
               item.zeroSize = true;
             }
 
+            var minHit = vw >= 960 ? 24 : 43.5;
             var all = root.querySelectorAll('*');
             for (var j = 0; j < all.length; j++) {
               var el = all[j];
               var cs = doc.defaultView.getComputedStyle(el);
               if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) continue;
               var r = el.getBoundingClientRect();
+              var pcId = el.getAttribute('data-pc-id') || '';
               if (r.right > vw + 2 && r.width > 0) {
                 item.horizontalOverflow = true;
                 item.overflowPx = Math.max(item.overflowPx, Math.ceil(r.right - vw));
+                if (pcId && item.overflowNodeIds.indexOf(pcId) === -1 && item.overflowNodeIds.length < 32) {
+                  item.overflowNodeIds.push(pcId);
+                }
               }
               if ((cs.overflowX === 'hidden' || cs.overflowX === 'clip') && el.scrollWidth > el.clientWidth + 3 && el.clientWidth > 0) {
                 if (item.clippedNodes.length < 5) {
                   item.clippedNodes.push(el.tagName.toLowerCase() + ': "' + (el.textContent || '').trim().slice(0, 32) + '"');
                 }
+                if (pcId && item.overflowNodeIds.indexOf(pcId) === -1 && item.overflowNodeIds.length < 32) {
+                  item.overflowNodeIds.push(pcId);
+                }
               }
               var tag = el.tagName.toLowerCase();
               var role = el.getAttribute('role') || '';
               var interactive = tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' || (tag === 'a' && el.hasAttribute('href')) || role === 'button' || role === 'tab' || role === 'menuitem';
-              if (interactive && r.width > 0 && r.height > 0 && (r.width < 43.5 || r.height < 43.5)) {
+              if (interactive && r.width > 0 && r.height > 0 && (r.width < minHit || r.height < minHit)) {
                 if (item.smallTouchTargets.length < 5) {
                   item.smallTouchTargets.push({
                     tag: tag,
@@ -8613,21 +8725,25 @@ pub fn emit_html_matrix_sheet(
                     height: Math.round(r.height)
                   });
                 }
+                if (pcId && item.smallTouchNodeIds.indexOf(pcId) === -1 && item.smallTouchNodeIds.length < 32) {
+                  item.smallTouchNodeIds.push(pcId);
+                }
               }
             }
           }
         } catch (e) {
           item.passed = false;
         }
-        if (item.horizontalOverflow || item.zeroSize || item.clippedNodes.length > 0 || item.smallTouchTargets.length > 0) {
+        if (item.horizontalOverflow || item.verticalClipped || item.zeroSize || item.clippedNodes.length > 0 || item.smallTouchTargets.length > 0) {
           item.passed = false;
           if (badge) {
             badge.className = 'dw-badge dw-badge-warn';
             var tags = [];
             if (item.horizontalOverflow) tags.push('OVERFLOW +' + item.overflowPx + 'px');
+            if (item.verticalClipped) tags.push('V-CLIP');
             if (item.zeroSize) tags.push('0x0');
             if (item.clippedNodes.length) tags.push('CLIPPED');
-            if (item.smallTouchTargets.length) tags.push('<44px HIT');
+            if (item.smallTouchTargets.length) tags.push((vw >= 960 ? '<24px HIT' : '<44px HIT'));
             badge.textContent = tags.join(' · ');
           }
         }
@@ -8675,6 +8791,7 @@ fn write_html_node_with_root_overrides(
         class_name,
         attrs,
         children,
+        source_id,
         ..
     } = node
     {
@@ -8689,6 +8806,9 @@ fn write_html_node_with_root_overrides(
             merged_class.push_str(cls);
         }
         out.push_str(&format!("<{tag} class=\"{}\"", escape_html(&merged_class)));
+        if !source_id.is_empty() {
+            out.push_str(&format!(" data-pc-id=\"{}\"", escape_html(source_id)));
+        }
         let mut has_open = false;
         for (k, v) in attrs {
             if !is_safe_html_attr_name(k) || is_dangerous_html_attr(k, v) {
@@ -8724,12 +8844,16 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: 
             class_name,
             attrs,
             children,
+            source_id,
             ..
         } => {
             if is_dangerous_html_tag(tag) || !is_safe_html_tag_name(tag) {
                 return;
             }
             out.push_str(&format!("<{tag} class=\"{}\"", escape_html(class_name)));
+            if !source_id.is_empty() {
+                out.push_str(&format!(" data-pc-id=\"{}\"", escape_html(source_id)));
+            }
             for (k, v) in attrs {
                 if !is_safe_html_attr_name(k) || is_dangerous_html_attr(k, v) {
                     continue;
@@ -8767,6 +8891,7 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: 
             params,
             bindings,
             variants,
+            children,
             ..
         } => {
             let mc = mount.resolve_for_target(target);
@@ -8809,20 +8934,42 @@ fn write_html_node(out: &mut String, node: &HtmlNode, indent_lvl: usize, mount: 
                 } else {
                     format!(" roles=\"{}\"", escape_html(&role_pairs.join(";")))
                 };
-                out.push_str(&format!(
-                    "<{} class=\"{class_name}\" src=\"./{stem}{ext}\"{roles_attr}></{}>{nl}",
-                    mc.html_tag, mc.html_tag
-                ));
+                if children.is_empty() {
+                    out.push_str(&format!(
+                        "<{} class=\"{class_name}\" src=\"./{stem}{ext}\"{roles_attr}></{}>{nl}",
+                        mc.html_tag, mc.html_tag
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "<{} class=\"{class_name}\" data-dw-wrapper=\"true\" src=\"./{stem}{ext}\"{roles_attr}><div data-dw-layer=\"content\" style=\"position:relative;z-index:1\">",
+                        mc.html_tag
+                    ));
+                    for ch in children {
+                        write_html_node(out, ch, indent_lvl + 1, mount);
+                    }
+                    out.push_str(&format!("</div></{}>{nl}", mc.html_tag));
+                }
             } else {
                 let params_attr =
                     escape_html(&serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string()));
                 let variants_attr = escape_html(
                     &serde_json::to_string(variants).unwrap_or_else(|_| "{}".to_string()),
                 );
-                out.push_str(&format!(
-                    "<{} class=\"{class_name}\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\" data-variants=\"{variants_attr}\"></{}>{nl}",
-                    mc.html_tag, mc.html_tag
-                ));
+                if children.is_empty() {
+                    out.push_str(&format!(
+                        "<{} class=\"{class_name}\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\" data-variants=\"{variants_attr}\"></{}>{nl}",
+                        mc.html_tag, mc.html_tag
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "<{} class=\"{class_name}\" data-dw-wrapper=\"true\" data-target=\"{target}\" data-design=\"{component_name}\" data-params=\"{params_attr}\" data-variants=\"{variants_attr}\"><div data-dw-layer=\"content\" style=\"position:relative;z-index:1\">",
+                        mc.html_tag
+                    ));
+                    for ch in children {
+                        write_html_node(out, ch, indent_lvl + 1, mount);
+                    }
+                    out.push_str(&format!("</div></{}>{nl}", mc.html_tag));
+                }
             }
         }
     }

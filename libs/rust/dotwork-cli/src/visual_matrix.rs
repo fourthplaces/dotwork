@@ -40,11 +40,17 @@ pub struct TileLayoutAudit {
     pub content_height: u32,
     pub horizontal_overflow: bool,
     pub overflow_px: i64,
+    #[serde(default)]
+    pub vertical_clipped: bool,
     pub zero_size: bool,
     #[serde(default)]
     pub clipped_nodes: Vec<String>,
     #[serde(default)]
     pub small_touch_targets: Vec<Value>,
+    #[serde(default)]
+    pub overflow_node_ids: Vec<String>,
+    #[serde(default)]
+    pub small_touch_node_ids: Vec<String>,
     pub passed: bool,
 }
 

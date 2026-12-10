@@ -48,6 +48,9 @@ pub struct MatrixCase {
     /// Accessibility Dynamic Type zoom percentage (default `100`).
     #[serde(default = "default_font_scale")]
     pub font_scale_percent: u32,
+    /// True when the component declared an explicit `@frame(width, height)` canvas size.
+    #[serde(default)]
+    pub has_explicit_frame: bool,
 }
 
 fn default_font_scale() -> u32 {
@@ -161,19 +164,33 @@ fn enumerate_component_cases(
     let mut cases: Vec<MatrixCase> = Vec::new();
     let cname = &comp.name;
 
-    // 1. Default desktop state.
+    // Respect declared `@frame(width, height)` canvas bounds when present so desktop IDEs (`1280x800`),
+    // hardware synths (`960x580`), and iPhone screens (`390x844`) are rendered at their true geometry!
+    let explicit_frame = comp.doc.as_ref().and_then(|d| d.frame_bounds());
+    let has_explicit_frame = explicit_frame.is_some();
+    let (primary_w, primary_h) = match explicit_frame {
+        Some((_, _, fw, fh)) if fw > 0.0 && fh > 0.0 => (
+            (fw.round() as u32).clamp(280, 1600),
+            (fh.round() as u32).clamp(240, 1200),
+        ),
+        _ => (opts.desktop_width, opts.desktop_height),
+    };
+    let is_dedicated_desktop_frame = explicit_frame.is_some_and(|(_, _, fw, _)| fw >= 960.0);
+
+    // 1. Default primary state.
     cases.push(MatrixCase {
         id: format!("{cname}__default"),
         component: cname.clone(),
-        label: format!("{cname} · default · {}px", opts.desktop_width),
+        label: format!("{cname} · default · {primary_w}px"),
         theme_variants: Vec::new(),
         component_variants: Vec::new(),
-        viewport_width: opts.desktop_width,
-        viewport_height: opts.desktop_height,
+        viewport_width: primary_w,
+        viewport_height: primary_h,
         rtl: false,
         high_contrast: false,
         text_fuzz_mode: None,
         font_scale_percent: 100,
+        has_explicit_frame,
     });
     if cases.len() >= cap {
         return cases;
@@ -184,35 +201,40 @@ fn enumerate_component_cases(
         cases.push(MatrixCase {
             id: format!("{cname}__theme_{theme}"),
             component: cname.clone(),
-            label: format!("{cname} · {theme} · {}px", opts.desktop_width),
+            label: format!("{cname} · {theme} · {primary_w}px"),
             theme_variants: vec![theme.clone()],
             component_variants: Vec::new(),
-            viewport_width: opts.desktop_width,
-            viewport_height: opts.desktop_height,
+            viewport_width: primary_w,
+            viewport_height: primary_h,
             rtl: false,
             high_contrast: false,
             text_fuzz_mode: None,
             font_scale_percent: 100,
+            has_explicit_frame,
         });
     }
     if cases.len() >= cap {
         return cases;
     }
 
-    // 3. Mobile responsive viewport (`390px`).
-    cases.push(MatrixCase {
-        id: format!("{cname}__mobile_{}", opts.mobile_width),
-        component: cname.clone(),
-        label: format!("{cname} · mobile · {}px", opts.mobile_width),
-        theme_variants: Vec::new(),
-        component_variants: Vec::new(),
-        viewport_width: opts.mobile_width,
-        viewport_height: opts.mobile_height,
-        rtl: false,
-        high_contrast: false,
-        text_fuzz_mode: None,
-        font_scale_percent: 100,
-    });
+    // 3. Mobile responsive viewport (`390px`) — skip if component is already a mobile-width frame
+    //    or a dedicated desktop/hardware canvas (`>= 960px`) unless `--fuzz` is explicitly requested!
+    if (!is_dedicated_desktop_frame || opts.fuzz) && primary_w != opts.mobile_width {
+        cases.push(MatrixCase {
+            id: format!("{cname}__mobile_{}", opts.mobile_width),
+            component: cname.clone(),
+            label: format!("{cname} · mobile · {}px", opts.mobile_width),
+            theme_variants: Vec::new(),
+            component_variants: Vec::new(),
+            viewport_width: opts.mobile_width,
+            viewport_height: opts.mobile_height,
+            rtl: false,
+            high_contrast: false,
+            text_fuzz_mode: None,
+            font_scale_percent: 100,
+            has_explicit_frame: false,
+        });
+    }
     if cases.len() >= cap {
         return cases;
     }
@@ -227,15 +249,16 @@ fn enumerate_component_cases(
                 cases.push(MatrixCase {
                     id: format!("{cname}__var_{name}"),
                     component: cname.clone(),
-                    label: format!("{cname} · {name} · {}px", opts.desktop_width),
+                    label: format!("{cname} · {name} · {primary_w}px"),
                     theme_variants: Vec::new(),
                     component_variants: vec![name.clone()],
-                    viewport_width: opts.desktop_width,
-                    viewport_height: opts.desktop_height,
+                    viewport_width: primary_w,
+                    viewport_height: primary_h,
                     rtl: false,
                     high_contrast: false,
                     text_fuzz_mode: None,
                     font_scale_percent: 100,
+                    has_explicit_frame,
                 });
             }
             VariantKind::Exclusive {
@@ -254,15 +277,16 @@ fn enumerate_component_cases(
                     cases.push(MatrixCase {
                         id: format!("{cname}__var_{group}_{state}"),
                         component: cname.clone(),
-                        label: format!("{cname} · {group}={state} · {}px", opts.desktop_width),
+                        label: format!("{cname} · {group}={state} · {primary_w}px"),
                         theme_variants: Vec::new(),
                         component_variants: vec![state.clone()],
-                        viewport_width: opts.desktop_width,
-                        viewport_height: opts.desktop_height,
+                        viewport_width: primary_w,
+                        viewport_height: primary_h,
                         rtl: false,
                         high_contrast: false,
                         text_fuzz_mode: None,
                         font_scale_percent: 100,
+                        has_explicit_frame,
                     });
                 }
             }
@@ -283,6 +307,7 @@ fn enumerate_component_cases(
             high_contrast: false,
             text_fuzz_mode: None,
             font_scale_percent: 100,
+            has_explicit_frame: false,
         });
         cases.push(MatrixCase {
             id: format!("{cname}__fuzz_german_2x"),
@@ -296,6 +321,7 @@ fn enumerate_component_cases(
             high_contrast: false,
             text_fuzz_mode: Some("german_2x".into()),
             font_scale_percent: 100,
+            has_explicit_frame: false,
         });
         cases.push(MatrixCase {
             id: format!("{cname}__fuzz_rtl_arabic"),
@@ -309,6 +335,7 @@ fn enumerate_component_cases(
             high_contrast: false,
             text_fuzz_mode: Some("arabic_rtl".into()),
             font_scale_percent: 100,
+            has_explicit_frame: false,
         });
         cases.push(MatrixCase {
             id: format!("{cname}__fuzz_zoom_135"),
@@ -322,6 +349,7 @@ fn enumerate_component_cases(
             high_contrast: false,
             text_fuzz_mode: None,
             font_scale_percent: 135,
+            has_explicit_frame: false,
         });
     }
 

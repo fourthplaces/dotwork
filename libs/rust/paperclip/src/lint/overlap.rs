@@ -182,7 +182,8 @@ pub fn run_overlap_analysis(
                 .map(|(k, _)| k.clone())
                 .collect();
             let ratio = shared.len() as f64 / mx.props.len() as f64;
-            if shared.len() >= 3 && ratio >= min_ratio {
+            let has_visual = shared.iter().any(|k| !is_trivial_layout_prop(k));
+            if shared.len() >= 3 && ratio >= min_ratio && (has_visual || shared.len() == mx.props.len()) {
                 let diff: Vec<String> = mx
                     .props
                     .keys()

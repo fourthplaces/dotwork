@@ -747,9 +747,10 @@ impl<'a> SwiftCtx<'a> {
             let Some(doc) = self.graph.documents.get(file) else {
                 continue;
             };
-            // Skip non-SwiftUI engine targets (`dotwork/skin`, `dotwork/brushwork`, `html`, `compose`):
-            // those are mounted via `DotworkView("...")` rather than lowered to SwiftUI `View` structs!
-            if !matches!(doc.effective_target(), "any" | "swiftui") {
+            // Skip GPU/canvas engine targets (`dotwork/skin`, `dotwork/brushwork`, `custom/*`):
+            // those are mounted via `DotworkView("...")` rather than lowered to SwiftUI `View` structs,
+            // while UI targets (`any`, `swiftui`, `html`, `compose`) still lower to SwiftUI views!
+            if !matches!(doc.effective_target(), "any" | "swiftui" | "html" | "compose") {
                 continue;
             }
             for comp in &doc.components {

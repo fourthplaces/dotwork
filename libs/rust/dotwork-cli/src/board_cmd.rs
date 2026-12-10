@@ -333,6 +333,7 @@ iframe {{ display: block; border: 0; background: #0a0d14; }}
         height: h,
         horizontalOverflow: false,
         overflowPx: 0,
+        verticalClipped: false,
         smallTouchTargets: 0,
         passed: true
       }};
@@ -344,17 +345,25 @@ iframe {{ display: block; border: 0; background: #0a0d14; }}
             item.horizontalOverflow = true;
             item.overflowPx = sw - w;
           }}
+          var first = doc.body.firstElementChild;
+          if (first) {{
+            var fcs = doc.defaultView.getComputedStyle(first);
+            if ((fcs.overflowY === 'hidden' || fcs.overflowY === 'clip') && first.scrollHeight > first.clientHeight + 4 && first.clientHeight > 0) {{
+              item.verticalClipped = true;
+            }}
+          }}
           var sh = Math.ceil(Math.max(doc.body.scrollHeight, 320));
           ifr.style.height = Math.min(sh, Math.max(h, 820)) + 'px';
           item.height = Math.min(sh, Math.max(h, 820));
+          var minHit = w >= 960 ? 24 : 43;
           var btns = doc.querySelectorAll('button,a,[role="button"]');
           for (var j = 0; j < btns.length; j++) {{
             var r = btns[j].getBoundingClientRect();
-            if (r.width > 0 && r.height > 0 && (r.width < 43 || r.height < 43)) {{
+            if (r.width > 0 && r.height > 0 && (r.width < minHit || r.height < minHit)) {{
               item.smallTouchTargets++;
             }}
           }}
-          item.passed = !item.horizontalOverflow && item.smallTouchTargets === 0;
+          item.passed = !item.horizontalOverflow && !item.verticalClipped && item.smallTouchTargets === 0;
         }}
       }} catch (e) {{}}
       if (badge) {{
@@ -364,7 +373,8 @@ iframe {{ display: block; border: 0; background: #0a0d14; }}
         }} else {{
           var parts = [];
           if (item.horizontalOverflow) parts.push('OVERFLOW +' + item.overflowPx + 'px');
-          if (item.smallTouchTargets > 0) parts.push('<44px HIT (' + item.smallTouchTargets + ')');
+          if (item.verticalClipped) parts.push('V-CLIP');
+          if (item.smallTouchTargets > 0) parts.push((w >= 960 ? '<24px HIT (' : '<44px HIT (') + item.smallTouchTargets + ')');
           badge.textContent = parts.join(' · ');
           badge.className = 'badge fail';
         }}
