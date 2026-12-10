@@ -137,5 +137,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
+      - name: Emit Compose M3 Kotlin from Paperclip fixture (`pc-compose`)
+        run: |
+          mkdir -p libs/android/src/test/kotlin/com/dotwork/player/generated
+          cargo run --manifest-path libs/rust/Cargo.toml -p paperclip-native --bin pc-compose -- \
+            --package com.dotwork.player.generated \
+            --out libs/android/src/test/kotlin/com/dotwork/player/generated/ExploreScreen.kt \
+            libs/android/src/test/fixtures/explore_screen.pc
       - name: Compile Android Kotlin/Compose AAR, link JNI C bridge & run unit tests
         run: gradle -p libs/android -PdotworkAbis=arm64-v8a assembleDebug testDebugUnitTest --stacktrace

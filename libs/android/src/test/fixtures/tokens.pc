@@ -1,0 +1,5 @@
+public token surface = oklch(0.18 0.02 260)
+public token accent = oklch(0.66 0.21 265)
+public token ink = #f8fafc
+public token starIcon = icon(sf: "star.fill", material: "star")
+public token radius = continuous(16px)
