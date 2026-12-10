@@ -8447,9 +8447,19 @@ pub fn emit_html_matrix_sheet(
         }
         let force_dialog_open = case.component_variants.iter().any(|v| v == "open");
 
+        let zoom_css = if case.font_scale_percent != 100 && case.font_scale_percent > 0 {
+            format!("zoom:{:.2};", case.font_scale_percent as f64 / 100.0)
+        } else {
+            String::new()
+        };
+        let fuzz_attr = match case.text_fuzz_mode.as_deref() {
+            Some(mode) => format!(" data-fuzz=\"{}\"", escape_html(mode)),
+            None => String::new(),
+        };
+
         let mut inner = String::with_capacity(4_096);
         inner.push_str(&format!(
-            "<!doctype html><html lang=\"en\"{variant_attr}{dir_attr}><head><meta charset=\"utf-8\" /><style>*{{box-sizing:border-box;}}html,body{{margin:0;padding:16px;background:{tile_bg};color:{tile_fg};font-family:-apple-system,BlinkMacSystemFont,sans-serif;overflow-x:visible;}}dialog[open]{{position:static;margin:0;}}</style><style>"
+            "<!doctype html><html lang=\"en\"{variant_attr}{dir_attr}><head><meta charset=\"utf-8\" /><style>*{{box-sizing:border-box;}}html,body{{margin:0;padding:16px;background:{tile_bg};color:{tile_fg};font-family:-apple-system,BlinkMacSystemFont,sans-serif;overflow-x:visible;{zoom_css}}}dialog[open]{{position:static;margin:0;}}</style><style>"
         ));
         for font in &output.fonts {
             if let Some(ref rule) = font.css_rule {
@@ -8476,7 +8486,7 @@ pub fn emit_html_matrix_sheet(
         inner.push_str("</div></body></html>");
 
         out.push_str(&format!(
-            "    <section class=\"dw-tile\" data-case-id=\"{}\" data-component=\"{}\" data-label=\"{}\" data-width=\"{}\">\n",
+            "    <section class=\"dw-tile\" data-case-id=\"{}\" data-component=\"{}\" data-label=\"{}\" data-width=\"{}\"{fuzz_attr}>\n",
             escape_html(&case.id),
             escape_html(&case.component),
             escape_html(&case.label),
@@ -8525,7 +8535,37 @@ pub fn emit_html_matrix_sheet(
         try {
           var doc = iframe && iframe.contentDocument;
           if (doc && doc.body) {
+            var fuzzMode = tile.getAttribute('data-fuzz') || '';
             var root = doc.getElementById('dw-root') || doc.body;
+            if (fuzzMode) {
+              var walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+              var tn;
+              var tIdx = 0;
+              var deWords = [
+                'Geschwindigkeitsbegrenzungsüberschreitung',
+                'Echtzeit-Sprachstudio-Telemetrieüberwachung',
+                'Systemkonfigurationsaktualisierung erforderlich',
+                'Verbindungswiederherstellungsmechanismus aktiv',
+                'Sitzungsprotokoll-Exportbestätigung'
+              ];
+              var arWords = [
+                'وحدة التحكم الصوتية الفورية',
+                'مراقبة زمن الاستجابة المباشر',
+                'تحديث إعدادات النظام النشط',
+                'تصدير السجل الكامل للجلسة',
+                'إيقاف الجلسة مؤقتاً'
+              ];
+              while ((tn = walker.nextNode())) {
+                var cur = (tn.nodeValue || '').trim();
+                if (!cur) continue;
+                if (fuzzMode === 'german_2x') {
+                  tn.nodeValue = cur.length > 14 ? deWords[tIdx % deWords.length] + ' · ' + cur : deWords[tIdx % deWords.length];
+                } else if (fuzzMode === 'arabic_rtl') {
+                  tn.nodeValue = arWords[tIdx % arWords.length];
+                }
+                tIdx++;
+              }
+            }
             var first = root.firstElementChild;
             var rootRect = root.getBoundingClientRect();
             var h = Math.ceil(Math.max(rootRect.height + 32, 96));

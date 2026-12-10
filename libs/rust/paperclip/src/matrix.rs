@@ -42,6 +42,16 @@ pub struct MatrixCase {
     /// High-contrast accessibility mode.
     #[serde(default)]
     pub high_contrast: bool,
+    /// Optional Chaos Monkey text-stress mode (`"german_2x"`, `"arabic_rtl"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_fuzz_mode: Option<String>,
+    /// Accessibility Dynamic Type zoom percentage (default `100`).
+    #[serde(default = "default_font_scale")]
+    pub font_scale_percent: u32,
+}
+
+fn default_font_scale() -> u32 {
+    100
 }
 
 /// Options controlling matrix enumeration bounds.
@@ -53,6 +63,8 @@ pub struct MatrixOptions {
     pub mobile_height: u32,
     pub max_cases_per_component: usize,
     pub component_filter: Option<String>,
+    /// Append hostile UI Chaos Monkey stress tiles (`320px`, 2× German, RTL Arabic, 135% zoom).
+    pub fuzz: bool,
 }
 
 impl Default for MatrixOptions {
@@ -64,6 +76,7 @@ impl Default for MatrixOptions {
             mobile_height: 420,
             max_cases_per_component: DEFAULT_MAX_CASES_PER_COMPONENT,
             component_filter: None,
+            fuzz: false,
         }
     }
 }
@@ -159,6 +172,8 @@ fn enumerate_component_cases(
         viewport_height: opts.desktop_height,
         rtl: false,
         high_contrast: false,
+        text_fuzz_mode: None,
+        font_scale_percent: 100,
     });
     if cases.len() >= cap {
         return cases;
@@ -176,6 +191,8 @@ fn enumerate_component_cases(
             viewport_height: opts.desktop_height,
             rtl: false,
             high_contrast: false,
+            text_fuzz_mode: None,
+            font_scale_percent: 100,
         });
     }
     if cases.len() >= cap {
@@ -193,6 +210,8 @@ fn enumerate_component_cases(
         viewport_height: opts.mobile_height,
         rtl: false,
         high_contrast: false,
+        text_fuzz_mode: None,
+        font_scale_percent: 100,
     });
     if cases.len() >= cap {
         return cases;
@@ -215,6 +234,8 @@ fn enumerate_component_cases(
                     viewport_height: opts.desktop_height,
                     rtl: false,
                     high_contrast: false,
+                    text_fuzz_mode: None,
+                    font_scale_percent: 100,
                 });
             }
             VariantKind::Exclusive {
@@ -240,10 +261,68 @@ fn enumerate_component_cases(
                         viewport_height: opts.desktop_height,
                         rtl: false,
                         high_contrast: false,
+                        text_fuzz_mode: None,
+                        font_scale_percent: 100,
                     });
                 }
             }
         }
+    }
+
+    // 5. Optional Chaos Monkey hostile layout fuzzing tiles.
+    if opts.fuzz {
+        cases.push(MatrixCase {
+            id: format!("{cname}__fuzz_narrow_320"),
+            component: cname.clone(),
+            label: format!("{cname} · CHAOS narrow · 320px"),
+            theme_variants: Vec::new(),
+            component_variants: Vec::new(),
+            viewport_width: 320,
+            viewport_height: opts.mobile_height,
+            rtl: false,
+            high_contrast: false,
+            text_fuzz_mode: None,
+            font_scale_percent: 100,
+        });
+        cases.push(MatrixCase {
+            id: format!("{cname}__fuzz_german_2x"),
+            component: cname.clone(),
+            label: format!("{cname} · CHAOS German 2x · 390px"),
+            theme_variants: Vec::new(),
+            component_variants: Vec::new(),
+            viewport_width: opts.mobile_width,
+            viewport_height: opts.mobile_height,
+            rtl: false,
+            high_contrast: false,
+            text_fuzz_mode: Some("german_2x".into()),
+            font_scale_percent: 100,
+        });
+        cases.push(MatrixCase {
+            id: format!("{cname}__fuzz_rtl_arabic"),
+            component: cname.clone(),
+            label: format!("{cname} · CHAOS RTL Arabic · 390px"),
+            theme_variants: Vec::new(),
+            component_variants: Vec::new(),
+            viewport_width: opts.mobile_width,
+            viewport_height: opts.mobile_height,
+            rtl: true,
+            high_contrast: false,
+            text_fuzz_mode: Some("arabic_rtl".into()),
+            font_scale_percent: 100,
+        });
+        cases.push(MatrixCase {
+            id: format!("{cname}__fuzz_zoom_135"),
+            component: cname.clone(),
+            label: format!("{cname} · CHAOS 135% Zoom · 390px"),
+            theme_variants: Vec::new(),
+            component_variants: Vec::new(),
+            viewport_width: opts.mobile_width,
+            viewport_height: opts.mobile_height,
+            rtl: false,
+            high_contrast: false,
+            text_fuzz_mode: None,
+            font_scale_percent: 135,
+        });
     }
 
     cases

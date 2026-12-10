@@ -378,13 +378,10 @@ pub fn import_html_to_pc(source: &str, options: &ImportOptions) -> ImportResult 
     let (inferred_fn_name, markup) = unwrap_jsx_return(&cleaned_html);
 
     let mut nodes = parse_html_nodes(&markup, &mut diagnostics);
-    // Drop pure whitespace text nodes at root.
+    // Drop pure whitespace text nodes and `<!doctype ...>` declarations at root.
     nodes.retain(|n| !matches!(n, HtmlAstNode::Text(t) if t.trim().is_empty()));
 
-    let root_elem = match nodes.into_iter().find_map(|n| match n {
-        HtmlAstNode::Element(el) => Some(el),
-        HtmlAstNode::Text(_) => None,
-    }) {
+    let root_elem = match find_effective_root_element(nodes) {
         Some(el) => el,
         None => {
             diagnostics.push(ImportDiagnostic {
@@ -1453,6 +1450,9 @@ fn decode_tailwind_utility(
         "lowercase" => return vec![("textTransform".into(), "lowercase".into())],
         "capitalize" => return vec![("textTransform".into(), "capitalize".into())],
         "whitespace-nowrap" => return vec![("whiteSpace".into(), "nowrap".into())],
+        "whitespace-normal" => return vec![("whiteSpace".into(), "normal".into())],
+        "break-words" => return vec![("overflowWrap".into(), "anywhere".into())],
+        "break-all" => return vec![("wordBreak".into(), "break-all".into())],
         "truncate" => {
             return vec![
                 ("overflow".into(), "hidden".into()),
@@ -2192,6 +2192,27 @@ pub(crate) fn default_for_prop_for_lens(name: &str) -> String {
 
 pub(crate) fn to_camel_case_for_lens(s: &str) -> String {
     to_camel_case(s)
+}
+
+fn find_effective_root_element(nodes: Vec<HtmlAstNode>) -> Option<HtmlElement> {
+    let el = nodes.into_iter().find_map(|n| match n {
+        HtmlAstNode::Element(el) if !el.tag.starts_with('!') => Some(el),
+        _ => None,
+    })?;
+    let tag_lower = el.tag.to_ascii_lowercase();
+    if tag_lower == "html" {
+        if let Some(body) = el.children.into_iter().find_map(|c| match c {
+            HtmlAstNode::Element(ce) if ce.tag.eq_ignore_ascii_case("body") => Some(ce),
+            _ => None,
+        }) {
+            return find_effective_root_element(body.children);
+        }
+        return None;
+    }
+    if tag_lower == "body" {
+        return find_effective_root_element(el.children);
+    }
+    Some(el)
 }
 
 fn unwrap_jsx_return(source: &str) -> (Option<String>, String) {

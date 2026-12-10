@@ -161,6 +161,26 @@ pub(crate) fn run_visual_matrix_for_file(
     explicit_out_png: Option<&Path>,
     component_filter: Option<String>,
 ) -> Result<VisualMatrixOutcome, String> {
+    run_visual_matrix_for_file_with_fuzz(
+        root,
+        rel_path,
+        inline_source,
+        extra_files,
+        explicit_out_png,
+        component_filter,
+        false,
+    )
+}
+
+pub(crate) fn run_visual_matrix_for_file_with_fuzz(
+    root: &Path,
+    rel_path: &str,
+    inline_source: Option<&str>,
+    extra_files: &BTreeMap<String, String>,
+    explicit_out_png: Option<&Path>,
+    component_filter: Option<String>,
+    fuzz: bool,
+) -> Result<VisualMatrixOutcome, String> {
     let clean_rel = sanitize_rel_pc_path(rel_path)?;
     let (mut files, _) = collect_workspace_pc_and_schemas(root);
     for (k, v) in extra_files {
@@ -192,6 +212,7 @@ pub(crate) fn run_visual_matrix_for_file(
 
     let opts = MatrixOptions {
         component_filter,
+        fuzz,
         ..Default::default()
     };
     let cases = enumerate_document_matrix(&graph, &clean_rel, &opts);
@@ -516,6 +537,18 @@ pub(crate) fn execute_test_matrix_local(
     threshold_percent: f64,
     strict: bool,
 ) -> Result<(Value, Option<Vec<u8>>), String> {
+    execute_test_matrix_local_with_fuzz(cwd, target_path, visual, update, threshold_percent, strict, false)
+}
+
+pub(crate) fn execute_test_matrix_local_with_fuzz(
+    cwd: &Path,
+    target_path: Option<&str>,
+    visual: bool,
+    update: bool,
+    threshold_percent: f64,
+    strict: bool,
+    fuzz: bool,
+) -> Result<(Value, Option<Vec<u8>>), String> {
     let anchor = target_path
         .map(|p| {
             let pb = PathBuf::from(p);
@@ -586,11 +619,25 @@ pub(crate) fn execute_test_matrix_local(
         )?;
 
         let mut visual_outcome = if visual && verify_res.valid {
-            let mut vm = run_visual_matrix_for_file(&root, rel, None, &BTreeMap::new(), None, None)?;
-            if let Some(ref png) = vm.png_bytes {
-                let snap =
-                    compare_or_update_snapshot(&root, rel, png, update, threshold_percent)?;
-                vm.snapshot_diff = Some(snap);
+            let mut vm = run_visual_matrix_for_file_with_fuzz(
+                &root,
+                rel,
+                None,
+                &BTreeMap::new(),
+                None,
+                None,
+                fuzz,
+            )?;
+            if !fuzz {
+                if let Some(ref png) = vm.png_bytes {
+                    let snap =
+                        compare_or_update_snapshot(&root, rel, png, update, threshold_percent)?;
+                    vm.snapshot_diff = Some(snap);
+                    if first_sheet_png.is_none() {
+                        first_sheet_png = Some(png.clone());
+                    }
+                }
+            } else if let Some(ref png) = vm.png_bytes {
                 if first_sheet_png.is_none() {
                     first_sheet_png = Some(png.clone());
                 }
@@ -647,6 +694,7 @@ pub(crate) fn run_test_cli(args: &[String]) -> u8 {
     let mut visual = true;
     let mut update = false;
     let mut strict = false;
+    let mut fuzz = false;
     let mut json_output = false;
     let mut threshold = 0.05f64;
 
@@ -655,12 +703,16 @@ pub(crate) fn run_test_cli(args: &[String]) -> u8 {
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!(
-                    "Usage: dotwork test [<file.pc | dir>] [--visual | --no-visual] [--update] [--threshold <pct>] [--strict] [--json]"
+                    "Usage: dotwork test [<file.pc | dir>] [--visual | --no-visual] [--fuzz] [--update] [--threshold <pct>] [--strict] [--json]"
                 );
                 return exit::DONE;
             }
             "--visual" => visual = true,
             "--no-visual" => visual = false,
+            "--fuzz" => {
+                fuzz = true;
+                visual = true;
+            }
             "--update" | "-u" => update = true,
             "--strict" => strict = true,
             "--json" => json_output = true,
@@ -684,9 +736,15 @@ pub(crate) fn run_test_cli(args: &[String]) -> u8 {
     }
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (summary, _) =
-        match execute_test_matrix_local(&cwd, target.as_deref(), visual, update, threshold, strict)
-        {
+    let (summary, _) = match execute_test_matrix_local_with_fuzz(
+        &cwd,
+        target.as_deref(),
+        visual,
+        update,
+        threshold,
+        strict,
+        fuzz,
+    ) {
             Ok(pair) => pair,
             Err(msg) => {
                 if json_output {
