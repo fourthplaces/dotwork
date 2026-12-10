@@ -36,6 +36,7 @@ const fmtOklch = ([l, c, h]) => `oklch(${Number(l).toFixed(3)} ${Number(c).toFix
 const lines = [
   '// Generated from Prism UI OKLCH roots.json by scripts/prism-roots-to-pc.mjs',
   'public variant dark',
+  'public variant mobile trigger { viewport.width < 640px }',
   'public variant block',
   '',
 ];
@@ -47,17 +48,17 @@ lines.push('');
 const basePage = pages[0] ?? { name: 'stone', light: [0.985, 0.004, 85], dark: [0.185, 0.006, 60] };
 const baseAccent = accents[0] ?? { name: 'amber', light: [0.56, 0.145, 48], dark: [0.785, 0.135, 58] };
 
-lines.push(`public token ground = ${fmtOklch(basePage.light)}`);
-lines.push(`public token blockBg = ${fmtOklch([basePage.light[0] - 0.043, basePage.light[1] + 0.001, basePage.light[2]])}`);
-lines.push(`public token well = ${fmtOklch([basePage.light[0] - 0.055, basePage.light[1] + 0.001, basePage.light[2]])}`);
-lines.push(`public token blockWell = ${fmtOklch([basePage.light[0] - 0.103, basePage.light[1] + 0.001, basePage.light[2]])}`);
-lines.push(`public token field = ${fmtOklch([basePage.light[0] - 0.055, basePage.light[1] + 0.001, basePage.light[2]])}`);
-lines.push(`public token blockField = ${fmtOklch([0.996, 0.002, basePage.light[2]])}`);
-lines.push(`public token fill = ${fmtOklch([basePage.light[0] - 0.055, basePage.light[1] + 0.001, basePage.light[2]])}`);
-lines.push(`public token blockFill = ${fmtOklch([basePage.light[0] - 0.103, basePage.light[1] + 0.001, basePage.light[2]])}`);
-lines.push(`public token borderSubtle = ${fmtOklch([basePage.light[0] - 0.113, basePage.light[1] + 0.002, basePage.light[2]])}`);
-lines.push(`public token blockBorder = ${fmtOklch([basePage.light[0] - 0.163, basePage.light[1] + 0.002, basePage.light[2]])}`);
-lines.push(`public token accent = ${fmtOklch(baseAccent.light)}`);
+lines.push(`public token ground: color = ${fmtOklch(basePage.light)}`);
+lines.push(`public token blockBg: color = ${fmtOklch([basePage.light[0] - 0.043, basePage.light[1] + 0.001, basePage.light[2]])}`);
+lines.push(`public token well: color = ${fmtOklch([basePage.light[0] - 0.055, basePage.light[1] + 0.001, basePage.light[2]])}`);
+lines.push(`public token blockWell: color = ${fmtOklch([basePage.light[0] - 0.103, basePage.light[1] + 0.001, basePage.light[2]])}`);
+lines.push(`public token field: color = ${fmtOklch([basePage.light[0] - 0.055, basePage.light[1] + 0.001, basePage.light[2]])}`);
+lines.push(`public token blockField: color = ${fmtOklch([0.996, 0.002, basePage.light[2]])}`);
+lines.push(`public token fill: color = ${fmtOklch([basePage.light[0] - 0.055, basePage.light[1] + 0.001, basePage.light[2]])}`);
+lines.push(`public token blockFill: color = ${fmtOklch([basePage.light[0] - 0.103, basePage.light[1] + 0.001, basePage.light[2]])}`);
+lines.push(`public token borderSubtle: color = ${fmtOklch([basePage.light[0] - 0.113, basePage.light[1] + 0.002, basePage.light[2]])}`);
+lines.push(`public token blockBorder: color = ${fmtOklch([basePage.light[0] - 0.163, basePage.light[1] + 0.002, basePage.light[2]])}`);
+lines.push(`public token accent: color = ${fmtOklch(baseAccent.light)}`);
 lines.push('');
 
 // Light page variants come BEFORE `dark` so Light page tokens never leak into Dark mode!

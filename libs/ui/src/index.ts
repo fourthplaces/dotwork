@@ -167,6 +167,10 @@ export {
   type PcInspectorGlobalStyleGroup,
 } from './views/panels/PcPropertiesPanel.tsx';
 export {
+  PcStyleMixinInspector,
+  type PcStyleMixinInspectorProps,
+} from './views/panels/PcStyleMixinInspector.tsx';
+export {
   StatesSection,
   StatesSection as VariantsSection,
   type StatesSectionProps,

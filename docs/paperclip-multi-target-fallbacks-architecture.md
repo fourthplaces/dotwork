@@ -73,16 +73,16 @@ Paperclip **already** has `public variant`, `token variant <combo> { ... }`, and
 
 Clean, zero-new-keyword expressions lowered natively per target:
 
-| Authoring Intent in `.pc` | Native iOS (`paperclip-native`) | Web (`paperclip-html`) | Accessibility / Older OS Fallback |
+| Authoring Intent in `.pc` | Native iOS (`paperclip-native`) | Web (`paperclip-html`) | Android Compose (`paperclip-native`) |
 |---|---|---|---|
-| `background: glass(fallback: t.overlay)` | `#if os(iOS) if #available(iOS 26, *) { .glassEffect(...) } else { .background(.ultraThinMaterial) } #else .background(.ultraThinMaterial) #endif` | `backdrop-filter: blur(20px) saturate(1.4); -webkit-backdrop-filter: ...` | iOS `accessibilityReduceTransparency` / Web `@media (prefers-reduced-transparency: reduce)` → opaque `fallback` color |
-| `borderRadius: continuous(14px)` / `borderRadius: 14px` | `RoundedRectangle(cornerRadius: 14, style: .continuous)` (and `Capsule()` for `>= 999px` / `capsule`) | `border-radius: 14px; corner-shape: superellipse(1.3);` | Browsers without `corner-shape` gracefully use `border-radius: 14px` |
-| `borderRadius: concentric(28px, 16px)` | `RoundedRectangle(cornerRadius: max(4, 28 - 16), style: .continuous)` | `border-radius: max(4px, calc(28px - 16px)); corner-shape: superellipse(1.3);` | Clamped safely to `>= 4pt`/`4px` |
-| `borderWidth: hairline` | `@Environment(\.displayScale)` → `lineWidth: 1 / _pcDisplayScale` | `1px` (`@media (min-resolution: 2dppx)` → `0.5px`) | Crisp physical hairline on Retina |
-| `textStyle: "headline"` (Dynamic Type) | `.font(.headline)` (scales with Dynamic Type) + `.fontDesign(.serif \| .monospaced)` + `.monospacedDigit()` | Desktop (`13–14px`) / Mobile (`17px`) CSS type tokens via `token variant mobile` | Scales with OS text size on iOS |
-| `icon(sf: "slider.horizontal.3", material: "tune")` | `Image(systemName: "slider.horizontal.3")` | Emits semantic icon token/name (`"tune"`) for Material Symbols / SVG | Compile-time warning if either platform key is missing |
-| `spring(duration: 0.35s, bounce: 0.15)` | `.spring(duration: 0.35, bounce: 0.15)` guarded by `_pcReduceMotion` | `linear(...)` + `@media (prefers-reduced-motion: reduce)` | Reduced motion settles immediately / cross-fades |
-| `contrastEdge: t.borderStrong` | `@Environment(\.colorSchemeContrast)` == `.increased` → hairline stroke | `@media (prefers-contrast: more)` → `outline: 1px solid ...` | Zero visual noise in standard contrast |
+| `select(swiftui: "bookmark", html: "lucide:bookmark", fallback: "bookmark")` | Walks `[target, ...fallback]` → `"bookmark"` | Walks `[target, ...fallback]` → `"lucide:bookmark"` | Walks `[target, ...fallback]` → `"bookmark"` |
+| `mode: t.block` / `mode: [t.dark, t.block]` | `.paperclipSurface(["dark", "block"])` (`ThemeValues.withModes`, preserving parent page/accent!) | `data-pc-variant="dark block"` + live Studio Inspector remapping | `CompositionLocalProvider(LocalThemeValues provides ...withModes(...))` |
+| `viewport.width < 640px` / `container.width < 360px` | `@Environment(\.paperclipViewport)` + `.background(GeometryReader ...)` + `ThemeValues.resolve(..., viewport:)` | `@media (width < 640px)` + `@container (width < 360px)` (auto `container-type: inline-size` on parent) | `LocalConfiguration.current.screenWidthDp < 640` + `BoxWithConstraints { maxWidth < 360.dp }` |
+| `background: glass(blur: 20px, fallback: t.overlay)` | `#if os(iOS) if #available(iOS 26, *) { .glassEffect(...) } else { .ultraThinMaterial }` + `_pcReduceTransparency` | `backdrop-filter: blur(20px) saturate(1.4)` + `@media (prefers-reduced-transparency: reduce)` | Opaque `fallback` color cleanly |
+| `borderRadius: t.radiusMd; cornerShape: squircle` | `RoundedRectangle(cornerRadius: t.radiusMd, style: .continuous)` (`Capsule()` for pill) | `border-radius: var(--radiusMd); corner-shape: superellipse(1.3);` + `@property <length>` | `RoundedCornerShape(t.radiusMd)` |
+| `borderWidth: hairline` | `@Environment(\.displayScale)` → `1.0 / _pcDisplayScale` | `1px` (`0.5px` on Retina) | `Dp.Hairline` / `0.5.dp` |
+| `style variant highContrast \| reducedTransparency \| reducedMotion \| rtl` | `@Environment(\.colorSchemeContrast \| .accessibilityReduceTransparency \| .accessibilityReduceMotion \| .layoutDirection)` | `@media (prefers-contrast: more \| prefers-reduced-transparency \| prefers-reduced-motion)` / `:dir(rtl)` | `LocalLayoutDirection`, `ANIMATOR_DURATION_SCALE`, system checks |
+| `prefer(100dvh, fallback: 100vh)` | Resolves to native scalar cleanly | Emits `fallback` first, `preferred` last for CSS progressive enhancement | Resolves to native scalar cleanly |
 
 ---
 

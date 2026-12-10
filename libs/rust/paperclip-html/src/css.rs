@@ -324,6 +324,9 @@ pub struct HtmlLowerOptions<'a> {
     pub emit_imported_component_css: bool,
     /// CSS emission mode (`Standard` scoped rules vs `Atomic` deduplicated classes).
     pub css_mode: paperclip::CssMode,
+    /// Optional target fallback chain (from `dotwork.toml` `[target.name, ...target.fallback]`)
+    /// used to resolve target-keyed `select(...)` expressions in priority order.
+    pub target_chain: &'a [String],
 }
 
 static NOOP_ASSET_RESOLVER: NoopAssetResolver = NoopAssetResolver;
@@ -338,6 +341,7 @@ impl Default for HtmlLowerOptions<'static> {
             emit_imported_tokens: true,
             emit_imported_component_css: true,
             css_mode: paperclip::CssMode::Standard,
+            target_chain: &[],
         }
     }
 }
@@ -461,6 +465,7 @@ pub fn lower_html_css_with_options(
         token_prefix: options.token_prefix,
         emit_imported_tokens: options.emit_imported_tokens,
         emit_imported_component_css: options.emit_imported_component_css,
+        target_chain: options.target_chain,
         emitted_assets: Vec::new(),
         emitted_asset_paths: BTreeSet::new(),
         rules: Vec::new(),
@@ -523,7 +528,9 @@ pub fn lower_html_css_with_options(
             }
             seen_owners.insert(var_key.clone(), owner_file.clone());
             if options.emit_imported_tokens || owner_file == graph.entry {
-                decls.push((var_key, format_css_value(&v)));
+                let chain = ctx.effective_target_chain();
+                let picked = paperclip::resolve_select_expr(&v, &chain);
+                decls.push((var_key, format_css_value(&picked)));
             }
         }
         if !decls.is_empty() {
@@ -1180,6 +1187,7 @@ struct CssLowerCtx<'a> {
     token_prefix: Option<&'a str>,
     emit_imported_tokens: bool,
     emit_imported_component_css: bool,
+    target_chain: &'a [String],
     emitted_assets: Vec<(String, Vec<u8>)>,
     emitted_asset_paths: BTreeSet<String>,
     rules: Vec<CssRule>,
@@ -1197,6 +1205,109 @@ struct CssLowerCtx<'a> {
 }
 
 impl<'a> CssLowerCtx<'a> {
+    fn component_uses_container_query(&self, comp: &ComponentDecl) -> bool {
+        comp.variants.iter().any(|v| {
+            let triggers = match &v.kind {
+                VariantKind::Boolean { triggers, .. } | VariantKind::Exclusive { triggers, .. } => {
+                    triggers
+                }
+            };
+            triggers.iter().any(|g| {
+                g.iter().any(|a| {
+                    matches!(
+                        paperclip::parse_universal_query_atom(a),
+                        Some(
+                            paperclip::UniversalQuery::ContainerWidth { .. }
+                                | paperclip::UniversalQuery::ContainerHeight { .. }
+                        )
+                    )
+                })
+            })
+        })
+    }
+
+    fn element_children_need_container_type(
+        &self,
+        file: &str,
+        owner_comp: &ComponentDecl,
+        el: &ElementNode,
+    ) -> bool {
+        let owner_container_variants: BTreeSet<&str> = owner_comp
+            .variants
+            .iter()
+            .filter_map(|v| match &v.kind {
+                VariantKind::Boolean { name, triggers }
+                    if triggers.iter().any(|g| {
+                        g.iter().any(|a| {
+                            matches!(
+                                paperclip::parse_universal_query_atom(a),
+                                Some(
+                                    paperclip::UniversalQuery::ContainerWidth { .. }
+                                        | paperclip::UniversalQuery::ContainerHeight { .. }
+                                )
+                            )
+                        })
+                    }) =>
+                {
+                    Some(name.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+
+        fn scan_children(
+            ctx: &CssLowerCtx<'_>,
+            file: &str,
+            children: &[ChildNode],
+            owner_c_vars: &BTreeSet<&str>,
+        ) -> bool {
+            for ch in children {
+                match ch {
+                    ChildNode::Element(cel) => {
+                        if !owner_c_vars.is_empty()
+                            && cel.styles.iter().any(|s| {
+                                s.variant_combos.iter().any(|c| {
+                                    c.iter().any(|vn| owner_c_vars.contains(vn.as_str()))
+                                })
+                            })
+                        {
+                            return true;
+                        }
+                        if let Some((_, child_comp)) = ctx
+                            .graph
+                            .resolve_component(file, cel.namespace.as_deref(), &cel.tag)
+                        {
+                            if ctx.component_uses_container_query(child_comp) {
+                                return true;
+                            }
+                        }
+                        if scan_children(ctx, file, &cel.children, owner_c_vars) {
+                            return true;
+                        }
+                    }
+                    ChildNode::Slot { children: sc, .. } | ChildNode::Insert { children: sc, .. } => {
+                        if scan_children(ctx, file, sc, owner_c_vars) {
+                            return true;
+                        }
+                    }
+                    ChildNode::Text { .. } => {}
+                }
+            }
+            false
+        }
+
+        scan_children(self, file, &el.children, &owner_container_variants)
+    }
+
+    fn effective_target_chain(&self) -> Vec<&str> {
+        let mut chain: Vec<&str> = self.target_chain.iter().map(String::as_str).collect();
+        for def in ["html", "web"] {
+            if !chain.iter().any(|t| t.eq_ignore_ascii_case(def)) {
+                chain.push(def);
+            }
+        }
+        chain
+    }
     fn token_css_var(&self, owner_file: &str, canonical_var: &str) -> String {
         let eff_prefix = self
             .graph
@@ -2333,6 +2444,33 @@ impl<'a> CssLowerCtx<'a> {
             for style in &el.styles {
                 self.emit_style_rule(file, owner_comp, root_class, &class_name, None, style);
             }
+            // Auto-emit `container-type: inline-size` on any container whose descendants (or invoked
+            // child components) use universal `container.*` queries, unless already declared!
+            if self.element_children_need_container_type(file, owner_comp, el)
+                && !el.styles.iter().any(|s| {
+                    s.declarations.iter().any(|d| {
+                        matches!(
+                            canonical_css_prop(&d.name).as_str(),
+                            "container-type" | "container"
+                        )
+                    })
+                })
+            {
+                self.rules.push(CssRule {
+                    selector: format!(".{class_name}"),
+                    layer: if self.emit_imported_component_css {
+                        None
+                    } else {
+                        Some("pc.base".to_string())
+                    },
+                    media: None,
+                    container: None,
+                    supports: None,
+                    starting_style: false,
+                    position_try: None,
+                    declarations: vec![("container-type".to_string(), "inline-size".to_string())],
+                });
+            }
             // Emit ambient & `style global` blocks authored directly inside direct `slot` children
             for child in &el.children {
                 if let ChildNode::Slot { styles, .. } = child {
@@ -2733,7 +2871,8 @@ impl<'a> CssLowerCtx<'a> {
         let mut reduced_transparency_decls: Vec<(String, String)> = Vec::new();
         let mut more_contrast_decls: Vec<(String, String)> = Vec::new();
         for (k, (raw_var, resolved)) in flat {
-            let resolved = paperclip::resolve_select_expr(&resolved, &["html", "web"]);
+            let chain = self.effective_target_chain();
+            let resolved = paperclip::resolve_select_expr(&resolved, &chain);
             let resolved = self.resolve_expr_assets(file, &resolved);
             let css_prop = canonical_css_prop(&k);
             // CSS Borders Level 4 `cornerShape: squircle` -> `corner-shape: superellipse(1.3);`
@@ -2913,7 +3052,7 @@ impl<'a> CssLowerCtx<'a> {
 
         let attach_global = |sel: String| -> String {
             match global_target {
-                Some(gt) => format!("{sel} :where({gt})"),
+                Some(gt) => format_global_selector(&sel, gt),
                 None => sel,
             }
         };
@@ -3717,7 +3856,8 @@ impl<'a> CssLowerCtx<'a> {
         let flat = self.flatten_style_for_css(file, dummy_comp, style);
         let mut raw_decls: Vec<(String, String)> = Vec::new();
         for (k, (raw_var, resolved)) in flat {
-            let resolved = paperclip::resolve_select_expr(&resolved, &["html", "web"]);
+            let chain = self.effective_target_chain();
+            let resolved = paperclip::resolve_select_expr(&resolved, &chain);
             let resolved = self.resolve_expr_assets(file, &resolved);
             let css_prop = canonical_css_prop(&k);
             // CSS Borders Level 4 `cornerShape: squircle` -> `corner-shape: superellipse(1.3);`
@@ -3782,7 +3922,10 @@ impl<'a> CssLowerCtx<'a> {
                 let cls = format!("pc-s-{hash}");
                 if self.emitted_atomic_classes.insert(cls.clone()) {
                     let (selector, layer) = match global_target {
-                        Some(gt) => (format!(".{cls}{style_pseudo} :where({gt})"), Some("pc.inner".to_string())),
+                        Some(gt) => (
+                            format_global_selector(&format!(".{cls}.{cls}{style_pseudo}"), gt),
+                            Some("pc.inner".to_string()),
+                        ),
                         None => (format!(".{cls}.{cls}{style_pseudo}"), None),
                     };
                     self.rules.push(CssRule {
@@ -3840,11 +3983,7 @@ impl<'a> CssLowerCtx<'a> {
                         let supports = (!branch.supports.is_empty()).then(|| branch.supports.join(" and "));
                         let mods = format!("{}{}", branch.classes.join(""), branch.pseudos.join(""));
                         let elem_pseudos = format!("{}{}", branch.pseudo_elements.join(""), style_pseudo);
-                        let base_sel = if global_target.is_some() {
-                            format!(".{cls}{mods}{elem_pseudos}")
-                        } else {
-                            format!(".{cls}.{cls}{mods}{elem_pseudos}")
-                        };
+                        let base_sel = format!(".{cls}.{cls}{mods}{elem_pseudos}");
                         let full_sel = if branch.ancestors.is_empty() {
                             base_sel
                         } else {
@@ -3859,7 +3998,10 @@ impl<'a> CssLowerCtx<'a> {
                             sel
                         };
                         let (selector, layer) = match global_target {
-                            Some(gt) => (format!("{full_sel} :where({gt})"), Some("pc.inner".to_string())),
+                            Some(gt) => (
+                                format_global_selector(&full_sel, gt),
+                                Some("pc.inner".to_string()),
+                            ),
                             None => (full_sel, None),
                         };
                         self.rules.push(CssRule {
@@ -5899,6 +6041,48 @@ fn expand_4side_parts(parts: &[String]) -> Option<[String; 4]> {
         ]),
         _ => None,
     }
+}
+
+/// Attach a validated `style global "<target>"` selector onto `host_sel` using zero-specificity
+/// `:where(...)` wrapping. Leading direct-child combinators (`> li`, `> div > p`) lower to
+/// `<host_sel> > :where(li)` because `:where(> li)` is invalid in CSS and silently matches nothing.
+fn format_global_selector(host_sel: &str, target: &str) -> String {
+    let mut branches: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let mut p_depth: i32 = 0;
+    let mut b_depth: i32 = 0;
+    for (idx, ch) in target.char_indices() {
+        match ch {
+            '(' => p_depth += 1,
+            ')' => p_depth -= 1,
+            '[' => b_depth += 1,
+            ']' => b_depth -= 1,
+            ',' if p_depth == 0 && b_depth == 0 => {
+                branches.push(target[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    branches.push(target[start..].trim());
+
+    let has_leading_child = branches.iter().any(|b| b.starts_with('>'));
+    if !has_leading_child {
+        return format!("{host_sel} :where({target})");
+    }
+
+    branches
+        .into_iter()
+        .filter(|b| !b.is_empty())
+        .map(|b| {
+            if let Some(rest) = b.strip_prefix('>') {
+                format!("{host_sel} > :where({})", rest.trim())
+            } else {
+                format!("{host_sel} :where({b})")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Optional atomic CSS deduplication pass (`css_mode = "atomic"`):

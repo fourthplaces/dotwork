@@ -51,6 +51,9 @@ pub struct SwiftUiOptions {
     /// SwiftUI views directly back to `paperclip::source_map::PcSourceMap`. Always `None` in
     /// production builds (0 bytes emitted).
     pub dev_provenance_file: Option<String>,
+    /// Optional target fallback chain (from `dotwork.toml` `[target.name, ...target.fallback]`)
+    /// used to resolve target-keyed `select(...)` expressions in priority order.
+    pub target_chain: Vec<String>,
 }
 
 impl Default for SwiftUiOptions {
@@ -61,6 +64,7 @@ impl Default for SwiftUiOptions {
             emit_runtime_shim: true,
             strict_native: false,
             dev_provenance_file: None,
+            target_chain: Vec::new(),
         }
     }
 }
@@ -124,6 +128,7 @@ pub fn compile_swiftui_app(graph: &PcGraph, entry_path: &str) -> Result<SwiftUiA
             emit_runtime_shim: true,
             strict_native: false,
             dev_provenance_file: None,
+            ..Default::default()
         },
     )?;
 
@@ -319,6 +324,22 @@ impl SwiftOverrideSurface {
 }
 
 #[derive(Debug, Clone)]
+struct SwiftInteractionParam {
+    ident: String,
+    swift_type: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SwiftInteractionSurface {
+    /// Ordered interaction parameters (bindings and action closures) emitted on the SwiftUI `View`.
+    params: Vec<SwiftInteractionParam>,
+    /// Element `id` -> primary binding (`Binding<T>?`) or action (`(@MainActor () -> Void)?`) ident.
+    element_primary: BTreeMap<String, String>,
+    /// Element `id` -> secondary submit action (`(@MainActor () -> Void)?`) ident (for `TextField`).
+    element_submit: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
 struct SwiftEnvThemeInfo {
     struct_name: String,
     env_key: String,
@@ -354,6 +375,7 @@ struct SwiftCtx<'a> {
     uses_provenance: std::cell::Cell<bool>,
     strict_errors: std::cell::RefCell<Vec<String>>,
     current_motion: std::cell::RefCell<Option<SwiftMotionPlan>>,
+    current_interactions: std::cell::RefCell<SwiftInteractionSurface>,
 }
 
 impl<'a> SwiftCtx<'a> {
@@ -377,7 +399,23 @@ impl<'a> SwiftCtx<'a> {
             uses_provenance: std::cell::Cell::new(false),
             strict_errors: std::cell::RefCell::new(Vec::new()),
             current_motion: std::cell::RefCell::new(None),
+            current_interactions: std::cell::RefCell::new(SwiftInteractionSurface::default()),
         }
+    }
+
+    fn effective_target_chain(&self) -> Vec<&str> {
+        let mut chain: Vec<&str> = self
+            .options
+            .target_chain
+            .iter()
+            .map(String::as_str)
+            .collect();
+        for def in ["swiftui", "ios", "macos"] {
+            if !chain.iter().any(|t| t.eq_ignore_ascii_case(def)) {
+                chain.push(def);
+            }
+        }
+        chain
     }
 
     fn emit_node_tracking(
@@ -501,7 +539,11 @@ impl<'a> SwiftCtx<'a> {
                         format!("{m}.{enum_name}.{swift_ident}"),
                     );
                 } else {
-                    let resolved = self.graph.resolve_expr(file, &tok.value);
+                    let chain = self.effective_target_chain();
+                    let resolved = paperclip::resolve_select_expr(
+                        &self.graph.resolve_expr(file, &tok.value),
+                        &chain,
+                    );
                     let (ty, lit) = swift_token_type_and_literal(&resolved, tok.type_expr.as_ref());
                     let hex_opt = if ty == "Color" {
                         color_expr_to_hex(&resolved)
@@ -809,6 +851,9 @@ impl<'a> SwiftCtx<'a> {
                 hex_entries.join(", ")
             ));
         }
+        out.push_str("    public var resolvedColorScheme: ColorScheme = .light\n");
+        out.push_str("    public var activeVariants: Set<String> = []\n");
+        out.push_str("    public var resolvedViewport: CGSize? = nil\n");
         out.push_str("\n    public init() {}\n\n");
         out.push_str(&format!("    public static let `default` = {struct_name}()\n\n"));
         out.push_str(
@@ -874,8 +919,8 @@ impl<'a> SwiftCtx<'a> {
             .map(|(_, ident, ty, _, _)| (ident.as_str(), *ty))
             .collect();
 
-        // Helper closure to format a DNF variant combo condition against `(colorScheme, variants)`
-        let format_tv_cond = |combos: &[Vec<RefPath>], include_scheme: bool| -> String {
+        // Helper closure to format a DNF variant combo condition against `(colorScheme, variants, viewport)`
+        let format_tv_cond = |combos: &[Vec<RefPath>]| -> String {
             let or_parts: Vec<String> = combos
                 .iter()
                 .filter_map(|and_group| {
@@ -883,12 +928,60 @@ impl<'a> SwiftCtx<'a> {
                         .iter()
                         .filter_map(|rp| {
                             let name = rp.segments.last()?.as_str();
-                            if include_scheme && name == "dark" {
-                                Some("(colorScheme == .dark || variants.contains(\"dark\"))".to_string())
-                            } else if include_scheme && name == "light" {
-                                Some("(colorScheme == .light || variants.contains(\"light\"))".to_string())
+                            let mut clauses: Vec<String> = Vec::new();
+                            if name == "dark" {
+                                clauses.push("colorScheme == .dark".to_string());
+                            } else if name == "light" {
+                                clauses.push("colorScheme == .light".to_string());
+                            }
+                            clauses.push(format!("variants.contains(\"{}\")", escape_swift_str(name)));
+                            // If this document variant declares universal viewport triggers (e.g. `viewport.width < 640px`),
+                            // evaluate them automatically against `viewport: CGSize?` too!
+                            if let Some((_, dv)) = self.graph.resolve_doc_variant(file, rp) {
+                                let vp_or: Vec<String> = dv
+                                    .triggers
+                                    .iter()
+                                    .filter_map(|tgroup| {
+                                        let vp_and: Vec<String> = tgroup
+                                            .iter()
+                                            .filter_map(|atom| {
+                                                let uq = paperclip::parse_universal_query_atom(atom)?;
+                                                match uq {
+                                                    paperclip::UniversalQuery::ViewportWidth { op, value_px } => {
+                                                        Some(format!("($0.width {op} {})", format_num(value_px)))
+                                                    }
+                                                    paperclip::UniversalQuery::ViewportHeight { op, value_px } => {
+                                                        Some(format!("($0.height {op} {})", format_num(value_px)))
+                                                    }
+                                                    paperclip::UniversalQuery::ViewportOrientation(o) => {
+                                                        if o == "landscape" {
+                                                            Some("($0.width > $0.height)".to_string())
+                                                        } else {
+                                                            Some("($0.height >= $0.width)".to_string())
+                                                        }
+                                                    }
+                                                    _ => None,
+                                                }
+                                            })
+                                            .collect();
+                                        if vp_and.is_empty() {
+                                            None
+                                        } else {
+                                            Some(vp_and.join(" && "))
+                                        }
+                                    })
+                                    .collect();
+                                if !vp_or.is_empty() {
+                                    clauses.push(format!(
+                                        "(viewport.map {{ {} }} ?? false)",
+                                        vp_or.join(" || ")
+                                    ));
+                                }
+                            }
+                            if clauses.len() == 1 {
+                                Some(clauses.remove(0))
                             } else {
-                                Some(format!("variants.contains(\"{}\")", escape_swift_str(name)))
+                                Some(format!("({})", clauses.join(" || ")))
                             }
                         })
                         .collect();
@@ -907,10 +1000,10 @@ impl<'a> SwiftCtx<'a> {
         };
 
         out.push_str(&format!(
-            "    public static func resolve(colorScheme: ColorScheme = .light, variants: Set<String> = []) -> {struct_name} {{\n        var t = {struct_name}()\n"
+            "    public static func resolve(colorScheme: ColorScheme = .light, variants: Set<String> = [], viewport: CGSize? = nil) -> {struct_name} {{\n        var t = {struct_name}()\n        t.resolvedColorScheme = colorScheme\n        t.activeVariants = variants\n        t.resolvedViewport = viewport\n"
         ));
         for (ns, tv) in token_variants {
-            let cond = format_tv_cond(&tv.variant_combos, true);
+            let cond = format_tv_cond(&tv.variant_combos);
             let mut stmts = Vec::new();
             for ov in &tv.overrides {
                 if let Some(ident) = resolve_target_ident(ns.as_deref(), &ov.target) {
@@ -939,43 +1032,15 @@ impl<'a> SwiftCtx<'a> {
         }
         out.push_str("        return t\n    }\n\n");
 
-        // `withModes(_ modes: [String])` & `withSurface(_ surface: String)` preserve active theme
-        // tokens while remapping contextual subtree modes (e.g. `mode: t.block` or `mode: [t.dark, t.block]`)!
+        // `withModes(_ modes: [String])` & `withSurface(_ surface: String)` preserve ALL parent
+        // Page Color + Accent + Viewport + ColorScheme state while layering contextual subtree modes
+        // (e.g. `mode: t.block` or `mode: [t.dark, t.block]` on a Light Sage page -> Dark Sage + Block)!
         out.push_str(&format!(
             "    public func withSurface(_ surface: String) -> {struct_name} {{\n        withModes([surface])\n    }}\n\n"
         ));
         out.push_str(&format!(
-            "    public func withModes(_ modes: [String]) -> {struct_name} {{\n        var t = self\n        let variants: Set<String> = Set(modes)\n"
+            "    public func withModes(_ modes: [String]) -> {struct_name} {{\n        var merged = self.activeVariants\n        var scheme = self.resolvedColorScheme\n        for m in modes {{\n            if m == \"dark\" {{\n                scheme = .dark\n                merged.remove(\"light\")\n            }} else if m == \"light\" {{\n                scheme = .light\n                merged.remove(\"dark\")\n            }} else {{\n                merged.insert(m)\n            }}\n        }}\n        return Self.resolve(colorScheme: scheme, variants: merged, viewport: self.resolvedViewport)\n    }}\n}}\n\n"
         ));
-        for (ns, tv) in token_variants {
-            let cond = format_tv_cond(&tv.variant_combos, false);
-            let mut stmts = Vec::new();
-            for ov in &tv.overrides {
-                if let Some(ident) = resolve_target_ident(ns.as_deref(), &ov.target) {
-                    let ty = field_types.get(ident.as_str()).copied().unwrap_or("String");
-                    let (rhs, hex_rhs) = resolve_override_rhs(ns.as_deref(), ty, &ov.value);
-                    stmts.push(format!("            t.{ident} = {rhs}"));
-                    if let Some(h) = hex_rhs {
-                        if h.starts_with("t.colorHexes") {
-                            stmts.push(format!(
-                                "            if let _h = {h} {{ t.colorHexes[\"{ident}\"] = _h }}"
-                            ));
-                        } else {
-                            stmts.push(format!("            t.colorHexes[\"{ident}\"] = {h}"));
-                        }
-                    }
-                }
-            }
-            if !stmts.is_empty() {
-                out.push_str(&format!("        if {cond} {{\n"));
-                for s in stmts {
-                    out.push_str(&s);
-                    out.push('\n');
-                }
-                out.push_str("        }\n");
-            }
-        }
-        out.push_str("        return t\n    }\n}\n\n");
 
         out.push_str(&format!(
             "private struct _{struct_name}Key: EnvironmentKey {{\n    static let defaultValue: {struct_name} = .default\n}}\n\n"
@@ -987,7 +1052,7 @@ impl<'a> SwiftCtx<'a> {
             "private struct _{struct_name}SurfaceModifier: ViewModifier {{\n    let modes: [String]\n    @Environment(\\.{env_key}) private var current\n    func body(content: Content) -> some View {{\n        content.environment(\\.{env_key}, current.withModes(modes))\n    }}\n}}\n\n"
         ));
         out.push_str(&format!(
-            "public extension View {{\n    func {surface_method}(_ surface: String) -> some View {{\n        modifier(_{struct_name}SurfaceModifier(modes: [surface]))\n    }}\n    func {surface_method}(_ modes: [String]) -> some View {{\n        modifier(_{struct_name}SurfaceModifier(modes: modes))\n    }}\n    func {env_key}(colorScheme: ColorScheme, variants: Set<String> = []) -> some View {{\n        environment(\\.{env_key}, {struct_name}.resolve(colorScheme: colorScheme, variants: variants))\n    }}\n}}\n\n"
+            "public extension View {{\n    func {surface_method}(_ surface: String) -> some View {{\n        modifier(_{struct_name}SurfaceModifier(modes: [surface]))\n    }}\n    func {surface_method}(_ modes: [String]) -> some View {{\n        modifier(_{struct_name}SurfaceModifier(modes: modes))\n    }}\n    func {env_key}(colorScheme: ColorScheme, variants: Set<String> = [], viewport: CGSize? = nil) -> some View {{\n        environment(\\.{env_key}, {struct_name}.resolve(colorScheme: colorScheme, variants: variants, viewport: viewport))\n    }}\n}}\n\n"
         ));
     }
 
@@ -1323,6 +1388,40 @@ impl<'a> SwiftCtx<'a> {
             }
         }
 
+        let mut used_init_idents: BTreeSet<String> = [
+            "overrides".to_string(),
+            "content".to_string(),
+            "body".to_string(),
+            "id".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        for (_, p) in comp.all_props() {
+            used_init_idents.insert(escape_swift_ident(&p.name));
+        }
+        for v in &comp.variants {
+            if !is_swift_derived_variant(comp, v) && !is_blend_driven_variant(comp, v) {
+                match &v.kind {
+                    VariantKind::Boolean { name, .. } => {
+                        used_init_idents.insert(escape_swift_ident(name));
+                    }
+                    VariantKind::Exclusive { group, .. } => {
+                        used_init_idents.insert(escape_swift_ident(group));
+                    }
+                }
+            }
+        }
+        let interaction_surface =
+            self.build_swift_interaction_surface(file, render, &prop_types, &mut used_init_idents);
+        for param in &interaction_surface.params {
+            out.push_str(&format!(
+                "    {vis}var {}: {}\n",
+                param.ident, param.swift_type
+            ));
+            init_params.push(format!("{}: {} = nil", param.ident, param.swift_type));
+            init_assigns.push(format!("        self.{} = {}", param.ident, param.ident));
+        }
+
         if has_overrides {
             out.push_str(&format!("    {vis}var overrides: {name}Overrides\n"));
             init_params.push(format!("overrides: {name}Overrides = .init()"));
@@ -1441,6 +1540,7 @@ impl<'a> SwiftCtx<'a> {
         // Body
         out.push_str(&format!("\n    {vis}var body: some View {{\n"));
         self.in_view_body.set(true);
+        *self.current_interactions.borrow_mut() = interaction_surface.clone();
         if let Some(ref anim) = motion_plan.time_animator {
             out.push_str("        if #available(iOS 17.0, macOS 14.0, *) {\n");
             match (&anim.when_variant, anim.loop_mode.as_str()) {
@@ -1504,6 +1604,7 @@ impl<'a> SwiftCtx<'a> {
                 out.push_str("        .background(GeometryReader { _pcGeo in Color.clear.onAppear { _pcContainerSize = _pcGeo.size }.onChange(of: _pcGeo.size) { _, _s in _pcContainerSize = _s } })\n");
             }
         }
+        *self.current_interactions.borrow_mut() = SwiftInteractionSurface::default();
         self.in_view_body.set(false);
         out.push_str("    }\n");
         out.push_str("}\n\n");
@@ -1538,6 +1639,9 @@ impl<'a> SwiftCtx<'a> {
                     None
                 }))
                 .collect();
+            for param in &interaction_surface.params {
+                forward_args.push(format!("{0}: {0}", param.ident));
+            }
             if has_overrides {
                 forward_args.push("overrides: overrides".to_string());
             }
@@ -2196,11 +2300,27 @@ impl<'a> SwiftCtx<'a> {
                     .find(|(k, _)| k == "text" || k == "value")
                     .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
                     .unwrap_or_else(|| "\"\"".to_string());
-                out.push_str(&format!("{pad}TextField({placeholder}, text: .constant({text_val}))"));
+                let (binding_param, submit_param) = {
+                    let inter = self.current_interactions.borrow();
+                    (
+                        inter.element_primary.get(&el.id).cloned(),
+                        inter.element_submit.get(&el.id).cloned(),
+                    )
+                };
+                if let Some(bind) = binding_param {
+                    out.push_str(&format!(
+                        "{pad}TextField({placeholder}, text: {bind} ?? .constant({text_val}))"
+                    ));
+                } else {
+                    out.push_str(&format!("{pad}TextField({placeholder}, text: .constant({text_val}))"));
+                }
                 if let Some((_, submit)) = el.args.iter().find(|(k, _)| k == "submitLabel") {
                     if let Some(s) = submit.as_str_like() {
                         out.push_str(&format!("\n{pad}.submitLabel(.{})", swift_case_ident(s)));
                     }
+                }
+                if let Some(on_sub) = submit_param {
+                    out.push_str(&format!("\n{pad}.onSubmit {{ {on_sub}?() }}"));
                 }
                 self.emit_style_modifiers(
                     StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
@@ -2223,7 +2343,17 @@ impl<'a> SwiftCtx<'a> {
                     .find(|(k, _)| k == "isOn" || k == "checked" || k == "value")
                     .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, Some(&TypeExpr::Primitive { primitive: PrimitiveType::Bool })))
                     .unwrap_or_else(|| "false".to_string());
-                out.push_str(&format!("{pad}Toggle({label}, isOn: .constant({is_on}))"));
+                let binding_param = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .cloned();
+                if let Some(bind) = binding_param {
+                    out.push_str(&format!("{pad}Toggle({label}, isOn: {bind} ?? .constant({is_on}))"));
+                } else {
+                    out.push_str(&format!("{pad}Toggle({label}, isOn: .constant({is_on}))"));
+                }
                 if let Some((_, tint)) = el.args.iter().find(|(k, _)| k == "tint") {
                     let t_s = self.swift_prop_or_expr(file, comp, tint, Some(&TypeExpr::Primitive { primitive: PrimitiveType::Color }));
                     out.push_str(&format!("\n{pad}.tint({t_s})"));
@@ -2255,11 +2385,37 @@ impl<'a> SwiftCtx<'a> {
                     .find(|(k, _)| k == "max")
                     .and_then(|(_, v)| v.as_f64())
                     .unwrap_or(1.0);
-                out.push_str(&format!(
-                    "{pad}Slider(value: .constant(Double({val})), in: {}...{})",
-                    format_swift_float(min_v),
-                    format_swift_float(max_v)
-                ));
+                let step_v = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "step")
+                    .and_then(|(_, v)| v.as_f64())
+                    .filter(|s| *s > 0.0);
+                let binding_param = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .cloned();
+                let value_binding = if let Some(bind) = binding_param {
+                    format!("{bind} ?? .constant(Double({val}))")
+                } else {
+                    format!(".constant(Double({val}))")
+                };
+                if let Some(st) = step_v {
+                    out.push_str(&format!(
+                        "{pad}Slider(value: {value_binding}, in: {}...{}, step: {})",
+                        format_swift_float(min_v),
+                        format_swift_float(max_v),
+                        format_swift_float(st)
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "{pad}Slider(value: {value_binding}, in: {}...{})",
+                        format_swift_float(min_v),
+                        format_swift_float(max_v)
+                    ));
+                }
                 if let Some((_, tint)) = el.args.iter().find(|(k, _)| k == "tint") {
                     let t_s = self.swift_prop_or_expr(file, comp, tint, Some(&TypeExpr::Primitive { primitive: PrimitiveType::Color }));
                     out.push_str(&format!("\n{pad}.tint({t_s})"));
@@ -2280,6 +2436,13 @@ impl<'a> SwiftCtx<'a> {
                     .and_then(|(_, v)| v.as_str_like())
                     .map(|r| format!("role: .{}, ", swift_case_ident(r)))
                     .unwrap_or_default();
+                let action_body = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .map(|act| format!("{{ {act}?() }}"))
+                    .unwrap_or_else(|| "{}".to_string());
                 let this_override_field = override_surface.element_parts.get(&el.id).map(String::as_str);
                 if el.children.is_empty() {
                     let lbl = el
@@ -2288,9 +2451,9 @@ impl<'a> SwiftCtx<'a> {
                         .find(|(k, _)| k == "label" || k == "title")
                         .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
                         .unwrap_or_else(|| "\"Button\"".to_string());
-                    out.push_str(&format!("{pad}Button({lbl}, {role_arg}action: {{}})"));
+                    out.push_str(&format!("{pad}Button({lbl}, {role_arg}action: {action_body})"));
                 } else {
-                    out.push_str(&format!("{pad}Button({role_arg}action: {{}}) {{\n"));
+                    out.push_str(&format!("{pad}Button({role_arg}action: {action_body}) {{\n"));
                     for c in &el.children {
                         self.emit_child_view(
                             file, comp, c, indent + 1, prop_types, override_surface, this_override_field, out,
@@ -2339,8 +2502,19 @@ impl<'a> SwiftCtx<'a> {
                     .find(|(k, _)| k == "selection" || k == "value")
                     .map(|(_, v)| self.swift_prop_or_expr(file, comp, v, None))
                     .unwrap_or_else(|| "\"0\"".to_string());
+                let binding_param = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .cloned();
+                let sel_binding = if let Some(bind) = binding_param {
+                    format!("{bind} ?? .constant({sel})")
+                } else {
+                    format!(".constant({sel})")
+                };
                 let this_override_field = override_surface.element_parts.get(&el.id).map(String::as_str);
-                out.push_str(&format!("{pad}Picker({label}, selection: .constant({sel})) {{\n"));
+                out.push_str(&format!("{pad}Picker({label}, selection: {sel_binding}) {{\n"));
                 if el.children.is_empty() {
                     out.push_str(&format!("{pad}    Text({sel}).tag({sel})\n"));
                 } else {
@@ -2368,6 +2542,26 @@ impl<'a> SwiftCtx<'a> {
                 self.emit_node_tracking(file, &el.id, false, indent, out);
                 out.push('\n');
                 return;
+            }
+            "Text" if el.args.iter().any(|(k, _)| k == "tag")
+                && el.children.len() == 1
+                && matches!(el.children[0], ChildNode::Text { .. }) =>
+            {
+                if let ChildNode::Text { value, .. } = &el.children[0] {
+                    let txt = self.swift_prop_or_expr(file, comp, value, None);
+                    out.push_str(&format!("{pad}Text({txt})"));
+                    if let Some((_, tag_v)) = el.args.iter().find(|(k, _)| k == "tag") {
+                        let tg = self.swift_prop_or_expr(file, comp, tag_v, None);
+                        out.push_str(&format!("\n{pad}.tag({tg})"));
+                    }
+                    self.emit_style_modifiers(
+                        StyleModifierTarget { file, comp, el, indent, prop_types, override_surface },
+                        out,
+                    );
+                    self.emit_node_tracking(file, &el.id, false, indent, out);
+                    out.push('\n');
+                    return;
+                }
             }
             "Menu" => {
                 let label = el
@@ -3044,13 +3238,14 @@ impl<'a> SwiftCtx<'a> {
         };
 
         let typo = extract_typography(self.graph, file, &el.styles);
+        let is_text_el = matches!(el.tag.as_str(), "Text" | "Label");
         let (typo_emitted_color, typo_emitted_font_size) = self.emit_swift_typography_modifiers(
             comp,
             &typo,
             indent,
             prop_types,
             !emitted_fg,
-            false,
+            is_text_el,
             ov_field,
             out,
         );
@@ -3393,6 +3588,200 @@ impl<'a> SwiftCtx<'a> {
             }
         }
 
+        surface
+    }
+
+    /// Collects native SwiftUI interactive bindings (`Binding<T>?`) and action closures
+    /// (`(@MainActor () -> Void)?`) for every named interactive control (`Button`, `TextField`,
+    /// `Toggle`, `Slider`, `Picker`) inside `render`.
+    ///
+    /// Naming a layer in `.pc` is the universal Paperclip hook point across targets:
+    /// - Web (`paperclip-html`) lowers named layers to typed React part attribute props.
+    /// - iOS (`paperclip-native`) lowers named controls to native SwiftUI `Binding` / closures.
+    /// - Unnamed controls remain read-only `.constant(...)` / `{}` so existing components keep
+    ///   zero-arg `#Preview` and backward-compatible initializers.
+    fn build_swift_interaction_surface(
+        &self,
+        file: &str,
+        render: &ElementNode,
+        prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        used_idents: &mut BTreeSet<String>,
+    ) -> SwiftInteractionSurface {
+        fn reserve_ident(preferred: String, fallback: String, used: &mut BTreeSet<String>) -> String {
+            let p = escape_swift_ident(&preferred);
+            if used.insert(p.clone()) {
+                return p;
+            }
+            let f = escape_swift_ident(&fallback);
+            if used.insert(f.clone()) {
+                return f;
+            }
+            let mut idx = 2usize;
+            loop {
+                let cand = escape_swift_ident(&format!("{fallback}{idx}"));
+                if used.insert(cand.clone()) {
+                    return cand;
+                }
+                idx += 1;
+            }
+        }
+
+        fn action_ident(raw_name: &str) -> String {
+            let camel = swift_camel_ident(raw_name);
+            let bytes = camel.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0] == b'o'
+                && bytes[1] == b'n'
+                && bytes[2].is_ascii_uppercase()
+            {
+                camel
+            } else {
+                format!("on{}", sanitize_swift_type_name(raw_name))
+            }
+        }
+
+        fn infer_picker_selection_type(
+            el: &ElementNode,
+            prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+        ) -> String {
+            let Some((_, v)) = el
+                .args
+                .iter()
+                .find(|(k, _)| k == "selection" || k == "value")
+            else {
+                return "String".to_string();
+            };
+            match v {
+                Expr::Keyword(k) => prop_types
+                    .get(k)
+                    .map(|(_, ty)| ty.trim_end_matches('?').to_string())
+                    .unwrap_or_else(|| "String".to_string()),
+                Expr::Reference(r) if r.segments.len() == 1 => prop_types
+                    .get(&r.segments[0])
+                    .map(|(_, ty)| ty.trim_end_matches('?').to_string())
+                    .unwrap_or_else(|| "String".to_string()),
+                Expr::Number(n) => {
+                    if n.fract() == 0.0 {
+                        "Int".to_string()
+                    } else {
+                        "Double".to_string()
+                    }
+                }
+                _ => "String".to_string(),
+            }
+        }
+
+        fn walk(
+            ctx: &SwiftCtx<'_>,
+            file: &str,
+            el: &ElementNode,
+            root_id: &str,
+            prop_types: &BTreeMap<String, (Option<TypeExpr>, String)>,
+            used: &mut BTreeSet<String>,
+            out: &mut SwiftInteractionSurface,
+        ) {
+            let is_component_call = ctx
+                .graph
+                .resolve_component(file, el.namespace.as_deref(), &el.tag)
+                .is_some();
+            if !is_component_call {
+                if let Some(ref raw_name) = el.name {
+                    match el.tag.as_str() {
+                        "Button" => {
+                            let (pref, fb) = if el.id == root_id && raw_name == "root" {
+                                ("onTap".to_string(), "onRootTap".to_string())
+                            } else {
+                                let act = action_ident(raw_name);
+                                (act.clone(), format!("{act}Tap"))
+                            };
+                            let ident = reserve_ident(pref, fb, used);
+                            out.params.push(SwiftInteractionParam {
+                                ident: ident.clone(),
+                                swift_type: "(@MainActor () -> Void)?".to_string(),
+                            });
+                            out.element_primary.insert(el.id.clone(), ident);
+                        }
+                        "TextField" => {
+                            let base = swift_camel_ident(raw_name);
+                            let bind_ident =
+                                reserve_ident(base.clone(), format!("{base}Binding"), used);
+                            out.params.push(SwiftInteractionParam {
+                                ident: bind_ident.clone(),
+                                swift_type: "Binding<String>?".to_string(),
+                            });
+                            out.element_primary.insert(el.id.clone(), bind_ident);
+
+                            let sub_pref = format!("on{}Submit", sanitize_swift_type_name(raw_name));
+                            let sub_ident =
+                                reserve_ident(sub_pref.clone(), format!("{sub_pref}Action"), used);
+                            out.params.push(SwiftInteractionParam {
+                                ident: sub_ident.clone(),
+                                swift_type: "(@MainActor () -> Void)?".to_string(),
+                            });
+                            out.element_submit.insert(el.id.clone(), sub_ident);
+                        }
+                        "Toggle" => {
+                            let base = swift_camel_ident(raw_name);
+                            let ident =
+                                reserve_ident(base.clone(), format!("{base}Binding"), used);
+                            out.params.push(SwiftInteractionParam {
+                                ident: ident.clone(),
+                                swift_type: "Binding<Bool>?".to_string(),
+                            });
+                            out.element_primary.insert(el.id.clone(), ident);
+                        }
+                        "Slider" => {
+                            let base = swift_camel_ident(raw_name);
+                            let ident =
+                                reserve_ident(base.clone(), format!("{base}Binding"), used);
+                            out.params.push(SwiftInteractionParam {
+                                ident: ident.clone(),
+                                swift_type: "Binding<Double>?".to_string(),
+                            });
+                            out.element_primary.insert(el.id.clone(), ident);
+                        }
+                        "Picker" => {
+                            let base = swift_camel_ident(raw_name);
+                            let ident =
+                                reserve_ident(base.clone(), format!("{base}Binding"), used);
+                            let sel_ty = infer_picker_selection_type(el, prop_types);
+                            out.params.push(SwiftInteractionParam {
+                                ident: ident.clone(),
+                                swift_type: format!("Binding<{sel_ty}>?"),
+                            });
+                            out.element_primary.insert(el.id.clone(), ident);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for child in &el.children {
+                match child {
+                    ChildNode::Element(cel) => {
+                        walk(ctx, file, cel, root_id, prop_types, used, out);
+                    }
+                    ChildNode::Slot { children, .. } => {
+                        for fb in children {
+                            if let ChildNode::Element(fel) = fb {
+                                walk(ctx, file, fel, root_id, prop_types, used, out);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut surface = SwiftInteractionSurface::default();
+        walk(
+            self,
+            file,
+            render,
+            &render.id,
+            prop_types,
+            used_idents,
+            &mut surface,
+        );
         surface
     }
 
@@ -4355,7 +4744,8 @@ impl<'a> SwiftCtx<'a> {
                 return format!("max(CGFloat(4), ({outer}) - ({inset}))");
             }
             if name.eq_ignore_ascii_case("select") {
-                let picked = paperclip::resolve_select_expr(expr, &["swiftui", "ios", "macos"]);
+                let chain = self.effective_target_chain();
+                let picked = paperclip::resolve_select_expr(expr, &chain);
                 return self.swift_expr_for_type(file, &picked, ty);
             }
             if name == "icon" {

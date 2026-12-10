@@ -301,4 +301,71 @@ public component BrokenMode {
         typo_diags.iter().any(|d| d.code == "pc.unknown_mode"),
         "typo `mode: t.blok` must fail pc.unknown_mode, got: {typo_diags:#?}"
     );
+
+    // 6. Auto `container-type: inline-size` on parent of container-querying component + `@frame` viewport eval + `HtmlLowerOptions.target_chain`!
+    let shell_web = r#"
+target html
+import "./tokens.pc" as t
+import "./web.pc" as w
+
+/** @frame(x: 0, y: 0, width: 390, height: 844) */
+public component PhoneArtboard {
+  render main shell {
+    style {
+      padding: 12px
+    }
+    p mobileCopy {
+      style {
+        fontSize: t.bodySize
+      }
+      text "Hello"
+    }
+    w.ResponsiveCard
+  }
+}
+"#;
+    let shell_loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("web.pc", web)
+        .with_file("shell.pc", shell_web);
+    let shell_graph = PcGraph::load("shell.pc", &shell_loader).expect("load shell graph");
+    let mobile_chain = vec!["mobile-web".to_string(), "html".to_string()];
+    let shell_lowered = paperclip_html::css::lower_html_css_with_options(
+        &shell_graph,
+        &paperclip_html::HtmlLowerOptions {
+            target_chain: &mobile_chain,
+            ..paperclip_html::HtmlLowerOptions::default()
+        },
+    )
+    .expect("lower shell");
+    assert!(
+        shell_lowered.css.contains("container-type: inline-size;"),
+        "parent of container-querying component must auto-emit `container-type: inline-size;`:\n{}",
+        shell_lowered.css
+    );
+
+    // Inspecting `mobileCopy` inside `@frame(width: 390)` must auto-activate `compact` (`viewport.width < 640px`) -> `bodySize: 17px`!
+    let shell_doc = shell_graph.documents.get("shell.pc").unwrap();
+    let shell_root = shell_doc.components[0].render.as_ref().unwrap();
+    let copy_el = shell_root
+        .children
+        .iter()
+        .find_map(|c| match c {
+            paperclip::ChildNode::Element(e) if e.name.as_deref() == Some("mobileCopy") => Some(e),
+            _ => None,
+        })
+        .expect("find mobileCopy");
+    let copy_inspected =
+        inspect_node_with_registry(&shell_graph, &copy_el.id, &BTreeSet::new(), Some(&reg))
+            .expect("inspect mobileCopy");
+    assert!(
+        copy_inspected.active_variants.iter().any(|v| v == "compact"),
+        "390px @frame must auto-activate `compact` (`viewport.width < 640px`): {:?}",
+        copy_inspected.active_variants
+    );
+    assert_eq!(
+        copy_inspected.styles.get("fontSize").and_then(|v| v.value.as_f64()),
+        Some(17.0),
+        "390px @frame must resolve `t.bodySize` to `17` via `token variant compact`"
+    );
 }

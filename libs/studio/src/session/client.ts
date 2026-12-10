@@ -1223,6 +1223,35 @@ export class DotworkSessionClient {
     }
   }
 
+  /** Tier 2 on-demand `public style` / style mixin inspection (`GET /pc/inspect-style`). */
+  async inspectPcStyleMixin(req: {
+    entry?: string;
+    file: string;
+    name: string;
+    activeVariants?: string[];
+  }): Promise<import('./types.ts').PcInspectedStyleMixin | null> {
+    try {
+      const qs = new URLSearchParams();
+      qs.set('file', req.file);
+      qs.set('name', req.name);
+      if (req.entry) qs.set('entry', req.entry);
+      if (req.activeVariants && req.activeVariants.length > 0) {
+        qs.set('variants', req.activeVariants.join(','));
+      }
+      const res = await this.http(`${this.endpoint}/pc/inspect-style?${qs.toString()}`, {
+        method: 'GET',
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        ok?: boolean;
+        inspected?: import('./types.ts').PcInspectedStyleMixin;
+      };
+      return body.ok && body.inspected ? body.inspected : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Copy-on-Write *Override in this instance*: clones the defining component's fallback
    * children into an explicit `insert <slotName>` on `instanceId` and returns `idRemap`.

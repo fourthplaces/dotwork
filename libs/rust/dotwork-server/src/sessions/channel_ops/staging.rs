@@ -323,13 +323,30 @@ impl SessionStore {
                         }
                         for f in report.lint.findings {
                             let d = f.diagnostic;
+                            // Escalate overlapping/invalid `@frame` bounds on the touched file to a
+                            // blocking error during AI dry-run verification so agents automatically
+                            // separate colliding artboards before publishing live (while staying
+                            // non-blocking warnings for human WIP edits in CLI/LSP `Recommended`).
+                            let is_ai_blocking_frame_lint = f.rule_id == "no-overlapping-frames"
+                                || f.rule_id == "invalid-frame-bounds";
+                            let effective_severity = if is_ai_blocking_frame_lint
+                                && d.file == clean
+                                && matches!(
+                                    d.severity,
+                                    paperclip::DiagnosticSeverity::Warning
+                                        | paperclip::DiagnosticSeverity::Error
+                                ) {
+                                paperclip::DiagnosticSeverity::Error
+                            } else {
+                                d.severity
+                            };
                             if matches!(
-                                d.severity,
+                                effective_severity,
                                 paperclip::DiagnosticSeverity::Error
                                     | paperclip::DiagnosticSeverity::Warning
                             ) {
                                 diagnostics.push(json!({
-                                    "severity": d.severity,
+                                    "severity": effective_severity,
                                     "file": d.file,
                                     "code": d.code,
                                     "ruleId": f.rule_id,

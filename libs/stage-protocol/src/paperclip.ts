@@ -312,6 +312,31 @@ export interface PcInspectedNode {
   diagnostics?: PcDiagnosticItem[];
 }
 
+export interface PcInspectedStyleMixin {
+  id: string;
+  name: string;
+  isPublic: boolean;
+  sourceFile: string;
+  target?: string;
+  reuseCount?: number;
+  extends?: string[];
+  styles: Record<string, PcEvaluatedValue>;
+  pseudoStyles?: Record<string, Record<string, PcEvaluatedValue>>;
+  globalStyles?: Record<string, Record<string, PcEvaluatedValue>>;
+  nestedVariants?: string[][];
+  resolvedTokens?: Record<string, unknown>;
+  revision?: number;
+}
+
+/**
+ * Discriminated union for Studio's Paperclip Inspector target:
+ * - `'node'`: a live canvas element, component root, instance, text, or slot.
+ * - `'styleMixin'`: a standalone top-level `public style` / `style` asset (never fakes a canvas `virtId`).
+ */
+export type PcInspectedTarget =
+  | { kind: 'node'; node: PcInspectedNode }
+  | { kind: 'styleMixin'; mixin: PcInspectedStyleMixin };
+
 export type PcExpr =
   | { kind: 'number'; value: number }
   | { kind: 'measurement'; value: { value: number; unit: string } }

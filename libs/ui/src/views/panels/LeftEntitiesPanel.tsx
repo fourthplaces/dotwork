@@ -646,6 +646,7 @@ export function LeftEntitiesPanel(props: LeftEntitiesPanelProps) {
           symbols={props.pcSearchSymbols}
           focusSearchNonce={props.focusFilesSearchNonce}
           onSelectFile={props.onSelectPcPage}
+          onSelectStyleMixin={props.onSelectStyleMixin}
           onCreateFile={props.onCreatePcPage}
           onPreviewRenameFile={props.onPreviewRenamePcPage}
           onRenameFile={props.onRenamePcPage}

@@ -48,6 +48,9 @@ pub struct ComposeOptions {
     /// mapping live Jetpack Compose nodes directly back to `paperclip::source_map::PcSourceMap`.
     /// Always `None` in production builds (0 bytes emitted).
     pub dev_provenance_file: Option<String>,
+    /// Optional target fallback chain (from `dotwork.toml` `[target.name, ...target.fallback]`)
+    /// used to resolve target-keyed `select(...)` expressions in priority order.
+    pub target_chain: Vec<String>,
 }
 
 impl Default for ComposeOptions {
@@ -56,6 +59,7 @@ impl Default for ComposeOptions {
             package: "paperclip.generated".to_string(),
             emit_runtime_shim: true,
             dev_provenance_file: None,
+            target_chain: Vec::new(),
         }
     }
 }
@@ -193,10 +197,34 @@ struct ComposeMotionPlan {
     needs_reduce_motion: bool,
 }
 
+#[derive(Debug, Clone)]
+struct ComposeInteractionParam {
+    ident: String,
+    kotlin_type: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ComposeInteractionSurface {
+    /// Ordered callback parameters emitted on the `@Composable` function.
+    params: Vec<ComposeInteractionParam>,
+    /// Element `id` -> primary callback ident (`onClick` / `onValueChange` / `onCheckedChange`).
+    element_primary: BTreeMap<String, String>,
+    /// Element `id` -> secondary submit callback ident (for `TextField`).
+    element_submit: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+struct ComposeEnvThemeInfo {
+    local_name: String,
+    fields: BTreeMap<String, String>,
+}
+
 struct ComposeCtx<'a> {
     graph: &'a PcGraph,
     options: &'a ComposeOptions,
     token_refs: BTreeMap<(String, String), String>,
+    env_themes: BTreeMap<String, ComposeEnvThemeInfo>,
+    in_composable_body: std::cell::Cell<bool>,
     emitted_types: Vec<String>,
     emitted_components: Vec<String>,
     /// Map `(file, arm_record_name)` -> union membership metadata.
@@ -205,6 +233,7 @@ struct ComposeCtx<'a> {
     extra_imports: RefCell<BTreeSet<&'static str>>,
     uses_overrides: std::cell::Cell<bool>,
     uses_provenance: std::cell::Cell<bool>,
+    current_interactions: RefCell<ComposeInteractionSurface>,
 }
 
 impl<'a> ComposeCtx<'a> {
@@ -213,13 +242,31 @@ impl<'a> ComposeCtx<'a> {
             graph,
             options,
             token_refs: BTreeMap::new(),
+            env_themes: BTreeMap::new(),
+            in_composable_body: std::cell::Cell::new(false),
             emitted_types: Vec::new(),
             emitted_components: Vec::new(),
             union_arm_membership: BTreeMap::new(),
             extra_imports: RefCell::new(BTreeSet::new()),
             uses_overrides: std::cell::Cell::new(false),
             uses_provenance: std::cell::Cell::new(false),
+            current_interactions: RefCell::new(ComposeInteractionSurface::default()),
         }
+    }
+
+    fn effective_target_chain(&self) -> Vec<&str> {
+        let mut chain: Vec<&str> = self
+            .options
+            .target_chain
+            .iter()
+            .map(String::as_str)
+            .collect();
+        for def in ["compose", "android"] {
+            if !chain.iter().any(|t| t.eq_ignore_ascii_case(def)) {
+                chain.push(def);
+            }
+        }
+        chain
     }
 
     fn provenance_modifier(&self, file: &str, id: &str, is_instance: bool) -> Option<String> {
@@ -281,7 +328,13 @@ impl<'a> ComposeCtx<'a> {
 
         let mut body = String::new();
 
-        // 2. Design tokens
+        // 2. Design tokens (+ reactive CompositionLocal ThemeValues when `token variant` blocks exist)
+        let select_chain: Vec<String> = self
+            .effective_target_chain()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let select_refs: Vec<&str> = select_chain.iter().map(String::as_str).collect();
         for (file, doc) in &self.graph.documents {
             let toks = doc_tokens(doc);
             if toks.is_empty() {
@@ -293,6 +346,8 @@ impl<'a> ComposeCtx<'a> {
                 body.push_str(&format!("object {obj_name} {{\n"));
             }
             let mut seen = BTreeSet::new();
+            let mut field_map: BTreeMap<String, String> = BTreeMap::new();
+            let mut fields: Vec<(String, String, &'static str, String)> = Vec::new();
             for (ns, tok) in toks {
                 let key = match ns {
                     Some(n) => format!("{n}.{}", tok.name),
@@ -303,15 +358,51 @@ impl<'a> ComposeCtx<'a> {
                     continue;
                 }
                 if !is_external {
-                    let resolved = self.graph.resolve_expr(file, &tok.value);
+                    let resolved = paperclip::resolve_select_expr(
+                        &self.graph.resolve_expr(file, &tok.value),
+                        &select_refs,
+                    );
                     let (ty, lit) = kotlin_token_type_and_literal(&resolved, tok.type_expr.as_ref());
                     body.push_str(&format!("    val {ident}: {ty} = {lit}\n"));
+                    field_map.insert(key.clone(), ident.clone());
+                    if ns.is_none() {
+                        field_map.insert(tok.name.clone(), ident.clone());
+                    }
+                    fields.push((key.clone(), ident.clone(), ty, lit));
                 }
                 self.token_refs
                     .insert((file.clone(), key), format!("{obj_name}.{ident}"));
             }
             if !is_external {
                 body.push_str("}\n\n");
+                let file_tvs = collect_compose_token_variants(doc);
+                if !file_tvs.is_empty() {
+                    let stem = obj_name.trim_end_matches("Tokens");
+                    let theme_name = if stem == "Theme" {
+                        "ThemeValues".to_string()
+                    } else {
+                        format!("{stem}Theme")
+                    };
+                    let local_name = format!("Local{theme_name}");
+                    self.require_import("androidx.compose.runtime.staticCompositionLocalOf");
+                    self.emit_compose_env_theme(
+                        file,
+                        &theme_name,
+                        &local_name,
+                        &fields,
+                        &field_map,
+                        &file_tvs,
+                        &select_refs,
+                        &mut body,
+                    );
+                    self.env_themes.insert(
+                        file.clone(),
+                        ComposeEnvThemeInfo {
+                            local_name,
+                            fields: field_map,
+                        },
+                    );
+                }
             }
         }
 
@@ -461,6 +552,123 @@ impl<'a> ComposeCtx<'a> {
             emitted_types: self.emitted_types.clone(),
             emitted_components: self.emitted_components.clone(),
         })
+    }
+
+    fn emit_compose_env_theme(
+        &self,
+        file: &str,
+        theme_name: &str,
+        local_name: &str,
+        fields: &[(String, String, &'static str, String)],
+        field_map: &BTreeMap<String, String>,
+        token_variants: &[(Option<String>, &TokenVariantBlock)],
+        select_refs: &[&str],
+        out: &mut String,
+    ) {
+        out.push_str(&format!("data class {theme_name}(\n"));
+        for (_, ident, ty, lit) in fields {
+            out.push_str(&format!("    val {ident}: {ty} = {lit},\n"));
+        }
+        out.push_str("    val darkTheme: Boolean = false,\n");
+        out.push_str("    val activeVariants: Set<String> = emptySet(),\n");
+        out.push_str(") {\n");
+        out.push_str(&format!(
+            "    fun withModes(modes: List<String>): {theme_name} {{\n        val merged = activeVariants.toMutableSet()\n        var dark = darkTheme\n        for (m in modes) {{\n            when (m) {{\n                \"dark\" -> {{ dark = true; merged.remove(\"light\") }}\n                \"light\" -> {{ dark = false; merged.remove(\"dark\") }}\n                else -> merged.add(m)\n            }}\n        }}\n        return resolve(darkTheme = dark, variants = merged)\n    }}\n\n"
+        ));
+        out.push_str("    companion object {\n");
+        out.push_str(&format!(
+            "        fun resolve(darkTheme: Boolean = false, variants: Set<String> = emptySet()): {theme_name} {{\n            var t = {theme_name}(darkTheme = darkTheme, activeVariants = variants)\n"
+        ));
+        let resolve_target_ident = |ns: Option<&str>, target: &RefPath| -> Option<String> {
+            let joined = target.segments.join(".");
+            if let Some(id) = field_map.get(&joined) {
+                return Some(id.clone());
+            }
+            if let Some(p) = ns {
+                let prefixed = format!("{p}.{joined}");
+                if let Some(id) = field_map.get(&prefixed) {
+                    return Some(id.clone());
+                }
+            }
+            target.segments.last().and_then(|s| field_map.get(s)).cloned()
+        };
+        let field_types: BTreeMap<&str, &str> = fields
+            .iter()
+            .map(|(_, ident, ty, _)| (ident.as_str(), *ty))
+            .collect();
+        for (ns, tv) in token_variants {
+            let or_parts: Vec<String> = tv
+                .variant_combos
+                .iter()
+                .filter_map(|and_group| {
+                    let and_parts: Vec<String> = and_group
+                        .iter()
+                        .filter_map(|rp| {
+                            let name = rp.segments.last()?.as_str();
+                            if name == "dark" {
+                                Some("(darkTheme || \"dark\" in variants)".to_string())
+                            } else if name == "light" {
+                                Some("(!darkTheme || \"light\" in variants)".to_string())
+                            } else {
+                                Some(format!("(\"{}\" in variants)", escape_kotlin_str(name)))
+                            }
+                        })
+                        .collect();
+                    if and_parts.is_empty() {
+                        None
+                    } else {
+                        Some(format!("({})", and_parts.join(" && ")))
+                    }
+                })
+                .collect();
+            if or_parts.is_empty() {
+                continue;
+            }
+            let cond = or_parts.join(" || ");
+            let mut copy_args = Vec::new();
+            for ov in &tv.overrides {
+                if let Some(ident) = resolve_target_ident(ns.as_deref(), &ov.target) {
+                    let rhs = match &ov.value {
+                        Expr::Reference(p) | Expr::Var(p) => resolve_target_ident(ns.as_deref(), p)
+                            .map(|other| format!("t.{other}")),
+                        Expr::Keyword(k) => {
+                            let single = RefPath::single(k.as_str());
+                            resolve_target_ident(ns.as_deref(), &single)
+                                .map(|other| format!("t.{other}"))
+                        }
+                        _ => None,
+                    }
+                    .unwrap_or_else(|| {
+                        let resolved = paperclip::resolve_select_expr(
+                            &self.graph.resolve_expr(file, &ov.value),
+                            select_refs,
+                        );
+                        let prim_ty = match field_types.get(ident.as_str()).copied() {
+                            Some("Color") => Some(TypeExpr::Primitive {
+                                primitive: PrimitiveType::Color,
+                            }),
+                            Some("Dp") => Some(TypeExpr::Primitive {
+                                primitive: PrimitiveType::Length,
+                            }),
+                            _ => None,
+                        };
+                        let (_, lit) = kotlin_token_type_and_literal(&resolved, prim_ty.as_ref());
+                        lit
+                    });
+                    copy_args.push(format!("{ident} = {rhs}"));
+                }
+            }
+            if !copy_args.is_empty() {
+                out.push_str(&format!(
+                    "            if ({cond}) {{ t = t.copy({}) }}\n",
+                    copy_args.join(", ")
+                ));
+            }
+        }
+        out.push_str("            return t\n        }\n    }\n}\n\n");
+        out.push_str(&format!(
+            "val {local_name} = staticCompositionLocalOf {{ {theme_name}() }}\n\n"
+        ));
     }
 
     fn ordered_files(&self) -> Vec<String> {
@@ -651,7 +859,7 @@ impl<'a> ComposeCtx<'a> {
         let motion_plan = self.build_compose_motion_plan(file, comp);
 
         for v in &comp.variants {
-            if !is_prop_derived_variant(comp, v) && !is_compose_blend_driven_variant(comp, v) {
+            if !is_compose_derived_variant(comp, v) && !is_compose_blend_driven_variant(comp, v) {
                 match &v.kind {
                     VariantKind::Boolean { name: vname, .. } => {
                         params.push(format!("    {vname}: Boolean = false"));
@@ -674,6 +882,34 @@ impl<'a> ComposeCtx<'a> {
                 }
             }
         }
+        let mut used_param_idents: BTreeSet<String> = [
+            "overrides".to_string(),
+            "modifier".to_string(),
+            "content".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        for (_, p) in comp.all_props() {
+            used_param_idents.insert(p.name.clone());
+        }
+        for v in &comp.variants {
+            if !is_compose_derived_variant(comp, v) && !is_compose_blend_driven_variant(comp, v) {
+                match &v.kind {
+                    VariantKind::Boolean { name: vname, .. } => {
+                        used_param_idents.insert(vname.clone());
+                    }
+                    VariantKind::Exclusive { group, .. } => {
+                        used_param_idents.insert(group.clone());
+                    }
+                }
+            }
+        }
+        let interaction_surface =
+            self.build_compose_interaction_surface(file, render, &mut used_param_idents);
+        for param in &interaction_surface.params {
+            params.push(format!("    {}: {} = null", param.ident, param.kotlin_type));
+        }
+
         if has_overrides {
             params.push(format!("    overrides: {name}Overrides = {name}Overrides()"));
         }
@@ -691,7 +927,7 @@ impl<'a> ComposeCtx<'a> {
         // Bind effective manual variants honoring `overrides.<variant>` before style expressions!
         if has_overrides {
             for v in &comp.variants {
-                if is_prop_derived_variant(comp, v) || is_compose_blend_driven_variant(comp, v) {
+                if is_compose_derived_variant(comp, v) || is_compose_blend_driven_variant(comp, v) {
                     continue;
                 }
                 match &v.kind {
@@ -713,12 +949,52 @@ impl<'a> ComposeCtx<'a> {
             }
         }
 
-        // Emit derived prop-trigger variant locals
+        // Check if any component variant uses universal container/viewport/system queries
+        let mut needs_container_constraints = false;
         for v in &comp.variants {
-            if is_prop_derived_variant(comp, v) {
+            if let VariantKind::Boolean { triggers, .. } = &v.kind {
+                for g in triggers {
+                    for a in g {
+                        if let Some(uq) = paperclip::parse_universal_query_atom(a) {
+                            match uq {
+                                paperclip::UniversalQuery::ContainerWidth { .. }
+                                | paperclip::UniversalQuery::ContainerHeight { .. } => {
+                                    needs_container_constraints = true;
+                                }
+                                paperclip::UniversalQuery::ViewportWidth { .. }
+                                | paperclip::UniversalQuery::ViewportHeight { .. }
+                                | paperclip::UniversalQuery::ViewportOrientation(_) => {
+                                    self.require_import("androidx.compose.ui.platform.LocalConfiguration");
+                                }
+                                paperclip::UniversalQuery::SystemColorScheme(_) => {
+                                    self.require_import("androidx.compose.foundation.isSystemInDarkTheme");
+                                }
+                                paperclip::UniversalQuery::SystemDirection(_) => {
+                                    self.require_import("androidx.compose.ui.platform.LocalLayoutDirection");
+                                    self.require_import("androidx.compose.ui.unit.LayoutDirection");
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.in_composable_body.set(true);
+        *self.current_interactions.borrow_mut() = interaction_surface;
+        if needs_container_constraints {
+            self.require_import("androidx.compose.foundation.layout.BoxWithConstraints");
+            out.push_str("    BoxWithConstraints(modifier = modifier) {\n");
+        }
+
+        // Emit derived prop-trigger and universal-query variant locals
+        for v in &comp.variants {
+            if is_compose_derived_variant(comp, v) {
                 if let VariantKind::Boolean { name, triggers } = &v.kind {
                     let cond = kotlin_trigger_expr(comp, triggers);
-                    out.push_str(&format!("    val {name} = {cond}\n"));
+                    let pad = if needs_container_constraints { "        " } else { "    " };
+                    out.push_str(&format!("{pad}val {name} = {cond}\n"));
                 }
             }
         }
@@ -834,14 +1110,19 @@ impl<'a> ComposeCtx<'a> {
                 file,
                 comp,
                 render,
-                1,
-                true,
+                if needs_container_constraints { 2 } else { 1 },
+                !needs_container_constraints,
                 &root_typo,
                 &override_surface,
                 &motion_plan,
                 out,
             );
         }
+        if needs_container_constraints {
+            out.push_str("    }\n");
+        }
+        *self.current_interactions.borrow_mut() = ComposeInteractionSurface::default();
+        self.in_composable_body.set(false);
         out.push_str("}\n\n");
 
         let can_zero_arg_preview = comp
@@ -873,6 +1154,50 @@ impl<'a> ComposeCtx<'a> {
     ) {
         let pad = "    ".repeat(indent);
         let merged_typo = parent_typo.merged_with(&extract_typography(self.graph, file, &el.styles));
+
+        // Typed subtree mode remapping (`mode: t.block`, `mode: [t.dark, t.block]`) via CompositionLocalProvider
+        let mode_list: Vec<String> = el
+            .args
+            .iter()
+            .find(|(k, _)| k == "mode")
+            .map(|(_, v)| {
+                self.graph
+                    .resolve_mode_arg(file, v)
+                    .into_iter()
+                    .filter_map(|r| r.ok().map(|(_, raw_name)| raw_name))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !mode_list.is_empty() {
+            if let Some(theme_info) = self.env_themes.values().next().cloned() {
+                self.require_import("androidx.compose.runtime.CompositionLocalProvider");
+                let quoted: Vec<String> = mode_list
+                    .iter()
+                    .map(|m| format!("\"{}\"", escape_kotlin_str(m)))
+                    .collect();
+                out.push_str(&format!(
+                    "{pad}CompositionLocalProvider({} provides {}.current.withModes(listOf({}))) {{\n",
+                    theme_info.local_name,
+                    theme_info.local_name,
+                    quoted.join(", ")
+                ));
+                let mut el_without_mode = el.clone();
+                el_without_mode.args.retain(|(k, _)| k != "mode");
+                self.emit_element(
+                    file,
+                    comp,
+                    &el_without_mode,
+                    indent + 1,
+                    is_root,
+                    parent_typo,
+                    override_surface,
+                    motion_plan,
+                    out,
+                );
+                out.push_str(&format!("{pad}}}\n"));
+                return;
+            }
+        }
 
         if let Some((target_file, target_comp)) =
             self.graph
@@ -1126,6 +1451,179 @@ impl<'a> ComposeCtx<'a> {
 
         if let Some(prov) = self.provenance_modifier(file, &el.id, false) {
             mod_chain.push_str(&prov);
+        }
+
+        // Native Material 3 interactive controls wired directly to named-layer callbacks
+        match el.tag.as_str() {
+            "Button" => {
+                self.require_import("androidx.compose.material3.Button");
+                let on_click = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .map(|cb| format!("{{ {cb}?.invoke() }}"))
+                    .unwrap_or_else(|| "{}".to_string());
+                out.push_str(&format!(
+                    "{pad}Button(onClick = {on_click}, modifier = {mod_chain}) {{\n"
+                ));
+                if el.children.is_empty() {
+                    let lbl = el
+                        .args
+                        .iter()
+                        .find(|(k, _)| k == "label" || k == "title")
+                        .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None))
+                        .unwrap_or_else(|| "\"Button\"".to_string());
+                    out.push_str(&format!("{pad}    Text(text = {lbl})\n"));
+                } else {
+                    for c in &el.children {
+                        self.emit_child(
+                            file,
+                            comp,
+                            c,
+                            indent + 1,
+                            &merged_typo,
+                            override_surface,
+                            motion_plan,
+                            this_override_field,
+                            out,
+                        );
+                    }
+                }
+                out.push_str(&format!("{pad}}}\n"));
+                return;
+            }
+            "TextField" => {
+                self.require_import("androidx.compose.material3.OutlinedTextField");
+                let value_expr = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "text" || k == "value")
+                    .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "\"\"".to_string());
+                let placeholder_opt = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "placeholder" || k == "prompt" || k == "label")
+                    .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None));
+                let (on_change_cb, on_submit_cb) = {
+                    let inter = self.current_interactions.borrow();
+                    (
+                        inter.element_primary.get(&el.id).cloned(),
+                        inter.element_submit.get(&el.id).cloned(),
+                    )
+                };
+                let on_change = on_change_cb
+                    .map(|cb| format!("{{ {cb}?.invoke(it) }}"))
+                    .unwrap_or_else(|| "{}".to_string());
+                let mut tf_args = vec![
+                    format!("value = {value_expr}"),
+                    format!("onValueChange = {on_change}"),
+                    format!("modifier = {mod_chain}"),
+                    "singleLine = true".to_string(),
+                ];
+                if let Some(ph) = placeholder_opt {
+                    tf_args.push(format!("placeholder = {{ Text(text = {ph}) }}"));
+                }
+                if let Some((_, submit)) = el.args.iter().find(|(k, _)| k == "submitLabel") {
+                    if let Some(s) = submit.as_str_like() {
+                        self.require_import("androidx.compose.foundation.text.KeyboardOptions");
+                        self.require_import("androidx.compose.ui.text.input.ImeAction");
+                        let ime = match s.trim().to_ascii_lowercase().as_str() {
+                            "send" => "ImeAction.Send",
+                            "search" => "ImeAction.Search",
+                            "go" => "ImeAction.Go",
+                            "next" => "ImeAction.Next",
+                            _ => "ImeAction.Done",
+                        };
+                        tf_args.push(format!("keyboardOptions = KeyboardOptions(imeAction = {ime})"));
+                    }
+                }
+                if let Some(sub_cb) = on_submit_cb {
+                    self.require_import("androidx.compose.foundation.text.KeyboardActions");
+                    tf_args.push(format!(
+                        "keyboardActions = KeyboardActions(onAny = {{ {sub_cb}?.invoke() }})"
+                    ));
+                }
+                out.push_str(&format!("{pad}OutlinedTextField({})\n", tf_args.join(", ")));
+                return;
+            }
+            "Switch" => {
+                self.require_import("androidx.compose.material3.Switch");
+                let checked_expr = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "checked" || k == "isOn" || k == "value")
+                    .map(|(_, v)| {
+                        self.kotlin_prop_or_expr(
+                            file,
+                            comp,
+                            v,
+                            Some(&TypeExpr::Primitive {
+                                primitive: PrimitiveType::Bool,
+                            }),
+                        )
+                    })
+                    .unwrap_or_else(|| "false".to_string());
+                let on_checked = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .map(|cb| format!("{{ {cb}?.invoke(it) }}"))
+                    .unwrap_or_else(|| "{}".to_string());
+                out.push_str(&format!(
+                    "{pad}Switch(checked = {checked_expr}, onCheckedChange = {on_checked}, modifier = {mod_chain})\n"
+                ));
+                return;
+            }
+            "Slider" => {
+                self.require_import("androidx.compose.material3.Slider");
+                let val_expr = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "value")
+                    .map(|(_, v)| self.kotlin_prop_or_expr(file, comp, v, None))
+                    .unwrap_or_else(|| "0.5f".to_string());
+                let min_v = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "min")
+                    .and_then(|(_, v)| v.as_f64())
+                    .unwrap_or(0.0);
+                let max_v = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "max")
+                    .and_then(|(_, v)| v.as_f64())
+                    .unwrap_or(1.0);
+                let on_change = self
+                    .current_interactions
+                    .borrow()
+                    .element_primary
+                    .get(&el.id)
+                    .map(|cb| format!("{{ {cb}?.invoke(it) }}"))
+                    .unwrap_or_else(|| "{}".to_string());
+                let mut sl_args = vec![
+                    format!("value = ({val_expr}).toFloat()"),
+                    format!("onValueChange = {on_change}"),
+                    format!("valueRange = {}f..{}f", format_num(min_v), format_num(max_v)),
+                    format!("modifier = {mod_chain}"),
+                ];
+                if let Some(step) = el
+                    .args
+                    .iter()
+                    .find(|(k, _)| k == "step")
+                    .and_then(|(_, v)| v.as_f64())
+                    .filter(|s| *s > 0.0 && max_v > min_v)
+                {
+                    let steps = (((max_v - min_v) / step).round() as i64).saturating_sub(1).max(0);
+                    sl_args.push(format!("steps = {steps}"));
+                }
+                out.push_str(&format!("{pad}Slider({})\n", sl_args.join(", ")));
+                return;
+            }
+            _ => {}
         }
 
         out.push_str(&format!("{pad}{container}(modifier = {mod_chain}) {{\n"));
@@ -1468,7 +1966,7 @@ impl<'a> ComposeCtx<'a> {
                             .map(|(_, tc)| {
                                 !paperclip::collect_overridable_parts(self.graph, &target_file, tc)
                                     .is_empty()
-                                    || tc.variants.iter().any(|v| !is_prop_derived_variant(tc, v))
+                                    || tc.variants.iter().any(|v| !is_compose_derived_variant(tc, v))
                             })
                             .unwrap_or(false);
                         if target_has_ov && used_fields.insert(field.clone()) {
@@ -1488,7 +1986,7 @@ impl<'a> ComposeCtx<'a> {
 
         let comp_pascal = pascal_case(&comp.name);
         for v in &comp.variants {
-            if is_prop_derived_variant(comp, v) || is_compose_blend_driven_variant(comp, v) {
+            if is_compose_derived_variant(comp, v) || is_compose_blend_driven_variant(comp, v) {
                 continue;
             }
             match &v.kind {
@@ -2489,6 +2987,155 @@ impl<'a> ComposeCtx<'a> {
         }
     }
 
+    /// Collects idiomatic Jetpack Compose callback lambdas (`(() -> Unit)?`, `((String) -> Unit)?`,
+    /// `((Boolean) -> Unit)?`, `((Float) -> Unit)?`) for every named interactive control (`Button`,
+    /// `TextField`, `Switch`, `Slider`) inside `render`, mirroring Web (`paperclip-html`) and
+    /// SwiftUI (`swift.rs`) named-layer hooks with zero `.pc` syntax changes.
+    fn build_compose_interaction_surface(
+        &self,
+        file: &str,
+        render: &ElementNode,
+        used_idents: &mut BTreeSet<String>,
+    ) -> ComposeInteractionSurface {
+        fn reserve_ident(preferred: String, fallback: String, used: &mut BTreeSet<String>) -> String {
+            if used.insert(preferred.clone()) {
+                return preferred;
+            }
+            if used.insert(fallback.clone()) {
+                return fallback;
+            }
+            let mut idx = 2usize;
+            loop {
+                let cand = format!("{fallback}{idx}");
+                if used.insert(cand.clone()) {
+                    return cand;
+                }
+                idx += 1;
+            }
+        }
+
+        fn walk(
+            ctx: &ComposeCtx<'_>,
+            file: &str,
+            el: &ElementNode,
+            root_id: &str,
+            used: &mut BTreeSet<String>,
+            out: &mut ComposeInteractionSurface,
+        ) {
+            let is_component_call = ctx
+                .graph
+                .resolve_component(file, el.namespace.as_deref(), &el.tag)
+                .is_some();
+            if !is_component_call {
+                if let Some(ref raw_name) = el.name {
+                    let pascal = pascal_case(raw_name);
+                    match el.tag.as_str() {
+                        "Button" => {
+                            let (pref, fb) = if el.id == root_id && raw_name == "root" {
+                                ("onClick".to_string(), "onRootClick".to_string())
+                            } else {
+                                (
+                                    format!("on{pascal}Click"),
+                                    format!("on{pascal}Action"),
+                                )
+                            };
+                            let ident = reserve_ident(pref, fb, used);
+                            out.params.push(ComposeInteractionParam {
+                                ident: ident.clone(),
+                                kotlin_type: "(() -> Unit)?".to_string(),
+                            });
+                            out.element_primary.insert(el.id.clone(), ident);
+                        }
+                        "TextField" => {
+                            let change_ident = reserve_ident(
+                                format!("on{pascal}Change"),
+                                format!("on{pascal}ValueChange"),
+                                used,
+                            );
+                            out.params.push(ComposeInteractionParam {
+                                ident: change_ident.clone(),
+                                kotlin_type: "((String) -> Unit)?".to_string(),
+                            });
+                            out.element_primary.insert(el.id.clone(), change_ident);
+
+                            let sub_ident = reserve_ident(
+                                format!("on{pascal}Submit"),
+                                format!("on{pascal}SubmitAction"),
+                                used,
+                            );
+                            out.params.push(ComposeInteractionParam {
+                                ident: sub_ident.clone(),
+                                kotlin_type: "(() -> Unit)?".to_string(),
+                            });
+                            out.element_submit.insert(el.id.clone(), sub_ident);
+                        }
+                        "Switch" => {
+                            let change_ident = reserve_ident(
+                                format!("on{pascal}Change"),
+                                format!("on{pascal}CheckedChange"),
+                                used,
+                            );
+                            out.params.push(ComposeInteractionParam {
+                                ident: change_ident.clone(),
+                                kotlin_type: "((Boolean) -> Unit)?".to_string(),
+                            });
+                            out.element_primary.insert(el.id.clone(), change_ident);
+                        }
+                        "Slider" => {
+                            let change_ident = reserve_ident(
+                                format!("on{pascal}Change"),
+                                format!("on{pascal}ValueChange"),
+                                used,
+                            );
+                            out.params.push(ComposeInteractionParam {
+                                ident: change_ident.clone(),
+                                kotlin_type: "((Float) -> Unit)?".to_string(),
+                            });
+                            out.element_primary.insert(el.id.clone(), change_ident);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for child in &el.children {
+                match child {
+                    ChildNode::Element(cel) => walk(ctx, file, cel, root_id, used, out),
+                    ChildNode::Slot { children, .. } => {
+                        for fb in children {
+                            if let ChildNode::Element(fel) = fb {
+                                walk(ctx, file, fel, root_id, used, out);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut surface = ComposeInteractionSurface::default();
+        walk(self, file, render, &render.id, used_idents, &mut surface);
+        surface
+    }
+
+    fn kotlin_prop_or_expr(
+        &self,
+        file: &str,
+        comp: &ComponentDecl,
+        expr: &Expr,
+        ty: Option<&TypeExpr>,
+    ) -> String {
+        match expr {
+            Expr::Keyword(k) if comp.all_props().iter().any(|(_, p)| p.name == *k) => k.clone(),
+            Expr::Reference(r)
+                if r.segments.len() == 1
+                    && comp.all_props().iter().any(|(_, p)| p.name == r.segments[0]) =>
+            {
+                r.segments[0].clone()
+            }
+            _ => self.kotlin_expr(file, expr, ty),
+        }
+    }
+
     fn kotlin_expr(&self, file: &str, expr: &Expr, ty: Option<&TypeExpr>) -> String {
         if let Expr::Var(path) | Expr::Reference(path) = expr {
             if let Some((tok_file, tok)) = self.graph.resolve_token(file, path) {
@@ -2497,6 +3144,17 @@ impl<'a> ComposeCtx<'a> {
                     .last()
                     .cloned()
                     .unwrap_or_else(|| tok.name.clone());
+                if self.in_composable_body.get() {
+                    if let Some(env_info) = self.env_themes.get(&tok_file) {
+                        if let Some(field) = env_info
+                            .fields
+                            .get(&key)
+                            .or_else(|| env_info.fields.get(&tok.name))
+                        {
+                            return format!("{}.current.{field}", env_info.local_name);
+                        }
+                    }
+                }
                 if let Some(kt_ref) = self
                     .token_refs
                     .get(&(tok_file.clone(), key))
@@ -2504,6 +3162,13 @@ impl<'a> ComposeCtx<'a> {
                 {
                     return kt_ref.clone();
                 }
+            }
+        }
+        if let Expr::FunctionCall { name, .. } = expr {
+            if name.eq_ignore_ascii_case("select") {
+                let chain = self.effective_target_chain();
+                let picked = paperclip::resolve_select_expr(expr, &chain);
+                return self.kotlin_expr(file, &picked, ty);
             }
         }
         if let Expr::FunctionCall { name, args } = expr {
@@ -2857,6 +3522,47 @@ fn kotlin_trigger_expr(comp: &ComponentDecl, triggers: &[Vec<TriggerAtom>]) -> S
     }
 }
 
+fn is_compose_derived_variant(comp: &ComponentDecl, v: &VariantDecl) -> bool {
+    if is_prop_derived_variant(comp, v) {
+        return true;
+    }
+    if let VariantKind::Boolean { triggers, .. } = &v.kind {
+        return !triggers.is_empty()
+            && triggers.iter().all(|combo| {
+                !combo.is_empty()
+                    && combo
+                        .iter()
+                        .all(|a| paperclip::parse_universal_query_atom(a).is_some())
+            });
+    }
+    false
+}
+
+fn collect_compose_token_variants(doc: &Document) -> Vec<(Option<String>, &TokenVariantBlock)> {
+    let mut out = Vec::new();
+    for tv in &doc.token_variants {
+        out.push((None, tv));
+    }
+    fn walk_ns<'a>(
+        prefix: Option<String>,
+        namespaces: &'a [NamespaceDecl],
+        out: &mut Vec<(Option<String>, &'a TokenVariantBlock)>,
+    ) {
+        for ns in namespaces {
+            let next = match &prefix {
+                Some(p) => format!("{p}.{}", ns.name),
+                None => ns.name.clone(),
+            };
+            for tv in &ns.token_variants {
+                out.push((Some(next.clone()), tv));
+            }
+            walk_ns(Some(next), &ns.namespaces, out);
+        }
+    }
+    walk_ns(None, &doc.namespaces, &mut out);
+    out
+}
+
 fn universal_query_to_kotlin_expr(uq: &paperclip::UniversalQuery) -> String {
     match uq {
         paperclip::UniversalQuery::ViewportWidth { op, value_px } => {
@@ -2873,10 +3579,10 @@ fn universal_query_to_kotlin_expr(uq: &paperclip::UniversalQuery) -> String {
             }
         }
         paperclip::UniversalQuery::ContainerWidth { op, value_px } => {
-            format!("(LocalConfiguration.current.screenWidthDp {op} {})", value_px.round() as i64)
+            format!("(maxWidth {op} {}.dp)", format_num(*value_px))
         }
         paperclip::UniversalQuery::ContainerHeight { op, value_px } => {
-            format!("(LocalConfiguration.current.screenHeightDp {op} {})", value_px.round() as i64)
+            format!("(maxHeight {op} {}.dp)", format_num(*value_px))
         }
         paperclip::UniversalQuery::SystemColorScheme(s) => {
             if s == "dark" {

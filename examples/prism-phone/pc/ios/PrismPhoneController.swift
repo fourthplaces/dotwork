@@ -4,11 +4,14 @@ import DotworkPlayer
 #endif
 
 // Interactive SwiftUI 6 controller for `examples/prism-phone/pc/ios/app.pc`.
-// Demonstrates zero-webbyness iOS SwiftUI 6 (NavigationStack collapsing large title, .sheet detents,
-// TabView, .safeAreaInset, .scrollDismissesKeyboard(.interactively), .refreshable, .swipeActions,
-// .contextMenu, .sensoryFeedback, .contentTransition(.numericText()), Dynamic Type, SF Symbols,
-// reactive 12×12 Light/Dark OKLCH @Environment theming, surfaces.block remapping, and pure-Metal
-// `DotworkView` tinted by the active Prism OKLCH tokens).
+// Demonstrates zero-webbyness iOS/iPadOS SwiftUI 6:
+// - NavigationStack collapsing large title + typed navigation path (zero orphaned list chevrons)
+// - Native .sheet detents with live 12×12 OKLCH swatch theme pickers
+// - Adaptive iPhone/iPad editorial column measure + live viewport breakpoint propagation
+// - TabView, .safeAreaInset, .scrollDismissesKeyboard(.interactively), .refreshable,
+//   .swipeActions, .contextMenu, .sensoryFeedback, .contentTransition(.numericText()),
+//   ContentUnavailableView, Dynamic Type, SF Symbols, reactive @Environment ThemeValues,
+//   `mode: t.block` contextual surface remapping, and `DotworkView` tinted live by OKLCH tokens.
 
 public enum PrismPageColor: String, CaseIterable, Identifiable, Sendable {
     case stone = "pageStone"
@@ -65,8 +68,12 @@ public struct PrismStoryItem: Identifiable, Hashable, Sendable {
 public struct DotworkPreviewRoot: View {
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     @State private var selectedTab: Int = 0
+    @State private var navPath: [PrismStoryItem] = []
     @State private var forcedDark: Bool? = nil
     @State private var pageColor: PrismPageColor = .stone
     @State private var accentColor: PrismAccentColor = .amber
@@ -76,8 +83,12 @@ public struct DotworkPreviewRoot: View {
     @State private var minClaims: Double = 1
     @State private var selectedCategory: String = "All"
     @State private var askDraft: String = ""
+    @State private var askHistory: [String] = [
+        "Transit priority and municipal fiber threads both show sub-peak variance improvements verified by primary telemetry logs."
+    ]
     @State private var isThinking: Bool = true
     @State private var noteDraft: String = ""
+    @State private var savedNotesByStory: [String: [String]] = [:]
     @State private var hapticCount: Int = 0
 
     @State private var stories: [PrismStoryItem] = [
@@ -122,117 +133,171 @@ public struct DotworkPreviewRoot: View {
         forcedDark.map { $0 ? .dark : .light } ?? systemScheme
     }
 
-    private var activeTheme: ThemeValues {
+    private var isRegularWidth: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .regular
+        #else
+        return true
+        #endif
+    }
+
+    private func resolveTheme(viewport: CGSize) -> ThemeValues {
         var variants: Set<String> = [pageColor.rawValue, accentColor.rawValue]
         if effectiveScheme == .dark {
             variants.insert("dark")
         }
-        return ThemeValues.resolve(colorScheme: effectiveScheme, variants: variants)
+        return ThemeValues.resolve(colorScheme: effectiveScheme, variants: variants, viewport: viewport)
     }
 
     private var filteredStories: [PrismStoryItem] {
-        stories.filter { item in
+        let base = stories.filter { item in
             (!savedOnly || item.saved)
                 && (selectedCategory == "All" || item.category == selectedCategory)
                 && Double(item.claimCount) >= minClaims
         }
+        switch sortMode {
+        case "Most Claims":
+            return base.sorted { $0.claimCount > $1.claimCount }
+        case "Saved":
+            return base.sorted {
+                if $0.saved != $1.saved { return $0.saved && !$1.saved }
+                return $0.claimCount > $1.claimCount
+            }
+        default:
+            return base
+        }
     }
 
     private var activeFilterCount: Int {
-        (savedOnly ? 1 : 0) + (selectedCategory == "All" ? 0 : 1) + (minClaims > 1 ? 1 : 0)
+        (savedOnly ? 1 : 0)
+            + (selectedCategory == "All" ? 0 : 1)
+            + (minClaims > 1 ? 1 : 0)
+            + (sortMode == "Recent" ? 0 : 1)
     }
 
     public var body: some View {
-        let theme = activeTheme
-        TabView(selection: $selectedTab) {
-            feedTab(theme: theme)
-                .tabItem { Label("Feed", systemImage: theme.iconFeed) }
-                .tag(0)
+        GeometryReader { geo in
+            let theme = resolveTheme(viewport: geo.size)
+            TabView(selection: $selectedTab) {
+                feedTab(theme: theme)
+                    .tabItem { Label("Feed", systemImage: theme.iconFeed) }
+                    .tag(0)
 
-            askTab(theme: theme)
-                .tabItem { Label("Ask", systemImage: theme.iconAsk) }
-                .tag(1)
+                askTab(theme: theme)
+                    .tabItem { Label("Ask", systemImage: theme.iconAsk) }
+                    .tag(1)
+            }
+            .tint(theme.accent)
+            .environment(\.themeValues, theme)
+            .preferredColorScheme(forcedDark.map { $0 ? .dark : .light })
+            .sheet(isPresented: $showFiltersSheet) {
+                filtersSheet(theme: theme, viewport: geo.size)
+                    .environment(\.themeValues, theme)
+                    .tint(theme.accent)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sensoryFeedback(.selection, trigger: hapticCount)
         }
-        .tint(theme.accent)
-        .environment(\.themeValues, theme)
-        .preferredColorScheme(forcedDark.map { $0 ? .dark : .light })
-        .sheet(isPresented: $showFiltersSheet) {
-            filtersSheet(theme: theme)
-                .environment(\.themeValues, theme)
-                .tint(theme.accent)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
-        .sensoryFeedback(.selection, trigger: hapticCount)
     }
 
     private func feedTab(theme: ThemeValues) -> some View {
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             List {
                 Section {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(["All", "Policy", "Energy", "Infra"], id: \.self) { cat in
-                                Button {
-                                    withAnimation(.spring(duration: 0.28, bounce: 0.16)) {
-                                        selectedCategory = cat
-                                        hapticCount += 1
+                                let catCount = stories.filter { cat == "All" || $0.category == cat }.count
+                                FilterChip(
+                                    label: cat,
+                                    count: catCount,
+                                    selected: selectedCategory == cat,
+                                    onTap: {
+                                        withAnimation(.spring(duration: 0.28, bounce: 0.16)) {
+                                            selectedCategory = cat
+                                            hapticCount += 1
+                                        }
                                     }
-                                } label: {
-                                    let catCount = stories.filter { cat == "All" || $0.category == cat }.count
-                                    FilterChip(
-                                        label: cat,
-                                        count: catCount,
-                                        selected: selectedCategory == cat
-                                    )
-                                }
-                                .buttonStyle(.plain)
+                                )
                             }
                         }
                         .padding(.vertical, 2)
                     }
+                    .frame(maxWidth: isRegularWidth ? 680 : .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listSectionSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
 
                 Section {
-                    ForEach(filteredStories) { story in
-                        NavigationLink(value: story) {
-                            FeedStoryCard(
-                                title: story.title,
-                                summary: story.summary,
-                                source: story.source,
-                                timestamp: story.timestamp,
-                                claimCount: story.claimCount,
-                                saved: story.saved
-                            )
+                    if filteredStories.isEmpty {
+                        ContentUnavailableView {
+                            Label("No Matching Stories", systemImage: theme.iconFilter)
+                                .foregroundStyle(theme.text)
+                        } description: {
+                            Text("Try loosening your saved, category, or minimum-claims filters.")
+                                .foregroundStyle(theme.textSecondary)
+                        } actions: {
+                            Button("Reset Filters") {
+                                withAnimation(.spring(duration: 0.28, bounce: 0.16)) {
+                                    resetFilters()
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(theme.accentSolid)
                         }
+                        .padding(.vertical, 32)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    } else {
+                        ForEach(filteredStories) { story in
                             Button {
-                                toggleSaved(story.id)
+                                navPath.append(story)
+                                hapticCount += 1
                             } label: {
-                                Label(story.saved ? "Unsave" : "Save", systemImage: theme.iconBookmark)
+                                FeedStoryCard(
+                                    title: story.title,
+                                    summary: story.summary,
+                                    source: story.source,
+                                    timestamp: "\(story.claimCount) claims · \(story.timestamp)",
+                                    claimCount: story.claimCount,
+                                    saved: story.saved
+                                )
                             }
-                            .tint(theme.accent)
-                        }
-                        .contextMenu {
-                            Button {
-                                toggleSaved(story.id)
-                            } label: {
-                                Label(story.saved ? "Remove Bookmark" : "Bookmark Story", systemImage: theme.iconBookmark)
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: isRegularWidth ? 680 : .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                Button {
+                                    toggleSaved(story.id)
+                                } label: {
+                                    Label(story.saved ? "Unsave" : "Save", systemImage: theme.iconBookmark)
+                                }
+                                .tint(theme.accent)
                             }
-                            Button {
-                                selectedTab = 1
-                                askDraft = "Summarize claims in: \(story.title)"
-                            } label: {
-                                Label("Ask Prism", systemImage: theme.iconAsk)
+                            .contextMenu {
+                                Button {
+                                    toggleSaved(story.id)
+                                } label: {
+                                    Label(story.saved ? "Remove Bookmark" : "Bookmark Story", systemImage: theme.iconBookmark)
+                                }
+                                Button {
+                                    selectedTab = 1
+                                    askDraft = "Summarize claims in: \(story.title)"
+                                } label: {
+                                    Label("Ask Prism", systemImage: theme.iconAsk)
+                                }
                             }
                         }
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -245,7 +310,8 @@ public struct DotworkPreviewRoot: View {
             .navigationBarTitleDisplayMode(.large)
             #endif
             .navigationDestination(for: PrismStoryItem.self) { story in
-                storyScreen(story: story, theme: theme)
+                let liveStory = stories.first(where: { $0.id == story.id }) ?? story
+                storyScreen(story: liveStory, theme: theme)
             }
             .toolbar {
                 ToolbarItem(placement: .automatic) {
@@ -262,6 +328,7 @@ public struct DotworkPreviewRoot: View {
                             }
                         }
                     }
+                    .accessibilityLabel("Filters and Theme")
                 }
             }
         }
@@ -290,16 +357,39 @@ public struct DotworkPreviewRoot: View {
                     .lineSpacing(6)
                     .foregroundStyle(theme.text)
 
-                // Uses Paperclip-compiled `StoryCallout` with `surface: "block"`,
-                // demonstrating automatic `t.field -> t.blockField` contextual remapping!
+                // Paperclip-compiled `StoryCallout` with `mode: t.block`:
+                // automatic `t.field -> t.blockField` contextual remapping + live SwiftUI bindings.
                 StoryCallout(
-                    eyebrow: "Contextual surfaces.block",
-                    heading: "Field note on this story",
+                    eyebrow: "Field Note · mode: t.block",
+                    heading: "Annotate this story",
                     notePlaceholder: "Add evidence note...",
                     noteText: noteDraft,
-                    actionLabel: "Save note"
+                    actionLabel: "Save note",
+                    noteInput: $noteDraft,
+                    onNoteInputSubmit: { saveFieldNote(for: story.id) },
+                    onSaveButton: { saveFieldNote(for: story.id) }
                 )
+
+                if let notes = savedNotesByStory[story.id], !notes.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Saved field notes")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.accentInk)
+                        ForEach(notes, id: \.self) { note in
+                            Text(note)
+                                .font(.subheadline)
+                                .foregroundStyle(theme.text)
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(theme.blockBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .paperclipSurface("block")
+                }
             }
+            .frame(maxWidth: isRegularWidth ? 680 : .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
             .padding(16)
         }
         .background(theme.ground.ignoresSafeArea())
@@ -309,6 +399,14 @@ public struct DotworkPreviewRoot: View {
         .scrollDismissesKeyboard(.interactively)
         #endif
         .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    toggleSaved(story.id)
+                } label: {
+                    Image(systemName: story.saved ? "bookmark.fill" : theme.iconBookmark)
+                }
+                .accessibilityLabel(story.saved ? "Remove Bookmark" : "Bookmark Story")
+            }
             ToolbarItem(placement: .automatic) {
                 Menu {
                     Button {
@@ -329,7 +427,7 @@ public struct DotworkPreviewRoot: View {
         }
     }
 
-    private func filtersSheet(theme: ThemeValues) -> some View {
+    private func filtersSheet(theme: ThemeValues, viewport: CGSize) -> some View {
         NavigationStack {
             List {
                 Section("Feed Filters") {
@@ -355,6 +453,14 @@ public struct DotworkPreviewRoot: View {
                         Slider(value: $minClaims, in: 1...10, step: 1)
                             .tint(theme.accent)
                     }
+
+                    if activeFilterCount > 0 {
+                        Button("Reset Filters", role: .destructive) {
+                            withAnimation(.spring(duration: 0.25)) {
+                                resetFilters()
+                            }
+                        }
+                    }
                 }
 
                 Section("Prism OKLCH Theme (12 × 12 × Light/Dark)") {
@@ -368,17 +474,89 @@ public struct DotworkPreviewRoot: View {
                     }
                     .pickerStyle(.segmented)
 
-                    Picker("Page Color", selection: $pageColor) {
-                        ForEach(PrismPageColor.allCases) { p in
-                            Text(p.label).tag(p)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Page Surface")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text(pageColor.label)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
+                            ForEach(PrismPageColor.allCases) { p in
+                                let sampleVariants: Set<String> = effectiveScheme == .dark ? ["dark", p.rawValue, accentColor.rawValue] : [p.rawValue, accentColor.rawValue]
+                                let sample = ThemeValues.resolve(colorScheme: effectiveScheme, variants: sampleVariants, viewport: viewport)
+                                Button {
+                                    withAnimation(.spring(duration: 0.24)) {
+                                        pageColor = p
+                                        hapticCount += 1
+                                    }
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        ZStack {
+                                            Circle()
+                                                .fill(sample.ground)
+                                                .frame(width: 30, height: 30)
+                                                .overlay(
+                                                    Circle()
+                                                        .stroke(pageColor == p ? theme.accent : sample.borderStrong, lineWidth: pageColor == p ? 2.5 : 1)
+                                                )
+                                            Circle()
+                                                .fill(sample.blockBg)
+                                                .frame(width: 14, height: 14)
+                                        }
+                                        Text(p.label)
+                                            .font(.caption2)
+                                            .lineLimit(1)
+                                            .foregroundStyle(pageColor == p ? theme.accentInk : .secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
+                    .padding(.vertical, 4)
 
-                    Picker("Accent", selection: $accentColor) {
-                        ForEach(PrismAccentColor.allCases) { a in
-                            Text(a.label).tag(a)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Accent Ink")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text(accentColor.label)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
+                            ForEach(PrismAccentColor.allCases) { a in
+                                let sampleVariants: Set<String> = effectiveScheme == .dark ? ["dark", pageColor.rawValue, a.rawValue] : [pageColor.rawValue, a.rawValue]
+                                let sample = ThemeValues.resolve(colorScheme: effectiveScheme, variants: sampleVariants, viewport: viewport)
+                                Button {
+                                    withAnimation(.spring(duration: 0.24)) {
+                                        accentColor = a
+                                        hapticCount += 1
+                                    }
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        Circle()
+                                            .fill(sample.accent)
+                                            .frame(width: 28, height: 28)
+                                            .overlay(
+                                                Circle()
+                                                    .stroke(accentColor == a ? theme.text : Color.clear, lineWidth: 2.5)
+                                                    .padding(-3)
+                                            )
+                                        Text(a.label)
+                                            .font(.caption2)
+                                            .lineLimit(1)
+                                            .foregroundStyle(accentColor == a ? theme.accentInk : .secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
+                    .padding(.vertical, 4)
                 }
             }
             #if os(iOS)
@@ -403,7 +581,7 @@ public struct DotworkPreviewRoot: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Pure-Metal `DotworkView` (`AgentThinking`) tinted live by active Prism OKLCH tokens!
+                    // `DotworkView` (`agent-thinking`) tinted live by active Prism OKLCH tokens.
                     AgentThinkingBanner(
                         statusText: isThinking
                             ? "Synthesizing \(filteredStories.count) threads in \(pageColor.label) · \(accentColor.label)"
@@ -413,20 +591,24 @@ public struct DotworkPreviewRoot: View {
                         active: isThinking
                     )
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Recent synthesis")
-                            .font(.headline)
-                            .foregroundStyle(theme.text)
-                        Text("Transit priority and municipal fiber threads both show sub-peak variance improvements verified by primary telemetry logs.")
-                            .font(.body)
-                            .foregroundStyle(theme.textSecondary)
+                    ForEach(askHistory, id: \.self) { entry in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Synthesis")
+                                .font(.headline)
+                                .foregroundStyle(theme.text)
+                            Text(entry)
+                                .font(.body)
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(theme.blockBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .paperclipSurface("block")
                     }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(theme.blockBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .paperclipSurface("block")
                 }
+                .frame(maxWidth: isRegularWidth ? 680 : .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
                 .padding(16)
             }
             .background(theme.ground.ignoresSafeArea())
@@ -437,8 +619,12 @@ public struct DotworkPreviewRoot: View {
                 AskComposerBar(
                     prompt: askDraft,
                     placeholder: "Ask about this feed...",
-                    thinking: isThinking
+                    thinking: isThinking,
+                    promptInput: $askDraft,
+                    onPromptInputSubmit: submitAskPrompt,
+                    onSendButton: submitAskPrompt
                 )
+                .frame(maxWidth: isRegularWidth ? 680 : .infinity)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
@@ -459,12 +645,41 @@ public struct DotworkPreviewRoot: View {
         }
     }
 
+    private func resetFilters() {
+        savedOnly = false
+        selectedCategory = "All"
+        minClaims = 1
+        sortMode = "Recent"
+        hapticCount += 1
+    }
+
     private func toggleSaved(_ id: String) {
         if let idx = stories.firstIndex(where: { $0.id == id }) {
             withAnimation(.spring(duration: 0.28, bounce: 0.18)) {
                 stories[idx].saved.toggle()
                 hapticCount += 1
             }
+        }
+    }
+
+    private func saveFieldNote(for storyId: String) {
+        let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        withAnimation(.spring(duration: 0.28, bounce: 0.16)) {
+            savedNotesByStory[storyId, default: []].append(trimmed)
+            noteDraft = ""
+            hapticCount += 1
+        }
+    }
+
+    private func submitAskPrompt() {
+        let trimmed = askDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        withAnimation(.spring(duration: 0.3, bounce: 0.15)) {
+            askHistory.insert(trimmed, at: 0)
+            askDraft = ""
+            isThinking = true
+            hapticCount += 1
         }
     }
 }

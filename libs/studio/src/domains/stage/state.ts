@@ -141,6 +141,10 @@ export type StageState = {
   pcInterface: import('../../session/types.ts').PcGraphInterface | null;
   /** Tier 2 on-demand inspected node (`GET /pc/inspect`) keyed by canonical `virtId`. */
   pcInspectedNode: import('../../session/types.ts').PcInspectedNode | null;
+  /** Selected standalone top-level `public style` / `style` asset (never fakes a canvas `virtId`). */
+  selectedStyleMixin: { file: string; name: string; activeVariant?: string | null } | null;
+  /** Tier 2 on-demand inspected `public style` / style mixin (`GET /pc/inspect-style`). */
+  pcInspectedStyleMixin: import('../../session/types.ts').PcInspectedStyleMixin | null;
   /** Live rendered computed state per `virtId` from the active StageHost (`computedBatchUpdated`). */
   computedByVirtId: Record<string, import('@dotwork/stage-protocol').ComputedNodeState>;
   /** Monotonic selection revision fence protecting against out-of-order async native/worker host responses. */
@@ -207,6 +211,8 @@ export const initialStageState: StageState = {
   sessionSources: [],
   pcInterface: null,
   pcInspectedNode: null,
+  selectedStyleMixin: null,
+  pcInspectedStyleMixin: null,
   computedByVirtId: {},
   computedSelectionRev: 0,
   pcDiagnostics: [],

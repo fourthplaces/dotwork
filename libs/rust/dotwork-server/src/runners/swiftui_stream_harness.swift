@@ -236,6 +236,7 @@ private struct _DWRootStageView: View {
         .clipped()
         .progressViewStyle(_DWLinearProgressStyle())
         .preferredColorScheme(model.darkMode ? .dark : .light)
+        /*__DW_VIEWPORT_MOD__*/
         .coordinateSpace(name: "_dw_root")
         .onPreferenceChange(_DWBoundsKey.self) { rects in
             model.rects = rects

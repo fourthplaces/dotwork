@@ -4,7 +4,8 @@
 //! - Altitude 4: Organizational rules (`tokens-only-in`, `mixins-only-in`, `layer-import-violation`, `naming-convention`)
 //! - Altitude 5: Component state & dead-code cleanliness (`contradictory-variant-combo`,
 //!   `unstyled-variant-arm`, `duplicate-decl`, `redundant-variant-decl`, `empty-style-block`,
-//!   `legacy-var-syntax`, `docco-invalid-bounds`, `unused-*`, `shadowed-token`)
+//!   `legacy-var-syntax`, `docco-invalid-bounds`, `invalid-frame-bounds`, `no-overlapping-frames`,
+//!   `unused-*`, `shadowed-token`)
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,6 +43,7 @@ pub fn run_core_rules(
 ) {
     run_token_file_and_architecture_rules(ctx, out, metrics);
     run_style_and_component_rules(ctx, out, metrics);
+    run_canvas_frame_rules(ctx, out);
     run_global_style_audit(ctx, out);
     run_dead_code_rules(ctx, out);
 }
@@ -2373,6 +2375,534 @@ fn collect_el_usage(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Default horizontal/vertical spacing (px) between artboard frames when suggesting
+/// non-overlapping canvas coordinates (matches `html-host` auto-layout).
+pub const DEFAULT_FRAME_GAP_PX: f64 = 48.0;
+
+const FRAME_OVERLAP_EPS: f64 = 1e-6;
+
+/// Extracted `@frame(x, y, width, height)` artboard bounds on a `.pc` document canvas.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasFrameRect {
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// 1-based line of the component/render/frame declaration owning `@frame(...)`.
+    pub line: usize,
+    /// 1-based column of the component/render/frame declaration owning `@frame(...)`.
+    pub col: usize,
+}
+
+impl CanvasFrameRect {
+    #[inline]
+    pub fn right(&self) -> f64 {
+        self.x + self.width
+    }
+
+    #[inline]
+    pub fn bottom(&self) -> f64 {
+        self.y + self.height
+    }
+}
+
+fn frame_overlap_rect(a: &CanvasFrameRect, b: &CanvasFrameRect) -> Option<(f64, f64, f64, f64)> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    let w = x1 - x0;
+    let h = y1 - y0;
+    if w > FRAME_OVERLAP_EPS && h > FRAME_OVERLAP_EPS {
+        Some((x0, y0, w, h))
+    } else {
+        None
+    }
+}
+
+fn rect_overlaps_any(obstacles: &[CanvasFrameRect], x: f64, y: f64, width: f64, height: f64) -> bool {
+    let probe = CanvasFrameRect {
+        name: String::new(),
+        x,
+        y,
+        width,
+        height,
+        line: 0,
+        col: 0,
+    };
+    obstacles
+        .iter()
+        .any(|o| frame_overlap_rect(&probe, o).is_some())
+}
+
+fn clean_coord(v: f64) -> f64 {
+    let rounded = (v * 100.0).round() / 100.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// Infer the existing horizontal spacing rhythm between adjacent non-overlapping artboards on
+/// the same canvas row, falling back to [`DEFAULT_FRAME_GAP_PX`] (`48px`).
+pub fn infer_canvas_frame_gap(existing: &[CanvasFrameRect]) -> f64 {
+    let mut min_gap: Option<f64> = None;
+    for a in existing {
+        for b in existing {
+            if std::ptr::eq(a, b) {
+                continue;
+            }
+            // Same vertical band (horizontally adjacent artboards on a row)
+            let v_overlap = a.bottom().min(b.bottom()) - a.y.max(b.y);
+            if v_overlap <= FRAME_OVERLAP_EPS {
+                continue;
+            }
+            let gap = b.x - a.right();
+            if (16.0..=120.0).contains(&gap) {
+                min_gap = Some(match min_gap {
+                    Some(cur) => cur.min(gap),
+                    None => gap,
+                });
+            }
+        }
+    }
+    clean_coord(min_gap.unwrap_or(DEFAULT_FRAME_GAP_PX))
+}
+
+/// Collect all valid `@frame(x, y, width, height)` artboard rectangles declared in `doc`
+/// (across both `doc.components` and standalone `doc.frames`) in deterministic document order.
+pub fn collect_document_frames(doc: &Document) -> Vec<CanvasFrameRect> {
+    let mut out = Vec::new();
+    for comp in &doc.components {
+        let candidate = comp
+            .doc
+            .as_ref()
+            .and_then(|d| d.annotation("frame").map(|a| (a, comp.span)))
+            .or_else(|| {
+                comp.render.as_ref().and_then(|r| {
+                    r.doc
+                        .as_ref()
+                        .and_then(|d| d.annotation("frame").map(|a| (a, r.span)))
+                })
+            });
+        if let Some((ann, span)) = candidate {
+            if let Some((x, y, width, height)) = ann.frame_bounds() {
+                if width > 0.0 && height > 0.0 {
+                    out.push(CanvasFrameRect {
+                        name: comp.name.clone(),
+                        x,
+                        y,
+                        width,
+                        height,
+                        line: span.line.max(1),
+                        col: span.col.max(1),
+                    });
+                }
+            }
+        }
+    }
+    for (idx, frame) in doc.frames.iter().enumerate() {
+        if let Some(ann) = frame.doc.as_ref().and_then(|d| d.annotation("frame")) {
+            if let Some((x, y, width, height)) = ann.frame_bounds() {
+                if width > 0.0 && height > 0.0 {
+                    let name = frame
+                        .name
+                        .clone()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            if !frame.tag.is_empty() {
+                                format!("{}#{}", frame.tag, idx + 1)
+                            } else {
+                                format!("frame#{}", idx + 1)
+                            }
+                        });
+                    out.push(CanvasFrameRect {
+                        name,
+                        x,
+                        y,
+                        width,
+                        height,
+                        line: frame.span.line.max(1),
+                        col: frame.span.col.max(1),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Compute a guaranteed non-overlapping `(x, y)` origin for a new or relocated artboard frame of
+/// size `(width, height)` given existing `obstacles` on the same canvas.
+///
+/// Strategy:
+/// 1. If `obstacles` is empty, start cleanly at `(40, preferred_y.unwrap_or(40))`.
+/// 2. Prefer placing immediately to the right of all frames intersecting the vertical band of
+///    `preferred_y` (or the canvas's top row `min_y`) with `gap` spacing.
+/// 3. Verify zero AABB intersection against every obstacle; fall back to strictly right of the
+///    entire canvas bounding box `(canvas_max_right + gap, min_y)`.
+pub fn next_non_overlapping_frame_origin(
+    obstacles: &[CanvasFrameRect],
+    width: f64,
+    height: f64,
+    preferred_y: Option<f64>,
+    gap: f64,
+) -> (f64, f64) {
+    let gap = if gap.is_finite() && gap >= 0.0 {
+        gap
+    } else {
+        DEFAULT_FRAME_GAP_PX
+    };
+    let w = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        360.0
+    };
+    let h = if height.is_finite() && height > 0.0 {
+        height
+    } else {
+        360.0
+    };
+
+    if obstacles.is_empty() {
+        return (40.0, clean_coord(preferred_y.unwrap_or(40.0)));
+    }
+
+    let min_y = obstacles
+        .iter()
+        .map(|f| f.y)
+        .fold(f64::INFINITY, f64::min);
+    let min_x = obstacles
+        .iter()
+        .map(|f| f.x)
+        .fold(f64::INFINITY, f64::min);
+    let canvas_max_right = obstacles
+        .iter()
+        .map(CanvasFrameRect::right)
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    let row_y = clean_coord(preferred_y.unwrap_or(min_y));
+    let mut row_max_right = f64::NEG_INFINITY;
+    for f in obstacles {
+        let v_overlap = f.bottom().min(row_y + h) - f.y.max(row_y);
+        if v_overlap > FRAME_OVERLAP_EPS {
+            row_max_right = row_max_right.max(f.right());
+        }
+    }
+
+    let cand_x = if row_max_right.is_finite() {
+        clean_coord(row_max_right + gap)
+    } else {
+        clean_coord(min_x)
+    };
+    if !rect_overlaps_any(obstacles, cand_x, row_y, w, h) {
+        return (cand_x, row_y);
+    }
+
+    let fallback_x = clean_coord(canvas_max_right + gap);
+    let fallback_y = clean_coord(min_y);
+    (fallback_x, fallback_y)
+}
+
+fn validate_frame_annotation(
+    file: &str,
+    owner_name: &str,
+    ann: &DocAnnotation,
+    span: Span,
+    out: &mut Vec<RawLintFinding>,
+) -> Option<CanvasFrameRect> {
+    let line = span.line.max(1);
+    let col = span.col.max(1);
+
+    if let Some((x, y, width, height)) = ann.frame_bounds() {
+        if width <= 0.0 || height <= 0.0 {
+            let bad_dim = if width <= 0.0 && height <= 0.0 {
+                format!("width `{}` and height `{}`", format_number(width), format_number(height))
+            } else if width <= 0.0 {
+                format!("width `{}`", format_number(width))
+            } else {
+                format!("height `{}`", format_number(height))
+            };
+            out.push(RawLintFinding {
+                rule_id: "invalid-frame-bounds",
+                category: RuleCategory::State,
+                file: file.to_string(),
+                line,
+                col,
+                message: format!(
+                    "Canvas frame `{owner_name}` has non-positive `@frame` dimension: {bad_dim}."
+                ),
+                hint: Some(
+                    "Set positive `width` and `height` values in `@frame(x: ..., y: ..., width: ..., height: ...)`."
+                        .to_string(),
+                ),
+                related: Vec::new(),
+                fix: None,
+                fix_context: Some(json!({
+                    "frameName": owner_name,
+                    "x": x,
+                    "y": y,
+                    "width": width,
+                    "height": height,
+                })),
+            });
+            return None;
+        }
+        return Some(CanvasFrameRect {
+            name: owner_name.to_string(),
+            x,
+            y,
+            width,
+            height,
+            line,
+            col,
+        });
+    }
+
+    out.push(RawLintFinding {
+        rule_id: "invalid-frame-bounds",
+        category: RuleCategory::State,
+        file: file.to_string(),
+        line,
+        col,
+        message: format!(
+            "Canvas frame `{owner_name}` has malformed `@frame(...)`: expected finite numeric `x`, `y`, `width`, and `height`."
+        ),
+        hint: Some(
+            "Use `@frame(x: 40, y: 40, width: 393, height: 852)` with four finite numbers."
+                .to_string(),
+        ),
+        related: Vec::new(),
+        fix: None,
+        fix_context: Some(json!({ "frameName": owner_name })),
+    });
+    None
+}
+
+fn format_frame_annotation(x: f64, y: f64, width: f64, height: f64) -> String {
+    format!(
+        "@frame(x: {}, y: {}, width: {}, height: {})",
+        format_number(x),
+        format_number(y),
+        format_number(width),
+        format_number(height),
+    )
+}
+
+fn format_rect_compact(r: &CanvasFrameRect) -> String {
+    format!(
+        "({}, {}, {}×{})",
+        format_number(r.x),
+        format_number(r.y),
+        format_number(r.width),
+        format_number(r.height),
+    )
+}
+
+fn run_canvas_frame_rules(ctx: &LintContext<'_>, out: &mut Vec<RawLintFinding>) {
+    for (file, doc) in &ctx.graph.documents {
+        // 1. Extract & validate every explicit `@frame(...)` in this document.
+        let mut valid_frames: Vec<CanvasFrameRect> = Vec::new();
+
+        for comp in &doc.components {
+            let candidate = comp
+                .doc
+                .as_ref()
+                .and_then(|d| d.annotation("frame").map(|a| (a, comp.span)))
+                .or_else(|| {
+                    comp.render.as_ref().and_then(|r| {
+                        r.doc
+                            .as_ref()
+                            .and_then(|d| d.annotation("frame").map(|a| (a, r.span)))
+                    })
+                });
+            if let Some((ann, span)) = candidate {
+                if let Some(rect) = validate_frame_annotation(file, &comp.name, ann, span, out) {
+                    valid_frames.push(rect);
+                }
+            }
+        }
+
+        for (idx, frame) in doc.frames.iter().enumerate() {
+            if let Some(ann) = frame.doc.as_ref().and_then(|d| d.annotation("frame")) {
+                let name = frame
+                    .name
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        if !frame.tag.is_empty() {
+                            format!("{}#{}", frame.tag, idx + 1)
+                        } else {
+                            format!("frame#{}", idx + 1)
+                        }
+                    });
+                if let Some(rect) = validate_frame_annotation(file, &name, ann, frame.span, out) {
+                    valid_frames.push(rect);
+                }
+            }
+        }
+
+        if valid_frames.len() < 2 {
+            continue;
+        }
+
+        // 2. Pairwise AABB overlap detection with globally collision-free single-pass placement.
+        // We check each frame against the virtual `placed` list (earlier frames, with any already-
+        // flagged colliding frame moved to its suggested slot) and compute suggested slots against
+        // BOTH `placed` AND all remaining untouched frames so a suggestion never collides with a
+        // later clean frame OR another concurrently fixed frame.
+        let gap = infer_canvas_frame_gap(&valid_frames);
+        let mut placed: Vec<CanvasFrameRect> = Vec::with_capacity(valid_frames.len());
+
+        for i in 0..valid_frames.len() {
+            let curr = &valid_frames[i];
+            let mut collisions: Vec<(&CanvasFrameRect, (f64, f64, f64, f64))> = Vec::new();
+            for prev in &placed {
+                if let Some(ov) = frame_overlap_rect(curr, prev) {
+                    collisions.push((prev, ov));
+                }
+            }
+
+            if collisions.is_empty() {
+                placed.push(curr.clone());
+                continue;
+            }
+
+            // Pick primary collider by largest overlap area (tie-break by document order).
+            let (primary, primary_ov) = collisions
+                .iter()
+                .copied()
+                .max_by(|a, b| {
+                    let area_a = a.1.2 * a.1.3;
+                    let area_b = b.1.2 * b.1.3;
+                    area_a
+                        .partial_cmp(&area_b)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .unwrap();
+
+            // Build global obstacle list: all already-placed (virtual) frames + all remaining frames.
+            let mut obstacles: Vec<CanvasFrameRect> =
+                Vec::with_capacity(valid_frames.len().saturating_sub(1));
+            obstacles.extend(placed.iter().cloned());
+            obstacles.extend(valid_frames[i + 1..].iter().cloned());
+
+            let (sx, sy) = next_non_overlapping_frame_origin(
+                &obstacles,
+                curr.width,
+                curr.height,
+                Some(curr.y),
+                gap,
+            );
+            let suggested_ann = format_frame_annotation(sx, sy, curr.width, curr.height);
+
+            let ov_w = clean_coord(primary_ov.2);
+            let ov_h = clean_coord(primary_ov.3);
+            let message = if collisions.len() == 1 {
+                format!(
+                    "Canvas frame `{}` {} overlaps `{}` {} by {}×{}px.",
+                    curr.name,
+                    format_rect_compact(curr),
+                    primary.name,
+                    format_rect_compact(primary),
+                    format_number(ov_w),
+                    format_number(ov_h),
+                )
+            } else {
+                format!(
+                    "Canvas frame `{}` {} overlaps `{}` (by {}×{}px) and {} other frame(s).",
+                    curr.name,
+                    format_rect_compact(curr),
+                    primary.name,
+                    format_number(ov_w),
+                    format_number(ov_h),
+                    collisions.len() - 1,
+                )
+            };
+
+            let related: Vec<DiagnosticSpan> = collisions
+                .iter()
+                .map(|(other, _)| DiagnosticSpan {
+                    file: file.clone(),
+                    line: other.line,
+                    col: other.col,
+                    label: format!(
+                        "overlaps with `{}` {}",
+                        other.name,
+                        format_rect_compact(other)
+                    ),
+                })
+                .collect();
+
+            let collides_with_json: Vec<serde_json::Value> = collisions
+                .iter()
+                .map(|(other, (ox, oy, ow, oh))| {
+                    json!({
+                        "name": other.name,
+                        "line": other.line,
+                        "rect": { "x": other.x, "y": other.y, "width": other.width, "height": other.height },
+                        "overlap": { "x": clean_coord(*ox), "y": clean_coord(*oy), "width": clean_coord(*ow), "height": clean_coord(*oh) },
+                    })
+                })
+                .collect();
+
+            out.push(RawLintFinding {
+                rule_id: "no-overlapping-frames",
+                category: RuleCategory::State,
+                file: file.clone(),
+                line: curr.line,
+                col: curr.col,
+                message,
+                hint: Some(format!(
+                    "Move `{}` to a clear spot on the canvas: `{suggested_ann}`.",
+                    curr.name
+                )),
+                related,
+                fix: Some(LintFix {
+                    title: format!(
+                        "Move `@frame` of `{}` to ({}, {}) to clear overlap",
+                        curr.name,
+                        format_number(sx),
+                        format_number(sy),
+                    ),
+                    file: file.clone(),
+                    start: 0,
+                    end: 0,
+                    line: curr.line,
+                    col: curr.col,
+                    target_text: Some("@frame(...)".to_string()),
+                    replacement: suggested_ann.clone(),
+                    safe: true,
+                }),
+                fix_context: Some(json!({
+                    "frameName": curr.name,
+                    "rect": { "x": curr.x, "y": curr.y, "width": curr.width, "height": curr.height },
+                    "collidesWith": collides_with_json,
+                    "overlap": {
+                        "x": clean_coord(primary_ov.0),
+                        "y": clean_coord(primary_ov.1),
+                        "width": ov_w,
+                        "height": ov_h,
+                        "area": clean_coord(ov_w * ov_h),
+                    },
+                    "suggestedFrame": {
+                        "x": sx,
+                        "y": sy,
+                        "width": curr.width,
+                        "height": curr.height,
+                        "annotation": suggested_ann,
+                    },
+                })),
+            });
+
+            // Record virtual non-overlapping position so subsequent stacked frames fan out cleanly.
+            let mut virtual_placed = curr.clone();
+            virtual_placed.x = sx;
+            virtual_placed.y = sy;
+            placed.push(virtual_placed);
         }
     }
 }

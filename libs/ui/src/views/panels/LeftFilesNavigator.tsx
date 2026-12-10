@@ -45,6 +45,7 @@ export type LeftFilesNavigatorProps = {
   /** Incrementing nonce triggered by `⌘P` / `⌃F` to expand Pages and focus the filter input. */
   focusSearchNonce?: number;
   onSelectFile: (path: string, focusComponent?: string) => void;
+  onSelectStyleMixin?: (mixin: { file: string; name: string }) => void;
   onCreateFile?: (relPath: string) => void;
   onPreviewRenameFile?: (fromFile: string, toFile: string) => Promise<LeftFileRefactorPreview | null>;
   onRenameFile?: (fromFile: string, toFile: string) => void | Promise<void>;
@@ -831,7 +832,11 @@ export function LeftFilesNavigator(props: LeftFilesNavigatorProps) {
                 'data-testid': `pc-search-hit-${hit.kind}-${hit.name}`,
                 onMouseEnter: () => dispatch({ type: 'setPreselectedIdx', index: idx }),
                 onClick: () => {
-                  onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
+                  if (hit.kind === 'mixin' && props.onSelectStyleMixin) {
+                    props.onSelectStyleMixin({ file: hit.path, name: hit.name });
+                  } else {
+                    onSelectFile(hit.path, hit.kind === 'component' ? hit.name : undefined);
+                  }
                   dispatch({ type: 'closeSearch' });
                 },
               }}

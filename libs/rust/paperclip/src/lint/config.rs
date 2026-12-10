@@ -949,6 +949,22 @@ pub const ALL_RULES: &[RuleMeta] = &[
         strict: LintLevel::Error,
         description: "Validate `@min`/`@max` ordering and default values on Inspector prop docco.",
     },
+    RuleMeta {
+        id: "invalid-frame-bounds",
+        category: RuleCategory::State,
+        relaxed: LintLevel::Warn,
+        recommended: LintLevel::Error,
+        strict: LintLevel::Error,
+        description: "Validate `@frame(x, y, width, height)` artboard bounds have finite coordinates and positive width/height.",
+    },
+    RuleMeta {
+        id: "no-overlapping-frames",
+        category: RuleCategory::State,
+        relaxed: LintLevel::Warn,
+        recommended: LintLevel::Warn,
+        strict: LintLevel::Error,
+        description: "Disallow overlapping `@frame(x, y, width, height)` canvas artboards in the same document.",
+    },
     // ── 6. Organizational Architecture ─────────────────────────────────────────
     RuleMeta {
         id: "tokens-only-in",

@@ -420,6 +420,47 @@ impl SessionStore {
             .take(20)
             .collect();
 
+        // Summarize existing `@frame(...)` artboard rects + a guaranteed non-overlapping
+        // `nextFrameOrigin` on the active `.pc` canvas so `@append` never guesses colliding coords.
+        let (canvas_frames, next_frame_origin): (Vec<Value>, Value) = selected_file
+            .and_then(|f| {
+                let clean = f.trim_start_matches('/').trim_start_matches("pc/");
+                let full_key = format!("pc/{clean}");
+                let bytes = self.read_workspace_doc(session_id, &full_key).ok()??.1;
+                let txt = String::from_utf8(bytes).ok()?;
+                let doc = paperclip::parse_document(&txt, clean).ok()?;
+                let frames = paperclip::collect_document_frames(&doc);
+                if frames.is_empty() {
+                    return None;
+                }
+                let gap = paperclip::infer_canvas_frame_gap(&frames);
+                let (nx, ny) =
+                    paperclip::next_non_overlapping_frame_origin(&frames, 480.0, 420.0, None, gap);
+                let compact: Vec<Value> = frames
+                    .iter()
+                    .take(24)
+                    .map(|fr| {
+                        json!({
+                            "name": fr.name,
+                            "x": fr.x,
+                            "y": fr.y,
+                            "width": fr.width,
+                            "height": fr.height,
+                        })
+                    })
+                    .collect();
+                Some((
+                    compact,
+                    json!({
+                        "file": clean,
+                        "x": nx,
+                        "y": ny,
+                        "gap": gap,
+                    }),
+                ))
+            })
+            .unwrap_or_else(|| (Vec::new(), Value::Null));
+
         let brief = json!({
             "sessionId": session_id,
             "title": obs.snapshot.get("title").cloned().unwrap_or(Value::Null),
@@ -432,6 +473,8 @@ impl SessionStore {
             "selectedComponentsSources": selected_components_sources,
             "activePcSource": active_pc_source,
             "activePcTail": active_pc_tail,
+            "canvasFrames": canvas_frames,
+            "nextFrameOrigin": next_frame_origin,
             "pcComponentMap": pc_component_map,
             "liveScreenMap": live_screen_map,
             "pcOutline": outline_text,
@@ -1377,6 +1420,15 @@ fn build_lean_chat_brief(brief: &Value, prompt: &str, has_doodles: bool) -> Valu
     {
         out.insert("pcDiagnostics".to_string(), diags.clone());
     }
+    if let Some(frames) = brief
+        .get("canvasFrames")
+        .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        out.insert("canvasFrames".to_string(), frames.clone());
+    }
+    if let Some(next_origin) = brief.get("nextFrameOrigin").filter(|v| !v.is_null()) {
+        out.insert("nextFrameOrigin".to_string(), next_origin.clone());
+    }
     if !is_html || has_doodles || mentions_cross_engine {
         for k in ["pipelines", "registeredEngines", "mountableComponents", "codeFiles"] {
             if let Some(v) = brief.get(k) {
@@ -1428,7 +1480,7 @@ public component <ComponentName> {
 ```
 <concise warm 1–2 sentence summary>
 
-3) Append a brand-new component/artboard to the end of the file (Document Scope):
+3) Append a brand-new component/artboard to the end of the file (Document Scope — place `@frame` at `brief.nextFrameOrigin` or cleanly right of `brief.canvasFrames` so artboards NEVER overlap):
 @append <file>
 ```pc
 /**

@@ -755,3 +755,216 @@ public component Prose {
         "variant `compact` used inside `slot children {{ style variant compact }}` must NOT be flagged unused: {ids:?}"
     );
 }
+
+#[test]
+fn canvas_frame_lint_catches_overlaps_and_auto_fixes_multi_stack_in_one_pass() {
+    let src = r#"target html
+
+/**
+ * Primary hero artboard.
+ * @frame(x: 40, y: 40, width: 400, height: 300)
+ */
+public component Hero {
+  render div root {
+    text "Hero"
+  }
+}
+
+/**
+ * Secondary card accidentally stacked on top of Hero.
+ * @frame(x: 40, y: 40, width: 400, height: 300)
+ */
+public component CardB {
+  render div root {
+    text "CardB"
+  }
+}
+
+/**
+ * Third card also stacked at (40, 40) — must fan out past BOTH Hero and CardB!
+ * @frame(x: 120, y: 80, width: 320, height: 240)
+ */
+public component CardC {
+  render div root {
+    text "CardC"
+  }
+}
+
+/**
+ * Already-clean neighbor sitting right of Hero — must NOT be collided with by CardB's suggestion!
+ * @frame(x: 488, y: 40, width: 400, height: 300)
+ */
+public component CleanNeighbor {
+  render div root {
+    text "Neighbor"
+  }
+}
+
+/**
+ * Touching CleanNeighbor's exact right edge (488 + 400 = 888) — zero overlap area, must pass!
+ * @frame(x: 888, y: 40, width: 200, height: 300)
+ */
+public component TouchingEdge {
+  render div root {
+    text "Edge"
+  }
+}
+
+public component UnframedHelper {
+  render span root {
+    text "Helper"
+  }
+}
+"#;
+
+    let report = lint_mem(&[("board.pc", src)], "board.pc", &LintConfig::default());
+    let overlaps: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "no-overlapping-frames")
+        .collect();
+    assert_eq!(
+        overlaps.len(),
+        2,
+        "expected exactly 2 overlapping frame findings (CardB and CardC), got: {overlaps:#?}"
+    );
+
+    // Rich diagnostic payload: related span + fix_context + safe LintFix
+    assert!(
+        overlaps[0].diagnostic.message.contains("CardB")
+            && overlaps[0].diagnostic.message.contains("Hero")
+            && overlaps[0].diagnostic.message.contains("400×300px"),
+        "unexpected CardB message: {}",
+        overlaps[0].diagnostic.message
+    );
+    assert!(
+        !overlaps[0].related.is_empty(),
+        "expected related span pointing to colliding Hero frame"
+    );
+    let ctx0 = overlaps[0].fix_context.as_ref().expect("fix_context");
+    assert!(
+        ctx0["suggestedFrame"]["x"].as_f64().unwrap() >= 1088.0,
+        "CardB suggestion must clear CleanNeighbor + TouchingEdge (right=1088), got: {ctx0}"
+    );
+    assert!(
+        overlaps[0].fix.as_ref().is_some_and(|fx| fx.safe),
+        "expected safe LintFix for CardB"
+    );
+
+    // Applying safe fixes once resolves ALL overlaps AND preserves prose doc comments!
+    let (fixed, count) = apply_safe_fixes("board.pc", src, &report.findings);
+    assert_eq!(count, 2, "expected 2 safe frame fixes applied:\n{fixed}");
+    assert!(
+        fixed.contains("Secondary card accidentally stacked on top of Hero."),
+        "must preserve surrounding doc prose:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("Third card also stacked at (40, 40)"),
+        "must preserve surrounding doc prose:\n{fixed}"
+    );
+
+    let after = lint_mem(&[("board.pc", &fixed)], "board.pc", &LintConfig::default());
+    let remaining: Vec<_> = after
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "no-overlapping-frames")
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "expected ZERO overlapping frames after single-pass --fix, got: {remaining:#?}\nfixed:\n{fixed}"
+    );
+}
+
+#[test]
+fn canvas_frame_lint_checks_standalone_frames_invalid_bounds_and_pc_allow() {
+    let src = r#"target html
+
+/** @frame(x: 0, y: 0, width: 320, height: 240) */
+public component Base {
+  render div root {
+    text "Base"
+  }
+}
+
+// pc-allow(no-overlapping-frames): intentional onion-skin overlay comparison
+/**
+ * @frame(x: 0, y: 0, width: 320, height: 240)
+ */
+public component AllowedOverlay {
+  render div root {
+    text "Overlay"
+  }
+}
+
+/** @frame(x: 100, y: 100, width: 200, height: 150) */
+div standaloneCollision {
+  text "Collides with Base"
+}
+
+/** @frame(x: 0, y: 0, width: 0, height: 240) */
+public component ZeroWidth {
+  render div root {
+    text "Bad width"
+  }
+}
+
+/** @frame(x: 0, y: 0) */
+public component MissingDims {
+  render div root {
+    text "Missing dims"
+  }
+}
+"#;
+
+    let report = lint_mem(&[("frames.pc", src)], "frames.pc", &LintConfig::default());
+    let overlaps: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "no-overlapping-frames")
+        .collect();
+    assert_eq!(
+        overlaps.len(),
+        1,
+        "AllowedOverlay must be suppressed by pc-allow, leaving only standaloneCollision: {overlaps:#?}"
+    );
+    assert!(
+        overlaps[0].diagnostic.message.contains("standaloneCollision"),
+        "{:?}",
+        overlaps[0]
+    );
+    assert_eq!(
+        report.allowances.len(),
+        1,
+        "expected 1 audited active pc-allow(no-overlapping-frames): {:?}",
+        report.allowances
+    );
+
+    let invalid: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "invalid-frame-bounds")
+        .collect();
+    assert_eq!(
+        invalid.len(),
+        2,
+        "expected 2 invalid-frame-bounds errors (ZeroWidth + MissingDims): {invalid:#?}"
+    );
+    assert!(
+        invalid
+            .iter()
+            .all(|f| f.diagnostic.severity == DiagnosticSeverity::Error),
+        "invalid-frame-bounds must default to Error in Recommended preset"
+    );
+
+    // Auto-fixing standaloneCollision updates its @frame cleanly
+    let (fixed, n) = apply_safe_fixes("frames.pc", src, &report.findings);
+    assert_eq!(n, 1, "expected 1 safe fix on standaloneCollision:\n{fixed}");
+    let after = lint_mem(&[("frames.pc", &fixed)], "frames.pc", &LintConfig::default());
+    assert!(
+        !after
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "no-overlapping-frames"),
+        "expected standaloneCollision resolved after fix:\n{fixed}"
+    );
+}

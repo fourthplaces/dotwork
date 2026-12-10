@@ -2,6 +2,7 @@ import {
   DesignPopover,
   MultiSelectionPanel,
   PcPropertiesPanel,
+  PcStyleMixinInspector,
   RightDesignerPanel,
   StatesSection,
   ThreadView,
@@ -181,6 +182,8 @@ export function RightPanel(props: {
   const lastCueFlash = useDotwork((s) => s.stage.lastCueFlash);
   const morphAlpha = useDotwork((s) => s.stage.morphAlpha);
   const pcInspectedNode = useDotwork((s) => s.stage.pcInspectedNode);
+  const selectedStyleMixin = useDotwork((s) => s.stage.selectedStyleMixin);
+  const pcInspectedStyleMixin = useDotwork((s) => s.stage.pcInspectedStyleMixin);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
   const pcTree = useDotwork((s) => s.session.pcTree);
   const pcPages = useDotwork((s) => s.session.pcPages);
@@ -1059,6 +1062,215 @@ export function RightPanel(props: {
       <PcPropertiesPanel mode="properties" {...pcPanelSharedProps} />
     ) : null;
 
+  const styleMixinInspectorNode =
+    selectedStyleMixin && pcInspectedStyleMixin
+      ? (() => {
+          const mixin = pcInspectedStyleMixin;
+          const activeVar = selectedStyleMixin.activeVariant ?? null;
+          const activeCombo = activeVar ? activeVar.split('+').filter(Boolean) : [];
+          const mapDecls = (rec: Record<string, PcEvaluatedValue>): PcInspectorStyleItem[] =>
+            Object.entries(rec).map(([property, val]) => {
+              const cls = classifyPcOrigin(val);
+              return {
+                property,
+                displayValue: formatPcValue(val),
+                originKind: cls.kind,
+                originSummary: cls.summary,
+                removable: val.origin.kind === 'baseStyle' || val.origin.kind === 'variantStyle',
+              };
+            });
+          const mixinStyles = mapDecls(mixin.styles ?? {});
+          const mixinPseudos: PcInspectorPseudoStyleGroup[] = Object.entries(
+            mixin.pseudoStyles ?? {},
+          ).map(([pseudo, decls]) => ({ pseudo, styles: mapDecls(decls) }));
+          const mixinGlobals: PcInspectorGlobalStyleGroup[] = Object.entries(
+            mixin.globalStyles ?? {},
+          ).map(([target, decls]) => ({ target, styles: mapDecls(decls) }));
+          const mixinTargetSuggestions =
+            mixin.target === 'swiftui'
+              ? ['Button', 'TextField', 'Toggle', 'Label', 'Picker', 'List', 'ProgressView']
+              : mixin.target === 'compose'
+                ? ['Text', 'Link']
+                : ['a', 'h1, h2', 'blockquote', 'code', 'p', 'button', '> li'];
+          const portableTriggers = [
+            'hover',
+            'focus',
+            'active',
+            'focusVisible',
+            'focusWithin',
+            'disabled',
+            'checked',
+            'open',
+            'dark',
+            'highContrast',
+            'reducedMotion',
+            'reducedTransparency',
+            'rtl',
+          ];
+          const docVariantNames = (pcInterface?.docVariants ?? []).map((v) => v.name);
+          const availableStateOptions = Array.from(new Set([...portableTriggers, ...docVariantNames]));
+
+          // Build a live preview swatch CSS object from evaluated values
+          const previewCss: Record<string, string | number> = {};
+          const previewKeys: Record<string, string> = {
+            background: 'background',
+            backgroundColor: 'backgroundColor',
+            'background-color': 'backgroundColor',
+            color: 'color',
+            border: 'border',
+            borderColor: 'borderColor',
+            'border-color': 'borderColor',
+            borderWidth: 'borderWidth',
+            'border-width': 'borderWidth',
+            borderStyle: 'borderStyle',
+            borderRadius: 'borderRadius',
+            'border-radius': 'borderRadius',
+            padding: 'padding',
+            fontSize: 'fontSize',
+            'font-size': 'fontSize',
+            fontWeight: 'fontWeight',
+            'font-weight': 'fontWeight',
+            letterSpacing: 'letterSpacing',
+            lineHeight: 'lineHeight',
+            boxShadow: 'boxShadow',
+            'box-shadow': 'boxShadow',
+            opacity: 'opacity',
+          };
+          for (const [k, val] of Object.entries(mixin.styles ?? {})) {
+            const cssKey = previewKeys[k];
+            if (!cssKey) continue;
+            const raw = val.value;
+            if (typeof raw === 'string' && raw.trim()) {
+              previewCss[cssKey] = raw;
+            } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+              previewCss[cssKey] = raw;
+            }
+          }
+          if (previewCss.borderColor && !previewCss.borderStyle) {
+            previewCss.borderStyle = 'solid';
+            if (!previewCss.borderWidth) previewCss.borderWidth = '1px';
+          }
+
+          return (
+            <PcStyleMixinInspector
+              name={mixin.name}
+              sourceFile={mixin.sourceFile}
+              isPublic={mixin.isPublic}
+              target={mixin.target}
+              reuseCount={mixin.reuseCount}
+              extendsList={mixin.extends}
+              activeVariant={activeVar}
+              nestedVariants={mixin.nestedVariants ?? []}
+              availableStateOptions={availableStateOptions}
+              styles={mixinStyles}
+              pseudoStyles={mixinPseudos}
+              globalStyles={mixinGlobals}
+              globalTargetSuggestions={mixinTargetSuggestions}
+              tokenSuggestions={pcTokenSuggestions}
+              previewCss={previewCss as React.CSSProperties}
+              onSelectVariant={(nextVar) =>
+                send({
+                  type: 'ui/styleMixinSelected',
+                  mixin: { ...selectedStyleMixin, activeVariant: nextVar },
+                })
+              }
+              onClose={() => send({ type: 'ui/styleMixinSelected', mixin: null })}
+              onSetDecl={
+                props.onPcLayerMutate
+                  ? (property, rawValue) =>
+                      props.onPcLayerMutate!(
+                        {
+                          op: 'setStyleMixinNestedDecl',
+                          mixinName: mixin.name,
+                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                          property,
+                          value: parseRawToPcExpr(rawValue),
+                        },
+                        `Set ${mixin.name}.${property}`,
+                      )
+                  : undefined
+              }
+              onRemoveDecl={
+                props.onPcLayerMutate
+                  ? (property) =>
+                      props.onPcLayerMutate!(
+                        {
+                          op: 'removeStyleMixinNestedDecl',
+                          mixinName: mixin.name,
+                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                          property,
+                        },
+                        `Remove ${mixin.name}.${property}`,
+                      )
+                  : undefined
+              }
+              onSetPseudoDecl={
+                props.onPcLayerMutate
+                  ? (pseudo, property, rawValue) =>
+                      props.onPcLayerMutate!(
+                        {
+                          op: 'setStyleMixinNestedDecl',
+                          mixinName: mixin.name,
+                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                          pseudo,
+                          property,
+                          value: parseRawToPcExpr(rawValue),
+                        },
+                        `Set ${mixin.name}${pseudo}.${property}`,
+                      )
+                  : undefined
+              }
+              onRemovePseudoDecl={
+                props.onPcLayerMutate
+                  ? (pseudo, property) =>
+                      props.onPcLayerMutate!(
+                        {
+                          op: 'removeStyleMixinNestedDecl',
+                          mixinName: mixin.name,
+                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                          pseudo,
+                          property,
+                        },
+                        `Remove ${mixin.name}${pseudo}.${property}`,
+                      )
+                  : undefined
+              }
+              onSetGlobalDecl={
+                props.onPcLayerMutate
+                  ? (globalTarget, property, rawValue) =>
+                      props.onPcLayerMutate!(
+                        {
+                          op: 'setStyleMixinNestedDecl',
+                          mixinName: mixin.name,
+                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                          globalTarget,
+                          property,
+                          value: parseRawToPcExpr(rawValue),
+                        },
+                        `Set ${mixin.name} global "${globalTarget}".${property}`,
+                      )
+                  : undefined
+              }
+              onRemoveGlobalDecl={
+                props.onPcLayerMutate
+                  ? (globalTarget, property) =>
+                      props.onPcLayerMutate!(
+                        {
+                          op: 'removeStyleMixinNestedDecl',
+                          mixinName: mixin.name,
+                          ...(activeCombo.length > 0 ? { variantCombo: activeCombo } : {}),
+                          globalTarget,
+                          property,
+                        },
+                        `Remove ${mixin.name} global "${globalTarget}".${property}`,
+                      )
+                  : undefined
+              }
+            />
+          );
+        })()
+      : null;
+
   const combinedPropertiesFooter =
     pcPropertiesNode || dialsFooter ? (
       <>
@@ -1339,8 +1551,14 @@ export function RightPanel(props: {
       onResize={(nextWidth) => send({ type: 'ui/panelResized', side: 'right', width: nextWidth })}
       activeTab={props.hideChat && activeTab === 'chat' ? 'design' : activeTab}
       hideChat={props.hideChat}
-      scopeTitle={isMultiSelect ? `${selectedEntityIds.length} items selected` : scopeTitle}
-      canStepBack={isMultiSelect || scope.kind !== 'project'}
+      scopeTitle={
+        isMultiSelect
+          ? `${selectedEntityIds.length} items selected`
+          : selectedStyleMixin
+            ? `style ${selectedStyleMixin.name}`
+            : scopeTitle
+      }
+      canStepBack={isMultiSelect || Boolean(selectedStyleMixin) || scope.kind !== 'project'}
       messages={syncedNotes}
       pinnedThreadView={pinnedThreadView}
       typingLabels={activeThreadTypingLabels}
@@ -1429,13 +1647,17 @@ export function RightPanel(props: {
         });
       }}
       onCancelTurn={() => send({ type: 'ui/turnCancelled' })}
-      inspectorSections={isMultiSelect ? [] : designSections}
-      propertiesSections={isMultiSelect ? [] : propertiesSections}
+      inspectorSections={isMultiSelect || styleMixinInspectorNode ? [] : designSections}
+      propertiesSections={isMultiSelect || styleMixinInspectorNode ? [] : propertiesSections}
       diagnosticsBanner={null}
-      statesSection={isMultiSelect ? undefined : statesSection}
-      transitionSection={isMultiSelect ? undefined : transitionSection}
-      designPopover={isMultiSelect ? null : activePopoverNode}
-      dialsFooter={isMultiSelect ? multiSelectionCard : (pcDesignNode ?? pageOverviewNode ?? undefined)}
+      statesSection={isMultiSelect || styleMixinInspectorNode ? undefined : statesSection}
+      transitionSection={isMultiSelect || styleMixinInspectorNode ? undefined : transitionSection}
+      designPopover={isMultiSelect || styleMixinInspectorNode ? null : activePopoverNode}
+      dialsFooter={
+        isMultiSelect
+          ? multiSelectionCard
+          : (styleMixinInspectorNode ?? pcDesignNode ?? pageOverviewNode ?? undefined)
+      }
       propertiesFooter={isMultiSelect ? undefined : combinedPropertiesFooter}
       onSaveColorToken={props.onSaveColorToken}
       colorTokenTargetLabel={colorTokenTargetLabel}
@@ -1454,7 +1676,13 @@ export function RightPanel(props: {
       }
       onToggleOpen={() => send({ type: 'ui/panelToggled', side: 'right' })}
       onControlDragStateChange={props.onControlDragStateChange}
-      onStepBack={() => send({ type: 'ui/scopeBackPressed' })}
+      onStepBack={() => {
+        if (selectedStyleMixin) {
+          send({ type: 'ui/styleMixinSelected', mixin: null });
+        } else {
+          send({ type: 'ui/scopeBackPressed' });
+        }
+      }}
       pinResolveAction={
         scope.kind === 'pin'
           ? {

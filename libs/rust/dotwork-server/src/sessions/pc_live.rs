@@ -2376,6 +2376,54 @@ public component {comp_name} {{\n\
         Ok(inspected)
     }
 
+    /// Tier 2 on-demand Designer `public style` / style mixin inspection (`paperclip::inspect_style_mixin`),
+    /// returning `(rev, target, workspace_reuse_count, inspected_mixin)` so Studio renders standalone style
+    /// assets via a discriminated union without masquerading as a canvas node.
+    pub fn pc_inspect_style_mixin(
+        &self,
+        session_id: &str,
+        entry_path: Option<&str>,
+        file: &str,
+        mixin_name: &str,
+        active_variants: &[String],
+    ) -> Result<(u64, String, usize, paperclip::InspectedStyleMixin), String> {
+        let (rev, graph, all_files) = {
+            let mut guard = self.sessions.write();
+            let s = guard
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Session \"{session_id}\" not found."))?;
+            let rev = s.rev;
+            let files = s.effective_pc_files();
+            let target_entry = if files.contains_key(file) {
+                file.to_string()
+            } else {
+                resolve_pc_entry_path(&s.pc_entries, &files, entry_path)?
+            };
+            let loader = SessionPcLoader::for_session(s, &files, self.allowed_roots());
+            let graph =
+                paperclip::PcGraph::load_cached(&target_entry, &loader, &mut s.pc_ast_cache)?;
+            (rev, graph, files)
+        };
+        let variant_set: std::collections::BTreeSet<String> =
+            active_variants.iter().cloned().collect();
+        let inspected = paperclip::inspect_style_mixin(&graph, file, mixin_name, &variant_set)
+            .ok_or_else(|| format!("Style mixin \"{mixin_name}\" not found in \"{file}\"."))?;
+        let target = graph
+            .documents
+            .get(file)
+            .map(|d| d.effective_target().to_string())
+            .unwrap_or_else(|| "html".to_string());
+        let mut parsed_docs = std::collections::BTreeMap::new();
+        for (p, src) in &all_files {
+            if let Ok(doc) = paperclip::parse_document(src, p) {
+                parsed_docs.insert(p.clone(), (doc, src.clone()));
+            }
+        }
+        let source_map = paperclip::source_map::build_workspace_source_map(&parsed_docs);
+        let reuse_count = source_map.style_mixin_reuse_count(file, mixin_name);
+        Ok((rev, target, reuse_count, inspected))
+    }
+
     /// Copy-on-Write *Override in this instance*: materializes the defining component's fallback
     /// children for `(instance_id, slot_name)` (substituting props and qualifying/inlining
     /// cross-file tokens, mixins, and components) into an explicit `insert <slot_name> { ... }`

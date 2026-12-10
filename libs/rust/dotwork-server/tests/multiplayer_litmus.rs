@@ -4261,3 +4261,81 @@ async fn l22_headless_agent_isolation_never_borrows_other_bound_windows_or_crash
     tab_m1.close();
     tab_m2.close();
 }
+
+#[test]
+fn ai_dry_run_blocks_overlapping_canvas_frames_and_brief_exposes_next_frame_origin() {
+    let (store, ws_id, _tmp) = make_multi_file_store();
+
+    // 1. Overlapping `@frame(...)` artboards fail AI off-screen verification (`ok: false`)
+    //    with exact `suggestedFrame` coordinates so the AI self-corrects before publishing live.
+    let overlapping_pc = r#"target html
+
+/**
+ * @frame(x: 40, y: 40, width: 400, height: 300)
+ */
+public component HeroA {
+  render div root {
+    text "Hero A"
+  }
+}
+
+/**
+ * @frame(x: 40, y: 40, width: 400, height: 300)
+ */
+public component HeroB {
+  render div root {
+    text "Hero B"
+  }
+}
+"#;
+    let bad = store
+        .dry_run_verify_pc_text(&ws_id, "header.pc", overlapping_pc)
+        .expect("dry_run_verify_pc_text");
+    assert_eq!(
+        bad["ok"], false,
+        "overlapping frames must block AI dry-run verification: {bad:#}"
+    );
+    let overlap_diag = bad["diagnostics"]
+        .as_array()
+        .expect("diagnostics array")
+        .iter()
+        .find(|d| d["ruleId"].as_str() == Some("no-overlapping-frames"))
+        .unwrap_or_else(|| panic!("expected no-overlapping-frames diagnostic, got: {bad:#}"));
+    assert_eq!(overlap_diag["severity"].as_str(), Some("error"));
+    assert_eq!(
+        overlap_diag["fixContext"]["suggestedFrame"]["x"].as_f64(),
+        Some(488.0)
+    );
+    assert_eq!(
+        overlap_diag["fixContext"]["suggestedFrame"]["y"].as_f64(),
+        Some(40.0)
+    );
+
+    // 2. Moving HeroB to the suggested non-overlapping slot passes cleanly!
+    let clean_pc = overlapping_pc.replace(
+        "/**\n * @frame(x: 40, y: 40, width: 400, height: 300)\n */\npublic component HeroB",
+        "/**\n * @frame(x: 488, y: 40, width: 400, height: 300)\n */\npublic component HeroB",
+    );
+    let good = store
+        .dry_run_verify_pc_text(&ws_id, "header.pc", &clean_pc)
+        .expect("dry_run_verify_pc_text");
+    assert_eq!(
+        good["ok"], true,
+        "non-overlapping frames must pass AI dry-run verification: {good:#}"
+    );
+
+    // 3. After writing the clean framed file, `brief_session` surfaces `canvasFrames`
+    //    and a guaranteed-clear `nextFrameOrigin` right in Step 0!
+    store
+        .write_pc_file(&ws_id, "header.pc", &clean_pc, "test")
+        .expect("write clean header.pc");
+    let (brief, _) = store
+        .brief_session(&ws_id, None, Some(4_000))
+        .expect("brief_session");
+    let frames = brief["canvasFrames"]
+        .as_array()
+        .expect("canvasFrames in brief");
+    assert_eq!(frames.len(), 2, "expected 2 canvasFrames: {brief:#}");
+    assert_eq!(brief["nextFrameOrigin"]["x"].as_f64(), Some(936.0));
+    assert_eq!(brief["nextFrameOrigin"]["y"].as_f64(), Some(40.0));
+}

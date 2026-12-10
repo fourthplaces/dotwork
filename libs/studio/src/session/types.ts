@@ -688,6 +688,8 @@ export type {
   PcInferredUnionBranch,
   PcInferredVariant,
   PcInspectedNode,
+  PcInspectedStyleMixin,
+  PcInspectedTarget,
   PcInspectedSlotInfo,
   PcLayerKind,
   PcLayerNode,

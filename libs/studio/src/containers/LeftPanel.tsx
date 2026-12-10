@@ -12,6 +12,7 @@ import {
   type LeftLayerTreeActions,
   type LeftPcPageEntry,
   type LeftPcSearchSymbol,
+  type LeftSidebarSection,
 } from '@dotwork/ui';
 import { useDotwork, useSend } from '../app/hooks.ts';
 import { enterComponentWorkshop } from '../app/componentWorkshop.ts';
@@ -79,6 +80,7 @@ export function LeftPanel(
   const activeCanvasId = useDotwork((s) => s.stage.activeCanvasId);
   const playtest = useDotwork((s) => s.stage.playtest);
   const pcInterface = useDotwork((s) => s.stage.pcInterface);
+  const selectedStyleMixin = useDotwork((s) => s.stage.selectedStyleMixin);
   const storePcPages = useDotwork((s) => s.session.pcPages);
   const storeActivePcPath = useDotwork((s) => s.session.activePcPath);
   const storePcProjectIndex = useDotwork((s) => s.session.pcProjectIndex);
@@ -108,6 +110,43 @@ export function LeftPanel(
     }
     return out;
   }, [props.pcSearchSymbols, storePcProjectIndex]);
+  const styleSections = useMemo<LeftSidebarSection[]>(() => {
+    const entries: Array<{ file: string; name: string; label: string }> = [];
+    const seen = new Set<string>();
+    const pushMixin = (file: string, name: string, isPublic?: boolean) => {
+      const key = `${file}::${name}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      entries.push({ file, name, label: isPublic ? name : `${name} (local)` });
+    };
+    for (const sm of pcInterface?.styleMixins ?? []) {
+      pushMixin(sm.file, sm.name, sm.isPublic);
+    }
+    for (const sl of storePcProjectIndex?.styleLibraries ?? []) {
+      for (const sName of sl.styles ?? []) {
+        pushMixin(sl.path, sName, true);
+      }
+    }
+    if (entries.length === 0) return [];
+    return [
+      {
+        id: 'pc-styles',
+        title: 'Styles',
+        items: entries.map((e) => ({
+          id: `${e.file}::${e.name}`,
+          label: e.label,
+          active:
+            selectedStyleMixin?.file === e.file && selectedStyleMixin?.name === e.name,
+        })),
+        onSelect: (item) => {
+          const hit = entries.find((e) => `${e.file}::${e.name}` === item.id);
+          if (!hit) return;
+          send({ type: 'ui/styleMixinSelected', mixin: { file: hit.file, name: hit.name } });
+        },
+      },
+    ];
+  }, [pcInterface?.styleMixins, storePcProjectIndex?.styleLibraries, selectedStyleMixin, send]);
+
   const activeDocVariants = useDotwork((s) => s.stage.activeDocVariants);
   const mountedArtifacts = useDotwork((s) => s.stage.mountedArtifacts);
   const runtimeLayers = useDotwork((s) => s.stage.runtimeLayers);
@@ -444,8 +483,10 @@ export function LeftPanel(
       pcPages={effectivePcPages}
       activePcPagePath={effectiveActivePcPath}
       pcSearchSymbols={effectivePcSearchSymbols}
+      sections={styleSections.length > 0 ? styleSections : undefined}
       focusFilesSearchNonce={props.focusFilesSearchNonce}
       onSelectPcPage={props.onSelectPcPage}
+      onSelectStyleMixin={(mixin) => send({ type: 'ui/styleMixinSelected', mixin })}
       onCreatePcPage={props.onCreatePcPage}
       onPreviewRenamePcPage={
         props.onPcRefactor

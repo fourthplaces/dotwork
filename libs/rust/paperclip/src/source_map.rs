@@ -58,6 +58,9 @@ pub struct PcSourceMapEntry {
     pub tokens: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<String>,
+    /// Canonical `"<file>#<MixinName>"` keys of `public style` / `style` mixins extended by this node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub style_mixins: Vec<String>,
     /// Exact verbatim `.pc` expression sliced from source at `span.start..span.end`.
     pub expression: String,
 }
@@ -71,6 +74,9 @@ pub struct PcSourceMap {
     /// Workspace-wide reuse counts keyed by `"<file>#<ComponentName>"`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub component_reuse_counts: BTreeMap<String, usize>,
+    /// Workspace-wide reuse counts keyed by `"<file>#<StyleMixinName>"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub style_mixin_reuse_counts: BTreeMap<String, usize>,
 }
 
 impl PcSourceMap {
@@ -95,6 +101,13 @@ impl PcSourceMap {
     pub fn reuse_count(&self, file: &str, component: &str) -> usize {
         self.component_reuse_counts
             .get(&format!("{file}#{component}"))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn style_mixin_reuse_count(&self, file: &str, mixin_name: &str) -> usize {
+        self.style_mixin_reuse_counts
+            .get(&format!("{file}#{mixin_name}"))
             .copied()
             .unwrap_or(0)
     }
@@ -200,6 +213,36 @@ fn collect_tokens_from_styles(styles: &[StyleBlock], out: &mut BTreeSet<String>)
     }
 }
 
+fn collect_style_mixins_from_styles(
+    file: &str,
+    import_map: &BTreeMap<String, String>,
+    styles: &[StyleBlock],
+    out: &mut BTreeSet<String>,
+    reuse_counts: &mut BTreeMap<String, usize>,
+) {
+    for sb in styles {
+        for ext in &sb.extends {
+            let key = if ext.segments.len() >= 2 {
+                let ns = &ext.segments[0];
+                let name = ext.segments[1..].join(".");
+                if let Some(target_file) = import_map.get(ns) {
+                    format!("{target_file}#{name}")
+                } else {
+                    format!("{file}#{}", ext.segments.join("."))
+                }
+            } else if let Some(name) = ext.segments.first() {
+                format!("{file}#{name}")
+            } else {
+                continue;
+            };
+            if out.insert(key.clone()) {
+                *reuse_counts.entry(key).or_insert(0) += 1;
+            }
+        }
+        collect_style_mixins_from_styles(file, import_map, &sb.nested_styles, out, reuse_counts);
+    }
+}
+
 fn is_generic_root_name(name: &str) -> bool {
     matches!(name.trim().to_ascii_lowercase().as_str(), "root" | "container" | "wrapper")
 }
@@ -237,6 +280,7 @@ fn walk_element(
     local_components: &BTreeSet<String>,
     nodes: &mut BTreeMap<String, PcSourceMapEntry>,
     reuse_counts: &mut BTreeMap<String, usize>,
+    style_mixin_reuse_counts: &mut BTreeMap<String, usize>,
 ) {
     let key = format!("{file}#{}", el.id);
     let is_inst = !is_root && is_component_call(el, local_components);
@@ -283,6 +327,14 @@ fn walk_element(
     for (_, arg_expr) in &el.args {
         collect_tokens_from_expr(arg_expr, &mut token_set);
     }
+    let mut style_mixin_set = BTreeSet::new();
+    collect_style_mixins_from_styles(
+        file,
+        import_map,
+        &el.styles,
+        &mut style_mixin_set,
+        style_mixin_reuse_counts,
+    );
 
     let span = make_source_span(source, el.span.start, el.span.end, el.span.line, el.span.col);
     let expression = slice_expression(source, span.start, span.end);
@@ -308,6 +360,7 @@ fn walk_element(
             } else {
                 Vec::new()
             },
+            style_mixins: style_mixin_set.into_iter().collect(),
             expression,
         },
     );
@@ -323,6 +376,7 @@ fn walk_element(
         local_components,
         nodes,
         reuse_counts,
+        style_mixin_reuse_counts,
     );
 }
 
@@ -338,6 +392,7 @@ fn walk_children(
     local_components: &BTreeSet<String>,
     nodes: &mut BTreeMap<String, PcSourceMapEntry>,
     reuse_counts: &mut BTreeMap<String, usize>,
+    style_mixin_reuse_counts: &mut BTreeMap<String, usize>,
 ) {
     for child in children {
         match child {
@@ -353,6 +408,7 @@ fn walk_children(
                 local_components,
                 nodes,
                 reuse_counts,
+                style_mixin_reuse_counts,
             ),
             ChildNode::Text {
                 id,
@@ -364,6 +420,14 @@ fn walk_children(
                 let key = format!("{file}#{id}");
                 let mut token_set = BTreeSet::new();
                 collect_tokens_from_styles(styles, &mut token_set);
+                let mut style_mixin_set = BTreeSet::new();
+                collect_style_mixins_from_styles(
+                    file,
+                    import_map,
+                    styles,
+                    &mut style_mixin_set,
+                    style_mixin_reuse_counts,
+                );
                 let src_span = make_source_span(source, span.start, span.end, span.line, span.col);
                 let expression = slice_expression(source, src_span.start, src_span.end);
                 let raw_name = name.clone().filter(|s| !s.trim().is_empty());
@@ -385,6 +449,7 @@ fn walk_children(
                         instance_of: None,
                         tokens: token_set.into_iter().collect(),
                         variants: Vec::new(),
+                        style_mixins: style_mixin_set.into_iter().collect(),
                         expression,
                     },
                 );
@@ -399,6 +464,14 @@ fn walk_children(
                 let key = format!("{file}#{id}");
                 let mut token_set = BTreeSet::new();
                 collect_tokens_from_styles(styles, &mut token_set);
+                let mut style_mixin_set = BTreeSet::new();
+                collect_style_mixins_from_styles(
+                    file,
+                    import_map,
+                    styles,
+                    &mut style_mixin_set,
+                    style_mixin_reuse_counts,
+                );
                 let src_span = make_source_span(source, span.start, span.end, span.line, span.col);
                 let expression = slice_expression(source, src_span.start, src_span.end);
                 nodes.insert(
@@ -418,6 +491,7 @@ fn walk_children(
                         instance_of: None,
                         tokens: token_set.into_iter().collect(),
                         variants: Vec::new(),
+                        style_mixins: style_mixin_set.into_iter().collect(),
                         expression,
                     },
                 );
@@ -432,6 +506,7 @@ fn walk_children(
                     local_components,
                     nodes,
                     reuse_counts,
+                    style_mixin_reuse_counts,
                 );
             }
             ChildNode::Insert {
@@ -460,6 +535,7 @@ fn walk_children(
                         instance_of: None,
                         tokens: Vec::new(),
                         variants: Vec::new(),
+                        style_mixins: Vec::new(),
                         expression,
                     },
                 );
@@ -474,6 +550,7 @@ fn walk_children(
                     local_components,
                     nodes,
                     reuse_counts,
+                    style_mixin_reuse_counts,
                 );
             }
         }
@@ -484,6 +561,7 @@ fn walk_children(
 pub fn build_workspace_source_map(docs: &BTreeMap<String, (Document, String)>) -> PcSourceMap {
     let mut nodes: BTreeMap<String, PcSourceMapEntry> = BTreeMap::new();
     let mut reuse_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut style_mixin_reuse_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut files: Vec<String> = Vec::with_capacity(docs.len());
 
     for (file, (doc, source)) in docs {
@@ -513,6 +591,7 @@ pub fn build_workspace_source_map(docs: &BTreeMap<String, (Document, String)>) -
                     &local_components,
                     &mut nodes,
                     &mut reuse_counts,
+                    &mut style_mixin_reuse_counts,
                 );
             }
         }
@@ -523,5 +602,6 @@ pub fn build_workspace_source_map(docs: &BTreeMap<String, (Document, String)>) -
         files,
         nodes,
         component_reuse_counts: reuse_counts,
+        style_mixin_reuse_counts,
     }
 }

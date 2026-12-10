@@ -1543,3 +1543,94 @@ fn completes_and_hovers_style_global_portable_triggers_and_enter_pose() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lsp_emits_overlapping_frame_diagnostic_and_one_click_quick_fix() {
+    let tmp = std::env::temp_dir().join("pc_lsp_overlapping_frames_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let board_path = tmp.join("board.pc");
+    let board_src = r#"target html
+
+/**
+ * @frame(x: 40, y: 40, width: 400, height: 300)
+ */
+public component FrameA {
+  render div root {
+    text "A"
+  }
+}
+
+/**
+ * @frame(x: 40, y: 40, width: 400, height: 300)
+ */
+public component FrameB {
+  render div root {
+    text "B"
+  }
+}
+"#;
+    std::fs::write(&board_path, board_src).unwrap();
+
+    let mut server = new_test_server();
+    init_server(&mut server, &tmp);
+    let (board_uri, _, open_msgs) = open_file(&mut server, &board_path);
+
+    // 1. `publishDiagnostics` emits `pc.lint.no-overlapping-frames` on FrameB.
+    let diags = open_msgs
+        .iter()
+        .find(|m| m["method"].as_str() == Some("textDocument/publishDiagnostics"))
+        .and_then(|m| m["params"]["diagnostics"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let overlap_diag = diags
+        .iter()
+        .find(|d| d["code"].as_str() == Some("pc.lint.no-overlapping-frames"))
+        .unwrap_or_else(|| panic!("expected pc.lint.no-overlapping-frames diagnostic, got: {diags:#?}"));
+    assert!(
+        overlap_diag["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("FrameB"),
+        "unexpected diagnostic message: {overlap_diag:#?}"
+    );
+
+    // 2. Requesting `textDocument/codeAction` on FrameB's line returns a preferred Quick Fix
+    //    that rewrites ONLY FrameB's `@frame(...)` annotation to `(488, 40)`.
+    let diag_line = overlap_diag["range"]["start"]["line"].as_u64().unwrap();
+    let resp = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 301,
+        "method": "textDocument/codeAction",
+        "params": {
+            "textDocument": { "uri": board_uri },
+            "range": {
+                "start": { "line": diag_line, "character": 0 },
+                "end": { "line": diag_line, "character": 24 }
+            }
+        }
+    }));
+    let actions = resp[0]["result"].as_array().expect("code actions array");
+    let move_fix = actions
+        .iter()
+        .find(|a| {
+            a["title"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Move `@frame` of `FrameB` to (488, 40)")
+        })
+        .unwrap_or_else(|| panic!("expected Move @frame quick fix, got: {actions:#?}"));
+    let edits = move_fix["edit"]["changes"][&board_uri]
+        .as_array()
+        .expect("workspace edit");
+    assert_eq!(edits.len(), 1);
+    assert_eq!(
+        edits[0]["newText"].as_str(),
+        Some("@frame(x: 488, y: 40, width: 400, height: 300)")
+    );
+    // Edit must target the `@frame(...)` line (line 12, 0-based), NOT the `public component` line!
+    assert_eq!(edits[0]["range"]["start"]["line"].as_u64(), Some(12));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

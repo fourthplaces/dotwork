@@ -174,6 +174,9 @@ pub fn inspect_node_with_registry(
             .unwrap_or_else(|| comp.id.clone());
         let bindings = build_prop_bindings(comp, &BTreeMap::new());
         let mut comp_variants = global_active_variants.clone();
+        if let Some((_, _, fw, fh)) = comp.doc.as_ref().and_then(|d| d.frame_bounds()) {
+            apply_viewport_variants(graph, Some(comp), fw, fh, &mut comp_variants);
+        }
         apply_derived_variants_from_bindings(
             graph,
             &graph.entry,
@@ -199,7 +202,9 @@ pub fn inspect_node_with_registry(
         // Direct hit on component definition (`render.id`, `comp.id`, or component name)
         if target_virt_id == comp_virt || target_virt_id == comp.id || target_virt_id == comp.name {
             if let Some(ref root) = comp.render {
-                let mut node = eval_single_element(graph, root, &ctx, PcLayerKind::Component);
+                let mut root_ctx = ctx.clone();
+                apply_element_mode_variants(graph, &graph.entry, root, &mut root_ctx.active_variants);
+                let mut node = eval_single_element(graph, root, &root_ctx, PcLayerKind::Component);
                 node.virt_id = comp_virt;
                 node.name = Some(comp.name.clone());
                 return Ok(node);
@@ -270,6 +275,83 @@ pub fn inspect_node_with_registry(
     ))
 }
 
+fn eval_viewport_cmp(lhs: f64, op: &str, rhs: f64) -> bool {
+    match op {
+        "<" => lhs < rhs,
+        "<=" => lhs <= rhs,
+        ">" => lhs > rhs,
+        ">=" => lhs >= rhs,
+        "==" => (lhs - rhs).abs() < 1e-6,
+        "!=" => (lhs - rhs).abs() >= 1e-6,
+        _ => false,
+    }
+}
+
+fn eval_viewport_trigger_combos(combos: &[Vec<TriggerAtom>], width: f64, height: f64) -> bool {
+    combos.iter().any(|group| {
+        !group.is_empty()
+            && group.iter().all(|atom| match crate::ast::parse_universal_query_atom(atom) {
+                Some(crate::ast::UniversalQuery::ViewportWidth { op, value_px }) => {
+                    eval_viewport_cmp(width, &op, value_px)
+                }
+                Some(crate::ast::UniversalQuery::ViewportHeight { op, value_px }) => {
+                    eval_viewport_cmp(height, &op, value_px)
+                }
+                Some(crate::ast::UniversalQuery::ViewportOrientation(o)) => {
+                    if o == "landscape" {
+                        width > height
+                    } else {
+                        height >= width
+                    }
+                }
+                _ => false,
+            })
+    })
+}
+
+fn apply_viewport_variants(
+    graph: &PcGraph,
+    comp: Option<&ComponentDecl>,
+    width: f64,
+    height: f64,
+    active_variants: &mut BTreeSet<String>,
+) {
+    for (file, doc) in &graph.documents {
+        for dv in &doc.variants {
+            if !dv.triggers.is_empty() && eval_viewport_trigger_combos(&dv.triggers, width, height) {
+                let canonical = graph.canonical_doc_variant_id(file, &[], &dv.name);
+                active_variants.insert(canonical);
+                active_variants.insert(dv.name.clone());
+            }
+        }
+    }
+    if let Some(c) = comp {
+        for v in &c.variants {
+            if let VariantKind::Boolean { name, triggers } = &v.kind {
+                if !triggers.is_empty() && eval_viewport_trigger_combos(triggers, width, height) {
+                    active_variants.insert(name.clone());
+                }
+            }
+        }
+    }
+}
+
+fn apply_element_mode_variants(
+    graph: &PcGraph,
+    file: &str,
+    el: &ElementNode,
+    active_variants: &mut BTreeSet<String>,
+) {
+    if let Some((_, mode_expr)) = el.args.iter().find(|(k, _)| k == "mode") {
+        for res in graph.resolve_mode_arg(file, mode_expr) {
+            if let Ok((canonical, raw_name)) = res {
+                active_variants.insert(canonical);
+                active_variants.insert(raw_name);
+            }
+        }
+    }
+}
+
 fn search_element(
     graph: &PcGraph,
     el: &ElementNode,
@@ -280,14 +362,9 @@ fn search_element(
     // Propagate typed `mode: t.block` / `mode: [t.dark, t.block]` into active variants for this
     // element and its entire subtree so Studio Inspector displays live remapped token values!
     let mut mode_ctx_owned: Option<ScopeCtx<'_>> = None;
-    if let Some((_, mode_expr)) = el.args.iter().find(|(k, _)| k == "mode") {
+    if el.args.iter().any(|(k, _)| k == "mode") {
         let mut next = ctx.clone();
-        for res in graph.resolve_mode_arg(ctx.file, mode_expr) {
-            if let Ok((canonical, raw_name)) = res {
-                next.active_variants.insert(canonical);
-                next.active_variants.insert(raw_name);
-            }
-        }
+        apply_element_mode_variants(graph, ctx.file, el, &mut next.active_variants);
         mode_ctx_owned = Some(next);
     }
     let ctx = mode_ctx_owned.as_ref().unwrap_or(ctx);

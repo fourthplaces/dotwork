@@ -34,6 +34,8 @@ export interface PcSourceMapEntry {
   instanceOf?: PcInstanceTarget;
   tokens?: string[];
   variants?: string[];
+  /** Canonical `"<file>#<StyleMixinName>"` keys of `public style` / `style` mixins extended by this node. */
+  styleMixins?: string[];
   /** Verbatim `.pc` source expression sliced from `span.start..span.end`. */
   expression: string;
 }
@@ -43,6 +45,8 @@ export interface PcSourceMap {
   files: string[];
   nodes: Record<string, PcSourceMapEntry>;
   componentReuseCounts?: Record<string, number>;
+  /** Workspace-wide reuse counts keyed by `"<file>#<StyleMixinName>"`. */
+  styleMixinReuseCounts?: Record<string, number>;
 }
 
 /** Screen-space logical bounding box (CSS px on Web, pt on Apple, dp on Android). */

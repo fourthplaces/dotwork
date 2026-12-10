@@ -107,6 +107,14 @@ export type StageEvent =
   | { type: 'ui/pcComponentInserted'; componentName: string }
   | { type: 'stage/pcInterfaceSynced'; pcInterface: import('../../session/types.ts').PcGraphInterface | null }
   | { type: 'stage/pcInspectedSynced'; pcInspectedNode: import('../../session/types.ts').PcInspectedNode | null }
+  | {
+      type: 'ui/styleMixinSelected';
+      mixin: { file: string; name: string; activeVariant?: string | null } | null;
+    }
+  | {
+      type: 'stage/pcStyleMixinInspectedSynced';
+      pcInspectedStyleMixin: import('../../session/types.ts').PcInspectedStyleMixin | null;
+    }
   | { type: 'stage/computedSynced'; byNodeId: Record<string, ComputedNodeState>; selectionRev?: number }
   | { type: 'stage/pcDiagnosticsSynced'; diagnostics: import('../../session/types.ts').PcDiagnosticItem[] }
   | { type: 'stage/mountedArtifactsSynced'; artifacts: Record<string, CompiledMountArtifact>; merge?: boolean }

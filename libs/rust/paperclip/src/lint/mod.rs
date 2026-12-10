@@ -25,8 +25,12 @@ pub use index::{
     IndexedDesignToken, ResolvedStyleView, TokenMatrixIndex,
 };
 pub use report::{
-    apply_safe_fixes, make_lint_diagnostic, ActiveAllowance, DesignSystemReport, DiagnosticSpan,
-    LintFinding, LintFix, LintReport, ValidationReport,
+    apply_safe_fixes, find_preceding_frame_annotation_span, make_lint_diagnostic, ActiveAllowance,
+    DesignSystemReport, DiagnosticSpan, LintFinding, LintFix, LintReport, ValidationReport,
+};
+pub use rules::{
+    collect_document_frames, infer_canvas_frame_gap, next_non_overlapping_frame_origin,
+    CanvasFrameRect, DEFAULT_FRAME_GAP_PX,
 };
 
 use crate::ast::LintAllowDirective;
@@ -436,6 +440,11 @@ fn allow_applies_to_line(
     }
     for st in &doc.styles {
         if &st.id == target_id && style_covers_line(st, diag_line) {
+            return true;
+        }
+    }
+    for frame in &doc.frames {
+        if element_id_covers_line(frame, target_id, diag_line) {
             return true;
         }
     }

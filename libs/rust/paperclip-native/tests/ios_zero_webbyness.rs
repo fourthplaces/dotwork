@@ -707,6 +707,21 @@ struct Prism288RuntimeCheck {
                 }
             }
         }
+        // Verify nested `mode: [t.dark, t.block]` on a Light `pageSage` + `accentTeal` page preserves
+        // `pageSage` + `accentTeal` and resolves to Dark Sage + Dark Teal + Block (zero snap-back to Stone)!
+        let lightSageTeal = ThemeValues.resolve(colorScheme: .light, variants: ["pageSage", "accentTeal"], viewport: CGSize(width: 1024, height: 768))
+        let expectedDarkSageTealBlock = ThemeValues.resolve(colorScheme: .dark, variants: ["pageSage", "accentTeal", "block"], viewport: CGSize(width: 1024, height: 768))
+        let nestedDarkBlock = lightSageTeal.withModes(["dark", "block"])
+        assert(nestedDarkBlock.ground == expectedDarkSageTealBlock.ground, "nested mode: [t.dark, t.block] must preserve pageSage in dark mode!")
+        assert(nestedDarkBlock.accent == expectedDarkSageTealBlock.accent, "nested mode: [t.dark, t.block] must preserve accentTeal in dark mode!")
+        assert(nestedDarkBlock.field == expectedDarkSageTealBlock.field, "nested mode: [t.dark, t.block] must remap block field!")
+
+        // Verify viewport-aware `ThemeValues.resolve(..., viewport:)` triggers `mobile` (`viewport.width < 640px`)!
+        let phoneTheme = ThemeValues.resolve(colorScheme: .light, viewport: CGSize(width: 390, height: 844))
+        let tabletTheme = ThemeValues.resolve(colorScheme: .light, viewport: CGSize(width: 1024, height: 768))
+        assert(phoneTheme.bodySize == 17, "expected 390pt viewport to trigger mobile bodySize == 17, got \(phoneTheme.bodySize)")
+        assert(tabletTheme.bodySize == 14, "expected 1024pt viewport to keep desktop bodySize == 14, got \(tabletTheme.bodySize)")
+
         assert(checked == 288, "Expected 288 themes, got \(checked)")
         assert(seenGroundLight.count >= 10, "Expected distinct light page grounds, got \(seenGroundLight.count)")
         assert(seenGroundDark.count >= 10, "Expected distinct dark page grounds, got \(seenGroundDark.count)")
@@ -905,4 +920,286 @@ public component AdaptiveIpadCard {
             );
         }
     }
+
+    // 3-way parity: Jetpack Compose lowers `container.width < 360px` to `BoxWithConstraints`,
+    // `mode: [t.dark, t.block]` to `CompositionLocalProvider(LocalThemeValues provides ...withModes(...))`,
+    // and `target_chain` on `select(...)`!
+    let compose_src = r#"
+target compose
+import "./tokens.pc" as t
+
+public component AdaptiveComposeCard {
+  prop title: string = "Prism"
+  variant narrow trigger { container.width < 360px }
+
+  render Column root(mode: [t.dark, t.block]) {
+    style {
+      background: t.blockBg
+      padding: 16px
+    }
+    Text heading { text title }
+  }
+}
+"#;
+    let c_loader = MemoryFileLoader::default()
+        .with_file("tokens.pc", tokens)
+        .with_file("android.pc", compose_src);
+    let c_graph = PcGraph::load("android.pc", &c_loader).expect("load adaptive compose graph");
+    let c_out = paperclip_native::compile_compose_with_options(
+        &c_graph,
+        &paperclip_native::ComposeOptions {
+            target_chain: vec!["android".to_string(), "compose".to_string()],
+            ..Default::default()
+        },
+    )
+    .expect("compile adaptive compose");
+    assert!(
+        c_out.kotlin.contains("BoxWithConstraints(modifier = modifier)")
+            && c_out.kotlin.contains("maxWidth < 360.dp"),
+        "expected Compose BoxWithConstraints for container.width:\n{}",
+        c_out.kotlin
+    );
+    assert!(
+        c_out.kotlin.contains("LocalThemeValues = staticCompositionLocalOf")
+            && c_out.kotlin.contains("CompositionLocalProvider(LocalThemeValues provides LocalThemeValues.current.withModes(listOf(\"dark\", \"block\")))")
+            && c_out.kotlin.contains("LocalThemeValues.current.blockBg"),
+        "expected Compose reactive CompositionLocal ThemeValues + withModes:\n{}",
+        c_out.kotlin
+    );
+    assert!(
+        c_out.kotlin.contains("\"menu\""),
+        "expected Compose select() resolution via target_chain:\n{}",
+        c_out.kotlin
+    );
+}
+
+#[test]
+fn named_layer_native_interaction_hooks_parity_swiftui_and_compose_pass_swift6_and_ios_sim() {
+    use paperclip_native::{compile_compose, compose_schema};
+
+    let ios_src = r#"
+target swiftui
+
+public component InteractiveChip {
+  prop label: string = "All"
+  variant selected
+
+  render Button root(buttonStyle: "plain") {
+    Text chipLabel { text label }
+  }
+}
+
+public component FiltersAndComposer {
+  prop prompt: string = ""
+  prop savedOnly: bool = false
+  prop sortMode: string = "Recent"
+  prop minClaims: number = 2
+
+  render VStack root {
+    TextField promptInput(placeholder: "Ask about this feed...", text: prompt, submitLabel: "send")
+    TextField noteInput(placeholder: "Field note...", text: "", submitLabel: "done")
+    Toggle savedToggle(label: "Saved only", isOn: savedOnly)
+    Slider claimsSlider(value: minClaims, min: 1, max: 10, step: 1)
+    Picker sortPicker(label: "Sort", selection: sortMode, pickerStyle: "segmented") {
+      Text optRecent(tag: "Recent") { text "Recent" }
+      Text optClaims(tag: "Most Claims") { text "Most Claims" }
+    }
+    Menu actionMenu(label: "Actions", systemImage: "ellipsis.circle") {
+      Button bookmarkAction(label: "Bookmark")
+      Button hideAction(label: "Hide", role: "destructive")
+    }
+    Button sendButton(label: "Send", buttonStyle: "borderedProminent")
+  }
+}
+"#;
+
+    let mut reg = TargetSchemaRegistry::default();
+    reg.register(swiftui_schema());
+    reg.register(compose_schema());
+
+    let ios_graph = PcGraph::load(
+        "interactive.pc",
+        &MemoryFileLoader::default().with_file("interactive.pc", ios_src),
+    )
+    .expect("load interactive swiftui graph");
+    let ios_errors: Vec<_> = validate_graph(&ios_graph, &reg)
+        .into_iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(ios_errors.is_empty(), "SwiftUI schema errors: {ios_errors:#?}");
+
+    let sw = compile_swiftui(&ios_graph).expect("compile interactive SwiftUI");
+    let swift = &sw.swift;
+
+    // Root named Button exposes `onTap`; nested Buttons expose `on<Name>`
+    assert!(swift.contains("public var onTap: (@MainActor () -> Void)?"), "expected root onTap:\n{swift}");
+    assert!(swift.contains("Button(action: { onTap?() })"), "expected wired root Button:\n{swift}");
+    assert!(swift.contains("public var promptInput: Binding<String>?"), "expected promptInput Binding:\n{swift}");
+    assert!(swift.contains("public var onPromptInputSubmit: (@MainActor () -> Void)?"), "expected onPromptInputSubmit:\n{swift}");
+    assert!(swift.contains("public var noteInput: Binding<String>?"), "expected noteInput Binding:\n{swift}");
+    assert!(swift.contains("public var onNoteInputSubmit: (@MainActor () -> Void)?"), "expected onNoteInputSubmit:\n{swift}");
+    assert!(swift.contains("public var savedToggle: Binding<Bool>?"), "expected savedToggle Binding:\n{swift}");
+    assert!(swift.contains("public var claimsSlider: Binding<Double>?"), "expected claimsSlider Binding:\n{swift}");
+    assert!(swift.contains("step: 1.0"), "expected Slider step arg:\n{swift}");
+    assert!(swift.contains("public var sortPicker: Binding<String>?"), "expected sortPicker Binding:\n{swift}");
+    assert!(swift.contains("Text(\"Recent\")\n") && swift.contains(".tag(\"Recent\")"), "expected direct Picker option Text().tag():\n{swift}");
+    assert!(swift.contains("public var onBookmarkAction: (@MainActor () -> Void)?"), "expected Menu child Button hook:\n{swift}");
+    assert!(swift.contains("public var onHideAction: (@MainActor () -> Void)?"), "expected destructive Menu child Button hook:\n{swift}");
+    assert!(swift.contains("public var onSendButton: (@MainActor () -> Void)?"), "expected onSendButton hook:\n{swift}");
+
+    // Verify real Swift 6 host consumer compiles on BOTH macOS and iOS Simulator with zero-arg previews + live @State bindings!
+    let host_check = format!(
+        r#"{swift}
+
+struct InteractiveHostVerification: View {{
+    @State private var prompt: String = ""
+    @State private var note: String = ""
+    @State private var savedOnly: Bool = false
+    @State private var sortMode: String = "Recent"
+    @State private var minClaims: Double = 3
+    @State private var tapCount: Int = 0
+
+    var body: some View {{
+        VStack {{
+            // Zero-arg preview compatibility preserved
+            InteractiveChip()
+            FiltersAndComposer()
+
+            // Live interactive bindings & Swift 6 @MainActor closures
+            InteractiveChip(label: "Energy", selected: tapCount > 0, onTap: {{ tapCount += 1 }})
+            FiltersAndComposer(
+                prompt: prompt,
+                savedOnly: savedOnly,
+                sortMode: sortMode,
+                minClaims: minClaims,
+                promptInput: $prompt,
+                onPromptInputSubmit: {{ tapCount += 1 }},
+                noteInput: $note,
+                onNoteInputSubmit: {{ tapCount += 1 }},
+                savedToggle: $savedOnly,
+                claimsSlider: $minClaims,
+                sortPicker: $sortMode,
+                onBookmarkAction: {{ savedOnly.toggle() }},
+                onHideAction: {{ tapCount = 0 }},
+                onSendButton: {{ prompt = "" }}
+            )
+        }}
+    }}
+}}
+"#
+    );
+
+    if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
+        if sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("paperclip_named_hooks_macos_check.swift");
+            std::fs::write(&tmp, &host_check).unwrap();
+            let res = Command::new("swiftc")
+                .args(["-typecheck", "-swift-version", "6", "-sdk", &sdk_path, tmp.to_str().unwrap()])
+                .output()
+                .expect("run macOS swiftc");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "Named-layer hooks macOS Swift 6 typecheck FAILED:\n{}\n--- swift ---\n{host_check}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+        }
+    }
+
+    if let Ok(ios_sdk) = Command::new("xcrun")
+        .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
+        .output()
+    {
+        if ios_sdk.status.success() {
+            let sdk_path = String::from_utf8_lossy(&ios_sdk.stdout).trim().to_string();
+            let tmp = std::env::temp_dir().join("paperclip_named_hooks_ios_sim_check.swift");
+            std::fs::write(&tmp, &host_check).unwrap();
+            let res = Command::new("xcrun")
+                .env("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+                .args([
+                    "--sdk",
+                    "iphonesimulator",
+                    "swiftc",
+                    "-typecheck",
+                    "-swift-version",
+                    "6",
+                    "-target",
+                    "arm64-apple-ios17.0-simulator",
+                    "-sdk",
+                    &sdk_path,
+                    tmp.to_str().unwrap(),
+                ])
+                .output()
+                .expect("run iOS simulator swiftc");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                res.status.success(),
+                "Named-layer hooks iOS Simulator Swift 6 typecheck FAILED:\n{}\n--- swift ---\n{host_check}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+        }
+    }
+
+    // Jetpack Compose parity: same named-layer mental model -> Material 3 controls + nullable lambdas
+    let compose_src = r#"
+target compose
+
+public component ComposeFilterChip {
+  prop label: string = "All"
+
+  render Button root {
+    Text chipLabel { text label }
+  }
+}
+
+public component ComposeComposerPanel {
+  prop prompt: string = ""
+  prop savedOnly: bool = false
+  prop minClaims: number = 2
+
+  render Column root {
+    TextField promptInput(placeholder: "Ask about this feed...", text: prompt, submitLabel: "send")
+    Switch savedToggle(checked: savedOnly)
+    Slider claimsSlider(value: minClaims, min: 1, max: 10, step: 1)
+    Button sendButton(label: "Send")
+  }
+}
+"#;
+    let c_graph = PcGraph::load(
+        "compose_interactive.pc",
+        &MemoryFileLoader::default().with_file("compose_interactive.pc", compose_src),
+    )
+    .expect("load interactive compose graph");
+    let c_errors: Vec<_> = validate_graph(&c_graph, &reg)
+        .into_iter()
+        .filter(|d| matches!(d.severity, DiagnosticSeverity::Error))
+        .collect();
+    assert!(c_errors.is_empty(), "Compose schema errors: {c_errors:#?}");
+
+    let kt = compile_compose(&c_graph).expect("compile interactive Compose");
+    let kotlin = &kt.kotlin;
+
+    assert!(kotlin.contains("import androidx.compose.material3.Button"), "expected Material3 Button import:\n{kotlin}");
+    assert!(kotlin.contains("import androidx.compose.material3.OutlinedTextField"), "expected OutlinedTextField import:\n{kotlin}");
+    assert!(kotlin.contains("import androidx.compose.material3.Switch"), "expected Switch import:\n{kotlin}");
+    assert!(kotlin.contains("import androidx.compose.material3.Slider"), "expected Slider import:\n{kotlin}");
+    assert!(kotlin.contains("import androidx.compose.foundation.text.KeyboardActions"), "expected KeyboardActions import:\n{kotlin}");
+    assert!(kotlin.contains("import androidx.compose.foundation.text.KeyboardOptions"), "expected KeyboardOptions import:\n{kotlin}");
+    assert!(kotlin.contains("import androidx.compose.ui.text.input.ImeAction"), "expected ImeAction import:\n{kotlin}");
+
+    assert!(kotlin.contains("onClick: (() -> Unit)? = null"), "expected root Button onClick:\n{kotlin}");
+    assert!(kotlin.contains("onPromptInputChange: ((String) -> Unit)? = null"), "expected TextField onPromptInputChange:\n{kotlin}");
+    assert!(kotlin.contains("onPromptInputSubmit: (() -> Unit)? = null"), "expected TextField onPromptInputSubmit:\n{kotlin}");
+    assert!(kotlin.contains("onSavedToggleChange: ((Boolean) -> Unit)? = null"), "expected Switch onSavedToggleChange:\n{kotlin}");
+    assert!(kotlin.contains("onClaimsSliderChange: ((Float) -> Unit)? = null"), "expected Slider onClaimsSliderChange:\n{kotlin}");
+    assert!(kotlin.contains("onSendButtonClick: (() -> Unit)? = null"), "expected Button onSendButtonClick:\n{kotlin}");
+
+    assert!(kotlin.contains("OutlinedTextField(value = prompt, onValueChange = { onPromptInputChange?.invoke(it) }"), "expected wired OutlinedTextField:\n{kotlin}");
+    assert!(kotlin.contains("ImeAction.Send") && kotlin.contains("KeyboardActions(onAny = { onPromptInputSubmit?.invoke() })"), "expected keyboard submit wiring:\n{kotlin}");
+    assert!(kotlin.contains("Switch(checked = savedOnly, onCheckedChange = { onSavedToggleChange?.invoke(it) }"), "expected wired Switch:\n{kotlin}");
+    assert!(kotlin.contains("Slider(value = (minClaims).toFloat(), onValueChange = { onClaimsSliderChange?.invoke(it) }, valueRange = 1f..10f") && kotlin.contains("steps = 8"), "expected wired Slider with steps:\n{kotlin}");
+    assert!(kotlin.contains("Button(onClick = { onSendButtonClick?.invoke() }"), "expected wired Button:\n{kotlin}");
+    assert!(kotlin.contains("private fun ComposeComposerPanelPreview()"), "expected zero-arg @Preview preserved:\n{kotlin}");
 }

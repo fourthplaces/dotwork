@@ -125,7 +125,15 @@ export function createPcActions(deps: PcActionsDeps) {
       );
       return;
     }
-    const pcPath = activeScope?.sourceFile ? activeScope.sourceFile : parentPcPath;
+    const isStyleMixinOp = ops.every(
+      (o) => o.op === 'setStyleMixinNestedDecl' || o.op === 'removeStyleMixinNestedDecl',
+    );
+    const pcPath =
+      isStyleMixinOp && st.stage.selectedStyleMixin?.file
+        ? st.stage.selectedStyleMixin.file
+        : activeScope?.sourceFile
+          ? activeScope.sourceFile
+          : parentPcPath;
     void sessionClient
       .mutatePc(pcPath, ops, 'designer', label)
       .then((snap) => {
@@ -147,6 +155,13 @@ export function createPcActions(deps: PcActionsDeps) {
             ...(postSt.stage.playtest?.variants ?? []).filter((v) => v.active).map((v) => v.id),
           ]),
         );
+        const selMixin = postSt.stage.selectedStyleMixin;
+        const mixinVariants = selMixin
+          ? [
+              ...postSt.stage.activeDocVariants,
+              ...(selMixin.activeVariant ? [selMixin.activeVariant] : []),
+            ]
+          : [];
         void Promise.all([
           sessionClient.getPcInterface(parentPcPath).catch(() => null),
           inspectVirtId
@@ -158,12 +173,28 @@ export function createPcActions(deps: PcActionsDeps) {
                 })
                 .catch(() => null)
             : Promise.resolve(null),
-        ]).then(([iface, inspected]) => {
+          selMixin
+            ? sessionClient
+                .inspectPcStyleMixin({
+                  entry: parentPcPath,
+                  file: selMixin.file,
+                  name: selMixin.name,
+                  activeVariants: mixinVariants.length > 0 ? mixinVariants : undefined,
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]).then(([iface, inspected, inspectedMixin]) => {
           if (iface) {
             deps.dispatch({ type: 'stage/pcInterfaceSynced', pcInterface: iface });
           }
           if (inspected) {
             deps.dispatch({ type: 'stage/pcInspectedSynced', pcInspectedNode: inspected });
+          }
+          if (inspectedMixin) {
+            deps.dispatch({
+              type: 'stage/pcStyleMixinInspectedSynced',
+              pcInspectedStyleMixin: inspectedMixin,
+            });
           }
         });
       })

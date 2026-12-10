@@ -64,6 +64,7 @@ export const stageSessionSyncEngine: EngineCreator<
   let lastInterfaceRev = -1;
   let interfaceFetchGen = 0;
   let lastEvalKey = '';
+  let lastStyleMixinKey = '';
 
   const logWarn = (label: string, err: unknown) => {
     if (typeof console !== 'undefined' && console.warn) {
@@ -152,6 +153,54 @@ export const stageSessionSyncEngine: EngineCreator<
       });
   };
 
+  const syncSelectedStyleMixin = (state: DotworkState) => {
+    if (disposed) return;
+    const sel = state.stage.selectedStyleMixin;
+    if (!sel) {
+      if (lastStyleMixinKey !== '') {
+        lastStyleMixinKey = '';
+        dispatch({ type: 'stage/pcStyleMixinInspectedSynced', pcInspectedStyleMixin: null });
+      }
+      return;
+    }
+    const entry =
+      state.session.pcTree?.entry ??
+      state.session.activePcPath ??
+      state.stage.pcInterface?.entry ??
+      deps.getFallbackPcPath?.() ??
+      undefined;
+    const activeVariants = [
+      ...state.stage.activeDocVariants,
+      ...(sel.activeVariant ? [sel.activeVariant] : []),
+    ];
+    const treeRev = state.session.pcTree?.revision ?? 0;
+    const histKey = `${state.stage.sessionHistoryCursor}/${state.stage.sessionHistory.length}`;
+    const styleKey = `${sel.file}::${sel.name}::${activeVariants.join(',')}::rev=${treeRev}::hist=${histKey}`;
+    if (styleKey === lastStyleMixinKey) return;
+    lastStyleMixinKey = styleKey;
+
+    void client
+      .inspectPcStyleMixin({
+        entry,
+        file: sel.file,
+        name: sel.name,
+        activeVariants: activeVariants.length > 0 ? activeVariants : undefined,
+      })
+      .then((inspected) => {
+        if (disposed || lastStyleMixinKey !== styleKey) return;
+        dispatch({
+          type: 'stage/pcStyleMixinInspectedSynced',
+          pcInspectedStyleMixin: inspected ?? null,
+        });
+      })
+      .catch((err) => {
+        logWarn('inspectPcStyleMixin failed', err);
+        if (!disposed && lastStyleMixinKey === styleKey) {
+          dispatch({ type: 'stage/pcStyleMixinInspectedSynced', pcInspectedStyleMixin: null });
+        }
+      });
+  };
+
   // Boot: hydrate initial session snapshot and Paperclip interface
   void client
     .getSnapshot()
@@ -190,6 +239,7 @@ export const stageSessionSyncEngine: EngineCreator<
         }
       }
       syncSelectedEval(state);
+      syncSelectedStyleMixin(state);
     },
     dispose() {
       disposed = true;

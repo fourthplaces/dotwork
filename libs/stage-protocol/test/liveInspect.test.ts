@@ -41,10 +41,14 @@ test('LiveHitTarget accommodates Paperclip, SwiftUI/Compose, custom engine sub-l
         kind: 'element',
         tag: 'Mount',
         span: { start: 0, end: 24, startLine: 4, startCol: 3, endLine: 4, endCol: 27 },
+        styleMixins: ['kit/styles.pc#cardChrome'],
         expression: 'Mount heroBrushwork {}',
       },
     },
+    styleMixinReuseCounts: { 'kit/styles.pc#cardChrome': 7 },
   };
   assert.equal(sm.nodes[engineHit.pcId!]?.layerName, 'HeroCanvas');
+  assert.deepEqual(sm.nodes[engineHit.pcId!]?.styleMixins, ['kit/styles.pc#cardChrome']);
+  assert.equal(sm.styleMixinReuseCounts?.['kit/styles.pc#cardChrome'], 7);
   assert.equal(engineHit.layerId, 'brush_stroke_sky');
 });

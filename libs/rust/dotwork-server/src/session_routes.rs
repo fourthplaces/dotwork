@@ -234,6 +234,10 @@ pub fn session_routes_inner(store: Arc<SessionStore>) -> Router {
             get(inspect_pc_node),
         )
         .route(
+            "/api/dotwork/sessions/{id}/pc/inspect-style",
+            get(inspect_pc_style_mixin),
+        )
+        .route(
             "/api/dotwork/sessions/{id}/pc/override-slot",
             post(override_pc_slot),
         )
@@ -2885,6 +2889,50 @@ async fn inspect_pc_node(
             "sessionId": id,
             "inspected": inspected,
         })),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PcInspectStyleQuery {
+    entry: Option<String>,
+    file: String,
+    name: String,
+    variants: Option<String>,
+}
+
+async fn inspect_pc_style_mixin(
+    State(store): State<Arc<SessionStore>>,
+    Path(id): Path<String>,
+    Query(q): Query<PcInspectStyleQuery>,
+) -> Response {
+    let active_variants: Vec<String> = q
+        .variants
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    match store.pc_inspect_style_mixin(&id, q.entry.as_deref(), &q.file, &q.name, &active_variants)
+    {
+        Ok((rev, target, reuse_count, inspected)) => {
+            let mut val = serde_json::to_value(&inspected).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("revision".to_string(), json!(rev));
+                obj.insert("target".to_string(), json!(target));
+                obj.insert("reuseCount".to_string(), json!(reuse_count));
+            }
+            ok_json(json!({
+                "ok": true,
+                "sessionId": id,
+                "inspected": val,
+            }))
+        }
         Err(e) => err_json(StatusCode::BAD_REQUEST, e),
     }
 }

@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use paperclip::{
-    apply_graph_op, serialize_document, validate_graph_with_lint, Diagnostic, GraphMutationOp,
+    apply_graph_op, find_preceding_frame_annotation_span, serialize_document,
+    validate_graph_with_lint, Diagnostic, GraphMutationOp,
 };
 
 use crate::protocol::{
@@ -46,7 +47,10 @@ pub fn code_actions(ws: &mut Workspace, doc_path: &str, request_range: Range) ->
             continue;
         }
         let lsp_diag = to_lsp_diag(&finding.diagnostic, diag_range);
-        let edit_range = if let Some(ref target) = fix.target_text {
+        let edit_range = if fix.target_text.as_deref() == Some("@frame(...)") && fix.line > 0 {
+            find_preceding_frame_annotation_span(&open.text, fix.line)
+                .map(|(s, e)| open.index.range_for_bytes(&open.text, s, e))
+        } else if let Some(ref target) = fix.target_text {
             find_literal_on_line(&open.text, fix.line.saturating_sub(1), target)
         } else if fix.replacement.is_empty() && fix.line > 0 {
             let line0 = (fix.line - 1) as u32;

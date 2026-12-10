@@ -26,7 +26,9 @@ use paperclip_html::{
     emit_html_preview, emit_react_dts, emit_react_dts_with_import_ext, emit_react_tsx_with_options,
     lower_html_css_with_options, render_fonts_css, HtmlLowerOptions, ReactCodegenOptions,
 };
-use paperclip_native::{compile_compose_with_options, compile_swiftui, ComposeOptions};
+use paperclip_native::{
+    compile_compose_with_options, compile_swiftui_with_options, ComposeOptions, SwiftUiOptions,
+};
 use serde_json::{json, Value};
 
 use crate::exit;
@@ -510,6 +512,8 @@ fn run_build_once(
                 } else {
                     project_cfg.paperclip.token_prefix.as_deref()
                 };
+                let mut html_target_chain = vec![target_name.clone()];
+                html_target_chain.extend(target_cfg.fallback.iter().cloned());
                 let lower_opts = HtmlLowerOptions {
                     asset_resolver: &asset_resolver,
                     extra_fonts: &project_cfg.paperclip.fonts,
@@ -518,6 +522,7 @@ fn run_build_once(
                     emit_imported_tokens: want_html && !want_tsx && !want_js,
                     emit_imported_component_css: want_html && !want_tsx && !want_js,
                     css_mode: project_cfg.paperclip.css_mode,
+                    target_chain: &html_target_chain,
                 };
                 match lower_html_css_with_options(graph, &lower_opts) {
                     Ok(lowered) => {
@@ -687,7 +692,13 @@ fn run_build_once(
 
             // 3. Apple SwiftUI (Swift 6)
             if want_swiftui && has_code_decls && matches!(entry_target, "swiftui" | "any" | "html") {
-                match compile_swiftui(graph) {
+                let mut swift_target_chain = vec![target_name.clone()];
+                swift_target_chain.extend(target_cfg.fallback.iter().cloned());
+                let swift_opts = SwiftUiOptions {
+                    target_chain: swift_target_chain,
+                    ..Default::default()
+                };
+                match compile_swiftui_with_options(graph, &swift_opts) {
                     Ok(out) => {
                         let out_path =
                             native_output_path(&project_cfg, target_cfg, pc_path, "swift");
@@ -708,11 +719,14 @@ fn run_build_once(
 
             // 4. Android Jetpack Compose (Kotlin)
             if want_compose && has_code_decls && matches!(entry_target, "compose" | "any" | "html") {
+                let mut compose_target_chain = vec![target_name.clone()];
+                compose_target_chain.extend(target_cfg.fallback.iter().cloned());
                 let opts = ComposeOptions {
                     package: target_cfg
                         .package
                         .clone()
                         .unwrap_or_else(|| "paperclip.generated".to_string()),
+                    target_chain: compose_target_chain,
                     ..Default::default()
                 };
                 match compile_compose_with_options(graph, &opts) {

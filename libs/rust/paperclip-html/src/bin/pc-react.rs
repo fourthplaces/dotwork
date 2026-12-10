@@ -328,6 +328,7 @@ fn main() {
             } else {
                 project_cfg.paperclip.css_mode
             },
+            ..HtmlLowerOptions::default()
         };
 
         let mut main_css_chunks: Vec<String> = Vec::new();

@@ -213,13 +213,38 @@ fn parse_pc_allow_body(full: &str, rest: &str) -> (Vec<String>, String) {
 fn find_next_code_line(source: &str, from_byte: usize, current_line: usize) -> usize {
     let tail = &source[from_byte..];
     let mut line = current_line;
+    let mut in_block_comment = false;
     for raw_line in tail.split('\n').skip(1) {
         line += 1;
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") {
-            continue;
+        let mut s = raw_line.trim();
+        loop {
+            if in_block_comment {
+                if let Some(idx) = s.find("*/") {
+                    in_block_comment = false;
+                    s = s[idx + 2..].trim_start();
+                    continue;
+                }
+                s = "";
+                break;
+            }
+            if s.is_empty() || s.starts_with("//") {
+                s = "";
+                break;
+            }
+            if let Some(after_open) = s.strip_prefix("/*") {
+                if let Some(idx) = after_open.find("*/") {
+                    s = after_open[idx + 2..].trim_start();
+                    continue;
+                }
+                in_block_comment = true;
+                s = "";
+                break;
+            }
+            break;
         }
-        return line;
+        if !s.is_empty() {
+            return line;
+        }
     }
     current_line + 1
 }

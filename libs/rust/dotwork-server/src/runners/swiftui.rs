@@ -380,6 +380,14 @@ fn build_swiftui_stream_harness(
 
     SWIFTUI_HARNESS_TEMPLATE
         .replace("/*__DW_GENERATED_SWIFT__*/", &body_swift)
+        .replace(
+            "/*__DW_VIEWPORT_MOD__*/",
+            if body_swift.contains("func paperclipViewport(") {
+                ".paperclipViewport(CGSize(width: model.logicalWidth, height: model.logicalHeight))"
+            } else {
+                ""
+            },
+        )
         .replace("/*__DW_COMPANION_SWIFT__*/", &companion_joined)
         .replace("/*__DW_SWITCH_CASES__*/", &switch_cases)
         .replace("/*__DW_COMPONENT_LIST__*/", &comp_list_swift)

@@ -199,6 +199,7 @@ public component HeroCard {
             package: "com.acme.ui".to_string(),
             emit_runtime_shim: false,
             dev_provenance_file: Some("kit/card.pc".to_string()),
+            ..Default::default()
         },
     )
     .expect("shared compose");

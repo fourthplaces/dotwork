@@ -166,6 +166,7 @@ export type LeftEntitiesPanelProps = {
   pcSearchSymbols?: LeftPcSearchSymbol[];
   focusFilesSearchNonce?: number;
   onSelectPcPage?: (path: string, focusComponent?: string) => void;
+  onSelectStyleMixin?: (mixin: { file: string; name: string }) => void;
   onCreatePcPage?: (relPath: string) => void;
   onPreviewRenamePcPage?: (fromFile: string, toFile: string) => Promise<LeftFileRefactorPreview | null>;
   onRenamePcPage?: (fromFile: string, toFile: string) => void | Promise<void>;

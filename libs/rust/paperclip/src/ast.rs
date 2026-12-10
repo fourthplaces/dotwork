@@ -851,7 +851,52 @@ pub fn validate_global_style_target(raw: &str) -> Result<&str, &'static str> {
     if bracket_depth != 0 {
         return Err("target has unbalanced brackets");
     }
+    // Check each top-level comma-separated selector branch (outside `()` / `[]`) for
+    // invalid host-escaping leading sibling combinators (`+`, `~`) or dangling combinators.
+    let mut seg_start = 0usize;
+    let mut p_depth: i32 = 0;
+    let mut b_depth: i32 = 0;
+    let bytes = trimmed.as_bytes();
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '(' => p_depth += 1,
+            ')' => p_depth -= 1,
+            '[' => b_depth += 1,
+            ']' => b_depth -= 1,
+            ',' if p_depth == 0 && b_depth == 0 => {
+                validate_global_selector_branch(&trimmed[seg_start..idx])?;
+                seg_start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let _ = bytes;
+    validate_global_selector_branch(&trimmed[seg_start..])?;
     Ok(trimmed)
+}
+
+fn validate_global_selector_branch(branch: &str) -> Result<(), &'static str> {
+    let b = branch.trim();
+    if b.is_empty() {
+        return Err("target contains an empty selector segment");
+    }
+    if b.starts_with('+') || b.starts_with('~') {
+        return Err("target cannot start with `+` or `~` (sibling combinators escape outside the host)");
+    }
+    if let Some(rest) = b.strip_prefix('>') {
+        let rest_trimmed = rest.trim();
+        if rest_trimmed.is_empty()
+            || rest_trimmed.starts_with('>')
+            || rest_trimmed.starts_with('+')
+            || rest_trimmed.starts_with('~')
+        {
+            return Err("target starting with `>` must be followed by a valid child selector");
+        }
+    }
+    if b.ends_with('>') || b.ends_with('+') || b.ends_with('~') {
+        return Err("target cannot end with a dangling combinator (`>`, `+`, or `~`)");
+    }
+    Ok(())
 }
 
 /// Strictly validate an element-local `style "<pseudo>"` suffix: only self-targeting

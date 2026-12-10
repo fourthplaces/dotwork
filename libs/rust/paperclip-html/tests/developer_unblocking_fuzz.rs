@@ -385,13 +385,19 @@ fn fuzz_adversarial_global_selectors_injection_and_nesting_boundaries() {
     let mut reg = TargetSchemaRegistry::new();
     reg.register(html_target_schema());
 
-    // 1. CSS injection / tag breakout attempts inside `style global "..."` must NEVER leak raw `}` or `</style>` into CSS!
+    // 1. CSS injection / tag breakout & host-escaping sibling combinators inside `style global "..."`
     let hostile_targets = [
         "a } body { background: red",
         "a </style><script>alert(1)</script>",
         "   ",
         "",
         "a; @import url(evil.css)",
+        "+ p",
+        "~ div",
+        ">",
+        "> > li",
+        "a >",
+        "a, + b",
     ];
     for target in hostile_targets {
         let src = format!(
@@ -403,10 +409,16 @@ fn fuzz_adversarial_global_selectors_injection_and_nesting_boundaries() {
             &MemoryFileLoader::default().with_file("hostile.pc", &src),
         ) {
             let diags = validate_graph(&graph, &reg);
+            assert!(
+                diags.iter().any(|d| d.code == "pc.invalid_global_style_target"
+                    || d.code == "pc.empty_global_style_target"),
+                "expected invalid/empty global target diagnostic for {target:?}, got: {diags:#?}"
+            );
             let out = lower_html_css(&graph).expect("lower must not panic");
             assert!(
-                !out.css.to_ascii_lowercase().contains("</style>"),
-                "CSS must never contain </style> breakout for target {target:?}:\n{}",
+                !out.css.to_ascii_lowercase().contains("</style>")
+                    && !out.css.contains("@layer pc.inner"),
+                "hostile/escaping target {target:?} must not emit @layer pc.inner CSS:\n{}",
                 out.css
             );
             assert_eq!(
@@ -417,6 +429,66 @@ fn fuzz_adversarial_global_selectors_injection_and_nesting_boundaries() {
             );
         }
     }
+
+    // 1b. Leading direct-child combinator `> li` / `> h2, p` lowers cleanly to `> :where(...)` (never `:where(> ...)`),
+    // and exported `public style` rules use doubled `.pc-s-<h>.pc-s-<h>` specificity (HMR / bundler order immune).
+    let child_src = r#"target html
+public style listOverride {
+  padding: 20px
+  style variant hover {
+    opacity: 0.9
+  }
+  style global "> li" {
+    color: #38bdf8
+  }
+}
+
+public component ListHost {
+  render ul root {
+    slot items {
+      style global "> li, p" {
+        color: #e2e8f0
+      }
+    }
+  }
+}
+"#;
+    let g_child = PcGraph::load(
+        "child.pc",
+        &MemoryFileLoader::default().with_file("child.pc", child_src),
+    )
+    .expect("parse child combinator pc");
+    let d_child = validate_graph(&g_child, &reg);
+    let child_errs: Vec<_> = d_child
+        .iter()
+        .filter(|d| d.severity == paperclip::DiagnosticSeverity::Error)
+        .collect();
+    assert!(child_errs.is_empty(), "expected zero errors on `> li`: {child_errs:#?}");
+    let out_child = lower_html_css(&g_child).expect("lower child combinator");
+    assert!(
+        !out_child.css.contains(":where(>"),
+        "must never emit invalid CSS `:where(> ...)`: \n{}",
+        out_child.css
+    );
+    assert!(
+        out_child.css.contains("> :where(li)") && out_child.css.contains(":where(p)"),
+        "expected `> :where(li)` and `:where(p)` in CSS:\n{}",
+        out_child.css
+    );
+    let pub_cls = out_child
+        .public_styles
+        .iter()
+        .find(|s| s.name == "listOverride")
+        .expect("listOverride exported")
+        .entries
+        .values()
+        .next()
+        .expect("at least one atomic class");
+    assert!(
+        out_child.css.contains(&format!(".{pub_cls}.{pub_cls}")),
+        "expected doubled `.{pub_cls}.{pub_cls}` selector for HMR-order immunity:\n{}",
+        out_child.css
+    );
 
     // 2. 3-level deep nested style pyramid -> caught cleanly, zero stack overflow or panic
     let deep_src = r#"target html

@@ -201,8 +201,8 @@ Make the live session Studio automatically adapt to mobile viewports (iOS/iPadOS
 
 ---
 
-## T13 — Explore Embeddable Native SwiftUI/Metal Studio Surface Over gRPC (No WebView / No Video) `[experiment]`
-**Priority:** P2 (Experiment)  
+## T13 — Explore Embeddable Native SwiftUI/Metal Studio Surface Over gRPC (No WebView / No Video) `[experiment]` `[area: designer]`
+**Priority:** Medium (P2 — Experiment) · **Tags:** `area: designer`  
 **Scope:** `libs/swift`, `libs/rust/dotwork-player-ffi`, `libs/rust/dotwork-server` (`proto/dotwork_session.proto`)
 
 ### Goal
@@ -329,8 +329,8 @@ Select any element, component instance, or artboard frame on the canvas and pres
 
 ---
 
-## T20 — Direct-Manipulation Canvas Controls for Moving & Reordering Elements
-**Priority:** P3 · **Size:** XL  
+## T20 — Direct-Manipulation Canvas Controls for Moving & Reordering Elements `[area: designer]`
+**Priority:** Medium (P2) · **Size:** XL · **Tags:** `area: designer`  
 **Scope:** `libs/html-host`, `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/studio/src/containers/Stage.tsx`, `libs/rust/paperclip/src/mutate.rs`
 
 ### Goal
@@ -407,8 +407,8 @@ Completely redesign the top title bar into a cohesive, docked Webflow-caliber he
 
 ---
 
-## T26 — Rich Collapsible Chat UI (Structured Tool, Code & Diff Cards)
-**Priority:** P2 · **Size:** M  
+## T26 — Rich Collapsible Chat UI (Structured Tool, Code & Diff Cards) `[area: designer]`
+**Priority:** Medium (P2) · **Size:** M · **Tags:** `area: designer`  
 **Scope:** `libs/ui/src/studio-ui.dotproj/pc/chat-room.pc`, `libs/ui/src/views/panels/ChatPanel.tsx`, `libs/studio/src/containers/ChatPane.tsx`
 
 ### Goal
@@ -431,8 +431,8 @@ Audit and unify Studio's design tokens (fixing lingering undefined tokens like `
 
 ---
 
-## T28 — Theme System (Light / Dark) & Project Settings Panel
-**Priority:** P3 · **Size:** M  
+## T28 — Theme System (Light / Dark) & Project Settings Panel `[area: designer]`
+**Priority:** Medium (P2) · **Size:** M · **Tags:** `area: designer`  
 **Scope:** `libs/ui/src/studio-ui.dotproj/pc/tokens.pc`, `libs/ui/src/styles/`, `libs/studio/src/`
 
 ### Goal
@@ -443,8 +443,8 @@ Light and Dark modes render cleanly across every Studio surface (chrome, sidebar
 
 ---
 
-## T29 — Persistent Canvas Doodles & AST-Anchored Metadata Layer in Paperclip
-**Priority:** P3 · **Size:** XL  
+## T29 — Persistent Canvas Doodles & AST-Anchored Metadata Layer in Paperclip `[area: designer]`
+**Priority:** Medium (P2) · **Size:** XL · **Tags:** `area: designer`  
 **Scope:** `libs/rust/paperclip` (doc-comment metadata / AST anchoring), `libs/ui/src/views/stage/ToolsLayer.tsx`, `libs/studio/src/DotworkStudio.tsx`, `libs/rust/dotwork-server`
 
 ### Goal
@@ -897,8 +897,8 @@ LSP unit tests cover inverted ranges, `@dotwork/player` builds with zero esbuild
 
 ---
 
-## T48 — Universal Designer Capabilities Protocol (Engine Chrome + Selection Affordances)
-**Priority:** P2 (Pull when triggered by real multi-engine usage) · **Size:** M  
+## T48 — Universal Designer Capabilities Protocol (Engine Chrome + Selection Affordances) `[area: designer]`
+**Priority:** Medium (P2 — Pull when triggered by real multi-engine usage) · **Size:** M · **Tags:** `area: designer`  
 **Scope:** `libs/stage-protocol/src/{engine.ts,protocol.ts,schema.ts}`, `libs/code-runtime/src/{defineWebEngine.ts,schemaKit.ts}`, `libs/studio/src/containers/{Stage.tsx,RightPanel.tsx}`, `libs/ui/src/views/stage/{ToolsLayer.tsx,StageChrome.tsx}`
 
 ### Goal
@@ -945,8 +945,8 @@ All five `TargetRef` kinds (`node`, `region`, `layer`, `control`, `file`) and `P
 
 ---
 
-## T50 — OS-Level `dotwork://` Deep-Link Registration & Desktop Window Routing
-**Priority:** High (P1) · **Size:** S  
+## T50 — OS-Level `dotwork://` Deep-Link Registration & Desktop Window Routing `[area: designer]`
+**Priority:** Medium (P2) · **Size:** S · **Tags:** `area: designer`  
 **Scope:** `designers/dotwork-desktop/src-tauri/{tauri.conf.json,src/lib.rs}`, `designers/dotwork-desktop/src/App.tsx`, `libs/studio/src/session/attentionController.ts`
 
 ### Goal
@@ -980,8 +980,8 @@ Resolve the 8 pre-existing TypeScript errors present on `main` (`b254a4d`) so `p
 
 ---
 
-## T52 — Native Apple (`SwiftUI` / iPadOS / macOS) Spatial Pointing & `dotwork://` Client Adapter
-**Priority:** Low (P2 — Pull when building the native Apple Designer shell) · **Size:** M  
+## T52 — Native Apple (`SwiftUI` / iPadOS / macOS) Spatial Pointing & `dotwork://` Client Adapter `[area: designer]`
+**Priority:** Medium (P2 — Pull when building the native Apple Designer shell) · **Size:** M · **Tags:** `area: designer`  
 **Scope:** `libs/swift/Sources/DotworkPlayer/`, future native SwiftUI Designer shell
 
 ### Goal
@@ -997,7 +997,7 @@ A native SwiftUI/Metal client decodes live `session_point` pointers over `Worksp
 
 ---
 
-## T53 — Paperclip Multi-Target Platform Fallbacks & Native iOS "Zero-Webbyness" Affordances (Prism UI Proof Point) `[experiment]`
+## T53 — Paperclip Multi-Target Platform Fallbacks & Native iOS "Zero-Webbyness" Affordances (Prism UI Proof Point) *(Landed)*
 **Priority:** High (P1 — Explore alongside Prism UI) · **Size:** M (Audit + Design Homework + Scoped iOS Prototype)  
 **Scope:** `libs/rust/paperclip`, `libs/rust/paperclip-native`, `libs/rust/paperclip-html`, `libs/rust/dotwork-server/src/runners/swiftui.rs`, `libs/swift/Examples/DotworkIOSDemo/`, `docs/`
 
@@ -1045,52 +1045,53 @@ A short decision memo in `docs/` settles whether to adopt A2UI (full or subset) 
 
 ---
 
-## T55 — Cross-Engine Computed Style & Cascade Provenance Layer (Runtime Calculation + Inspector Attribution)
-**Priority:** High (P1) · **Size:** L  
-**Scope:** `libs/stage-protocol`, `libs/html-host`, `libs/rust/paperclip-native`, `libs/rust/dotwork-server`, `libs/studio`, `libs/ui`
+## T55 — Cross-Engine Computed Style & Cascade Provenance Layer (Runtime Calculation + Inspector Attribution) `[area: designer]`
+**Priority:** Medium (P2) · **Size:** L · **Tags:** `area: designer`  
+**Scope:** `libs/stage-protocol`, `libs/html-host`, `libs/live-bar`, `libs/rust/paperclip-native`, `libs/rust/dotwork-server`, `libs/studio`, `libs/ui`
 
 ### Goal
-Give every rendering engine (Web/HTML, SwiftUI, Jetpack Compose, and embedded host components like React widgets) a unified **invisible runtime calculation & cascade provenance layer** so Studio's Inspector always shows what *actually rendered* — including undeclared system/browser defaults (e.g. `Times New Roman`, `box-sizing`, `<ul>` bullet/list padding, SwiftUI Dynamic Type / `VStack` spacing, embedded React defaults) and *where* cascaded properties came from (Webflow-style origin colors + upstream attribution) — without bending `.pc` syntax to fight platform cascading rules.
+Build directly on top of the existing universal inspection contracts (`ComputedNodeState`, `InspectorControlProvenance`, `PcSourceMap`, and `LiveHitTarget`) so **both Dotwork Studio AND DWHMR (`<dotwork-design-bar>`)** always show what *actually rendered* — including undeclared system/browser defaults (e.g. `Times New Roman`, `box-sizing`, `<ul>` bullet/list padding, SwiftUI Dynamic Type / `@Environment` theme defaults, embedded React/Tailwind CSS) and *where* cascaded properties came from (Webflow-style origin colors + upstream attribution) — without bending `.pc` syntax to fight platform cascading rules.
 
 ### Requirements
-- [ ] **Expand `@dotwork/stage-protocol` `ComputedNodeState` provenance:**
-  - Extend `InspectorControlProvenance` / `ComputedNodeState` with structured upstream attribution distinguishing:
-    - Local authored (`baseStyle`, `variant`, `override`, `token`, `mixin`),
-    - Upstream `.pc` cascade (`inherited` from ancestor / `slot { style }`, or `global` from `style global "<target>"`) with clickable source `virtId` / rule label,
-    - Platform / UA default (`browser-ua`, `swiftui-system`, `compose-material3`), and
-    - Embedded host component defaults (e.g., third-party React component mounted inside the canvas).
-- [ ] **Broaden `@dotwork/html-host` live `getComputedStyle` extraction (`htmlStyleSchema.ts` / `patcher.ts`):**
-  - Expand beyond the current 7 typography props + `width`/`height`/`opacity` to surface undeclared computed `display`, `box-sizing`, `list-style`, UA `padding`/`margin`/`border`/`background`, and cascaded styles from upstream `style global` or embedded React components.
-  - Attribute cascaded values to their matching upstream `.pc` ancestor / `slot` / `style global` rule vs. browser UA default.
-- [ ] **Native engine runtime calculation (`SwiftUI` & `Compose`):**
-  - Report resolved system/environment defaults (e.g., SF Pro / Dynamic Type `.body`, `.tint`, `Button`/`List` insets, `VStack` default spacing; Material3 `LocalContentColor` / `LocalTextStyle`) into the same `ComputedNodeState` contract so native elements are never displayed as "styleless" in Studio.
-- [ ] **Studio Inspector UX (`libs/ui`):**
-  - Visually distinguish local overrides, tokens, upstream `.pc` cascade, `style global` escapes, and platform defaults in property label colors/tooltips, with click-to-jump to upstream source and 1-click AI/quick-fix actions for cascade smells (`style-global-escape`, `slot-non-ambient-style`).
+- [ ] **Extend existing `@dotwork/stage-protocol` universal inspection contracts (zero parallel API):**
+  - Extend `InspectorControlProvenance` (`libs/stage-protocol/src/protocol.ts`, which already has `'token' | 'variant' | 'mixin' | 'override' | 'prop' | 'default' | 'computed' | 'inherited' | 'animated'`) with `'global'` plus optional `sourceVirtId?: string` / `sourceRule?: string` for click-to-jump attribution.
+  - Add optional `propertyProvenance?: Record<string, InspectorControlProvenance>` onto `ComputedNodeState` (`libs/stage-protocol/src/engine.ts`).
+- [ ] **Honest 3-tier Web computed-style & cascade resolver (shared by `@dotwork/html-host` Studio & `@dotwork/live-bar` DWHMR):**
+  - Expand live `getComputedStyle` extraction beyond the current 7 typography props + `width`/`height`/`opacity` to include undeclared `display`, `box-sizing`, `list-style`, UA `padding`/`margin`/`border`/`background`.
+  - Resolve attribution cleanly in 3 honest tiers (never guessing from `getComputedStyle` alone):
+    1. **Paperclip AST + live ancestor match:** Match against authored declarations and ancestor `slot { style }` / `style global "<target>"` rules (`el.matches(selector)` via `data-pc-id` / `PcSourceMap`) → exact `authored` / `inherited` / `global` provenance with clickable jump-to-source.
+    2. **Cached `<tag>` UA baseline:** Compare against a clean cached per-tag User-Agent default probe → honest `default` (*"Browser default: Times New Roman"*).
+    3. **External CSS / host overrides:** Values matching neither `.pc` nor UA baseline (e.g., Tailwind resets, third-party React widgets, `data-dw-src`) → honest `computed` (*"External CSS"*), never falsely blamed on Paperclip or the browser.
+- [ ] **Honest native engine defaults & live geometry (`SwiftUI` & `Compose`):**
+  - Because iOS/Android do not expose a runtime `getComputedStyle(view)` API, keep `ComputedNodeState` strictly honest by splitting **live-measured geometry** (from `.pcNode` / `Modifier.pcNode` bounds) from **resolved `@Environment` / system default tables** (Dynamic Type `.body` point sizes for active size category, `.tint`, Material3 `LocalContentColor` / `LocalTextStyle`).
+- [ ] **Studio Inspector & Live Design Bar UX (`libs/ui`, `libs/live-bar`):**
+  - Visually distinguish local authored, tokens, upstream `.pc` cascade, `style global` escapes, browser/system defaults, and external CSS in property label colors/tooltips, with click-to-jump to upstream source and 1-click quick-fixes for cascade smells (`style-global-escape`, `slot-non-ambient-style`).
 
 ### Done when
-Dropping an unstyled text/list/button element or embedded React/SwiftUI control onto the stage displays its real computed font, spacing, box model, and cascade provenance in the Inspector with clear origin coloring and jump-to-source attribution — with zero changes required to `.pc` source files.
+Dropping an unstyled text/list/button element or inspecting a live `.pc` component mounted inside a real host app (Tailwind / third-party React / SwiftUI) displays its real computed font, spacing, box model, and honest 3-tier cascade provenance in Studio and `<dotwork-design-bar>` with clear origin coloring and jump-to-source attribution — with zero changes required to `.pc` source files.
 
 ---
 
-## T56 — Studio Visual Authoring for `public style` States & `slot` Ambient / `style global` Rules
+## T56 — Studio Visual Authoring for `public style` States & `slot` Ambient / `style global` Rules *(Landed)*
 **Priority:** High (P1) · **Size:** M  
-**Scope:** `libs/rust/paperclip/src/inspect.rs`, `libs/rust/paperclip/src/mutate.rs`, `libs/rust/paperclip-lsp`, `libs/studio`, `libs/ui`
+**Scope:** `libs/rust/paperclip/src/{inspect.rs,mutate.rs,source_map.rs}`, `libs/rust/paperclip-lsp`, `libs/stage-protocol`, `libs/rust/dotwork-server`, `libs/studio`, `libs/ui`
 
 ### Goal
-Wire the newly landed Paperclip developer-unblocking syntax (`public style` 1-level nested states, `slot { style / style global }`, `prefer(..., fallback: ...)`, portable triggers `open`/`focusWithin`/`disabled`/`checked`, and `enter` transitions) into Studio's visual editing workflow with 1:1 Inspector parity.
+Wire the newly landed Paperclip developer-unblocking syntax (`public style` 1-level nested states, `slot { style / style global }`, `prefer(..., fallback: ...)`, portable triggers `open`/`focusWithin`/`disabled`/`checked`, and `enter` transitions) into Studio's visual editing workflow with 1:1 Inspector parity — built cleanly on top of the universal `InspectorSection[]` + `PcSourceMap` contracts.
 
 ### Requirements
 - [x] **AST inspection & invertible mutations (`inspect.rs` / `mutate.rs`):**
   - Added `global_styles` on `InspectedNode`, `Slot` ambient/`global` inspection, `inspect_style_mixin`, and 6 strictly invertible `MutationOp`s (`SetSlotStyleDecl`/`RemoveSlotStyleDecl`, `SetNodeGlobalStyleDecl`/`RemoveNodeGlobalStyleDecl`, `SetStyleMixinNestedDecl`/`RemoveStyleMixinNestedDecl`).
-- [ ] **`public style` Inspector view (`libs/ui` / `libs/studio`):**
-  - Selecting a `public style` in the Left Sidebar opens the Right Inspector with a live interactive preview swatch and the same flat state bar used by elements: `[ Default ] [ hover ] [ ::before ] [ ⚠ global "..." ] [ + ]` (backend `inspect_style_mixin` + `SetStyleMixinNestedDecl` are already landed).
+- [x] **`public style` Inspector view (`dotwork-server` / `libs/studio` / `libs/ui`):**
+  - Added `GET /api/dotwork/sessions/{id}/pc/inspect-style`, clean discriminated union (`PcInspectedTarget`), Left Sidebar **Styles** section + `⌘P` mixin selection, and `PcStyleMixinInspector` (live preview swatch, `Used by N elements` blast-radius chip, scoped `+ State` pills for portable triggers + imported `public variant`s, reusing `PcPropertiesPanel` for declarations, `::pseudo`, and amber `Global Targets` with strictly invertible `SetStyleMixinNestedDecl` / `RemoveStyleMixinNestedDecl` undo/redo).
+  - Extended `PcSourceMap` (`source_map.rs` + `libs/stage-protocol/src/liveInspect.ts`) with `styleMixins?: string[]` and `styleMixinReuseCounts` for DWHMR `<dotwork-design-bar>` → `/studio/` deep-links.
 - [x] **`slot` styling Inspector view (`libs/ui` / `libs/studio`):**
   - Selecting a `slot` in Layers shows **Ambient Style** alongside the amber-badged **Global Targets** (`⚠ global "<target>"`) section backed by target-aware suggestions (`html`, `swiftui`, `compose`) and undoable mutations.
 - [x] **Linter quick-fixes in Studio & LSP (`paperclip-lsp/src/actions.rs`):**
   - Added 1-click LSP code actions for `slot-non-ambient-style` (*Move `<prop>` to enclosing `<tag>`*) and `style-global-escape` (*Allow with `// pc-allow(style-global-escape)`*).
 
 ### Done when
-Designers can author, preview, and undo/redo `public style` states and `slot` ambient/`global` styles visually in Studio without hand-editing `.pc` code, and every state maps 1:1 to a flat Inspector pill.
+Designers can author, preview, and undo/redo `public style` states and `slot` ambient/`global` styles visually in Studio (and jump directly from DWHMR `<dotwork-design-bar>` to a shared `public style` in `/studio/`) without hand-editing `.pc` code, and every state maps 1:1 to a flat Inspector pill.
 
 ---
 
@@ -1136,3 +1137,30 @@ Explore a guardrailed, no-code / AI-directed application ecosystem pairing **Dot
 
 ### Done when
 A design homework doc and architecture spec settle the `.pc` ↔ `.machine` contract, the starter capability-pack set, and the scoped escape-hatch model, backed by a concrete vertical-slice plan (or follow-up implementation tickets) for Dotwork Studio.
+
+---
+
+## T59 — Studio Visual Designer UI for Universal `mode:`, `cornerShape` Smoothing, and Accessibility / Responsive Breakpoint Previews `[area: designer]`
+**Priority:** Medium (P2) · **Size:** M · **Tags:** `area: designer`  
+**Scope:** `libs/stage-protocol`, `libs/rust/paperclip/src/inspect.rs`, `libs/rust/dotwork-server`, `libs/studio`, `libs/ui`
+
+### Goal
+Expose the newly landed universal Paperclip v2 authoring primitives (`mode: t.block` / `mode: [t.dark, t.block]`, CSS Borders 4 `cornerShape: squircle | round`, `borderWidth: hairline`, `glass(blur:, fallback:)`, `select(...)`, and universal `viewport.*` / `container.*` / `system.*` queries) as first-class, Figma-intuitive controls inside Dotwork Studio's Design & Properties panels — so designers never have to hand-edit `.pc` code to assign Frame Modes, toggle Corner Smoothing, or preview High Contrast / Reduced Transparency / RTL / responsive breakpoints live.
+
+### Requirements
+- [ ] **Figma-style Frame Mode Dropdown (`mode: t.block` / `mode: [t.dark, t.block]`):**
+  - Surface `modes` and `availableModes` (all `public variant`s backed by `token variant` blocks across imported token files) on `InspectedNode` / `@dotwork/stage-protocol`.
+  - Render a **Mode** multi-select / dropdown in [PcPropertiesPanel.tsx](file:///Users/craig/Developer/fourthplaces/dotwork/libs/ui/src/views/panels/PcPropertiesPanel.tsx) backed by Studio's existing invertible `SetElementArg` / `RemoveElementArg` mutations (`mode: t.block` or `mode: [t.dark, t.block]`) with live canvas and Inspector token remapping.
+- [ ] **Corner Smoothing & Hairline Design Controls:**
+  - Pair the existing numeric **Corner Radius** scrubber with a `Corner Smoothing` segmented toggle (`Round` | `Squircle`, writing `cornerShape: round` / `cornerShape: squircle`) while keeping `borderRadius` a pure `length` token.
+  - Add a 1-click `Hairline` preset option in the **Border Width** control (`borderWidth: hairline`).
+- [ ] **Glass Fill Popover Mode:**
+  - Add a **Glass** tab alongside Solid/Gradient in the Fill picker (`ColorPickerControl.tsx` / `basicControls.tsx`) with a **Blur** numeric slider and **Fallback Color** token swatch writing flat `glass(blur: 20px, fallback: t.overlay)`.
+- [ ] **Accessibility & Universal Breakpoint Preview Bar (`StatesSection.tsx` / Stage Toolbar):**
+  - Add live preview toggles for portable OS preferences (**High Contrast**, **Reduced Transparency**, **Reduced Motion**, **RTL**) directly in Studio's States/Preview bar so designers can inspect and author `style variant highContrast | reducedTransparency | reducedMotion | rtl` across both Web and SwiftUI canvases.
+  - Sync live artboard resize handles and device presets (**iPhone 390pt**, **iPad Split View 507pt**, **iPad Landscape 1024pt**, **Desktop 1440px**) with `viewport.width` evaluation in both `html-host` and the SwiftUI live-stream runner (`.paperclipViewport(...)`).
+- [ ] **Multi-Target Interface Switcher (`implements api.*Props`):**
+  - When inspecting a component implementing a shared `public type ...Props` interface, show an `implements <Props>` badge + 1-click **Target Switcher** (`Web` | `iOS` | `Android`) keeping shared prop/variant preview controls in sync and surfacing drift diagnostics inline in `InspectorDiagnosticsBar.tsx`.
+
+### Done when
+A designer in Dotwork Studio can assign `mode: t.block` from a dropdown, toggle `Squircle` corner smoothing, configure a `Glass` fill with fallback swatch, flip **High Contrast** / **RTL** / **iPhone ↔ iPad** device widths live on both Web and SwiftUI stages, and undo/redo every edit cleanly via invertible AST mutations.

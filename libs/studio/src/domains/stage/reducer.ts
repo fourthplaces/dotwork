@@ -517,8 +517,14 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     }
     case 'ui/entitySelected': {
       st.selectedTimelineItem = null;
+      if (event.entityId || event.ref) {
+        st.selectedStyleMixin = null;
+        st.pcInspectedStyleMixin = null;
+      }
       if (!event.entityId && !event.ref && event.mode !== 'toggle') {
         st.pcInspectedNode = null;
+        st.selectedStyleMixin = null;
+        st.pcInspectedStyleMixin = null;
         st.computedByVirtId = {};
         st.renderInspectorSections = st.renderInspectorSections.filter(
           (sec) => sec.scope !== 'entity' && !sec.targetId,
@@ -529,6 +535,8 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
     case 'ui/canvasSelected': {
       st.selectedTimelineItem = null;
       st.pcInspectedNode = null;
+      st.selectedStyleMixin = null;
+      st.pcInspectedStyleMixin = null;
       st.computedByVirtId = {};
       st.renderInspectorSections = st.renderInspectorSections.filter(
         (sec) => sec.scope !== 'entity' && !sec.targetId,
@@ -555,6 +563,9 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
         st.selectedTimelineItem = null;
       } else if (st.activeDockLens !== null) {
         st.activeDockLens = null;
+      } else if (st.selectedStyleMixin !== null) {
+        st.selectedStyleMixin = null;
+        st.pcInspectedStyleMixin = null;
       }
       return;
     }
@@ -838,6 +849,23 @@ export const stageReducer: Recipe<DotworkState, DotworkEvent> = (draft, event) =
         return;
       }
       st.pcInspectedNode = next;
+      return;
+    }
+    case 'ui/styleMixinSelected': {
+      const prev = st.selectedStyleMixin;
+      st.selectedStyleMixin = event.mixin;
+      if (
+        !event.mixin ||
+        !prev ||
+        prev.file !== event.mixin.file ||
+        prev.name !== event.mixin.name
+      ) {
+        st.pcInspectedStyleMixin = null;
+      }
+      return;
+    }
+    case 'stage/pcStyleMixinInspectedSynced': {
+      st.pcInspectedStyleMixin = event.pcInspectedStyleMixin;
       return;
     }
     case 'stage/computedSynced': {
